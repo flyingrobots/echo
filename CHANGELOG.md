@@ -7,6 +7,14 @@
 
 ### Added
 
+- A proposed, not yet ruled, contract for the Ambyte profile's scalar
+  semantic budget `B` (O7, #1040), as a section of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md):
+  the `semantic_budget` invocation field (tariff identifier and `u64` units in
+  `edict.canonical-cbor/v1`), the checked `U ≤ B` admission rule and its
+  refusals, the classification of admission refusal, charge-bound violation,
+  operational-limit obstruction and infrastructure fault, the interim
+  `U_reference`, and replay for the current format. Documentation only.
 - The retained Ambyte bounded-read package is pinned by full identity in
   `crates/warp-core/tests/fixtures/ambyte-node-atom-read/` (#1036): the package
   bytes, their SHA-256 and an evidence manifest with full compiler, Echo and

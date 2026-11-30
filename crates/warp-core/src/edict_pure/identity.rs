@@ -158,17 +158,22 @@ pub(super) fn evaluate(
     meter: &mut Meter,
     depth: usize,
 ) -> Result<Value, Error> {
-    if args.len() != intrinsic.parameter_types().len() {
+    let types = intrinsic.parameter_types();
+    if args.len() != types.len() {
         return Err(Error::InvalidArtifact);
     }
     let mut operands = Vec::new();
     operands
         .try_reserve_exact(args.len())
         .map_err(|_| Error::HostAllocationFailed)?;
-    for argument in args {
-        operands.push(expression(argument, locals, helpers, meter, depth + 1)?);
+    // Each operand is validated before the next is evaluated, so a later
+    // operand that fails has paid for the earlier validations.
+    for (argument, ty) in args.iter().zip(&types) {
+        let value = expression(argument, locals, helpers, meter, depth + 1)?;
+        validate(&value, ty, meter, depth + 1)?;
+        operands.push(value);
     }
-    apply(intrinsic, &operands, meter, Scratch::Charged, depth)
+    compute(intrinsic, &operands, meter, Scratch::Charged)
 }
 
 /// Whether a call charges its canonical-order edge list separately.
@@ -182,8 +187,8 @@ pub(super) enum Scratch {
     InOperandCopy,
 }
 
-/// Validates evaluated `operands`, charges the call's work and computes its
-/// identity. The result is charged as a new 32-byte value.
+/// The shared-read schedule's entry: validates every evaluated operand,
+/// then charges the call's work and computes its identity.
 pub(super) fn apply(
     intrinsic: IdentityIntrinsic,
     operands: &[Value],
@@ -198,6 +203,17 @@ pub(super) fn apply(
     for (value, ty) in operands.iter().zip(&types) {
         validate(value, ty, meter, depth + 1)?;
     }
+    compute(intrinsic, operands, meter, scratch)
+}
+
+/// Charges the call's work on validated `operands` and computes its
+/// identity. The result is charged as a new 32-byte value.
+fn compute(
+    intrinsic: IdentityIntrinsic,
+    operands: &[Value],
+    meter: &mut Meter,
+    scratch: Scratch,
+) -> Result<Value, Error> {
     meter.charge_steps(CALL_STEPS)?;
     let identity = match (intrinsic, operands) {
         (IdentityIntrinsic::ContentAddress, [warp, node_type, atom_type, atom, edges]) => {

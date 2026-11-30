@@ -207,6 +207,12 @@ fn prepare<'a>(
     failure_sets::judge(core, exports, coordinate)?;
     trail.at(R::HelperInventory, &["exports", "pureFunctions"]);
     let definitions = inventory(core, exports, types, trail)?;
+    // Imported helpers have no shared-read rule, so the schedule refuses a
+    // module that imports one, called or not, exactly as the runtime does.
+    if types.shared && definitions.values().any(|definition| !definition.source) {
+        trail.at(R::HelperInventory, &["exports", "pureFunctions"]);
+        return Err(());
+    }
     let mut pending = BTreeMap::new();
     let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let origins = definitions

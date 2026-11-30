@@ -270,9 +270,9 @@ impl<'a> Judgment<'a> {
                 }
                 walk.trail.mark(R::Expression);
                 self.record_bound(get(node, "binding")?, value, &ty)?;
+                walk.trail.mark(R::CostOverflow);
                 let work = self.effect_value(value, fact.cost)?;
                 self.effect_bound(get(node, "binding")?, value)?;
-                walk.trail.mark(R::CostOverflow);
                 Ok(Totals::costing(work.plus(Cost {
                     steps: shape(&ty)?.1,
                     bytes: 0,
@@ -305,9 +305,9 @@ impl<'a> Judgment<'a> {
                 if !includes(&ty, &fact.ty) {
                     return Err(());
                 }
+                walk.trail.mark(R::CostOverflow);
                 let work = self.effect_value(value, fact.cost)?;
                 self.effect_bound(get(node, "binding")?, value)?;
-                walk.trail.mark(R::CostOverflow);
                 // The call runs, then either its result is validated or
                 // exactly one arm's payload is built: charge the larger.
                 // The shared executor binds the result without validating
@@ -442,8 +442,8 @@ impl<'a> Judgment<'a> {
         if declared != output {
             return Err(());
         }
-        let work = self.effect_value(input, fact.cost)?;
         walk.trail.mark(R::CostOverflow);
+        let work = self.effect_value(input, fact.cost)?;
         cost = cost
             .plus(work)?
             .plus(Cost {

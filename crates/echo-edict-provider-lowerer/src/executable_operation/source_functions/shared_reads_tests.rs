@@ -198,3 +198,73 @@ fn byte_operations_are_judged_at_the_compiler_minimum() {
         "admitted one output byte less than Echo's bound"
     );
 }
+
+/// Exports with one imported zero-argument pure helper that no intent calls.
+fn exports_with_unused_import() -> Value {
+    let text = |value: &str| Value::Text(value.into());
+    let map = |fields: Vec<(&str, Value)>| {
+        Value::Map(
+            fields
+                .into_iter()
+                .map(|(key, value)| (text(key), value))
+                .collect(),
+        )
+    };
+    let body = map(vec![
+        ("locals", Value::Array(vec![])),
+        ("bindings", Value::Array(vec![])),
+        (
+            "result",
+            map(vec![
+                ("kind", text("const")),
+                (
+                    "value",
+                    map(vec![
+                        ("kind", text("bytes")),
+                        ("value", Value::Bytes(vec![1])),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    let helper = map(vec![
+        ("coordinate", text("imported.lib@1.one")),
+        ("source", text("edict")),
+        ("parameterTypes", Value::Array(vec![])),
+        ("typeParameters", Value::Array(vec![])),
+        ("returnType", text("Bytes<exact=1>")),
+        (
+            "body",
+            map(vec![("params", Value::Array(vec![])), ("body", body)]),
+        ),
+    ]);
+    Value::Map(vec![
+        (text("effects"), Value::Array(vec![])),
+        (text("pureFunctions"), Value::Array(vec![helper])),
+    ])
+}
+
+/// Imported helpers have no shared-read rule, so a module under the schedule
+/// is refused when it imports one, called or not, as the runtime refuses it
+/// (`edict_pure::shared_reads::admit_helpers`). The copying route admits the
+/// same module, so the refusal is the schedule's.
+#[test]
+fn shared_schedule_refuses_an_unused_imported_helper() {
+    let exports = exports_with_unused_import();
+    // The copying cost of this module is (160_635, 7_514_044); see above.
+    let mut copying = copying(core(READS));
+    let budget = entry(
+        entry(entry(&mut copying, "intents"), "run"),
+        "coreEvaluationBudget",
+    );
+    *entry(budget, "maxSteps") = Value::Integer(160_635);
+    *entry(budget, "maxAllocatedBytes") = Value::Integer(7_514_044);
+    assert!(
+        validate(&copying, &exports, false, 0).is_ok(),
+        "the copying route refused the well-formed import"
+    );
+    assert!(
+        validate(&core(READS), &exports, false, 0).is_err(),
+        "the shared-read schedule admitted an imported helper"
+    );
+}

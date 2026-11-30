@@ -311,6 +311,12 @@ fn judged<'a>(
         shared_costs: shared_reads::Reachable::default(),
         identity,
     };
+    // Imported helpers have no shared-read rule, so the schedule refuses a
+    // module that imports one, called or not, exactly as the runtime does.
+    if proof.shared && proof.functions.values().any(|function| !function.source) {
+        trail.at(R::HelperInventory, &["exports", "pureFunctions"]);
+        return Err(());
+    }
     for name in proof.functions.keys().cloned().collect::<Vec<_>>() {
         let origin = helper_origin(core, exports, &name, proof.functions[&name].source);
         trail.at(

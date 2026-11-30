@@ -2007,7 +2007,7 @@ Every Echo party, and the compiler for its own representation, must check the wh
 - **D2. No input constraints.** `inputConstraints` is the empty array. Echo's read decoder keeps constraint predicates (`edict_read/decode.rs:137-143`), and the evaluator runs them before the body (`edict_read/evaluate.rs:62-66`). They are executable work outside the three priced events. The oracle refuses them (oracle `package/translate.rs:149-151`), and the domain is not widened to admit them.
 - **D3. One node-atom read.** `steps` has exactly one entry: a read step whose `targetIntrinsic` is `echo.dpo@1.node-atom-read`, bound to a `Bytes` type with `max` = `M`. Echo's existing read decoder already limits that type to `Bytes { min: 0, max }` with `1 ≤ max ≤ 67,108,864` (`edict_read/instructions.rs:131-137`); D3 inherits that limit, and it is not an additional check. The retained `M` of 1,048,576 is inside it.
 - **D4. One equality requirement.** `requirements` has exactly one entry. Its predicate is a `compare` with `op` `==`, and its `onFailure` is `terminal` with an empty payload.
-- **D5. Operand forms.** Each operand of the comparison is either the read step's binding or one projected field of the input. The comparison names the read step's binding in at least one operand. The read's own input is one projected field of the input (oracle `package/translate.rs:348-370`). Any other expression is refused, including a constant.
+- **D5. Operand forms.** Each operand of the comparison is either the read step's binding or one projected field of the input. The comparison names the read step's binding in at least one operand. The read's own input is one projected field of the input. Any other expression is refused, including a constant, and including a local naming any step other than the read. This is stricter than the oracle's operand lookup; see the cross-check below.
 - **D6. Order.** `executionOrder` has exactly two entries, the read step first and then the requirement. Completeness alone would not fix this order when both operands are input projections, and the overflow locations of Table 53 assume it.
 - **D7. Result and basis.** `result` is the read step's binding. `basis` is a nonempty chain of field projections over the input (oracle `package/translate.rs:108-111`, `:375-398`).
 - **D8. No graph reads.** The lowering configuration has no `graphReads`; C006 installation rule 4 already refuses one.
@@ -2057,28 +2057,30 @@ This gives 27 expression forms, all 27 dispatched by the evaluator; four predica
 
 _Table 52a. Every executable form of the bounded-read evaluator. Each form is either priced, unpriced by a tariff rule, or excluded by a named check. No form was found that is neither. Input constraints, found in the second council round, are closed by D2; the `Fold` helper path, found in review, is an excluded expression form._
 
-**Cross-check with the oracle's translator.** Read from its source (oracle `package/translate.rs`, line given), the translator **accepts** only:
+**Cross-check with the oracle's translator.** This describes what the translator's checks accept, read from its source (oracle `package/translate.rs`, lines given). It establishes acceptance by the translator, not admission of the resulting plan by the oracle or its execution. The translator checks:
 
-- an envelope of exactly its ten fields (`:87`, through `package/artifact.rs:18-28`) with the read schema and kind (`:88-93`);
-- the `edict.core/v1` Core and an ordered `echo.span-ir/v2` target IR (`:99-101`) with exactly one intent, named as the program (`:141-146`), of exactly its eight fields (`:147`), with the read-only profile (`:148`) and empty `inputConstraints` (`:149-151`);
-- an `executionOrder` of text entries, each one step or one requirement, none twice, together equal in number to the steps and requirements (`:172-187`, `:216-234`). Any number of reads and requirements passes this check;
-- read steps of exactly seven fields, with the `echo.dpo@1.node-atom-read` intrinsic, a type of exactly `{kind: "Bytes", max}` with any unsigned `max`, four obstruction arms each a call without arguments, and a binding not bound before (`:237-293`);
-- requirements that are terminal, with an empty payload and a `compare` predicate with `op` `==` (`:297-323`);
-- operands, for a read's input and for each side of a comparison (`:256`, `:324-327`), that are either:
-    - a projection of exactly one input field (`:360-361`); or
-    - a local whose name equals the name of any plan step already translated (`:350-358`). Those names are the read bindings (`:285-291`) and the `<id>/predicate` name each translated requirement gives its comparison (`:328-334`). So an operand may name an earlier requirement's comparison; the error text "is not an earlier read" overstates the check;
-- a result that is a read binding (`:188-198`);
-- a basis that is a nonempty chain of input-field projections (`:107-111`, `:375-398`);
-- a configuration of exactly its four fields with the read kind (`:400-430`).
+- **Envelope.** Exactly its ten fields, through `record` (`:87`; `package/artifact.rs:18-28`), with the read schema and kind (`:88-93`).
+- **Artifacts.** An `edict.core/v1` Core and an ordered `echo.span-ir/v2` target IR (`:99-101`). The target IR has one intent, named as the program (`:141-146`), with exactly its eight fields (`:147`), the read-only profile (`:148`) and an empty `inputConstraints` (`:149-151`: `if !array(intent, "inputConstraints")?.is_empty()`).
+- **Order.** Each `executionOrder` entry is text and names one step or one requirement, and no entry is ordered twice (`:172-178`, `:216-234`). The number of entries equals the number of steps plus requirements (`:180-187`). The check does not limit how many reads or requirements there are.
+- **Read steps.** Exactly seven fields; the intrinsic `echo.dpo@1.node-atom-read`; a binding type of exactly `kind` and `max`, with `kind` `Bytes` and `max` any unsigned integer (`:237-275`); four obstruction arms, each a call without arguments (`:257-270`); and a binding name not used by an earlier plan step (`:282-284`).
+- **Requirements.** A terminal failure with an empty payload, and a predicate of `kind` `compare` and `op` `==` (`:297-323`).
+- **Operands.** Each operand of a read's input or of a comparison (`:256`, `:324-327`) goes through one lookup (`:350-362`):
+    - An expression that projects input fields must project exactly one (`:360-361`).
+    - Otherwise it must be a local, and `self.plan_steps.iter().any(|s| s.name == id)` must hold (`:354`): its name must equal the name of some plan step already translated, whatever that step is.
+    - Names are not required to be nonempty or to denote a value; `text` accepts any text (`package/artifact.rs:55-60`).
+    - The names in `plan_steps` include, for example, read bindings (`:285-291`), the `<id>/predicate` name each requirement gives its comparison (`:328-334`), and the empty name each guard is given (`:335-339`, `name: String::new()`). A local named `""` in a later requirement therefore passes the lookup by matching an earlier guard. The error text "is not an earlier read" (`:357`) describes the intent, not the check.
+- **Result.** It must be a read binding (`:188-198`).
+- **Basis.** It must be a nonempty chain of input-field projections (`:107-111`, `:375-398`).
+- **Configuration.** Exactly its four fields, with the read kind (`:400-430`).
 
-It refuses everything else it reads. It does not read the Core body, the helpers, the result projection or the other embedded artifacts; the pin binds those (`:67-78`).
+The translator does not read the Core body, the helpers, the result projection or the other embedded artifacts; per its documentation the pin binds those (`:67-78`).
 
 Against that, Echo's domain:
 
 - **Bound fields.** The current translator rejects the new bound fields; see [the oracle's reader](#what-changes-with-the-format).
 - **Shape.** D3 and D4 refuse what `Body::ordered` allows: several reads and requirements.
-- **Order.** D6 requires the read first. Within one read and one requirement, the oracle accepts the requirement first when neither operand is a local, since no plan step precedes it.
-- **Read operand.** D5 requires the comparison to name the read's binding, and forbids naming a comparison result. The oracle accepts a comparison of two input projections.
+- **Order.** D6 requires the read first. With one read and one requirement ordered requirement-first, no plan step precedes the comparison, so the lookup at `:354` passes only operands that project an input field; the translator accepts such a requirement.
+- **Read operand.** D5 accepts a local only if it names the read's binding, and requires one operand to do so. The translator's lookup accepts any earlier plan-step name, and accepts a comparison of two input projections.
 - **Size of `M`.** The inherited decoder limit `M ≤ 67,108,864` has no counterpart in the oracle.
 
 After the specified reader update, and within the one-read, one-requirement shape, D5 and D6 impose additional restrictions on the oracle's accepted forms. No narrowing of the oracle is required.

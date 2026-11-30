@@ -2718,11 +2718,17 @@ vectors before it emits anything). It lives outside `warp-core` and shares no
 code with it; each expected value's source is recorded in the vector file.
 Phase 2 adds the warp-core test `bridge_encodings_match_independent_vectors`
 (planned), which reads the committed vector file and requires each
-production encoder to reproduce each value of the one current format that
-issue #1037 settles. Values that show a second version beside it (the `:v1` batch
-digests, receipt digest version 4) and the framing-only `EOACT004` variants
-are not encoder targets: the framing-only records are checked for framing
-alone. The vectors pin layouts the owner
+production encoder to reproduce each kind-A value (the vectors README
+classifies every vector as a valid instance, A, or framing only, B) of the
+one current format that issue #1037 settles. Values that show a second
+version beside it (the `:v1` batch digests, receipt digest version 4) are not
+encoder targets. Kind-B vectors, which include `EPRV0004_record` (its
+`EPRV0003` payload is a placeholder the existing decoder refuses), the
+obstructed and conflict `EOACT004` records and bridge rows K and L, are
+checked for layout alone, never as valid records in an encoder or recovery
+test. The committed example's `steps` and `allocated_bytes` include declared
+program-expression charges, because the proposal fixes no program text; its
+`read_bytes` and `write_bytes` are computed from the charging rules. The vectors pin layouts the owner
 has not yet approved; any layout change in revision regenerates them.
 
 **The eight accepted witnesses.**

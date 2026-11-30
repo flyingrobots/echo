@@ -35,42 +35,59 @@ python3 -I docs/architecture/authored-operation-effects-vectors/generate_bridge_
   | cmp - docs/architecture/authored-operation-effects-vectors/bridge-vectors.json
 ```
 
-## Coverage
+## Validity
 
-The vectors cover these new encodings:
+Each vector is one of two kinds:
 
-- the synthetic receipt scope and its `scope_hash`;
-- the node, atom, portal and edge value digests;
-- `SlotRow`, `ReadRow`, `EdgePairRow` and `EffectRow`;
-- the read-set digest, including the empty set, and the target-set and
-  write-set digests;
-- the `EBPRP001` proposal image and the proposal identity;
-- `authored_id` and `result_identity`;
-- `OutcomeRow`, and a `BridgeEntryRow` for `NotBridge` and for failure-matrix
-  rows D, G, K, L, N and O;
-- the 152-byte decision coordinate, and `EOACT004` in its committed,
-  obstructed and conflict variants. Only the committed variant is a valid
-  retained outcome. The obstructed and conflict variants check framing only:
-  they reuse the committed Tick's coordinate, whose receipt binds the committed
-  row, so recovery would refuse them against that receipt;
-- the committed example's basis: `a` is a mutable node whose atom the
-  proposal replaces; its outgoing bucket of `edge_type` is witnessed empty;
-  `c` exists. The proposal's `EnsureEdge a -> c` carries the slot edge id
-  `slot_edge_id(root_warp, a, edge_type)`, so it creates the edge without an
-  alias, and the write set is the atom, the edge and the range
-  `(a, edge_type)`. The separate `edge_pair_row` vector checks the
-  `EdgePairRow` encoding only; no read set in this file uses it;
-- the `EPRV0004` record, the receipt digest version 5 preimage and digest;
-- the `:v2` rewrites and composition digests, both for a mixed Tick and for a
-  bridge Tick in which only the fixed member applied.
+- **A, valid instance.** A conforming encoder or evaluator produces these
+  bytes from the stated inputs. Every field is either computed from a rule
+  the generator implements, or is an opaque identity input (a 32-byte id or
+  digest whose preimage is outside this file, such as an invocation digest
+  or a patch digest). Declared inputs that no rule fixes are named below.
+- **B, framing only.** The bytes check a layout, but they are not a valid
+  instance, and no encoder or recovery test may treat them as one.
 
-They also cover these existing recipes:
+| Vector                                                                           | Kind | Rules checked, or why it is framing only                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `synthetic_scope_node_key`, `synthetic_scope_hash`                               | A    | Decision 1 scope; `scope_hash` as `engine_impl.rs` (BLAKE3 over rule id, warp id, local id)                                                                                                                                                                                                 |
+| `value_digest_{node,atom,portal,edge}`                                           | A    | value-digest domains and fields of Evidence                                                                                                                                                                                                                                                 |
+| `edge_pair_row`                                                                  | A    | `EdgePairRow` layout (64 bytes); an encoding check, used by no read set                                                                                                                                                                                                                     |
+| `read_row_0` to `read_row_2`                                                     | A    | `ReadRow` layout and sort order; the reads a range read and an atom read record (`edict_effects.rs` range read, `node_reads.rs` `record_atom`); an empty range is a range entry with count zero                                                                                             |
+| `read_set_digest`, `read_set_digest_empty`                                       | A    | read-set domain, counts and row order                                                                                                                                                                                                                                                       |
+| `effect_row_0`, `effect_row_1`                                                   | A    | `EffectRow` layout; the `ReplaceAtom` expected value digest; the edge id is `slot_edge_id` for a mutable source (`content_address_v1.rs:155`)                                                                                                                                               |
+| `proposal_image_EBPRP001`, `proposal_identity`                                   | A    | header layout; `read_bytes` and `write_bytes` computed from the charging rules; `steps` and `allocated_bytes` are the rule-derived charges plus the declared program-expression inputs; identity domain                                                                                     |
+| `target_set_digest`, `write_set_digest`                                          | A    | target-set and write-set rules, the identity law (no alias, slot edge id) and the footprint of a creating `EnsureEdge`                                                                                                                                                                      |
+| `authored_id`, `result_identity`                                                 | A    | their domains and fields                                                                                                                                                                                                                                                                    |
+| `bridge_entry_row_not_bridge`, `bridge_entry_row_D_basis_changed`                | A    | `BridgeEntryRow` layout; a whole-frontier `BasisChanged` records the empty read set and zero budget                                                                                                                                                                                         |
+| `bridge_entry_row_G_authored`                                                    | A    | `NoProposal` posture; evaluation-only charges of the same reads without emissions                                                                                                                                                                                                           |
+| `bridge_entry_row_N_conflict`, `bridge_entry_row_O_committed`                    | A    | `Proposed`, `Derived`; evaluation plus the declared validation charges; `committed_patch` is an opaque patch digest                                                                                                                                                                         |
+| `bridge_entry_row_K_dangling_reference`, `bridge_entry_row_L_footprint_mismatch` | B    | they reuse the committed proposal's identity and basis, and a deterministic validation cannot both refuse and commit one proposal at one basis                                                                                                                                              |
+| `outcome_row_*`                                                                  | A    | `OutcomeRow` layout; outcome, code and authored id only                                                                                                                                                                                                                                     |
+| `receipt_digest_v4_same_entries`                                                 | A    | `receipt.rs` digest recipe, version 4; the fixed entry's `scope_hash` is computed. It is the side-by-side version, which the version policy governs                                                                                                                                         |
+| `EPRV0004_record`                                                                | B    | the `EPRV0003` payload is a placeholder, not an encoded provenance entry; the existing decoder refuses it at the event tag (`provenance_codec.rs:163`). A valid payload needs a tick receipt, patch and state hashes consistent with receipt version 5, which the proposal does not specify |
+| `receipt_digest_v5_preimage`, `receipt_digest_v5`                                | A    | the version-4 preimage, then the bridge table and the result blob                                                                                                                                                                                                                           |
+| `decision_coordinate`                                                            | A    | the 152-byte layout of `retain_action_decision_coordinate_v1`, binding `receipt_digest_v5`                                                                                                                                                                                                  |
+| `EOACT004_committed`                                                             | A    | `EOACT004` layout; its row equals the receipt-bound row at its coordinate                                                                                                                                                                                                                   |
+| `EOACT004_obstructed_dangling_reference`, `EOACT004_conflict`                    | B    | they reuse the committed Tick's coordinate, whose receipt binds the committed row                                                                                                                                                                                                           |
+| `rewrites_v1_fixed_only`, `composition_v1_fixed_only`                            | A    | the `:v1` recipes of `echo_operation.rs`; the fixed tuple and the composite patch are opaque inputs. Side-by-side version                                                                                                                                                                   |
+| `rewrites_v2_*`, `composition_v2_*`                                              | A    | Decision 3's `:v2` recipes; each Tick has its own opaque composite patch digest                                                                                                                                                                                                             |
 
-- the `:v1` rewrites and composition digests of a fixed-only Tick;
-- receipt digest version 4 over the same entries.
+Declared inputs that no rule fixes, in the generator:
 
-Both are re-implemented here from the recipes in `warp-core` at `53c78e8a`,
-so the generator can show that a fixed-only Tick keeps its bytes.
+- `PROGRAM_EXPRESSION_STEPS` and `PROGRAM_EXPRESSION_ALLOCATED`. These are the
+  charges of the program's own expressions (bindings, addresses, the result
+  value), which depend on program text that the proposal does not fix. The
+  generator adds them to the rule-derived charges: three witnessed reads, the
+  copied atom value, and two emissions (`write_bytes` 73 + 128 = 201,
+  `mutations.rs:127`; 280 allocated bytes per emission, `frame.rs:70`).
+- `VALIDATION_STEPS` and `VALIDATION_READ_BYTES`. These depend on derivation
+  order and on which slots evaluation already witnessed.
+
+The committed example's basis: `a` is a mutable node whose atom the proposal
+replaces. Its outgoing bucket of `edge_type` is witnessed empty, and `c`
+exists. The proposal's `EnsureEdge a -> c` carries the slot edge id
+`slot_edge_id(root_warp, a, edge_type)`, so it creates the edge without an
+alias. The write set is the atom, the edge and the range `(a, edge_type)`.
 
 Some encodings are out of scope:
 
@@ -80,11 +97,12 @@ Some encodings are out of scope:
 - Content-address ids, package, program and profile identities, and the
   application-basis value identity already exist and keep their own vectors
   (for example `crates/warp-core/tests/fixtures/content-address-v1/`).
-- The `EPRV0003` payload inside `EPRV0004` is an opaque input that phase 2
-  copies byte for byte.
 
 ## Status
 
 The planned warp-core test `bridge_encodings_match_independent_vectors` will
-compare the production encoders against the values of this file that belong to the one current format settled by #1037. The side-by-side `:v1` and receipt-version-4 values are not encoder targets, and the framing-only `EOACT004` variants are checked for framing alone. That test does not exist
-yet. No production encoder has been checked against these vectors.
+compare the production encoders against the kind-A values of this file that
+belong to the one current format settled by #1037. Kind-B vectors are layout
+checks only. The side-by-side `:v1` and receipt-version-4 values are not
+encoder targets. That test does not exist yet. No production encoder has been
+checked against these vectors.

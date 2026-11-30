@@ -182,13 +182,60 @@ def value_vectors(v: Vectors, warp: bytes, ids: dict[str, bytes], atom: bytes) -
     return out
 
 
+# Charges of the committed example, derived from warp-core's charging rules (line numbers at 25769c02).
+# Session meter (edict_effects.rs `charge`, :331-357) carries read_bytes and write_bytes; the frame's
+# shared meter carries steps and allocated_bytes (frame.rs `consumed`/`allocated_bytes`, :549-561).
+OBSERVATION_STORAGE_BYTES = 128  # edict_effects.rs:71
+VALUE_CELL_BYTES = 64  # edict_pure/evaluate.rs:12
+EMISSION_ALLOCATION = 280  # frame.rs:70, `candidate.allocate(280)` per successful emission
+# The program's own expression evaluation (bindings, addresses, the result value) charges steps and
+# allocation that depend on its text, which the proposal does not fix. They are declared inputs here,
+# added to the rule-derived charges; they are the only unchecked part of these costs.
+PROGRAM_EXPRESSION_STEPS = 40
+PROGRAM_EXPRESSION_ALLOCATED = 1024
+# Validation charges (derive/context.rs `read` :113-160, `empty_bucket` :199-212) depend on derivation
+# order and on which slots evaluation already witnessed; declared inputs as well.
+VALIDATION_STEPS = 4
+VALIDATION_READ_BYTES = 256
+
+
+def read_charges(old_atom_len: int, bucket_len: int) -> dict[str, int]:
+    """The example's three witnessed reads: atom of `a` (with its node), then the range (a, edge_type)."""
+    steps = read = alloc = 0
+    # record_atom: node observation, node_reads.rs:105 charge(1, 64, OBSERVATION_STORAGE_BYTES)
+    steps, read, alloc = steps + 1, read + 64, alloc + OBSERVATION_STORAGE_BYTES
+    # record_atom: the atom, node_reads.rs:117-130 charge(1, 64 + payload, OBSERVATION_STORAGE_BYTES + payload)
+    steps, read, alloc = steps + 1, read + 64 + old_atom_len, alloc + OBSERVATION_STORAGE_BYTES + old_atom_len
+    # execution.rs:368-374: the copied value charges `count` steps and VALUE_CELL_BYTES + count allocation
+    steps, alloc = steps + old_atom_len, alloc + VALUE_CELL_BYTES + old_atom_len
+    # range read: edict_effects.rs:251 charge(1, 64, OBSERVATION_STORAGE_BYTES)
+    steps, read, alloc = steps + 1, read + 64, alloc + OBSERVATION_STORAGE_BYTES
+    # range read: edict_effects.rs:280-294 charge(count, 64 * count, 2 * EDGE_RECORD_STORAGE_BYTES * count + 128)
+    if bucket_len != 0:
+        raise ValueError("the example's witnessed bucket is empty")
+    steps, read, alloc = steps + 0, read + 0, alloc + OBSERVATION_STORAGE_BYTES
+    return {"steps": steps, "read_bytes": read, "write_bytes": 0, "allocated_bytes": alloc}
+
+
+def emission_charges(new_atom_lens: list[int], edges: int) -> dict[str, int]:
+    """mutations.rs:127-136 write bytes (atom effects 64 + len, edge effects 128); frame.rs:59-73 charges
+    one step and EMISSION_ALLOCATION per emission."""
+    count = len(new_atom_lens) + edges
+    write = sum(64 + n for n in new_atom_lens) + 128 * edges
+    return {"steps": count, "read_bytes": 0, "write_bytes": write, "allocated_bytes": EMISSION_ALLOCATION * count}
+
+
+def add_costs(*parts: dict[str, int]) -> dict[str, int]:
+    return {k: sum(part[k] for part in parts) for k in ("steps", "read_bytes", "write_bytes", "allocated_bytes")}
+
+
 def main() -> None:
     check_blake3()
     v = Vectors()
     names = ("root_warp", "invocation", "rule_id", "node_type", "atom_type", "edge_type", "a", "c", "edge",
              "basis", "submission", "ingress", "program", "worldline", "head", "commit", "fixed_prep",
-             "fixed_patch", "fixed_result", "fixed_basis", "fixed_footprint", "fixed_rule", "fixed_scope_hash",
-             "fixed_submission", "committed_patch", "other_edge", "b")
+             "fixed_patch", "fixed_result", "fixed_basis", "fixed_footprint", "fixed_rule",
+             "fixed_submission", "committed_patch", "mixed_tick_patch", "fixed_only_tick_patch", "other_edge", "b")
     ids = {name: label_id(name) for name in names}
     w = ids["root_warp"]
     # `a` is a mutable node, so an edge from it carries the slot id (content_address_v1::slot_edge_id).
@@ -220,9 +267,17 @@ def main() -> None:
     for index, row in enumerate(effects):
         v.add(f"effect_row_{index}", {}, row, SRC_DOC)
     blob = pad8(atom) + result
-    header = (ids["rule_id"] + ids["invocation"] + ids["basis"] + read_set + u64(7) + u64(352) + u64(192) + u64(48)
+    program = {"steps": PROGRAM_EXPRESSION_STEPS, "read_bytes": 0, "write_bytes": 0,
+               "allocated_bytes": PROGRAM_EXPRESSION_ALLOCATED}
+    reads_cost = read_charges(len(atom), 0)
+    evaluation = add_costs(reads_cost, emission_charges([len(atom)], 1), program)
+    authored_evaluation = add_costs(reads_cost, program)
+    header = (ids["rule_id"] + ids["invocation"] + ids["basis"] + read_set + u64(evaluation["steps"])
+              + u64(evaluation["read_bytes"]) + u64(evaluation["write_bytes"]) + u64(evaluation["allocated_bytes"])
               + rng(len(pad8(atom)), len(result)) + u64(len(effects)) + u64(len(blob)))
-    image = v.add("proposal_image_EBPRP001", {"costs": "steps 7, read 352, write 192, allocated 48"},
+    image = v.add("proposal_image_EBPRP001", {"costs": ", ".join(f"{k} {n}" for k, n in evaluation.items()),
+                                              "declared_program_expression_steps": str(PROGRAM_EXPRESSION_STEPS),
+                                              "declared_program_expression_allocated": str(PROGRAM_EXPRESSION_ALLOCATED)},
                   b"EBPRP001" + sized(header, 192) + b"".join(effects) + blob, SRC_DOC)
     proposal = v.add("proposal_identity", {}, blake3(b"echo.bridge.effect-proposal.v1\0" + image), SRC_DOC,
                      digest=True)
@@ -241,7 +296,8 @@ def main() -> None:
                       SRC_DOC, digest=True)
     emit_rows_and_records(v, ids, {"scope_h": scope_h, "proposal": proposal, "target_set": target_set,
                                    "write_set": write_set, "read_set": read_set, "authored": authored,
-                                   "result_id": result_id, "result": result})
+                                   "result_id": result_id, "result": result},
+                          evaluation, authored_evaluation)
     inputs = {"rule": "each named input is BLAKE3 over 'bridge-vector-input:' and its name, except edge, which is "
                       "slot_edge_id(root_warp, a, edge_type) because a is a mutable node",
               "values": {name: hx(value) for name, value in ids.items()}}
@@ -251,14 +307,17 @@ def main() -> None:
     sys.stdout.write("\n")
 
 
-def emit_rows_and_records(v: Vectors, ids: dict[str, bytes], ctx: dict[str, object]) -> None:
+def emit_rows_and_records(v: Vectors, ids: dict[str, bytes], ctx: dict[str, object],
+                          evaluation: dict[str, int], authored_evaluation: dict[str, int]) -> None:
     """BridgeEntryRow per posture, OutcomeRow, EOACT004, EPRV0004, receipt v4/v5 and batch digests."""
     def b(name: str) -> bytes:
         value = ctx[name]
         if not isinstance(value, bytes):
             raise TypeError(name)
         return value
-    cost = {"steps": 9, "read_bytes": 512, "write_bytes": 192, "allocated_bytes": 48}
+    # Receipt rows carry evaluation plus validation charges, with allocated_bytes from evaluation alone (doc :1449).
+    validation = {"steps": VALIDATION_STEPS, "read_bytes": VALIDATION_READ_BYTES, "write_bytes": 0, "allocated_bytes": 0}
+    cost = add_costs(evaluation, validation)
     proposed = {"posture": 2, "proposal_id": b("proposal"), "target_set": b("target_set"),
                 "read_set": b("read_set"), **cost}
     derived = {**proposed, "patch": 1, "write_set": b("write_set"), "patch_digest": ids["committed_patch"]}
@@ -266,13 +325,16 @@ def emit_rows_and_records(v: Vectors, ids: dict[str, bytes], ctx: dict[str, obje
         "D_basis_changed": {"posture": 1, "outcome": 1, "code": 0,
                             "read_set": read_set_digest([], [])},
         "G_authored": {"posture": 1, "outcome": 2, "authored_id": b("authored"), "read_set": b("read_set"),
-                       **cost},
+                       **authored_evaluation},
         "K_dangling_reference": {**proposed, "outcome": 1, "code": 10},
         "L_footprint_mismatch": {**derived, "outcome": 1, "code": 11},
         "N_conflict": dict(derived),
         "O_committed": {**derived, "result_identity": b("result_id"), "result": rng(0, len(b("result")))},
     }
-    built = {name: v.add(f"bridge_entry_row_{name}", {}, bridge_row(fields), SRC_DOC)
+    layout_only = {"note": "framing only: shares the committed proposal's identity, basis and evidence, which a "
+                           "deterministic validation cannot both refuse and commit; checks this posture's layout"}
+    notes = {"K_dangling_reference": layout_only, "L_footprint_mismatch": layout_only}
+    built = {name: v.add(f"bridge_entry_row_{name}", notes.get(name, {}), bridge_row(fields), SRC_DOC)
              for name, fields in rows.items()}
     not_bridge = v.add("bridge_entry_row_not_bridge", {}, bridge_row({}), SRC_DOC)
     outcome_for = {name: outcome_row(f.get("outcome", 0), f.get("code", 0), f.get("authored_id", Z32))
@@ -310,7 +372,9 @@ def emit_tick(v: Vectors, ids: dict[str, bytes], scope_h: bytes, fixed_row: byte
     """A two-entry bridge Tick: entry 0 a fixed applied Action, entry 1 a committed bridge Action."""
     w = ids["root_warp"]
     fixed_scope = w + ids["a"]
-    entries = [(ids["fixed_rule"], ids["fixed_scope_hash"], fixed_scope, 1),
+    # scope_hash(rule_id, scope) as engine_impl.rs scope_hash: BLAKE3 over rule id, warp id, local id.
+    fixed_scope_hash = blake3(ids["fixed_rule"] + fixed_scope)
+    entries = [(ids["fixed_rule"], fixed_scope_hash, fixed_scope, 1),
                (ids["rule_id"], scope_h, w + ids["invocation"], 1)]
     attribution = sorted([(ids["fixed_submission"], [0]), (ids["submission"], [1])])
     v4 = receipt_preimage(4, entries, attribution)
@@ -321,7 +385,9 @@ def emit_tick(v: Vectors, ids: dict[str, bytes], scope_h: bytes, fixed_row: byte
     eprv0003_payload = label_id("eprv0003-payload") + b"opaque-EPRV0003-payload"
     record = pad8(b"EPRV0004" + eprv0003_payload) + table + lp(blob)
     v.add("EPRV0004_record", {"eprv0003_payload_hex": hx(eprv0003_payload),
-                              "note": "the EPRV0003 payload is an opaque input; phase 2 copies it byte for byte"},
+                              "note": "framing only: the EPRV0003 payload is a placeholder, not an encoded "
+                                      "provenance entry, so the existing decoder refuses it "
+                                      "(provenance_codec.rs:163); this checks the EPRV0004 wrapper layout"},
           record, SRC_DOC)
     v5 = receipt_preimage(5, entries, attribution) + table + lp(blob)
     v.add("receipt_digest_v5_preimage", {}, v5, SRC_DOC + "; v4 part per " + SRC_RECEIPT)
@@ -332,10 +398,13 @@ def emit_batch_digests(v: Vectors, ids: dict[str, bytes], proposal: bytes, resul
                        write_set: bytes) -> None:
     fixed = [ids["fixed_prep"], ids["fixed_patch"], ids["fixed_result"], ids["fixed_basis"], ids["fixed_footprint"]]
     bridge = [proposal, ids["committed_patch"], result_id, ids["basis"], write_set]
-    patch = ids["committed_patch"]
+    # Composite patch digests are opaque inputs, one per Tick: the mixed Tick's composite patch is not the
+    # bridge member's candidate patch, and a Tick in which the bridge member did not apply has neither.
+    patch = ids["mixed_tick_patch"]
+    fixed_only_patch = ids["fixed_only_tick_patch"]
     v.add("rewrites_v1_fixed_only", {}, blake3(b"echo:operation-action-batch-rewrites:v1\0" + u64(1) + fixed[0]),
           SRC_V1, digest=True)
-    v.add("composition_v1_fixed_only", {}, blake3(b"echo:operation-action-batch-composition:v1\0" + patch + u64(1)
+    v.add("composition_v1_fixed_only", {}, blake3(b"echo:operation-action-batch-composition:v1\0" + fixed_only_patch + u64(1)
                                                   + b"".join(fixed)), SRC_V1, digest=True)
     v.add("rewrites_v2_mixed", {}, blake3(b"echo:operation-action-batch-rewrites:v2\0" + u64(2) + u8(1) + fixed[0]
                                           + u8(2) + bridge[0]), SRC_DOC, digest=True)
@@ -345,7 +414,7 @@ def emit_batch_digests(v: Vectors, ids: dict[str, bytes], proposal: bytes, resul
     v.add("rewrites_v2_bridge_tick_fixed_member_only", {"note": "bridge obstructed; only the fixed member applied"},
           blake3(b"echo:operation-action-batch-rewrites:v2\0" + u64(1) + u8(1) + fixed[0]), SRC_DOC, digest=True)
     v.add("composition_v2_bridge_tick_fixed_member_only", {},
-          blake3(b"echo:operation-action-batch-composition:v2\0" + patch + u64(1) + u8(1) + b"".join(fixed)),
+          blake3(b"echo:operation-action-batch-composition:v2\0" + fixed_only_patch + u64(1) + u8(1) + b"".join(fixed)),
           SRC_DOC, digest=True)
 
 

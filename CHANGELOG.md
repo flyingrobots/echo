@@ -13,8 +13,9 @@
   and in the decision record. It states, for an Action batch commit with effects and
   without, what happens to the state root, parent, frontier position, tick
   sequence and durable record, for every kind of Tick outcome, beside what
-  Echo does today; that a Tick with no committed candidate does not advance
-  the head; how outcomes get distinct identities across and within commits;
+  Echo does today; that a Tick with no committed candidate, whether its
+  candidates were refused or failed in the language, does not advance the
+  head and records its terminal results; how outcomes get distinct identities across and within commits;
   and when an intent naming the old parent is stale.
   Documentation only.
 - The retained Ambyte bounded-read package is pinned by full identity in

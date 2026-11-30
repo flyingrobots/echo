@@ -1984,8 +1984,8 @@ Section B4 says "Old records continue to replay under their recorded versions." 
 
 **Owed work:**
 
-1. The oracle-reader update of [What changes with the format](#what-changes-with-the-format): flyingrobots/amblicit#376, blocked by flyingrobots/amblicit#359 and flyingrobots/echo#1052, and a prerequisite of the W9 witness flyingrobots/echo#1056.
-2. flyingrobots/amblicit#359 must emit the field without a new target profile version; its text was corrected to cite this ruling, and the compiler does not emit the field yet. The target IR must gain `semanticBound` in its one current schema, changed together with Echo's published schema, lowerer, verifier, decoders and fixture (flyingrobots/echo#1052).
+1. The oracle-reader update of [What changes with the format](#what-changes-with-the-format): flyingrobots/amblicit#376 owns it. The W9 witness on the replacement package (flyingrobots/echo#1056) requires it.
+2. flyingrobots/amblicit#359 must emit the field without a new target profile version. The target IR must gain `semanticBound` in its one current schema, changed together with Echo's published schema, lowerer, verifier, decoders and fixture (flyingrobots/echo#1052).
 
 Code locators name `crates/` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, as C005 and C006 do; `git diff --stat 19e34593 5e670cfe -- crates/` prints nothing. Ambyte locators name `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48), with these short names:
 
@@ -2397,7 +2397,7 @@ The skip happens after step A: an invocation whose grant identity differs from t
 
 **The risk of the skip.** Silent pending work can wait indefinitely and hide a configuration error. Echo has no per-submission diagnostic for it: `echo_operation_action_admission_obstruction_v1` reports an admission error kind only for a refused submission (`trusted_runtime_host.rs:1118-1128`), and the scheduler posture counts pending Actions without a reason (`:1997-2000`). The implementing task must provide a diagnostic that reports, per pending submission, that it waits for a grant matching the installed policy.
 
-**Relation to the bounded-read host policy.** flyingrobots/echo#1090, in review and not part of this ruling's baseline, places an optional bounded-read host policy in the package admission policy: the host's five operational ceilings and the supported target identities. That host policy and the grant are two different things. The host policy governs installation (which targets are supported) and the host's operational ceilings; the grant is invocation authority (the read capability and the authorized aperture). The paired installer installs the grant beside the invocation admission policy, not inside the package admission policy that carries the host policy, and no field of the grant duplicates a field of that host policy.
+**Relation to the bounded-read host policy.** The bounded-read installation (flyingrobots/echo#1045) places an optional bounded-read host policy in the package admission policy: the host's five operational ceilings and the supported target identities. That host policy and the grant are two different things. The host policy governs installation (which targets are supported) and the host's operational ceilings; the grant is invocation authority (the read capability and the authorized aperture). The paired installer installs the grant beside the invocation admission policy, not inside the package admission policy that carries the host policy, and no field of the grant duplicates a field of that host policy.
 
 **Revocation is not provided.** Admitted evidence keeps the grant it was admitted under (see [Admission](#admission)), and replacing host policy does not revoke it. A requirement for immediate revocation would reopen this representation.
 

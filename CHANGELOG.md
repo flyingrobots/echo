@@ -7,10 +7,10 @@
 
 ### Added
 
-- A proposed contract for a commit's receipt identity (O11, #1041), as the
-  section "Commit receipt identity (O11)" of
+- The contract for a commit's receipt identity (O11, #1041; ruling C003), as
+  the section "Commit receipt identity (O11)" of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
-  not yet ruled. It states, for an Action batch commit with effects and
+  and in the decision record. It states, for an Action batch commit with effects and
   without, what happens to the state root, parent, frontier position, tick
   sequence and durable record, for every kind of Tick outcome, beside what
   Echo does today; that a Tick with no committed candidate does not advance

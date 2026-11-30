@@ -811,7 +811,13 @@ This section adds no "superseded in part by" link at the head of this document. 
 
 ## Commit receipt identity (O11)
 
-**Proposed; not ruled.** This section is the contract that flyingrobots/echo#1041 asks for, written under the recommended answers of round 2 of a Decisions Requested packet that the council has not yet ruled on. It refines O11 and changes no adopted decision.
+**Ruled 2026-11-30.** This section is ruling C003 of 2026-11-30, made for flyingrobots/echo#1041. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#commit-receipt-identity). It refines O11 and changes no adopted decision.
+
+**Not ruled, or reported for the owner:**
+
+1. Under this ruling an Action batch Tick in which only `FixedOperation` candidates are decided and all are refused stops advancing the parent. That changes visible behaviour of fixed operations, although it changes no adopted ruling (O4, O8 and C002's R2 stand). Counsel judged it settleable by the council; the owner may overrule it.
+2. Section 6.2 of the Ambyte specification says an aborted settlement records "no outcome", while it refuses the violating intent terminally as `RefusedViolation`. That contradiction is reported to the specification's maintainers and is not resolved here; where that refusal is recorded belongs to O13 (flyingrobots/echo#1042).
+3. Found, outside this task: strand settlement advances a frontier with no receipt bound into its commit identity (`settlement.rs:1381-1386`, `:1418`).
 
 **Sources.** Echo locators mean `crates/warp-core/src/<file>:<line>` at `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, found by static reading; no test was run for this section. The specification is [`docs/SPEC_ambyte-core-semantics-v0.md`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md) and the oracle is [`crates/ambyte-oracle`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle), both at `flyingrobots/amblicit` `f04228dfa8c2e2bd352e45bfb62376c62ae94d48`.
 
@@ -851,7 +857,7 @@ A Tick attempt that is a commit for the head and also refuses some candidates is
 
 ### Disposition matrix: Echo today
 
-Behaviour of the Action batch at `19e34593`. Rows marked **divergence** differ from Table 22.
+Behaviour of the Action batch at `19e34593`. Rows marked **divergence** differ from Table 22. **Echo at that commit diverges from the specification in the all-refused case:** it commits an empty patch and advances the parent and frontier. This contract rules the target (Table 22), not today's behaviour. flyingrobots/echo#1047 commits a bounded read through the Tick under this contract; the change that stops an all-refused Tick from committing and records its refusals without a commit (next subsection) is not owned by any task found.
 
 | Tick outcome on one head             | What Echo does                                                                                                                                                                                   | Locators                                                                                  |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
@@ -872,7 +878,7 @@ Overflow: Echo fails the pass and undoes it when the frontier tick or global tic
 A terminal refusal is an outcome and must be recorded even though the Tick attempt is not a commit. The required observable properties are:
 
 1. The parent identity and the frontier position are unchanged.
-2. The refusal is attributable to the Tick attempt that decided it: the head, the parent it was decided against, and the candidate's position in that attempt.
+2. The refusal is attributable to the Tick attempt that decided it: the head, the parent it was decided against, and the candidate's position in that attempt. Attribution distinguishes successive attempts against the same parent and binds each member position to its submission. Head, parent and member position alone are not a unique attempt identity.
 3. The intent's terminal state can be read back by the live host after the attempt, and a later Tick does not consider the intent again.
 
 Today the Action batch meets property 3 only by committing (Table 23). The admission obstructions recorded by `tick_once` are kept in an in-memory map as a pending posture and re-queued, not as terminal durable outcomes (`trusted_runtime_host.rs:2093-2112`, `:2008-2012`, `:1118-1128`). O10's violation refusal is not implemented in Echo. The encoding of the record, whether it lives in the `SchedulerTick` WAL transaction (`causal_wal.rs:324`) or beside it, and its recovery belong to the task that implements this contract and to G7. Any such record is a variant of the one current encoding of its structure (C002).
@@ -889,7 +895,7 @@ The no-commit rule therefore applies to every Action batch Tick on the head, wha
 
 **Within one commit.** Two occurrences can share invocation bytes and observation in one commit. Ingress identity hashes causal parents and an optional Continuum occurrence key as well as the bytes (`head_inbox.rs:957-990`). The public constructors `local_intent_with_causal_parents` and `continuum_occurred_intent` (`head_inbox.rs:364-395`) can wrap one invocation in envelopes with distinct ingress identities, and no submission check that refuses this for the Action kind was found (`coordinator.rs:3398-3480`). Under D3, two such candidates with overlapping declared keys cannot both be selected; with disjoint or empty keys both may be. Whether production Action admission reaches this case is not established; the test that would establish it submits one invocation under two occurrence keys and ticks once.
 
-The outcome identity of a committed candidate is therefore its receipt digest together with its decision coordinate: writer head, frontier tick after, global tick, commit identity, tick receipt digest and member index (`echo_operation.rs:7097-7104`). The tick receipt's attribution section names each candidate's submission and entry, and the tick receipt is bound into the commit identity (`echo_operation.rs:6898-6909`, `:7041-7042`). Echo attaches the decision coordinate to obstructed and conflicting outcomes but not to committed ones (`echo_operation.rs:7097-7132`); the implementing task attaches it to committed ones. No change to the per-candidate receipt digest is shown to be needed. Any change to an encoded structure follows C002's one-current-encoding rule.
+The outcome identity of a committed candidate is therefore its receipt digest together with its decision coordinate: writer head, frontier tick after, global tick, commit identity, tick receipt digest and member index (`echo_operation.rs:7097-7104`). The tick receipt's attribution section names each candidate's submission and entry, and the tick receipt is bound into the commit identity (`echo_operation.rs:6898-6909`, `:7041-7042`). Echo attaches the decision coordinate to obstructed and conflicting outcomes but not to committed ones (`echo_operation.rs:7097-7132`); the implementing task attaches it to committed ones. No change to the per-candidate receipt digest computation is shown to be needed, but attaching the coordinate changes the encoding of the committed outcome: the committed variant of the one current outcome structure gains the decision coordinate, for every kind at once, under C002's one-current-encoding rule (R4). Consumers that identify an occurrence keep the coordinate together with the receipt.
 
 ### Staleness after a commit
 
@@ -902,13 +908,15 @@ After a Tick attempt that is not a commit, the parent is unchanged and an intent
 
 ### Witnesses
 
-The implementing task (flyingrobots/echo#1047) can start from these failing tests, each through `TrustedRuntimeHost::tick_once`:
+The implementing tasks can start from these failing tests, each through `TrustedRuntimeHost::tick_once`:
 
-1. A committed candidate whose proposal has no effects: the state root after equals the root before; the commit identity is new and names the previous one as parent; the frontier tick is one higher; the tick receipt is bound into the commit identity.
-2. An Action batch Tick whose only candidate is refused: the parent and frontier tick are unchanged; the refusal can be read back as terminal; a later exact-basis intent naming that parent is not refused stale.
-3. The same as 2 with a `FixedOperation` candidate, then an exact-basis intent naming the same parent: not refused stale.
-4. After witness 1, an exact-basis intent naming the old parent is `RefusedStale`, and a `FixedOperation` whose dependencies were not written is still eligible.
-5. Boundary question for the first test: what `commit_scheduler_action_batch_to_state_v1` does with an empty candidate vector. The function accepts one (`echo_operation.rs:6860-6862` checks only the upper limit). The scheduler never passes one (`coordinator.rs:5757-5759`); the recovery caller's behaviour for it was not traced.
+1. A Tick in which at least one candidate is actually `Committed` and whose committed proposals have no effects: the state root after equals the root before; the commit identity is new and names the previous one as parent; the frontier tick is one higher; the Tick carries its pass's global tick; the tick receipt is bound into the commit identity.
+2. An Action batch Tick whose only candidate is refused: the parent and frontier tick are unchanged; the refusal can be read back as terminal. Tick again: the refused submission stays terminal and is not reconsidered, and a fresh submission naming the unchanged parent is eligible and not refused stale.
+3. The same as 2 with a `FixedOperation` candidate: parent and frontier unchanged, the fixed refusal terminal, and an exact-basis intent naming that parent then eligible. The existing witness of fixed terminal footprint conflict is kept separately.
+4. After witness 1, an exact-basis intent naming the old parent is `RefusedStale`. A `FixedOperation` with valid retained origin evidence, untouched dependencies and every other admission prerequisite is eligible; the witness asserts eligibility, not that it eventually commits.
+5. Two successive all-refused attempts against the same parent, each with member zero but different submissions: both terminal results stay separately attributable, and neither submission is reconsidered.
+6. Identical invocation bytes submitted under two distinct occurrence keys and ticked once. If both commit, their member indexes differ, each submission is attributed to its own entry, and a check of the attribution detects the two coordinates swapped.
+7. Separately from witness 1, the boundary of `commit_scheduler_action_batch_to_state_v1` for an empty candidate vector. The function accepts one (`echo_operation.rs:6860-6862` checks only the upper limit). The scheduler never passes one (`coordinator.rs:5757-5759`); the recovery caller's behaviour for it was not traced.
 
 ## Appendix A. Editorial changes
 

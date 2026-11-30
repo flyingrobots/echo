@@ -186,15 +186,15 @@ Not ruled, or for the owner: the fixture manifest's operational counters change 
 
 ## Compiler knowledge of the bounded-read kind
 
-**Proposed; not ruled.** The subsection [How the compiler knows the kind](one-admission-path.md#how-the-compiler-knows-the-kind-ruling-c012) of the design is a draft of ruling C012, for flyingrobots/echo#1097. It is a clarification of C008 and awaits independent counsel; its rule K2 corrects the literal text of C008's field rule, which the owner must confirm before adoption.
+**Proposed; not ruled.** The subsection [How the compiler knows the kind](one-admission-path.md#how-the-compiler-knows-the-kind-ruling-c012) of the design is a draft of ruling C012, for flyingrobots/echo#1097. It is a clarification of C008, changes none of its rules, and awaits independent counsel's second round.
 
-- **K1:** the compiler decides the kind from the target configuration it selected and digest-checked, with the lowerer's predicate (`echo.dpo@1`, `apiVersion` `echo.operation-lowering-configuration/v1`, `programKind` `compiler-produced-bounded-read/v1`). The lawpack author owns the input; it is carried in the lawpack's target configuration resource. No format or merge-order surface is added.
-- **K2:** the field is required only for the kind without `graphReads`, and refused in every other intent, including graph-read intents of the kind.
-- **K3:** intents not of the kind, and paths without a configuration, carry no field and never run the calculation.
-- **K4:** an intent of the kind whose calculation refuses fails lowering with `InvalidBound`; the field is never omitted.
-- **K5:** the lowerer judges disagreement; Echo's required provider-host check, with the real compiler, shows both sides classify alike.
+- **K1:** the compiler decides the kind from the target configuration it selected and digest-checked for the build, with the lowerer's predicate (`echo.dpo@1`, `apiVersion` `echo.operation-lowering-configuration/v1`, `programKind` `compiler-produced-bounded-read/v1`). The lawpack author owns the input. "No configuration" and "another kind" both give no field, and neither certifies that the program is not a bounded read; `graphReads` means presence of the key; a malformed configuration fails the build.
+- **K2:** the intents required to carry the field are those C008 requires it in. Under C008 as ruled that includes graph-read configurations, which the calculation refuses; this one sentence depends on the owner.
+- **K3:** other intents, and paths without a configuration, carry no field and never run the calculation; a configuration-free projection is not provider lowering.
+- **K4:** a required intent whose calculation refuses fails with `InvalidBound` and no artifact.
+- **K5:** the lowerer is the authority for a lowering disagreement; the verifier and installation keep their checks. Agreement is shown by Echo's required provider-host check for the tested compiler and provider pair only.
 
-Rejected: reading a declaration in a compiler-owned artifact (a second hand-kept fact and a new format surface); a kind-free compiler rule with the lowerer ignoring the field elsewhere (drops C008's presence check); the lowerer computing the bound (removes the independent per-package check, changes C008's producer); a selector declared by the target profile (reverses C010's order); a structural guess and omission on refusal (unsound). Not ruled, or for the owner: whether K2 is a clarification or an amendment; that C008 already makes bounded-read programs outside its domain unlowerable.
+Rejected: a declaration in a compiler-owned artifact (a second hand-kept fact and a new format surface); a kind-free compiler rule with the lowerer ignoring the field elsewhere (drops C008's presence check); the lowerer computing the bound (removes the independent per-package check, changes C008's producer); a selector declared by the target profile (reverses C010's order); a structural guess and omission on refusal (unsound). For the owner: how C008 applies to graph-read configurations of the kind.
 
 ## What changed in the Ambyte oracle
 

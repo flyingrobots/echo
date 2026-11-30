@@ -127,6 +127,20 @@ The section [Validation outcome matrix](one-admission-path.md#validation-outcome
 
 Not ruled, or reported for the owner: the fourth class as a refinement of O2; the changes to current `FixedOperation` behaviour; that M5 removes today's requeue of a refused submission when a package or admission policy is installed, and that no requirement to wait for a later installation was found, which is not proof that none exists; that the other answer to M6 would change the specification's settlement order; C002's open items 1 and 3; how key deferral meets fixed footprint conflict in a mixed batch; and section B4's sentence that conflicts with C001.
 
+## Bound U
+
+The section [The bound `U`: computation and carriage](one-admission-path.md#the-bound-u-computation-and-carriage) of the design is ruling C008 of 2026-11-30, for flyingrobots/echo#1051. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It refines O7 and C005 and changes no adopted decision:
+
+- **U1:** the compiler computes `U`; the lowerer, the verifier and installation recompute it. Installation compares the complete tagged value of the embedded `semanticBound` and the top-level `semantic_bound` with its own result. It is a boundary check, not an independent calculator. Equal sums do not prove that the translation preserved the charged events (C5); W9 makes that connection.
+- **U2:** domain checks D1 to D8, including empty `inputConstraints` and the read before the requirement, then an event-by-event checked `u64` sum under spec L2 and `ambyte-tariff/2`. The subreasons are `Overflow`, `MissingPrice` and `UnsupportedConstruct`. `U` = 1,048,584 for the retained program.
+- **U3:** the value `{tariff, units: u64}` carried as `semanticBound` in the target IR intent and `semantic_bound` at the top of the package, replacing `U_reference` and the fixture. The oracle's reader must be updated before W9 runs on the replacement package; it never uses the supplied bound as calculation input.
+- **U4:** a named refusal for each isolated mutation at each stage, with typed installation variants over closed enums.
+- **U5:** `U`, `B`, the five execution ceilings and `R` are distinct. `M` is a type bound, not a ceiling.
+- **U6:** the frozen provider refusal kinds are kept, with `echo.provider.semantic-bound-*` codes and distinct subjects.
+- **U7:** the one current target IR schema is replaced; no new target profile version.
+
+It also corrects C005's description without changing that ruling: the unreachable multiplication-overflow case of Table 26 now points to the overflow vectors, and refusals not yet implemented are worded as requirements. Not ruled, or for the owner: waiving the fixture-installation acceptance of flyingrobots/echo#1045; the authored `max_steps` of the replacement package; any new provider refusal kind (an ABI revision; none is introduced). Owed: the oracle-reader update, flyingrobots/amblicit#376 (a prerequisite of flyingrobots/echo#1056). flyingrobots/amblicit#359 now emits the field without a new target profile version.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

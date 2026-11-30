@@ -123,8 +123,9 @@ const LOWERER_SHARED_MINIMUMS: [(&str, u64, u64); 5] = [
 /// The runtime never charges more than the lowerer's bound: each
 /// program, given exactly the lowerer's shared minimum as its Core budget,
 /// runs its largest input here to the copying schedule's result. The read
-/// runs a 400,000-byte atom, the largest the frame's fixed step ceiling lets
-/// either schedule read.
+/// runs a 400,000-byte atom: a large sample, not the boundary. The copying
+/// schedule spends two steps a byte, so the frame's step ceiling stops a read
+/// near 524,000 bytes.
 #[test]
 fn effect_runs_never_exceed_the_lowerer_minimum() {
     for (name, steps, bytes) in LOWERER_SHARED_MINIMUMS {

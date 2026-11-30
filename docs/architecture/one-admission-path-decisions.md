@@ -1,0 +1,61 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0 -->
+<!-- © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots> -->
+
+# One Admission Path: Owner Decisions
+
+- **Status:** Accepted. **Not implemented.** No Echo code has changed.
+- **Decision date:** 2026-11-29
+- **Decides:** the fourteen decisions O1 to O14 in section B10 of
+  [Echo: one admission path into the tick](one-admission-path.md)
+- **Plan:** [flyingrobots/echo#1049](https://github.com/flyingrobots/echo/issues/1049)
+
+On 2026-11-29 the owner adopted the recommendation on every decision in Table 17 of the [design](one-admission-path.md#b10-decisions-requested), including O10 and O11, where the recommendation changes rules the Ambyte oracle had implemented. The owner's words: "we should take the editor's position on all of those decisions."
+
+Table 1 summarises each decision in one line. The adopted text is the Recommendation column of Table 17 in the design. The design holds the alternatives, the reasons and the evidence each one needs.
+
+**Supersession.** O10 supersedes Ambyte host ruling 5 of 2026-11-29 ("a violation is its own host outcome", which refused only the violating candidate). Table 8 of the [Ambyte specification](https://github.com/flyingrobots/amblicit/blob/a719599b/docs/SPEC_ambyte-core-semantics-v0.md) states the O10 rule and its dispositions.
+
+| ID  | Decision                                                                                                                                                                     |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| O1  | Native rules: adapt only the operations that still have a production need and can meet section B7; retire the rest. No permanent bypass                                      |
+| O2  | Validation outcomes: a per-code matrix classifying each check as language semantics, host obstruction or invariant failure; coverage is validated on failed observations too |
+| O3  | Key conflicts: deferral (D3) for the Ambyte profile; old records keep their terminal semantics under their own profile                                                       |
+| O4  | Dependency-scoped validity stays only for the legacy profiles that have it; the Ambyte profile checks exact basis                                                            |
+| O5  | Capacity is counted in semantic effect occurrences; patch limits stay separate resource controls                                                                             |
+| O6  | A first-class bounded-read program variant, with real addressing, unless a wrapper is shown to preserve events and identities                                                |
+| O7  | Keep the legacy vector budgets, and add an explicit scalar semantic budget for the Ambyte profile; operational guards never redefine the charge                              |
+| O8  | Keep tagged legacy results for fixed kinds; adopt Ambyte observations only with defined events, failures, prices and bounds                                                  |
+| O9  | Enforce one commit authority first; keep the delegating host façades unless removing one has a concrete benefit                                                              |
+| O10 | An unexplained invariant violation aborts the affected atomic settlement unit. Replaces Ambyte ruling 5's per-candidate refusal                                              |
+| O11 | Every commit is receipt-bearing and advances the named parent, including a commit with no effects                                                                            |
+| O12 | Keys: start with the smallest representation that covers node, attachment, edge, absence and range conflicts; never force a range into an unsound path spelling              |
+| O13 | Claim and test the actual transaction boundary; per-head settlement unless cross-head atomicity is required and implemented                                                  |
+| O14 | Capacity scan: skip a candidate that does not fit and consider later ones; state the liveness policy for permanently oversized proposals                                     |
+
+_Table 1. A one-line summary of each of the fourteen decisions adopted on 2026-11-29._
+
+## Qualified by the version policy
+
+Table 17 of the design keeps the adopted wording as the record of what the owner adopted, and Table 1 summarises it. Implementation follows the section [How this design reads under Echo's version policy](one-admission-path.md#how-this-design-reads-under-echos-version-policy), which applies Echo's one-current-version rule (`AGENTS.md`, "One Current Version") to the design.
+
+That section is ruling C001 of 2026-11-29. Claude made it under the owner's delegation, after two independent reviewers (agy and codex) agreed to its wording. The owner may overrule it. It has these effects on Table 1:
+
+- **O3:** the obligation that "old records keep their terminal semantics under their own profile" is removed. Echo's main crates keep no superseded semantics for old records. Whether the current fixed operations keep terminal conflict is decided in flyingrobots/echo#1037.
+- **O7:** the design's evidence list for O7 includes "historical replay". That item is removed. Replay of the current formats and semantics remains required.
+- **O4, O7 and O8:** "legacy" means the existing fixed operations as they run today, not an old version kept beside a new one.
+- **O9:** a delegating host façade may remain only as a distinct current surface, never as a compatibility wrapper or alias.
+
+## What changed in the Ambyte oracle
+
+O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.
+
+- **O10:** if a selected candidate reports a violation, the tick settles nothing. Every intent that reports a violation is refused terminally (`RefusedViolation`), whatever order the candidates completed in. Every other evaluated candidate is `Aborted`: it stays pending and keeps its observation. Test: `a_violation_aborts_the_whole_settlement`.
+- **O11:** a commit with no effects advances the parent and leaves the state unchanged, so an intent that names the old parent is then stale. Test: `commit_without_effects_advances_the_parent`.
+
+O5 and O14 confirm behaviour the oracle already had. The other decisions concern Echo only.
+
+The oracle defines "the affected settlement unit" as the whole tick, because the oracle has one head. O13 still has to say what that unit is in Echo. Under O10, a peer's language failure in an aborted settlement is not terminal: no outcome was recorded, so it is decided again in a later tick.
+
+## Not done
+
+No Echo code has changed. The identifiers O1 to O14 belong to this design; flyingrobots/echo#1037 reconciles them with Echo's existing ADRs and with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.

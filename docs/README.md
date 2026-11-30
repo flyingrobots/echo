@@ -22,6 +22,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 - [Sliced readings and copy-on-write strands](architecture/sliced-readings-and-copy-on-write-strands.md) (accepted design, not implemented)
 - [Authored operation effects](architecture/authored-operation-effects.md) (architecture accepted on merge of #889, detailed specification provisional, not implemented)
 - [Batched strict submission](architecture/batched-strict-submission.md)
+- [One admission path into the tick](architecture/one-admission-path.md) and its [owner decisions](architecture/one-admission-path-decisions.md) (accepted design, not implemented)
 - [Participant history as a braid](architecture/participant-history-as-a-braid.md) (accepted design, not implemented)
 - [Continuum transport](architecture/continuum-transport.md)
 - [Echo optics adapter notes](architecture/echo-optics-adapter-notes.md)

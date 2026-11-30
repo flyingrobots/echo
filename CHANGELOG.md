@@ -13,7 +13,9 @@
   and in the decision record: the `semantic_budget` invocation field, checked
   `U ≤ B` admission and its refusals, the classification of charge
   violations, admission refusals and interrupted execution, the meter
-  boundary that refuses the retained package until it is re-emitted, the
+  boundary that refuses the retained package under the shared evaluator's
+  meter at the pinned commit until a proved operational requirement fits the
+  effective ceilings, the
   interim `U_reference`, and recovery's equality checks. Documentation only.
 - The contract for the atomic and durable settlement unit (O13, #1042; ruling
   C004), as section B6a of

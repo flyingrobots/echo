@@ -7,6 +7,15 @@
 
 ### Added
 
+- Ruling C011 (#1094), a clarification of C006 rule 1 in
+  `docs/architecture/one-admission-path.md`: it requires every entry point
+  that runs a `compiler-produced-bounded-read/v1` program, the standalone
+  evaluator and the effect-frame read included, to apply the kind's one
+  meter, which #1079 implements. That meter must charge no step per byte at
+  node-atom or graph read delivery; at bytes equality the per-byte charge is
+  removed only for operand forms shown to allocate the operand's length and
+  retained otherwise. Today both entry points still use the shared meter and
+  take these charges. Documentation only; no code changes.
 - Ruling C010 (#1076): the merge order and interim pins for the
   `semantic_bound` format replacement, as the section "Format transition: merge
   order and interim pins" of

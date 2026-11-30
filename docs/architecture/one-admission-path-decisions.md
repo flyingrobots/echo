@@ -172,6 +172,18 @@ Not ruled, or for the owner:
 - green compiler CI is procedural, because the compiler's `main` requires no status checks;
 - the intentionally incomplete interval.
 
+## Bounded-read meter entry points
+
+The subsection [Which evaluators apply this kind's meter](one-admission-path.md#which-evaluators-apply-this-kinds-meter-ruling-c011) of the design is ruling C011 of 2026-11-30, for flyingrobots/echo#1094. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is a clarification of C006 rule 1, not an amendment, and changes no adopted decision or earlier ruling.
+
+- **E1:** the kind is fixed by the package bytes. Both existing entry points that run it (the standalone evaluator R6 and the effect-frame read) and the planned admitted evaluator must apply the kind's one meter; no caller may choose a meter. Today both existing entry points use the shared meter.
+- **E2:** the meter must charge no step per byte at node-atom read delivery and graph read delivery, where read bytes and allocation still bound the work per byte. At bytes equality, the per-byte equality charge is removed only for an operand-producing expression form shown, by enumeration, to allocate the operand's length, and is retained for any form where that cannot be established; the retained program's two operand forms are shown to allocate their lengths. A separate guard is a finite bound, not equivalent protection.
+- **E3:** the selection must be scoped to the read component and restored on success and on error; accumulated usage and `atomic_charges` must be kept and effective limits restored as `with_component` restores them. No panic-safety claim.
+- **E4:** recorded operational counters are regenerated from actual runs with provenance; arithmetic expectations are never written as measurements; historical measurements stay historical. The caller inventory covers the whole repository: no production settlement caller was found; the executable public compiler witness (`xtask/examples/source_functions_public_runtime.rs`), run by hand, replays measured counts and asserts relative step counts between programs, which the implementation must re-run.
+- **E5:** rule 1 scopes the meter by kind and rule 2 scopes admission to C005's domain; C006's summary "over C005's proof domain" describes the admission claim. Graph-read packages' step counts will change when the meter is implemented; they stay outside installation and admission.
+
+Not ruled, or for the owner: the fixture manifest's operational counters change and its fitted-line entry is removed when the meter is implemented; an unmerged local branch that pins the old counts becomes historical; nothing here establishes completion at the declared maximum, since `R` is unproved; the executable witness's relative step checks are known to survive only once it is run by hand.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

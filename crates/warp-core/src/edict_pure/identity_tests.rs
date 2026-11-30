@@ -682,7 +682,7 @@ fn digest_operands_outside_the_contract_refuse_or_do_not_parse() {
 /// operand's evaluation and validation, then the failing operand), as
 /// `identity::evaluate` on `main` at `ecde3487` does.
 #[test]
-fn a_failing_later_operand_is_charged_the_earlier_operands_validations() {
+fn a_failing_later_operand_is_charged_the_earlier_operands_validations() -> Result<(), Error> {
     use super::model::{Expr, IdentityIntrinsic};
     let intrinsic = IdentityIntrinsic::SlotEdgeId;
     let operands = vec![
@@ -694,10 +694,10 @@ fn a_failing_later_operand_is_charged_the_earlier_operands_validations() {
     let none = BTreeMap::new();
     let helpers = BTreeMap::new();
     let mut reference = Meter::new(limits(AMPLE.0, AMPLE.1));
-    reference.step(0).unwrap();
+    reference.step(0)?;
     for (operand, ty) in operands.iter().zip(&types).take(2) {
-        let value = expression(operand, &none, &helpers, &mut reference, 1).unwrap();
-        super::evaluate::validate(&value, ty, &mut reference, 2).unwrap();
+        let value = expression(operand, &none, &helpers, &mut reference, 1)?;
+        super::evaluate::validate(&value, ty, &mut reference, 2)?;
     }
     assert_eq!(
         expression(&operands[2], &none, &helpers, &mut reference, 1),
@@ -718,4 +718,5 @@ fn a_failing_later_operand_is_charged_the_earlier_operands_validations() {
     assert_eq!(usage, (steps, allocated), "failure-path charge");
     let (result, _) = run(limits(steps - 1, AMPLE.1));
     assert_eq!(result, Err(Error::StepBudgetExceeded), "one step short");
+    Ok(())
 }

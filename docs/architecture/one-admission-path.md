@@ -873,7 +873,7 @@ Decoding refuses as malformed input, before any bound is computed:
 
 ### The tariff that `B` is counted in
 
-The admitted context of an Ambyte-profile invocation pins exactly one tariff `T` (spec Section 2.5, line 159). `T` comes from the package: the identifier carried beside `U` once flyingrobots/echo#1051 defines that field, and until then `ambyte-tariff/2`, the one tariff Echo's current Ambyte profile implements. The invocation's `tariff` never selects a pricing implementation and never overrides the package.
+The admitted context of an Ambyte-profile invocation pins exactly one tariff `T` (spec Section 2.5, line 159). `T` comes from the package: the identifier carried beside `U` once flyingrobots/echo#1051 defines that field, and until then `ambyte-tariff/2`. This contract selects `ambyte-tariff/2` as the sole supported tariff for Echo's Ambyte profile; nothing implements it in Echo yet. The invocation's `tariff` never selects a pricing implementation and never overrides the package.
 
 Two separate checks apply:
 
@@ -886,12 +886,12 @@ A package and an invocation that both name an unsupported tariff are refused by 
 
 Admission of an Ambyte-profile invocation performs these checks in addition to the existing vector checks (`echo_operation.rs:4094-4109`), which stay unchanged:
 
-1. Determine `U` (see [Until the compiler emits `U`](#until-the-compiler-emits-u)) with checked `u64` arithmetic under the recurrence of spec Section L2. On failure, refuse with `SemanticBoundUnavailable` and one structured subreason: `Overflow` (an addition or multiplication left `u64`) or `MissingPrice` (a charged event has no price under `T`). No saturating, wrapping or widened arithmetic is used.
-2. Check the tariff (support, then equality, as above).
+1. Check the tariff (support, then equality, as above). A supported tariff is a prerequisite of step 2.
+2. Determine `U` (see [Until the compiler emits `U`](#until-the-compiler-emits-u)) with checked `u64` arithmetic under the recurrence of spec Section L2. On failure, refuse with `SemanticBoundUnavailable` and one structured subreason: `Overflow` (an addition or multiplication left `u64`) or `MissingPrice` (a charged event has no price under `T`). No saturating, wrapping or widened arithmetic is used.
 3. If `U > B`, refuse with `SemanticBudgetExceeded`. The comparison of two `u64` values cannot overflow; the arithmetic producing `U` can. There is no scaling factor.
-4. Check the operational requirement (see [The meter boundary](#the-meter-boundary)); if it exceeds a guard, refuse with `OperationalRequirementExceeded`.
+4. Check the operational requirement (see [The meter boundary](#the-meter-boundary)); if it exceeds a guard, refuse with `OperationalRequirementExceeded` (with reason `NoProvedBound` when no proved bound exists).
 
-`UnsupportedTariff`, `TariffMismatch`, `SemanticBoundUnavailable`, `SemanticBudgetExceeded` and `OperationalRequirementExceeded` are new variants of `EchoOperationInvocationAdmissionErrorKind` (`echo_operation.rs:3870-3891`). None is reported as the existing `BudgetExceeded`, which keeps its current meaning: a vector budget outside the package ceiling, the policy ceiling or the program minimum. The numbered order above is the order of computation, not a ruling on precedence: when two refusals apply, which one is reported belongs to the O2 matrix of flyingrobots/echo#1038. An admission refusal has no Ambyte observation (Table 11, first row) and is never a language outcome.
+`UnsupportedTariff`, `TariffMismatch`, `SemanticBoundUnavailable`, `SemanticBudgetExceeded` and `OperationalRequirementExceeded` are new variants of `EchoOperationInvocationAdmissionErrorKind` (`echo_operation.rs:3870-3891`). None is reported as the existing `BudgetExceeded`, which keeps its current meaning: a vector budget outside the package ceiling, the policy ceiling or the program minimum. The numbered order above is the order of computation, not a ruling on reported precedence: when two refusals apply, which one is reported belongs to the O2 matrix of flyingrobots/echo#1038. An admission refusal has no Ambyte observation (Table 11, first row) and is never a language outcome.
 
 On success the admitted context records `T`, `B` and the bound. `U` and `B` are not copied into, or derived from, any vector field.
 
@@ -912,38 +912,44 @@ The implementing task's first tests cover these cases for the retained package u
 | Package and invocation both name an unsupported tariff | Refused, `UnsupportedTariff`                         |
 | `semantic_budget` absent                               | Malformed input                                      |
 
-_Table 24. First test cases. "Admitted on the semantic checks" still requires the meter-boundary check below._
+_Table 24. First test cases. "Admitted on the semantic checks" still requires the meter-boundary check below, which refuses the retained package as it stands._
 
 ### Exhaustion classification
 
 The specification has no outcome called semantic exhaustion, so the issue's phrase "semantic exhaustion is a language outcome" is not carried forward. Admission checks `U ≤ B` and the specification makes `C > U` on a complete run a violation (spec Section 4.3, F5, line 385): a conforming completed run cannot exceed `B`; a bound violation may. Echo does not meter `B` during evaluation. Three things are distinct:
 
-| Case                                                                                                                                              | Specification                                                                                                                             | Echo outcome                                                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. The semantic charge exceeds its meter, or `C > U` on a complete run                                                                            | A violation, reported alone; F5 reports the completed `C` and `U`; every other violation reports charge 0 (Section 4.3, lines 385-391)    | `ChargeExceedsBound { charge, bound }` or `ChargeOverflow` (oracle `observation.rs:145-154`); under O10 `RefusedViolation`, the unit aborts |
-| 2. A host policy rejection decided at admission from static facts: `U > B`, an unsupported tariff, a static operational requirement above a guard | Not an evaluation result: Γ is checked "at admission" (Section 2.5, line 159); nothing runs                                               | One of the admission refusals above; no observation                                                                                         |
-| 3. Execution interrupted by resource exhaustion: an internal step, read-byte, allocation or time limit reached mid-evaluation                     | Infrastructure: "Crash, timeout, exhaustion"; the attempt is void and a partial Φ is never authoritative (Section 4.4, Table 7, line 409) | Void attempt; the intent stays pending (Table 11, last row); no charge reported                                                             |
+| Case                                                                                                                                              | Specification                                                                                                                             | Echo outcome                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. The semantic charge exceeds its meter, or `C > U` on a complete run                                                                            | A violation, reported alone; F5 reports the completed `C` and `U`; every other violation reports charge 0 (Section 4.3, lines 385-391)    | `ChargeExceedsBound { charge, bound }` or `ChargeOverflow` (oracle `observation.rs:145-154`); under O10 `RefusedViolation`, the unit aborts                                  |
+| 2. A host policy rejection decided at admission from static facts: `U > B`, an unsupported tariff, a static operational requirement above a guard | Not an evaluation result: Γ is checked "at admission" (Section 2.5, line 159); nothing runs                                               | One of the admission refusals above; no observation                                                                                                                          |
+| 3. Execution interrupted by an internal resource limit (step, read-byte, allocation or time) mid-evaluation, reproducible or not                  | Infrastructure: "Crash, timeout, exhaustion"; the attempt is void and a partial Φ is never authoritative (Section 4.4, Table 7, line 409) | Void attempt; no authoritative observation; the intent stays pending (Table 11, last row); no charge reported. Never `ChargeOverflow`, which names the semantic charge meter |
 
 _Table 25. Classification from the specification. The O2 matrix of flyingrobots/echo#1038 assigns the terminal or pending state and precedence of each code._
 
-Case 3 has a consequence. If the same admitted input always reaches the same internal limit, a void attempt that stays pending never completes, and Echo cannot produce the observation the oracle produces. A deterministic internal limit that an admitted run can reach is therefore a conformance defect in the runtime, not a classification. Case 3 is for interruptions that do not recur deterministically, such as a timeout or an allocation failure of the process.
+An internal resource-limit interruption yields a void attempt with no authoritative observation, whether or not the interruption is reproducible. If an admitted invocation reproducibly reaches a deterministic internal guard, that additionally demonstrates a defect in the admission or operational-bound guarantee of [the meter boundary](#the-meter-boundary). It does not change the interruption into a language failure, a semantic-charge violation, or a terminal host obstruction. With a correct implementation of the meter boundary, deterministic guard exhaustion is unreachable for admitted runs.
 
-This is consistent with adopted O7: no operational guard defines or changes the charge, no environmental fault becomes a language failure, and a guard either acts at admission (case 2) or interrupts without an authoritative result (case 3).
+This is consistent with adopted O7: no operational guard defines or changes the charge, no environmental fault becomes a language failure, and a guard either acts at admission (case 2) or interrupts without an authoritative result (case 3). The meter boundary below is an additional Echo admission condition, not an operational bound supplied by spec Section 2.5; tariff units are not a calibrated physical-resource bound (tariff decision, line 91).
 
 The record never reports an internal counter (steps, read bytes, write bytes, allocated bytes, reads or edge scans) as the semantic charge, and never reports a partial charge as authoritative. The semantic charge is the `C` of the specification, computed under `T`.
 
 ### The meter boundary
 
-**Requirement.** Under the Ambyte profile, no deterministic internal guard may be reachable by an admitted run. Admission computes, from the validated package, a static operational requirement for each guard the evaluator enforces, and refuses with `OperationalRequirementExceeded` (case 2) any invocation whose requirement exceeds the guard. The requirement must be an upper bound established from the evaluator's code, not a fit to measurements.
+**Requirement.** Under the Ambyte profile, no deterministic internal guard may be reachable by an admitted run. For the admitted bounded-read subset, admission establishes a conservative upper bound for each deterministic guard over every input and basis permitted by the admission restrictions. This includes input validation, field and basis expressions, reads, comparisons, failure paths, result construction and encoding. Each bound is compared with the effective guard, including applicable package, invocation and host limits. Unsupported constructs, unavailable bounds, and operational-bound arithmetic overflow prevent admission with structured reasons; none permits evaluation as a fallback. Semantic charge is not an operational guard.
 
-**The retained package.** What is established: the package declares `maxSteps` = 1,048,576 (`MANIFEST.json`, `declared_ceilings`), and the standalone read intersects its host ceilings with the package's declared budgets (`edict_read.rs:30`; for effect programs, `edict_effects/execution.rs:112-119`); a step limit there is `edict_pure::Error::StepBudgetExceeded` (`edict_pure.rs:99`). The recorded success rows fit `steps = 67 + 2n`; those rows have payloads of 0 to 64 bytes (`MANIFEST.json`, `success_fit`), and no run near `M = 1,048,576` is recorded. If the slope held, payloads above about 524,254 bytes would exceed `maxSteps` while `U = 1,048,584 ≤ B` admits them. That is not established. Under the requirement above, if the proved requirement for `n = M` exceeds the declared `maxSteps`, admission refuses every invocation of this package until it is re-emitted with a larger ceiling.
+**Proof domain.** A bound exists only for programs of the one bounded-read form of the retained package: a semantic program of one typed node-atom read, one comparison and one guard, with the package's input-field projections and application-basis expression (event inventory in `MANIFEST.json`). A program falls outside the domain if its semantic program has any other construct, more than one read, or an encoding construct the bound's derivation does not name. Outside the domain admission refuses with `OperationalRequirementExceeded { reason: NoProvedBound }`.
+
+**What counts as the proof.** An upper bound for each guard, derived from the evaluator's charging code with every charge site cited (for steps, at least `edict_read/evaluate.rs:69` and `:201`, and the meter `edict_pure/evaluate.rs:76-92`), whose derivation is written in this document or asserted by a named test against the evaluator for boundary inputs, including `n = 0` and `n = M`. A measured fit is not a proof. The manifest's fit `steps = 67 + 2n` comes from payloads of at most 64 bytes and is evidence of nothing above that size. Until such a proof exists for the form above, admission refuses every Ambyte-profile invocation with `NoProvedBound`; it never admits on a fit or an estimate.
+
+**The retained package is refused.** The current evaluator cannot complete a read delivering `M` bytes under the retained package's `maxSteps = M`. Before the read executes, the instruction loop charges one step (`edict_read/evaluate.rs:69`); delivering `n` bytes charges `n` more (`:201`); `charge_steps` refuses any total above `max_steps` (`edict_pure/evaluate.rs:81-92`). So a delivery of `M = 1,048,576` bytes needs at least `1 + 1,048,576 = 1,048,577` steps, above the declared `maxSteps` of 1,048,576. That is a source-derived lower bound, not a completed upper-bound proof, and it suffices for refusal. A host guard cannot lift it: the effective limit is the smaller of the host's value and the package's (`edict_read/decode.rs:380`). Under package-wide admission covering that declared domain, the retained package is refused. The bounded-read variant contract of flyingrobots/echo#1039 states the same fact.
+
+**What the pilot's tests run against.** Small-payload successes remain standalone evidence, not admitted runs. Admitted end-to-end success tests require a re-emitted package with proved sufficient ceilings, or a separately specified and enforced narrower admission domain; neither exists yet. Until then the admitted-path test for the retained package is a refusal test: it expects `OperationalRequirementExceeded`. No measurement fit establishes the complete operational bound.
 
 ### Until the compiler emits `U`
 
 The retained package carries no bound (`MANIFEST.json`, `compiler_bound`: "absent"). Until flyingrobots/echo#1051 and flyingrobots/echo#1052 carry the compiler's `U` in the package, admission compares `B` with **`U_reference`**, which Echo computes as follows:
 
 - Only from the validated package bytes: its charged events and each read's `M` come from the package, never from the manifest or a hard-coded sum for the retained program.
-- Only over an admitted subset: one typed node-atom read, comparisons and guards, with no node creation, traversal, arrays, structs, loops, calls or branches. A package with any other construct is refused at admission.
+- Only over an admitted subset of semantic programs: one typed node-atom read, comparisons and guards, with no node creation, traversal, arrays, structs, loops, calls or branches in the semantic program. Structural constructs of the package encoding that carry no charged event, such as input-field projections and the retained application-basis expression, do not take a package outside the subset; they still consume Echo work, which the meter boundary bounds. A package whose semantic program has any other construct is refused at admission.
 - Under `ambyte-tariff/2` and the recurrence of spec Section L2, with the checks of step 1 above.
 
 Every record and diagnostic labels it `U_reference`, never `U_compiler`. `C ≤ U_reference ≤ B` is interim evidence. It does not discharge W9's compiler-bound obligation or the translation-preservation obligation C5 (spec line 555).
@@ -952,15 +958,21 @@ When the package carries `U`, the change that makes Echo read the field makes th
 
 ### Replay and recovery
 
-This applies to the current format only (version policy, item 1; ruling C001). The contextual record (Table 10, "Accounting context") retains `T`, `B` and the bound under the one label the current format uses (`U_reference` before the package carries `U`, `U` after; never both). Recovery does not re-admit (B5, "Recovery"). For an Ambyte-profile record it checks the retained context's integrity:
+This applies to the current format only (version policy, item 1; ruling C001). The contextual record (Table 10, "Accounting context") retains `T`, `B` and the bound under the one label the current format uses (`U_reference` before the package carries `U`, `U` after; never both). Recovery does not re-admit (B5, "Recovery"). For an Ambyte-profile record it checks the retained context's integrity. Each duplicated value must be equal to its counterpart:
 
-1. the retained package identity matches the package bytes;
-2. `T` is a tariff the current profile implements;
-3. the invocation's `semantic_budget.tariff` equals `T`;
-4. the bound recomputed from the package under `T` equals the retained bound;
-5. the retained bound is at most the retained `B`.
+| Retained value                        | Must equal                                                         | Refusal reason on mismatch |
+| ------------------------------------- | ------------------------------------------------------------------ | -------------------------- |
+| Retained `B`                          | The retained invocation's `semantic_budget.units`                  | `BudgetMismatch`           |
+| Retained `T`                          | The tariff fixed by the validated package under the current format | `TariffMismatch`           |
+| Invocation's `semantic_budget.tariff` | Retained `T`                                                       | `TariffMismatch`           |
+| Retained package identity             | The identity recomputed from the retained package bytes            | `PackageMismatch`          |
+| Retained bound                        | The bound recomputed from the package under `T`                    | `BoundMismatch`            |
 
-Any failure is a recovery failure. These checks never re-run admission against current policy ceilings, current grants or the latest parent. An Ambyte-profile record without `semantic_budget` fails closed. A `FixedOperation` record has no `B` and replays with its vector budget under the current fixed-operation semantics.
+_Table 26. Equalities recovery verifies. Every mismatch is a recovery failure with the named reason; recovery stops and settles nothing from the record._
+
+Recovery also checks that `T` is a tariff the current profile supports (`UnsupportedTariff`) and then that the retained bound is at most the retained `B` (`RetainedBoundExceedsBudget`). These values must be covered by the retained contextual evidence; internal consistency alone is not authentication. These checks never re-run admission against current policy ceilings, current grants or the latest parent. An Ambyte-profile record without `semantic_budget` fails closed.
+
+A `FixedOperation` record has no `B` and replays with its vector budget under the current fixed-operation semantics.
 
 ## Appendix A. Editorial changes
 

@@ -27,8 +27,8 @@ use crate::edict_pure::{
     EvaluationError as Error,
 };
 use crate::edict_read::{
-    closure_read, edge_read, GraphReadSession, GraphReadUsage, NodeAtomAccess, ReadError,
-    ReadLimits, ReadObstruction,
+    closure_guided, closure_read, edge_read, GraphReadSession, GraphReadUsage, Guide,
+    NodeAtomAccess, ReadError, ReadLimits, ReadObstruction,
 };
 use crate::{SlotId, SlotReading};
 use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
@@ -365,7 +365,26 @@ fn graph_read<'p>(
     read: &GraphRead,
     run: &mut Run<'p, '_, '_, '_>,
 ) -> Result<(), EffectFrameError> {
-    let input = run.value(program, &binding.value)?.to_value();
+    let shared_input = run.value(program, &binding.value)?;
+    // Every input field but a closure's guide is a fixed-size id, word or
+    // list of at most 16 ids, copied here; the guide stays shared until the
+    // read charges its copy.
+    let (input, guide) = match (&shared_input, read) {
+        (Shared::Record(fields), GraphRead::Closure(_)) => {
+            let mut entries = Vec::new();
+            let mut guide = None;
+            for (key, value) in fields.iter() {
+                if *key == "guide" {
+                    guide = Some(value);
+                    entries.push((Value::Text((*key).into()), Value::Null));
+                } else {
+                    entries.push((Value::Text((*key).into()), value.to_value()));
+                }
+            }
+            (Value::Map(entries), guide)
+        }
+        _ => (shared_input.to_value(), None),
+    };
     let graph = program.graph_reads.as_ref().ok_or(Error::InvalidArtifact)?;
     // As on the copying route, the frame's typed law and meter bound the
     // read; the bounded-read route's own ceilings impose nothing further.
@@ -388,7 +407,10 @@ fn graph_read<'p>(
     };
     let outcome = match read {
         GraphRead::Edges { max_edges } => edge_read(*max_edges, &input, &mut session)?,
-        GraphRead::Closure(shape) => closure_read(shape, &input, &mut session)?,
+        GraphRead::Closure(shape) => match guide {
+            Some(guide) => closure_guided(shape, &input, Guide::Shared(guide), &mut session)?,
+            None => closure_read(shape, &input, &mut session)?,
+        },
     };
     let value = match outcome {
         Ok(value) => value,

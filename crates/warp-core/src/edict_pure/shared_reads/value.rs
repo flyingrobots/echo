@@ -180,6 +180,72 @@ impl Shared<'_> {
         }
     }
 
+    /// Validates this value against `ty` exactly as
+    /// `evaluate::validate` validates its canonical form: the same steps at
+    /// the same depths, in the same order, and the same refusals, without
+    /// materializing it.
+    pub(crate) fn validate(
+        &self,
+        ty: &RuntimeType,
+        meter: &mut Meter,
+        depth: usize,
+    ) -> Result<(), Error> {
+        meter.step(depth)?;
+        match (self, ty.representation()) {
+            (_, RuntimeType::Variant { identity, cases }) => {
+                meter.step(depth + 1)?;
+                meter.step(depth + 1)?;
+                let Self::Variant(tagged) = self else {
+                    return Err(Error::InvalidArtifact);
+                };
+                if tagged.identity != identity {
+                    return Err(Error::InvalidArtifact);
+                }
+                match (
+                    cases.get(tagged.case).ok_or(Error::InvalidArtifact)?,
+                    &tagged.payload,
+                ) {
+                    (Some(ty), Some(payload)) => payload.validate(ty, meter, depth + 1),
+                    (None, None) => Ok(()),
+                    _ => Err(Error::InvalidArtifact),
+                }
+            }
+            (Self::Present(item), RuntimeType::Option(ty)) => item.validate(ty, meter, depth + 1),
+            (Self::Absent, RuntimeType::Option(_)) | (Self::Bool(_), RuntimeType::Bool) => Ok(()),
+            (Self::Integer(value), RuntimeType::Unsigned(max)) => {
+                if *value >= 0 && *value <= i128::from(*max) {
+                    Ok(())
+                } else {
+                    Err(Error::InvalidArtifact)
+                }
+            }
+            (Self::Bytes(bytes), RuntimeType::Bytes { min, max }) => {
+                if (bytes.len() as u64) >= *min && (bytes.len() as u64) <= *max {
+                    Ok(())
+                } else {
+                    Err(Error::InvalidArtifact)
+                }
+            }
+            (Self::List(items), RuntimeType::List { item, max }) if items.len() as u64 <= *max => {
+                let item = item.as_deref().ok_or(Error::InvalidArtifact)?;
+                items
+                    .iter()
+                    .try_for_each(|value| value.validate(item, meter, depth + 1))
+            }
+            (Self::Record(fields), RuntimeType::Record(types)) if fields.len() == types.len() => {
+                for (name, ty) in types {
+                    let value = fields
+                        .iter()
+                        .find_map(|(key, value)| (*key == name).then_some(value))
+                        .ok_or(Error::InvalidArtifact)?;
+                    value.validate(ty, meter, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => Err(Error::InvalidArtifact),
+        }
+    }
+
     pub(crate) fn to_value(&self) -> Value {
         match self {
             Self::Bool(value) => Value::Bool(*value),
@@ -417,6 +483,60 @@ pub(crate) fn to_canonical(
     }
 }
 
+/// Whether `to_canonical(value, ty, depth)` would succeed, with the same
+/// refusal, without materializing anything.
+pub(crate) fn conforms(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Result<(), Error> {
+    if depth > super::super::model::MAX_DEPTH {
+        return Err(Error::UnsupportedProgram);
+    }
+    match (value, ty.representation()) {
+        (Shared::Bool(_), RuntimeType::Bool) | (Shared::Absent, RuntimeType::Option(_)) => Ok(()),
+        (Shared::Integer(value), RuntimeType::Unsigned(max)) => {
+            if *value >= 0 && *value <= i128::from(*max) {
+                Ok(())
+            } else {
+                Err(Error::InvalidArtifact)
+            }
+        }
+        (Shared::Bytes(bytes), RuntimeType::Bytes { min, max }) => {
+            if (*min..=*max).contains(&length(bytes.len())?) {
+                Ok(())
+            } else {
+                Err(Error::InvalidArtifact)
+            }
+        }
+        (Shared::Present(value), RuntimeType::Option(item)) => conforms(value, item, depth + 1),
+        (Shared::List(items), RuntimeType::List { item, max }) if length(items.len())? <= *max => {
+            let item = item.as_deref().ok_or(Error::InvalidArtifact)?;
+            items
+                .iter()
+                .try_for_each(|value| conforms(value, item, depth + 1))
+        }
+        (Shared::Record(fields), RuntimeType::Record(types)) if fields.len() == types.len() => {
+            types.iter().try_for_each(|(name, ty)| {
+                let value = fields
+                    .iter()
+                    .find_map(|(key, value)| (*key == name).then_some(value))
+                    .ok_or(Error::InvalidArtifact)?;
+                conforms(value, ty, depth + 1)
+            })
+        }
+        (Shared::Variant(tagged), RuntimeType::Variant { identity, cases })
+            if tagged.identity == identity =>
+        {
+            match (
+                cases.get(tagged.case).ok_or(Error::InvalidArtifact)?,
+                &tagged.payload,
+            ) {
+                (Some(ty), Some(payload)) => conforms(payload, ty, depth + 1),
+                (None, None) => Ok(()),
+                _ => Err(Error::InvalidArtifact),
+            }
+        }
+        _ => Err(Error::InvalidArtifact),
+    }
+}
+
 #[cfg(test)]
 mod charge_tests {
     #![allow(clippy::unwrap_used, reason = "test fixtures fail loudly")]
@@ -601,5 +721,64 @@ mod charge_tests {
         };
         assert!(evaluator.input(&value, &ty).is_ok());
         assert_eq!(meter.usage(), (steps, bytes));
+    }
+
+    /// The type of `witness()`.
+    fn witness_type() -> crate::edict_pure::model::RuntimeType {
+        use crate::edict_pure::model::RuntimeType as T;
+        use std::collections::BTreeMap;
+        let bytes = T::Bytes { min: 0, max: 64 };
+        let choice = T::Variant {
+            identity: "pkg@1.Choice".into(),
+            cases: BTreeMap::from([("some".into(), Some(bytes.clone())), ("none".into(), None)]),
+        };
+        T::Record(vec![
+            ("a".into(), bytes.clone()),
+            (
+                "bb".into(),
+                T::List {
+                    item: Some(Box::new(bytes)),
+                    max: 2,
+                },
+            ),
+            ("c".into(), choice.clone()),
+            ("d".into(), choice),
+            ("e".into(), T::Option(Box::new(T::Unsigned(9)))),
+            ("f".into(), T::Option(Box::new(T::Unsigned(9)))),
+            ("g".into(), T::Bool),
+        ])
+    }
+
+    /// A guide that shares one payload four times is validated in place
+    /// with exactly the steps validating its canonical copy takes, conforms
+    /// exactly when `to_canonical` succeeds, and one byte short of its copy
+    /// charge is refused before any copy is made. These pin charges and
+    /// outcomes; the ordering itself needs a counting allocator.
+    #[test]
+    fn a_shared_guide_is_validated_and_charged_as_its_canonical_copy() {
+        let value = witness();
+        let ty = witness_type();
+        let mut canonical = Meter::new(LIMITS);
+        crate::edict_pure::evaluate::validate(&value.to_value(), &ty, &mut canonical, 0).unwrap();
+        let mut shared = Meter::new(LIMITS);
+        value.validate(&ty, &mut shared, 0).unwrap();
+        assert_eq!(shared.usage(), canonical.usage());
+        assert!(super::conforms(&value, &ty, 0).is_ok());
+        assert!(super::to_canonical(&value, &ty, 0).is_ok());
+        let narrower = crate::edict_pure::model::RuntimeType::Bool;
+        assert_eq!(
+            super::conforms(&value, &narrower, 0),
+            super::to_canonical(&value, &narrower, 0).map(|_| ())
+        );
+        let mut full = Meter::new(LIMITS);
+        full.charge(&value.to_value(), 0).unwrap();
+        let short = EvaluationLimits {
+            max_allocated_bytes: full.usage().1 - 1,
+            ..LIMITS
+        };
+        assert_eq!(
+            value.charge_canonical(&mut Meter::new(short), 0),
+            Err(EvaluationError::AllocationBudgetExceeded)
+        );
     }
 }

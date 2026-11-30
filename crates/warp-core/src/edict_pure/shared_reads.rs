@@ -23,7 +23,7 @@ mod expression;
 mod value;
 
 pub(crate) use expression::{Evaluator, Locals};
-pub(crate) use value::{from_canonical, to_canonical, Shared};
+pub(crate) use value::{conforms, from_canonical, to_canonical, Shared};
 
 use super::{
     evaluate::Meter,

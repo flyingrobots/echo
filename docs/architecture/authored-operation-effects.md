@@ -1998,6 +1998,15 @@ propose `ReplaceEdge B -canonicalHead-> expected H1`.
   #1027). Every `file:line` reference names that commit; the symbol names
   next to them stay valid after `main` moves, and an implementer follows the
   symbol, not the line.
+- **Read with the version policy:** this proposal keeps two receipt, outcome
+  and digest recipes side by side (`EPRV0003` and `EPRV0004`, `EOACT003` and
+  `EOACT004`) and decodes each record by its own magic. Echo keeps one current
+  version of each format (`AGENTS.md`, "One Current Version"). Where this
+  section conflicts with that rule, the rule prevails, as
+  [the one-admission-path design](one-admission-path.md#how-this-design-reads-under-echos-version-policy)
+  states. [flyingrobots/echo#1037](https://github.com/flyingrobots/echo/issues/1037)
+  reconciles the two documents; until it does, no implementation may add a
+  version-dispatch branch on the strength of this section.
 
 This section designs the first slice of bridge Action execution: a derived
 effect patch commits in a scheduler Tick, its receipt is published, the Tick is

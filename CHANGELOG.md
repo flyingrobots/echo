@@ -15,6 +15,36 @@
   Echo's replacement pins that commit once it is on the compiler's `main`,
   then the compiler adopts Echo's package. It clarifies C008's description of
   where the target IR schema text originates. Documentation only.
+- Package admission installs the bounded-read program kind
+  `compiler-produced-bounded-read/v1` as `EchoOperationProgram::BoundedRead`
+  (#1045; ruling C006). The retained compiler package installs unchanged.
+  Admission dispatches on `package_kind`, refuses any other `package_kind`
+  and `graphReads` as `UnsupportedProgram`, maps the read decoder's errors as
+  C006 Table 30 gives, and accepts the target identity only when the new
+  `EchoOperationBoundedReadHostPolicyV1` on `EchoOperationAdmissionPolicy`
+  names it. The installed program keeps five ceilings, each the minimum of the
+  host's and the package's, with the output ceiling also capped by the result
+  projection. No invocation of the kind is decoded yet: it is refused as
+  `MalformedInvocation`, and nothing new commits. After the pin hash and the
+  shared outer canonical decode, which every package kind incurs, the read
+  arm checks `package_kind` and then its 16 MiB package-byte ceiling before
+  its additional digesting, decoding and copies. The installed delegated budget is projected from the effective
+  (host-lowered) ceilings, and the admission contract check runs on it; the
+  package keeps its declared values and exact bytes, and a bounded-read
+  package whose fields differ from its exact bytes refuses to serialize.
+  Package admission refuses a policy whose maximum allows no step
+  (`BudgetExceedsPolicy`), as recovery's policy decoder does. Before it
+  issues a token, admission retains the installation it would produce and
+  runs recovery on it, refusing as `ArtifactInvalid` if recovery would fail;
+  an admitted installation therefore recovers under the same code, at about
+  twice the cost of admission. A bounded-read host policy names at most
+  `MAX_SUPPORTED_TARGET_PROFILES` (256) target identities; its constructor
+  and decoder refuse more. Ruling C006's error-mapping table is amended to the
+  mapping every package kind shares: the outer decoder's `NonCanonical`
+  category (a value that does not reproduce its bytes, such as a non-minimal
+  length) is `NonCanonical`, and every other outer decoder category,
+  including truncation, indefinite lengths, duplicate keys and resource
+  limits, is `MalformedCanonicalBytes`.
 - Ruling C009 (#1077): how a bounded read's grant represents the read
   capability and an authorized read aperture, as the section "The bounded-read
   grant: read capability and authorized aperture" of

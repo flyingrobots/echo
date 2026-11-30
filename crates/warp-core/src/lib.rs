@@ -278,8 +278,10 @@ pub use echo_operation::{
     EchoOperationActionOutcomeV1, EchoOperationAdmissionError, EchoOperationAdmissionErrorKind,
     EchoOperationAdmissionPolicy, EchoOperationAnchoredNodeOccupancyV1,
     EchoOperationApplicationBasisV1, EchoOperationApplicationResultV1,
-    EchoOperationArtifactErrorKindV1, EchoOperationArtifactErrorV1, EchoOperationBudgetV1,
-    EchoOperationCommitErrorV1, EchoOperationEvaluationBasisIdV1, EchoOperationEvaluationBasisV1,
+    EchoOperationArtifactErrorKindV1, EchoOperationArtifactErrorV1,
+    EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
+    EchoOperationBoundedReadProgramV1, EchoOperationBudgetV1, EchoOperationCommitErrorV1,
+    EchoOperationEvaluationBasisIdV1, EchoOperationEvaluationBasisV1,
     EchoOperationExecutionEvidenceV1, EchoOperationFootprintConflictV1,
     EchoOperationFootprintContractV1, EchoOperationInstallationErrorKindV1,
     EchoOperationInstallationErrorV1, EchoOperationInvocation,
@@ -292,6 +294,7 @@ pub use echo_operation::{
     EchoOperationResultIdV1, EchoOperationSemanticClosure, EchoOperationTerminalPostureV1,
     ExecutableOperationPackage, InstalledEchoOperation, InstalledEchoOperationIdV1,
     PreparedEchoOperationIdV1, PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1,
+    MAX_SUPPORTED_TARGET_PROFILES,
 };
 pub use edict_target_ir::{
     accept_edict_echo_target_ir, execute_accepted_edict_echo_target_ir, AcceptedEdictEchoTargetIr,

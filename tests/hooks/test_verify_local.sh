@@ -1631,6 +1631,25 @@ else
   printf '%s\n' "$concat_helper_output"
 fi
 
+# Bounded-read installation: every source its assertions depend on selects it.
+for changed in crates/warp-core/src/echo_operation.rs crates/warp-core/src/echo_operation/bounded_read.rs crates/warp-core/src/effect_package_host.rs crates/warp-core/src/trusted_runtime_host.rs crates/warp-core/src/engine_impl.rs crates/warp-core/src/lib.rs crates/warp-core/src/edict_read.rs crates/warp-core/src/edict_read/decode.rs crates/warp-core/src/edict_pure/model.rs crates/warp-core/tests/fixtures/ambyte-node-atom-read/MANIFEST.json crates/warp-core/tests/bounded_read_installation_tests.rs; do
+  installation_output="$(VERIFY_LOCAL_FULL_TESTS=1 run_fake_verify full "$changed")"
+  if printf '%s\n' "$installation_output" | grep -q -- 'test -p warp-core --features trusted_runtime --test bounded_read_installation_tests'; then
+    pass "full verification selects bounded-read installation tests for $changed"
+  else
+    fail "full verification should select bounded-read installation tests for $changed"
+    printf '%s\n' "$installation_output"
+  fi
+done
+
+engine_output="$(VERIFY_LOCAL_FULL_TESTS=1 run_fake_verify full crates/warp-core/src/engine_impl.rs)"
+if printf '%s\n' "$engine_output" | grep -q -- '--test inbox'; then
+  pass "engine changes still select the inbox tests"
+else
+  fail "engine changes should still select the inbox tests"
+  printf '%s\n' "$engine_output"
+fi
+
 for changed in crates/warp-core/src/edict_read.rs crates/warp-core/src/edict_read/evaluate.rs; do
   read_output="$(VERIFY_LOCAL_FULL_TESTS=1 run_fake_verify full "$changed")"
   if printf '%s\n' "$read_output" | grep -q -- 'test -p warp-core --features trusted_runtime --test edict_node_read_tests'; then

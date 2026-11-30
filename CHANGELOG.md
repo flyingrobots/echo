@@ -64,7 +64,9 @@
   semantics, host obstruction, invariant failure or infrastructure
   interruption, with its state today and under the adopted design for each
   program kind, its evidence, its precedence and its replay, and the
-  witnesses the implementing tasks owe. Documentation only.
+  witnesses the implementing tasks owe. It aligns the commit receipt identity
+  section's description of fixed-operation results with the matrix.
+  Documentation only.
 - The reconciliation of the one-admission-path design with the bridge design
   of #1027, as a section of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

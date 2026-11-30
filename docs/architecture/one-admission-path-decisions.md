@@ -184,6 +184,18 @@ The subsection [Which evaluators apply this kind's meter](one-admission-path.md#
 
 Not ruled, or for the owner: the fixture manifest's operational counters change and its fitted-line entry is removed when the meter is implemented; an unmerged local branch that pins the old counts becomes historical; nothing here establishes completion at the declared maximum, since `R` is unproved; the executable witness's relative step checks are known to survive only once it is run by hand.
 
+## Compiler knowledge of the bounded-read kind
+
+**Proposed; not ruled.** The subsection [How the compiler knows the kind](one-admission-path.md#how-the-compiler-knows-the-kind-ruling-c012) of the design is a draft of ruling C012, for flyingrobots/echo#1097. It is a clarification of C008 and awaits independent counsel; its rule K2 corrects the literal text of C008's field rule, which the owner must confirm before adoption.
+
+- **K1:** the compiler decides the kind from the target configuration it selected and digest-checked, with the lowerer's predicate (`echo.dpo@1`, `apiVersion` `echo.operation-lowering-configuration/v1`, `programKind` `compiler-produced-bounded-read/v1`). The lawpack author owns the input; it is carried in the lawpack's target configuration resource. No format or merge-order surface is added.
+- **K2:** the field is required only for the kind without `graphReads`, and refused in every other intent, including graph-read intents of the kind.
+- **K3:** intents not of the kind, and paths without a configuration, carry no field and never run the calculation.
+- **K4:** an intent of the kind whose calculation refuses fails lowering with `InvalidBound`; the field is never omitted.
+- **K5:** the lowerer judges disagreement; Echo's required provider-host check, with the real compiler, shows both sides classify alike.
+
+Rejected: reading a declaration in a compiler-owned artifact (a second hand-kept fact and a new format surface); a kind-free compiler rule with the lowerer ignoring the field elsewhere (drops C008's presence check); the lowerer computing the bound (removes the independent per-package check, changes C008's producer); a selector declared by the target profile (reverses C010's order); a structural guess and omission on refusal (unsound). Not ruled, or for the owner: whether K2 is a clarification or an amendment; that C008 already makes bounded-read programs outside its domain unlowerable.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

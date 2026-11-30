@@ -26,6 +26,9 @@
 - **Bounded-read meter entry points:** ruled 2026-11-30 (C011), a clarification of
   C006 rule 1. See
   [Which evaluators apply this kind's meter](#which-evaluators-apply-this-kinds-meter-ruling-c011).
+- **Compiler knowledge of the bounded-read kind:** proposed, not ruled (C012), a
+  clarification of C008. See
+  [How the compiler knows the kind](#how-the-compiler-knows-the-kind-ruling-c012).
 
 ## How this design reads under Echo's version policy
 
@@ -2406,6 +2409,50 @@ Made in the same change as this ruling, and changing no other ruling:
 4. **C005, "The tariff that `B` is counted in".** Done: `T` is the tariff of the installed bound.
 5. **C006, Tables 29 and 32.** C006's paragraph "The bound `U` replaces this layout" names the eleventh field. Table 29 keeps describing the decoder at its pinned commit, and the vectors of Table 32 are regenerated from the replacement fixture by flyingrobots/echo#1052, not here.
 6. **C007, Table 37.** The row `SemanticBoundUnavailable` gains the subreason `UnsupportedConstruct` and says that, once the package carries `U`, it is raised at installation, not at admission.
+
+### How the compiler knows the kind (ruling C012)
+
+**Proposed; not ruled.** This subsection is a draft of ruling C012, for flyingrobots/echo#1097: a clarification of ruling C008 above, in the form ruling C011 used for C006. It awaits independent counsel. Rule 2 corrects the literal text of C008's field rule; under the issue's own terms the owner must confirm that before it is adopted. Statements of current behaviour are at Echo `40a962a6` and at the compiler's `design/ambyte-language` at [`8191ea9c`](https://github.com/flyingrobots/amblicit/tree/8191ea9c04389a75219f399d0f060c18f7b3e724); locators prefixed "compiler" are in the compiler repository. Statements with "must" are requirements.
+
+**Current behaviour.** The kind of a lowered intent is a value in the lowering configuration, not a property of the program. Echo's lowerer dispatches on the configuration before it reads the program (`crates/echo-edict-provider-lowerer/src/executable_operation.rs:224-237`). Two kinds can contain an `echo.dpo@1.node-atom-read` step:
+
+| `programKind`                       | Predicate (lowerer)                              | Target profiles            | Contains the intrinsic                                                                                                                   |
+| ----------------------------------- | ------------------------------------------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `compiler-produced-bounded-read/v1` | `executable_operation/bounded_read.rs:27-30`     | `echo.dpo@1`               | Yes, with or without `graphReads` (`bounded_read/graph_configuration.rs:36-66`)                                                          |
+| `edict-effect-program/v1`           | `executable_operation/effect_resources.rs:14-17` | `echo.dpo@1`, `echo.dpo@2` | Under `echo.dpo@1`, yes: the effect judgment accepts `node-atom-read` (`executable_operation/source_functions/effect_intent.rs:269-270`) |
+
+_Table 56a. The kinds whose intents can contain `echo.dpo@1.node-atom-read`. The pure kind has no steps (`executable_operation.rs:600-611`); the fixed kinds have one step with their own intrinsic (`:1431`, `:1446-1451`)._
+
+The configuration is authored by the lawpack author, as a local resource of the lawpack, and the lawpack's target adapter binds it by digest from the operation profile and each effect implementation (`crates/echo-edict-provider-lowerer/tests/fixtures/node-atom-read/source/edict.lawpack.json:114-124`, `:159-170`). The compiler's application build selects one configuration for the compiled Core and checks its bytes against the adapter's digest before it emits target IR (compiler `crates/amblicit-cli/src/application_build.rs:389-392`). It then passes the same bytes to the lowerer (`:1620`). Emission itself (`lower_to_target_ir`, compiler `crates/amblicit-syntax/src/target_ir.rs:639`) receives no configuration. The first emission (flyingrobots/amblicit#387) chose intents by the intrinsic alone and refused supported effect programs with `InvalidBound`.
+
+C008's field rule (in [The two fields](#the-two-fields)) requires the key in every intent lowered to the kind. Its [scope](#scope) and D8 exclude graph-read configurations, whose bound cannot be computed. Read literally, the field rule would make every graph-read package of the kind unlowerable. Echo's required provider-host check builds two such packages and requires them accepted (`xtask/examples/graph_read_publication.rs:352-362`, run from `scripts/verify-edict-provider-host-v1.sh:130`).
+
+**Rules.**
+
+1. **The input.** The compiler must decide the kind from the configuration it selected and digest-checked for the build, with the lowerer's own predicate: the intent is of the kind exactly when the target profile is `echo.dpo@1`, the configuration's `apiVersion` is `echo.operation-lowering-configuration/v1` and its `programKind` is `compiler-produced-bounded-read/v1`. The lawpack author owns the input; it is carried in the lawpack's target configuration resource, bound by the adapter's digest-locked reference. The compiler passes the decision to target IR emission as a lowering fact. No adapter, target profile, schema or contract-pack change follows from this rule, and none is added to [the merge order](#the-order).
+2. **Graph reads (a correction of C008's field rule).** The lowerer must require `semanticBound` in an intent it lowers to `compiler-produced-bounded-read/v1` from a configuration without `graphReads`, and must refuse it in every other intent: the other kinds under `echo.dpo@1`, every intent under `echo.dpo@2`, and every intent of the kind whose configuration declares `graphReads`. The compiler emits the field exactly when rule 1 holds and the configuration has no `graphReads`. Graph-read packages of the kind are lowered as before and stay refused at installation (C006 installation rule 4).
+3. **Intents not of the kind.** For every other intent, and on every path that has no configuration (the `project` command, the built-in lowerer entry and the golden producers, compiler `crates/amblicit-cli/src/main.rs:1102`, `crates/amblicit-syntax/src/provider_lowering.rs:101`), the compiler must emit no field and must not run the bound calculation. A refusal of that calculation never fails compilation of such an intent.
+4. **Intents of the kind.** For an intent that rule 2 requires to carry the field, the compiler must compute `U` and refuse lowering with `InvalidBound` when the calculation refuses. It never omits the field and never emits zero units.
+5. **Disagreement.** The lowerer is the judge. A field present where rule 2 refuses it, or absent where rule 2 requires it, is refused by the lowerer as C008's [disagreement table](#disagreement-and-failure) states; the verifier and installation keep their comparisons.
+
+**Witnesses the implementing tasks owe.**
+
+- flyingrobots/amblicit#359, each through the compiler's public lowering and asserting the lowered artifact:
+    - an `echo.dpo@1` effect program that reads an atom and then writes, with no field;
+    - an `echo.dpo@1` effect program with two atom reads, with no field;
+    - an `echo.dpo@1` effect program with an atom read and a graph read, with no field;
+    - the mapped-read effect control, with no field;
+    - the retained program under its bounded-read configuration, with the bytes of [The two fields](#the-two-fields);
+    - a bounded-read configuration with a two-read program, refused with `InvalidBound`;
+    - a bounded-read configuration that declares `graphReads`, with no field;
+    - a build with no configuration, with no field.
+- flyingrobots/echo#1052:
+    - the lowerer refuses a graph-read intent of the kind that carries the field, and lowers it without;
+    - Echo's required provider-host check builds, with the real compiler and the current provider, the retained bounded read (field present), the graph-read `edge` and `closure` programs (no field), and a new `echo.dpo@1` effect program containing `echo.dpo@1.node-atom-read` (no field), and requires each accepted. No retained fixture provides the last (each effect fixture's `source/edict.lawpack.json` under `crates/warp-core/tests/fixtures` was checked with `grep -c 'dpo@1.node-atom-read'`, which prints 0 for each). This check, not a second list of kinds, shows that the compiler and the lowerer classify alike.
+
+**What this changes in C008 and C010.** C008's field sentence and its owed schema witness read as rule 2 states; the witness gains a graph-read intent with and without the field. C008's domain check, for the compiler, includes D8, which the compiler checks on the configuration of rule 1. C010 requirement 8 gains rules 1 to 4 and the compiler witnesses above. No other ruling changes.
+
+**Not ruled, or for the owner.** Whether rule 2 is a clarification of C008 or an amendment that needs the owner. Retiring graph-read packages of the kind instead would be the owner's decision. Under C008 as ruled, a bounded-read program outside D1 to D7, such as the list and worklist reads of the manual public witnesses (`scripts/consumer-witnesses/list-worklist-publication.ts:254`), cannot be lowered once the field is required; that follows from C008, not from this subsection.
 
 ## The bounded-read grant: read capability and authorized aperture
 

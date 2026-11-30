@@ -23,6 +23,19 @@
   (host-lowered) ceilings, and the admission contract check runs on it; the
   package keeps its declared values and exact bytes, and a bounded-read
   package whose fields differ from its exact bytes refuses to serialize.
+- Ruling C009 (#1077): how a bounded read's grant represents the read
+  capability and an authorized read aperture, as the section "The bounded-read
+  grant: read capability and authorized aperture" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record. A canonical grant document, whose identity is the
+  invocation's `authority_grant_identity`, carries a closed capability list
+  (`ReadAtoms`) and per-worldline authorizations (explicit node keys or an
+  explicit whole worldline); policy and grant are installed together; a host
+  without a matching grant leaves bounded reads pending; admitted records
+  retain the grant bytes for recovery. It records that the Ambyte
+  specification does not yet state the typed read's capability rule
+  (flyingrobots/amblicit#382) and corrects C006's description of its source.
+  Documentation only.
 - Ruling C008 (#1051): how the bound `U` of a typed read is computed and
   carried, as the section "The bound `U`: computation and carriage" of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

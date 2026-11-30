@@ -56,14 +56,15 @@ building. A nested source archive without its own Git metadata can resolve to
 an ancestor checkout and build different sources. Retain the root, commit and
 clean-tree checks with the component evidence.
 
-The current component pair, built from echo#1009's source (effect programs
-call helpers from digest-pinned source modules, merged with main at
-`dc9dcbbf`: echo#1018's refusal reason codes, echo#1002's shared-read cost
-schedule and echo#1008), was independently reproduced by the two G4 candidate
+The checked-in lowerer was independently reproduced by the two G4 candidate
 jobs in
-[CI run 44478993735](https://github.com/flyingrobots/echo/actions/runs/44478993735)
-at source commit `0319e734caa7c9a391c38deb01062b87d33d0011`. Both copies of
-each component matched byte-for-byte before promotion. Component publication,
+[det-gates run 45549691768](https://github.com/flyingrobots/echo/actions/runs/45549691768)
+at source commit `851e4ee8`, and the checked-in verifier by the two G4
+candidate jobs in
+[det-gates run 45448729473](https://github.com/flyingrobots/echo/actions/runs/45448729473)
+at source commit `d8ab48c2`; the verifier's sources did not change between
+the two commits. Both copies of each component matched byte-for-byte before
+promotion. Component publication,
 runtime interpretation, and public compiler witnesses are separate checks.
 Both components' interfaces now call the effect-program judgment for an
 `edict-effect-program/v1` configuration, including its

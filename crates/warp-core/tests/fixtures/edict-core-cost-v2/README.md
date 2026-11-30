@@ -56,7 +56,7 @@ and Echo's (142 bytes) is wider than the compiler's (79), so the static
 judges' tests set the output budget to Echo's bound.
 
 The rope's intent maps a typed failure with `attempt` (`let … else { … }`).
-Echo admits `attempt` only on the effect-program route, which has no
-shared-read rules, so no Echo judge reads `rope.core.cbor.hex` yet. Its
+Echo admits `attempt` only in effect programs, and the rope is a pure Core
+module, so no Echo judge reads `rope.core.cbor.hex` yet. Its
 minimums are recorded so that the rope can join the corpus without
 regenerating it.

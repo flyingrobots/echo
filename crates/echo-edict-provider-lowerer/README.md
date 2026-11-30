@@ -335,9 +335,7 @@ template replaces the compiler's generic charge of an effect step, so each
 template states exactly what this lowerer charges for the step beyond its input
 expression: the input's validations and the intrinsic's own work. The empty
 obstruction payload (1 step, 64 bytes) stays outside every template, as
-Amblicit charges it. The `cost_templates` unit tests evaluate each template
-over fixture types and require it to equal the lowerer's charge, and keep the
-committed catalog byte-equal to the generated one; the test reads no files
-or environment, so a changed catalog is written by hand from its failure.
-The catalog is not yet part of the provider package: the
-upstream provider contracts have no `/v3` schema rule to validate it against.
+Amblicit charges it. The `cost_templates` unit tests read the packaged catalog
+itself, evaluate each template over fixture types and require it to equal the
+lowerer's charge. Provider generation writes that catalog from
+`echo-wesley-gen`'s `provider_effect_costs`.

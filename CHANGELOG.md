@@ -94,7 +94,9 @@
   verifier measures the same minimums, and the closure-read witness's
   residual is (0, 0). warp-core runs the closure witness, the node-atom read,
   the outgoing-edge read, the mutations and the six loops (on every failing
-  item) at exactly that minimum, charging at or below it on both axes. Programs without the capability are run,
+  item) at exactly that minimum, charging at or below it on both axes. A byte
+  slice or concatenation and an obstruction payload are charged in full
+  before their host storage is reserved. Programs without the capability are run,
   judged and charged exactly as before. The packages are retained under
   `crates/warp-core/tests/fixtures/edict-effect-v2-admission/`. Known gaps:
   the compiler costs effects by the templates only when the application names
@@ -478,27 +480,11 @@
 
 ### Fixed
 
-- Under the shared-read schedule an `attempt` in an effect body is charged
-  what warp-core's shared executor charges (echo#1016, amblicit#341). An
-  obstruction payload's record expression step was counted twice, once on
-  its own and once in its shell's evaluation; it is now counted once, in the
-  lowerer and the verifier alike, for `attempt` arms and `require` payloads.
-  An `attempt`'s success path no longer adds the binding's validations, which
-  the shared executor never performs. Shared step minimums fall by one for
-  `typed-failure-control` (375), `read-control` (2,097,261) and the four
-  ordered-record programs (112, 252); bytes and every copying minimum are
-  unchanged, and warp-core runs each program at its new minimum. The
-  compiler's typed-failure package is retained beside the other exact
-  admission packages.
-- Under the shared-read schedule each field of an obstruction payload adds
-  one keyed cell to the payload record's shell, (1, 64 + key length), as
-  warp-core's shared evaluator builds it (echo#1016). The lowerer and the
-  verifier added two cells per field, (1, 64) more than the runtime. Shared
-  minimums fall by (1, 64) for `typed-failure-control` (374, 1231) and the
-  four ordered-record programs (111, 1425; 251, 1681); every copying minimum
-  and every empty payload are unchanged. Two compiler packages with a
-  one-field payload, as an `attempt` arm's and as a `require`'s, are retained
-  beside the exact admission packages with their sources.
+- Under the shared-read schedule the provider lowerer and verifier refuse a
+  module that imports a pure helper, whether or not it calls it, as warp-core
+  already refused it (echo#1016). They refused such a module only when a call
+  reached the imported helper, so they could publish a package the runtime
+  then refused.
 
 - A commit that fails, by returning an error or because a rule panics, now
   closes its transaction: applying to it or committing it again returns

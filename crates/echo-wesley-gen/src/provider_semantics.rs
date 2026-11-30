@@ -3881,7 +3881,7 @@ pub(crate) fn generated_resource_root(role: &str) -> Option<&'static str> {
         "resource.target-cost-algebra" => Some("echo-dpo-cost"),
         "resource.target-footprint-algebra" => Some("echo-dpo-footprint"),
         // The frozen echo.dpo@1 catalog keeps its original owning schema
-        // (#985); the current echo.dpo@2 catalog is upstream catalog v2.
+        // (#985); the current echo.dpo@2 catalog is upstream catalog v3.
         "resource.target-intrinsics" => Some("echo-frozen-catalog-v1-intrinsics-document"),
         "resource.target-intrinsics-3" => Some("intrinsics-document"),
         "resource.target-ir" | "resource.target-ir-2" => Some("echo-span-ir"),

@@ -700,6 +700,10 @@ establish typing, totality and depth; the cost pass reads the types they
 recorded. A module whose copying cost overflows `u64` is therefore still
 refused.
 
+Imported helpers have no shared-read rule in Echo yet. All three judges refuse
+a module under the schedule that imports one, whether or not it calls it, as
+they judge every helper whether or not it is called.
+
 Echo admits the capability on the pure route and on the effect-program route
 (next section). The read and graph-read routes have no shared-read rules: the
 runtime's shared helper decoder refuses the capability there, and the lowerer
@@ -814,13 +818,15 @@ together with their producer. All three judges read the same bytes. For each
 of Amblicit's four adversarial programs that Echo admits, and Echo's own
 `integers` program, the lowerer and
 verifier admit the compiler minimum and refuse one step, one allocated byte or
-one output byte less. The runtime runs the worst-case input within the minimum
+one output byte less. Echo's own `bytes` program is judged the same way on
+steps and allocated bytes; its output bound is the ordinary judgment's,
+142 bytes where the compiler's is 79, so its tests use Echo's bound. The runtime runs the worst-case input within the minimum
 and refuses one step or byte below its own metered work. Generated inputs stay
 within the minimum and match the copying evaluator's result. Goldens pin the
 copying-schedule cost of the same programs without the capability in all three
-judges. The bounded-descent rope maps a typed failure with `attempt`, which
-Echo admits only on the effect-program route, so no judge reads its corpus
-entry under the shared-read schedule yet.
+judges. The bounded-descent rope is a pure module that maps a typed failure
+with `attempt`, which Echo admits only in effect programs, so no judge reads
+its corpus entry under the shared-read schedule yet.
 
 `maxAllocatedBytes` keeps its cumulative meaning under both schedules: the
 runtime adds every charged allocation and never refunds. The shared-read

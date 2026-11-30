@@ -86,6 +86,20 @@ The section [B6a. The settlement unit and its commit point (O13)](one-admission-
 
 Not ruled: what the error from `tick_once` means to a caller where the live host and a reopened log disagree, and what a reopened host shows for those Actions (flyingrobots/echo#1062, the owner's); C002's open items. S4 relies on C003; recording a refusal without a commit is flyingrobots/echo#1065.
 
+## Scalar semantic budget
+
+The section [The scalar semantic budget (O7)](one-admission-path.md#the-scalar-semantic-budget-o7) of the design is ruling C005 of 2026-11-30, for flyingrobots/echo#1040. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It refines O7 and changes no adopted decision:
+
+- **B1:** `B` is the invocation field `semantic_budget = {tariff, units: u64}`, required under the Ambyte profile and refused under every other; the installed package's trusted metadata decides the profile.
+- **B2:** the tariff comes from the package. Echo supports `ambyte-tariff/2` alone; support and equality are separate checks, and no budget is converted between tariffs.
+- **B3:** `U` is computed with checked `u64` arithmetic; malformed input, `SemanticBoundUnavailable { Overflow | MissingPrice }`, `UnsupportedTariff`, `TariffMismatch`, `SemanticBudgetExceeded` and `OperationalRequirementExceeded` are distinct from the vector `BudgetExceeded`. Reported precedence belongs to flyingrobots/echo#1038.
+- **B4:** a charge above `U` or semantic-meter overflow is a violation under O10; `U > B` and other static refusals are admission refusals; an internal resource-limit interruption is a void attempt whether or not it recurs. No declared ceiling, vector budget or internal counter is `B`, `U` or the charge.
+- **B5:** until the package carries `U`, admission uses a labelled `U_reference` derived from the validated package under `ambyte-tariff/2`; the package's `U` replaces it.
+- **B6:** recovery verifies every duplicated accounting value (scalar and vector budgets, tariff, bound, package identity and policy ceiling) by equality, then `U ≤ B`, without renewed admission.
+- **B7:** no deterministic internal guard may be reachable by an admitted run. Admission refuses without a proved operational bound; under the shared evaluator's meter at Echo `19e34593` the retained package is refused (`1 + 1,048,576 > 1,048,576`).
+
+Not ruled: whether `EffectProgram` inputs must carry `B` (C002's open item 1). Not fixed by C005: which remedy makes the retained package admissible. With the shared evaluator's meter as it is at Echo `19e34593`, the retained package cannot complete its declared maximum (`1 + 1,048,576 > 1,048,576`; `edict_read/evaluate.rs:69`, `:201`; `edict_pure/evaluate.rs:81-92`). C005's rule is that admission needs a proved operational requirement that fits the effective ceilings, and refuses otherwise. C005 does not fix the remedy: a meter for the kind under which the proved requirement fits the existing ceilings, re-emission by the compiler with sufficient ceilings (flyingrobots/echo#1052, flyingrobots/amblicit#359), or a narrower admitted domain. Ruling C006 chooses for the bounded-read kind. Until a remedy is in place, the pilot's admitted-path test is a refusal test.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

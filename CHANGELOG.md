@@ -7,6 +7,16 @@
 
 ### Added
 
+- The contract for the Ambyte profile's scalar semantic budget `B` (O7,
+  #1040; ruling C005), as a section of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record: the `semantic_budget` invocation field, checked
+  `U ≤ B` admission and its refusals, the classification of charge
+  violations, admission refusals and interrupted execution, the meter
+  boundary that refuses the retained package under the shared evaluator's
+  meter at the pinned commit until a proved operational requirement fits the
+  effective ceilings, the
+  interim `U_reference`, and recovery's equality checks. Documentation only.
 - The contract for the atomic and durable settlement unit (O13, #1042; ruling
   C004), as section B6a of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),

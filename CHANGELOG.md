@@ -7,6 +7,12 @@
 
 ### Added
 
+- Draft ruling C013 (#1102), proposed and not ruled, in
+  `docs/architecture/one-admission-path.md`: an atom dependency is covered
+  when its warp and node pair is in the candidate's atom-read declarations,
+  which for `compiler-produced-bounded-read/v1` are the admitted
+  `read_aperture`. Whether the declarations take part in D3 waits for the
+  owner. Documentation only; no code changes.
 - Ruling C011 (#1094), a clarification of C006 rule 1 in
   `docs/architecture/one-admission-path.md`: it requires every entry point
   that runs a `compiler-produced-bounded-read/v1` program, the standalone

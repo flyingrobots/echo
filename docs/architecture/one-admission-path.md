@@ -1374,7 +1374,7 @@ No oracle test at that commit expects `CapabilityNotGranted(ReadAtoms)` (`git gr
 
 A read of a node outside an accepted `read_aperture` stops the standalone evaluator before the read attempt today (`edict_read/evaluate.rs:191-193`), so no read event fires. In the admitted path no Ambyte observation may exist, and Echo must record a host obstruction. The outcome matrix of flyingrobots/echo#1038 gives its code and whether it is terminal (ruling C007: `ReadOutsideAperture`, and `ReadApertureUnauthorized` for the admission refusal); the relevant fact is that the invocation binds its basis, input and aperture.
 
-The aperture is access authority. It is neither the coverage check (actual accesses within declared keys, B6) nor the scheduling keys of O12. Typed keys added at G4 do not replace this field or its authorization.
+The aperture is access authority. It is neither the coverage check (actual accesses within declared keys, B6) nor the scheduling keys of O12. Typed keys added at G4 do not replace this field or its authorization. _Proposed amendment, ruling C013 (K2), not ruled:_ "The aperture is access authority. For this kind it is also the set of atom-read declarations that coverage checks (ruling C013). Whether it is a scheduling key under D3 is K6 of C013."
 
 The receipt scope must be synthetic:
 
@@ -1700,7 +1700,7 @@ By reading, two batch checks cannot fire at this commit. With at most 64 candida
 
 ### Coverage on failed observations
 
-Under this ruling, Echo must validate coverage on every complete observation, whether its outcome is a value or a list of failures (O2); Echo at `19e34593` has no declared Ambyte keys to check against (O12 and gate G4 add them). This is a host validation Echo adds; the specification does not require it for a failed observation, and does not forbid it.
+Under this ruling, Echo must validate coverage on every complete observation, whether its outcome is a value or a list of failures (O2); Echo at `19e34593` has no declared Ambyte keys to check against (O12 and gate G4 add them). This is a host validation Echo adds; the specification does not require it for a failed observation, and does not forbid it. _Proposed correction, ruling C013 (K4), not ruled:_ for atom dependencies of the typed-atom profile, the specification's rule P7 does require it.
 
 - **Primary disposition.** For a failed observation the primary disposition is `Failed`. The specification's settlement order is "a violation, a language failure, a read or write outside the keys, a duplicate target (D8), then capacity" (§6.2, after Table 8), and the oracle's `settle` applies it by returning at the language failure (`harness/settle.rs:16–21`). The oracle's short-circuit is consistent with that precedence; it performs no coverage check on a failed observation because the specification asks for none. It does not contradict O2, which binds Echo's host.
 - **Where the fact lives.** Echo must record the coverage result beside the disposition, as host evidence: the uncovered dependencies or targets, or none. It is not part of the normative Ambyte observation and does not enter the observation digest (§4.1, §4.2).
@@ -2679,6 +2679,89 @@ The grant representation need not change existing invocation, policy, receipt or
 The work is not free: the grant structure, the paired installer, the worldline passed to admission, the grant bytes in admitted evidence and in the contextual record are new.
 
 **Acceptance requirement, with its check.** The implementation must leave `FixedOperation` invocation bytes, policy identities and receipt bytes and identities unchanged. The check: compute fixed-operation invocation and receipt bytes and policy and receipt identities for the existing fixed-operation tests before and after the change and compare, including fixed-operation processing on a host with no bounded-read grant installed, then run the existing focused tests of the files that name `EchoOperationInvocationAdmissionPolicy` (`git grep -l "EchoOperationInvocationAdmissionPolicy" -- crates tests xtask` lists 14 at `4ee5a563`).
+
+## Coverage of a bounded read's atom dependencies (ruling C013)
+
+**Proposed; not ruled.** This section is the draft of ruling C013 of 2026-11-30, for flyingrobots/echo#1102. Rules K1 to K5 await independent counsel (codex). Rule K6 waits for the owner, and every sentence elsewhere that depends on it says "(K6)". Code is cited at Echo `de5c1e80`. The Ambyte specification ("SPEC") is cited at `flyingrobots/amblicit` commit `32530e87712e2d99aa24dafcb166215dba0ee5ed`, the head of [pull request flyingrobots/amblicit#392](https://github.com/flyingrobots/amblicit/pull/392) ([specification](https://github.com/flyingrobots/amblicit/blob/32530e87712e2d99aa24dafcb166215dba0ee5ed/docs/SPEC_ambyte-core-semantics-v0.md)).
+
+**Prerequisite.** Rule P7 of the specification (SPEC Section 1.5) states that no key covers an atom dependency, so a successful observation with one is refused `RefusedOutsideKeys`. Under P7 as adopted, that refusal is correct. Echo must not claim W9 conformance for a successful typed read until the specification replaces P7 with the relation of K1.
+
+### K1. The coverage relation for atom dependencies
+
+**Rule.** A dependency $\mathsf{atom}(w, n, t)$ or $\mathsf{atom\_absent}(w, n, t)$ is covered exactly when the pair $(w, n)$, warp and node together, is a member of the candidate's atom-read declarations; slot keys, the root key included, cover only slots.
+
+The requested type $t$ is not part of the relation; it still decides the observation and its failures (SPEC E-ReadAtom, Table 1d). The specification's basis has zero or one attachment at each $(w, n)$ (SPEC rule P3).
+
+Required behaviour:
+
+- A dependency whose $(w, n)$ is declared is covered.
+- A dependency whose node id is declared only under another warp is not covered.
+- An $\mathsf{atom\_absent}$ dependency is covered by the same rule as $\mathsf{atom}$.
+- The root slot key alone covers no atom dependency.
+
+Limits: this rule does not waive coverage, and it does not close the key-adapter work of O12.
+
+### K2. The declaration for `compiler-produced-bounded-read/v1`
+
+**Rule.** For this kind, the atom-read declarations are the `read_aperture` that admission accepted; no invocation, package or receipt field is added for them.
+
+v0 has no demonstrated need for a declaration narrower than the aperture; reuse lets an invocation declare every node in its aperture.
+
+**Amendment of C006.** C006 states: "The aperture is access authority. It is neither the coverage check (actual accesses within declared keys, B6) nor the scheduling keys of O12." K2 amends the first part of that statement and needs the authority C006 had (Claude under the owner's delegation, with counsel). The amended text: "The aperture is access authority. For this kind it is also the set of atom-read declarations that coverage checks (ruling C013). Whether it is a scheduling key under D3 is K6 of C013." The sentence "Typed keys added at G4 do not replace this field or its authorization" is unchanged.
+
+### K3. Order of checks for a bounded read
+
+This restates C006, C007 (Precedence) and C009 (Admission); it adds only the atom part of coverage.
+
+1. Admission authorizes the aperture, as C009 orders it.
+2. In the Tick, in ingress order, a candidate whose basis is not the parent is `RefusedStale` and is not evaluated.
+3. D3 selects among fresh candidates (K6).
+4. Evaluation runs against the frozen parent; it reports the capability violation before any step, and stops before lookup when a read is outside the aperture (`ReadOutsideAperture`).
+5. A unit-level abort under O10, or a void attempt, is resolved before any candidate outcome is published.
+6. For an otherwise successful observation, coverage, slots and atoms, precedes D8 and capacity; an uncovered dependency is `RefusedOutsideKeys`.
+7. For a complete failed observation, coverage evidence is computed, and `Failed` takes precedence over it.
+8. When a violating peer leaves the candidate pending as `Aborted`, its observation and its coverage evidence are retained.
+
+**The v0 stale-basis witness.** It shows that a stale read is never evaluated and that a fresh peer in the same Tick commits. A bounded read has no effect demand, and under answer A of K6 no D3 reservation, so the witness cannot distinguish "stale before keys" or "stale before capacity" from the reverse. Once P7 is replaced, the fresh peer may be a typed read.
+
+Limit, from merged source: in the standalone read path, the aperture check precedes the lookup and the usage count (`edict_read/evaluate.rs:191-195`). No public v0 path was found that produces an atom dependency outside the aperture; the atom part of the coverage check is defensive for this kind.
+
+### K4. Coverage evidence
+
+**Correction of C007.** C007 ("Coverage on failed observations") states that the specification "does not require it for a failed observation". For atom dependencies of the typed-atom profile, rule P7 does require it: a host must "validate the coverage of its atom dependencies and … record the uncovered ones beside the disposition" (SPEC Section 1.5, P7). The correction leaves C007's rules unchanged.
+
+**Where the evidence lives: open.** At Echo `de5c1e80`, a tick receipt entry holds a rule id, a scope hash, a scope and a disposition (`receipt.rs:400-411`); the disposition is `Applied` or `Rejected` with `FootprintConflict` or `ExecutableOperationObstruction` (`receipt.rs:416-440`). No merged field carries a list of uncovered dependencies, and a Tick with no committed candidate is not a commit (C003), so a `Failed` read alone has no tick receipt. The record that holds a `Failed` or `Aborted` candidate's coverage evidence is decided by the non-commit record (C003, "Recording terminal results when nothing commits") and the observation record (C007); neither is merged. If the evidence fits a record without changing an existing encoding, C010's format transition is unaffected; if it changes one, the change takes a place in C010's order.
+
+### K5. Commit
+
+This restates C003 and O11. The specification's L4 does not reach the typed-atom profile (SPEC Table 1b), so for this profile the commit rule is Echo's.
+
+A bounded read that passes K3 is `Committed`. A Tick whose only committed candidate is that read, with no O10 abort, is a commit without effects: the state root is unchanged, the new commit identity names the previous one as parent, the frontier tick advances by one, and the tick receipt is bound into the commit identity. Whether a Tick with several committed candidates is a commit without effects depends on every committed proposal in it (C003, Terms).
+
+Required behaviour: one read committed on a filesystem WAL and reopened shows the recovered commit identity, its parent link, the unchanged state root, the frontier increment and the bound receipt; a new intent that names the old basis is then stale.
+
+### K6. Deferral of atom-read declarations (pending the owner)
+
+The owner's requirement on flyingrobots/echo#1056 names "conflict keys" that "can cover an atom address". The owner decides which of these is meant:
+
+- **Answer A.** Atom-read declarations are checked by coverage only; a bounded read holds no D3 reservation.
+- **Answer B.** The aperture takes part in D3: a bounded read reserves its aperture's nodes, and a candidate whose reservation overlaps one already held in the Tick is deferred.
+
+**What supports answer A, and its limit.** If the writers of a unit already have a valid serial order from the frozen parent $S$, placing a bounded read of $S$ before them preserves that order and every observation in it. This supports zero D3 reservation for bounded reads. It does not prove that the writers are consistent with one another, and it does not make ingress order a valid serial order. How writers of different kinds are arbitrated in one unit stays open (C007, owner item 6). Example: a bounded read observes $N$ = old; a fixed compare-and-set replaces $N$ on condition $N$ = old; an effect program replaces $N$ after reading $N$ = old. If both writers commit with those observations, no order of the two writers reproduces both, with or without the read; the read before them changes nothing. If the writers' own rule admits only one, the read can precede it.
+
+**Consequences of answer B.** Exclusive reservation defers a second read of the same node in a Tick; after the first commits, the parent advances (O11), and the deferred read can be stale at the next Tick. It still does not defer against a `FixedOperation` writer, which declares no D3 keys.
+
+Required behaviour, by answer:
+
+- Two fresh bounded reads of the same node in one Tick: under A, both commit; under B, the second is deferred.
+- A bounded read beside an admissible fixed compare-and-set of the same node: under either answer, the read commits and observes the value in the parent.
+
+### Not ruled, or for the owner
+
+- K6.
+- The arbitration between writers of different kinds in one unit (C007, owner item 6).
+- The record that holds coverage evidence for `Failed` and `Aborted` candidates (K4).
+- The replacement of P7 belongs to the specification.
 
 ## Format transition: merge order and interim pins
 

@@ -198,6 +198,19 @@ The subsection [How the compiler knows the kind](one-admission-path.md#how-the-c
 
 Rejected: a declaration in a compiler-owned artifact (a second hand-kept fact and a new format surface); a kind-free compiler rule with the lowerer ignoring the field elsewhere (drops C008's presence check); the lowerer computing the bound (removes the independent per-package check, changes C008's producer); a selector declared by the target profile (reverses C010's order); a structural guess and omission on refusal (unsound). For the owner, on the proposal recorded on flyingrobots/echo#1097: how C008 applies to graph-read configurations of the kind, with the amendments to C006, C008, this ruling's rule 5 and Echo's standalone decoder that an exemption would need; and the reconciliation of C010 that K6 reserves.
 
+## Coverage of atom dependencies
+
+Proposed; not ruled. The section [Coverage of a bounded read's atom dependencies](one-admission-path.md#coverage-of-a-bounded-reads-atom-dependencies-ruling-c013) of the design is the draft of ruling C013 of 2026-11-30, for flyingrobots/echo#1102. Rules K1 to K5 await independent counsel (codex). Rule K6 waits for the owner. Echo must not claim W9 conformance for a successful typed read until the specification replaces P7 with the relation of K1.
+
+- **K1:** A dependency $\mathsf{atom}(w, n, t)$ or $\mathsf{atom\_absent}(w, n, t)$ is covered exactly when the pair $(w, n)$, warp and node together, is a member of the candidate's atom-read declarations; slot keys, the root key included, cover only slots. This rule does not waive coverage, and it does not close the key-adapter work of O12.
+- **K2:** For this kind, the atom-read declarations are the `read_aperture` that admission accepted; no invocation, package or receipt field is added for them. It amends C006's statement that the aperture is not the coverage check.
+- **K3:** The order restates C006, C007 and C009 and adds only the atom part of coverage. The v0 stale-basis witness shows that a stale read is never evaluated and that a fresh peer in the same Tick commits; it cannot distinguish "stale before keys" or "stale before capacity".
+- **K4:** It corrects C007's statement that the specification does not require coverage for a failed observation: for atom dependencies, rule P7 does. Where the evidence lives is open.
+- **K5:** It restates C003 and O11. Whether a Tick with several committed candidates is a commit without effects depends on every committed proposal in it.
+- **K6 (pending the owner):** Answer A: atom-read declarations are checked by coverage only; a bounded read holds no D3 reservation. Answer B: the aperture takes part in D3.
+
+Not ruled, or for the owner: K6; the arbitration between writers of different kinds in one unit (C007, owner item 6); the record that holds coverage evidence for `Failed` and `Aborted` candidates; the replacement of P7 belongs to the specification.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

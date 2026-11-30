@@ -7,6 +7,15 @@
 
 ### Added
 
+- A proposed contract for the installable bounded-read program variant, as a
+  section of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  (#1039, O6; proposed, not ruled): the variant `BoundedRead` with kind string
+  `compiler-produced-bounded-read/v1` over the existing read package arm,
+  invocation addressing by an explicit read aperture with a synthetic receipt
+  scope and no node anchor, the `ambyte-tariff/2` outcomes for missing,
+  wrong-type and oversized atoms, and package decode vectors derived from the
+  retained fixture. Documentation only.
 - The retained Ambyte bounded-read package is pinned by full identity in
   `crates/warp-core/tests/fixtures/ambyte-node-atom-read/` (#1036): the package
   bytes, their SHA-256 and an evidence manifest with full compiler, Echo and

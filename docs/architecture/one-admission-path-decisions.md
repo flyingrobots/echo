@@ -186,15 +186,16 @@ Not ruled, or for the owner: the fixture manifest's operational counters change 
 
 ## Compiler knowledge of the bounded-read kind
 
-**Proposed; not ruled.** The subsection [How the compiler knows the kind](one-admission-path.md#how-the-compiler-knows-the-kind-ruling-c012) of the design is a draft of ruling C012, for flyingrobots/echo#1097. It is a clarification of C008, changes none of its rules, and awaits independent counsel's second round.
+**Proposed; not ruled.** The subsection [How the compiler knows the kind](one-admission-path.md#how-the-compiler-knows-the-kind-ruling-c012) of the design is a draft of ruling C012, for flyingrobots/echo#1097. It is a clarification of C008, changes none of its rules, and awaits independent counsel's third round.
 
 - **K1:** the compiler decides the kind from the target configuration it selected and digest-checked for the build, with the lowerer's predicate (`echo.dpo@1`, `apiVersion` `echo.operation-lowering-configuration/v1`, `programKind` `compiler-produced-bounded-read/v1`). The lawpack author owns the input. "No configuration" and "another kind" both give no field, and neither certifies that the program is not a bounded read; `graphReads` means presence of the key; a malformed configuration fails the build.
-- **K2:** the intents required to carry the field are those C008 requires it in. Under C008 as ruled that includes graph-read configurations, which the calculation refuses; this one sentence depends on the owner.
+- **K2:** the intents required to carry the field are those C008 requires it in. Until the owner answers, that includes graph-read configurations, which the calculation refuses; if the owner adopts the graph-read proposal, they carry neither field.
+- **K6:** no gate is retired. Until the owner answers, the required graph-read publication check fails with the emitting compiler and blocks flyingrobots/echo#1052. Every witness has an expected result in both states (Table 56b of the design).
 - **K3:** other intents, and paths without a configuration, carry no field and never run the calculation; a configuration-free projection is not provider lowering.
 - **K4:** a required intent whose calculation refuses fails with `InvalidBound` and no artifact.
 - **K5:** the lowerer is the authority for a lowering disagreement; the verifier and installation keep their checks. Agreement is shown by Echo's required provider-host check for the tested compiler and provider pair only.
 
-Rejected: a declaration in a compiler-owned artifact (a second hand-kept fact and a new format surface); a kind-free compiler rule with the lowerer ignoring the field elsewhere (drops C008's presence check); the lowerer computing the bound (removes the independent per-package check, changes C008's producer); a selector declared by the target profile (reverses C010's order); a structural guess and omission on refusal (unsound). For the owner: how C008 applies to graph-read configurations of the kind.
+Rejected: a declaration in a compiler-owned artifact (a second hand-kept fact and a new format surface); a kind-free compiler rule with the lowerer ignoring the field elsewhere (drops C008's presence check); the lowerer computing the bound (removes the independent per-package check, changes C008's producer); a selector declared by the target profile (reverses C010's order); a structural guess and omission on refusal (unsound). For the owner: how C008 applies to graph-read configurations of the kind, on which K2, K6 and four witnesses depend.
 
 ## What changed in the Ambyte oracle
 

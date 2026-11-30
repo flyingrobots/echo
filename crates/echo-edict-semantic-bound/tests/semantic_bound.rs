@@ -1572,28 +1572,57 @@ fn the_consuming_prefix_is_tested_before_imported_qualifiers() {
     // `coordinate.strip_prefix(&prefix).unwrap_or(coordinate)`; `warp-core`
     // `edict_pure/syntax.rs`, `name.strip_prefix(self.coordinate)
     // .and_then(|name| name.strip_prefix('.')).unwrap_or(name)`).
-    let rows: [(&str, &str, &str, &str, Option<u64>); 4] = [
-        // C = a@1.2, import a@1, X = "a@1.2.": the decoders look up "" and
-        // refuse; C013 refuses every X beginning `C.`.
-        ("empty suffix after C.", "a@1.2", "a@1", "a@1.2.", None),
-        // C = a@1.2, import a@1, X = "a@1.2.T" with only the full key: the
-        // decoders look up "T", absent, and refuse; C013 refuses `C.T`.
+    // The same six (C, D, X) triples as the compiler's prefix test
+    // (`amblicit-syntax` `tests/semantic_bound.rs`,
+    // `the_consuming_prefix_is_refused_before_imported_qualifiers`), each
+    // with `types[X] = Bytes { max: 7 }`. The expectations come from Echo's
+    // two decoders: strip `C.` if it prefixes X, then look up the rest.
+    let rows: [(&str, &str, &str, &str, Option<u64>); 6] = [
+        // Decoders look up "" and refuse.
         (
-            "C.T where an import prefixes C",
+            "C = a@1.2, D = a@1, X = C. (empty suffix)",
+            "a@1.2",
+            "a@1",
+            "a@1.2.",
+            None,
+        ),
+        // Decoders look up "T", absent, and refuse.
+        (
+            "C = a@1.2, D = a@1, X = C.T",
             "a@1.2",
             "a@1",
             "a@1.2.T",
             None,
         ),
-        // C = a@1, import a@1.b, X = "a@1.b.T": the decoders strip "a@1." and
-        // look up "b.T", absent, and refuse; C013 refuses X beginning `C.`.
-        ("an import below C", "a@1", "a@1.b", "a@1.b.T", None),
-        // C = a@1.b, import a@1, X = "a@1.T": `C.` does not prefix X, so the
-        // decoders look X up verbatim and accept; C013 case 2.
-        // (5 + 7) + 2 + 1, spec Table 6b.
+        // `a@1.` prefixes X: decoders look up "2.T", absent, and refuse.
         (
-            "an import above C, not prefixed by C.",
+            "C = a@1, D = a@1.2, X = D.T",
+            "a@1",
+            "a@1.2",
+            "a@1.2.T",
+            None,
+        ),
+        // `a@1.` prefixes X: decoders look up "b.T", absent, and refuse.
+        (
+            "C = a@1, D = a@1.b, X = D.T",
+            "a@1",
             "a@1.b",
+            "a@1.b.T",
+            None,
+        ),
+        // Decoders look up "T", absent, and refuse.
+        (
+            "C = a@1.b, D = a@1, X = C.T",
+            "a@1.b",
+            "a@1",
+            "a@1.b.T",
+            None,
+        ),
+        // `a@1.2.` does not prefix X: decoders look X up verbatim and
+        // accept; C013 case 2. (5 + 7) + 2 + 1, spec Table 6b.
+        (
+            "C = a@1.2, D = a@1, X = D.T (not under C)",
+            "a@1.2",
             "a@1",
             "a@1.T",
             Some(READ_A + READ_B * 7 + CMP + REQUIRE),
@@ -1614,4 +1643,37 @@ fn the_consuming_prefix_is_tested_before_imported_qualifiers() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn compared_alias_digests_must_be_valid_sha256_digests() {
+    // Two aliases of the qualifying coordinate are compared by digest, and a
+    // digest is `sha256-digest = [ algorithm: "sha256", bytes: bstr .size 32 ]`
+    // (Core schema). An invalid digest cannot establish that two imports are
+    // the same resource, even when the two invalid values are equal.
+    for (name, digest) in [
+        (
+            "one byte",
+            Value::Array(vec![text("sha256"), Value::Bytes(vec![0])]),
+        ),
+        (
+            "another algorithm",
+            Value::Array(vec![text("sha512"), Value::Bytes(vec![0; 32])]),
+        ),
+        ("text", text("sha256:00")),
+    ] {
+        let mut core = retained().core;
+        let Value::Array(imports) = entry_mut(&mut core, "imports") else {
+            panic!("imports");
+        };
+        insert(entry_mut(&mut imports[0], "ref"), "digest", digest.clone());
+        let mut second = imports[0].clone();
+        insert(&mut second, "alias", text("text2"));
+        imports.push(second);
+        assert_eq!(
+            BoundAgreement::of(&bound_with_core(&core)),
+            BoundAgreement::UnsupportedConstruct,
+            "{name}"
+        );
+    }
 }

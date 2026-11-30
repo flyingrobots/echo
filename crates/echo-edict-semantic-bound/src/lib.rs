@@ -55,8 +55,12 @@
 //!   - for every import, its keys, its `ref`'s keys, `ref.id` (text) and the
 //!     presence of `ref.digest`;
 //!   - the value of `ref.digest`, only among the imports whose `ref.id`
-//!     qualifies the read type: same id and same digest count once; same id
-//!     and different digests refuse;
+//!     qualifies the read type, when there are two or more: each must be a
+//!     schema-valid `sha256-digest` (`["sha256", 32 bytes]`); same id and
+//!     same valid digest count once; same id and different or invalid
+//!     digests refuse. A sole qualifier's digest is not compared, so its
+//!     value is not read: it decides nothing here, and its validity belongs
+//!     to the pin checks of the decoding consumers;
 //!   - the keys of `types`, and the read type's record (its keys, `kind` and
 //!     `max`).
 //!
@@ -575,7 +579,14 @@ fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
         }
         match qualifier {
             None => qualifier = Some((imported, digest)),
-            Some((id, pinned)) if id == imported && pinned == digest => {}
+            // Comparing two imports of one coordinate needs valid digests on
+            // both sides; a sole qualifier is never compared, so its digest
+            // is not read for its value.
+            Some((id, pinned))
+                if id == imported
+                    && pinned == digest
+                    && is_sha256_digest(pinned)
+                    && is_sha256_digest(digest) => {}
             Some(_) => return None,
         }
     }
@@ -699,6 +710,15 @@ fn text(value: &Value) -> Option<&str> {
         Value::Text(text) => Some(text),
         _ => None,
     }
+}
+
+/// The Core schema's `sha256-digest = [ algorithm: "sha256", bytes: bstr
+/// .size 32 ]`, exactly.
+fn is_sha256_digest(value: &Value) -> bool {
+    matches!(
+        array(value),
+        Some([algorithm, Value::Bytes(bytes)]) if is_text(algorithm, "sha256") && bytes.len() == 32
+    )
 }
 
 fn unsigned(value: &Value) -> Option<u64> {

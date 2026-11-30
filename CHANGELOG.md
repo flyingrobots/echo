@@ -7,6 +7,14 @@
 
 ### Added
 
+- Ruling C010 (#1076): the merge order and interim pins for the
+  `semantic_bound` format replacement, as the section "Format transition: merge
+  order and interim pins" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record. The compiler's emission merges first, then
+  Echo's replacement pins that commit once it is on the compiler's `main`,
+  then the compiler adopts Echo's package. It clarifies C008's description of
+  where the target IR schema text originates. Documentation only.
 - Package admission installs the bounded-read program kind
   `compiler-produced-bounded-read/v1` as `EchoOperationProgram::BoundedRead`
   (#1045; ruling C006). The retained compiler package installs unchanged.

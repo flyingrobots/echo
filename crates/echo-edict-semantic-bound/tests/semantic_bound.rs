@@ -254,8 +254,10 @@ fn bound_agrees_with_the_hand_recurrence_across_m() {
     } = retained();
     for round in 0..512 {
         let raw = next();
-        // Half the draws stay inside Echo's decoder limit (67,108,864), half
-        // cover the whole of `u64`, including the overflow tail.
+        // Half the draws stay inside Echo's decoder limit (67,108,864); the
+        // other 256 sample the whole `u64` range. None of those 256 falls in
+        // the overflow tail (M >= 2^64 - 8, computed for this seed); the
+        // explicit Table 53 vectors cover that tail.
         let m = if round % 2 == 0 {
             raw % 67_108_865
         } else {
@@ -931,10 +933,12 @@ fn graph_reads_with_another_violation_is_unsupported_construct() {
         "inputConstraints",
         Value::Array(vec![valid_constraint()]),
     );
-    // C008 fixes tariff before domain, domain before arithmetic and the
-    // summation order, but no order among D1 to D8 (ruling C013, V3), so the
-    // compiler's build may name D8 where Echo names D2. Only the subreason is
-    // asserted; which condition is named is diagnostic.
+    // Echo's calculation refuses this input (through D2, as it happens; C008
+    // fixes no order among D1 to D8, ruling C013 V3, so the condition named is
+    // diagnostic and only the subreason is asserted). The compiler does not
+    // reach its calculation here: its emission path emits no bound for a
+    // graph-read configuration (owner decision N2). That is a decision not to
+    // emit, not a disagreement between calculations.
     let result = bounded_read_semantic_bound(
         "ambyte-tariff/2",
         &intent,

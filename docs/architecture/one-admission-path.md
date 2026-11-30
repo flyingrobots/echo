@@ -2426,7 +2426,7 @@ Made in the same change as this ruling, and changing no other ruling:
     - a form on which Echo's two decoders differ from each other (flyingrobots/echo#1101);
     - a reserved scalar name. That includes every intrinsic spelling and every reserved bare constructor name that the grammar excludes from `named-ref`, such as `Bytes` or `ExternalActionRequest`.
 
-    Both calculations implement the same two cases. The restriction widens only by a later ruling, as the oracle translator gains forms under the language specification's grammar and the tariff, independently of Echo's behaviour.
+    Both calculations must implement the same two cases. Parity is not established until a differential test compares the compiler's calculation with Echo's over the V2 lookup matrix. That matrix includes the retained external key `jedit.text@1.FactBytes` with `C.X` also defined, which must give 1,048,584 in both. The restriction widens only by a later ruling, as the oracle translator gains forms under the language specification's grammar and the tariff, independently of Echo's behaviour.
 3. **V2, how "qualified" is decided.** The Core type-reference grammar (Edict language specification, "Core Type Reference Identity") lets a `named-ref` contain any scalar but whitespace, `<`, `>`, `,`, `:` and `=`, and gives no rule for splitting a name into coordinate and name. It requires imported named definitions to sit below the owning lawpack's coordinate. `X` is therefore qualified by `D` exactly when it begins with `D.` followed by a nonempty name, where `D` is `C` or the `ref.id` of an entry in the Core's `imports`. A case this cannot decide is refused:
     - a dotted `X` with no such qualifier;
     - an `X` that more than one such coordinate could qualify.

@@ -30,7 +30,7 @@ The wording the owner adopted for O1 to O14 is kept as the record of what was ad
 
 **Recommendation:** generalize the Action batch into one production admission, selection, evaluation, and settlement pipeline, and make that pipeline the sole authority that can commit application work to a tick. Preserve read-only evaluators for testing and oracle comparison when their results cannot authorize a commit.
 
-This edition strengthens an earlier draft proposal. It implements nothing. When it was written the Echo architecture decisions were open; the owner adopted the recommendation on each of them on 2026-11-29, and the [decision record](one-admission-path-decisions.md) holds the adopted text. It carries forward the settled Ambyte accounting contract, the adopted basis for successor read pricing, and the ruling that a write returns `Unit`. The source survey remains attributed to its author. The editorial changes and their reasons are recorded in [Appendix A](#appendix-a-editorial-changes).
+This edition strengthens an earlier draft proposal. It implements nothing. When it was written the Echo architecture decisions were open; the owner adopted the recommendation on each of them on 2026-11-29, and the [decision record](one-admission-path-decisions.md) records the adoption and summarises each decision; the adopted wording is the Recommendation column of [Table 17](#b10-decisions-requested). It carries forward the settled Ambyte accounting contract, the adopted basis for successor read pricing, and the ruling that a write returns `Unit`. The source survey remains attributed to its author. The editorial changes and their reasons are recorded in [Appendix A](#appendix-a-editorial-changes).
 
 ## Executive summary
 
@@ -594,7 +594,7 @@ A passing standalone comparison supports standalone semantic evidence. A passing
 
 ## B10. Decisions requested
 
-The owner decides the Echo integration policy. **The owner adopted the recommendation on every decision in this table on 2026-11-29.** The [decision record](one-admission-path-decisions.md) holds the adopted text, including O10, which supersedes Ambyte host ruling 5. None is implemented. The table keeps the alternatives and the evidence each decision needs. O1–O9 retain the original draft's identifiers; O10–O14 expose missing or overloaded choices. They are local proposal identifiers, not allocations in Echo's upstream ADR registry.
+The owner decides the Echo integration policy. **The owner adopted the recommendation on every decision in this table on 2026-11-29.** The Recommendation column of this table is the adopted text. The [decision record](one-admission-path-decisions.md) records the adoption, summarises each decision, and states what O10 supersedes (Ambyte host ruling 5). None is implemented. The table also keeps the alternatives and the evidence each decision needs. O1–O9 retain the original draft's identifiers; O10–O14 expose missing or overloaded choices. They are local proposal identifiers, not allocations in Echo's upstream ADR registry.
 
 The options below preserve the settled Ambyte contract. Where an alternative changes a reference host rule, it must name a different profile rather than claim the same conformance result.
 

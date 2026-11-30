@@ -60,6 +60,21 @@ The section [Reconciliation with the phase-1 bridge design](one-admission-path.m
 
 Not ruled, waiting for the owner: whether the Ambyte effect profile is the admission contract for every `EdictEffect` input that flyingrobots/echo#1027 admits (R2 and R3 apply to every effect program only if it is); approval of flyingrobots/echo#1027 itself; and whether fixed operations retire.
 
+## Commit receipt identity
+
+The section [Commit receipt identity (O11)](one-admission-path.md#commit-receipt-identity-o11) of the design is ruling C003 of 2026-11-30, for flyingrobots/echo#1041. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It refines O11 and changes no adopted decision:
+
+- **I1:** every commit, including one whose committed proposals have no effects, carries a tick receipt bound into its commit identity and advances the parent and the frontier.
+- **I2:** an Action batch Tick with no committed candidate is not a commit: the parent and frontier are unchanged. Echo today commits an all-refused Tick; that diverges from the specification's L4.
+- **I3:** outcomes in successive commits are told apart by the receipt's existing bindings; occurrences within one commit by the decision coordinate, which committed outcomes also carry.
+- **I4:** after a commit, an exact-basis intent naming the old parent is refused stale; fixed operations keep O4's dependency-scoped validity.
+- **I5:** a terminal result (host refusal or language failure) in a Tick that is not a commit is recorded with the parent and frontier unchanged, attributable to the attempt that decided it, and never reconsidered; its encoding is left to the implementing task and G7.
+- **I6:** the rule applies to every Action batch Tick on a head, fixed operations included, because one batch can mix kinds.
+
+Clarified after the council's rounds, from independent review of the pull request: a Tick whose candidates end in a terminal language failure (`Failed`) and in which nothing commits is covered by I2 and I5, as a Tick with no committed candidate and a terminal non-commit result. Its parent and frontier are unchanged, its complete observation is retained, it is attributable to the attempt that decided it, it is not reconsidered, and it stays distinct from a host refusal. This is a clarification inside I2 and I5, not a new decision.
+
+Reported for the owner: I6 stops an all-refused fixed-operation Tick from advancing the parent; Section 6.2 of the Ambyte specification records "no outcome" for an aborted settlement while refusing the violating intent terminally; strand settlement advances a frontier with no receipt bound into its commit identity.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

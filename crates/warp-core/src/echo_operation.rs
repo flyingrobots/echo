@@ -33,7 +33,7 @@ mod bounded_read;
 mod observed;
 pub use bounded_read::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
-    EchoOperationBoundedReadProgramV1,
+    EchoOperationBoundedReadProgramV1, MAX_SUPPORTED_TARGET_PROFILES,
 };
 pub use observed::EchoOperationObservationV1;
 
@@ -3088,7 +3088,33 @@ impl EchoOperationInstallationErrorV1 {
     }
 }
 
+/// Admits exact package bytes under `policy`, and issues the token only when
+/// the installation it yields reproduces through retention and recovery.
+///
+/// Admission does not list the retained form's invariants: it runs
+/// recovery's own decoder and checks on the retained installation it would
+/// produce, so an admitted installation recovers by construction. The cost is
+/// one retention encoding and one recovery pass, which itself re-admits the
+/// package once, so roughly twice the admission work.
 pub(crate) fn admit_operation_package(
+    policy: &EchoOperationAdmissionPolicy,
+    canonical_package_bytes: Vec<u8>,
+) -> Result<AdmittedExecutableOperationPackage, EchoOperationAdmissionError> {
+    let admitted = admit_operation_package_unchecked(policy, canonical_package_bytes)?;
+    let installed = installed_from_admitted(admitted.clone());
+    retain_operation_installation(&installed)
+        .and_then(|retained| recover_operation_installation(&retained))
+        .map_err(|artifact| EchoOperationAdmissionError {
+            kind: EchoOperationAdmissionErrorKind::ArtifactInvalid,
+            detail: format!("the installation would not recover: {artifact}"),
+            artifact: Some(artifact),
+        })?;
+    Ok(admitted)
+}
+
+/// Admission without the recovery check: the re-admission step recovery
+/// itself performs.
+fn admit_operation_package_unchecked(
     policy: &EchoOperationAdmissionPolicy,
     canonical_package_bytes: Vec<u8>,
 ) -> Result<AdmittedExecutableOperationPackage, EchoOperationAdmissionError> {
@@ -3236,8 +3262,8 @@ pub(crate) fn recover_operation_installation(
             "retained package-admission identity does not match package and policy",
         ));
     }
-    let admitted =
-        admit_operation_package(&admission_policy, canonical_package_bytes).map_err(|error| {
+    let admitted = admit_operation_package_unchecked(&admission_policy, canonical_package_bytes)
+        .map_err(|error| {
             invalid_structure(format!(
                 "retained executable-operation package no longer admits: {error}"
             ))

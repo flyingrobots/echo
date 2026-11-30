@@ -119,6 +119,63 @@ fn host() -> EffectPackageHost {
     EffectPackageHost::new(WorldlineRuntime::new(), engine).expect("the public host initializes")
 }
 
+/// A host policy the test knows to be within the target-set limit.
+fn host_policy(
+    targets: impl IntoIterator<Item = [u8; 32]>,
+    ceilings: EchoOperationBoundedReadCeilingsV1,
+) -> EchoOperationBoundedReadHostPolicyV1 {
+    EchoOperationBoundedReadHostPolicyV1::new(targets, ceilings).expect("within the target limit")
+}
+
+/// The five ceilings a package declares, read from its bytes by the
+/// canonical decoder in this test, not by the code under test:
+/// `budget_ceiling`, the result projection's `maxOutputBytes` (the output
+/// ceiling is the smaller of the two) and the lowering configuration's
+/// `maxReads` and `maxReadBytes`.
+fn declared_ceilings(bytes: &[u8]) -> EchoOperationBoundedReadCeilingsV1 {
+    let number = |value: &mut Value| -> u64 {
+        let Value::Integer(value) = value else {
+            panic!("expected an integer");
+        };
+        u64::try_from(*value).unwrap()
+    };
+    let embedded = |value: &mut Value| -> Value {
+        let Value::Bytes(bytes) = value else {
+            panic!("expected bytes");
+        };
+        decode_canonical_cbor_v1(bytes).unwrap()
+    };
+    let mut package = decode_canonical_cbor_v1(bytes).unwrap();
+    let budget = field_mut(&mut package, "budget_ceiling");
+    let steps = number(field_mut(budget, "max_steps"));
+    let allocated = number(field_mut(budget, "max_allocated_bytes"));
+    let output = number(field_mut(budget, "max_output_bytes"));
+    let mut program = embedded(field_mut(&mut package, "program"));
+    let mut projection = embedded(field_mut(&mut program, "result_projection_artifact"));
+    let mut configuration = embedded(field_mut(&mut program, "target_configuration_artifact"));
+    EchoOperationBoundedReadCeilingsV1::new(
+        steps,
+        allocated,
+        output.min(number(field_mut(&mut projection, "maxOutputBytes"))),
+        number(field_mut(&mut configuration, "maxReads")),
+        number(field_mut(&mut configuration, "maxReadBytes")),
+    )
+}
+
+/// Rule 6: each ceiling is the minimum of the host's and the package's.
+fn expected_effective(
+    host: EchoOperationBoundedReadCeilingsV1,
+    declared: EchoOperationBoundedReadCeilingsV1,
+) -> EchoOperationBoundedReadCeilingsV1 {
+    EchoOperationBoundedReadCeilingsV1::new(
+        host.steps().min(declared.steps()),
+        host.allocated_bytes().min(declared.allocated_bytes()),
+        host.output_bytes().min(declared.output_bytes()),
+        host.reads().min(declared.reads()),
+        host.read_bytes().min(declared.read_bytes()),
+    )
+}
+
 /// A policy pinning `bytes` by their Echo package id (BLAKE3, computed here
 /// with `echo_operation_package_id_v1`), whose host names `target` and has
 /// the ceilings `host`.
@@ -133,7 +190,7 @@ fn policy(
         profile_digest("echo.operation.authority.explicit-read-view/v1"),
         EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
     )
-    .with_bounded_read_host_policy(EchoOperationBoundedReadHostPolicyV1::new([target], host))
+    .with_bounded_read_host_policy(host_policy([target], host))
 }
 
 fn supported(bytes: &[u8]) -> EchoOperationAdmissionPolicy {
@@ -780,10 +837,7 @@ fn lowered_policy(bytes: &[u8], maximum: EchoOperationBudgetV1) -> EchoOperation
         profile_digest("echo.operation.authority.explicit-read-view/v1"),
         maximum,
     )
-    .with_bounded_read_host_policy(EchoOperationBoundedReadHostPolicyV1::new(
-        [hash32(FIXTURE_TARGET)],
-        LOWER_HOST,
-    ))
+    .with_bounded_read_host_policy(host_policy([hash32(FIXTURE_TARGET)], LOWER_HOST))
 }
 
 #[test]
@@ -914,7 +968,7 @@ fn zero_step_policy_is_refused_at_admission() {
         profile_digest("echo.operation.authority.explicit-read-view/v1"),
         EchoOperationBudgetV1::new(0, 500, 0),
     )
-    .with_bounded_read_host_policy(EchoOperationBoundedReadHostPolicyV1::new(
+    .with_bounded_read_host_policy(host_policy(
         [hash32(FIXTURE_TARGET)],
         EchoOperationBoundedReadCeilingsV1::new(0, 200, 300, 4, 500),
     ));
@@ -945,6 +999,10 @@ fn admitted_installations_recover_and_both_hosts_agree() {
     let config = Config {
         cases: CASES,
         failure_persistence: None,
+        // `Config::default()` reads `PROPTEST_FORK` and `PROPTEST_TIMEOUT`
+        // from the environment; pin both so the run cannot depend on it.
+        fork: false,
+        timeout: 0,
         ..Config::default()
     };
     let mut runner =
@@ -987,14 +1045,12 @@ fn admitted_installations_recover_and_both_hosts_agree() {
                     profile_digest("echo.operation.authority.explicit-read-view/v1"),
                     EchoOperationBudgetV1::new(maximum.0, maximum.1, maximum.2),
                 )
-                .with_bounded_read_host_policy(
-                    EchoOperationBoundedReadHostPolicyV1::new(
-                        [hash32(FIXTURE_TARGET)],
-                        host_ceilings,
-                    ),
-                );
+                .with_bounded_read_host_policy(host_policy(
+                    [hash32(FIXTURE_TARGET)],
+                    host_ceilings,
+                ));
                 let in_memory = install_in_memory(vector.clone(), &pinned);
-                let with_wal = install_with_wal(vector, &pinned);
+                let with_wal = install_with_wal(vector.clone(), &pinned);
                 // Both hosts give the same answer for the same inputs.
                 prop_assert_eq!(&in_memory, &with_wal);
                 match in_memory {
@@ -1004,30 +1060,18 @@ fn admitted_installations_recover_and_both_hosts_agree() {
                             &installed.retained_bytes().unwrap(),
                         );
                         prop_assert_eq!(recovered.as_ref(), Ok(&installed));
-                        let effective = installed.program().as_bounded_read().unwrap().ceilings();
+                        // Expected from the vector's own bytes, read by the test,
+                        // never from the installed operation.
+                        let expected =
+                            expected_effective(host_ceilings, declared_ceilings(&vector));
+                        prop_assert_eq!(
+                            installed.program().as_bounded_read().unwrap().ceilings(),
+                            expected
+                        );
                         prop_assert_eq!(
                             installed.budget_ceiling(),
-                            EchoOperationBudgetV1::new(
-                                effective.steps(),
-                                effective.read_bytes(),
-                                0
-                            )
+                            EchoOperationBudgetV1::new(expected.steps(), expected.read_bytes(), 0)
                         );
-                        if edits.is_empty() {
-                            // Rule 6: each ceiling is the minimum of host and package.
-                            prop_assert_eq!(
-                                effective,
-                                EchoOperationBoundedReadCeilingsV1::new(
-                                    host_ceilings.steps().min(DECLARED.steps()),
-                                    host_ceilings
-                                        .allocated_bytes()
-                                        .min(DECLARED.allocated_bytes()),
-                                    host_ceilings.output_bytes().min(DECLARED.output_bytes()),
-                                    host_ceilings.reads().min(DECLARED.reads()),
-                                    host_ceilings.read_bytes().min(DECLARED.read_bytes()),
-                                )
-                            );
-                        }
                         *outcomes
                             .borrow_mut()
                             .entry("installed".to_owned())
@@ -1091,18 +1135,16 @@ fn every_step_and_read_byte_boundary_recovers_or_is_refused_by_both_hosts() {
                         profile_digest("echo.operation.authority.explicit-read-view/v1"),
                         EchoOperationBudgetV1::new(maximum_steps, maximum_read_bytes, 0),
                     )
-                    .with_bounded_read_host_policy(
-                        EchoOperationBoundedReadHostPolicyV1::new(
-                            [hash32(FIXTURE_TARGET)],
-                            EchoOperationBoundedReadCeilingsV1::new(
-                                host_steps,
-                                u64::MAX,
-                                u64::MAX,
-                                u64::MAX,
-                                host_read_bytes,
-                            ),
+                    .with_bounded_read_host_policy(host_policy(
+                        [hash32(FIXTURE_TARGET)],
+                        EchoOperationBoundedReadCeilingsV1::new(
+                            host_steps,
+                            u64::MAX,
+                            u64::MAX,
+                            u64::MAX,
+                            host_read_bytes,
                         ),
-                    );
+                    ));
                     let in_memory = install_in_memory(bytes.clone(), &pinned);
                     let with_wal = install_with_wal(bytes.clone(), &pinned);
                     if in_memory != with_wal {
@@ -1117,6 +1159,26 @@ fn every_step_and_read_byte_boundary_recovers_or_is_refused_by_both_hosts() {
                         if recovered.as_ref() != Ok(&installed) {
                             disagreements.push((case, "recovery differs"));
                         }
+                        let expected = expected_effective(
+                            EchoOperationBoundedReadCeilingsV1::new(
+                                host_steps,
+                                u64::MAX,
+                                u64::MAX,
+                                u64::MAX,
+                                host_read_bytes,
+                            ),
+                            DECLARED,
+                        );
+                        if installed.program().as_bounded_read().unwrap().ceilings() != expected
+                            || installed.budget_ceiling()
+                                != EchoOperationBudgetV1::new(
+                                    expected.steps(),
+                                    expected.read_bytes(),
+                                    0,
+                                )
+                        {
+                            disagreements.push((case, "ceilings differ from rule 6"));
+                        }
                     }
                 }
             }
@@ -1124,4 +1186,88 @@ fn every_step_and_read_byte_boundary_recovers_or_is_refused_by_both_hosts() {
     }
     assert!(disagreements.is_empty(), "{disagreements:?}");
     assert!(installed_count > 0);
+}
+
+/// `count` distinct target identities, the fixture's among them.
+fn target_identities(count: usize) -> Vec<[u8; 32]> {
+    let mut identities = vec![hash32(FIXTURE_TARGET)];
+    identities.extend((1..count as u64).map(|index| {
+        let mut identity = [0xee; 32];
+        identity[..8].copy_from_slice(&index.to_le_bytes());
+        identity
+    }));
+    identities
+}
+
+#[test]
+fn target_set_beyond_the_decoder_node_budget_is_refused_when_built() {
+    // 1,048,577 identities: one more than the canonical decoder's whole
+    // node budget (`MAX_CANONICAL_DECODE_NODES_V1`), so a retained
+    // installation naming them could never be decoded by recovery. Before
+    // the bound, admission accepted this policy. The constructor now stops
+    // one identity past `MAX_SUPPORTED_TARGET_PROFILES`.
+    let refused =
+        EchoOperationBoundedReadHostPolicyV1::new(target_identities(1_048_577), OPEN_HOST);
+    assert_eq!(
+        refused.expect_err("the policy is refused").kind(),
+        EchoOperationArtifactErrorKindV1::InvalidStructure
+    );
+}
+
+#[test]
+fn target_set_at_the_limit_installs_and_recovers_on_both_hosts() {
+    // The stated limit, 256 identities, the fixture's among them.
+    let bytes = fixture_bytes();
+    let pinned = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&bytes).as_hash(),
+        COORDINATE,
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        EchoOperationBudgetV1::new(u64::MAX, u64::MAX, 0),
+    )
+    .with_bounded_read_host_policy(host_policy(target_identities(256), OPEN_HOST));
+    let in_memory = install_in_memory(bytes.clone(), &pinned).expect("installs");
+    assert_eq!(install_with_wal(bytes, &pinned), Ok(in_memory.clone()));
+    assert_eq!(
+        InstalledEchoOperation::from_retained_bytes(&in_memory.retained_bytes().unwrap()),
+        Ok(in_memory)
+    );
+}
+
+#[test]
+fn target_set_one_over_the_limit_is_refused_when_built() {
+    let refused = EchoOperationBoundedReadHostPolicyV1::new(target_identities(257), OPEN_HOST);
+    assert_eq!(
+        refused.expect_err("the policy is refused").kind(),
+        EchoOperationArtifactErrorKindV1::InvalidStructure
+    );
+}
+
+#[test]
+fn oversized_package_of_another_kind_is_unsupported_program() {
+    // C006 rule 2: any other `package_kind` is `UnsupportedProgram`,
+    // whatever its size. `unknown_field` sorts after `package_kind`, so the
+    // kind text keeps its offset.
+    let vector = edit(padded_to(PACKAGE_CEILING + 1), 9643, b"read", b"pure");
+    let pinned = supported(&vector);
+    assert_eq!(
+        refusal(vector, &pinned),
+        EchoOperationArtifactErrorKindV1::UnsupportedProgram
+    );
+}
+
+#[test]
+fn non_minimal_outer_map_length_is_refused_as_non_canonical() {
+    // The outer map header `aa` (ten entries) written in its non-minimal
+    // two-byte form `b8 0a`. The shared outer decoder refuses it before the
+    // kind is known, as `NonCanonical`. C006 Table 30 names
+    // `MalformedCanonicalBytes` for outer decode failures; that conflict
+    // concerns every package kind and is left to the owner, so this test
+    // pins the current answer.
+    let mut vector = fixture_bytes();
+    vector.splice(0..1, [0xb8, 0x0a]);
+    let pinned = supported(&vector);
+    assert_eq!(
+        refusal(vector, &pinned),
+        EchoOperationArtifactErrorKindV1::NonCanonical
+    );
 }

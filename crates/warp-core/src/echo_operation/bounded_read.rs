@@ -127,6 +127,22 @@ impl EchoOperationBoundedReadCeilingsV1 {
     }
 }
 
+/// The most target-profile identities one bounded-read host policy may name.
+///
+/// A stated policy limit, far below the canonical decoder's node budget
+/// (`MAX_CANONICAL_DECODE_NODES_V1`, 1,048,576 nodes for the whole retained
+/// installation): each identity is one node of the retained form, so this
+/// bound keeps every retained installation decodable by recovery, and keeps
+/// admission's policy hashing and encoding small. A host names one identity
+/// per supported compiler target, so 256 leaves ample room.
+pub const MAX_SUPPORTED_TARGET_PROFILES: usize = 256;
+
+fn too_many_targets() -> EchoOperationArtifactErrorV1 {
+    invalid_structure(format!(
+        "a bounded-read host policy names at most {MAX_SUPPORTED_TARGET_PROFILES} target-profile identities"
+    ))
+}
+
 /// Host policy for installing bounded-read packages: the target-profile
 /// identities the host supports for `compiler-produced-bounded-read/v1`, and
 /// the host's five execution ceilings.
@@ -138,17 +154,28 @@ pub struct EchoOperationBoundedReadHostPolicyV1 {
 
 impl EchoOperationBoundedReadHostPolicyV1 {
     /// Names the supported target-profile identities and the host ceilings.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Refuses more than [`MAX_SUPPORTED_TARGET_PROFILES`] distinct
+    /// identities, after reading at most one identity past the limit.
     pub fn new(
         supported_target_profile_identities: impl IntoIterator<Item = Hash>,
         ceilings: EchoOperationBoundedReadCeilingsV1,
-    ) -> Self {
-        Self {
-            supported_target_profile_identities: supported_target_profile_identities
-                .into_iter()
-                .collect(),
-            ceilings,
+    ) -> Result<Self, EchoOperationArtifactErrorV1> {
+        let mut identities = BTreeSet::new();
+        for identity in supported_target_profile_identities {
+            identities.insert(identity);
+            // Stops at the first identity over the limit, so an oversized
+            // input is never collected, hashed or encoded.
+            if identities.len() > MAX_SUPPORTED_TARGET_PROFILES {
+                return Err(too_many_targets());
+            }
         }
+        Ok(Self {
+            supported_target_profile_identities: identities,
+            ceilings,
+        })
     }
 
     /// The host's five execution ceilings.
@@ -203,6 +230,9 @@ impl EchoOperationBoundedReadHostPolicyV1 {
                 "supported target-profile identities must be an array",
             ));
         };
+        if entries.len() > MAX_SUPPORTED_TARGET_PROFILES {
+            return Err(too_many_targets());
+        }
         let mut identities = BTreeSet::new();
         for entry in entries {
             let CanonicalValueV1::Bytes(bytes) = entry else {
@@ -314,24 +344,29 @@ pub(super) fn decode_package(
     bytes: &[u8],
     value: CanonicalValueV1,
 ) -> Result<ExecutableOperationPackage, EchoOperationArtifactErrorV1> {
-    // The read arm's raw-byte ceiling comes before any work sized by the
-    // package: no clone, re-encoding or digest precedes it.
-    if bytes.len() > crate::edict_pure::model::MAX_ARTIFACT_BYTES {
-        return Err(installation_error(
-            crate::edict_pure::EvaluationError::PackageTooLarge,
-        ));
-    }
+    // The kind first, by borrowed comparison: any other `package_kind` is
+    // `UnsupportedProgram` whatever its size (rule 2).
     let CanonicalValueV1::Map(entries) = &value else {
         return Err(invalid_structure("artifact root must be a map"));
     };
     let kind = entries
         .iter()
-        .find_map(|(key, kind)| (key == &text_value("package_kind")).then_some(kind))
+        .find_map(|(key, kind)| {
+            matches!(key, CanonicalValueV1::Text(key) if key == "package_kind").then_some(kind)
+        })
         .ok_or_else(|| invalid_structure("package_kind is required"))?;
-    if kind != &text_value(BOUNDED_READ_KIND) {
+    if !matches!(kind, CanonicalValueV1::Text(kind) if kind == BOUNDED_READ_KIND) {
         return Err(artifact_error(
             EchoOperationArtifactErrorKindV1::UnsupportedProgram,
             "package_kind names no installable program kind",
+        ));
+    }
+    // Then the read arm's raw-byte ceiling, before the read arm's own
+    // digest, decoding and copies. Pin hashing and the shared outer decode
+    // precede this function.
+    if bytes.len() > crate::edict_pure::model::MAX_ARTIFACT_BYTES {
+        return Err(installation_error(
+            crate::edict_pure::EvaluationError::PackageTooLarge,
         ));
     }
     let package_digest =

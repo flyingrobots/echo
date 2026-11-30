@@ -17,15 +17,21 @@
   names it. The installed program keeps five ceilings, each the minimum of the
   host's and the package's, with the output ceiling also capped by the result
   projection. No invocation of the kind is decoded yet: it is refused as
-  `MalformedInvocation`, and nothing new commits. The read arm checks its
-  16 MiB package-byte ceiling before any copy, re-encoding or digest of the
-  package. The installed delegated budget is projected from the effective
+  `MalformedInvocation`, and nothing new commits. After the pin hash and the
+  shared outer canonical decode, which every package kind incurs, the read
+  arm checks `package_kind` and then its 16 MiB package-byte ceiling before
+  its additional digesting, decoding and copies. The installed delegated budget is projected from the effective
   (host-lowered) ceilings, and the admission contract check runs on it; the
   package keeps its declared values and exact bytes, and a bounded-read
   package whose fields differ from its exact bytes refuses to serialize.
   Package admission refuses a policy whose maximum allows no step
-  (`BudgetExceedsPolicy`), as recovery's policy decoder does, so every
-  admitted installation recovers.
+  (`BudgetExceedsPolicy`), as recovery's policy decoder does. Before it
+  issues a token, admission retains the installation it would produce and
+  runs recovery on it, refusing as `ArtifactInvalid` if recovery would fail;
+  an admitted installation therefore recovers under the same code, at about
+  twice the cost of admission. A bounded-read host policy names at most
+  `MAX_SUPPORTED_TARGET_PROFILES` (256) target identities; its constructor
+  and decoder refuse more.
 - Ruling C009 (#1077): how a bounded read's grant represents the read
   capability and an authorized read aperture, as the section "The bounded-read
   grant: read capability and authorized aperture" of

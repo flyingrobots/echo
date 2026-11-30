@@ -208,7 +208,7 @@ The section [Owner amendments of 2026-11-30](one-admission-path.md#owner-amendme
 
 **The earlier text of each amended passage.** Each passage is quoted as it stood at Echo `de5c1e80`.
 
-- C006, "The bound U replaces this layout", first two sentences: "add a compiler bound to the package as a new top-level field of this map; [ruling C008](#the-bound-u-computation-and-carriage) names it `semantic_bound` and fixes its encoding, which makes Table 29 eleven fields. Under the [version policy](#how-this-design-reads-under-echos-version-policy) that change replaces the ten-field layout."
+- C006, "The bound U replaces this layout", first two sentences: "add a compiler bound to the package as a new top-level field of this map; ruling C008 names it `semantic_bound` and fixes its encoding, which makes Table 29 eleven fields. Under the version policy that change replaces the ten-field layout."
 - C008, "In the package", map header: "The map header becomes `ab`."
 - C008, "Decoding at installation", "Both are InvalidStructure": "Both are `InvalidStructure`."
 - C008, Table 51 caption: "_Table 51. Who computes `U`. "Equal" means the complete tagged value: equal `tariff` text and equal `units`._"

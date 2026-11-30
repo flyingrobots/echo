@@ -23,8 +23,10 @@
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
   (ruling C002, #1037). It names the current program kinds, gives a verdict
   for each of #1027's Decisions 0 to 7, rules the footprint-conflict,
-  oversized-proposal, `FootprintMismatch` and receipt-format conflicts, and
-  declares O1 to O14 design-local. Documentation only.
+  oversized-proposal and `FootprintMismatch` conflicts and the receipt-format
+  conflict in that proposal, and declares O1 to O14 design-local. It reports,
+  and does not rule on, the several provenance and receipt formats already in
+  the main crates (#1064). Documentation only.
 - The one-admission-path design
   ([`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
   #1034) and the record of the owner's decisions O1 to O14

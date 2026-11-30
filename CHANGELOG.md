@@ -96,7 +96,8 @@
   the outgoing-edge read, the mutations and the six loops (on every failing
   item) at exactly that minimum, charging at or below it on both axes. A byte
   slice or concatenation and an obstruction payload are charged in full
-  before their host storage is reserved. Programs without the capability are run,
+  before their host storage is reserved, and a mutation's emission is
+  admitted before its input is copied. Programs without the capability are run,
   judged and charged exactly as before. The packages are retained under
   `crates/warp-core/tests/fixtures/edict-effect-v2-admission/`. Known gaps:
   the compiler costs effects by the templates only when the application names

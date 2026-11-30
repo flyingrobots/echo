@@ -277,23 +277,46 @@ fn emit<'p>(
     binding: &'p super::Binding,
     run: &mut Run<'p, '_, '_, '_>,
 ) -> Result<(), EffectFrameError> {
-    let value = run.value(program, &binding.value)?.to_value();
+    let input = run.value(program, &binding.value)?;
     if run.mutations.len() >= super::super::EFFECT_COUNT_CEILING_V1 {
         return Err(EffectFrameError::BudgetExceeded);
     }
-    let mutation = kind.emit(value)?;
-    let write_bytes = mutation
-        .emission_write_bytes()
-        .ok_or(EffectFrameError::BudgetExceeded)?;
+    // The emission is admitted from the shared input, before its canonical
+    // copy and the mutation exist; the charge is the copying executor's.
+    let write_bytes = emission_write_bytes(kind, &input)?;
     run.access.reads.charge_emission(run.meter, write_bytes)?;
     run.mutations
         .try_reserve(1)
         .map_err(|_| Error::HostAllocationFailed)?;
+    let mutation = kind.emit(input.to_value())?;
+    if mutation.emission_write_bytes() != Some(write_bytes) {
+        return Err(Error::InvalidArtifact.into());
+    }
     run.mutations.push(mutation);
     let result = Value::Map(Vec::new());
     run.meter.charge(&result, 0)?;
     run.bind(binding.name.as_str(), &binding.ty, &result)?;
     Ok(())
+}
+
+/// The write allowance a mutation's emission needs, read from its shared
+/// input without copying it: an atom's bytes plus 64, or 128 for an edge, as
+/// `EffectMutation::emission_write_bytes` computes it from the mutation.
+fn emission_write_bytes(kind: MutationKind, input: &Shared<'_>) -> Result<u64, Error> {
+    if !kind.fields().contains(&"atomBytes") {
+        return Ok(128);
+    }
+    let Shared::Record(fields) = input else {
+        return Err(Error::InvalidArtifact);
+    };
+    let Some((_, Shared::Bytes(atom))) = fields.iter().find(|(key, _)| *key == "atomBytes") else {
+        return Err(Error::InvalidArtifact);
+    };
+    let length = u64::try_from(atom.len()).map_err(|_| Error::InvalidArtifact)?;
+    if length > super::super::EFFECT_READ_STORAGE_CEILING_V1 {
+        return Err(Error::InvalidArtifact);
+    }
+    length.checked_add(64).ok_or(Error::InvalidArtifact)
 }
 
 fn read<'p>(

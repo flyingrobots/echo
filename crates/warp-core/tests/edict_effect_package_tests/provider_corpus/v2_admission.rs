@@ -73,6 +73,11 @@ fn store() -> GraphStore {
 /// Runs `package` once over `store()` in the widest frame, so only the
 /// package's own Core budget can refuse it.
 fn run_charged(package: &V, input: &[u8], reads: &[TypedNodeRead]) -> Charged {
+    run_in(package, input, reads, Frame::widest(None))
+}
+
+/// Runs `package` once over `store()` in `frame`.
+fn run_in(package: &V, input: &[u8], reads: &[TypedNodeRead], frame: Frame) -> Charged {
     let prepared = prepare(package).expect("package prepares");
     let program = prepared.program().as_effect_program().expect("effect");
     let (host, head, _) = super::super::execution::host_with_store(store(), ROOT);
@@ -82,7 +87,6 @@ fn run_charged(package: &V, input: &[u8], reads: &[TypedNodeRead]) -> Charged {
             EchoOperationApplicationBasisV1::new([6; 32], [7; 32]),
         )
         .expect("basis");
-    let frame = Frame::widest(None);
     let mut evaluation = host
         .effect_evaluation_frame_v1(
             basis,
@@ -185,6 +189,33 @@ fn the_node_atom_read_runs_within_the_compiler_minimum() {
 /// atoms exceed the program's Core input limit).
 #[test]
 fn the_mutation_intrinsics_run_within_the_compiler_minimum() {
+    let run = assert_runs_within(
+        "mutations",
+        &package(WRITE),
+        WRITE_MINIMUM,
+        &mutations_input(),
+        &[],
+    );
+    assert_eq!(run.mutations.len(), 5, "five intents");
+}
+
+/// A mutation whose emission the frame's write allowance cannot admit is
+/// refused as over budget and buffers nothing, under the shared-read
+/// schedule, as under the copying one.
+#[test]
+fn a_mutation_the_write_allowance_cannot_admit_is_refused_unbuffered() {
+    let exact = repinned(&package(WRITE), SHARED, Some(WRITE_MINIMUM));
+    let frame = Frame {
+        write_bytes: 1,
+        ..Frame::widest(None)
+    };
+    let run = run_in(&exact, &mutations_input(), &[], frame);
+    assert_eq!(run.result, Err(EffectFrameError::BudgetExceeded));
+    assert!(run.mutations.is_empty(), "{:?}", run.mutations);
+}
+
+/// One input for the mutations package: each of the five intrinsics once.
+fn mutations_input() -> Vec<u8> {
     let warp = V::Bytes(ROOT.warp_id.0.to_vec());
     let id = |byte: u8| V::Bytes(vec![byte; 32]);
     let node_write = |node: u8, atom: &[u8]| {
@@ -196,7 +227,7 @@ fn the_mutation_intrinsics_run_within_the_compiler_minimum() {
             ("atomBytes", V::Bytes(atom.to_vec())),
         ])
     };
-    let input = encoded(&map([
+    encoded(&map([
         ("anchor", id(0x40)),
         ("node", node_write(0x41, b"ensured")),
         ("created", node_write(0x42, b"created")),
@@ -229,9 +260,7 @@ fn the_mutation_intrinsics_run_within_the_compiler_minimum() {
                 ("toId", id(0x41)),
             ]),
         ),
-    ]));
-    let run = assert_runs_within("mutations", &package(WRITE), WRITE_MINIMUM, &input, &[]);
-    assert_eq!(run.mutations.len(), 5, "five intents");
+    ]))
 }
 
 /// The loop programs' checked packages and the compiler's shared-read

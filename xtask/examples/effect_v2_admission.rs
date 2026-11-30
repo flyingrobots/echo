@@ -287,7 +287,11 @@ fn main() -> Result<()> {
         ensure!(
             (built.exit_code == 0) == (label == "at-minimum"),
             "the compiler {} at {label} {budget:?}",
-            if built.exit_code == 0 { "admitted" } else { "refused" }
+            if built.exit_code == 0 {
+                "admitted"
+            } else {
+                "refused"
+            }
         );
     }
     let package = read(

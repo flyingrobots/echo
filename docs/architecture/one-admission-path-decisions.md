@@ -142,6 +142,19 @@ The section [The bound `U`: computation and carriage](one-admission-path.md#the-
 
 It also corrects C005's description without changing that ruling: the unreachable multiplication-overflow case of Table 26 now points to the overflow vectors, and refusals not yet implemented are worded as requirements. Not ruled, or for the owner: waiving the fixture-installation acceptance of flyingrobots/echo#1045; the authored `max_steps` of the replacement package; any new provider refusal kind (an ABI revision; none is introduced). Owed: the oracle-reader update, flyingrobots/amblicit#376 (a prerequisite of flyingrobots/echo#1056). flyingrobots/amblicit#359 must emit the field, without a new target profile version; its requirements were updated, and nothing in the compiler emits it yet.
 
+## Bounded-read grant
+
+The section [The bounded-read grant: read capability and authorized aperture](one-admission-path.md#the-bounded-read-grant-read-capability-and-authorized-aperture) of the design is ruling C009 of 2026-11-30, for flyingrobots/echo#1077. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It fixes the representation C006 left open and changes no adopted decision or earlier ruling:
+
+- **G1:** a `BoundedRead` grant is a canonical document whose identity is the invocation's `authority_grant_identity`. Policy and grant are installed together by one operation that refuses a mismatched pair; a host without a grant matching its policy leaves bounded reads pending, without a code, after step A; admitted evidence keeps its grant.
+- **G2:** `capabilities` is a closed, sorted label array; its one label is `ReadAtoms`, and `[]` lacks the capability. The evaluator reads it from the admitted evidence. The witness compares structured violation fields, never `Debug` strings or violation digests. The Ambyte specification does not state this rule for the typed-atom profile; the comparison is agreement with the oracle under C006, not specification conformance.
+- **G3:** per-worldline authorizations, bytewise ordered, each either explicit node keys or an explicit whole worldline; at most 64 entries and 65,536 keys, refused from array headers; at most 5,574,797 encoded bytes.
+- **G4:** C007's order is kept: step A, the grant skip, the C005 checks, then the aperture check, which does not depend on capability membership.
+- **G5:** existing invocation, policy, receipt and package layouts and hash recipes are unchanged; unchanged fixed-operation bytes and identities are an acceptance requirement.
+- **G6:** admitted records retain the grant bytes once; three recovery checks apply to admitted records only, and durable admission refusals are neither rejected nor re-admitted.
+
+It also corrects C006's description of the read capability's source without changing that ruling. Worked examples: flyingrobots/echo#1078 exercises A, A′, C and C′ (Table 61); flyingrobots/echo#1082 exercises B. Not ruled, or for the owner: C006's owner item 1; the kind-dependent derivation of `authority_grant_identity`; the limits as policy choices; immediate revocation; the specification rule, which is flyingrobots/amblicit#382's.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

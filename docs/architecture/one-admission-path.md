@@ -18,6 +18,8 @@
   [Reconciliation with the phase-1 bridge design](#reconciliation-with-the-phase-1-bridge-design).
 - **Settlement unit (O13):** ruled 2026-11-30 (C004). See
   [B6a](#b6a-the-settlement-unit-and-its-commit-point-o13).
+- **Bounded-read grant:** ruled 2026-11-30 (C009). See
+  [The bounded-read grant](#the-bounded-read-grant-read-capability-and-authorized-aperture).
 
 ## How this design reads under Echo's version policy
 
@@ -1329,7 +1331,7 @@ The fields `node_id`, `warp_id` and `replacement_bytes` must never appear. Today
 
 Authority has two layers, and they never merge:
 
-1. **The read capability (checked during evaluation).** A plan that contains a read needs the read capability wherever the read is, whichever arms are selected. The specification states this rule for the first profile (Section 3.4) and does not extend Sections 2 to 7 to the typed-atom profile (Section 1.2); for the typed atom read the rule is the oracle's and this ruling's, not the specification's (see [The bounded-read grant](#the-bounded-read-grant-read-capability-and-authorized-aperture), proposed). In the oracle the typed atom read needs `Capability::ReadAtoms` (`crates/ambyte-oracle/src/static_bound.rs:143-165` at the Ambyte commit above). When Echo's evaluator receives an admitted context that lacks it, the result must be the violation `CapabilityNotGranted`, decided before any step and reported alone, with no proposal, no reads and charge 0 (Section 4.3). The intent must be refused terminally as `RefusedViolation` under O10. This defensive check is mandatory whatever admission did; Echo has no such check today. The oracle performs the same check (`crates/ambyte-oracle/src/evaluator/mod.rs:103-105` at the Ambyte commit above).
+1. **The read capability (checked during evaluation).** A plan that contains a read needs the read capability wherever the read is, whichever arms are selected. The specification states this rule for the first profile (Section 3.4) and does not extend Sections 2 to 7 to the typed-atom profile (Section 1.2); for the typed atom read the rule is the oracle's and this ruling's, not the specification's (see [ruling C009](#the-bounded-read-grant-read-capability-and-authorized-aperture)). In the oracle the typed atom read needs `Capability::ReadAtoms` (`crates/ambyte-oracle/src/static_bound.rs:143-165` at the Ambyte commit above). When Echo's evaluator receives an admitted context that lacks it, the result must be the violation `CapabilityNotGranted`, decided before any step and reported alone, with no proposal, no reads and charge 0 (Section 4.3). The intent must be refused terminally as `RefusedViolation` under O10. This defensive check is mandatory whatever admission did; Echo has no such check today. The oracle performs the same check (`crates/ambyte-oracle/src/evaluator/mod.rs:103-105` at the Ambyte commit above).
 2. **Address authority (Echo's, finer than the specification's, checked at admission before selection).** Admission must accept `read_aperture` only when the trusted grant or host policy authorizes the complete set. A grant may authorize a whole worldline, but only explicitly. An unauthorized set must be refused at admission, with no evaluation and no observation; it must never be intersected with the authorized set and run. The specification has no per-address authority, so this refusal and a read outside the aperture lie outside the specification's domain and outside any conformance claim.
 
 **Admission policy for the read capability (an Echo choice, not a consequence of the specification).** For the Ambyte profile, Echo's admission must not refuse a request merely because its grant lacks the read capability. The oracle's admission helper does refuse it (`crates/ambyte-oracle/src/context.rs:63-68`), so this is a deliberate difference. An otherwise admissible request must be selected and evaluated, and must settle as the violation above. The reason: the W9 witness "a read without the capability is a violation" compares the two runtimes on the observation, and a refusal at admission would leave Echo with no observation to compare. The cost: an avoidable grant error aborts its peers' settlement unit under O10, and the peers stay pending with their observations.
@@ -2314,9 +2316,17 @@ Made in the same change as this ruling, and changing no other ruling:
 
 ## The bounded-read grant: read capability and authorized aperture
 
-**Proposed; not ruled.** This section is a draft for flyingrobots/echo#1077, revised after the first round of counsel. It has no entry in the decision record and binds nothing until it is ruled. It fixes a representation and the host behaviour that representation needs. The semantics it represents are ruled: the read capability is checked during evaluation and its absence is the violation `CapabilityNotGranted` ([ruling C006](#invocation-addressing-authority-and-receipt-scope), layer 1 and the admission policy below it); the declared `read_aperture` is authorized at admission, as a complete set, before selection, and never intersected (C006, layer 2); an unauthorized aperture is refused as `ReadApertureUnauthorized` after the C005 checks (ruling C007, the list after Table 37). Nothing here changes those rules.
+**Ruled 2026-11-30.** This section is ruling C009 of 2026-11-30, made for flyingrobots/echo#1077. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#bounded-read-grant). It fixes a representation and the host behaviour that representation needs. The semantics it represents are ruled: the read capability is checked during evaluation and its absence is the violation `CapabilityNotGranted` ([ruling C006](#invocation-addressing-authority-and-receipt-scope), layer 1 and the admission policy below it); the declared `read_aperture` is authorized at admission, as a complete set, before selection, and never intersected (C006, layer 2); an unauthorized aperture is refused as `ReadApertureUnauthorized` after the C005 checks (ruling C007, the list after Table 37). Nothing here changes those rules.
 
-**Current behaviour and proposed requirements.** Code locators name `crates/` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, as C005 to C008 do; `git diff --stat 19e34593 4ee5a563 -- crates/` prints nothing. A sentence that cites Echo code describes current behaviour at that commit. Every type, field, method, refusal, check and witness this section names that the code does not have is a proposed requirement, whatever its tense. Ambyte locators name `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48); "oracle" is `crates/ambyte-oracle/src/` and "spec" is `docs/SPEC_ambyte-core-semantics-v0.md`, cited by line.
+**Not ruled, or reported for the owner:**
+
+1. C006's owner item 1 stays open: a grant without the read capability is evaluated and its violation aborts its peers' settlement unit under O10.
+2. `authority_grant_identity` is derived differently by kind: opaque for `FixedOperation`, the grant document's identity for `BoundedRead`. This is a kind-dependent invariant, not a second encoding.
+3. The limits (64 worldlines, 65,536 node keys, at most 5,574,797 encoded bytes) are policy choices, not derived quantities.
+4. Immediate revocation is not provided; requiring it would reopen this ruling.
+5. The specification rule for the typed read's capability belongs to flyingrobots/amblicit#382.
+
+**Current behaviour and requirements.** Code locators name `crates/` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, as C005 to C008 do; `git diff --stat 19e34593 4ee5a563 -- crates/` prints nothing. A sentence that cites Echo code describes current behaviour at that commit. Every type, field, method, refusal, check and witness this section names that the code does not have is a requirement of this ruling, whatever its tense. Ambyte locators name `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48); "oracle" is `crates/ambyte-oracle/src/` and "spec" is `docs/SPEC_ambyte-core-semantics-v0.md`, cited by line.
 
 ### What Echo has today
 
@@ -2332,11 +2342,11 @@ The core specification states the capability rule for the first profile. Spec li
 
 The typed-atom profile is specified only in parts: its tariff in Table 6b (spec lines 336-356), its observation encoding in Appendix A.1 (spec line 736 onward), and its pricing and boundary rules in `docs/design/ambyte-w9-read-pricing-decision.md` and `docs/design/ambyte-tariff-2-decision.md`. None of these states a capability rule for the typed atom read (`git grep -n -i capabilit f04228df -- docs/design/ambyte-w9-read-pricing-decision.md docs/design/ambyte-tariff-2-decision.md` prints nothing). The evaluation contract (`docs/design/ambyte-evaluation-contract.md:287`) names capability only as a host validation in general terms.
 
-So the rule "a typed read evaluated without the read capability is a violation, decided for the whole plan, with charge 0, no reads and no proposal" is implemented by the oracle (`static_bound.rs:158-159`; `evaluator/mod.rs:103-105`) and ruled for Echo by C006, but it is not established by the specification. Echo and the oracle can be compared on this case and can agree. A claim that either conforms to the specification on this case needs a specification rule for the typed-atom profile, which does not exist at the Ambyte commit above.
+So the rule "a typed read evaluated without the read capability is a violation, decided for the whole plan, with charge 0, no reads and no proposal" is implemented by the oracle (`static_bound.rs:158-159`; `evaluator/mod.rs:103-105`) and ruled for Echo by C006, but it is not established by the specification. Echo and the oracle can be compared on this case and can agree. A claim that either conforms to the specification on this case needs a specification rule for the typed-atom profile, which does not exist at the Ambyte commit above; flyingrobots/amblicit#382 is to specify it. Until it is adopted, the comparison is agreement between Echo and the oracle under C006, never specification conformance. The oracle's own witness for a typed read without `ReadAtoms` is flyingrobots/amblicit#375.
 
 ### The grant document
 
-A `BoundedRead` grant must be a canonical document whose identity is the invocation's `authority_grant_identity`. The proposed Rust type is `EchoBoundedReadGrantV1`. Its canonical CBOR map uses length-first key order and an exact field set, as Echo's other canonical maps:
+A `BoundedRead` grant must be a canonical document whose identity is the invocation's `authority_grant_identity`. The required Rust type is `EchoBoundedReadGrantV1`. Its canonical CBOR map uses length-first key order and an exact field set, as Echo's other canonical maps:
 
 | Field                 | Value                                                                                                                                                                                                   |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2365,15 +2375,21 @@ _Table 59. The capability vocabulary of the current grant format. The oracle's `
 
 ### Installation, consistency and revocation
 
-The host must install a grant and its invocation policy in one operation, through a proposed public method `TrustedRuntimeHost::install_bounded_read_admission_v1(policy, grant)`. It must refuse the pair, installing neither, unless `policy`'s grant identity equals `grant`'s identity. The grant's identity is computed by a proposed public `EchoBoundedReadGrantV1::identity`; the policy is built with the existing public `EchoOperationInvocationAdmissionPolicy::new(profile, grant.identity(), maximum)` (`echo_operation.rs:3846-3856`).
+The host must install a grant and its invocation policy in one operation, through a public method `TrustedRuntimeHost::install_bounded_read_admission_v1(policy, grant)`, which does not exist yet. It must refuse the pair, installing neither, unless `policy`'s grant identity equals `grant`'s identity. The grant's identity is computed by a required public `EchoBoundedReadGrantV1::identity`; the policy is built with the existing public `EchoOperationInvocationAdmissionPolicy::new(profile, grant.identity(), maximum)` (`echo_operation.rs:3846-3856`).
 
 The existing `install_echo_operation_action_admission_policy_v1` must remove any installed grant whose identity differs from the new policy's grant identity. A host can therefore hold a policy without a matching grant, but never a grant that disagrees with its policy.
 
 **A host without a matching grant.** When the installed policy has no installed grant with the same identity, admission must skip a `BoundedRead` submission and leave it pending without a code, as it skips every Action when no policy is installed today (`trusted_runtime_host.rs:2021-2023`). It must not refuse it. This keeps admission fail closed without turning a transient configuration into a refusal that M5 makes terminal once durable. With the atomic installation there is no state between two installations; the skip covers a policy replaced through the existing installer.
 
+The skip happens after step A: an invocation whose grant identity differs from the installed policy's is still refused as `AuthorityGrantMismatch`. A skip records no admission evidence and no outcome, terminal or otherwise; installing the matching grant lets the submission be admitted on a later pass without resubmission.
+
+**The risk of the skip.** Silent pending work can wait indefinitely and hide a configuration error. Echo has no per-submission diagnostic for it: `echo_operation_action_admission_obstruction_v1` reports an admission error kind only for a refused submission (`trusted_runtime_host.rs:1118-1128`), and the scheduler posture counts pending Actions without a reason (`:1997-2000`). The implementing task must provide a diagnostic that reports, per pending submission, that it waits for a grant matching the installed policy.
+
+**Relation to the bounded-read host policy.** flyingrobots/echo#1090, in review and not part of this ruling's baseline, places an optional bounded-read host policy in the package admission policy: the host's five operational ceilings and the supported target identities. That host policy and the grant are two different things. The host policy governs installation (which targets are supported) and the host's operational ceilings; the grant is invocation authority (the read capability and the authorized aperture). The paired installer installs the grant beside the invocation admission policy, not inside the package admission policy that carries the host policy, and no field of the grant duplicates a field of that host policy.
+
 **Revocation is not provided.** Admitted evidence keeps the grant it was admitted under (see [Admission](#admission)), and replacing host policy does not revoke it. A requirement for immediate revocation would reopen this representation.
 
-**Witness owed by the implementing task.** Four cases through the public host: policy A with grant A admits; a pair of policy A and grant B is refused at installation and leaves the host unchanged; policy A with no grant leaves a `BoundedRead` submission pending without a code; installing policy B with grant B after an invocation under A was admitted leaves that invocation evaluated with grant A.
+**Witness owed by the implementing task.** Four cases through the public host: policy A with grant A admits; a pair of policy A and grant B is refused at installation and leaves the host unchanged; policy A with no grant leaves a `BoundedRead` submission pending without a code; installing policy B with grant B after an invocation under A was admitted leaves that invocation evaluated with grant A. Then, in the third case, installing grant A shows the pending submission admitted without resubmission, and that while it was skipped it had no admission evidence and no terminal outcome. A fifth case: an invocation whose grant identity differs from the policy's, with no grant installed, is refused as `AuthorityGrantMismatch`, not skipped.
 
 ### Admission
 
@@ -2395,19 +2411,19 @@ Decoding the grant validates the encoding of `capabilities` (Table 59). The aper
 | Unauthorized aperture, and a missing capability    | `ReadApertureUnauthorized`; no observation, no peer aborted                       | C006 (Table 30a, row 3)                                 |
 | Missing capability alone                           | Evaluated: `CapabilityNotGranted(ReadAtoms)`, `RefusedViolation`, the unit aborts | C006 and O10                                            |
 
-_Table 60. Precedence among the failures this section touches. Each row is decided by the first failing check in the order above._
+_Table 60. Precedence among the failures this section touches. Each row is decided by the first failing check in the order above. The rows are compared after the earlier step-A checks pass: an earlier step-A failure (for example `MalformedInvocation`, `OperationUnavailable` or `OperationProfileMismatch`) is reported before any row, including a policy mismatch. Witness owed: one earlier step-A failure combined with a grant mismatch reports the earlier failure. The public-tick witness of row 5 is owed by flyingrobots/echo#1081._
 
 ### Evaluation
 
 The evaluator's admitted context takes its capability set from the admitted evidence's grant: the label `ReadAtoms` corresponds to the oracle's `Capability::ReadAtoms`. Before any step, when the plan needs a capability the set lacks, the result must be the violation `CapabilityNotGranted` naming it, with charge 0, no reads and no proposal (C006, layer 1).
 
-**What the witness compares.** The two runtimes share no canonical violation encoding: the spec defines none (spec line 401, §4.3), and the oracle's observation digest writes a violation in its Rust `Debug` form (oracle `observation.rs:402-405`), which is internal to that crate. W9's negative case must compare structured fields: the outcome is a violation; its kind is `CapabilityNotGranted`; the capability is `ReadAtoms`; the charge is 0; the reads are empty; there is no proposal. It must not compare `Debug` strings or violation digests.
+**What the witness compares.** The two runtimes share no canonical violation encoding: the spec defines none (spec line 401, §4.3), and the oracle's observation digest writes a violation in its Rust `Debug` form (oracle `observation.rs:402-405`), which is internal to that crate. W9's negative case must compare structured fields: the outcome is a violation; its kind is `CapabilityNotGranted`; the capability is `ReadAtoms`; the charge is 0; the reads are empty; there is no proposal. It must not compare `Debug` strings or violation digests. The settling witness evaluates the retained typed-read plan with a covering grant whose `capabilities` is `[]`, and a control with `["ReadAtoms"]` that reaches the read.
 
 ### Constructing a grant without the read capability
 
 Through public paths only, which W9's negative case needs:
 
-1. Build `EchoBoundedReadGrantV1` with `capabilities` = `[]` and an authorization that covers the intended aperture, by its proposed public constructor or by decoding its canonical bytes.
+1. Build `EchoBoundedReadGrantV1` with `capabilities` = `[]` and an authorization that covers the intended aperture, by its required public constructor or by decoding its canonical bytes.
 2. Install it with `EchoOperationInvocationAdmissionPolicy::new(profile, grant.identity(), maximum)` through `install_bounded_read_admission_v1`.
 3. Submit an invocation whose `authority_grant_identity` is `grant.identity()`.
 
@@ -2431,6 +2447,8 @@ _Table 61. The three worked examples, with one variant of each. A′ is the expl
 
 1. Decoding: `capabilities` = `["ReadAtoms"]` holds the capability and `[]` lacks it; `["ReadSlots"]`, a duplicate label and a missing field are refused; 64 authorizations decode and 65 are refused; 65,536 keys in total decode and 65,537 are refused, from the array header; unsorted or duplicate `nodes` or `worldline_id` values are refused; `whole_worldline` = `false` and a map with both shapes are refused.
 2. Admission, at the aperture check's own boundary while `NoProvedBound` precedes it: the same `read_aperture` submitted on `W` and on another worldline `W'` with an entry only for `W` is accepted on `W` and refused on `W'`; an empty aperture is accepted with an empty explicit `nodes` on `W` and refused on a worldline with no entry.
+3. Decoding, aggregate and headers: keys spread over several entries that total 65,537 are refused; an array header that announces more than its limit, with no element bodies following, is refused from the header without allocating for the elements.
+4. Host: admission receives the worldline of the witnessed submission's head (`WriterHeadKey.worldline_id`), shown by a submission on each of two worldlines whose grant authorizes only one.
 
 ### Recovery
 
@@ -2444,7 +2462,7 @@ Recovery checks retained evidence; it never re-admits against the currently inst
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ |
 | Grant identity             | Invocation `authority_grant_identity` (retained invocation bytes); receipt `authority_grant_identity` (`echo_operation.rs:5849`), where the record has a receipt; recomputable from the retained grant bytes | 2 or 3 |
 | Invocation policy identity | Receipt `invocation_admission_policy_id` (`:5850`), whose recipe hashes the grant identity (`:3858-3864`)                                                                                                    | 1      |
-| Grant content              | Grant canonical bytes, once, in the contextual record (Table 10, "Subject") (proposed)                                                                                                                       | 1      |
+| Grant content              | Grant canonical bytes, once, in the contextual record (Table 10, "Subject") (required)                                                                                                                       | 1      |
 | Writer head's worldline    | The record's head (C006 receipt scope uses it)                                                                                                                                                               | 1      |
 
 _Table 62. Authority values of an admitted `BoundedRead` record. Whether a `BoundedRead` record carries the existing receipt is not traced._
@@ -2459,7 +2477,7 @@ Existing checks already connect the receipt's grant identity to its policy ident
 
 _Table 63. Grant checks recovery verifies for an admitted record. The third row concerns the candidate's evaluation result, not its settlement disposition: under O10 a peer's violation can leave it `Aborted` and pending with that result kept. An admitted record without grant bytes fails closed._
 
-**Witness owed by the implementing task.** After replacing the host's policy and grant, recover four records: a successful evaluation, a missing-capability violation, an unauthorized-aperture refusal and a skipped (pending) submission; the first two recover against their retained grants, the refusal is kept without re-admission, and the pending submission stays pending. Then mutate the retained grant bytes, and separately the recorded worldline, of an admitted record; each is refused with the reason of Table 63.
+**Witness owed by the implementing task.** After replacing the host's policy and grant, recover four records: a successful evaluation, a missing-capability violation, an unauthorized-aperture refusal and a skipped (pending) submission; the first two recover against their retained grants, the refusal is kept without re-admission, and the pending submission stays pending. Recovery must not turn the skipped submission into admitted evidence. Then mutate the retained grant bytes of an admitted record (refused `GrantMismatch`), and separately change its recorded worldline to one the grant does not authorize (refused `ApertureAuthorizationMismatch`; a change to another authorized worldline need not fail that row). When a `BoundedRead` recovery route exists, the implementing task must trace it and show equivalent bindings wherever it does not use the existing receipt checks.
 
 ### What this changes in existing formats
 
@@ -2467,7 +2485,7 @@ The grant representation need not change existing invocation, policy, receipt or
 
 The work is not free: the grant structure, the paired installer, the worldline passed to admission, the grant bytes in admitted evidence and in the contextual record are new.
 
-**Acceptance requirement, with its check.** The implementation must leave `FixedOperation` invocation bytes, policy identities and receipt bytes and identities unchanged. The check: compute them for the existing fixed-operation tests before and after the change and compare, then run the existing focused tests of the files that name `EchoOperationInvocationAdmissionPolicy` (`git grep -l "EchoOperationInvocationAdmissionPolicy" -- crates tests xtask` lists 14 at `4ee5a563`).
+**Acceptance requirement, with its check.** The implementation must leave `FixedOperation` invocation bytes, policy identities and receipt bytes and identities unchanged. The check: compute fixed-operation invocation and receipt bytes and policy and receipt identities for the existing fixed-operation tests before and after the change and compare, including fixed-operation processing on a host with no bounded-read grant installed, then run the existing focused tests of the files that name `EchoOperationInvocationAdmissionPolicy` (`git grep -l "EchoOperationInvocationAdmissionPolicy" -- crates tests xtask` lists 14 at `4ee5a563`).
 
 ## Appendix A. Editorial changes
 

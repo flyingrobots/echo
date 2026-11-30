@@ -7,6 +7,16 @@
 
 ### Added
 
+- Ruling C008 (#1051): how the bound `U` of a typed read is computed and
+  carried, as the section "The bound `U`: computation and carriage" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record. The compiler, lowerer, verifier and
+  installation each compute `U` under `ambyte-tariff/2` over a closed domain
+  with checked `u64` arithmetic; the target IR field `semanticBound` and the
+  package field `semantic_bound` carry it; `U` = 1,048,584 for the retained
+  program; each disagreement has a named refusal; a declared ceiling is never
+  `U`. C005's description is corrected without changing that ruling.
+  Documentation only.
 - The contract for the installable bounded-read program variant (O6, #1039;
   ruling C006), as the section "Bounded-read program variant" of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

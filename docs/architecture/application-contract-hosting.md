@@ -669,7 +669,8 @@ evaluator is unchanged. Under the schedule:
   length when one exists (amblicit#336): bounds come from list literals,
   appends and concatenations and flow through locals, record fields, branches
   (only when both arms prove one), calls and folds; a fold is charged round by
-  round until its bounds stop changing. Any other list is charged at its
+  round until its bounds repeat, and its remaining whole cycles of rounds are
+  then charged by multiplication, which equals walking every round. Any other list is charged at its
   declared maximum;
 - a call costs one step per parameter plus two, and a fold one step per
   iteration plus the call; arguments, results and fold state are passed by

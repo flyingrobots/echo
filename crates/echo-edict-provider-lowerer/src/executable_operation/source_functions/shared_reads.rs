@@ -282,25 +282,39 @@ impl<'a> Judgment<'a> {
     }
 
     /// A fold's rounds, each one step plus the step call, charged under the
-    /// bounds the previous round produced; once a round's bounds stop
-    /// changing, every remaining round costs the same.
+    /// bounds the previous round produced. A round's cost and result depend
+    /// only on its bounds, so once the bounds repeat, the rounds between the
+    /// two visits repeat until the authored bound: the remaining whole
+    /// cycles are charged arithmetically and only the remainder is walked.
+    /// A fixed point is the one-round cycle. The total equals walking every
+    /// round, and the walk visits each distinct bounds value at most once.
     fn fold_rounds(&mut self, mut state: Reach, step: &str, bound: u64) -> Check<(Cost, Reach)> {
         let mut total = Cost::default();
         let mut round = 0_u64;
+        let mut seen: BTreeMap<Reach, (u64, Cost)> = BTreeMap::new();
         while round < bound {
-            let (cost, next) = self.shared_function(step, vec![state.clone()])?;
-            let per_round = cost.plus(steps(1))?;
-            if next == state {
+            if let Some(&(first, before)) = seen.get(&state) {
+                let period = round - first;
+                let cycle = Cost {
+                    steps: total.steps.checked_sub(before.steps).ok_or(())?,
+                    bytes: total.bytes.checked_sub(before.bytes).ok_or(())?,
+                };
                 let remaining = bound - round;
-                return Ok((
-                    total.plus(Cost {
-                        steps: per_round.steps.checked_mul(remaining).ok_or(())?,
-                        bytes: per_round.bytes.checked_mul(remaining).ok_or(())?,
-                    })?,
-                    state,
-                ));
+                let whole = remaining / period;
+                total = total.plus(Cost {
+                    steps: cycle.steps.checked_mul(whole).ok_or(())?,
+                    bytes: cycle.bytes.checked_mul(whole).ok_or(())?,
+                })?;
+                for _ in 0..remaining % period {
+                    let (cost, next) = self.shared_function(step, vec![state.clone()])?;
+                    total = total.plus(cost.plus(steps(1))?)?;
+                    state = next;
+                }
+                return Ok((total, state));
             }
-            total = total.plus(per_round)?;
+            seen.insert(state.clone(), (round, total));
+            let (cost, next) = self.shared_function(step, vec![state.clone()])?;
+            total = total.plus(cost.plus(steps(1))?)?;
             state = next;
             round += 1;
         }

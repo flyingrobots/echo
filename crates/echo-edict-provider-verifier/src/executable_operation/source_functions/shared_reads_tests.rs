@@ -265,3 +265,190 @@ fn shared_schedule_refuses_an_unused_imported_helper() {
         "the shared-read schedule admitted an imported helper"
     );
 }
+
+/// The `fill` corpus module rewritten so its fold state alternates between
+/// two list-bound shapes forever: `swap` maps `{a, b}` to `{a: b, b: a}`
+/// from `{a: [], b: [0]}`, under `bound` rounds and an ample budget.
+fn cyclic_fold(bound: u64, max_steps: u64) -> Value {
+    let text = |value: &str| Value::Text(value.into());
+    let map = |fields: Vec<(&str, Value)>| {
+        Value::Map(
+            fields
+                .into_iter()
+                .map(|(key, value)| (text(key), value))
+                .collect(),
+        )
+    };
+    let pair = "cost.adversarial@1.Pair";
+    let local = |id: &str, ty: &str| {
+        map(vec![
+            ("id", text(id)),
+            ("type", text(ty)),
+            ("alphaName", text(&format!("${}", id.replace('.', "")))),
+        ])
+    };
+    let read = |id: &str, ty: &str| map(vec![("kind", text("local")), ("ref", local(id, ty))]);
+    let field = |base: Value, name: &str| {
+        map(vec![
+            ("kind", text("field")),
+            ("base", base),
+            ("field", text(name)),
+        ])
+    };
+    let zero = map(vec![
+        ("kind", text("const")),
+        (
+            "value",
+            map(vec![
+                ("kind", text("int")),
+                ("value", Value::Integer(0)),
+                ("width", text("U64")),
+            ]),
+        ),
+    ]);
+    let list = |values: Vec<Value>| {
+        map(vec![
+            ("kind", text("list")),
+            ("values", Value::Array(values)),
+        ])
+    };
+    let mut core = core(FILL);
+    let Value::Map(types) = entry(&mut core, "types") else {
+        panic!("types are a map")
+    };
+    types.push((
+        text("Pair"),
+        map(vec![
+            ("kind", text("Record")),
+            (
+                "fields",
+                map(vec![
+                    ("a", text("List<U64,max=1>")),
+                    ("b", text("List<U64,max=1>")),
+                ]),
+            ),
+        ]),
+    ));
+    let Value::Map(functions) = entry(&mut core, "functions") else {
+        panic!("functions are a map")
+    };
+    functions.push((
+        text("swap"),
+        map(vec![
+            ("params", Value::Array(vec![local("arg.0", pair)])),
+            ("returnType", text(pair)),
+            (
+                "body",
+                map(vec![
+                    ("locals", Value::Array(vec![])),
+                    ("bindings", Value::Array(vec![])),
+                    (
+                        "result",
+                        map(vec![
+                            ("kind", text("record")),
+                            (
+                                "fields",
+                                map(vec![
+                                    ("a", field(read("arg.0", pair), "b")),
+                                    ("b", field(read("arg.0", pair), "a")),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]),
+    ));
+    let intent = entry(entry(&mut core, "intents"), "run");
+    let input = "cost.adversarial@1.In";
+    *entry(intent, "body") = map(vec![
+        (
+            "nodes",
+            Value::Array(vec![
+                map(vec![
+                    ("kind", text("let")),
+                    (
+                        "value",
+                        map(vec![
+                            ("kind", text("record")),
+                            (
+                                "fields",
+                                map(vec![("a", list(vec![])), ("b", list(vec![zero]))]),
+                            ),
+                        ]),
+                    ),
+                    ("binding", local("local.0", pair)),
+                ]),
+                map(vec![
+                    ("kind", text("let")),
+                    (
+                        "value",
+                        map(vec![
+                            ("kind", text("fold")),
+                            ("step", text("cost.adversarial@1.swap")),
+                            ("bound", Value::Integer(bound.into())),
+                            ("initial", read("local.0", pair)),
+                            ("stateType", text(pair)),
+                        ]),
+                    ),
+                    ("binding", local("local.1", pair)),
+                ]),
+            ]),
+        ),
+        (
+            "locals",
+            Value::Array(vec![
+                local("arg.0", input),
+                local("local.0", pair),
+                local("local.1", pair),
+            ]),
+        ),
+        (
+            "result",
+            map(vec![
+                ("kind", text("record")),
+                ("fields", map(vec![("acc", list(vec![]))])),
+            ]),
+        ),
+    ]);
+    let budget = entry(intent, "coreEvaluationBudget");
+    *entry(budget, "maxSteps") = Value::Integer(max_steps.into());
+    *entry(budget, "maxAllocatedBytes") = Value::Integer((1_u64 << 62).into());
+    core
+}
+
+/// The least step budget the judgment admits for `cyclic_fold(bound, _)`.
+fn cyclic_minimum(bound: u64) -> u64 {
+    let (mut low, mut high) = (0_u64, 1_u64 << 62);
+    assert!(
+        admitted(&cyclic_fold(bound, high)),
+        "refused at bound {bound}"
+    );
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if admitted(&cyclic_fold(bound, middle)) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    high
+}
+
+/// A fold whose state cycles is judged without walking its authored
+/// bound: a billion rounds are judged within the work limit, and the
+/// charge equals walking every round, whole cycles plus a remainder.
+#[test]
+fn a_cycling_fold_state_is_judged_without_walking_its_bound() {
+    let [zero, one, two] = [0, 1, 2].map(cyclic_minimum);
+    let (first, second) = (one - zero, two - one);
+    let billion = 1_000_000_000_u64;
+    assert_eq!(
+        cyclic_minimum(billion),
+        zero + (billion / 2) * (first + second)
+    );
+    assert_eq!(
+        cyclic_minimum(billion + 1),
+        zero + (billion / 2) * (first + second) + first
+    );
+}

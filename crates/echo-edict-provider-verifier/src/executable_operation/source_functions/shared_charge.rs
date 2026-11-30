@@ -290,23 +290,47 @@ impl<'a> Checker<'a, '_> {
     }
 
     /// A fold charges every round, each one tick plus its step call under the
-    /// bounds the previous round left; a round that leaves the bounds
-    /// unchanged fixes the charge of every round after it.
+    /// bounds the previous round left. A round's charge and result depend
+    /// only on its bounds, so once the bounds repeat, the rounds between the
+    /// two visits repeat until the authored bound: the remaining whole
+    /// cycles are charged by multiplication and only the remainder is
+    /// walked. A fixed point is the one-round cycle. The charge equals
+    /// walking every round, and each distinct bounds value is visited once.
     fn rounds(&mut self, mut state: Bounds, step: &str, bound: u64) -> Check<(Charge, Bounds)> {
         let mut charge = Charge::default();
-        for round in 0..bound {
-            let (mut each, next) = self.shared_helper(step, vec![state.clone()])?;
-            each.append(ticks(1))?;
-            if next == state {
-                let left = u128::from(bound - round);
+        let mut round = 0_u64;
+        let mut seen: BTreeMap<Bounds, (u64, Charge)> = BTreeMap::new();
+        while round < bound {
+            if let Some(&(first, before)) = seen.get(&state) {
+                let period = u128::from(round - first);
+                let remaining = u128::from(bound - round);
+                let whole = remaining / period;
                 charge.append(Charge {
-                    ticks: each.ticks.checked_mul(left).ok_or(())?,
-                    storage: each.storage.checked_mul(left).ok_or(())?,
+                    ticks: charge
+                        .ticks
+                        .checked_sub(before.ticks)
+                        .and_then(|cycle| cycle.checked_mul(whole))
+                        .ok_or(())?,
+                    storage: charge
+                        .storage
+                        .checked_sub(before.storage)
+                        .and_then(|cycle| cycle.checked_mul(whole))
+                        .ok_or(())?,
                 })?;
+                for _ in 0..remaining % period {
+                    let (mut each, next) = self.shared_helper(step, vec![state.clone()])?;
+                    each.append(ticks(1))?;
+                    charge.append(each)?;
+                    state = next;
+                }
                 return Ok((charge, state));
             }
+            seen.insert(state.clone(), (round, charge));
+            let (mut each, next) = self.shared_helper(step, vec![state.clone()])?;
+            each.append(ticks(1))?;
             charge.append(each)?;
             state = next;
+            round += 1;
         }
         Ok((charge, state))
     }

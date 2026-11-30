@@ -10,9 +10,11 @@
 - Echo's one calculation of the bound `U` of ruling C008, in the new crate
   `echo-edict-semantic-bound`: `bounded_read_semantic_bound` takes a
   bounded-read target IR intent, the lowering configuration and the pinned
-  Core artifact. It prices a read only when the binding type resolves to
-  `Bytes` with minimum 0 under a rule both Echo execution decoders agree on,
-  and refuses every other form. It returns `U` under `ambyte-tariff/2` or a
+  Core artifact. Under ruling C013 (V2, a clarification of C008 recorded
+  with it), it prices a read only for an unqualified type name defined once,
+  or a qualified name external to the Core, whose record is exactly
+  `{ kind: "Bytes", max }`; inline structural read types and an explicit
+  minimum are refused. It returns `U` under `ambyte-tariff/2` or a
   typed refusal:
   `UnsupportedTariff` before the domain check, then `UnsupportedConstruct` for
   an input outside D1 to D8 (including a map it reads with keys equal in

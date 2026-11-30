@@ -2129,7 +2129,7 @@ Every Echo party, and the compiler for its own representation, must check the wh
 
 D5, D6 and the inherited limit on `M` are narrower than the oracle's translator: see the cross-check below.
 
-**How the calculation reads D1 and reports a failure.** This paragraph restates what this section already requires; it adds no rule. The calculation recomputes, so it works on an intent with or without a carried `semanticBound` and never reads one: the compiler computes before it writes the field (Table 51), and a missing or malformed field is refused at the structure stage, before the computation (Table 56), by the components that decode the package and the intent, which also compare the carried value with the result (Table 51). Implementations agree on the result class (the same tagged value, `UnsupportedTariff`, or the same subreason `Overflow`, `MissingPrice` or `UnsupportedConstruct`), and not on which of D1 to D8 is named when several fail: this section orders only the tariff before the domain, and every refusal it defines carries the subreason, never the condition (Table 56, and the closed `reason` enum of `SemanticBoundUnavailable` under "Decoding at installation").
+**How the calculation reads D1 and reports a failure.** This paragraph restates what this section already requires; it adds no rule. The calculation recomputes, so it works on an intent with or without a carried `semanticBound` and never reads one: the compiler computes before it writes the field (Table 51), and a missing or malformed field is refused at the structure stage, before the computation (Table 56), by the components that decode the package and the intent, which also compare the carried value with the result (Table 51). Implementations agree on the result class (the same tagged value, `UnsupportedTariff`, or the same subreason `Overflow`, `MissingPrice` or `UnsupportedConstruct`), and not on which of D1 to D8 is named when several fail: this section fixes tariff rejection before the domain, the whole domain before arithmetic, and the read, comparison, guard order of summation, but no order among the domain conditions D1 to D8, and every refusal it defines carries the subreason, never the condition (Table 56, and the closed `reason` enum of `SemanticBoundUnavailable` under "Decoding at installation").
 
 **Every executable form, accounted for.** Table 52a lists each form that Echo's bounded-read decoder accepts and its evaluator can run, and what the domain does with it.
 
@@ -2408,6 +2408,34 @@ Made in the same change as this ruling, and changing no other ruling:
 4. **C005, "The tariff that `B` is counted in".** Done: `T` is the tariff of the installed bound.
 5. **C006, Tables 29 and 32.** C006's paragraph "The bound `U` replaces this layout" names the eleventh field. Table 29 keeps describing the decoder at its pinned commit, and the vectors of Table 32 are regenerated from the replacement fixture by flyingrobots/echo#1052, not here.
 6. **C007, Table 37.** The row `SemanticBoundUnavailable` gains the subreason `UnsupportedConstruct` and says that, once the package carries `U`, it is raised at installation, not at admission.
+
+### Clarifications of C008 on the read type, the failure list and agreement (ruling C013)
+
+**Ruling C013 of 2026-11-30, for flyingrobots/echo#1100 and flyingrobots/amblicit#394: clarifications of C008, not amendments.** Claude made it under the owner's delegation, after three rounds of independent counsel (codex), the first blind. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#bound-u-clarifications). It changes no other ruling.
+
+1. **V1. The bound calculation does not validate the read step's `obstructionFailures` list.** With the read type and the obstruction arms fixed, the list's contents change neither the charged events nor the maximum read size. A calculation checks C008's domain and that each obstruction arm is coordinate-only: a call with no arguments and no type arguments. A reordered, duplicated or unmatched list has the same result in every implementation. Structural validation of the list belongs to the validators that decode the intent. A successful bound is not structural acceptance of the intent. The compiler's calculation removes its requirement that the list be strictly sorted and equal to the arm keys.
+2. **V2. A bound is carried for a read only when the compiler, Echo's lowerer, Echo's runtime decoder and the reference oracle's package translator each, under its own current rule, resolve the read binding's type text to the same `Bytes` definition and accept it.** This is an interim, fail-closed restriction of the bound's domain at the target boundary. It does not say which definition a disputed spelling designates, and it changes no party's general type lookup. Let `C` be the consuming Core's coordinate and `X` the binding's type text. Exactly these two disjoint cases are priced, each also subject to D3's range, which the decoding consumers enforce (D3: the limit is inherited from Echo's read decoder "and it is not an additional check"; Table 53's rows are calculator-level vectors):
+    1. `X` is an unqualified name `T`; the table defines `T` and does not define `C.T`; the definition is a map with exactly the fields `kind` (the text `Bytes`) and `max`.
+    2. `X` is a canonical, qualified named reference external to `C`, with the same record condition. That is an exact table key qualified by a coordinate other than `C`, such as `jedit.text@1.FactBytes` under the Core coordinate `jedit.text.replace_range@1`. Unqualified names are governed only by case 1.
+
+    Every other form is refused as `UnsupportedConstruct`:
+    - `X` qualified with the consuming coordinate (`C.T`), whatever keys are defined;
+    - both `T` and `C.T` defined, whatever `X` is;
+    - an inline structural spelling such as `Bytes<max=7>`;
+    - a `Bytes` record with an explicit `min` (even 0) or any other field;
+    - a form on which Echo's two decoders differ from each other (flyingrobots/echo#1101);
+    - a reserved scalar name.
+
+    Both calculations implement the same two cases. The restriction widens only by a later ruling, as the oracle translator gains forms under the language specification's grammar and the tariff, independently of Echo's behaviour.
+3. **V2, how "qualified" is decided.** The Core type-reference grammar (Edict language specification, "Core Type Reference Identity") lets a `named-ref` contain any scalar but whitespace, `<`, `>`, `,`, `:` and `=`, and gives no rule for splitting a name into coordinate and name. It requires imported named definitions to sit below the owning lawpack's coordinate. `X` is therefore qualified by `D` exactly when it begins with `D.` followed by a nonempty name, where `D` is `C` or the `ref.id` of an entry in the Core's `imports`. A case this cannot decide is refused:
+    - a dotted `X` with no such qualifier;
+    - an `X` that more than one such coordinate could qualify.
+
+    Under case 2, `C.X` must also be undefined.
+4. **What V2 narrows.** In v0 a read may carry a bound only through cases 1 and 2. There are no inline structural read types and no explicit minimum.
+5. **V3. Implementations agree when they return the same complete tagged success `(tariff, units)`, or `UnsupportedTariff`, or `InvalidBound` with the same subreason.** The domain rule named, any event locator and any diagnostic text are excluded from that comparison. C008 fixes three orders: tariff rejection before the domain; the whole domain before arithmetic; and the read, comparison, guard order of summation. It fixes no order among the domain conditions D1 to D8.
+
+**Not decided, for the owner:** the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
 
 ## The bounded-read grant: read capability and authorized aperture
 

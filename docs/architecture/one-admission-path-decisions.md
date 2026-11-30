@@ -184,6 +184,16 @@ The subsection [Which evaluators apply this kind's meter](one-admission-path.md#
 
 Not ruled, or for the owner: the fixture manifest's operational counters change and its fitted-line entry is removed when the meter is implemented; an unmerged local branch that pins the old counts becomes historical; nothing here establishes completion at the declared maximum, since `R` is unproved; the executable witness's relative step checks are known to survive only once it is run by hand.
 
+## Bound U clarifications
+
+The subsection [Clarifications of C008 on the read type, the failure list and agreement](one-admission-path.md#clarifications-of-c008-on-the-read-type-the-failure-list-and-agreement-ruling-c013) of the design is ruling C013 of 2026-11-30, for flyingrobots/echo#1100 and flyingrobots/amblicit#394. Claude made it under the owner's delegation, after three rounds of independent counsel (codex), the first blind. The owner may overrule it. It clarifies C008 and changes no adopted decision or earlier ruling.
+
+- **V1:** the bound calculation does not validate the `obstructionFailures` list; arms must be coordinate-only; list validation belongs to the decoding validators; the compiler drops its list check.
+- **V2:** a bound is carried only for an unqualified name defined once, or a qualified name external to the consuming Core, whose record is exactly `{ kind: "Bytes", max }`, within D3's range as the decoding consumers enforce it. Every other type text is refused as `UnsupportedConstruct`. In v0 this excludes inline structural read types and an explicit minimum.
+- **V3:** implementations agree on the tagged success, `UnsupportedTariff`, or the subreason. C008 fixes tariff before domain, domain before arithmetic, and the summation order, but no order among D1 to D8.
+
+Not decided, for the owner: the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

@@ -33,11 +33,11 @@
 //!   canonical encodings). The canonical decoder guarantees this; a
 //!   hand-built [`CanonicalValueV1`](echo_edict_canonical::CanonicalValueV1)
 //!   may not, and is refused as `UnsupportedConstruct`.
-//! - **Types both decoders agree on.** A read is priced only when its binding
-//!   type resolves to `Bytes` with minimum 0 under a rule that both Echo
-//!   execution decoders (the lowerer and `warp-core`) agree on; every other
-//!   form, including every form on which they disagree, is refused. The
-//!   table of forms is on `bytes_maximum`.
+//! - **Types every party resolves alike.** Under ruling V2 (C008's
+//!   clarifications), a read is priced only for an unqualified name defined
+//!   once, or a qualified name external to the Core, whose record is exactly
+//!   `{ kind: "Bytes", max }`; every other type text is refused. The rule is
+//!   on `bytes_maximum`. D3's range is enforced by the decoding consumers.
 //! - **What is read.** The intent's keys; `steps`, `requirements`,
 //!   `executionOrder`, `result` and `basis` as far as D3 to D7 look; whether
 //!   `inputConstraints` is empty; the configuration's keys; the Core's
@@ -52,8 +52,10 @@
 //! - **What implementations agree on.** Two implementations agree when both
 //!   compute the same tagged value, or both refuse `UnsupportedTariff`, or
 //!   both report the same subreason. Which domain condition a refusal names
-//!   is diagnostic: C008 orders the tariff before the domain and fixes no
-//!   order among D1 to D8. [`BoundAgreement`] is that comparison key.
+//!   is diagnostic. C008 fixes tariff rejection before the domain, the whole
+//!   domain before arithmetic, and the read, comparison, guard order of
+//!   summation; it fixes no order among D1 to D8 (ruling C013, V3).
+//!   [`BoundAgreement`] is that comparison key.
 //!
 //! The function never reads the five execution ceilings (C008, Table 50).
 
@@ -420,86 +422,107 @@ fn read_step<'a>(step: &'a Value, core: &Value) -> Option<ReadStep<'a>> {
     })
 }
 
-/// The type names both decoders resolve before any Core table lookup.
-const RESERVED_SCALARS: [&str; 5] = ["Bool", "U8", "U16", "U32", "U64"];
+/// The intrinsic type spellings of the Core type-reference grammar
+/// (Edict language specification, "Core Type Reference Identity",
+/// `intrinsic-ref`). None names a table entry.
+const INTRINSICS: [&str; 10] = [
+    "Unit", "Bool", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64",
+];
 
-/// `M` for a read binding of type `coordinate`, or `None`.
+/// The constructor prefixes of structural references in that grammar
+/// (`structural-ref`), and the bare constructor names it reserves.
+const STRUCTURAL_PREFIXES: [&str; 10] = [
+    "String<",
+    "Bytes<",
+    "Record<",
+    "Option<",
+    "List<",
+    "Map<",
+    "CapabilityRef<",
+    "edict.external-action.request/v1<",
+    "Nominal<",
+    "Variant<",
+];
+
+/// `M` for a read binding of type text `X`, or `None`: ruling V2 on
+/// flyingrobots/echo#1100, recorded in C008's clarifications.
 ///
-/// The calculation prices a read only when its binding type resolves to
-/// `Bytes` with minimum 0 under a rule that BOTH execution decoders agree on:
-/// the lowerer's `bounded_read/relation/types.rs` `resolve` (and the
-/// node-atom check in `relation.rs`) and `warp-core`'s
-/// `edict_pure/syntax.rs` `ty` (and `edict_read/instructions.rs` `read`).
-/// Every other form is refused, including every form on which the two
-/// decoders disagree. The rules are copied, because neither resolver is
-/// reachable from this crate.
+/// A bound is carried only when the compiler, Echo's lowerer, Echo's runtime
+/// decoder and the oracle's translator each resolve `X` to the same `Bytes`
+/// definition. Let `C` be the Core's `coordinate`. Exactly two disjoint cases
+/// are priced, and the record must be a map with exactly `kind` (the text
+/// `Bytes`) and `max`:
 ///
-/// | Type reference | Lowerer | Runtime | This calculation |
-/// | --- | --- | --- | --- |
-/// | `Bool`, `U8`, `U16`, `U32`, `U64` | Reserved scalar, before the table | Same | Refused |
-/// | `Bytes<exact=n>`, `Bytes<max=n>`, `Bytes<min=a,max=b>` (`a < b`), canonical decimal, ending `>` | `Bytes` | `Bytes` | Priced when the minimum is 0 |
-/// | Any other text ending `>` after `Bytes<` | Refused | Refused | Refused |
-/// | `Bytes<…` not ending `>` | Named-table lookup | Structural, refused | Refused (decoders disagree) |
-/// | `List<…>`, `Record<…>` | Structural, not `Bytes` | Same | Refused |
-/// | `Option<…>` | Named-table lookup | Structural `Option` | Refused (decoders disagree) |
-/// | Other text (incl. `List<…`, `Record<…`, `Option<…` without `>`) | Strip `<core coordinate>.`, look up only that key | Same | Same |
-/// | Named record `kind: "Bytes"` | `max`, optional `min` (0 when absent), `min <= max`; other fields ignored | Same | Same; priced when the minimum is 0 |
-/// | Named record `kind: "Int"` | Resolves its `width` | No `Int` kind, refused | Refused (decoders disagree) |
-/// | Named record of any other kind (`Nominal` included) | Not `Bytes` | Not `Bytes` | Refused |
-/// | Name absent from the table | Refused | Refused | Refused |
+/// 1. **Unqualified:** `X` contains no `.`; `types` defines `X` and does not
+///    define `C.X`.
+/// 2. **Qualified, external to `C`:** `X` is `D.N` for exactly one coordinate
+///    `D` the Core imports (`imports[*].ref.id`), with `D` different from `C`
+///    and `N` nonempty; `X` is an exact key of `types`; `C.X` is not.
+///
+/// "Qualified by `D`" is decided from the Core alone. The type-reference
+/// grammar lets a `named-ref` contain any scalar but whitespace, `<`, `>`,
+/// `,`, `:` and `=`, and gives no rule for splitting it into coordinate and
+/// name (specification, "Core Type Reference Identity"); it requires imported
+/// named definitions to sit "below the exact digest-locked owning lawpack
+/// coordinate" (same section). So `X` is qualified by `D` exactly when it
+/// begins with `D.` for an imported `D`. Undecidable cases are refused: a
+/// dotted `X` with no imported qualifier, and an `X` that more than one
+/// imported coordinate, or both an import and `C`, could qualify.
+///
+/// Everything else is refused as `UnsupportedConstruct`: `X` beginning
+/// `C.`; any intrinsic or reserved scalar name; any structural spelling,
+/// complete or not, inline `Bytes<…>` included; a record with `min` (even
+/// 0) or any other field; a form on which Echo's decoders differ (an
+/// incomplete `Bytes<…`, `Option<…>`, a named `Int` record), each of which
+/// one of the rules above already refuses.
+///
+/// D3's range `1 <= M <= 67,108,864` is not checked here. C008 D3: Echo's
+/// read decoder "already limits that type to `Bytes { min: 0, max }` with
+/// `1 ≤ max ≤ 67,108,864` …; D3 inherits that limit, and it is not an
+/// additional check", and Table 53's vectors are "calculator-level vectors:
+/// Echo's read decoder refuses every `M` above 67,108,864 as
+/// `UnsupportedProgram` before any bound is computed". The decoding consumers
+/// enforce the range.
 fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
-    if RESERVED_SCALARS.contains(&coordinate) {
-        return None;
-    }
-    let (min, max) = if let Some(rest) = coordinate.strip_prefix("Bytes<") {
-        // The runtime treats every `Bytes<` prefix as structural.
-        structural_bytes(rest.strip_suffix('>')?)?
-    } else if ["List<", "Record<", "Option<"]
-        .iter()
-        .any(|prefix| coordinate.starts_with(prefix))
-        && coordinate.ends_with('>')
+    let x = coordinate;
+    if x.is_empty()
+        || INTRINSICS.contains(&x)
+        || STRUCTURAL_PREFIXES
+            .iter()
+            .any(|prefix| x.starts_with(prefix))
+        || x.chars().any(|c| c.is_whitespace() || "<>,:=".contains(c))
     {
         return None;
-    } else {
-        let module = text(field(core, "coordinate")?)?;
-        let key = coordinate
-            .strip_prefix(module)
+    }
+    let module = text(field(core, "coordinate")?)?;
+    let under = |qualifier: &str| {
+        x.strip_prefix(qualifier)
             .and_then(|rest| rest.strip_prefix('.'))
-            .unwrap_or(coordinate);
-        let record = field(field(core, "types")?, key)?;
-        keyed(record)?;
-        if text(field(record, "kind")?)? != "Bytes" {
-            return None;
-        }
-        let max = unsigned(field(record, "max")?)?;
-        let min = match field(record, "min") {
-            Some(min) => unsigned(min)?,
-            None => 0,
-        };
-        (min <= max).then_some((min, max))?
+            .is_some_and(|name| !name.is_empty())
     };
-    (min == 0).then_some(max)
-}
-
-/// The bounds of a structural `Bytes<spec>` spelling, as Echo's decoders
-/// read it.
-fn structural_bytes(spec: &str) -> Option<(u64, u64)> {
-    if let Some(exact) = spec.strip_prefix("exact=") {
-        let exact = canonical_number(exact)?;
-        return Some((exact, exact));
+    if under(module) {
+        return None;
     }
-    if let Some(max) = spec.strip_prefix("max=") {
-        return Some((0, canonical_number(max)?));
+    let mut qualifiers = 0usize;
+    for import in array(field(core, "imports")?)? {
+        let imported = text(field(field(import, "ref")?, "id")?)?;
+        if imported != module && under(imported) {
+            qualifiers += 1;
+        }
     }
-    let (min, max) = spec.strip_prefix("min=")?.split_once(",max=")?;
-    let (min, max) = (canonical_number(min)?, canonical_number(max)?);
-    (min < max).then_some((min, max))
-}
-
-/// A `u64` written in canonical decimal: no sign, no leading zero.
-fn canonical_number(digits: &str) -> Option<u64> {
-    let number: u64 = digits.parse().ok()?;
-    (number.to_string() == digits).then_some(number)
+    if qualifiers > 1 || (qualifiers == 0 && x.contains('.')) {
+        return None;
+    }
+    let types = field(core, "types")?;
+    if field(types, &format!("{module}.{x}")).is_some() {
+        return None;
+    }
+    let record = field(types, x)?;
+    exact_fields(record, &["kind", "max"])?;
+    if text(field(record, "kind")?)? != "Bytes" {
+        return None;
+    }
+    unsigned(field(record, "max")?)
 }
 
 /// An obstruction arm: a binder and an argument-free, type-argument-free call.

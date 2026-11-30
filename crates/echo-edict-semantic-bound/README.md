@@ -11,11 +11,11 @@ bounded-read target IR intent, ruling C008 of
 tariff first. Only `ambyte-tariff/2` is supported. It then checks the domain
 D1 to D8. Finally it adds three charges with checked `u64` arithmetic: the
 read's `5 + M`, the comparison's 2 and the guard's 1. It takes `M` from the
-pinned Core artifact. It prices a read only when the binding type resolves to
-`Bytes` with minimum 0 under a rule that both of Echo's execution decoders,
-the lowerer and `warp-core`, agree on. Every other type reference is refused,
-including every form on which the two decoders disagree. The table of forms
-is in the crate documentation of `bytes_maximum`. It recomputes and never
+pinned Core artifact. Under ruling C013 (V2), it prices a read only for an
+unqualified type name defined once in the Core table, or for a qualified name
+external to the Core, whose record is exactly `{ kind: "Bytes", max }`. Every
+other type text is refused, including inline structural spellings and an
+explicit minimum. D3's range is enforced by the decoding consumers. It recomputes and never
 reads a carried `semanticBound`. A repeated key is refused only in a map whose
 keys it reads; every other value is opaque. It is not a
 structural validator of the read step. `BoundAgreement` is the result class
@@ -31,7 +31,6 @@ must be added to the provider package's source closure. The packaged asset
 list is in `crates/echo-wesley-gen/src/bin/echo-edict-provider-assets.rs` and
 `src/provider_corpus.rs`. The components then need a promotion round.
 
-Known disagreement: the compiler's calculation refuses an obstruction failure
-list that is not strictly sorted or not equal to the arm keys; this
-calculation, following C008, does not. Where that validation belongs is an
-open decision.
+Under ruling C013 (V1), the calculation does not validate the obstruction
+failure list; the compiler's calculation drops its list check
+(flyingrobots/amblicit#387).

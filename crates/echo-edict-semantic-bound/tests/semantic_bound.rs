@@ -837,14 +837,11 @@ fn a_duplicated_steps_key_is_refused() {
     ));
 }
 
-/// C008's domain sets no condition on `obstructionFailures`, so Echo's
-/// calculation computes here. KNOWN DISAGREEMENT: the compiler's calculation
-/// (`amblicit-syntax` `target_ir/semantic_bound.rs`, which requires the list
-/// strictly sorted and equal to the arm keys) refuses the reordered list as
-/// `UnsupportedConstruct`, so on this input class the compiler and Echo
-/// differ in result class, which the three-way agreement of W9 forbids. Where
-/// list validation belongs is an open decision; until it is made, this test
-/// records Echo's side of the disagreement, not an agreed result.
+/// Ruling C013, V1: the bound calculation does not validate the
+/// `obstructionFailures` list, so a reordered or empty list has the same
+/// result in every implementation. The compiler's calculation drops its
+/// sorted-and-equal list check under the same ruling
+/// (flyingrobots/amblicit#387); list validation belongs to the decoders.
 #[test]
 fn obstruction_failure_order_and_empty_arms_are_left_to_the_decoder() {
     let Retained {
@@ -927,9 +924,10 @@ fn graph_reads_with_another_violation_is_unsupported_construct() {
         "inputConstraints",
         Value::Array(vec![valid_constraint()]),
     );
-    // C008 orders the tariff before the domain and fixes no order among D1 to
-    // D8, so the compiler's build may name D8 where Echo names D2. Only the
-    // subreason is asserted; which condition is named is diagnostic.
+    // C008 fixes tariff before domain, domain before arithmetic and the
+    // summation order, but no order among D1 to D8 (ruling C013, V3), so the
+    // compiler's build may name D8 where Echo names D2. Only the subreason is
+    // asserted; which condition is named is diagnostic.
     let result = bounded_read_semantic_bound(
         "ambyte-tariff/2",
         &intent,
@@ -970,36 +968,6 @@ fn m_is_the_core_maximum_not_the_read_ceiling() {
 }
 
 #[test]
-fn an_omitted_or_zero_minimum_is_zero_and_any_other_is_unsupported() {
-    // The Core schema makes `min` optional (`core-bytes-type`, `? min: uint`,
-    // in Echo's published `schema.echo-provider-artifacts.cddl`); Echo's
-    // decoders read its absence as 0 (`warp-core` `edict_pure/syntax.rs`, the
-    // `"Bytes"` arm; the lowerer's `relation/types.rs`). The retained record
-    // omits it.
-    let expected = units(READ_A + READ_B * RETAINED_M + CMP + REQUIRE);
-    assert_eq!(bound_with_core(&retained().core), expected, "omitted");
-    let max = Value::Integer(i128::from(RETAINED_M));
-    assert_eq!(
-        bound_with_core(&core_with_type(bytes_record(&[
-            ("min", Value::Integer(0)),
-            ("max", max.clone())
-        ]))),
-        expected,
-        "explicit zero"
-    );
-    for min in [1, 2] {
-        assert_eq!(
-            bound_with_core(&core_with_type(bytes_record(&[
-                ("min", Value::Integer(min)),
-                ("max", max.clone())
-            ]))),
-            unsupported(BoundDomainRule::D3OneNodeAtomRead),
-            "min {min}"
-        );
-    }
-}
-
-#[test]
 fn a_missing_or_wrong_kind_or_malformed_type_is_unsupported() {
     let mut missing = retained().core;
     remove(entry_mut(&mut missing, "types"), READ_TYPE);
@@ -1032,43 +1000,6 @@ fn a_missing_or_wrong_kind_or_malformed_type_is_unsupported() {
             bound_with_core(&core),
             unsupported(BoundDomainRule::D3OneNodeAtomRead),
             "{name}"
-        );
-    }
-}
-
-#[test]
-fn a_module_relative_or_structural_coordinate_resolves() {
-    let Retained {
-        mut intent,
-        configuration,
-        mut core,
-    } = retained();
-    // Module-relative: `<core coordinate>.Local` names `types.Local`.
-    insert(
-        entry_mut(&mut core, "types"),
-        "Local",
-        bytes_record(&[("max", Value::Integer(9))]),
-    );
-    let binding = entry_mut(read_step(&mut intent), "binding");
-    *entry_mut(binding, "type") = text("jedit.text.replace_range@1.Local");
-    assert_eq!(
-        bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, &core),
-        units(READ_A + READ_B * 9 + CMP + REQUIRE)
-    );
-    // Structural: `Bytes<max=7>`.
-    let binding = entry_mut(read_step(&mut intent), "binding");
-    *entry_mut(binding, "type") = text("Bytes<max=7>");
-    assert_eq!(
-        bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, &core),
-        units(READ_A + READ_B * 7 + CMP + REQUIRE)
-    );
-    for spelling in ["Bytes<exact=7>", "Bytes<min=1,max=7>", "Bytes<max=07>"] {
-        let binding = entry_mut(read_step(&mut intent), "binding");
-        *entry_mut(binding, "type") = text(spelling);
-        assert_eq!(
-            bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, &core),
-            unsupported(BoundDomainRule::D3OneNodeAtomRead),
-            "{spelling}"
         );
     }
 }
@@ -1112,78 +1043,6 @@ fn bound_with_binding_type(
     let binding = entry_mut(read_step(&mut intent), "binding");
     *entry_mut(binding, "type") = text(coordinate);
     bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, core)
-}
-
-#[test]
-fn zero_minimum_structural_spellings_resolve() {
-    // Echo's decoders resolve `Bytes<min=a,max=b>` (a < b) to `{ a, b }` and
-    // `Bytes<exact=n>` to `{ n, n }` (lowerer `relation/types.rs`,
-    // `warp-core` `edict_pure/syntax.rs` `bounded_bytes`); D3 then needs a = 0.
-    let core = retained().core;
-    assert_eq!(
-        bound_with_binding_type(&core, "Bytes<min=0,max=7>"),
-        units(READ_A + READ_B * 7 + CMP + REQUIRE)
-    );
-    // `exact=0` is `{ 0, 0 }`: the calculator prices M = 0; installation's
-    // decoder separately refuses a zero maximum (C008 D3's inherited limit).
-    assert_eq!(
-        bound_with_binding_type(&core, "Bytes<exact=0>"),
-        units(READ_A + CMP + REQUIRE)
-    );
-    // The decoders refuse equal endpoints in the range spelling.
-    assert_eq!(
-        bound_with_binding_type(&core, "Bytes<min=0,max=0>"),
-        unsupported(BoundDomainRule::D3OneNodeAtomRead)
-    );
-}
-
-#[test]
-fn a_named_type_resolves_as_the_decoders_resolve_it() {
-    // Echo's decoders strip the Core coordinate's prefix first and look up
-    // only the result (lowerer `relation/types.rs`; `warp-core`
-    // `edict_pure/syntax.rs`). With both entries present they read the
-    // relative one, so the bound must be priced on it: M = 7, not 1.
-    let full = "jedit.text.replace_range@1.Local";
-    let mut both = retained().core;
-    insert(
-        entry_mut(&mut both, "types"),
-        full,
-        bytes_record(&[("max", Value::Integer(1))]),
-    );
-    insert(
-        entry_mut(&mut both, "types"),
-        "Local",
-        bytes_record(&[("max", Value::Integer(7))]),
-    );
-    assert_eq!(
-        bound_with_binding_type(&both, full),
-        units(READ_A + READ_B * 7 + CMP + REQUIRE)
-    );
-    // Only the full key: the decoders look for `Local`, find nothing, and
-    // refuse; so does the calculation.
-    let mut full_only = retained().core;
-    insert(
-        entry_mut(&mut full_only, "types"),
-        full,
-        bytes_record(&[("max", Value::Integer(1))]),
-    );
-    assert_eq!(
-        bound_with_binding_type(&full_only, full),
-        unsupported(BoundDomainRule::D3OneNodeAtomRead)
-    );
-}
-
-#[test]
-fn a_named_record_with_an_extra_field_resolves_as_the_decoders_read_it() {
-    // Neither decoder's `Bytes` arm requires an exact field set; they read
-    // `min` and `max`.
-    assert_eq!(
-        bound_with_core(&core_with_type(bytes_record(&[
-            ("max", Value::Integer(8)),
-            ("extra", Value::Null),
-        ]))),
-        units(READ_A + READ_B * 8 + CMP + REQUIRE)
-    );
 }
 
 /// Two map-valued keys with the same associations in a different order:
@@ -1338,61 +1197,217 @@ fn nothing_in_an_unread_subtree_changes_the_result() {
 
 // --- Third review: type-reference forms ------------------------------------
 
-#[test]
-fn a_reserved_scalar_name_is_never_a_bytes_read_type() {
-    // Both decoders resolve these names before consulting the Core table
-    // (lowerer `relation/types.rs` `resolve`; `warp-core`
-    // `edict_pure/syntax.rs` `ty`), so the read is not Bytes there, whatever
-    // the table says.
-    for name in ["Bool", "U8", "U16", "U32", "U64"] {
-        let mut core = retained().core;
-        insert(
-            entry_mut(&mut core, "types"),
-            name,
-            bytes_record(&[("max", Value::Integer(7))]),
-        );
-        assert_eq!(
-            bound_with_binding_type(&core, name),
-            unsupported(BoundDomainRule::D3OneNodeAtomRead),
-            "{name}"
-        );
-    }
+// --- Ruling on flyingrobots/echo#1100, V2: the lookup matrix ----------------
+
+/// One row of V2's lookup matrix: the binding's type text, the Core `types`
+/// entries added (the retained `jedit.text@1.FactBytes` stays), and the
+/// expected result: `Some(units)` priced, `None` refused as
+/// `UnsupportedConstruct`. `C` is the retained Core coordinate
+/// `jedit.text.replace_range@1`.
+struct Row {
+    name: &'static str,
+    type_text: &'static str,
+    entries: Vec<(&'static str, Value)>,
+    expected: Option<u64>,
+}
+
+fn bytes_max_record(max: i128) -> Value {
+    bytes_record(&[("max", Value::Integer(max))])
 }
 
 #[test]
-fn an_incomplete_structural_spelling_is_refused_not_looked_up() {
-    // `warp-core` treats any `Bytes<` prefix as structural and refuses it;
-    // the lowerer would look the text up in the table. The calculation
-    // refuses.
-    for spelling in [
-        "Bytes<max=7",
-        "Bytes<",
-        "Option<Bytes<max=7>>",
-        "List<U8,max=7>",
-    ] {
+fn the_v2_lookup_matrix() {
+    let refused = None;
+    let rows = vec![
+        Row {
+            name: "unqualified, one key",
+            type_text: "Local",
+            entries: vec![("Local", bytes_max_record(9))],
+            // (5 + 9) + 2 + 1, spec Table 6b.
+            expected: Some(READ_A + READ_B * 9 + CMP + REQUIRE),
+        },
+        Row {
+            name: "unqualified, both keys",
+            type_text: "Local",
+            entries: vec![
+                ("Local", bytes_max_record(9)),
+                ("jedit.text.replace_range@1.Local", bytes_max_record(9)),
+            ],
+            expected: refused,
+        },
+        Row {
+            name: "qualified with C, relative key only",
+            type_text: "jedit.text.replace_range@1.Local",
+            entries: vec![("Local", bytes_max_record(9))],
+            expected: refused,
+        },
+        Row {
+            name: "qualified with C, full key only",
+            type_text: "jedit.text.replace_range@1.Local",
+            entries: vec![("jedit.text.replace_range@1.Local", bytes_max_record(9))],
+            expected: refused,
+        },
+        Row {
+            name: "qualified with C, both keys",
+            type_text: "jedit.text.replace_range@1.Local",
+            entries: vec![
+                ("Local", bytes_max_record(7)),
+                ("jedit.text.replace_range@1.Local", bytes_max_record(1)),
+            ],
+            expected: refused,
+        },
+        Row {
+            name: "full key only, unqualified text",
+            type_text: "Local",
+            entries: vec![("jedit.text.replace_range@1.Local", bytes_max_record(9))],
+            expected: refused,
+        },
+        Row {
+            name: "inline Bytes<max=7>",
+            type_text: "Bytes<max=7>",
+            entries: vec![],
+            expected: refused,
+        },
+        Row {
+            name: "inline Bytes<exact=0>",
+            type_text: "Bytes<exact=0>",
+            entries: vec![],
+            expected: refused,
+        },
+        Row {
+            name: "inline Bytes<exact=7>",
+            type_text: "Bytes<exact=7>",
+            entries: vec![],
+            expected: refused,
+        },
+        Row {
+            name: "inline Bytes<min=0,max=7>",
+            type_text: "Bytes<min=0,max=7>",
+            entries: vec![],
+            expected: refused,
+        },
+        Row {
+            name: "inline Bytes<min=1,max=7>",
+            type_text: "Bytes<min=1,max=7>",
+            entries: vec![],
+            expected: refused,
+        },
+        Row {
+            name: "explicit min: 0",
+            type_text: "Local",
+            entries: vec![(
+                "Local",
+                bytes_record(&[("min", Value::Integer(0)), ("max", Value::Integer(9))]),
+            )],
+            expected: refused,
+        },
+        Row {
+            name: "an extra field",
+            type_text: "Local",
+            entries: vec![(
+                "Local",
+                bytes_record(&[("max", Value::Integer(9)), ("extra", Value::Null)]),
+            )],
+            expected: refused,
+        },
+        Row {
+            name: "the retained external key",
+            type_text: READ_TYPE,
+            entries: vec![],
+            // C008 Table 54: (5 + 1,048,576) + 2 + 1.
+            expected: Some(READ_A + READ_B * RETAINED_M + CMP + REQUIRE),
+        },
+        Row {
+            name: "a qualified key whose coordinate the Core does not import",
+            type_text: "other.lib@1.Bytes8",
+            entries: vec![("other.lib@1.Bytes8", bytes_max_record(8))],
+            expected: refused,
+        },
+        Row {
+            name: "the retained external key also defined under C",
+            type_text: READ_TYPE,
+            entries: vec![(
+                "jedit.text.replace_range@1.jedit.text@1.FactBytes",
+                bytes_max_record(1),
+            )],
+            expected: refused,
+        },
+        Row {
+            name: "reserved Bool",
+            type_text: "Bool",
+            entries: vec![("Bool", bytes_max_record(7))],
+            expected: refused,
+        },
+        Row {
+            name: "reserved U8",
+            type_text: "U8",
+            entries: vec![("U8", bytes_max_record(7))],
+            expected: refused,
+        },
+        Row {
+            name: "reserved U16",
+            type_text: "U16",
+            entries: vec![("U16", bytes_max_record(7))],
+            expected: refused,
+        },
+        Row {
+            name: "reserved U32",
+            type_text: "U32",
+            entries: vec![("U32", bytes_max_record(7))],
+            expected: refused,
+        },
+        Row {
+            name: "reserved U64",
+            type_text: "U64",
+            entries: vec![("U64", bytes_max_record(7))],
+            expected: refused,
+        },
+        Row {
+            name: "decoders differ: Bytes< without >",
+            type_text: "Bytes<max=7",
+            entries: vec![("Bytes<max=7", bytes_max_record(7))],
+            expected: refused,
+        },
+        Row {
+            name: "decoders differ: Option<...>",
+            type_text: "Option<Bytes<max=7>>",
+            entries: vec![("Option<Bytes<max=7>>", bytes_max_record(7))],
+            expected: refused,
+        },
+        Row {
+            name: "decoders differ: a named Int record",
+            type_text: "Local",
+            entries: vec![(
+                "Local",
+                map(&[("kind", text("Int")), ("width", text("Bytes<max=7>"))]),
+            )],
+            expected: refused,
+        },
+    ];
+    assert_eq!(rows.len(), 24, "rows in the matrix");
+    let mut mismatches = Vec::new();
+    for row in rows {
         let mut core = retained().core;
-        insert(
-            entry_mut(&mut core, "types"),
-            spelling,
-            bytes_record(&[("max", Value::Integer(7))]),
+        for (key, record) in row.entries {
+            insert(entry_mut(&mut core, "types"), key, record);
+        }
+        let result = bound_with_binding_type(&core, row.type_text);
+        let expected = row.expected.map_or_else(
+            || BoundAgreement::UnsupportedConstruct,
+            |units| {
+                BoundAgreement::Bound(SemanticBound {
+                    tariff: "ambyte-tariff/2",
+                    units,
+                })
+            },
         );
-        assert_eq!(
-            bound_with_binding_type(&core, spelling),
-            unsupported(BoundDomainRule::D3OneNodeAtomRead),
-            "{spelling}"
-        );
+        let actual = BoundAgreement::of(&result);
+        if actual != expected {
+            mismatches.push(format!(
+                "{}: got {actual:?}, expected {expected:?}",
+                row.name
+            ));
+        }
     }
-}
-
-#[test]
-fn a_named_int_record_is_refused() {
-    // The lowerer resolves an `Int` record's `width`; `warp-core` has no `Int`
-    // kind. The decoders disagree, so the calculation refuses.
-    assert_eq!(
-        bound_with_core(&core_with_type(map(&[
-            ("kind", text("Int")),
-            ("width", text("Bytes<max=7>")),
-        ]))),
-        unsupported(BoundDomainRule::D3OneNodeAtomRead)
-    );
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }

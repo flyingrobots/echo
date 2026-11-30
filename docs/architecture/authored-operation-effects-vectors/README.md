@@ -79,5 +79,5 @@ Some encodings are out of scope:
 ## Status
 
 The planned warp-core test `bridge_encodings_match_independent_vectors` will
-compare the production encoders against this file. That test does not exist
+compare the production encoders against the values of this file that belong to the one current format settled by #1037. The side-by-side `:v1` and receipt-version-4 values are not encoder targets, and the framing-only `EOACT004` variants are checked for framing alone. That test does not exist
 yet. No production encoder has been checked against these vectors.

@@ -342,11 +342,8 @@ Rules:
     - `in_slots`: every node, edge, and attachment slot in the read set, the
       precondition and resolution slots, and the portal chains. A range key
       has a `SlotId` form (`SlotId::OutgoingEdges`), but the patch's slot
-      arrays deliberately omit it, as the current deriver does: ranges stay
-      in the complete actual footprint that composition reserves and in the
-      read-set and write-set digests the receipt binds. Decision 6's
-      range-slot projection states the rule and how composition and recovery
-      keep the range conflict checks;
+      arrays omit it, as the deriver does (`edict_effects/derive.rs:193` at
+      `ecde3487`); the write-set and read-set digests cover it;
     - `out_slots`: the write set's node, edge, and attachment slots;
     - `ops`, in canonical effect order: `UpsertNode` then `SetAttachment` for
       a creating `EnsureNode` or `CreateNode`, and nothing for an identical
@@ -490,9 +487,7 @@ a digest alone could not be executed. One law is defined:
       each by an `EnsureEdge` in the same proposal. It is immutable
       afterwards: a `ReplaceAtom` of it, a `ReplaceEdge` of an edge from it,
       a creating `EnsureEdge` from it in a later proposal, or a `CreateNode`
-      of a content type is `IdentityLawViolation`. "Afterwards" holds against
-      every bridge writer because of the addressing-agreement invariant of
-      Decision 6, not because of the current package's schema alone.
+      of a content type is `IdentityLawViolation`.
     - A **mutable** node, such as an application's anchor (the buffer `B`
       in the trace), has a program-chosen id. It is created only by a
       `CreateNode`, which requires the id to be absent, and it may be
@@ -545,13 +540,8 @@ a digest alone could not be executed. One law is defined:
     therefore never adopted. `ReplaceAtom` names an existing mutable node,
     whose id is program-chosen.
     All ids are 32 bytes. A content node's id therefore commits to its content
-    and its children, as Jim's rope requires, and no later bridge effect can
-    make it stale. That guarantee rests on addressing agreement, which Echo
-    enforces at installation: no two effect packages in one runtime declare
-    one node type id with different addressing (Decision 6). It does not
-    extend to fixed-profile or native-rule writers, which read no
-    `graph_schema`; keeping them off content-typed nodes is the application's
-    and operator's obligation. A program computes the same BLAKE3 inputs through the
+    and its children, as Jim's rope requires, and no later effect can make it
+    stale. A program computes the same BLAKE3 inputs through the
     [identity intrinsics](#identity-intrinsics); the published provider must
     offer them before an effect package can be produced.
 
@@ -1250,10 +1240,13 @@ Consequences:
   candidate to its own receipt entry. The proposal identity and digests below
   ride in that entry; the attribution section still names only submissions.
 - **Tick scope.** Every `TickReceiptEntry` needs a `scope` and its
-  `scope_hash`, which `action_batch_plan_digest` and the receipt digest hash.
-  A fixed-profile Action's scope is its anchored node. A bridge Action has
-  none, so its scope is synthetic. [Decision 1](#decision-1-admission-into-a-scheduler-tick)
-  owns its construction; this is the only scope recipe for a bridge Action.
+  `scope_hash`, which `action_batch_plan_digest` hashes. A fixed-profile
+  Action's scope is its anchored node. A bridge Action has none, so its scope
+  is synthetic and canonical: the worldline's root warp id, with the
+  invocation identity's 32 bytes as the local id. Its `scope_hash` is
+  `scope_hash(installed_operation_id, scope)`, as for fixed profiles. It names
+  no graph node, is never read, and recovery recomputes it from the retained
+  invocation.
 - **Batch digests.** The batch rewrites and composition digests, under
   `echo:operation-action-batch-rewrites:v1\0` and
   `echo:operation-action-batch-composition:v1\0`, hash one identity tuple per
@@ -1265,10 +1258,6 @@ Consequences:
   its invocation's evaluation-basis identity, and its write-set digest as
   its actual footprint. The rewrites digest takes the first element of each
   tuple, as a fixed member's is its `preparation_id`.
-  [Decision 3](#decision-3-wal-record-format-and-versioning) of the unapproved
-  bridge-execution proposal would instead keep these recipes for Ticks without
-  a bridge Action and add `:v2` recipes beside them. That is a proposal only,
-  subject to Echo's version policy, and nothing here requires it.
 - **Durability** is unchanged in kind: the decided-Tick WAL record is the only
   persistence. Proposals are never retained apart from their Tick. The record
   gains a new layout version for the new evidence (see Evidence).
@@ -1336,11 +1325,8 @@ Consequences:
           longer than `max_result_bytes` obstructs evaluation with
           `BudgetExceeded`, posture `NoProposal`;
         - `max_allocated_bytes`, the program's declared allocation ceiling,
-          at most `EFFECT_ALLOCATION_CEILING_V1` (16 MiB), which bounds
-          evaluation and sizes the program's evaluation working storage
-          ([Decision 6](#decision-6-budget-footprint-and-limits)). It is
-          checked against the allocation ceiling, never against
-          `EFFECT_READ_STORAGE_CEILING_V1`, even though both are 16 MiB;
+          at most `EFFECT_READ_STORAGE_CEILING_V1` (16 MiB), which bounds
+          evaluation and sizes the scheduler's evaluation arena;
         - `output_type`, the compiler-declared output type coordinate of the
           program's application result, which `result_identity` hashes.
           Admission requires it to be nonempty UTF-8 of at most 1,024 bytes,
@@ -1501,14 +1487,6 @@ The read-set, target-set, write-set, dependency-set, and compared-values
 digests, and the byte images they hash, are defined in
 [Encoding and memory](#encoding-and-memory).
 
-Which exit of a bridge Action yields which posture, code, and evidence is
-owned by the failure matrix in
-[Decision 5](#decision-5-atomicity-and-the-failure-matrix); the lists above
-are examples of it. It also maps the outcomes not named here: the runtime
-refusal `DuplicateOutgoingEdge`, other deterministic evaluator refusals, and
-the pre-branch `OperationUnavailable` and `EvaluationAuthorityMismatch`, all
-`NoProposal`; and host faults, which record nothing.
-
 The submission identity is present in every variant. An identified submission
 whose evaluation produced no proposal is a different evidence state from an
 evaluated proposal, and the receipt keeps them distinct.
@@ -1630,8 +1608,8 @@ above likewise applies to every row recorded as `Scoped`.
 | Obstructed at validation (`DanglingReference`, `ContentIdentityConflict`, `DuplicateEffectTarget`, `FootprintLawViolation`, `IdentityLawViolation`, `SchemaViolation`, `UnreachableWarp`, `NodeMissing`, `PreconditionMismatch`, validation-read `BudgetExceeded`) | `Proposed`, `NotDerived` | re-evaluate; compare pre-decision evidence                                | effects bound; read-set digest; obstruction kind; no write-set or patch digest present                                                                                                                               |
 | Obstructed by `FootprintMismatch` (after derivation)                                                                                                                                                                                                               | `Proposed`, `Derived`    | re-evaluate; compare pre-decision evidence                                | effects bound; read-set digest; re-derived patch reproduces the mismatch                                                                                                                                             |
 | `BudgetExceeded`, scheduler-assigned (Action-batch limit)                                                                                                                                                                                                          | `Proposed`, `Derived`    | accept reconstructed preparation; verify through the batch reconstruction | effects bound; read-set digest                                                                                                                                                                                       |
-| `BudgetExceeded` during evaluation, an evaluation-time `FootprintLawViolation` (an out-of-law read, an undeclared range type, or `max_reads` exceeded), an evaluation-time `UnreachableWarp` (a read through an unreachable warp), an evaluation-time `SchemaViolation` (failure matrix row F), `DuplicateOutgoingEdge`, `EvaluationRefused`, or an authored guard | `NoProposal`             | re-evaluate; compare pre-decision evidence                                | re-evaluation, at the origin for a `Scoped` Action, again yields no proposal and the same obstruction; read-set digest                                                                                               |
-| `BasisChanged`, whole-frontier (before evaluation, including unknown history); also the pre-branch `OperationUnavailable` and `EvaluationAuthorityMismatch` (failure matrix rows B–D)                                                                                                                                                                                      | `NoProposal`             | admission evidence; recomputed basis posture; no re-evaluation            | none; posture must be `NoProposal` with an empty read set and zero consumed budget                                                                                                                                   |
+| `BudgetExceeded` during evaluation, an evaluation-time `FootprintLawViolation` (an out-of-law read, an undeclared range type, or `max_reads` exceeded), an evaluation-time `UnreachableWarp` (a read through an unreachable warp), or an authored guard            | `NoProposal`             | re-evaluate; compare pre-decision evidence                                | re-evaluation, at the origin for a `Scoped` Action, again yields no proposal and the same obstruction; read-set digest                                                                                               |
+| `BasisChanged`, whole-frontier (before evaluation, including unknown history)                                                                                                                                                                                      | `NoProposal`             | admission evidence; recomputed basis posture; no re-evaluation            | none; posture must be `NoProposal` with an empty read set and zero consumed budget                                                                                                                                   |
 | `BasisChanged`, dependency-scoped (after evaluation, before validation)                                                                                                                                                                                            | `Proposed`, `NotDerived` | none today: current programs decide this before evaluation                | re-evaluate at the origin; effects bound; read-set digest; recompute the written-slot set from replay operations, the complete dependency set (witnessed reads and effect preconditions), and the changed dependency |
 | Any outcome of a `NotBridge` entry                                                                                                                                                                                                                                 | `NotBridge`              | unchanged                                                                 | none; its bridge row is all zero                                                                                                                                                                                     |
 
@@ -1685,13 +1663,8 @@ posture `NotBridge` `0`, `NoProposal` `1`, `Proposed` `2`; patch `NotDerived`
 `BasisChanged` `0`, `BudgetExceeded` `1`, `DuplicateEffectTarget` `2`,
 `IdentityLawViolation` `3`, `UnreachableWarp` `4`, `SchemaViolation` `5`,
 `FootprintLawViolation` `6`, `NodeMissing` `7`, `PreconditionMismatch` `8`,
-`ContentIdentityConflict` `9`, `DanglingReference` `10`,
-`FootprintMismatch` `11`, `DuplicateOutgoingEdge` `12`, `EvaluationRefused`
-`13`, `OperationUnavailable` `14`, `EvaluationAuthorityMismatch` `15`, and
-`OriginMismatch` `16`. The [failure matrix](#decision-5-atomicity-and-the-failure-matrix)
-says which exit takes which code. A bridge Action's `BasisChanged` and
-`BudgetExceeded` are always codes `0` and `1` here, never the fixed-profile
-obstruction kinds. A `NotBridge` row is all zero after its posture.
+`ContentIdentityConflict` `9`, `DanglingReference` `10`, and
+`FootprintMismatch` `11`. A `NotBridge` row is all zero after its posture.
 
 `validation_position` is the Action's zero-based index among the Tick's
 selected candidates in canonical order, counting every candidate whatever its
@@ -1799,12 +1772,9 @@ follow the canonical effect order in [EffectProposal](#effectproposal).
     - for a conflict, the blocker count as a little-endian `u64` and each
       blocker's candidate index as a little-endian `u32`, as `EOACT003` does.
 
-    A bridge Action has no `EchoOperationReceiptV1` and no
-    `PreparedEchoOperationV1`. Its in-memory candidate is
-    `PreparedBridgeActionV1`, which is never retained, and its authoritative
-    evidence is the `BridgeEntryRow`, which the receipt digest binds
-    ([Decision 2](#decision-2-the-receipt-record-and-its-identity) maps the
-    four representations). Committed and conflict variants carry the all-zero `OutcomeRow`.
+    A bridge Action has no `EchoOperationReceiptV1` and no prepared candidate:
+    its evidence is the `BridgeEntryRow`, which the receipt digest already
+    binds. Committed and conflict variants carry the all-zero `OutcomeRow`.
     The `OutcomeRow` is not separately bound by the receipt: it must equal the
     projection of the receipt-bound `BridgeEntryRow` (its `outcome`, `code`, and
     `authored_id`, with zero padding). Recovery derives that projection and
@@ -1813,12 +1783,7 @@ follow the canonical effect order in [EffectProposal](#effectproposal).
     byte, and the decision coordinate to name the sealed Tick that holds that
     receipt entry at that member index. Fixed-profile Actions keep `EOACT003`.
 
-**Memory.** This is the target physical layout. It stays provisional and is
-not part of phase 2, which implements the accepted resource rules by the plan
-in [Decision 6](#decision-6-budget-footprint-and-limits) (capacities fixed
-and reserved fallibly before evaluation; no structure grows afterwards).
-The layout below is not evidence of zero allocation. In the target layout the
-bridge allocates nothing on its hot path:
+**Memory.** The bridge allocates nothing on its hot path:
 
 - **One reused arena per scheduler.** The scheduler owns a bridge arena that
   is reset, never freed, at each Tick boundary, as it already reuses its
@@ -1879,16 +1844,7 @@ replacement "there"}` at basis `c`.
    `t+1` and opens a recording view over `c`.
 3. **Evaluation reads**, recorded by the view: `B` atom; `B` `canonicalHead`
    edge (to `H1`); `H1` atom; `H1` `root` edge (to `T1`); `H1` `anchor` edge
-   (to `I`); `T1` atom. Each edge is read as its outgoing range, and each
-   range read also records its source node's `ReadRow` with the bucket
-   length ([Witnessed reads](#witnessed-reads-over-a-bounded-slice)). The
-   read set is therefore at least eight rows: `B` atom, `B` node record
-   (bucket), range `(B, canonicalHead)`, `H1` atom, `H1` node record (bucket),
-   ranges `(H1, root)` and `(H1, anchor)`, and `T1` atom, plus any further
-   resolution the evaluator performs. This count is derived from the
-   interface; it is not a measured evaluator count, and the rows are
-   enumerated against the evaluator before any read-set digest, `max_reads`
-   example or metering fixture is frozen from this trace.
+   (to `I`); `T1` atom. Six slots.
 4. **Pure computation.** The guard `canonicalHead == H1` holds; range and
    boundaries check; the new bytes are `"hello there"`; the program derives ids
    `T2` and `H2` under its identity law.
@@ -1970,11 +1926,8 @@ submits the same invocation, `basisHeadId H1`, and it is admitted at `c'`.
    then the authored guard `canonicalHead == basisHeadId` fails.
 4. The outcome is the typed obstruction `BasisNotCanonical` with proposal
    posture `NoProposal`. There is no proposal identity and no patch. The
-   receipt records the obstruction and the read set, at least three rows
-   (`B` atom, `B` node record with its bucket length, range
-   `(B, canonicalHead)`), so the refusal is evidence of what the program saw.
-   As in the committed trace, the count is a derived minimum, enumerated
-   against the evaluator before it is used as a fixture.
+   receipt records the obstruction and the two-slot read set, so the refusal
+   is evidence of what the program saw.
 5. The state root at `u+1` is unchanged by this Action. The client must issue
    a new invocation naming `H3`.
 
@@ -2019,12 +1972,14 @@ propose `ReplaceEdge B -canonicalHead-> expected H1`.
   [the one-admission-path design](one-admission-path.md#how-this-design-reads-under-echos-version-policy)
   states. [flyingrobots/echo#1037](https://github.com/flyingrobots/echo/issues/1037)
   reconciles the two documents; until it does, no implementation may add a
-  version-dispatch branch on the strength of this section. That covers every
-  pointer to this section from the accepted sections above and from
-  [Required tests](#required-tests), and the `:v1`, receipt-v4 and other
-  side-by-side vectors in
-  [`authored-operation-effects-vectors/`](authored-operation-effects-vectors/README.md):
-  each is proposal text or proposal evidence, not a requirement.
+  version-dispatch branch on the strength of this section. That covers the
+  `:v1`, receipt-v4 and other side-by-side vectors in
+  [`authored-operation-effects-vectors/`](authored-operation-effects-vectors/README.md),
+  which are proposal evidence, not a requirement.
+- **Accepted text is unchanged.** This section does not edit the accepted
+  sections above or [Required tests](#required-tests).
+  [If approved, changes to accepted text](#if-approved-changes-to-accepted-text)
+  lists what approval would change there.
 
 This section designs the first slice of bridge Action execution: a derived
 effect patch commits in a scheduler Tick, its receipt is published, the Tick is
@@ -2056,6 +2011,45 @@ patch, the actual footprint and the consumed budget. Since #1020,
 `EffectPackageRoute` (`effect_package_host.rs`). Nothing composes or publishes
 its result.
 
+### If approved, changes to accepted text
+
+None of these changes is made by this proposal. If the owner approves it,
+and subject to the version policy above, the approving change would edit the
+accepted text as follows:
+
+- **Footprint law and identity laws.** State that the "afterwards" guarantee
+  of the identity law holds against every bridge writer because of the
+  addressing agreement of Decision 6, and that it does not extend to
+  fixed-profile or native-rule writers, which read no `graph_schema`.
+- **Tick scope.** Replace the scope recipe with Decision 1's: the root warp
+  id of the writer head's worldline and the invocation digest, for every
+  outcome, reconstructed by recovery without reading parent state.
+- **Batch digests and receipt version.** Adopt Decision 3's recipes and its
+  bridge-Tick predicate only in the one-current-version form that #1037
+  settles; never as a second recipe beside the first.
+- **Program allocation.** Bound `max_allocated_bytes` by
+  `EFFECT_ALLOCATION_CEILING_V1` (Decision 6), never by
+  `EFFECT_READ_STORAGE_CEILING_V1`.
+- **Evidence and recovery.** Make the failure matrix of Decision 5 the owner
+  of which exit yields which posture, code and evidence; add
+  `DuplicateOutgoingEdge`, `EvaluationRefused`, `OperationUnavailable`,
+  `EvaluationAuthorityMismatch`, the evaluation-time `SchemaViolation` and the
+  pre-branch exits to the recovery matrix; add outcome codes
+  `DuplicateOutgoingEdge` `12`, `EvaluationRefused` `13`,
+  `OperationUnavailable` `14`, `EvaluationAuthorityMismatch` `15` and
+  `OriginMismatch` `16`; and state that a bridge Action's in-memory candidate
+  is `PreparedBridgeActionV1`, never retained.
+- **Memory.** Mark the physical layout of Encoding and memory as a
+  provisional target that phase 2 does not implement.
+- **Execution traces.** Replace the slot counts with derived minimums: at
+  least eight read rows for the committed trace and three for the stale one,
+  because every range read also records its source node's record with the
+  bucket length. Enumerate them against the evaluator before freezing any
+  fixture.
+- **Required tests.** Point the Encoding vectors row at the single-format
+  values of the independent vectors, and state the Bridge scope row with
+  Decision 1's recipe.
+
 ### Decision 0: one host owns Ticks, WAL and recovery
 
 **Decision.** `TrustedRuntimeHost`, `TrustedRuntimeWal`,
@@ -2065,22 +2059,22 @@ report types move to the `trusted_runtime` gate. **Done:** #1030 (commit
 decided. Every item that registers or
 runs native Rust rules keeps the joint gate, on the item itself. That covers
 installed contract packages with native mutation handlers, and the
-provider-contract and contract-inverse seams that depend on them. The joint
-gate appeared, at `53c78e8a`, in `trusted_runtime_host.rs` (1),
-`causal_wal.rs` (18), `provider_contract.rs` (26), `causal_receipt_history.rs`
-(12) and `contract_inverse.rs` (1). The owner approved this decision as written.
+provider-contract and contract-inverse seams that depend on them. At
+`53c78e8a` the joint gate appeared at 155 sites in 13 `warp-core` source
+files. This proposal's survey listed only five of them
+(`trusted_runtime_host.rs`, `causal_wal.rs`, `provider_contract.rs`,
+`causal_receipt_history.rs` and `contract_inverse.rs`); #1030 classified every
+site and edited 12 of those files. The owner approved this decision as written.
 
-**Delivery.** Decision 0 is delivered in its own independently reviewable PR,
-separate from the phase-2 bridge implementation, reviewed by an agent that did
-not write it, and merged last in the goal's Phase 3 order. That PR classifies each site as native authoring, which keeps its
-internal gate, or host, WAL, recovery and receipt machinery, which moves to
-`trusted_runtime`, and states the classification. Its verification is a
-feature-matrix build (neither feature, `trusted_runtime` alone, both) and a
-check that no native-rule registration is reachable under `trusted_runtime`
-alone. It carries no bridge behaviour and no new receipt or digest semantics.
-It merged as #1030 with this classification, and
-`scripts/check-trusted-runtime-gate.sh` runs that feature matrix. The phase-2
-bridge work starts from `main`, which now has these exports.
+**Delivery.** Decision 0 was delivered in its own reviewable PR, #1030,
+separate from the phase-2 bridge implementation. That PR classified each site
+as native authoring, which kept its internal gate, or host, WAL, recovery and
+receipt machinery, which moved to `trusted_runtime`. Its verification,
+`scripts/check-trusted-runtime-gate.sh`, builds neither feature,
+`trusted_runtime` alone, and both, and checks that no native-rule
+registration is reachable under `trusted_runtime` alone. It carried no bridge
+behaviour and no new receipt or digest semantics. The phase-2 bridge work
+starts from `main`, which has these exports.
 
 **Alternatives rejected.**
 
@@ -2111,27 +2105,28 @@ is no new seam.
 2. **Receipt scope.** A bridge Action's receipt scope is synthetic. It is the
    `NodeKey`
 
-   ```text
-   scope = NodeKey { warp_id: root_warp_id, local_id: invocation_id }
-   ```
+    ```text
+    scope = NodeKey { warp_id: root_warp_id, local_id: invocation_id }
+    ```
 
-   where `root_warp_id` is the root warp id of the writer head's worldline
-   (the warp that `WorldlineState` is rooted in, a property of the worldline,
-   not of any node in it), and `invocation_id` is the 32-byte canonical
-   invocation digest of the admitted invocation, the same value the
-   [proposal image](#encoding-and-memory) carries in its header. Its
-   `scope_hash` is the existing `scope_hash(rule_id, scope)`
-   (`engine_impl.rs`, `scope_hash`): BLAKE3 over `rule_id`, then
-   `scope.warp_id`, then `scope.local_id`, 96 bytes with no domain tag.
-   `rule_id` stays the installed operation id (`coordinator.rs:5877`).
-   This is the only scope recipe for a bridge Action. It holds for every
-   outcome, including a `NoProposal` outcome decided before evaluation,
-   because both inputs are fixed at admission. Echo constructs it without
-   resolving, reading, or requiring any graph node: `local_id` is not a node
-   id, no node with that id need exist, and the scope is never looked up.
-   Recovery reconstructs it from the retained invocation and the worldline's
-   root warp id, never from parent state, and refuses an entry whose
-   retained `scope` or `scope_hash` differs.
+    where `root_warp_id` is the root warp id of the writer head's worldline
+    (the warp that `WorldlineState` is rooted in, a property of the worldline,
+    not of any node in it), and `invocation_id` is the 32-byte canonical
+    invocation digest of the admitted invocation, the same value the
+    [proposal image](#encoding-and-memory) carries in its header. Its
+    `scope_hash` is the existing `scope_hash(rule_id, scope)`
+    (`engine_impl.rs`, `scope_hash`): BLAKE3 over `rule_id`, then
+    `scope.warp_id`, then `scope.local_id`, 96 bytes with no domain tag.
+    `rule_id` stays the installed operation id (`coordinator.rs:5877`).
+    This is the only scope recipe for a bridge Action. It holds for every
+    outcome, including a `NoProposal` outcome decided before evaluation,
+    because both inputs are fixed at admission. Echo constructs it without
+    resolving, reading, or requiring any graph node: `local_id` is not a node
+    id, no node with that id need exist, and the scope is never looked up.
+    Recovery reconstructs it from the retained invocation and the worldline's
+    root warp id, never from parent state, and refuses an entry whose
+    retained `scope` or `scope_hash` differs.
+
 3. **Preparation.** `prepare_operation_v1` gains an `EdictEffect` branch at the
    point that now returns `OperationUnavailable` (`echo_operation.rs:5524`).
    The existing checks before it still run first: the operation is available,
@@ -2163,7 +2158,7 @@ is no new seam.
    as `RejectedFootprintConflict` with blockers (`echo_operation.rs:6856-6960`).
    Bridge and fixed-profile Actions share one batch and one rule; the batch
    takes a candidate enum `SchedulerActionCandidateV1 { Fixed(PreparedEchoOperationV1),
-   Bridge(PreparedBridgeActionV1) }`. A bridge Action reserves its complete
+Bridge(PreparedBridgeActionV1) }`. A bridge Action reserves its complete
    actual footprint (Decision 6, range projection), so it conflicts with any
    other Action whose footprint overlaps a slot it read or wrote, including an
    observed-empty range.
@@ -2231,12 +2226,12 @@ is no new seam.
 evidence lives in four distinct representations, restricted in this profile
 to `WholeFrontier` rows:
 
-| Representation | Name | Lifetime | Authority |
-| --- | --- | --- | --- |
-| Internal candidate | `PreparedBridgeActionV1` (in memory, `pub(crate)`) | one Tick construction; discarded after the Tick seals or fails | none; it is the input to composition |
-| Authoritative Tick-bound row | the Action's `BridgeEntryRow` in the Tick's `EPRV0004` bridge table, at the Action's member index | retained with the Tick | bound by receipt digest version 5, which commit hash v3 binds |
-| Public consumer view | `BridgeActionOutcomeViewV1` (read-only, returned by the host's outcome queries) | borrowed from retained bytes | none; a projection |
-| Retained outcome encoding | `EOACT004` record in the Tick's WAL transaction | retained with the Tick | checked against the row; not itself bound by the receipt digest |
+| Representation               | Name                                                                                              | Lifetime                                                       | Authority                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------- |
+| Internal candidate           | `PreparedBridgeActionV1` (in memory, `pub(crate)`)                                                | one Tick construction; discarded after the Tick seals or fails | none; it is the input to composition                            |
+| Authoritative Tick-bound row | the Action's `BridgeEntryRow` in the Tick's `EPRV0004` bridge table, at the Action's member index | retained with the Tick                                         | bound by receipt digest version 5, which commit hash v3 binds   |
+| Public consumer view         | `BridgeActionOutcomeViewV1` (read-only, returned by the host's outcome queries)                   | borrowed from retained bytes                                   | none; a projection                                              |
+| Retained outcome encoding    | `EOACT004` record in the Tick's WAL transaction                                                   | retained with the Tick                                         | checked against the row; not itself bound by the receipt digest |
 
 `PreparedBridgeActionV1` holds: the posture (`NoProposal`, or `Proposed`
 with `Derived` or `NotDerived`); the bridge code or authored obstruction id;
@@ -2311,14 +2306,14 @@ evaluation, or rejected at composition. A Tick that selects no bridge Action
 is a **legacy-recipe Tick**. This predicate is stated only here; every other
 rule in this document that depends on it refers to it.
 
-| | Legacy-recipe Tick | Bridge Tick |
-| --- | --- | --- |
-| Retained provenance record | `EPRV0003` | `EPRV0004` |
-| Receipt digest version | 4 | 5 |
-| Rewrites digest | `echo:operation-action-batch-rewrites:v1\0` recipe, unchanged | `echo:operation-action-batch-rewrites:v2\0` recipe below |
-| Composition digest | `echo:operation-action-batch-composition:v1\0` recipe, unchanged | `echo:operation-action-batch-composition:v2\0` recipe below |
-| Per-Action outcome | `EOACT003` | `EOACT003` (fixed Actions), `EOACT004` (bridge Actions) |
-| Plan digest, commit hash | unchanged (`action_batch_plan_digest`, commit hash v3) | unchanged |
+|                            | Legacy-recipe Tick                                               | Bridge Tick                                                 |
+| -------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------- |
+| Retained provenance record | `EPRV0003`                                                       | `EPRV0004`                                                  |
+| Receipt digest version     | 4                                                                | 5                                                           |
+| Rewrites digest            | `echo:operation-action-batch-rewrites:v1\0` recipe, unchanged    | `echo:operation-action-batch-rewrites:v2\0` recipe below    |
+| Composition digest         | `echo:operation-action-batch-composition:v1\0` recipe, unchanged | `echo:operation-action-batch-composition:v2\0` recipe below |
+| Per-Action outcome         | `EOACT003`                                                       | `EOACT003` (fixed Actions), `EOACT004` (bridge Actions)     |
+| Plan digest, commit hash   | unchanged (`action_batch_plan_digest`, commit hash v3)           | unchanged                                                   |
 
 Fixed-only Ticks and retained legacy Ticks keep every recipe byte for byte.
 The existing `:v1` recipes (`echo_operation.rs`,
@@ -2474,28 +2469,30 @@ tests refer to it and do not restate it. "Reads/costs" is what the
 source" says where the required evidence exists at the moment the stage
 stops. Bridge codes are those of [Encoding and memory](#encoding-and-memory).
 
-| Row | Exit | Outcome decided? | Posture / patch | Code | Reads/costs retained | Candidate evidence | Evidence source at the stop | Recovery verifies |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| A | Admission refusal: package, coordinate, authority profile, grant, delegated budget above policy or above `EFFECT_BUDGET_CEILING_V1`, `max_allocated_bytes` above `EFFECT_ALLOCATION_CEILING_V1`, non-canonical or oversize input, application-basis mismatch; also the evaluator preflight errors admission must exclude (`PackageTooLarge`, `InputTooLarge`, `PackageIdentityMismatch`, `InvalidArtifact`, `UnsupportedProgram`, `InvalidInput`) | No Action exists; ingress refusal as today | — | — | none | none | admission | nothing (never in a Tick) |
-| B | Installed operation unavailable (pre-branch check) | Yes, obstructed | `NoProposal` | 14 `OperationUnavailable` | empty set; zero | none | installation set at the parent | recomputed from the retained installation set; no evaluation |
-| C | Evaluation authority mismatch (pre-branch check) | Yes, obstructed | `NoProposal` | 15 `EvaluationAuthorityMismatch` | empty set; zero | none | admitted invocation | recomputed; no evaluation |
-| D | Stale exact basis (whole-frontier) | Yes, obstructed | `NoProposal` | 0 `BasisChanged` | empty set; zero | none | basis comparison | basis posture recomputed against the Tick parent; no evaluation |
-| E | Evaluation exhausts the budget: `StepBudgetExceeded`, `AllocationBudgetExceeded`, `OutputBudgetExceeded`, a range bucket above `max_range_edges` or above the remaining budget, a result above `max_result_bytes` | Yes, obstructed | `NoProposal` | 1 `BudgetExceeded` | rows recorded and charges made up to the stop | none | the recording frame and its meter, which the preparation owns and reads after the evaluator returns any error | re-evaluation reproduces the code, read set, and budget |
-| F | Evaluation-time `FootprintLawViolation` (out-of-law read, undeclared range type, `max_reads` exceeded, or a read outside the aperture, `ReadError::OutsideAperture` or `ReadError::OutsideGraphAperture`), `UnreachableWarp` (read through an unreachable warp), or `EffectFrameError::GraphSchemaViolation` (a resolved node and atom type the prepared graph schema does not allow, `execution.rs:393-396` at `25769c02`) | Yes, obstructed | `NoProposal` | 6, 4, or 5 `SchemaViolation` | as E | none | as E | as E |
-| G | Authored obstruction (for example `InputRejected`, `BasisNotCanonical`) | Yes, obstructed | `NoProposal` | outcome tag authored; `authored_id` | as E | none | evaluator result and frame | re-evaluation reproduces `authored_id`, read set, budget |
-| H | `EvaluationError::DuplicateOutgoingEdge` from `contentAddress` | Yes, obstructed | `NoProposal` | 12 `DuplicateOutgoingEdge` | as E, including the refused call's charge | none | as E | as E |
-| I | Any other deterministic evaluator refusal of a selected Action: `InputConstraintFailed`, `UnmappedFailure`, or a row-A preflight error that admission did not exclude | Yes, obstructed | `NoProposal` | 13 `EvaluationRefused` | as E | none | as E | as E |
-| J | `EvaluationError::HostAllocationFailed`, `EffectRangeReadError::HostAllocationFailed` (wrapped in `EffectFrameError::Read`), `EffectReadImageError::HostAllocationFailed`, or a failed reservation of working storage before evaluation | **No.** Host fault | — | — | nothing retained | — | — | nothing; the Tick failed and was undone, the Action stays pending |
-| K | Derivation refusal before a patch exists: `UnreachableWarp` 4, `DuplicateEffectTarget` 2, `SchemaViolation` 5, `IdentityLawViolation` 3, `FootprintLawViolation` 6, `NodeMissing` 7, `PreconditionMismatch` 8, `ContentIdentityConflict` 9, `DanglingReference` 10, a validation read's `BudgetExceeded` 1; and the owner-route checks if `derive` reports them: `BasisChanged` 0, `OperationUnavailable` 14, `AuthorityMismatch` 15, `OriginMismatch` 16 | Yes, obstructed | `Proposed`, `NotDerived` | as listed | evaluation rows; evaluation plus validation charges | proposal identity, target set | proposal image (built before `derive`); charges from `EffectDerivationError::consumed` | re-evaluation and re-derivation reproduce identity, target set, code, reads, budget; no write-set or patch digest present |
-| L | `FootprintMismatch` after derivation | Yes, obstructed | `Proposed`, `Derived` | 11 `FootprintMismatch` | as K | proposal identity, target set, write set, candidate patch digest | **phase 2 changes `derive`**: its error for this kind carries the candidate patch digest and write-set digest. The write set (`expected`) exists at every `FootprintMismatch` exit, but the candidate patch does not: `WarpTickPatchV1::new` runs at `derive.rs:194-205`, after the `actual != expected` exit at `:189-191`, and only the `:206-207` exit has a patch. The operations it needs exist from `:157`, so phase 2 builds the candidate `WarpTickPatchV1` from them before the footprint loop and the `:189-191` comparison; every exit of this row then has its digest, including the defensive `:186` arm (an operation kind the bridge never produces). Today's `EffectDerivationError` carries only kind and consumed budget, so a wrapper cannot supply them | re-derivation reproduces the mismatch with the same digests |
-| M | Action-batch operation limit: the patch alone exceeds 128 operations, or does not fit beside earlier accepted Actions | Yes, obstructed | `Proposed`, `Derived` | 1 `BudgetExceeded` | as K | as L | the candidate | batch reconstruction reproduces it |
-| N | Composition conflict | Yes, `RejectedFootprintConflict` | `Proposed`, `Derived` | outcome tag none; blockers | as K | as L, plus blockers | the candidate and composition | batch reconstruction recomputes blockers, including range keys |
-| O | Committed | Yes, applied | `Proposed`, `Derived` | outcome tag none; result | as K | as L, plus `result_identity` and result bytes | the candidate | replay patch; re-derived candidate patch digest equals the row's; result bytes equal |
-| P | Host failure after composition: WAL append, transaction commit, or sync fails; publication fails; filesystem store refuses a multi-head Tick (`FilesystemAtomicBatchUnsupported`, #819) | **No.** Host fault | — | — | nothing retained | — | — | nothing; undone, Actions pending |
+| Row | Exit                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Outcome decided?                           | Posture / patch          | Code                                | Reads/costs retained                                | Candidate evidence                                               | Evidence source at the stop                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Recovery verifies                                                                                                                                                                                                                         |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | ------------------------ | ----------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A   | Admission refusal: package, coordinate, authority profile, grant, delegated budget above policy or above `EFFECT_BUDGET_CEILING_V1`, `max_allocated_bytes` above `EFFECT_ALLOCATION_CEILING_V1`, non-canonical or oversize input, application-basis mismatch; also the evaluator preflight errors admission must exclude (`PackageTooLarge`, `InputTooLarge`, `PackageIdentityMismatch`, `InvalidArtifact`, `UnsupportedProgram`, `InvalidInput`)         | No Action exists; ingress refusal as today | —                        | —                                   | none                                                | none                                                             | admission                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | nothing (never in a Tick)                                                                                                                                                                                                                 |
+| B   | Installed operation unavailable (pre-branch check)                                                                                                                                                                                                                                                                                                                                                                                                        | Yes, obstructed                            | `NoProposal`             | 14 `OperationUnavailable`           | empty set; zero                                     | none                                                             | installation set at the parent                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | recomputed from the retained installation set; no evaluation                                                                                                                                                                              |
+| C   | Evaluation authority mismatch (pre-branch check)                                                                                                                                                                                                                                                                                                                                                                                                          | Yes, obstructed                            | `NoProposal`             | 15 `EvaluationAuthorityMismatch`    | empty set; zero                                     | none                                                             | admitted invocation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | recomputed; no evaluation                                                                                                                                                                                                                 |
+| D   | Stale exact basis (whole-frontier)                                                                                                                                                                                                                                                                                                                                                                                                                        | Yes, obstructed                            | `NoProposal`             | 0 `BasisChanged`                    | empty set; zero                                     | none                                                             | basis comparison                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | basis posture recomputed against the Tick parent; no evaluation                                                                                                                                                                           |
+| E   | Evaluation exhausts the budget: `StepBudgetExceeded`, `AllocationBudgetExceeded`, `OutputBudgetExceeded`, a range bucket above `max_range_edges` or above the remaining budget, a result above `max_result_bytes`                                                                                                                                                                                                                                         | Yes, obstructed                            | `NoProposal`             | 1 `BudgetExceeded`                  | rows recorded and charges made up to the stop       | none                                                             | the recording frame and its meter, which the preparation owns and reads after the evaluator returns any error                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | re-evaluation reproduces the code, read set, and budget                                                                                                                                                                                   |
+| F   | Evaluation-time `FootprintLawViolation` (out-of-law read, undeclared range type, `max_reads` exceeded, or a read outside the aperture, `ReadError::OutsideAperture` or `ReadError::OutsideGraphAperture`), `UnreachableWarp` (read through an unreachable warp), or `EffectFrameError::GraphSchemaViolation` (a resolved node and atom type the prepared graph schema does not allow, `execution.rs:393-396` at `25769c02`)                               | Yes, obstructed                            | `NoProposal`             | 6, 4, or 5 `SchemaViolation`        | as E                                                | none                                                             | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | as E                                                                                                                                                                                                                                      |
+| G   | Authored obstruction (for example `InputRejected`, `BasisNotCanonical`)                                                                                                                                                                                                                                                                                                                                                                                   | Yes, obstructed                            | `NoProposal`             | outcome tag authored; `authored_id` | as E                                                | none                                                             | evaluator result and frame                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | re-evaluation reproduces `authored_id`, read set, budget                                                                                                                                                                                  |
+| H   | `EvaluationError::DuplicateOutgoingEdge` from `contentAddress`                                                                                                                                                                                                                                                                                                                                                                                            | Yes, obstructed                            | `NoProposal`             | 12 `DuplicateOutgoingEdge`          | as E, including the refused call's charge           | none                                                             | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | as E                                                                                                                                                                                                                                      |
+| I   | Any other deterministic evaluator refusal of a selected Action: `InputConstraintFailed`, `UnmappedFailure`, or a row-A preflight error that admission did not exclude                                                                                                                                                                                                                                                                                     | Yes, obstructed                            | `NoProposal`             | 13 `EvaluationRefused`              | as E                                                | none                                                             | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | as E                                                                                                                                                                                                                                      |
+| J   | `EvaluationError::HostAllocationFailed`, `EffectRangeReadError::HostAllocationFailed` (wrapped in `EffectFrameError::Read`), `EffectReadImageError::HostAllocationFailed`, or a failed reservation of working storage before evaluation                                                                                                                                                                                                                   | **No.** Host fault                         | —                        | —                                   | nothing retained                                    | —                                                                | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | nothing; the Tick failed and was undone, the Action stays pending                                                                                                                                                                         |
+| K   | Derivation refusal before a patch exists: `UnreachableWarp` 4, `DuplicateEffectTarget` 2, `SchemaViolation` 5, `IdentityLawViolation` 3, `FootprintLawViolation` 6, `NodeMissing` 7, `PreconditionMismatch` 8, `ContentIdentityConflict` 9, `DanglingReference` 10, a validation read's `BudgetExceeded` 1; and the owner-route checks if `derive` reports them: `BasisChanged` 0, `OperationUnavailable` 14, `AuthorityMismatch` 15, `OriginMismatch` 16 | Yes, obstructed                            | `Proposed`, `NotDerived` | as listed                           | evaluation rows; evaluation plus validation charges | proposal identity, target set                                    | proposal image (built before `derive`); charges from `EffectDerivationError::consumed`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | re-evaluation and re-derivation reproduce identity, target set, code, reads, budget; no write-set or patch digest present                                                                                                                 |
+| L   | `FootprintMismatch` after derivation                                                                                                                                                                                                                                                                                                                                                                                                                      | Yes, obstructed                            | `Proposed`, `Derived`    | 11 `FootprintMismatch`              | as K                                                | proposal identity, target set, write set, candidate patch digest | **phase 2 changes `derive`**: its error for this kind carries the candidate patch digest and write-set digest. The write set (`expected`) exists at every `FootprintMismatch` exit, but the candidate patch does not: `WarpTickPatchV1::new` runs at `derive.rs:194-205`, after the `actual != expected` exit at `:189-191`, and only the `:206-207` exit has a patch. The operations it needs exist from `:157`, so phase 2 builds the candidate `WarpTickPatchV1` from them before the footprint loop and the `:189-191` comparison; every exit of this row then has its digest, including the defensive `:186` arm (an operation kind the bridge never produces). Today's `EffectDerivationError` carries only kind and consumed budget, so a wrapper cannot supply them | re-derivation reproduces the mismatch with the same digests                                                                                                                                                                               |
+| M   | Action-batch operation limit: the patch alone exceeds 128 operations, or does not fit beside earlier accepted Actions                                                                                                                                                                                                                                                                                                                                     | Yes, obstructed                            | `Proposed`, `Derived`    | 1 `BudgetExceeded`                  | as K                                                | as L                                                             | the candidate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | batch reconstruction reproduces it                                                                                                                                                                                                        |
+| N   | Composition conflict                                                                                                                                                                                                                                                                                                                                                                                                                                      | Yes, `RejectedFootprintConflict`           | `Proposed`, `Derived`    | outcome tag none; blockers          | as K                                                | as L, plus blockers                                              | the candidate and composition                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | batch reconstruction recomputes blockers, including range keys                                                                                                                                                                            |
+| O   | Committed                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Yes, applied                               | `Proposed`, `Derived`    | outcome tag none; result            | as K                                                | as L, plus `result_identity` and result bytes                    | the candidate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | replay patch; re-derived candidate patch digest equals the row's; result bytes equal                                                                                                                                                      |
+| P   | Host failure after composition and before durable commit: WAL append, transaction commit, or sync fails; filesystem store refuses a multi-head Tick (`FilesystemAtomicBatchUnsupported`, #819)                                                                                                                                                                                                                                                            | **No.** Host fault                         | —                        | —                                   | nothing retained                                    | —                                                                | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | nothing; undone, Actions pending                                                                                                                                                                                                          |
+| Q   | Failure to publish a derived view after durable commit (the evidence catalog update fails; the host records `EvidenceCatalogPosture::NeedsRebuild`, `trusted_runtime_host.rs:3876-3902` at `68033c43`)                                                                                                                                                                                                                                                    | Yes, as decided                            | as decided               | as decided                          | as decided                                          | as decided                                                       | the committed WAL transaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | the outcome stays committed; the derived view is rebuilt from the WAL, as `runtime_wal_live_evidence_catalog_failure_marks_needs_rebuild_without_failing_commit` (`trusted_runtime_host_loop_tests.rs:3320` at `68033c43`) requires today |
 
-Rows J and P are host faults. Host capacity never becomes an Action
+Rows J and P are host faults. Row Q is not: the Tick is durable, and only a
+derived view is stale until it is rebuilt. Host capacity never becomes an Action
 obstruction or any other recorded outcome, as [What merging accepts](#what-merging-accepts)
-requires. Rows A through P cover every exit of admission, preparation,
+requires. Rows A through Q cover every exit of admission, preparation,
 evaluation, validation, derivation, composition, and the host.
 
 **Alternatives rejected.**
@@ -2515,14 +2512,14 @@ evaluation, validation, derivation, composition, and the host.
 
 The numbers interact as follows:
 
-| Limit                      | Value    | Where                                                                         | Counts                                         |
-| -------------------------- | -------- | ----------------------------------------------------------------------------- | ---------------------------------------------- |
-| Footprint law `max_writes` | ≤ 256    | `edict_effects/law.rs:74`                                                     | write slots                                    |
-| Action-batch operations    | 128      | `ACTION_BATCH_OPERATION_LIMIT_V1`, `echo_operation.rs:99`; checked at `:6905` | patch operations, summed over accepted Actions |
-| Action-batch candidates    | 64       | `ACTION_BATCH_CANDIDATE_LIMIT_V1`, `echo_operation.rs:95`                     | Actions per head per Tick                      |
-| Effects per proposal       | 1,024    | `EFFECT_COUNT_CEILING_V1`, `edict_effects.rs:67`                              | emitted effects                                |
-| Evaluation budget          | 1,048,576 steps; 64 MiB `read_bytes`; 16 MiB `write_bytes` | `EFFECT_BUDGET_CEILING_V1` (added in phase 2)                | package ceiling and delegated budget           |
-| Program allocation         | ≤ 16 MiB | `EFFECT_ALLOCATION_CEILING_V1` (added in phase 2)                             | the program's `max_allocated_bytes`            |
+| Limit                      | Value                                                      | Where                                                                         | Counts                                         |
+| -------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------- |
+| Footprint law `max_writes` | ≤ 256                                                      | `edict_effects/law.rs:74`                                                     | write slots                                    |
+| Action-batch operations    | 128                                                        | `ACTION_BATCH_OPERATION_LIMIT_V1`, `echo_operation.rs:99`; checked at `:6905` | patch operations, summed over accepted Actions |
+| Action-batch candidates    | 64                                                         | `ACTION_BATCH_CANDIDATE_LIMIT_V1`, `echo_operation.rs:95`                     | Actions per head per Tick                      |
+| Effects per proposal       | 1,024                                                      | `EFFECT_COUNT_CEILING_V1`, `edict_effects.rs:67`                              | emitted effects                                |
+| Evaluation budget          | 1,048,576 steps; 64 MiB `read_bytes`; 16 MiB `write_bytes` | `EFFECT_BUDGET_CEILING_V1` (added in phase 2)                                 | package ceiling and delegated budget           |
+| Program allocation         | ≤ 16 MiB                                                   | `EFFECT_ALLOCATION_CEILING_V1` (added in phase 2)                             | the program's `max_allocated_bytes`            |
 
 A node write and an attachment write are one slot and one operation each. An
 edge write is two slots (the edge and its outgoing range) and one operation
@@ -2554,15 +2551,22 @@ from the ceilings alone.
       delegated budget, exceeds it on any axis (failure matrix row A).
     - `EFFECT_ALLOCATION_CEILING_V1`: 16 MiB (16,777,216) of program
       allocation. Admission refuses a program whose `max_allocated_bytes`
-      exceeds it. The allocation check at `package.rs:97`, which today
-      compares against `EFFECT_READ_STORAGE_CEILING_V1`, compares against
-      this constant instead. The two constants are separate even at equal
+      exceeds it. Every allocation check that today compares against
+      `EFFECT_READ_STORAGE_CEILING_V1` compares against this constant
+      instead: `package.rs:97`, `EffectEvaluationFrame::new`
+      (`frame.rs:127`, whose inline step and byte literals at `:128-130`
+      become `EFFECT_BUDGET_CEILING_V1`), and
+      `EffectRangeReadSession::with_allocation_limit` (`edict_effects.rs:159`).
+      The frame's clamp to the read session's reservation (`frame.rs:135`,
+      seeded with the read-storage ceiling at `edict_effects.rs:143`) is
+      changed so that the evaluator's working storage is bounded by the
+      allocation ceiling, not by read storage. The two constants are separate even at equal
       value: read storage bounds retained read evidence, allocation bounds
       evaluator working storage, and either may change without the other.
 
-  The values are provisional ([What merging accepts](#what-merging-accepts),
-  item 3) until the profile ships with the planned witnesses. Treatment of
-  existing records:
+    The values are provisional ([What merging accepts](#what-merging-accepts),
+    item 3) until the profile ships with the planned witnesses. Treatment of
+    existing records:
     - Fixed-profile packages, installations, and decisions are unaffected;
       the ceilings apply only to effect programs.
     - The allocation ceiling equals the read-storage ceiling the code
@@ -2576,6 +2580,7 @@ from the ceilings alone.
       (Decision 4). Every new invocation of it is refused at admission (row
       A). Any retained decision under it is verified against its retained
       evidence, never against the current ceiling.
+
 - The footprint that composes is the actual derived footprint, never the
   declared law. `derive` refuses a mismatch between the operations and the
   expected write set (`FootprintMismatch`, `edict_effects/derive.rs:189-191`;
@@ -2598,8 +2603,9 @@ from the ceilings alone.
       re-derivation (Decision 4) and composes with it, so the range conflict
       and its blockers are recomputed rather than read from the patch arrays.
 
-  Omission from the patch arrays therefore loses no conflict. Changing it
-  would change patch identities and needs its own version.
+    Omission from the patch arrays therefore loses no conflict. Changing it
+    would change patch identities and needs its own version.
+
 - **Content-addressing invariant (owner decision 6).** A content node's
   immutability ([Identity laws](#identity-laws)) is checked by the deriver
   against the current program's `graph_schema`. Two effect packages that
@@ -2687,8 +2693,9 @@ come from the oracle named in its row, never from the implementation under
 test or from a second implementation that shares its assumptions. Each
 behavioural test includes its own diagnostic case: a controlled bad input or
 a named deliberate mutation of the implementation (for example, removing the
-undo journal or the range blocker) that must turn the test red. The
-consumer's failure to compile on `main` witnesses only the export boundary.
+undo journal or the range blocker) that must turn the test red. Since #1030
+the consumer compiles on `main`; its red evidence is the admission refusal
+described under Downstream consumer below.
 
 **Byte vectors.** The independent vectors in
 [`authored-operation-effects-vectors/`](authored-operation-effects-vectors/README.md)
@@ -2700,21 +2707,25 @@ vectors before it emits anything). It lives outside `warp-core` and shares no
 code with it; each expected value's source is recorded in the vector file.
 Phase 2 adds the warp-core test `bridge_encodings_match_independent_vectors`
 (planned), which reads the committed vector file and requires each
-production encoder to reproduce each value. The vectors pin layouts the owner
+production encoder to reproduce each value of the one current format that
+issue #1037 settles. Values that show a second version beside it (the `:v1` batch
+digests, receipt digest version 4) and the framing-only `EOACT004` variants
+are not encoder targets: the framing-only records are checked for framing
+alone. The vectors pin layouts the owner
 has not yet approved; any layout change in revision regenerates them.
 
 **The eight accepted witnesses.**
 
-| Id | Witness | Planned test | Setup | Independent oracle | Expected evidence |
-| --- | --- | --- | --- | --- | --- |
-| W1 | Validation order | `bridge_validation_reports_the_first_violation_in_specified_order` (warp-core) | proposals that each break two or more validation steps, one per pair of steps in [Validation order](#validation-order), generated from a hand-written step table | the step table written in the test from the Validation order section | the earliest step's bridge code and the posture failure matrix row K assigns it, live and after fresh recovery; mutation: deleting any one validation step turns some case red |
-| W2 | One effect per slot | `duplicate_effect_targets_refuse_and_are_never_deduplicated` (warp-core) | two identical `EnsureNode`s on one target; two `EnsureEdge`s on one edge; a `contentAddress` call naming one (edge type, target) twice | One effect per slot rule; [Identity intrinsics](#identity-intrinsics) | `DuplicateEffectTarget` (2), `Proposed`/`NotDerived`, no write-set or patch digest, state root unchanged; the intrinsic case `DuplicateOutgoingEdge` (12), `NoProposal`; mutation: deduplicating effects before validation turns it red |
-| W3 | Reads authorized before use | `a_forbidden_read_never_reaches_authored_computation` (warp-core) | a program that reads a slot outside its footprint law and, if it could see the value, would return it; run over two bases that differ only in that slot | the footprint law; equality across the two bases | `FootprintLawViolation` (6), `NoProposal`, no result; the two runs' `BridgeEntryRow`s are byte-identical, so the forbidden value reached nothing |
-| W4 | Negative reads | `a_same_tick_edge_insertion_conflicts_with_an_observed_empty_range` (warp-core) | two separately submitted Actions with distinct ingress ids: X observes range (S, t) empty, Y inserts an edge of type t from S | footprints computed by hand from the two laws | the later Action in ingress order is `RejectedFootprintConflict` with the earlier as blocker; a fresh recovery recomputes the blocker from the complete footprint; mutation: dropping range keys from the reservation turns it red |
-| W5 | Atomicity | `a_failure_on_the_last_effect_leaves_no_partial_mutation` (warp-core) | the flat-text package's six-effect proposal with only the last effect (`ReplaceEdge`) given a wrong expected target; separately, WAL faults injected at append, transaction commit, sync, and publication | the state root computed before the Tick; the existing WAL fault points | `PreconditionMismatch` (8), `Proposed`/`NotDerived`, state root equal to the parent's; on every fault point the exact runtime and provenance are restored and the Action stays pending; a crash with an incomplete WAL tail and one with no transaction recover the same pending Action; mutation: removing the undo journal turns it red |
-| W6 | Exact parent | `a_stale_bridge_action_obstructs_without_evaluation` (consumer) | commit an unrelated Tick between invocation and selection; install an evaluator hook that fails the test if called | the exact-basis rule | `BasisChanged` (0), `NoProposal`, the empty read-set digest of the vectors, zero budget, state root unchanged by this Action, hook never called; also after fresh recovery |
-| W7 | Scratch independence | `cold_and_warm_scratch_produce_identical_bridge_evidence` (warp-core) | the same Tick run on a fresh host (cold) and on a host that first ran large unrelated Ticks (warm) | byte equality across hosts, and the byte vectors | identical `EPRV0004`, `EOACT004`, and receipt-v5 bytes |
-| W8 | Recovered outcomes | `recovery_reproduces_outcomes_without_a_new_admission_decision` (warp-core) | Ticks holding committed, obstructed (rows D, K, L), and conflicting bridge Actions; before recovery, revoke the grant and change the admission policy, and install an admission hook that fails the test if called | the retained evidence; the failure matrix | a fresh host recovers identical receipt digests, `EOACT004` bytes, and outcome views; the admission hook is never called; the revoked grant changes nothing |
+| Id  | Witness                     | Planned test                                                                    | Setup                                                                                                                                                                                                                                          | Independent oracle                                                     | Expected evidence                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --- | --------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W1  | Validation order            | `bridge_validation_reports_the_first_violation_in_specified_order` (warp-core)  | proposals that each break two or more validation steps, one per pair of steps in [Validation order](#validation-order), generated from a hand-written step table                                                                               | the step table written in the test from the Validation order section   | the earliest step's bridge code and the posture failure matrix row K assigns it, live and after fresh recovery; mutation: deleting any one validation step turns some case red                                                                                                                                                                                                                                                           |
+| W2  | One effect per slot         | `duplicate_effect_targets_refuse_and_are_never_deduplicated` (warp-core)        | two identical `EnsureNode`s on one target; two `EnsureEdge`s on one edge; a `contentAddress` call naming one (edge type, target) twice                                                                                                         | One effect per slot rule; [Identity intrinsics](#identity-intrinsics)  | `DuplicateEffectTarget` (2), `Proposed`/`NotDerived`, no write-set or patch digest, state root unchanged; the intrinsic case `DuplicateOutgoingEdge` (12), `NoProposal`; mutation: deduplicating effects before validation turns it red                                                                                                                                                                                                  |
+| W3  | Reads authorized before use | `a_forbidden_read_never_reaches_authored_computation` (warp-core)               | a program that reads a slot outside its footprint law and, if it could see the value, would return it; run over two bases that differ only in that slot                                                                                        | the footprint law; equality across the two bases                       | `FootprintLawViolation` (6), `NoProposal`, no result; the two runs' `BridgeEntryRow`s are byte-identical, so the forbidden value reached nothing                                                                                                                                                                                                                                                                                         |
+| W4  | Negative reads              | `a_same_tick_edge_insertion_conflicts_with_an_observed_empty_range` (warp-core) | two separately submitted Actions with distinct ingress ids: X observes range (S, t) empty, Y inserts an edge of type t from S                                                                                                                  | footprints computed by hand from the two laws                          | the later Action in ingress order is `RejectedFootprintConflict` with the earlier as blocker; a fresh recovery recomputes the blocker from the complete footprint; mutation: dropping range keys from the reservation turns it red                                                                                                                                                                                                       |
+| W5  | Atomicity                   | `a_failure_on_the_last_effect_leaves_no_partial_mutation` (warp-core)           | the flat-text package's six-effect proposal with only the last effect (`ReplaceEdge`) given a wrong expected target; separately, WAL faults injected at append, transaction commit and sync, and an evidence-catalog update fault after commit | the state root computed before the Tick; the existing WAL fault points | `PreconditionMismatch` (8), `Proposed`/`NotDerived`, state root equal to the parent's; on every fault point the exact runtime and provenance are restored and the Action stays pending; after a catalog fault the Tick stays committed and the catalog reports `NeedsRebuild` (row Q); a crash with an incomplete WAL tail and one with no transaction recover the same pending Action; mutation: removing the undo journal turns it red |
+| W6  | Exact parent                | `a_stale_bridge_action_obstructs_without_evaluation` (consumer)                 | commit an unrelated Tick between invocation and selection; install an evaluator hook that fails the test if called                                                                                                                             | the exact-basis rule                                                   | `BasisChanged` (0), `NoProposal`, the empty read-set digest of the vectors, zero budget, state root unchanged by this Action, hook never called; also after fresh recovery                                                                                                                                                                                                                                                               |
+| W7  | Scratch independence        | `cold_and_warm_scratch_produce_identical_bridge_evidence` (warp-core)           | the same Tick run on a fresh host (cold) and on a host that first ran large unrelated Ticks (warm)                                                                                                                                             | byte equality across hosts, and the byte vectors                       | identical `EPRV0004`, `EOACT004`, and receipt-v5 bytes                                                                                                                                                                                                                                                                                                                                                                                   |
+| W8  | Recovered outcomes          | `recovery_reproduces_outcomes_without_a_new_admission_decision` (warp-core)     | Ticks holding committed, obstructed (rows D, K, L), and conflicting bridge Actions; before recovery, revoke the grant and change the admission policy, and install an admission hook that fails the test if called                             | the retained evidence; the failure matrix                              | a fresh host recovers identical receipt digests, `EOACT004` bytes, and outcome views; the admission hook is never called; the revoked grant changes nothing                                                                                                                                                                                                                                                                              |
 
 **Milestone witness.** `the_flat_text_edit_creates_content_links_moves_the_head_and_recovers`
 (consumer, planned): the `ReplaceRange` edit of
@@ -2760,20 +2771,20 @@ because a type is missing.
 
 **warp-core** (`required-features` per the existing pattern).
 
-| Id | Planned test | Expected evidence |
-| --- | --- | --- |
-| W-D1 | fixed-only Tick | writes `EPRV0003`, receipt digest version 4, `:v1` rewrites and composition digests, and `EOACT003`, byte-identical to a golden captured on `main` (change detection) and to the `:v1` vectors |
-| W-D2 | mixed Tick, fixed and bridge both applied | `EPRV0004` with a `NotBridge` row and a bridge row; `:v2` digests equal the vectors; recovers |
-| W-D3 | bridge Tick with no applied bridge Action (bridge obstructs, fixed applies) | `:v2` recipes, `EPRV0004`, receipt v5 although only the fixed member applied |
-| W-D4 | mixed history | legacy Ticks before and after bridge Ticks recover each under its own recipe; an `EPRV0004` with no bridge entry and an `EPRV0003` holding a bridge Action are refused |
-| W-B1 | stale backlog | 70 stale bridge Actions and 1 fresh one on one head: each Tick decides at most 64; stale ones count against the limit; an all-obstruction Tick seals and advances the head; the fresh one is decided in the first Tick that selects it: committed if that Tick's parent is its basis, otherwise `BasisChanged` (0) |
-| W-B2 | 65 Actions from one basis | 65 bridge Actions with distinct ingress ids, pairwise independent complete footprints (distinct sources, so range keys do not conflict), patches of at most 2 operations so 64 fit the 128-operation limit, in a controlled canonical order: 64 committed in the first Tick, the 65th `BasisChanged` (0) in the next; a fresh host recovers both Ticks with identical outcome views |
-| W-B3 | batch operation limit | a derived patch of 129 operations obstructs with `BudgetExceeded` (1), `Proposed`/`Derived`, nothing commits; one of exactly 128 commits |
-| W-B4 | addressing agreement | package P declares type T `content`; installing Q declaring T `mutable` is refused; a recovered history whose installation set violates it is refused |
-| W-B5 | ceilings | a package ceiling or delegated budget above `EFFECT_BUDGET_CEILING_V1` on any axis, and `max_allocated_bytes` above `EFFECT_ALLOCATION_CEILING_V1`, are refused at admission; a retained installation above a ceiling recovers and its new invocations are refused |
-| W-B6 | failure-matrix rows | one fixture per row B through P, each asserting the row's posture, code, retained reads and costs, candidate evidence, and recovery result; row L uses a deriver mutated to mismatch and is labelled as such; rows J and P assert no outcome and a pending Action |
-| W-B7 | tamper | recovery refuses a tampered `EOACT004` posture, proposal identity, patch digest, `OutcomeRow`, decision coordinate, or `scope`, and a substituted patch of the same shape |
-| W-B8 | #819 | a two-head bridge Tick on a filesystem store refuses with `FilesystemAtomicBatchUnsupported` and leaves no mutation |
+| Id   | Planned test                                                                | Expected evidence                                                                                                                                                                                                                                                                                                                                                                   |
+| ---- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W-D1 | fixed-only Tick                                                             | writes `EPRV0003`, receipt digest version 4, `:v1` rewrites and composition digests, and `EOACT003`, byte-identical to a golden captured on `main` (change detection) and to the `:v1` vectors                                                                                                                                                                                      |
+| W-D2 | mixed Tick, fixed and bridge both applied                                   | `EPRV0004` with a `NotBridge` row and a bridge row; `:v2` digests equal the vectors; recovers                                                                                                                                                                                                                                                                                       |
+| W-D3 | bridge Tick with no applied bridge Action (bridge obstructs, fixed applies) | `:v2` recipes, `EPRV0004`, receipt v5 although only the fixed member applied                                                                                                                                                                                                                                                                                                        |
+| W-D4 | mixed history                                                               | legacy Ticks before and after bridge Ticks recover each under its own recipe; an `EPRV0004` with no bridge entry and an `EPRV0003` holding a bridge Action are refused                                                                                                                                                                                                              |
+| W-B1 | stale backlog                                                               | 70 stale bridge Actions and 1 fresh one on one head: each Tick decides at most 64; stale ones count against the limit; an all-obstruction Tick seals and advances the head; the fresh one is decided in the first Tick that selects it: committed if that Tick's parent is its basis, otherwise `BasisChanged` (0)                                                                  |
+| W-B2 | 65 Actions from one basis                                                   | 65 bridge Actions with distinct ingress ids, pairwise independent complete footprints (distinct sources, so range keys do not conflict), patches of at most 2 operations so 64 fit the 128-operation limit, in a controlled canonical order: 64 committed in the first Tick, the 65th `BasisChanged` (0) in the next; a fresh host recovers both Ticks with identical outcome views |
+| W-B3 | batch operation limit                                                       | a derived patch of 129 operations obstructs with `BudgetExceeded` (1), `Proposed`/`Derived`, nothing commits; one of exactly 128 commits                                                                                                                                                                                                                                            |
+| W-B4 | addressing agreement                                                        | package P declares type T `content`; installing Q declaring T `mutable` is refused; a recovered history whose installation set violates it is refused                                                                                                                                                                                                                               |
+| W-B5 | ceilings                                                                    | a package ceiling or delegated budget above `EFFECT_BUDGET_CEILING_V1` on any axis, and `max_allocated_bytes` above `EFFECT_ALLOCATION_CEILING_V1`, are refused at admission; a retained installation above a ceiling recovers and its new invocations are refused                                                                                                                  |
+| W-B6 | failure-matrix rows                                                         | one fixture per row B through P, each asserting the row's posture, code, retained reads and costs, candidate evidence, and recovery result; row L uses a deriver mutated to mismatch and is labelled as such; rows J and P assert no outcome and a pending Action                                                                                                                   |
+| W-B7 | tamper                                                                      | recovery refuses a tampered `EOACT004` posture, proposal identity, patch digest, `OutcomeRow`, decision coordinate, or `scope`, and a substituted patch of the same shape                                                                                                                                                                                                           |
+| W-B8 | #819                                                                        | a two-head bridge Tick on a filesystem store refuses with `FilesystemAtomicBatchUnsupported` and leaves no mutation                                                                                                                                                                                                                                                                 |
 
 CI runs the consumer with `--locked` as it does today (`ci.yml`, step
 "downstream consumer of the public effect-package host"). Each new warp-core
@@ -2823,7 +2834,7 @@ provisional detail into an obligation when its test lands.
 | Determinism                     | Same package, invocation, and evaluation basis give byte-identical proposals, proposal identities, read-set and write-set digests, and derived patches, whether the Action is evaluated alone or beside other Actions. Receipts and composite patches are compared only for identical Tick contexts.                                                                                             |
 | Canonical order                 | Emitting the same effects in different orders yields the same canonical `EffectProposal` bytes and proposal identity.                                                                                                                                                                                                                                                                            |
 | Blob-independent order          | Two same-kind duplicate effects on one slot with different atoms produce the same canonical image and proposal identity whichever order they were emitted in.                                                                                                                                                                                                                                    |
-| Encoding vectors                | The production encoders reproduce every value in the independent vectors of [`authored-operation-effects-vectors/`](authored-operation-effects-vectors/README.md) (planned test `bridge_encodings_match_independent_vectors`); scoped-validity rows get vectors with the later profile that writes them. |
+| Encoding vectors                | Fixed byte vectors for every row, the proposal image, every set digest, a bridge table with each posture, validity, evidence, and outcome tag, and `EOACT004` reproduce the specified bytes, sizes, and receipt-v5 digests.                                                                                                                                                                      |
 | In-place validation             | Each image validates and reads through a view without heap allocation; an image with nonzero padding, a nonzero unused field, an unsorted section, an out-of-bounds range, or loosely packed blob bytes is refused.                                                                                                                                                                              |
 | No hot-path allocation          | With an allocation-counting allocator, a warmed-up Tick of bridge Actions performs zero heap allocations during evaluation, validation, derivation, and composition, and recovery of that Tick allocates nothing per Action.                                                                                                                                                                     |
 | Arena independence              | The same Ticks decided on hosts with different initial arena capacities produce byte-identical receipts, WAL records, and state roots.                                                                                                                                                                                                                                                           |
@@ -2926,8 +2937,8 @@ provisional detail into an obligation when its test lands.
 | Repeated absent reads           | Reading one absent slot under a permitted and a forbidden type yields two rows and `FootprintLawViolation`; reading it twice under one type yields one row.                                                                                                                                                                                                                                      |
 | Installation record             | A retained installation of any program kind uses schema `echo.operation-installation/v1` and recovers through the one package decoder; a record with any other schema is refused.                                                                                                                                                                                                                |
 | Bucket scan charge              | A bucket scan charges one step and 128 `read_bytes` per edge for the whole bucket before inspecting any; a scan the budget cannot cover obstructs uncharged.                                                                                                                                                                                                                                     |
-| Bridge scope                    | A bridge Action's receipt entry has the synthetic scope of Decision 1 (root warp id, invocation digest) and its `scope_hash`, for every outcome including `NoProposal`; recovery reconstructs both from the retained invocation and the worldline's root warp id, never from parent state. |
-| Batch digests                   | A Tick's rewrites and composition digests hash each member after its one-byte member kind, so a fixed and a bridge member never alias, and recovery reproduces them. |
+| Bridge scope                    | A bridge Action's receipt entry has the synthetic scope (root warp, invocation identity) and its `scope_hash`; recovery recomputes both from the retained invocation.                                                                                                                                                                                                                            |
+| Batch digests                   | A Tick's rewrites and composition digests hash each member after its one-byte member kind, so a fixed and a bridge member never alias, and recovery reproduces them.                                                                                                                                                                                                                             |
 | Evaluation-only proposal cost   | The same evaluation at the same origin has the same proposal identity whether validation stops at the history check or runs to the end.                                                                                                                                                                                                                                                          |
 | Allocation ceiling profile      | A program declaring more than `EFFECT_ALLOCATION_CEILING_V1` is refused at admission; a host that cannot provide the declared bytes fails the Tick as a host fault, never obstructing the Action.                                                                                                                                                                                                |
 | Range-type refusal recovery     | An evaluation-time `FootprintLawViolation` for an undeclared range type recovers as `NoProposal` by re-evaluation, with the same read set.                                                                                                                                                                                                                                                       |

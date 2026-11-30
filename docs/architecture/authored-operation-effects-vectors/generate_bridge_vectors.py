@@ -188,14 +188,18 @@ def main() -> None:
     names = ("root_warp", "invocation", "rule_id", "node_type", "atom_type", "edge_type", "a", "c", "edge",
              "basis", "submission", "ingress", "program", "worldline", "head", "commit", "fixed_prep",
              "fixed_patch", "fixed_result", "fixed_basis", "fixed_footprint", "fixed_rule", "fixed_scope_hash",
-             "fixed_submission", "committed_patch")
+             "fixed_submission", "committed_patch", "other_edge", "b")
     ids = {name: label_id(name) for name in names}
     w = ids["root_warp"]
     scope_h = scope_vectors(v, ids["rule_id"], w, ids["invocation"])
     atom, result = b"version 8", b"\xa1\x62ok\xf5"
     vals = value_vectors(v, w, ids, atom)
 
-    pairs = [v.add("edge_pair_row", {}, sized(ids["edge"] + ids["c"], 64), SRC_DOC)]
+    # The witnessed bucket (a, edge_type) holds one other edge, a -> b. The proposal's EnsureEdge
+    # a -> c (id `edge`) is absent from the basis, so it creates: the write set holds the edge and
+    # the range, consistent with the witnessed reads.
+    pairs = [v.add("edge_pair_row", {"note": "the basis edge other_edge (a -> b), not the proposed edge"},
+                   sized(ids["other_edge"] + ids["b"], 64), SRC_DOC)]
     rows = sorted([
         read_row(slot_row(0, w, ids["a"]), 0, bucket=1, read_type=ids["node_type"], subject=vals["node"],
                  bucket_len=1),

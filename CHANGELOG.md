@@ -7,6 +7,17 @@
 
 ### Added
 
+- The contract for the installable bounded-read program variant (O6, #1039;
+  ruling C006), as the section "Bounded-read program variant" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record: the variant `BoundedRead` with kind string
+  `compiler-produced-bounded-read/v1` over the existing read package arm, its
+  installation rules and ceilings, invocation addressing by an authorized read
+  aperture with a synthetic receipt scope and no node anchor, the read
+  capability check, the `ambyte-tariff/2` outcomes for missing, wrong-type and
+  oversized atoms, the internal-limit rule that refuses admission until its
+  requirement is proved, and package decode vectors derived from the retained
+  fixture. Documentation only.
 - The contract for the Ambyte profile's scalar semantic budget `B` (O7,
   #1040; ruling C005), as a section of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

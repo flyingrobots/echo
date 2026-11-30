@@ -811,7 +811,16 @@ This section adds no "superseded in part by" link at the head of this document. 
 
 ## Bounded-read program variant
 
-**Proposed; not ruled.** This section is the contract that flyingrobots/echo#1039 asks for under adopted O6. It is waiting for a ruling and binds no implementation until one is recorded in the [decision record](one-admission-path-decisions.md). Code locators name `crates/warp-core/src` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec` unless another path is given. "The specification" is [Ambyte core semantics v0](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md), and "the tariff record" is the [`ambyte-tariff/2` decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md), both at that commit. No Echo code implements this section, and no number in it comes from running Echo.
+**Ruled 2026-11-30.** This section is ruling C006 of 2026-11-30, made for flyingrobots/echo#1039. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#bounded-read-program-variant). It refines O6 and changes no adopted decision.
+
+**What the ruling does not establish.** It sets a fail-closed contract. It does not establish that the retained package fits. The requirement `R` of [Internal limits](#internal-limits) is not yet proved, so admission refuses every invocation of this kind until `R` is derived from the source. Measurements at the endpoints alone do not discharge that.
+
+**Not ruled, or reported for the owner:**
+
+1. A grant that lacks the read capability is evaluated and settles as a violation, so under O10 it aborts its peers' settlement unit. This is Echo's admission-policy choice, made so that the conformance witness is observable. The owner may overrule it.
+2. Whether the acceptance item "installs the fixture" of flyingrobots/echo#1045 is waived if the retained package does not fit the derived `R`.
+3. The wording of flyingrobots/echo#1039 and flyingrobots/echo#1045 that this ruling overtakes: the "pilot charge" and "pilot oversize rule", the production oversize rule placed out of scope, and the experimental profile flag.
+4. Text outside this section that is out of date since `ambyte-tariff/2` was published: the row of Table 1 that says the complete numerical schedule still needs publication, and the paragraph of B2 that says oversize handling must be finalized before the successor tariff is published. Code locators name `crates/warp-core/src` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec` unless another path is given. "The specification" is [Ambyte core semantics v0](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md), and "the tariff record" is the [`ambyte-tariff/2` decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md), both at that commit. No Echo code implements this section, and no number in it comes from running Echo.
 
 ### Variant and package layout
 

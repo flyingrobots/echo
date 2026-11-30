@@ -60,6 +60,18 @@ The section [Reconciliation with the phase-1 bridge design](one-admission-path.m
 
 Not ruled, waiting for the owner: whether the Ambyte effect profile is the admission contract for every `EdictEffect` input that flyingrobots/echo#1027 admits (R2 and R3 apply to every effect program only if it is); approval of flyingrobots/echo#1027 itself; and whether fixed operations retire.
 
+## Bounded-read program variant
+
+The section [Bounded-read program variant](one-admission-path.md#bounded-read-program-variant) of the design is ruling C006 of 2026-11-30, for flyingrobots/echo#1039. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It refines O6 and changes no adopted decision:
+
+- **V1:** the installable kind is `EchoOperationProgram::BoundedRead`, kind string `compiler-produced-bounded-read/v1`, installing the compiler's existing read package arm unchanged. It has five execution ceilings, with the output ceiling the minimum of the host, package and projection values, and a host-policy rule for the target identity. A compiler bound `U` will replace this layout.
+- **V2:** the invocation declares `read_aperture` and has no node anchor. Admission accepts the aperture only when the complete set is authorized, before selection. The evaluator reports a missing read capability as the violation `CapabilityNotGranted`. Echo's admission does not refuse that case in advance.
+- **V3:** the receipt scope is synthetic (the root warp and the invocation identity). It is never dereferenced, attribution stays by candidate position, and recovery checks it for equality.
+- **V4:** missing, wrong-type and oversized reads take the `ambyte-tariff/2` outcomes (`missing`, `wrong_type`, `too_large`, each charge 5). The kind has its own meter over C005's proof domain. Admission refuses with `OperationalRequirementExceeded { reason: NoProvedBound }` until the requirement `R` is derived and fits the effective allowances.
+- **V5:** five package decode vectors derived from the retained fixture, with the pin checked first and an explicit error mapping.
+
+The ruling sets a fail-closed contract. It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source. Not ruled, or for the owner: the peer abort that a grant lacking the read capability causes under O10; waiving the fixture-installation acceptance of flyingrobots/echo#1045; the overtaken pilot-rule and experimental-flag wording; and the stale Table 1 and B2 text.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

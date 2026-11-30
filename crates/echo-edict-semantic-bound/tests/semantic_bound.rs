@@ -513,10 +513,27 @@ fn violations(rule: BoundDomainRule) -> Vec<(&'static str, Mutation)> {
         ],
         BoundDomainRule::D2NoInputConstraints => vec![
             (
-                "one otherwise valid input-constraint predicate",
+                // C008's case: one otherwise valid predicate with the Core and
+                // target IR artifacts kept consistent (the lowerer requires the
+                // two `inputConstraints` equal, `relation.rs`, `validate`).
+                "one valid input-constraint predicate in both Core and target IR",
+                |intent, _, core| {
+                    let constraints = Value::Array(vec![valid_constraint()]);
+                    let core_intent = entry_mut(entry_mut(core, "intents"), "replaceRange");
+                    insert(core_intent, "inputConstraints", constraints.clone());
+                    insert(intent, "inputConstraints", constraints);
+                },
+            ),
+            (
+                // Distinct: the calculation reads only the target IR's
+                // constraints, so the refusal does not depend on the Core copy.
+                "a valid predicate in the target IR only",
                 |intent, _, _| {
-                    let constraint = valid_constraint();
-                    insert(intent, "inputConstraints", Value::Array(vec![constraint]));
+                    insert(
+                        intent,
+                        "inputConstraints",
+                        Value::Array(vec![valid_constraint()]),
+                    );
                 },
             ),
             ("inputConstraints not an array", |intent, _, _| {
@@ -746,7 +763,7 @@ fn each_domain_condition_refuses_unsupported_construct() {
         }
     }
     assert_eq!(rules, 8, "C008 D1 to D8");
-    assert_eq!(cases, 36, "rows in the table above");
+    assert_eq!(cases, 37, "rows in the table above");
 }
 
 #[test]

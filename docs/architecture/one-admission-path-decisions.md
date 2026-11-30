@@ -160,10 +160,10 @@ It also corrects C006's description of the read capability's source without chan
 The section [Format transition: merge order and interim pins](one-admission-path.md#format-transition-merge-order-and-interim-pins) of the design is ruling C010 of 2026-11-30, for flyingrobots/echo#1076. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It changes no adopted decision or earlier ruling:
 
 - **F1:** the merges happen in this order: the compiler's emission (flyingrobots/amblicit#359), then Echo's replacement (flyingrobots/echo#1052), then the compiler's adoption of Echo's package. #1052 must repair the predecessor control so that it still proves both propositions.
-- **F2:** no `main` pins an unmerged commit. #1052 waits until `E`, #359's merge commit, is reachable from the compiler's `main`. flyingrobots/echo#1086's work becomes a compiler-side pin task.
+- **F2:** no `main` pins a commit that has not merged. By default the compiler commit `E` that Echo pins is reachable from the compiler's `main`; the compiler adopts Echo's package from Echo's merge commit, with provenance.
 - **F3:** #1052 promotes the components, with final-state G4 evidence and digests that match its manifest.
-- **F4:** #1052 regenerates the fixture with `E` and proves generation by a byte comparison in the public witness. flyingrobots/amblicit#376 may follow #1052 directly and keeps its three checks.
-- **F5:** 32 of #1090's 35 installation tests depend on the fixture. Table 65 lists each hard-coded encoding with its eleven-field form. A new vector refuses the ten-field package structurally under its own pin.
+- **F4:** #1052 regenerates the fixture with `E` and proves generation by a byte comparison in the public witness. The oracle reader (flyingrobots/amblicit#376) keeps its three checks.
+- **F5:** the fixture-dependent tests are found mechanically and re-derived at the merged commit; every hard-coded field-count encoding is updated; every assertion is kept; the ten-field package is refused structurally under its own pin.
 - **F6:** #359 owns the compiler ABI fragment, contract pack, encoder, `TargetIrIntent` and a new typed-read golden. Emission may merge before an Echo-component witness passes; #1052 cannot merge without one.
 
 Not ruled, or for the owner:

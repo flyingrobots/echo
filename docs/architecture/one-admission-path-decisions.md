@@ -110,7 +110,7 @@ The section [Bounded-read program variant](one-admission-path.md#bounded-read-pr
 - **V4:** missing, wrong-type and oversized reads take the `ambyte-tariff/2` outcomes (`missing`, `wrong_type`, `too_large`, each charge 5). The kind has its own meter over C005's proof domain. Admission refuses with `OperationalRequirementExceeded { reason: NoProvedBound }` until the requirement `R` is derived and fits the effective allowances.
 - **V5:** five package decode vectors derived from the retained fixture, with the pin checked first and an explicit error mapping.
 
-The ruling sets a fail-closed contract. It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source. Not ruled, or for the owner: the peer abort that a grant lacking the read capability causes under O10; waiving the fixture-installation acceptance of flyingrobots/echo#1045; the overtaken pilot-rule and experimental-flag wording; and the stale Table 1 and B2 text.
+The ruling sets a fail-closed contract. It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source. Not ruled, or for the owner: the peer abort that a grant lacking the read capability causes under O10; waiving the fixture-installation acceptance of flyingrobots/echo#1045; and the overtaken pilot-rule and experimental-flag wording.
 
 ## What changed in the Ambyte oracle
 

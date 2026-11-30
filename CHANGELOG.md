@@ -7,6 +7,15 @@
 
 ### Added
 
+- The one-admission-path design
+  ([`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
+  #1034) and the record of the owner's decisions O1 to O14
+  ([`docs/architecture/one-admission-path-decisions.md`](docs/architecture/one-admission-path-decisions.md)).
+  The design proposes one pipeline by which application work is admitted,
+  evaluated and settled into a tick, generalized from the Action batch. It is
+  accepted and not implemented. A section at its head states how it reads
+  under the one-current-version rule: it requires no superseded format,
+  decoder or replay semantics in the main crates. Documentation only.
 - Benchmark fixture F6, game scenes (`benches/game_scenes.rs`,
   `benches/support/fixtures/game.rs`, #933): arena, pile and bullets scenes
   run frame by frame through the trusted host, validated against an

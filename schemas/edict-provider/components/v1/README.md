@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 844,846 bytes with SHA-256
-`6dcba3fe5df21ebb26ae3c1b0f10040f69841a756163ca969ed7f548ed101258`.
+The checked component is 845,225 bytes with SHA-256
+`217efb68725f33f1386b85636e42366431ba95747743868771f1cdb8e4288561`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 883,552 bytes
+`wit-component` version recorded above. Its checked component is 883,673 bytes
 with SHA-256
-`17cbe60a578e20d3acd7fc3c47f694dfd2fe948b21da47d98801dfb947b80112`.
+`365943001179540e58ff302e1019149c45d7c26f6566c761ebd053762234d761`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -56,15 +56,11 @@ building. A nested source archive without its own Git metadata can resolve to
 an ancestor checkout and build different sources. Retain the root, commit and
 clean-tree checks with the component evidence.
 
-The checked-in lowerer was independently reproduced by the two G4 candidate
-jobs in
-[det-gates run 45549691768](https://github.com/flyingrobots/echo/actions/runs/45549691768)
-at source commit `851e4ee8`, and the checked-in verifier by the two G4
-candidate jobs in
-[det-gates run 45448729473](https://github.com/flyingrobots/echo/actions/runs/45448729473)
-at source commit `d8ab48c2`; the verifier's sources did not change between
-the two commits. Both copies of each component matched byte-for-byte before
-promotion. Component publication,
+The checked-in lowerer and verifier were independently reproduced by the two
+G4 candidate jobs in
+[det-gates run 46361881050](https://github.com/flyingrobots/echo/actions/runs/46361881050)
+at source commit `df2fea6b`. Both copies of each component matched
+byte-for-byte before promotion. Component publication,
 runtime interpretation, and public compiler witnesses are separate checks.
 Both components' interfaces now call the effect-program judgment for an
 `edict-effect-program/v1` configuration, including its

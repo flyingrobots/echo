@@ -121,7 +121,7 @@ O10 and O11 change two rules that the Ambyte oracle and specification already ha
 
 O5 and O14 confirm behaviour the oracle already had. The other decisions concern Echo only.
 
-The oracle defines "the affected settlement unit" as the whole tick, because the oracle has one head. O13 still has to say what that unit is in Echo. Under O10, a peer's language failure in an aborted settlement is not terminal: no outcome was recorded, so it is decided again in a later tick.
+The oracle defines "the affected settlement unit" as the whole tick, because the oracle has one head. In Echo, ruling C004 defines that unit as one head's Action batch in one scheduler pass (see [Settlement unit](#settlement-unit)). Under O10, a peer's language failure in an aborted settlement is not terminal: no outcome was recorded, so it is decided again in a later tick.
 
 ## Not done
 

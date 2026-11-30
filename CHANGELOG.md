@@ -7,6 +7,12 @@
 
 ### Added
 
+- Ruling C011 (#1094), a clarification of C006 rule 1 in
+  `docs/architecture/one-admission-path.md`: every entry point that runs a
+  `compiler-produced-bounded-read/v1` program, the standalone evaluator and
+  the effect-frame read included, applies the kind's one meter, which charges
+  no step per byte at node-atom delivery, graph delivery or bytes equality.
+  Documentation only; no code changes.
 - Package admission installs the bounded-read program kind
   `compiler-produced-bounded-read/v1` as `EchoOperationProgram::BoundedRead`
   (#1045; ruling C006). The retained compiler package installs unchanged.

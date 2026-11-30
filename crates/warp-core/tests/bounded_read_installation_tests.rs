@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+//! Installation of the bounded-read program kind (echo#1045, ruling C006).
+//!
+//! Every test goes through public package admission, the route a trusted
+//! host uses. Lengths, SHA-256 digests and canonical digests `P` come from
+//! ruling C006's Table 32 in `docs/architecture/one-admission-path.md`; the
+//! ceilings come from the values the retained package declares. None is a
+//! value the code under test produced.
+#![cfg(feature = "trusted_runtime")]
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+use echo_edict_canonical::{
+    decode_canonical_cbor_v1, digest_canonical_value_bytes_v1, encode_canonical_cbor_v1,
+    CanonicalValueV1 as Value,
+};
+use sha2::{Digest, Sha256};
+use warp_core::{
+    echo_operation_package_id_v1, make_node_id, make_type_id, EchoOperationAdmissionErrorKind,
+    EchoOperationAdmissionPolicy, EchoOperationArtifactErrorKindV1,
+    EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
+    EchoOperationBudgetV1, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationInvocationAdmissionPolicy, EffectPackageHost, EngineBuilder, GraphStore,
+    NodeRecord, SchedulerKind, WorldlineRuntime,
+};
+
+const PACKAGE_HEX: &str =
+    include_str!("fixtures/ambyte-node-atom-read/executable-operation-package.hex");
+
+/// The retained package's `operation_coordinate` field.
+const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
+
+/// The retained package's `target_profile_identity` field: the identity a
+/// supporting host names (C006 rule 5).
+const FIXTURE_TARGET: &str = "2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04";
+
+/// C006, Table 32, row "Accepted".
+const ACCEPTED: Expected = Expected {
+    length: 10_473,
+    sha256: "afd931700018312d6c0d1e249871313d2c21c0ece1ae41d1f17f2be7af9e5284",
+    digest: "a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109",
+};
+
+/// The ceilings the retained package declares: `budget_ceiling`
+/// (`max_steps` 1,048,576, `max_allocated_bytes` 16,777,216,
+/// `max_output_bytes` 8,388,608, equal to the result projection's
+/// `maxOutputBytes`) and the lowering configuration (`maxReads` 64,
+/// `maxReadBytes` 1,048,576).
+const DECLARED: EchoOperationBoundedReadCeilingsV1 =
+    EchoOperationBoundedReadCeilingsV1::new(1_048_576, 16_777_216, 8_388_608, 64, 1_048_576);
+
+const OPEN_HOST: EchoOperationBoundedReadCeilingsV1 =
+    EchoOperationBoundedReadCeilingsV1::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+
+struct Expected {
+    length: usize,
+    sha256: &'static str,
+    digest: &'static str,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        use std::fmt::Write as _;
+        write!(text, "{byte:02x}").unwrap();
+        text
+    })
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    let text = text.trim();
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+fn hash32(text: &str) -> [u8; 32] {
+    unhex(text).try_into().unwrap()
+}
+
+fn fixture_bytes() -> Vec<u8> {
+    unhex(PACKAGE_HEX)
+}
+
+/// Checks a vector against its row of Table 32 before it is used. `P` is the
+/// canonical digest of installation rule 1: frame `edict.digest/v1`, domain
+/// `echo.operation-package/v1`.
+fn check_row(bytes: &[u8], row: &Expected) {
+    assert_eq!(bytes.len(), row.length, "Table 32 length");
+    assert_eq!(hex(&Sha256::digest(bytes)), row.sha256, "Table 32 SHA-256");
+    let value = decode_canonical_cbor_v1(bytes).expect("vector is canonical CBOR");
+    let digest = digest_canonical_value_bytes_v1("echo.operation-package/v1", &value).unwrap();
+    assert_eq!(hex(&digest), row.digest, "Table 32 canonical digest P");
+}
+
+/// BLAKE3 over `echo:operation-profile:v1\0`, the label length as 8
+/// little-endian bytes, and the label (C006, Table 29 caption).
+fn profile_digest(label: &str) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo:operation-profile:v1\0");
+    hasher.update(&(label.len() as u64).to_le_bytes());
+    hasher.update(label.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn host() -> EffectPackageHost {
+    let mut engine_store = GraphStore::default();
+    let engine_root = make_node_id("root");
+    engine_store.insert_node(
+        engine_root,
+        NodeRecord {
+            ty: make_type_id("world"),
+        },
+    );
+    let engine = EngineBuilder::new(engine_store, engine_root)
+        .scheduler(SchedulerKind::Radix)
+        .workers(1)
+        .build();
+    EffectPackageHost::new(WorldlineRuntime::new(), engine).expect("the public host initializes")
+}
+
+/// A policy pinning `bytes` by their Echo package id (BLAKE3, computed here
+/// with `echo_operation_package_id_v1`), whose host names `target` and has
+/// the ceilings `host`.
+fn policy(
+    bytes: &[u8],
+    target: [u8; 32],
+    host: EchoOperationBoundedReadCeilingsV1,
+) -> EchoOperationAdmissionPolicy {
+    EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(bytes).as_hash(),
+        COORDINATE,
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    )
+    .with_bounded_read_host_policy(EchoOperationBoundedReadHostPolicyV1::new([target], host))
+}
+
+fn supported(bytes: &[u8]) -> EchoOperationAdmissionPolicy {
+    policy(bytes, hash32(FIXTURE_TARGET), OPEN_HOST)
+}
+
+fn refusal(
+    bytes: Vec<u8>,
+    policy: &EchoOperationAdmissionPolicy,
+) -> EchoOperationArtifactErrorKindV1 {
+    let error = host()
+        .admit_echo_operation_package(policy, bytes)
+        .expect_err("the vector must be refused");
+    assert_eq!(
+        error.kind(),
+        EchoOperationAdmissionErrorKind::ArtifactInvalid
+    );
+    error.artifact().expect("an artifact refusal").kind()
+}
+
+fn installed_ceilings(
+    bytes: Vec<u8>,
+    policy: &EchoOperationAdmissionPolicy,
+) -> EchoOperationBoundedReadCeilingsV1 {
+    let admitted = host()
+        .admit_echo_operation_package(policy, bytes)
+        .expect("the package installs");
+    let mut host = host();
+    let installed = host
+        .install_admitted_echo_operation_package(admitted)
+        .expect("the admitted package installs");
+    installed
+        .program()
+        .as_bounded_read()
+        .expect("a bounded read")
+        .ceilings()
+}
+
+/// Replaces `old` with `new` at `offset`, checking the bytes it replaces.
+fn edit(mut bytes: Vec<u8>, offset: usize, old: &[u8], new: &[u8]) -> Vec<u8> {
+    assert_eq!(
+        &bytes[offset..offset + old.len()],
+        old,
+        "edit site at {offset}"
+    );
+    bytes[offset..offset + old.len()].copy_from_slice(new);
+    bytes
+}
+
+fn field_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
+    let Value::Map(entries) = value else {
+        panic!("expected a map around {key}");
+    };
+    entries
+        .iter_mut()
+        .find(|(name, _)| name == &Value::Text(key.to_owned()))
+        .map_or_else(|| panic!("missing field {key}"), |(_, value)| value)
+}
+
+/// Decodes the embedded artifact `key` of `parent`, lets `change` edit it,
+/// and stores it back canonically.
+fn edit_embedded(parent: &mut Value, key: &str, change: impl FnOnce(&mut Value)) {
+    let slot = field_mut(parent, key);
+    let Value::Bytes(bytes) = slot else {
+        panic!("{key} is not bytes");
+    };
+    let mut inner = decode_canonical_cbor_v1(bytes).unwrap();
+    change(&mut inner);
+    *slot = Value::Bytes(encode_canonical_cbor_v1(&inner).unwrap());
+}
+
+fn edit_package(change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut package = decode_canonical_cbor_v1(&fixture_bytes()).unwrap();
+    change(&mut package);
+    encode_canonical_cbor_v1(&package).unwrap()
+}
+
+#[test]
+fn retained_bounded_read_package_installs() {
+    let bytes = fixture_bytes();
+    check_row(&bytes, &ACCEPTED);
+    let admitted = host()
+        .admit_echo_operation_package(&supported(&bytes), bytes)
+        .expect("the retained bounded-read package must be admitted");
+    let mut host = host();
+    let installed = host
+        .install_admitted_echo_operation_package(admitted)
+        .expect("the admitted package installs");
+    assert_eq!(
+        installed.program().kind(),
+        "compiler-produced-bounded-read/v1"
+    );
+    assert_eq!(
+        hex(&installed
+            .program()
+            .as_bounded_read()
+            .expect("a bounded read")
+            .package_digest()),
+        ACCEPTED.digest,
+        "the read decoder is pinned to P"
+    );
+}
+
+#[test]
+fn bounded_read_decode_vectors() {
+    let fixture = fixture_bytes();
+    check_row(&fixture, &ACCEPTED);
+
+    // Row "Unknown field": byte 0 `aa` becomes `ab`; `"unknown_field": 0`
+    // is inserted at offset 9650, before the `budget_ceiling` key.
+    let mut unknown = edit(fixture.clone(), 0, &[0xaa], &[0xab]);
+    let inserted = unhex("6d756e6b6e6f776e5f6669656c6400");
+    unknown.splice(9650..9650, inserted);
+    check_row(
+        &unknown,
+        &Expected {
+            length: 10_488,
+            sha256: "6d406f033ea3221395809c4cf00ad92dfdc560ed6e5c804604e4344d55564dfb",
+            digest: "5a9769b9a0610e268306ddedd6fb7e515d7dc98b47c586aef758e58bc2191df3",
+        },
+    );
+    // Rows "Wrong envelope kind", "Wrong program kind", "Wrong configuration
+    // kind": the `1` of `/v1` becomes `2`.
+    let envelope = edit(fixture.clone(), 9649, b"1", b"2");
+    check_row(
+        &envelope,
+        &Expected {
+            length: 10_473,
+            sha256: "c54875e10fd47647c5c143dd7dcafb362ea9460711ad7223545fd0a0f6b4c33e",
+            digest: "79be0e90c0f188db16ddc7a5fde353bdb426f2ed811b174029db44cfd4353772",
+        },
+    );
+    let program = edit(fixture.clone(), 86, b"1", b"2");
+    check_row(
+        &program,
+        &Expected {
+            length: 10_473,
+            sha256: "26ddc79e39b430cc9bbd3fae45ca76e1e4e7bcc7b162a09708922e914d9a6146",
+            digest: "ec49813749515b071077a644013d0842dc4036c744ebeec3ad6d6f593ce77291",
+        },
+    );
+    let configuration = edit(fixture, 9583, b"1", b"2");
+    check_row(
+        &configuration,
+        &Expected {
+            length: 10_473,
+            sha256: "cd970a7a95b925ba1c1f7124e0c0fc6cda3cdfdb1fc2741cc3b175d85d01a85b",
+            digest: "9779d3e092c50b3e1e25414eb99c2e5a41607247669b11567fd4f8ba5c40e1e1",
+        },
+    );
+
+    // Each under its own pin; expected results from Table 32 via Table 30.
+    let cases = [
+        (unknown, EchoOperationArtifactErrorKindV1::InvalidStructure),
+        (
+            envelope,
+            EchoOperationArtifactErrorKindV1::UnsupportedProgram,
+        ),
+        (
+            program,
+            EchoOperationArtifactErrorKindV1::UnsupportedProgram,
+        ),
+        (
+            configuration,
+            EchoOperationArtifactErrorKindV1::UnsupportedProgram,
+        ),
+    ];
+    for (vector, expected) in cases {
+        let pinned = supported(&vector);
+        assert_eq!(refusal(vector, &pinned), expected);
+    }
+}
+
+#[test]
+fn edited_vector_under_the_fixture_pin_is_an_identity_mismatch() {
+    let fixture = fixture_bytes();
+    let pinned = supported(&fixture);
+    let edited = edit(fixture, 9649, b"1", b"2");
+    let error = host()
+        .admit_echo_operation_package(&pinned, edited)
+        .expect_err("the pin is checked first");
+    assert_eq!(
+        error.kind(),
+        EchoOperationAdmissionErrorKind::PackageIdentityMismatch
+    );
+}
+
+#[test]
+fn pure_arm_kind_is_unsupported() {
+    // `package_kind` `compiler-produced-bounded-read/v1` becomes
+    // `compiler-produced-bounded-pure/v1`: same length, still canonical.
+    let vector = edit(fixture_bytes(), 9643, b"read", b"pure");
+    let pinned = supported(&vector);
+    assert_eq!(
+        refusal(vector, &pinned),
+        EchoOperationArtifactErrorKindV1::UnsupportedProgram
+    );
+}
+
+#[test]
+fn graph_reads_configuration_is_unsupported() {
+    // A configuration the read decoder accepts: `graphReads` added, and the
+    // footprint the decoder requires of a graph-read package.
+    let vector = edit_package(|package| {
+        edit_embedded(package, "program", |program| {
+            edit_embedded(program, "target_configuration_artifact", |configuration| {
+                let Value::Map(entries) = configuration else {
+                    panic!("configuration is a map");
+                };
+                entries.push((
+                    Value::Text("graphReads".to_owned()),
+                    Value::Map(vec![
+                        (Value::Text("maxEdgeScans".to_owned()), Value::Integer(1)),
+                        (Value::Text("maxClosureNodes".to_owned()), Value::Integer(0)),
+                        (Value::Text("maxClosureDepth".to_owned()), Value::Integer(0)),
+                    ]),
+                ));
+            });
+        });
+        *field_mut(package, "footprint_contract_identity") = Value::Bytes(
+            profile_digest("echo.operation.footprint.typed-graph-read-aperture/v1").to_vec(),
+        );
+    });
+    let pinned = supported(&vector);
+    let error = host()
+        .admit_echo_operation_package(&pinned, vector)
+        .expect_err("graphReads is refused at installation");
+    let artifact = error.artifact().expect("an artifact refusal");
+    assert_eq!(
+        artifact.kind(),
+        EchoOperationArtifactErrorKindV1::UnsupportedProgram
+    );
+    assert!(
+        artifact.detail().contains("graphReads"),
+        "refused for graphReads, not by the decoder: {artifact:?}"
+    );
+}
+
+#[test]
+fn target_identity_host_policy_does_not_name_is_unsupported() {
+    let bytes = fixture_bytes();
+    let pinned = policy(
+        &bytes,
+        profile_digest("echo.operation-target.some-other-profile/v1"),
+        OPEN_HOST,
+    );
+    assert_eq!(
+        refusal(bytes, &pinned),
+        EchoOperationArtifactErrorKindV1::UnsupportedTargetProfile
+    );
+}
+
+#[test]
+fn open_host_installs_the_declared_ceilings() {
+    let bytes = fixture_bytes();
+    let pinned = supported(&bytes);
+    assert_eq!(installed_ceilings(bytes, &pinned), DECLARED);
+}
+
+#[test]
+fn host_ceilings_lower_every_installed_ceiling() {
+    let bytes = fixture_bytes();
+    let lower = EchoOperationBoundedReadCeilingsV1::new(100, 200, 300, 4, 500);
+    let pinned = policy(&bytes, hash32(FIXTURE_TARGET), lower);
+    assert_eq!(installed_ceilings(bytes, &pinned), lower);
+}
+
+#[test]
+fn projection_output_ceiling_lowers_the_installed_output_ceiling() {
+    // The projection's `maxOutputBytes` one below the package's 8,388,608.
+    let vector = edit_package(|package| {
+        edit_embedded(package, "program", |program| {
+            edit_embedded(program, "result_projection_artifact", |projection| {
+                *field_mut(projection, "maxOutputBytes") = Value::Integer(8_388_607);
+            });
+        });
+    });
+    let pinned = supported(&vector);
+    assert_eq!(
+        installed_ceilings(vector, &pinned).output_bytes(),
+        8_388_607
+    );
+}
+
+#[test]
+fn delegated_budget_projection_is_steps_and_read_bytes() {
+    let bytes = fixture_bytes();
+    let admitted = host()
+        .admit_echo_operation_package(&supported(&bytes), bytes)
+        .expect("the package is admitted");
+    // C006 rule 6: `{ steps: max_steps, read_bytes: maxReadBytes, write_bytes: 0 }`.
+    assert_eq!(
+        admitted.package().budget_ceiling(),
+        EchoOperationBudgetV1::new(1_048_576, 1_048_576, 0)
+    );
+}
+
+#[test]
+fn installed_bounded_read_survives_retention() {
+    let bytes = fixture_bytes();
+    let admitted = host()
+        .admit_echo_operation_package(&supported(&bytes), bytes)
+        .expect("the package is admitted");
+    let installed = host()
+        .install_admitted_echo_operation_package(admitted)
+        .expect("the package installs");
+    let retained = installed.retained_bytes().expect("installation retains");
+    assert_eq!(
+        warp_core::InstalledEchoOperation::from_retained_bytes(&retained)
+            .expect("the retained installation recovers"),
+        installed
+    );
+}
+
+#[test]
+fn invocation_of_the_kind_is_still_malformed() {
+    let bytes = fixture_bytes();
+    let package_id = echo_operation_package_id_v1(&bytes).as_hash();
+    let admitted = host()
+        .admit_echo_operation_package(&supported(&bytes), bytes)
+        .expect("the package is admitted");
+    let mut host = host();
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("the package installs");
+    // The ten fields of C006's bounded-read invocation; the decoder refuses
+    // on `kind` before it reads the others.
+    let text = |value: &str| Value::Text(value.to_owned());
+    let invocation = encode_canonical_cbor_v1(&Value::Map(vec![
+        (text("schema"), text("echo.operation-invocation/v1")),
+        (text("kind"), text("compiler-produced-bounded-read/v1")),
+        (text("authority_grant_identity"), Value::Bytes(vec![0; 32])),
+        (text("delegated_budget"), Value::Map(vec![])),
+        (text("evaluation_basis"), Value::Map(vec![])),
+        (text("operation_coordinate"), text(COORDINATE)),
+        (text("package_id"), Value::Bytes(package_id.to_vec())),
+        (text("application_input_bytes"), Value::Bytes(vec![0xa0])),
+        (text("semantic_budget"), Value::Integer(1)),
+        (text("read_aperture"), Value::Array(vec![])),
+    ]))
+    .unwrap();
+    let error = host
+        .admit_echo_operation_invocation(
+            &EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest("echo.operation.authority.explicit-read-view/v1"),
+                [0; 32],
+                EchoOperationBudgetV1::new(1, 1, 1),
+            ),
+            &invocation,
+        )
+        .expect_err("no invocation of the kind is decoded");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::MalformedInvocation
+    );
+}

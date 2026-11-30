@@ -4632,7 +4632,9 @@ fn operation_patch_scope_v1(
     program: &crate::EchoOperationProgram,
 ) -> Option<crate::NodeKey> {
     match program {
-        crate::EchoOperationProgram::EdictEffect(_) => None,
+        // A bounded read commits nothing, so no patch is its consequence.
+        crate::EchoOperationProgram::EdictEffect(_)
+        | crate::EchoOperationProgram::BoundedRead(_) => None,
         crate::EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet {
             required_attachment_type,
             max_replacement_bytes,
@@ -4820,7 +4822,8 @@ fn operation_application_basis_matches_scope_v1(
     application_basis: EchoOperationApplicationBasisV1,
 ) -> bool {
     match program {
-        crate::EchoOperationProgram::EdictEffect(_) => false,
+        crate::EchoOperationProgram::EdictEffect(_)
+        | crate::EchoOperationProgram::BoundedRead(_) => false,
         crate::EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet { .. } => true,
         crate::EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent { .. } => {
             application_basis

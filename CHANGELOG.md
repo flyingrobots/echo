@@ -7,6 +7,17 @@
 
 ### Added
 
+- Package admission installs the bounded-read program kind
+  `compiler-produced-bounded-read/v1` as `EchoOperationProgram::BoundedRead`
+  (#1045; ruling C006). The retained compiler package installs unchanged.
+  Admission dispatches on `package_kind`, refuses any other `package_kind`
+  and `graphReads` as `UnsupportedProgram`, maps the read decoder's errors as
+  C006 Table 30 gives, and accepts the target identity only when the new
+  `EchoOperationBoundedReadHostPolicyV1` on `EchoOperationAdmissionPolicy`
+  names it. The installed program keeps five ceilings, each the minimum of the
+  host's and the package's, with the output ceiling also capped by the result
+  projection. No invocation of the kind is decoded yet: it is refused as
+  `MalformedInvocation`, and nothing new commits.
 - The contract for the installable bounded-read program variant (O6, #1039;
   ruling C006), as the section "Bounded-read program variant" of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

@@ -5,8 +5,11 @@
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{
     evaluate::{allocates_operand_length, expression, predicate, ByteStepMeter, Meter},
-    model::{Comparison, Expr, IdentityIntrinsic, Predicate},
-    EvaluationLimits,
+    model::{
+        Comparison, Expr, Helper, IdentityIntrinsic, MatchArm, OptionOperation, Parameter,
+        Predicate, RuntimeType,
+    },
+    EvaluationError, EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::BTreeMap;
@@ -27,49 +30,125 @@ fn local(name: &str) -> Expr {
     Expr::Local(name.to_owned())
 }
 
-fn bytes_constant(length: usize) -> Expr {
-    Expr::Constant(Value::Bytes(vec![b'a'; length]))
-}
-
 fn unsigned(value: usize) -> Expr {
     Expr::Constant(Value::Integer(i128::try_from(value).unwrap()))
 }
 
-/// Steps of one `Equal` comparison of `left` and `right`, with locals `a`
-/// (the payload) and `r` (a record whose field `f` is the payload), under the
-/// given selection. Both operands evaluate to `length` bytes of `a`.
-fn equality_steps(selection: ByteStepMeter, length: usize, left: Expr, right: Expr) -> u64 {
-    let payload = Value::Bytes(vec![b'a'; length]);
-    let record = Value::Map(vec![(Value::Text("f".into()), payload.clone())]);
-    let locals = BTreeMap::from([("a", payload), ("r", record)]);
-    let mut meter = Meter::new(limits());
-    let compare = Predicate::Compare {
-        op: Comparison::Equal,
-        left,
-        right,
-    };
-    let equal = match selection {
-        ByteStepMeter::Shared => predicate(&compare, &locals, &BTreeMap::new(), &mut meter, 0),
-        ByteStepMeter::BoundedRead => meter
-            .with_bounded_read(|meter| predicate(&compare, &locals, &BTreeMap::new(), meter, 0)),
-    }
-    .unwrap();
-    assert!(equal, "operands of length {length} are equal");
-    meter.usage().0
+fn bytes_type() -> RuntimeType {
+    RuntimeType::Bytes { min: 0, max: 64 }
 }
 
-/// The operand forms shown to allocate their length, each built to yield
-/// `length` bytes of `a`.
-fn shown_forms(length: usize) -> Vec<(&'static str, Expr)> {
+fn field(base: Expr, name: &str) -> Expr {
+    Expr::Field(Box::new(base), name.into())
+}
+
+fn record(name: &str, value: Value) -> Value {
+    Value::Map(vec![(Value::Text(name.into()), value)])
+}
+
+/// How the rule treats a form at bytes equality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    /// Shown to allocate its length: no equality step per byte.
+    Accepted,
+    /// Can produce bytes, allocation not shown: the per-byte charge stays.
+    Retained,
+    /// Cannot produce a bytes value.
+    NoBytes,
+}
+
+/// The test's own classification of every `Expr` variant, written from
+/// ruling C011's enumeration and independently of `allocates_operand_length`.
+/// It matches without a wildcard, so a new variant does not compile until it
+/// is classified here; `BYTES_FORMS` must then name it and `cases` give it a row.
+fn class(expr: &Expr) -> (&'static str, Class) {
+    match expr {
+        Expr::Constant(_) => ("Constant", Class::Accepted),
+        Expr::Local(_) => ("Local", Class::Accepted),
+        Expr::Field(base, _) => match base.as_ref() {
+            Expr::Local(_) => ("Field of Local", Class::Accepted),
+            Expr::Constant(_) => ("Field of Constant", Class::Accepted),
+            Expr::Field(..) if class(base).1 == Class::Accepted => {
+                ("Field of an accepted Field", Class::Accepted)
+            }
+            _ => ("Field of another base", Class::Retained),
+        },
+        Expr::ByteSlice { .. } => ("ByteSlice", Class::Accepted),
+        Expr::ByteConcat { .. } => ("ByteConcat", Class::Accepted),
+        Expr::Identity(..) => ("Identity", Class::Accepted),
+        Expr::If(..) => ("If", Class::Retained),
+        Expr::Match(..) => ("Match", Class::Retained),
+        Expr::Call(..) => ("Call", Class::Retained),
+        Expr::Fold { .. } => ("Fold", Class::Retained),
+        Expr::ListAt { .. } => ("ListAt", Class::Retained),
+        Expr::Option { operation, .. } => match operation {
+            OptionOperation::Unwrap => ("Option unwrap", Class::Retained),
+            OptionOperation::Default => ("Option default", Class::Retained),
+            OptionOperation::Some | OptionOperation::None | OptionOperation::IsSome => {
+                ("Option value or test", Class::NoBytes)
+            }
+        },
+        Expr::Variant { .. }
+        | Expr::List(_)
+        | Expr::ListLength { .. }
+        | Expr::ListAppend { .. }
+        | Expr::ListConcat { .. }
+        | Expr::Record(_)
+        | Expr::OrderedRecord(_)
+        | Expr::ByteUtf8 { .. }
+        | Expr::ByteAt { .. }
+        | Expr::ByteLength { .. }
+        | Expr::ByteCount { .. }
+        | Expr::UnsignedSubtract { .. }
+        | Expr::UnsignedAdd { .. }
+        | Expr::Integer { .. }
+        | Expr::Fail(_) => ("no bytes value", Class::NoBytes),
+    }
+}
+
+/// Every form `class` says can produce bytes; each needs one row in `cases`.
+const BYTES_FORMS: [&str; 16] = [
+    "Constant",
+    "Local",
+    "Field of Local",
+    "Field of Constant",
+    "Field of an accepted Field",
+    "ByteSlice",
+    "ByteConcat",
+    "Identity",
+    "Field of another base",
+    "If",
+    "Match",
+    "Call",
+    "Fold",
+    "ListAt",
+    "Option unwrap",
+    "Option default",
+];
+
+/// One executable operand per bytes-producing form, each yielding the payload
+/// `a` of `length` bytes (Identity yields its fixed 32-byte digest), with the
+/// number of `length`-byte allocations its own evaluation makes.
+fn cases(length: usize) -> Vec<(Expr, u64)> {
+    let some = Expr::Option {
+        operation: OptionOperation::Some,
+        item: bytes_type(),
+        args: vec![local("a")],
+    };
     vec![
-        ("Local", local("a")),
-        ("Constant", bytes_constant(length)),
+        (Expr::Constant(Value::Bytes(vec![b'a'; length])), 1),
+        (local("a"), 1),
+        (field(local("r"), "f"), 1),
         (
-            "Field of Local",
-            Expr::Field(Box::new(local("r")), "f".into()),
+            field(
+                Expr::Constant(record("f", Value::Bytes(vec![b'a'; length]))),
+                "f",
+            ),
+            1,
         ),
+        (field(field(local("n"), "f"), "g"), 1),
         (
-            "ByteSlice",
+            // The Local copy and the sliced copy.
             Expr::ByteSlice {
                 min: 0,
                 max: 64,
@@ -77,125 +156,287 @@ fn shown_forms(length: usize) -> Vec<(&'static str, Expr)> {
                 start: Box::new(unsigned(0)),
                 end: Box::new(unsigned(length)),
             },
+            2,
         ),
         (
-            "ByteConcat",
+            // The Local copy and the concatenated value.
             Expr::ByteConcat {
                 left_min: 0,
                 left_max: 64,
                 right_min: 0,
                 right_max: 64,
                 left: Box::new(local("a")),
-                right: Box::new(bytes_constant(0)),
+                right: Box::new(Expr::Constant(Value::Bytes(Vec::new()))),
             },
+            2,
         ),
-    ]
-}
-
-/// Operand forms for which allocation of the length is not shown, each built
-/// to yield `length` bytes of `a`.
-fn retained_forms() -> Vec<(&'static str, Expr)> {
-    vec![
         (
-            "If",
+            // The Local copy; the digest itself is 32 bytes at every length.
+            Expr::Identity(
+                IdentityIntrinsic::AttachmentValueDigest,
+                vec![Expr::Constant(Value::Bytes(vec![7; 32])), local("a")],
+            ),
+            1,
+        ),
+        (field(Expr::Record(vec![("f".into(), local("a"))]), "f"), 1),
+        (
             Expr::If(
                 Box::new(Predicate::All(Vec::new())),
                 Box::new(local("a")),
                 Box::new(local("a")),
             ),
+            1,
         ),
         (
-            "Field of Record",
-            Expr::Field(
-                Box::new(Expr::Record(vec![("f".into(), local("a"))])),
-                "f".into(),
+            Expr::Match(
+                Box::new(Expr::Variant {
+                    identity: "v".into(),
+                    case: "c".into(),
+                    payload: Some(Box::new(local("a"))),
+                }),
+                vec![MatchArm {
+                    case: "c".into(),
+                    binder: Some("b".into()),
+                    body: local("b"),
+                }],
             ),
+            0,
+        ),
+        (Expr::Call("h".into(), vec![local("a")]), 0),
+        (
+            Expr::Fold {
+                initial: Box::new(local("a")),
+                step: "h".into(),
+                bound: 1,
+                state: bytes_type(),
+            },
+            0,
+        ),
+        (
+            Expr::ListAt {
+                ty: RuntimeType::List {
+                    item: Some(Box::new(bytes_type())),
+                    max: 4,
+                },
+                value: Box::new(Expr::List(vec![local("a")])),
+                index: Box::new(unsigned(0)),
+            },
+            0,
+        ),
+        (
+            Expr::Option {
+                operation: OptionOperation::Unwrap,
+                item: bytes_type(),
+                args: vec![some],
+            },
+            0,
+        ),
+        (
+            Expr::Option {
+                operation: OptionOperation::Default,
+                item: bytes_type(),
+                args: vec![
+                    Expr::Option {
+                        operation: OptionOperation::None,
+                        item: bytes_type(),
+                        args: Vec::new(),
+                    },
+                    local("a"),
+                ],
+            },
+            0,
         ),
     ]
 }
 
-#[test]
-fn bytes_equality_of_equal_operands_charges_no_step_per_byte() {
-    for length in LENGTHS {
-        for (index, (name, form)) in shown_forms(length).into_iter().enumerate() {
-            let again = shown_forms(length).remove(index).1;
-            let shared = equality_steps(ByteStepMeter::Shared, length, again, local("a"));
-            let bounded = equality_steps(ByteStepMeter::BoundedRead, length, form, local("a"));
-            // The shared meter charges max(len) = `length` steps at equality;
-            // the bounded-read meter charges none for these forms.
-            assert_eq!(
-                shared - bounded,
-                u64::try_from(length).unwrap(),
-                "{name} at length {length}: shared {shared}, bounded-read {bounded}"
-            );
+/// Helper `h(p) = p` over bytes, usable by `Call` and `Fold`.
+fn helpers() -> BTreeMap<String, Helper> {
+    BTreeMap::from([(
+        "h".to_owned(),
+        Helper {
+            source_owned: true,
+            fold_capability: true,
+            params: vec![Parameter {
+                id: "p".into(),
+                ty: bytes_type(),
+            }],
+            bindings: Vec::new(),
+            result: local("p"),
+            ty: bytes_type(),
+        },
+    )])
+}
+
+/// Runs `left == right` with locals `a` (the payload), `r = {f: a}` and
+/// `n = {f: {g: a}}`; returns the outcome and the meter's usage.
+fn compare(
+    selection: ByteStepMeter,
+    length: usize,
+    left: Expr,
+    right: Expr,
+    max_allocated_bytes: u64,
+) -> (Result<bool, EvaluationError>, (u64, u64)) {
+    let payload = Value::Bytes(vec![b'a'; length]);
+    let locals = BTreeMap::from([
+        ("a", payload.clone()),
+        ("r", record("f", payload.clone())),
+        ("n", record("f", record("g", payload))),
+    ]);
+    let helpers = helpers();
+    let mut meter = Meter::new(EvaluationLimits {
+        max_allocated_bytes,
+        ..limits()
+    });
+    let compare = Predicate::Compare {
+        op: Comparison::Equal,
+        left,
+        right,
+    };
+    let outcome = match selection {
+        ByteStepMeter::Shared => predicate(&compare, &locals, &helpers, &mut meter, 0),
+        ByteStepMeter::BoundedRead => {
+            meter.with_bounded_read(|meter| predicate(&compare, &locals, &helpers, meter, 0))
         }
+    };
+    (outcome, meter.usage())
+}
+
+/// The operand on the other side: a Local of the same bytes, or for Identity
+/// the same Identity, since a digest equals only a digest.
+fn partner(form: &Expr) -> Expr {
+    match form {
+        Expr::Identity(intrinsic, _) => Expr::Identity(
+            *intrinsic,
+            vec![Expr::Constant(Value::Bytes(vec![7; 32])), local("a")],
+        ),
+        _ => local("a"),
     }
-    let [short, long] = LENGTHS
-        .map(|length| equality_steps(ByteStepMeter::BoundedRead, length, local("a"), local("a")));
-    assert_eq!(short, long, "Local == Local is constant in length");
 }
 
 #[test]
-fn bytes_equality_keeps_its_per_byte_charge_for_forms_not_shown_to_allocate() {
+fn every_bytes_producing_form_has_one_executed_row() {
+    let names: Vec<&str> = cases(3).iter().map(|(form, _)| class(form).0).collect();
+    assert_eq!(names, BYTES_FORMS, "one row per bytes-producing form");
+    for (form, _) in cases(3) {
+        let (name, expected) = class(&form);
+        assert_ne!(expected, Class::NoBytes, "{name}");
+        assert_eq!(
+            allocates_operand_length(&form),
+            expected == Class::Accepted,
+            "{name}: the rule's classification"
+        );
+    }
+}
+
+/// Each form, on the LEFT and then on the RIGHT of an equality of equal bytes.
+/// Accepted forms: the shared meter charges `max(len)` more steps (32 for
+/// Identity), and allocation grows by `length` per length-sized allocation.
+/// Retained forms: both meters charge the same.
+#[test]
+fn bytes_equality_of_equal_operands_charges_no_step_per_byte() {
+    let mut wrong = Vec::new();
     for length in LENGTHS {
-        for (index, (name, form)) in retained_forms().into_iter().enumerate() {
-            let again = retained_forms().remove(index).1;
-            let shared = equality_steps(ByteStepMeter::Shared, length, again, local("a"));
-            let bounded = equality_steps(ByteStepMeter::BoundedRead, length, form, local("a"));
-            assert_eq!(
-                bounded, shared,
-                "{name} at length {length} keeps the equality charge"
-            );
+        for index in 0..BYTES_FORMS.len() {
+            let row = || cases(length).swap_remove(index);
+            let (name, class) = class(&row().0);
+            let compared = if name == "Identity" { 32 } else { length };
+            for side in ["left", "right"] {
+                let run = |selection| {
+                    let (form, other) = (row().0, partner(&row().0));
+                    let (left, right) = if side == "left" {
+                        (form, other)
+                    } else {
+                        (other, form)
+                    };
+                    let (outcome, usage) = compare(selection, length, left, right, 1 << 24);
+                    assert_eq!(outcome, Ok(true), "{name} on the {side} at {length}");
+                    usage
+                };
+                let (shared, bounded) =
+                    (run(ByteStepMeter::Shared), run(ByteStepMeter::BoundedRead));
+                let removed = if class == Class::Accepted {
+                    u64::try_from(compared).unwrap()
+                } else {
+                    0
+                };
+                if shared.0 - bounded.0 != removed {
+                    wrong.push(format!(
+                        "{name} on the {side} at length {length}: shared {shared:?}, bounded-read {bounded:?}, expected {removed} fewer steps"
+                    ));
+                }
+                assert_eq!(shared.1, bounded.1, "{name}: allocation is the same");
+            }
         }
     }
-    let [short, long] = LENGTHS.map(|length| {
-        equality_steps(
-            ByteStepMeter::BoundedRead,
-            length,
-            retained_forms().remove(0).1,
-            local("a"),
-        )
-    });
-    assert_eq!(
-        long - short,
-        u64::try_from(LENGTHS[1] - LENGTHS[0]).unwrap(),
-        "If == Local charges one step per compared byte"
+    assert!(
+        wrong.is_empty(),
+        "{} cases wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
     );
 }
 
+/// Identity's operand is its fixed 32-byte digest at every payload length.
 #[test]
-fn only_the_enumerated_forms_are_shown_to_allocate_their_length() {
-    let boxed = || Box::new(local("a"));
-    let retained = [
-        Expr::If(Box::new(Predicate::All(Vec::new())), boxed(), boxed()),
-        Expr::Match(boxed(), Vec::new()),
-        Expr::Call("helper".into(), Vec::new()),
-        Expr::Field(
-            Box::new(Expr::Record(vec![("f".into(), local("a"))])),
-            "f".into(),
-        ),
-        Expr::Field(
-            Box::new(Expr::Call("helper".into(), Vec::new())),
-            "f".into(),
-        ),
-        Expr::Fail("failure".into()),
-        Expr::List(Vec::new()),
-        Expr::Record(Vec::new()),
-    ];
-    for form in &retained {
-        assert!(!allocates_operand_length(form), "{form:?} is retained");
+fn identity_operand_is_thirty_two_bytes() {
+    for length in LENGTHS {
+        let locals = BTreeMap::from([("a", Value::Bytes(vec![b'a'; length]))]);
+        let digest = expression(
+            &partner(&Expr::Identity(
+                IdentityIntrinsic::AttachmentValueDigest,
+                Vec::new(),
+            )),
+            &locals,
+            &BTreeMap::new(),
+            &mut Meter::new(limits()),
+            0,
+        )
+        .unwrap();
+        assert!(
+            matches!(&digest, Value::Bytes(bytes) if bytes.len() == 32),
+            "{digest:?}"
+        );
     }
-    let shown = [
-        local("a"),
-        bytes_constant(1),
-        Expr::Field(
-            Box::new(Expr::Field(Box::new(local("r")), "f".into())),
-            "g".into(),
-        ),
-        Expr::Identity(IdentityIntrinsic::AttachmentValueDigest, Vec::new()),
-    ];
-    for form in &shown {
-        assert!(allocates_operand_length(form), "{form:?} is shown");
+}
+
+/// The guard the waiver rests on: an accepted operand's evaluation allocates
+/// `length` bytes per length-sized allocation (counted by hand per form in
+/// `cases`, plus one for the partner Local), and with one byte less than the
+/// comparison's whole allocation the run is refused before it compares.
+#[test]
+fn accepted_operands_allocate_their_length_before_the_comparison() {
+    let delta = u64::try_from(LENGTHS[1] - LENGTHS[0]).unwrap();
+    for index in 0..BYTES_FORMS.len() {
+        let row = |length| cases(length).swap_remove(index);
+        let (name, class) = class(&row(3).0);
+        if class != Class::Accepted {
+            continue;
+        }
+        // The form's own length-sized allocations plus the partner's one.
+        let allocations = row(3).1 + 1;
+        let [short, long] = LENGTHS.map(|length| {
+            let form = row(length).0;
+            let other = partner(&form);
+            let (outcome, usage) =
+                compare(ByteStepMeter::BoundedRead, length, form, other, 1 << 24);
+            assert_eq!(outcome, Ok(true));
+            usage.1
+        });
+        assert_eq!(long - short, allocations * delta, "{name}");
+        let form = row(LENGTHS[1]).0;
+        let other = partner(&form);
+        let (outcome, _) = compare(
+            ByteStepMeter::BoundedRead,
+            LENGTHS[1],
+            form,
+            other,
+            long - 1,
+        );
+        assert_eq!(
+            outcome,
+            Err(EvaluationError::AllocationBudgetExceeded),
+            "{name} one byte short"
+        );
     }
 }
 

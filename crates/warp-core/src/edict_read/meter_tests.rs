@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{decode, evaluate, ReadBasis, ReadError, ReadLimits, ReadView};
 use crate::edict_pure::evaluate::{ByteStepMeter, Meter};
-use crate::edict_pure::EvaluationLimits;
+use crate::edict_pure::{EvaluationError, EvaluationLimits};
 use crate::{
     make_node_id, make_type_id, AtomPayload, AttachmentValue, GraphStore, NodeKey, NodeRecord,
     WorldlineFrontier, WorldlineId, WorldlineState,
@@ -132,75 +132,118 @@ fn bounded_read_meter_keeps_non_byte_charges() {
 }
 
 /// Runs the retained program as one read component of `meter`, as the
-/// effect-frame read does.
-fn component(meter: &mut Meter, payload: &[u8], expected: &[u8]) -> Result<u64, ReadError> {
-    let program = program();
-    let (frontier, key) = frontier(payload);
+/// effect-frame read does, with the component's step and allocation limits
+/// lowered by the host to `steps` and `allocation`.
+fn component(
+    meter: &mut Meter,
+    expected: &[u8],
+    steps: u64,
+    allocation: u64,
+) -> Result<(), ReadError> {
+    let pin = hex::decode(PIN).unwrap().try_into().unwrap();
+    let mut host = limits();
+    host.evaluation.max_steps = steps;
+    host.evaluation.max_allocated_bytes = allocation;
+    let program = decode::package(&hex::decode(PACKAGE_HEX.trim()).unwrap(), pin, host).unwrap();
+    let (frontier, key) = frontier(b"alpha");
     let aperture = [key];
     let mut view = &ReadView::new(&frontier, ReadBasis::at(&frontier), &aperture).unwrap();
-    evaluate::run_with_meter(&program, input(key, expected), &mut view, meter)
-        .map(|_| meter.usage().0)
+    evaluate::run_with_meter(&program, input(key, expected), &mut view, meter).map(|_| ())
 }
+
+/// Outer limits, strictly above every component's, and 7 steps and 100 bytes
+/// of prior usage.
+const OUTER: (u64, u64) = (1_000_000, 10_000_000);
+const PRIOR: (u64, u64) = (7, 100);
+/// Component limits, strictly below the outer limits.
+const COMPONENT: (u64, u64) = (500, 8_000);
 
 fn frame_meter() -> Meter {
     let mut meter = Meter::new_atomic(EvaluationLimits {
-        max_steps: 1_000_000,
-        max_allocated_bytes: 10_000_000,
+        max_steps: OUTER.0,
+        max_allocated_bytes: OUTER.1,
         ..limits().evaluation
     });
-    meter.charge_steps(7).unwrap();
-    meter.allocate(100).unwrap();
+    meter.charge_steps(PRIOR.0).unwrap();
+    meter.allocate(PRIOR.1).unwrap();
     meter
 }
+
+/// Steps of the retained program on payload `alpha`, derived by hand from the
+/// charge sites under this kind's meter: input validation 6
+/// (`edict_pure/evaluate.rs` `validate`: root, address, three ids, expected),
+/// input charge 11 (`Meter::charge`, keys included), application basis 14
+/// (two `Field`s, `Local`, recursive copy), read instruction 1
+/// (`edict_read/evaluate.rs` instruction loop), address 13 (`Field`, `Local`,
+/// copy), delivery 0, validation of the delivered bytes 1, `require` and its
+/// comparison 2, left `Local` 2, right `Field` of `Local` 13: 63 when the guard
+/// fails; on success, result `Local`, copy, validation and encoding charge add
+/// 4: 67.
+const GUARD_FAILURE_STEPS: u64 = 63;
+const SUCCESS_STEPS: u64 = 67;
+/// Allocation of the same runs, from the retained manifest's independently
+/// recorded counters (`success` row of 5 bytes: 3628; guard row `alphX`:
+/// least ceiling 3490). A hand derivation of every value cell is not given.
+const SUCCESS_ALLOCATION: u64 = 3628;
+const GUARD_FAILURE_ALLOCATION: u64 = 3490;
 
 #[test]
 fn read_meter_selection_restored_after_success() {
     let mut meter = frame_meter();
-    let ceilings = meter.ceilings();
+    assert_eq!(meter.ceilings(), OUTER);
     assert_eq!(meter.byte_steps(), ByteStepMeter::Shared);
-    let steps = component(&mut meter, b"alpha", b"alpha").unwrap();
+    // One step below the program's need inside the component: refused, though
+    // the outer limit allows it, so the component's limit was in force.
+    let refused = component(&mut meter, b"alpha", SUCCESS_STEPS - 1, COMPONENT.1);
+    assert_eq!(
+        refused,
+        Err(ReadError::Evaluation(EvaluationError::StepBudgetExceeded))
+    );
+    assert_eq!(meter.ceilings(), OUTER, "limits restored after the refusal");
+    let mut meter = frame_meter();
+    component(&mut meter, b"alpha", COMPONENT.0, COMPONENT.1).unwrap();
     assert_eq!(meter.byte_steps(), ByteStepMeter::Shared, "prior selection");
-    assert_eq!(meter.ceilings(), ceilings, "effective limits restored");
-    assert!(steps > 7, "accumulated steps kept and grown: {steps}");
-    assert!(
-        meter.usage().1 > 100,
-        "accumulated allocation kept and grown"
+    assert_eq!(meter.ceilings(), OUTER, "effective limits restored");
+    assert_eq!(
+        meter.usage(),
+        (PRIOR.0 + SUCCESS_STEPS, PRIOR.1 + SUCCESS_ALLOCATION),
+        "prior usage kept and the component's added"
     );
 }
 
 #[test]
 fn read_meter_selection_restored_after_error() {
     let mut meter = frame_meter();
-    let ceilings = meter.ceilings();
-    let before = meter.usage();
     // The guard fails: `expected` differs from the payload.
-    let error = component(&mut meter, b"alpha", b"alphX").unwrap_err();
+    let error = component(&mut meter, b"alphX", COMPONENT.0, COMPONENT.1).unwrap_err();
     assert!(
         matches!(error, ReadError::Obstructed { .. }),
         "the guard obstructs: {error:?}"
     );
     assert_eq!(meter.byte_steps(), ByteStepMeter::Shared, "prior selection");
-    assert_eq!(meter.ceilings(), ceilings, "effective limits restored");
-    let after = meter.usage();
-    assert!(
-        after.0 > before.0 && after.1 > before.1,
-        "usage kept: {after:?}"
+    assert_eq!(meter.ceilings(), OUTER, "effective limits restored");
+    assert_eq!(
+        meter.usage(),
+        (
+            PRIOR.0 + GUARD_FAILURE_STEPS,
+            PRIOR.1 + GUARD_FAILURE_ALLOCATION
+        ),
+        "prior usage kept and the failed component's added"
     );
 }
 
 #[test]
 fn read_meter_selection_already_bounded_read_is_kept() {
     let mut meter = frame_meter();
-    let ceilings = meter.ceilings();
     meter
         .with_bounded_read(|meter| {
-            component(meter, b"alpha", b"alpha").unwrap();
+            component(meter, b"alpha", COMPONENT.0, COMPONENT.1).unwrap();
             assert_eq!(
                 meter.byte_steps(),
                 ByteStepMeter::BoundedRead,
                 "after success"
             );
-            component(meter, b"alpha", b"alphX").unwrap_err();
+            component(meter, b"alphX", COMPONENT.0, COMPONENT.1).unwrap_err();
             assert_eq!(
                 meter.byte_steps(),
                 ByteStepMeter::BoundedRead,
@@ -210,5 +253,5 @@ fn read_meter_selection_already_bounded_read_is_kept() {
         })
         .unwrap();
     assert_eq!(meter.byte_steps(), ByteStepMeter::Shared);
-    assert_eq!(meter.ceilings(), ceilings);
+    assert_eq!(meter.ceilings(), OUTER);
 }

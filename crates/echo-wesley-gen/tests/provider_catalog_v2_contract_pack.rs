@@ -92,8 +92,12 @@ fn catalog(api: &str, complete: bool) -> Vec<u8> {
     .expect("specimen bytes")
 }
 
+/// The pinned upstream contract pack (Ambyte `effect-cost-catalog-v1`) keeps
+/// the `/v2` catalog shape beside `/v3` in its `intrinsics-document` root.
+/// Echo publishes and admits no `/v2` catalog: `echo.dpo@2` pins `/v3` and
+/// `echo.dpo@1` its frozen v1 rules. This pins only the upstream schema.
 #[test]
-fn current_catalog_contract_admits_a_complete_v2_pure_contract() {
+fn pinned_upstream_catalog_root_still_admits_a_complete_v2_pure_contract() {
     let pack = admit_provider_contract_pack_v1(SCHEMA, MANIFEST).expect("current publication");
     pack.validate_contract_bytes(
         CATALOG,

@@ -357,3 +357,47 @@ fn the_loop_programs_run_within_the_compiler_minimum_on_every_path() {
         }
     }
 }
+
+/// Under the shared-read schedule, a loop that emits the same shared atom
+/// local on every iteration retains one copy of it per mutation. Those
+/// copies are charged as write bytes (64 plus the atom per emission), not
+/// as allocation, so the frame's write allowance, at most 16 MiB, bounds
+/// what a run retains: the least allowance that runs is exactly 64 plus the
+/// atom per emission, and one byte less refuses the run.
+#[test]
+fn re_emitting_a_shared_atom_is_bounded_by_the_write_allowance() {
+    let (_, hex_text, minimum) = LOOPS
+        .iter()
+        .find(|(name, _, _)| *name == "loop-mixed")
+        .expect("the mixed loop");
+    let exact = repinned(&package(hex_text), SHARED, Some(*minimum));
+    let input = loop_input("loop-mixed", None);
+    let per_emission = 64 + b"seeded".len() as u64;
+    let run = |write_bytes| {
+        run_in(
+            &exact,
+            &input,
+            &[],
+            Frame {
+                write_bytes,
+                ..Frame::widest(None)
+            },
+        )
+    };
+    let widest = run(16 * 1024 * 1024);
+    assert!(widest.result.is_ok(), "{:?}", widest.result);
+    let emitted = widest.mutations.len() as u64;
+    assert!(emitted >= 3, "{emitted} emissions");
+    // The least write allowance the run needs, by bisection.
+    let (mut low, mut high) = (0_u64, 16 * 1024 * 1024);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if run(middle).result.is_ok() {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    assert_eq!(high, emitted * per_emission, "write bytes per emission");
+    assert_eq!(run(high - 1).result, Err(EffectFrameError::BudgetExceeded));
+}

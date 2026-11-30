@@ -8,7 +8,6 @@
 //! definite-length Edict v1 subset, enforces the published nesting bound, and
 //! validates decoded bytes by exact canonical re-encoding.
 
-pub mod semantic_bound;
 pub mod source_closure;
 
 use std::collections::BTreeSet;

@@ -49,18 +49,3 @@ canonical outer artifact and its domain-framed identity.
 
 Run `cargo test -p echo-edict-canonical --test source_closure` for envelope,
 substitution and exact byte-budget boundary checks.
-
-## The bound `U`
-
-The module `semantic_bound` holds Echo's one calculation of the bound `U` of a
-bounded-read target IR intent, ruling C008 of
-`docs/architecture/one-admission-path.md`. It lives here because the lowerer,
-the verifier and `warp-core` all depend on this crate. It takes the intent,
-the lowering configuration and the pinned Core artifact, and resolves the
-read's `M` from the Core's type table itself. It refuses a tariff other than
-`ambyte-tariff/2`, then any input outside the domain D1 to D8 (a map with a
-repeated key included), and otherwise adds the read's `5 + M`, the
-comparison's 2 and the guard's 1 with checked `u64` arithmetic. It recomputes
-and never reads a carried `semanticBound`; checking that field's presence and
-value is left to the components that decode the package. It is not a
-structural validator of the read step. Nothing calls it yet.

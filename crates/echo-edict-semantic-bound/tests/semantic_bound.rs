@@ -13,11 +13,11 @@
 //! No expected value was produced by the code under test.
 
 use echo_edict_canonical::decode_canonical_cbor_v1 as decode;
-use echo_edict_canonical::semantic_bound::{
+use echo_edict_canonical::CanonicalValueV1 as Value;
+use echo_edict_semantic_bound::{
     bounded_read_semantic_bound, BoundAgreement, BoundDomainRule, ChargedEvent, SemanticBound,
     SemanticBoundRefusal, SemanticBoundUnavailable, AMBYTE_TARIFF_2,
 };
-use echo_edict_canonical::CanonicalValueV1 as Value;
 
 /// The retained Ambyte `node-atom-read` package (C008, Table 54; Echo's
 /// retained fixture, `MANIFEST.json`).
@@ -776,6 +776,14 @@ fn a_duplicated_steps_key_is_refused() {
     ));
 }
 
+/// C008's domain sets no condition on `obstructionFailures`, so Echo's
+/// calculation computes here. KNOWN DISAGREEMENT: the compiler's calculation
+/// (`amblicit-syntax` `target_ir/semantic_bound.rs`, which requires the list
+/// strictly sorted and equal to the arm keys) refuses the reordered list as
+/// `UnsupportedConstruct`, so on this input class the compiler and Echo
+/// differ in result class, which the three-way agreement of W9 forbids. Where
+/// list validation belongs is an open decision; until it is made, this test
+/// records Echo's side of the disagreement, not an agreed result.
 #[test]
 fn obstruction_failure_order_and_empty_arms_are_left_to_the_decoder() {
     let Retained {
@@ -957,13 +965,6 @@ fn a_missing_or_wrong_kind_or_malformed_type_is_unsupported() {
             "negative max",
             core_with_type(bytes_record(&[("max", Value::Integer(-1))])),
         ),
-        (
-            "an extra field",
-            core_with_type(bytes_record(&[
-                ("max", Value::Integer(8)),
-                ("extra", Value::Null),
-            ])),
-        ),
     ];
     for (name, core) in cases {
         assert_eq!(
@@ -1034,4 +1035,121 @@ fn the_agreement_key_drops_only_diagnostic_detail() {
         BoundAgreement::Overflow
     );
     assert_ne!(BoundAgreement::of(&units(8)), BoundAgreement::of(&units(9)));
+}
+
+// --- Second review: type resolution as Echo's decoders resolve it ----------
+
+fn bound_with_binding_type(
+    core: &Value,
+    coordinate: &str,
+) -> Result<SemanticBound, SemanticBoundRefusal> {
+    let Retained {
+        mut intent,
+        configuration,
+        ..
+    } = retained();
+    let binding = entry_mut(read_step(&mut intent), "binding");
+    *entry_mut(binding, "type") = text(coordinate);
+    bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, core)
+}
+
+#[test]
+fn zero_minimum_structural_spellings_resolve() {
+    // Echo's decoders resolve `Bytes<min=a,max=b>` (a < b) to `{ a, b }` and
+    // `Bytes<exact=n>` to `{ n, n }` (lowerer `relation/types.rs`,
+    // `warp-core` `edict_pure/syntax.rs` `bounded_bytes`); D3 then needs a = 0.
+    let core = retained().core;
+    assert_eq!(
+        bound_with_binding_type(&core, "Bytes<min=0,max=7>"),
+        units(READ_A + READ_B * 7 + CMP + REQUIRE)
+    );
+    // `exact=0` is `{ 0, 0 }`: the calculator prices M = 0; installation's
+    // decoder separately refuses a zero maximum (C008 D3's inherited limit).
+    assert_eq!(
+        bound_with_binding_type(&core, "Bytes<exact=0>"),
+        units(READ_A + CMP + REQUIRE)
+    );
+    // The decoders refuse equal endpoints in the range spelling.
+    assert_eq!(
+        bound_with_binding_type(&core, "Bytes<min=0,max=0>"),
+        unsupported(BoundDomainRule::D3OneNodeAtomRead)
+    );
+}
+
+#[test]
+fn a_named_type_resolves_as_the_decoders_resolve_it() {
+    // Echo's decoders strip the Core coordinate's prefix first and look up
+    // only the result (lowerer `relation/types.rs`; `warp-core`
+    // `edict_pure/syntax.rs`). With both entries present they read the
+    // relative one, so the bound must be priced on it: M = 7, not 1.
+    let full = "jedit.text.replace_range@1.Local";
+    let mut both = retained().core;
+    insert(
+        entry_mut(&mut both, "types"),
+        full,
+        bytes_record(&[("max", Value::Integer(1))]),
+    );
+    insert(
+        entry_mut(&mut both, "types"),
+        "Local",
+        bytes_record(&[("max", Value::Integer(7))]),
+    );
+    assert_eq!(
+        bound_with_binding_type(&both, full),
+        units(READ_A + READ_B * 7 + CMP + REQUIRE)
+    );
+    // Only the full key: the decoders look for `Local`, find nothing, and
+    // refuse; so does the calculation.
+    let mut full_only = retained().core;
+    insert(
+        entry_mut(&mut full_only, "types"),
+        full,
+        bytes_record(&[("max", Value::Integer(1))]),
+    );
+    assert_eq!(
+        bound_with_binding_type(&full_only, full),
+        unsupported(BoundDomainRule::D3OneNodeAtomRead)
+    );
+}
+
+#[test]
+fn a_named_record_with_an_extra_field_resolves_as_the_decoders_read_it() {
+    // Neither decoder's `Bytes` arm requires an exact field set; they read
+    // `min` and `max`.
+    assert_eq!(
+        bound_with_core(&core_with_type(bytes_record(&[
+            ("max", Value::Integer(8)),
+            ("extra", Value::Null),
+        ]))),
+        units(READ_A + READ_B * 8 + CMP + REQUIRE)
+    );
+}
+
+#[test]
+fn map_keys_equal_in_canonical_bytes_are_duplicates() {
+    // Two map-valued keys with the same associations in a different order
+    // encode to the same canonical key bytes, so the codec refuses the map
+    // (`encode_canonical_cbor_v1`, `DuplicateMapKey`); so does the calculation,
+    // wherever the map sits.
+    let Retained {
+        mut intent,
+        configuration,
+        core,
+    } = retained();
+    let one = map(&[("a", Value::Integer(1)), ("b", Value::Integer(2))]);
+    let other = map(&[("b", Value::Integer(2)), ("a", Value::Integer(1))]);
+    insert(
+        &mut intent,
+        "semanticBound",
+        Value::Map(vec![(one, Value::Null), (other, Value::Null)]),
+    );
+    assert_eq!(
+        BoundAgreement::of(&bounded_read_semantic_bound(
+            "ambyte-tariff/2",
+            &intent,
+            &configuration,
+            &core
+        )),
+        BoundAgreement::UnsupportedConstruct
+    );
 }

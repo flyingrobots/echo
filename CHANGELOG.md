@@ -7,19 +7,21 @@
 
 ### Added
 
-- Echo's one calculation of the bound `U` of ruling C008:
-  `echo_edict_canonical::semantic_bound::bounded_read_semantic_bound` takes a
+- Echo's one calculation of the bound `U` of ruling C008, in the new crate
+  `echo-edict-semantic-bound`: `bounded_read_semantic_bound` takes a
   bounded-read target IR intent, the lowering configuration and the pinned
-  Core artifact, from which it resolves the read's `M` itself. It returns `U`
-  under `ambyte-tariff/2` or a typed refusal: `UnsupportedTariff` before the
-  domain check, then `UnsupportedConstruct` for an input outside D1 to D8
-  (including any map with a repeated key), then `Overflow` where the checked
-  `u64` sum fails. `BoundAgreement` gives the result class two
-  implementations must agree on; the domain condition a refusal names is
-  diagnostic. The intent may carry `semanticBound` or not; it is never read
-  (#1075). It lives in the one crate the lowerer, the verifier and
-  `warp-core` all depend on. Nothing calls it yet: the lowerer, the verifier
-  and package installation do not compute or check `U`.
+  Core artifact, from which it resolves the read's `M` by the same rules as
+  Echo's decoders. It returns `U` under `ambyte-tariff/2` or a typed refusal:
+  `UnsupportedTariff` before the domain check, then `UnsupportedConstruct` for
+  an input outside D1 to D8 (including any map with keys equal in canonical
+  bytes), then `Overflow` where the checked `u64` sum fails. `BoundAgreement`
+  gives the result class two implementations must agree on. The intent may
+  carry `semanticBound` or not; it is never read (#1075). The crate depends
+  only on `echo-edict-canonical`; nothing calls it and no provider component
+  links it yet. Adding the crate changes the workspace `Cargo.toml` and
+  `Cargo.lock`, which the provider package's source bundle binds, so the
+  package assets need the documented source-bound provider publication
+  refresh before this merges.
 - Ruling C011 (#1094), a clarification of C006 rule 1 in
   `docs/architecture/one-admission-path.md`: it requires every entry point
   that runs a `compiler-produced-bounded-read/v1` program, the standalone

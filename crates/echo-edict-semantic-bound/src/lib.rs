@@ -9,8 +9,13 @@
 //! arithmetic: the typed atom read's `5 + 1 × M`, the comparison's 2 and the
 //! guard's 1, each as its own addition.
 //!
-//! The lowerer, the verifier and `warp-core` all depend on this crate, so one
-//! implementation can serve all three. None of them calls it yet.
+//! This crate depends only on `echo-edict-canonical`, which the lowerer, the
+//! verifier and `warp-core` already depend on, so each can depend on this
+//! crate without a cycle; one implementation can serve all three. None of
+//! them calls it yet, and no provider component links it. When the lowerer
+//! and verifier components link it (flyingrobots/echo#1052), its sources must
+//! join the provider package's source closure and the components need a
+//! promotion round.
 //!
 //! # Input contract
 //!
@@ -24,9 +29,13 @@
 //!   its program is pinned to, and the calculation resolves the read binding's
 //!   type itself; no caller chooses `M`.
 //! - **Unique keys.** Every map in the intent, the configuration and the Core
-//!   artifact must have unique keys. The canonical decoder guarantees this;
-//!   a hand-built [`CanonicalValueV1`](crate::CanonicalValueV1) may not, and
-//!   is refused as `UnsupportedConstruct` (D1).
+//!   artifact must have unique keys, by the canonical codec's key identity
+//!   (equal canonical encodings). The canonical decoder guarantees this; a
+//!   hand-built [`CanonicalValueV1`](echo_edict_canonical::CanonicalValueV1)
+//!   may not, and is refused as `UnsupportedConstruct` (D1).
+//! - **Types as the decoders read them.** The read binding's type is
+//!   resolved by the same rules as Echo's lowerer and runtime decoders, so
+//!   `U` is priced on the type the read will use.
 //! - **Not a structural validator.** The calculation checks C008's domain and
 //!   what "one node-atom read step" means structurally; full validation of the
 //!   read step, such as its obstruction failure list, stays with the decoder
@@ -40,8 +49,7 @@
 //!
 //! The function never reads the five execution ceilings (C008, Table 50).
 
-use crate::CanonicalValueV1 as Value;
-use std::cmp::Ordering;
+use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
 
 /// The one tariff this calculation supports (C008; C005, "The tariff that `B`
 /// is counted in").
@@ -406,43 +414,69 @@ fn read_step<'a>(step: &'a Value, core: &Value) -> Option<ReadStep<'a>> {
     })
 }
 
-/// `M` for a read binding of type `coordinate`: the type must be
-/// `Bytes { min: 0, max: M }`, written structurally as `Bytes<max=M>` or
-/// named in the Core artifact's `types` table, directly or relative to the
-/// Core's `coordinate`. A named record is `core-bytes-type`
-/// (`{ kind: "Bytes", ? min: uint, max: uint }` in Echo's published
-/// `schema.echo-provider-artifacts.cddl`); an omitted `min` is 0, as Echo's
-/// decoders read it (`warp-core` `edict_pure/syntax.rs`, the lowerer's
-/// `relation/types.rs`).
+/// `M` for a read binding of type `coordinate`, resolved exactly as Echo's
+/// decoders resolve a type, then D3: the minimum must be 0.
+///
+/// This copies the decoders' rules; neither decoder's resolver is reachable
+/// from this crate (they are private to the lowerer and `warp-core`).
+///
+/// - A structural `Bytes<…>` spelling is `exact=n` (`{ n, n }`), `max=n`
+///   (`{ 0, n }`) or `min=a,max=b` with `a < b`, each number in canonical
+///   decimal (lowerer `bounded_read/relation/types.rs`, `resolve`;
+///   `warp-core` `edict_pure/syntax.rs`, `bounded_bytes`).
+/// - A named type strips the Core's `coordinate` and a `.` when present, and
+///   looks up only the resulting key in `types`; there is no fallback to the
+///   other spelling (the same two functions). With both a full and a
+///   relative entry, the relative one is the type the decoders read.
+/// - A named `Bytes` record is read for `max` and an optional `min`, which is
+///   0 when absent (`core-bytes-type`, `? min: uint`, in Echo's published
+///   `schema.echo-provider-artifacts.cddl`; the decoders read absence as 0).
+///   Other fields are not examined, as in the decoders.
 fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
-    if let Some(spec) = coordinate
+    let (min, max) = if let Some(spec) = coordinate
         .strip_prefix("Bytes<")
         .and_then(|rest| rest.strip_suffix('>'))
     {
-        let digits = spec.strip_prefix("max=")?;
-        let max: u64 = digits.parse().ok()?;
-        return (max.to_string() == digits).then_some(max);
-    }
-    let types = field(core, "types")?;
-    let record = field(types, coordinate).or_else(|| {
-        let module = text(field(core, "coordinate")?)?;
-        let relative = coordinate.strip_prefix(module)?.strip_prefix('.')?;
-        field(types, relative)
-    })?;
-    if text(field(record, "kind")?)? != "Bytes" {
-        return None;
-    }
-    let (min, max) = if field(record, "min").is_some() {
-        exact_fields(record, &["kind", "min", "max"])?;
-        (
-            unsigned(field(record, "min")?)?,
-            unsigned(field(record, "max")?)?,
-        )
+        structural_bytes(spec)?
     } else {
-        exact_fields(record, &["kind", "max"])?;
-        (0, unsigned(field(record, "max")?)?)
+        let module = text(field(core, "coordinate")?)?;
+        let key = coordinate
+            .strip_prefix(module)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .unwrap_or(coordinate);
+        let record = field(field(core, "types")?, key)?;
+        if text(field(record, "kind")?)? != "Bytes" {
+            return None;
+        }
+        let max = unsigned(field(record, "max")?)?;
+        let min = match field(record, "min") {
+            Some(min) => unsigned(min)?,
+            None => 0,
+        };
+        (min <= max).then_some((min, max))?
     };
     (min == 0).then_some(max)
+}
+
+/// The bounds of a structural `Bytes<spec>` spelling, as Echo's decoders
+/// read it.
+fn structural_bytes(spec: &str) -> Option<(u64, u64)> {
+    if let Some(exact) = spec.strip_prefix("exact=") {
+        let exact = canonical_number(exact)?;
+        return Some((exact, exact));
+    }
+    if let Some(max) = spec.strip_prefix("max=") {
+        return Some((0, canonical_number(max)?));
+    }
+    let (min, max) = spec.strip_prefix("min=")?.split_once(",max=")?;
+    let (min, max) = (canonical_number(min)?, canonical_number(max)?);
+    (min < max).then_some((min, max))
+}
+
+/// A `u64` written in canonical decimal: no sign, no leading zero.
+fn canonical_number(digits: &str) -> Option<u64> {
+    let number: u64 = digits.parse().ok()?;
+    (number.to_string() == digits).then_some(number)
 }
 
 /// An obstruction arm: a binder and an argument-free, type-argument-free call.
@@ -553,19 +587,26 @@ fn unsigned(value: &Value) -> Option<u64> {
     }
 }
 
-/// Whether every map inside `value` has unique keys. Iterative, so a deeply
-/// nested hand-built value cannot exhaust the stack.
+/// Whether every map inside `value` has unique keys, by the canonical
+/// codec's own key identity: two keys are the same when their
+/// `edict.canonical-cbor/v1` encodings are equal. A key the codec cannot
+/// encode (a repeated key inside a map-valued key, or nesting beyond the
+/// codec's bound) is refused too. The walk is iterative, and each key is
+/// compared by its encoded bytes, never by the recursive derived `Ord`.
 fn unique_keys(value: &Value) -> bool {
     let mut pending = vec![value];
     while let Some(next) = pending.pop() {
         match next {
             Value::Map(entries) => {
-                let mut keys: Vec<&Value> = entries.iter().map(|(key, _)| key).collect();
+                let Ok(mut keys) = entries
+                    .iter()
+                    .map(|(key, _)| encode_canonical_cbor_v1(key))
+                    .collect::<Result<Vec<_>, _>>()
+                else {
+                    return false;
+                };
                 keys.sort_unstable();
-                if keys
-                    .windows(2)
-                    .any(|pair| pair[0].cmp(pair[1]) == Ordering::Equal)
-                {
+                if keys.windows(2).any(|pair| pair[0] == pair[1]) {
                     return false;
                 }
                 pending.extend(entries.iter().flat_map(|(key, value)| [key, value]));

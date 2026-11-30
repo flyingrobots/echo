@@ -1208,18 +1208,37 @@ When the package carries `U`, the change that makes Echo read the field makes th
 
 ### Replay and recovery
 
-This applies to the current format only (version policy, item 1; ruling C001). The contextual record (Table 10, "Accounting context") retains `T`, `B` and the bound under the one label the current format uses (`U_reference` before the package carries `U`, `U` after; never both). Recovery does not re-admit (B5, "Recovery"). For an Ambyte-profile record it checks the retained context's integrity. Each duplicated value must be equal to its counterpart:
+This applies to the current format only (version policy, item 1; ruling C001). The contextual record (Table 10, "Accounting context") retains `T`, `B` and the bound under the one label the current format uses (`U_reference` before the package carries `U`, `U` after; never both). Recovery does not re-admit (B5, "Recovery"). For an Ambyte-profile record recovery checks the retained context's integrity. Table 28 lists every accounting value and every place an Ambyte-profile record retains it; "ruled" marks a place this ruling or a named issue defines and Echo does not yet have. Code locators are `echo_operation.rs` at `19e34593`.
 
-| Retained value                        | Must equal                                                         | Refusal reason on mismatch |
-| ------------------------------------- | ------------------------------------------------------------------ | -------------------------- |
-| Retained `B`                          | The retained invocation's `semantic_budget.units`                  | `BudgetMismatch`           |
-| Retained `T`                          | The tariff fixed by the validated package under the current format | `TariffMismatch`           |
-| Invocation's `semantic_budget.tariff` | Retained `T`                                                       | `TariffMismatch`           |
-| Invocation's `package_id`             | Retained package identity                                          | `PackageMismatch`          |
-| Retained package identity             | The identity recomputed from the retained package bytes            | `PackageMismatch`          |
-| Retained bound                        | The bound recomputed from the package under `T`                    | `BoundMismatch`            |
+| Value                                                                   | Retained in                                                                                                                                                   | Copies |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| Scalar budget `B`                                                       | Invocation `semantic_budget.units` (ruled); contextual record (ruled, Table 10)                                                                               | 2      |
+| Tariff identifier `T`                                                   | Package, beside `U` (ruled, flyingrobots/echo#1051; until then fixed by this ruling); invocation `semantic_budget.tariff` (ruled); contextual record (ruled)  | 3      |
+| Semantic bound                                                          | Contextual record (ruled); package field `U` (ruled, flyingrobots/echo#1052), once it exists; otherwise only recomputable from the package                    | 1 or 2 |
+| Package identity                                                        | Invocation `package_id` (`:3313`); receipt `package_id` (`:5838`); recomputable from the package bytes                                                        | 2      |
+| Vector delegated budget (`steps`, `read_bytes`, `write_bytes`)          | Invocation `delegated_budget` (`:3317`); receipt `delegated_budget` (`:5860`, copied at `:7492`)                                                              | 2      |
+| Policy maximum delegated budget                                         | Receipt `invocation_admission_maximum_budget` (`:5851`); bound into receipt `invocation_admission_policy_id` (`:5850`), whose recipe hashes it (`:3858-3864`) | 2      |
+| Package operational ceilings (`budget_ceiling`, `coreEvaluationBudget`) | Package bytes only (`:1875`; `edict_effects/compiled_program.rs:270-276`), bound by package identity                                                          | 1      |
+| Consumed vector budget                                                  | Receipt `consumed_budget` (`:5861`) only; an internal counter, never the charge                                                                               | 1      |
+| Host ceilings (`ReadLimits`)                                            | Not retained: host configuration (`edict_read.rs:30-40`)                                                                                                      | 0      |
 
-_Table 28. Equalities recovery verifies. Every mismatch is a recovery failure with the named reason; recovery stops and settles nothing from the record._
+_Table 28. Accounting values of an Ambyte-profile record and where each is retained. A value with one copy needs no equality; each value with two or more copies has one row per independent pair in Table 29, so Table 29 is complete by construction for this inventory._
+
+"Accounting context" excludes admission facts such as the operation coordinate, the invocation kind, the authority grant and the evaluation basis. Recovery today checks the receipt's operation coordinate and authority profile against the installed operation (`validate_receipt_installation_v1`, `:6669-6690`); whether it checks the invocation kind or re-derives the invocation from its retained bytes digest (`:5855`) was not traced.
+
+| Retained value                                           | Must equal                                                         | Refusal reason on mismatch | Performed today                                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------- | ---------------------------------------------------------------------------------------- |
+| Contextual record's `B`                                  | The retained invocation's `semantic_budget.units`                  | `BudgetMismatch`           | No; requirement                                                                          |
+| Contextual record's `T`                                  | The tariff fixed by the validated package under the current format | `TariffMismatch`           | No; requirement                                                                          |
+| Invocation's `semantic_budget.tariff`                    | Contextual record's `T`                                            | `TariffMismatch`           | No; requirement                                                                          |
+| Contextual record's bound                                | The bound recomputed from the package under `T`                    | `BoundMismatch`            | No; requirement                                                                          |
+| Package field `U`, once it exists                        | Contextual record's bound                                          | `BoundMismatch`            | No; requirement                                                                          |
+| Invocation's `package_id`                                | Receipt `package_id`                                               | `PackageMismatch`          | Not traced; requirement                                                                  |
+| Receipt `package_id`                                     | The identity recomputed from the retained package bytes            | `PackageMismatch`          | Against the installed operation's identity (`:6673`), not traced to the bytes            |
+| Receipt `delegated_budget`, each of its three components | The retained invocation's `delegated_budget`, componentwise        | `VectorBudgetMismatch`     | No: receipt validation checks only containment (`:6487-6497`, `:6692-6697`); requirement |
+| Receipt `invocation_admission_maximum_budget`            | The maximum hashed into receipt `invocation_admission_policy_id`   | `PolicyMismatch`           | Yes: the policy identity is recomputed and compared (`:6476-6485`)                       |
+
+_Table 29. Equalities recovery verifies. Every mismatch is a recovery failure with the named reason; recovery stops and settles nothing from the record. `VectorBudgetMismatch` is distinct from `BudgetMismatch` because the two budgets have different types and meanings (C002, R7). These are consistency checks against retained evidence, never renewed admission against current policy (ruling C001; design B5, "Recovery")._
 
 Recovery also checks that `T` is a tariff the current profile supports (`UnsupportedTariff`) and then that the retained bound is at most the retained `B` (`RetainedBoundExceedsBudget`). These values must be covered by the retained contextual evidence; internal consistency alone is not authentication. These checks never re-run admission against current policy ceilings, current grants or the latest parent. An Ambyte-profile record without `semantic_budget` fails closed.
 

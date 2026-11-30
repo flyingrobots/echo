@@ -8,8 +8,6 @@
 //! leaves a number without one of the five evidence labels.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
-
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
 };
@@ -243,21 +241,14 @@ impl Json {
     }
 }
 
-fn fixture(name: &str) -> String {
-    let path: PathBuf = [
-        env!("CARGO_MANIFEST_DIR"),
-        "tests/fixtures/ambyte-node-atom-read",
-        name,
-    ]
-    .iter()
-    .collect();
-    std::fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!("retained fixture {} is unreadable: {error}", path.display())
-    })
-}
+const MANIFEST: &str = include_str!("fixtures/ambyte-node-atom-read/MANIFEST.json");
+const PACKAGE_HEX: &str =
+    include_str!("fixtures/ambyte-node-atom-read/executable-operation-package.hex");
+const PACKAGE_SHA256: &str =
+    include_str!("fixtures/ambyte-node-atom-read/executable-operation-package.sha256");
 
 fn manifest() -> Json {
-    Parser::parse(&fixture("MANIFEST.json")).expect("MANIFEST.json is JSON")
+    Parser::parse(MANIFEST).expect("MANIFEST.json is JSON")
 }
 
 fn text<'a>(value: &'a Json, path: &str) -> &'a str {
@@ -339,8 +330,18 @@ fn check(manifest: &Json) -> Result<(), String> {
 #[test]
 fn package_bytes_hash_to_the_manifest_pins() {
     let manifest = manifest();
-    let bytes = hex::decode(fixture(text(&manifest, "/package/file")).trim())
-        .expect("the package file is hexadecimal");
+    // The files are included at compile time, so the manifest must name exactly these two.
+    assert_eq!(
+        text(&manifest, "/package/file"),
+        "executable-operation-package.hex",
+        "package file name"
+    );
+    assert_eq!(
+        text(&manifest, "/package/sha256_file"),
+        "executable-operation-package.sha256",
+        "retained SHA-256 file name"
+    );
+    let bytes = hex::decode(PACKAGE_HEX.trim()).expect("the package file is hexadecimal");
     let sha256 = hex::encode(Sha256::digest(&bytes));
     assert_eq!(
         Some(&Json::Number(u64::try_from(bytes.len()).unwrap())),
@@ -352,11 +353,7 @@ fn package_bytes_hash_to_the_manifest_pins() {
         text(&manifest, "/package/sha256"),
         "package SHA-256"
     );
-    assert_eq!(
-        fixture(text(&manifest, "/package/sha256_file")).trim(),
-        sha256,
-        "retained SHA-256 file"
-    );
+    assert_eq!(PACKAGE_SHA256.trim(), sha256, "retained SHA-256 file");
     assert_eq!(
         text(&manifest, "/package/operation_package_digest/domain"),
         "echo.operation-package/v1"

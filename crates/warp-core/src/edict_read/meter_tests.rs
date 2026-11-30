@@ -3,6 +3,7 @@
 //! The bounded-read kind's meter at the read core's component boundary
 //! (ruling C011): what it removes from the shared meter, and how the read core
 //! restores the caller's selection.
+#![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{decode, evaluate, ReadBasis, ReadError, ReadLimits, ReadView};
 use crate::edict_pure::evaluate::{ByteStepMeter, Meter};
 use crate::edict_pure::EvaluationLimits;

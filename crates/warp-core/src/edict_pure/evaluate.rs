@@ -80,7 +80,8 @@ impl Meter {
         (self.limits.max_steps, self.limits.max_allocated_bytes)
     }
 
-    /// The current per-byte step selection.
+    /// The current per-byte step selection, for restoration tests.
+    #[cfg(test)]
     pub(crate) const fn byte_steps(&self) -> ByteStepMeter {
         self.byte_steps
     }

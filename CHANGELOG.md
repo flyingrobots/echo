@@ -7,6 +7,24 @@
 
 ### Added
 
+- The step meter of `compiler-produced-bounded-read/v1` (#1079; rulings C006
+  and C011). Both existing entry points that run the kind, the standalone
+  read evaluator `edict_read::evaluate` and the effect-frame read, now charge
+  no step per delivered byte at node-atom or graph read delivery, and no step
+  per compared byte at bytes equality when both operand forms are shown to
+  allocate their length (`Constant`, `Local`, a field of either, byte slice,
+  byte concatenation, identity); any other operand form keeps the charge.
+  The selection is data in the read core's meter, set for the read component
+  and restored afterwards, so `compiler-produced-bounded-pure/v1` and effect
+  programs keep the shared meter, including inside an effect frame after a
+  read. UTF-8 validation, byte counting, hashing, byte copy, edge-scan,
+  read-byte, read-count and allocation charges are unchanged. These are
+  operational step counts, not charges: no charge, receipt or observation
+  changes. The retained package's step count no longer depends on its
+  payload length (67 steps at 0 and at 64 bytes, from 67 and 195), and the
+  fixture manifest's step counters are regenerated from runs, with the fitted
+  `success_fit` removed. Completion of a maximum-size read is not
+  established: the operational requirement `R` is not yet derived.
 - Ruling C011 (#1094), a clarification of C006 rule 1 in
   `docs/architecture/one-admission-path.md`: it requires every entry point
   that runs a `compiler-produced-bounded-read/v1` program, the standalone
@@ -14,8 +32,7 @@
   meter, which #1079 implements. That meter must charge no step per byte at
   node-atom or graph read delivery; at bytes equality the per-byte charge is
   removed only for operand forms shown to allocate the operand's length and
-  retained otherwise. Today both entry points still use the shared meter and
-  take these charges. Documentation only; no code changes.
+  retained otherwise. Documentation only; no code changes.
 - Ruling C010 (#1076): the merge order and interim pins for the
   `semantic_bound` format replacement, as the section "Format transition: merge
   order and interim pins" of

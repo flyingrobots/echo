@@ -2,6 +2,7 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! The bounded-read meter's bytes-equality rule and the per-byte sites it
 //! leaves charged (ruling C011, rule 2), at the pure evaluator's boundary.
+#![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{
     evaluate::{allocates_operand_length, expression, predicate, ByteStepMeter, Meter},
     model::{Comparison, Expr, IdentityIntrinsic, Predicate},

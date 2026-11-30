@@ -326,37 +326,390 @@ enum Shape {
     Array,
 }
 
-/// The fields issue #1036 requires, each with its shape. Text, objects and
-/// arrays must be non-empty.
-const REQUIRED: [(&str, Shape); 21] = [
-    ("/provenance/compiler/commit", Shape::Text),
-    ("/provenance/echo_publication/commit", Shape::Text),
-    ("/provenance/echo_measurement/commit", Shape::Text),
-    ("/provenance/echo_measurement/reproduced_by", Shape::Text),
-    ("/provenance/echo_measurement/host_limits", Shape::Object),
-    ("/provenance/oracle/commit", Shape::Text),
-    ("/provenance/translator/name", Shape::Text),
-    ("/provenance/translator/version", Shape::Text),
+/// The manifest's schema discriminator.
+const SCHEMA: &str = "echo.ambyte-node-atom-read-manifest/v1";
+
+/// Every field of the manifest, with its shape. Text, objects and arrays must
+/// be non-empty. A `*` stands for every element of an array, and each element
+/// must have the fields that follow it. The one field not listed is a failure
+/// row's payload, which is either `payload` (text) or `payload_bytes` (a
+/// number); `check` requires exactly one.
+const REQUIRED: [(&str, Shape); 167] = [
+    ("/schema", Shape::Text),
+    ("/about", Shape::Text),
+    ("/package", Shape::Object),
+    ("/package/file", Shape::Text),
+    ("/package/encoding", Shape::Text),
     ("/package/byte_length", Shape::Number),
     ("/package/sha256", Shape::Text),
-    ("/package/hex_file/sha256", Shape::Text),
+    ("/package/sha256_file", Shape::Text),
+    ("/package/operation_package_digest", Shape::Object),
+    ("/package/operation_package_digest/domain", Shape::Text),
     ("/package/operation_package_digest/digest", Shape::Text),
+    ("/package/hex_file", Shape::Object),
+    ("/package/hex_file/sha256", Shape::Text),
+    ("/package/copied_from", Shape::Text),
+    ("/provenance", Shape::Object),
+    ("/provenance/compiler", Shape::Object),
+    ("/provenance/compiler/repository", Shape::Text),
+    ("/provenance/compiler/commit", Shape::Text),
+    ("/provenance/compiler/role", Shape::Text),
+    ("/provenance/echo_publication", Shape::Object),
+    ("/provenance/echo_publication/repository", Shape::Text),
+    ("/provenance/echo_publication/commit", Shape::Text),
+    ("/provenance/echo_publication/role", Shape::Text),
+    ("/provenance/echo_measurement", Shape::Object),
+    ("/provenance/echo_measurement/repository", Shape::Text),
+    ("/provenance/echo_measurement/commit", Shape::Text),
+    ("/provenance/echo_measurement/role", Shape::Text),
+    ("/provenance/echo_measurement/reproduced_by", Shape::Text),
+    ("/provenance/echo_measurement/evaluator", Shape::Text),
+    ("/provenance/echo_measurement/features", Shape::Array),
+    ("/provenance/echo_measurement/features/*", Shape::Text),
+    ("/provenance/echo_measurement/host_limits", Shape::Object),
+    (
+        "/provenance/echo_measurement/host_limits/max_package_bytes",
+        Shape::Number,
+    ),
+    (
+        "/provenance/echo_measurement/host_limits/max_input_bytes",
+        Shape::Number,
+    ),
+    (
+        "/provenance/echo_measurement/host_limits/max_steps",
+        Shape::Number,
+    ),
+    (
+        "/provenance/echo_measurement/host_limits/max_allocated_bytes",
+        Shape::Number,
+    ),
+    (
+        "/provenance/echo_measurement/host_limits/max_output_bytes",
+        Shape::Number,
+    ),
+    (
+        "/provenance/echo_measurement/host_limits/max_reads",
+        Shape::Number,
+    ),
+    (
+        "/provenance/echo_measurement/host_limits/max_read_bytes",
+        Shape::Number,
+    ),
+    ("/provenance/echo_measurement/store", Shape::Text),
+    ("/provenance/oracle", Shape::Object),
+    ("/provenance/oracle/repository", Shape::Text),
+    ("/provenance/oracle/commit", Shape::Text),
+    ("/provenance/oracle/crate", Shape::Text),
+    ("/provenance/oracle/readme_section", Shape::Text),
+    ("/provenance/translator", Shape::Object),
+    ("/provenance/translator/name", Shape::Text),
+    ("/provenance/translator/version", Shape::Text),
+    ("/provenance/translator/oracle_profile", Shape::Object),
+    (
+        "/provenance/translator/oracle_profile/ambyte-oracle-ir",
+        Shape::Text,
+    ),
+    (
+        "/provenance/translator/oracle_profile/ambyte-oracle-primitives",
+        Shape::Text,
+    ),
+    (
+        "/provenance/translator/oracle_profile/ambyte-oracle-observation",
+        Shape::Text,
+    ),
+    ("/links", Shape::Object),
+    ("/links/specification", Shape::Text),
+    ("/links/pricing_decision", Shape::Text),
+    ("/artifact_versions", Shape::Object),
+    ("/artifact_versions/package", Shape::Text),
+    ("/artifact_versions/kind", Shape::Text),
+    ("/artifact_versions/core", Shape::Text),
+    ("/artifact_versions/target_ir", Shape::Text),
+    ("/artifact_versions/read_intrinsic", Shape::Text),
+    ("/operation", Shape::Text),
     ("/event_inventory", Shape::Object),
     ("/event_inventory/charged_sites", Shape::Array),
+    ("/event_inventory/charged_sites/*", Shape::Object),
+    ("/event_inventory/charged_sites/*/site", Shape::Number),
+    ("/event_inventory/charged_sites/*/artifact_id", Shape::Text),
+    ("/event_inventory/charged_sites/*/event", Shape::Text),
     ("/event_inventory/uncharged_constructs", Shape::Array),
+    ("/event_inventory/uncharged_constructs/*", Shape::Text),
     ("/event_inventory/authored_failures", Shape::Object),
+    ("/event_inventory/authored_failures/missing", Shape::Text),
+    ("/event_inventory/authored_failures/not_atom", Shape::Text),
+    (
+        "/event_inventory/authored_failures/type_mismatch",
+        Shape::Text,
+    ),
+    ("/event_inventory/authored_failures/too_large", Shape::Text),
+    ("/event_inventory/authored_failures/guard", Shape::Text),
     ("/declared_ceilings", Shape::Object),
+    ("/declared_ceilings/read_max_bytes", Shape::Object),
+    ("/declared_ceilings/read_max_bytes/value", Shape::Number),
+    ("/declared_ceilings/read_max_bytes/label", Shape::Text),
+    ("/declared_ceilings/read_max_bytes/source", Shape::Text),
+    ("/declared_ceilings/max_steps", Shape::Object),
+    ("/declared_ceilings/max_steps/value", Shape::Number),
+    ("/declared_ceilings/max_steps/label", Shape::Text),
+    ("/declared_ceilings/max_steps/source", Shape::Text),
+    ("/declared_ceilings/max_allocated_bytes", Shape::Object),
+    (
+        "/declared_ceilings/max_allocated_bytes/value",
+        Shape::Number,
+    ),
+    ("/declared_ceilings/max_allocated_bytes/label", Shape::Text),
+    ("/declared_ceilings/max_allocated_bytes/source", Shape::Text),
+    ("/declared_ceilings/max_output_bytes", Shape::Object),
+    ("/declared_ceilings/max_output_bytes/value", Shape::Number),
+    ("/declared_ceilings/max_output_bytes/label", Shape::Text),
+    ("/declared_ceilings/max_output_bytes/source", Shape::Text),
+    ("/declared_ceilings/max_reads", Shape::Object),
+    ("/declared_ceilings/max_reads/value", Shape::Number),
+    ("/declared_ceilings/max_reads/label", Shape::Text),
+    ("/declared_ceilings/max_reads/source", Shape::Text),
+    ("/declared_ceilings/max_read_bytes", Shape::Object),
+    ("/declared_ceilings/max_read_bytes/value", Shape::Number),
+    ("/declared_ceilings/max_read_bytes/label", Shape::Text),
+    ("/declared_ceilings/max_read_bytes/source", Shape::Text),
+    ("/compiler_bound", Shape::Object),
+    ("/compiler_bound/label", Shape::Text),
+    ("/compiler_bound/status", Shape::Text),
+    ("/compiler_bound/reason", Shape::Text),
+    ("/reference", Shape::Object),
+    ("/reference/U_reference", Shape::Object),
     ("/reference/U_reference/value", Shape::Number),
+    ("/reference/U_reference/label", Shape::Text),
+    ("/reference/U_reference/derivation", Shape::Text),
+    ("/reference/U_reference/coefficients", Shape::Object),
+    ("/reference/U_reference/coefficients/a", Shape::Number),
+    ("/reference/U_reference/coefficients/b", Shape::Number),
+    ("/reference/U_reference/coefficients/status", Shape::Text),
     ("/raw_outputs", Shape::Object),
+    ("/raw_outputs/echo_standalone_evaluator", Shape::Object),
+    ("/raw_outputs/echo_standalone_evaluator/note", Shape::Text),
     (
         "/raw_outputs/echo_standalone_evaluator/success",
         Shape::Array,
     ),
     (
+        "/raw_outputs/echo_standalone_evaluator/success/*",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/payload_bytes",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/steps",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/steps/value",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/steps/label",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/allocated_bytes",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/allocated_bytes/value",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/allocated_bytes/label",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/reads",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/reads/value",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/reads/label",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/read_bytes",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/read_bytes/value",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success/*/read_bytes/label",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/success_fit",
+        Shape::Text,
+    ),
+    (
         "/raw_outputs/echo_standalone_evaluator/failures",
         Shape::Array,
     ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/case",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/node",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/read_type",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/expected",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/coordinate",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/cause",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/least_max_steps",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/least_max_steps/value",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/least_max_steps/label",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/least_max_allocated_bytes",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/least_max_allocated_bytes/value",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/echo_standalone_evaluator/failures/*/least_max_allocated_bytes/label",
+        Shape::Text,
+    ),
+    ("/raw_outputs/oracle_translated_plan", Shape::Object),
+    ("/raw_outputs/oracle_translated_plan/note", Shape::Text),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read/outcome",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read/charge",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read/charge/value",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read/charge/label",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read/charge/derivation",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read/dependency",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read/dependency/value",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/five_byte_read/dependency/label",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom/outcome",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom/charge",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom/charge/value",
+        Shape::Number,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom/charge/label",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom/charge/derivation",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom/dependency",
+        Shape::Object,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom/dependency/value",
+        Shape::Text,
+    ),
+    (
+        "/raw_outputs/oracle_translated_plan/absent_atom/dependency/label",
+        Shape::Text,
+    ),
 ];
+
+/// The concrete paths a `REQUIRED` pattern names, each with its value if present.
+fn expand<'a>(
+    value: Option<&'a Json>,
+    path: String,
+    rest: &[&str],
+    out: &mut Vec<(String, Option<&'a Json>)>,
+) {
+    let Some((&key, rest)) = rest.split_first() else {
+        out.push((path, value));
+        return;
+    };
+    match (key, value) {
+        ("*", Some(Json::Array(items))) => {
+            for (index, item) in items.iter().enumerate() {
+                expand(Some(item), format!("{path}/{index}"), rest, out);
+            }
+        }
+        ("*", _) => out.push((path, None)),
+        (key, value) => expand(
+            value.and_then(|value| value.field(key)),
+            format!("{path}/{key}"),
+            rest,
+            out,
+        ),
+    }
+}
 
 /// Refuses a manifest whose identities are abbreviated, whose evidence is
 /// unlabelled, or whose required sections are missing, null or empty. A field
@@ -404,27 +757,50 @@ fn check(manifest: &Json) -> Result<(), String> {
             _ => Ok(()),
         }
     }
-    for (path, shape) in REQUIRED {
-        let field = manifest.at(path);
-        let (fits, wanted) = match shape {
-            Shape::Text => (
-                field
-                    .and_then(Json::as_text)
-                    .is_some_and(|text| !text.is_empty()),
-                "non-empty text",
-            ),
-            Shape::Number => (matches!(field, Some(Json::Number(_))), "a number"),
-            Shape::Object => (
-                matches!(field, Some(Json::Object(fields)) if !fields.is_empty()),
-                "a non-empty object",
-            ),
-            Shape::Array => (
-                matches!(field, Some(Json::Array(items)) if !items.is_empty()),
-                "a non-empty array",
-            ),
-        };
-        if !fits {
-            return Err(format!("{path} is not {wanted}"));
+    if manifest.at("/schema").and_then(Json::as_text) != Some(SCHEMA) {
+        return Err(format!("/schema is not {SCHEMA}"));
+    }
+    walk("", manifest)?;
+    for (pattern, shape) in REQUIRED {
+        let segments: Vec<&str> = pattern.split('/').skip(1).collect();
+        let mut found = Vec::new();
+        expand(Some(manifest), String::new(), &segments, &mut found);
+        for (path, field) in found {
+            let (fits, wanted) = match shape {
+                Shape::Text => (
+                    field
+                        .and_then(Json::as_text)
+                        .is_some_and(|text| !text.is_empty()),
+                    "non-empty text",
+                ),
+                Shape::Number => (matches!(field, Some(Json::Number(_))), "a number"),
+                Shape::Object => (
+                    matches!(field, Some(Json::Object(fields)) if !fields.is_empty()),
+                    "a non-empty object",
+                ),
+                Shape::Array => (
+                    matches!(field, Some(Json::Array(items)) if !items.is_empty()),
+                    "a non-empty array",
+                ),
+            };
+            if !fits {
+                return Err(format!("{path} is not {wanted}"));
+            }
+        }
+    }
+    if let Some(Json::Array(rows)) = manifest.at("/raw_outputs/echo_standalone_evaluator/failures")
+    {
+        for (index, row) in rows.iter().enumerate() {
+            let payload = match (row.field("payload"), row.field("payload_bytes")) {
+                (Some(Json::Text(text)), None) => !text.is_empty(),
+                (None, Some(Json::Number(_))) => true,
+                _ => false,
+            };
+            if !payload {
+                return Err(format!(
+                    "/raw_outputs/echo_standalone_evaluator/failures/{index} needs exactly one of payload (text) and payload_bytes (a number)"
+                ));
+            }
         }
     }
     let absent = manifest.at("/compiler_bound/status") == Some(&Json::Text("absent".into()))
@@ -435,7 +811,7 @@ fn check(manifest: &Json) -> Result<(), String> {
             "/compiler_bound must be labelled compiler bound and absent, with no value".to_owned(),
         );
     }
-    walk("", manifest)
+    Ok(())
 }
 
 #[test]
@@ -598,6 +974,109 @@ fn schema_check_refuses_a_compiler_bound_with_a_value() {
     assert_eq!(
         check(&valued),
         Err("/compiler_bound must be labelled compiler bound and absent, with no value".to_owned())
+    );
+}
+
+#[test]
+fn schema_check_refuses_a_missing_or_unsupported_schema() {
+    let mut missing = manifest();
+    missing.remove("/schema");
+    let error = Err("/schema is not echo.ambyte-node-atom-read-manifest/v1".to_owned());
+    assert_eq!(check(&missing), error);
+    let mut unsupported = manifest();
+    *unsupported.at_mut("/schema") = Json::Text("unsupported/v99".into());
+    assert_eq!(check(&unsupported), error);
+}
+
+#[test]
+fn schema_check_refuses_a_manifest_without_the_oracle_outputs() {
+    let mut missing = manifest();
+    missing.remove("/raw_outputs/oracle_translated_plan");
+    assert_eq!(
+        check(&missing),
+        Err("/raw_outputs/oracle_translated_plan is not a non-empty object".to_owned())
+    );
+}
+
+#[test]
+fn schema_check_refuses_a_null_charged_site() {
+    let mut null = manifest();
+    *null.at_mut("/event_inventory/charged_sites") = Json::Array(vec![Json::Null]);
+    assert_eq!(
+        check(&null),
+        Err("/event_inventory/charged_sites/0 is not a non-empty object".to_owned())
+    );
+}
+
+/// Every path in the manifest, in document order, root excluded.
+fn paths(value: &Json, path: &str, out: &mut Vec<String>) {
+    let children: Vec<(String, &Json)> = match value {
+        Json::Object(fields) => fields
+            .iter()
+            .map(|(key, field)| (format!("{path}/{key}"), field))
+            .collect(),
+        Json::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (format!("{path}/{index}"), item))
+            .collect(),
+        _ => Vec::new(),
+    };
+    for (at, child) in children {
+        out.push(at.clone());
+        paths(child, &at, out);
+    }
+}
+
+/// A value of another JSON type than `value`.
+fn wrong_type(value: &Json) -> Json {
+    match value {
+        Json::Text(_) => Json::Number(0),
+        Json::Number(_) => Json::Text("0".into()),
+        Json::Object(_) => Json::Array(vec![Json::Text("x".into())]),
+        Json::Array(_) => Json::Object(vec![("x".into(), Json::Text("x".into()))]),
+        Json::Null | Json::Bool(_) => Json::Text("x".into()),
+    }
+}
+
+/// Removing, nulling or retyping any field of the manifest is refused.
+/// Array elements are nulled and retyped but not removed: the number of
+/// recorded rows is evidence content, not schema, and the counter replay
+/// reads whatever rows remain.
+#[test]
+fn schema_check_refuses_every_removed_nulled_or_retyped_path() {
+    let original = manifest();
+    let mut all = Vec::new();
+    paths(&original, "", &mut all);
+    let mut accepted = Vec::new();
+    for path in &all {
+        let (parent, _) = path.rsplit_once('/').unwrap();
+        let in_object = matches!(original.at(parent), Some(Json::Object(_)));
+        let mut mutations = vec![
+            ("null", Json::Null),
+            ("wrong type", wrong_type(original.at(path).unwrap())),
+        ];
+        if in_object {
+            mutations.push(("removed", Json::Null));
+        }
+        for (name, replacement) in mutations {
+            let mut mutated = original.clone();
+            if name == "removed" {
+                mutated.remove(path);
+            } else {
+                *mutated.at_mut(path) = replacement;
+            }
+            if check(&mutated).is_ok() {
+                accepted.push(format!("{name} {path}"));
+            }
+        }
+    }
+    assert_eq!(all.len(), 304, "paths swept");
+    assert!(
+        accepted.is_empty(),
+        "{} mutations accepted:\n{}",
+        accepted.len(),
+        accepted.join("\n")
     );
 }
 

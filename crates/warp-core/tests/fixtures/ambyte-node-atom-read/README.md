@@ -16,8 +16,10 @@ Acceptance tests that depend on the package read it from here.
 The test `ambyte_node_atom_read_fixture` recomputes the SHA-256 and the
 `echo.operation-package/v1` digest of the bytes, and the SHA-256 of the hex
 file, and compares them with the manifest. It refuses a manifest in which a
-commit is not 40 hexadecimal characters, a digest is not 64, or a required
-section is missing, null or empty. Every evidence number must be the `value`
+commit is not 40 hexadecimal characters, a digest is not 64, the schema is not
+`echo.ambyte-node-atom-read-manifest/v1`, or any field is missing, null, empty
+or of the wrong type. A sweep test applies each of those mutations to every
+path in the manifest and checks that each one is refused. Every evidence number must be the `value`
 of an object labelled actual counter, actual dependency, declared ceiling,
 `U_reference` or compiler bound. The only bare numbers allowed are structural,
 at the paths the test lists: the package byte length, site identifiers, the

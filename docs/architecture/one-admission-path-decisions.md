@@ -140,7 +140,7 @@ The section [The bound `U`: computation and carriage](one-admission-path.md#the-
 - **U6:** the frozen provider refusal kinds are kept, with `echo.provider.semantic-bound-*` codes and distinct subjects.
 - **U7:** the one current target IR schema is replaced; no new target profile version.
 
-It also corrects C005's description without changing that ruling: the unreachable multiplication-overflow case of Table 26 now points to the overflow vectors, and refusals not yet implemented are worded as requirements. Not ruled, or for the owner: waiving the fixture-installation acceptance of flyingrobots/echo#1045; the authored `max_steps` of the replacement package; any new provider refusal kind (an ABI revision; none is introduced). Owed: the oracle-reader update, flyingrobots/amblicit#376 (a prerequisite of flyingrobots/echo#1056). flyingrobots/amblicit#359 must emit the field, without a new target profile version; its requirements were updated, and nothing in the compiler emits it yet.
+Clarified by C010 (2026-11-30): Echo publishes the target IR schema, but its source change originates in the compiler's ABI fragment and reaches Echo through a generated contract pack. This changes no ruling. It also corrects C005's description without changing that ruling: the unreachable multiplication-overflow case of Table 26 now points to the overflow vectors, and refusals not yet implemented are worded as requirements. Not ruled, or for the owner: waiving the fixture-installation acceptance of flyingrobots/echo#1045; the authored `max_steps` of the replacement package; any new provider refusal kind (an ABI revision; none is introduced). Owed: the oracle-reader update, flyingrobots/amblicit#376 (a prerequisite of flyingrobots/echo#1056). flyingrobots/amblicit#359 must emit the field, without a new target profile version; its requirements were updated, and nothing in the compiler emits it yet.
 
 ## Bounded-read grant
 
@@ -154,6 +154,23 @@ The section [The bounded-read grant: read capability and authorized aperture](on
 - **G6:** admitted records retain the grant bytes once; three recovery checks apply to admitted records only, and durable admission refusals are neither rejected nor re-admitted.
 
 It also corrects C006's description of the read capability's source without changing that ruling. Worked examples: flyingrobots/echo#1078 exercises A, A′, C and C′ (Table 61); flyingrobots/echo#1082 exercises B. Not ruled, or for the owner: C006's owner item 1; the kind-dependent derivation of `authority_grant_identity`; the limits as policy choices; immediate revocation; the specification rule, which is flyingrobots/amblicit#382's.
+
+## Format transition order
+
+The section [Format transition: merge order and interim pins](one-admission-path.md#format-transition-merge-order-and-interim-pins) of the design is ruling C010 of 2026-11-30, for flyingrobots/echo#1076. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It changes no adopted decision or earlier ruling:
+
+- **F1:** the merges happen in this order: the compiler's emission (flyingrobots/amblicit#359), then Echo's replacement (flyingrobots/echo#1052), then the compiler's adoption of Echo's package. #1052 must repair the predecessor control so that it still proves both propositions.
+- **F2:** no `main` pins a commit that has not merged. By default the compiler commit `E` that Echo pins is reachable from the compiler's `main`; the compiler adopts Echo's package from Echo's merge commit, with provenance.
+- **F3:** #1052 promotes the components, with final-state G4 evidence and digests that match its manifest.
+- **F4:** #1052 regenerates the fixture with `E` and proves generation by a byte comparison in the public witness. The oracle reader (flyingrobots/amblicit#376) keeps its three checks.
+- **F5:** the fixture-dependent tests are found mechanically and re-derived at the merged commit; every hard-coded field-count encoding is updated; every assertion is kept; the ten-field package is refused structurally under its own pin.
+- **F6:** #359 owns the compiler ABI fragment, contract pack, encoder, `TargetIrIntent` and a new typed-read golden. Emission may merge before an Echo-component witness passes; #1052 cannot merge without one.
+
+Not ruled, or for the owner:
+
+- the design-branch pin exception;
+- green compiler CI is procedural, because the compiler's `main` requires no status checks;
+- the intentionally incomplete interval.
 
 ## Bounded-read meter entry points
 

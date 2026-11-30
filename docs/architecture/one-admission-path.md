@@ -21,6 +21,8 @@
   [B6a](#b6a-the-settlement-unit-and-its-commit-point-o13).
 - **Bounded-read grant:** ruled 2026-11-30 (C009). See
   [The bounded-read grant](#the-bounded-read-grant-read-capability-and-authorized-aperture).
+- **Format transition order:** ruled 2026-11-30 (C010). See
+  [Format transition](#format-transition-merge-order-and-interim-pins).
 - **Bounded-read meter entry points:** ruled 2026-11-30 (C011), a clarification of
   C006 rule 1. See
   [Which evaluators apply this kind's meter](#which-evaluators-apply-this-kinds-meter-ruling-c011).
@@ -2061,8 +2063,8 @@ Section B4 says "Old records continue to replay under their recorded versions." 
 
 **Owed work:**
 
-1. The oracle-reader update of [What changes with the format](#what-changes-with-the-format): flyingrobots/amblicit#376, blocked by flyingrobots/amblicit#359 and flyingrobots/echo#1052, and a prerequisite of the W9 witness flyingrobots/echo#1056.
-2. flyingrobots/amblicit#359 must emit the field without a new target profile version; its text was corrected to cite this ruling, and the compiler does not emit the field yet. The target IR must gain `semanticBound` in its one current schema, changed together with Echo's published schema, lowerer, verifier, decoders and fixture (flyingrobots/echo#1052).
+1. The oracle-reader update of [What changes with the format](#what-changes-with-the-format): flyingrobots/amblicit#376 owns it. The W9 witness on the replacement package (flyingrobots/echo#1056) requires it.
+2. flyingrobots/amblicit#359 must emit the field without a new target profile version. The target IR must gain `semanticBound` in its one current schema, changed together with Echo's published schema, lowerer, verifier, decoders and fixture (flyingrobots/echo#1052).
 
 Code locators name `crates/` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, as C005 and C006 do; `git diff --stat 19e34593 5e670cfe -- crates/` prints nothing. Ambyte locators name `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48), with these short names:
 
@@ -2281,7 +2283,7 @@ Both fields must carry the same value, a map with exactly two keys:
 
 _Table 55. The bound value. It has the shape of C005's `semantic_budget` (Table 25)._
 
-**In the target IR.** The target IR intent map must gain the key `semanticBound`. Echo's published schema (`schema.echo-provider-artifacts.cddl:1141-1148`) must gain `? semanticBound: semantic-bound` in `target-ir-intent-common`, in its one current version. The lowerer must require the key in an intent it lowers to `compiler-produced-bounded-read/v1` and refuse it in every other intent. That includes the other kinds under `echo.dpo@1` and every intent under `echo.dpo@2`, the two target profiles the lowerer accepts (lowerer `lib.rs:358-375`). The compiler's canonical encoder sorts map keys by their encoded bytes (compiler `canonical.rs:122`; the map encoder at `:1862-1881` sorts at `:1877`). For the retained program the key and value are these 49 bytes:
+**In the target IR.** The target IR intent map must gain the key `semanticBound`. Echo's published schema (`schema.echo-provider-artifacts.cddl:1141-1148`) must gain `? semanticBound: semantic-bound` in `target-ir-intent-common`, in its one current version. Echo publishes that schema, but its text is generated from the compiler's ABI fragment (compiler `docs/abi/edict-target-ir.cddl`) and reaches Echo through a generated contract pack (Echo `crates/echo-wesley-gen/assets/v1/edict-provider/contracts/v1/edict-provider-contracts.cddl:1-3`), so the source change originates in the compiler. The lowerer must require the key in an intent it lowers to `compiler-produced-bounded-read/v1` and refuse it in every other intent. That includes the other kinds under `echo.dpo@1` and every intent under `echo.dpo@2`, the two target profiles the lowerer accepts (lowerer `lib.rs:358-375`). The compiler's canonical encoder sorts map keys by their encoded bytes (compiler `canonical.rs:122`; the map encoder at `:1862-1881` sorts at `:1877`). For the retained program the key and value are these 49 bytes:
 
 ```text
 6d 73656d616e746963426f756e64
@@ -2474,7 +2476,7 @@ The skip happens after step A: an invocation whose grant identity differs from t
 
 **The risk of the skip.** Silent pending work can wait indefinitely and hide a configuration error. Echo has no per-submission diagnostic for it: `echo_operation_action_admission_obstruction_v1` reports an admission error kind only for a refused submission (`trusted_runtime_host.rs:1118-1128`), and the scheduler posture counts pending Actions without a reason (`:1997-2000`). The implementing task must provide a diagnostic that reports, per pending submission, that it waits for a grant matching the installed policy.
 
-**Relation to the bounded-read host policy.** flyingrobots/echo#1090, in review and not part of this ruling's baseline, places an optional bounded-read host policy in the package admission policy: the host's five operational ceilings and the supported target identities. That host policy and the grant are two different things. The host policy governs installation (which targets are supported) and the host's operational ceilings; the grant is invocation authority (the read capability and the authorized aperture). The paired installer installs the grant beside the invocation admission policy, not inside the package admission policy that carries the host policy, and no field of the grant duplicates a field of that host policy.
+**Relation to the bounded-read host policy.** The bounded-read installation (flyingrobots/echo#1045) places an optional bounded-read host policy in the package admission policy: the host's five operational ceilings and the supported target identities. That host policy and the grant are two different things. The host policy governs installation (which targets are supported) and the host's operational ceilings; the grant is invocation authority (the read capability and the authorized aperture). The paired installer installs the grant beside the invocation admission policy, not inside the package admission policy that carries the host policy, and no field of the grant duplicates a field of that host policy.
 
 **Revocation is not provided.** Admitted evidence keeps the grant it was admitted under (see [Admission](#admission)), and replacing host policy does not revoke it. A requirement for immediate revocation would reopen this representation.
 
@@ -2575,6 +2577,128 @@ The grant representation need not change existing invocation, policy, receipt or
 The work is not free: the grant structure, the paired installer, the worldline passed to admission, the grant bytes in admitted evidence and in the contextual record are new.
 
 **Acceptance requirement, with its check.** The implementation must leave `FixedOperation` invocation bytes, policy identities and receipt bytes and identities unchanged. The check: compute fixed-operation invocation and receipt bytes and policy and receipt identities for the existing fixed-operation tests before and after the change and compare, including fixed-operation processing on a host with no bounded-read grant installed, then run the existing focused tests of the files that name `EchoOperationInvocationAdmissionPolicy` (`git grep -l "EchoOperationInvocationAdmissionPolicy" -- crates tests xtask` lists 14 at `4ee5a563`).
+
+## Format transition: merge order and interim pins
+
+**Ruled 2026-11-30.** This section is ruling C010 of 2026-11-30, made for flyingrobots/echo#1076. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#format-transition-order). It changes nothing in ruling C008. It fixes the order in which the two repositories merge the `semantic_bound` format replacement that C008 requires, and what each repository pins until the other side has merged.
+
+Code locators name Echo `24f491f6`, the Ambyte compiler's `main` at `2b09e4ab` and the compiler's design branch at `f04228df`. Locators prefixed "compiler" are in the compiler repository.
+
+### How each repository pins the other at the cited revisions
+
+- **Echo pins the compiler.**
+    - The public compiler witness runs in Echo's required check "Edict provider host contract (Rust 1.96)" (`.github/workflows/ci.yml:311-330`). It installs the compiler from `AMBLICIT_REVISION` = `7dbcbc23` (`scripts/verify-edict-provider-host-v1.sh:105-118`) and compiles authored sources through Echo's own checked provider package.
+    - `7dbcbc23` is on the compiler's `main`.
+    - The retained fixture names a different producer, compiler `2405a550` (`crates/warp-core/tests/fixtures/ambyte-node-atom-read/MANIFEST.json:20-23`). No check in Echo regenerates it.
+- **Echo's target IR schema is generated from the compiler's ABI.**
+    - Echo's contract pack begins "Generated from Edict-owned ABI fragments. DO NOT EDIT." (`crates/echo-wesley-gen/assets/v1/edict-provider/contracts/v1/edict-provider-contracts.cddl:1-3`).
+    - Its SHA-256 equals the compiler's frozen pack `fixtures/provider-contracts/typed-failures-v1/edict-provider-contracts.cddl` (`shasum -a 256`: `ed60e6ad…` for both).
+    - The compiler assembles its packs from `docs/abi/edict-target-ir.cddl` and other fragments (compiler `xtask/src/provider_contract_pack.rs:10-60`). The fragment defines `target-ir-intent-common` at compiler `docs/abi/edict-target-ir.cddl:168-175`.
+- **The compiler pins Echo outside its CI.**
+    - The compiler's CI reads no Echo provider package (compiler `.github/workflows/ci.yml:16-96`).
+    - `fixtures/providers/echo-generated/provider-manifest.json` is a provider-envelope fixture with placeholder digests. Its tests "do not load providers, execute lowerers, validate runtime-specific semantics" (compiler `crates/amblicit-syntax/tests/provider.rs:1-15`).
+    - The compiler copies Echo's target profile from Echo `5413f553` (compiler `fixtures/providers/echo-target-profile/README.md:3-15`).
+    - The manual Docker consumer witness fetches Echo's package at `49e9efb6` (compiler `scripts/consumer-witnesses/jedit-state-read.Dockerfile:10-13`).
+- **Branches and protection** (repository settings read on 2026-11-30). Ambyte work merges into the compiler's `design/ambyte-language`, which reaches the compiler's `main` by merge. Each repository's ruleset protects only its default branch. The compiler's ruleset requires no status checks. Both repositories merge by merge commit only.
+
+### The order
+
+The ruled order is a sequence of conditions on commits and artifacts. `E` names the merge commit of the compiler change that emits `semanticBound`; `P` names the merge commit of Echo's replacement.
+
+1. **The compiler's emission merges first.** flyingrobots/amblicit#359 owns it. It pins nothing of Echo's, and it merges only when compiler CI is green on its pull request (requirement 2).
+2. **Echo's replacement merges second.** flyingrobots/echo#1052 owns it. It merges only when:
+    - `E` is reachable from the compiler's `main` (requirement 1);
+    - Echo's required checks are green, including the repaired public witness built with `E` (requirements 3 to 5).
+
+    It pins `E` in `AMBLICIT_REVISION` and in the fixture manifest.
+
+3. **The compiler adopts Echo's package third.** The compiler pin task copies the package from `P`, records its provenance, and moves the consumer-witness pin to `P`. It merges only when compiler CI is green on its pull request and the consumer witness has passed against `P`, with the result attached. Compiler CI does not run that witness.
+
+`P` must be reachable from Echo's `main`, and no pin on either `main` may name a commit that has not merged.
+
+Between steps 1 and 2 the integration is intentionally incomplete. A new compiler with the old provider does not build a bounded read; for example, the manual consumer witness pinned to Echo `49e9efb6` is expected to fail with the emitting compiler. Every witness that runs pins a compatible counterpart, and no compatibility reader may close this interval.
+
+**Requirements.**
+
+1. **Where `E` must be.** Echo's replacement must not merge until both of the following hold:
+    - `git merge-base --is-ancestor E origin/main` succeeds in the compiler repository;
+    - `AMBLICIT_REVISION` and the fixture manifest's compiler commit both name `E`.
+
+    A commit reachable only from `design/ambyte-language` does not satisfy requirement 1 unless the owner rules otherwise.
+
+2. **Compiler CI.** Each compiler change this ruling governs (the emission, the compiler pin task, the oracle reader update and the conversion of the bound refusals) must have green compiler CI on its pull request before it merges. This is a procedural requirement, because the compiler's ruleset does not enforce it.
+3. **The predecessor control.** The predecessor control in Echo's graph-read witness (`scripts/verify-edict-provider-host-v1.sh:107`, `:130-137`; `xtask/examples/graph_read_publication.rs:222-257`) compiles the `node-atom-read` source through the provider at Echo `089c849f`. That provider refuses an intent that carries `semanticBound`: at `089c849f`, `crates/echo-edict-provider-lowerer/src/executable_operation/bounded_read/relation.rs:42-55` lists the permitted fields and calls `require_exact_fields` (`executable_operation.rs:1848`). flyingrobots/echo#1052 must repair the control. The repaired control must still show that:
+    - the predecessor provider compiles a program through its own components with the pinned compiler;
+    - the closure program is refused for the graph-read reason.
+
+    Deleting the control, or accepting any failure, is not a repair.
+
+4. **Component promotion.** flyingrobots/echo#1052 performs it. The evidence must come from its final source and package state:
+    - a successful G4 comparison of both components, with candidates equal to each other and to the committed bytes (`.github/workflows/det-gates.yml:335-358`);
+    - provider-manifest digests equal to the SHA-256 of the committed components;
+    - green required component and package-current checks.
+
+    A second CI round may be needed.
+
+5. **The fixture.** flyingrobots/echo#1052 must regenerate the fixture, its manifest and C006 Table 32's vectors with compiler `E`. It must also show generation: the public compiler witness must rebuild the fixture with `E` and compare the result byte for byte with the committed package. Agreement between two revision strings is not generation evidence. The rebuild must be a new path that compiles `node-atom-read` through the current provider. The existing predecessor control uses the old provider and compares nothing with the retained package (`xtask/examples/graph_read_publication.rs:222-257`), so it cannot supply this proof.
+6. **The oracle.** The oracle's reader update follows Echo's replacement: it is made against the replacement package from `P`, after the emission and the replacement have merged. flyingrobots/amblicit#376 keeps its three settling checks (`OAP` "What changes with the format"). Until it merges, the oracle translates its own ten-field copy and cannot read the replacement. No witness that translates the replacement package through the oracle, W9 among them, can run before that reader exists.
+7. **What emission may merge without.** The compiler's emission may merge before any witness through Echo's components passes, provided that:
+    - #359 establishes its output contract (requirement 8);
+    - the compiler's applicable checks pass;
+    - #1052 cannot merge without the end-to-end witness of requirements 3 and 5.
+
+    This sequences the evidence; it does not waive it.
+
+8. **#359's output contract.** flyingrobots/amblicit#359 must:
+    - add `? semanticBound` to `target-ir-intent-common` in the compiler's ABI fragment (compiler `docs/abi/edict-target-ir.cddl:168-175`);
+    - regenerate the current contract pack and its manifest (compiler `xtask/src/provider_contract_pack.rs:19-22`);
+    - add the field to `TargetIrIntent` (compiler `target_ir.rs:523`) and to its encoder `target_ir_intent_value` (compiler `canonical.rs:858-875`);
+    - add a target IR golden that contains a typed read. At `f04228df`, none of the seven `target-ir-goldens` cases (compiler `xtask/src/goldens.rs:256-291`), and none of the three `fixtures/lawpack/*/*.target-ir.cbor` files, contains `node-atom-read` (a byte search with `grep -a -c`).
+
+    The compiler has no target IR decoder: `git grep` for decode functions finds only the encoder `encode_target_ir_artifact` (compiler `canonical.rs:255`). Target IR is validated against the provider's schema registry under the root `target-ir-artifact` (compiler `crates/amblicit-provider-schema/src/contract_pack.rs:31`, `:48`). That validation runs on the lowering request before the lowerer is invoked (compiler `application_build.rs:1418-1419`; `provider_invocation.rs:1257-1262`).
+
+    #359's tests must assert:
+    - the complete emitted value (`tariff` = `"ambyte-tariff/2"`, unsigned `units` = 1,048,584);
+    - refusal through `InvalidBound`;
+    - the absence of the field in other intent kinds.
+
+    Echo's replacement must take its schema text from the pack regenerated at `E`.
+
+### What the replacement changes in the bounded-read installation tests
+
+The replacement moves every test that depends on the ten-field fixture to the eleven-field package, in the same change as the format replacement. The rules:
+
+1. **Derive the inventory mechanically.** Which tests depend on the fixture is derived from the call chain, not from test names. A test depends on the fixture if it reaches `fixture_bytes()`, directly or through a helper. The derivation is repeated at the commit that merges.
+2. **Update every hard-coded encoding.** Every length, digest and byte offset tied to the ten-field bytes must be recomputed. So must every outer map header. Each header must match the mutation its vector tests:
+    - the replacement package and every vector that keeps its entry count use `ab` (eleven entries);
+    - a vector that adds an entry, such as the unknown-field and duplicate-key vectors, uses `ac` (twelve entries), so that the refusal comes from the added entry and not from a miscounted map;
+    - the non-minimal-length vector encodes eleven non-minimally, `b8 0b`, or it no longer tests non-minimal length;
+    - the indefinite-length vector keeps `bf` with its closing `ff`.
+3. **Keep every assertion.** Every existing outcome and error-category assertion is kept, with its inputs updated.
+4. **Refuse the old package structurally.** The ten-field package, under its own correct pin, must be refused as `InvalidStructure`, not as `PackageIdentityMismatch`.
+5. **Replace the other fixture-bound artifacts.** In the same change, replace:
+    - the read arm's field list (`PACKAGE_FIELDS`);
+    - the fixture's manifest test;
+    - the lowerer's captured `node-atom-read` target IR.
+
+The derived inventory and byte table for a specific commit belong to the implementing issue, flyingrobots/echo#1052.
+
+**Not ruled, or for the owner:**
+
+1. **The design-branch pin exception.** By default, requirement 1 holds: the compiler commit that Echo pins must be reachable from the compiler's `main`. Whether a pin reachable only from `design/ambyte-language` is acceptable is the owner's decision. The question is:
+
+    > May Echo's required check "Edict provider host contract" pin a compiler commit that is reachable only from `design/ambyte-language`, before that branch merges into the compiler's `main`?
+
+    If the answer is yes, Echo's replacement could merge once the emission reaches the design branch. The cost is that a rewrite of that unprotected branch, while it does not change the pinned commit, could later make the commit unfetchable, and Echo's required check would then fail until the pin moved. The current state of the question is recorded on flyingrobots/echo#1076.
+
+2. **Compiler CI is procedural.** The compiler's `main` requires no status checks, so green compiler CI before each compiler merge (requirement 2) is a procedural requirement of this ruling.
+3. **The interval is intentionally incomplete.** Between the first and second merges, a new compiler with the old provider does not build a bounded read.
+
+**Counsel's caveats.**
+
+- The test inventory must be derived again at the commit that merges; that is required implementation work.
+- "No required gate goes red" is a prediction. Running the repaired public witness with the exact compiler commit `E` and the final package confirms or refutes it.
+- The specification's semantic-charge calculation supports the reference oracle's bound and charges. Echo's internal step counters cannot substitute for them, and the oracle is not changed to match Echo.
 
 ## Appendix A. Editorial changes
 

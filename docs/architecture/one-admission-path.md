@@ -2192,7 +2192,7 @@ Both fields must carry the same value, a map with exactly two keys:
 
 _Table 55. The bound value. It has the shape of C005's `semantic_budget` (Table 25)._
 
-**In the target IR.** The target IR intent map must gain the key `semanticBound`. Echo's published schema (`schema.echo-provider-artifacts.cddl:1141-1148`) must gain `? semanticBound: semantic-bound` in `target-ir-intent-common`, in its one current version. The lowerer must require the key in an intent it lowers to `compiler-produced-bounded-read/v1` and refuse it in every other intent. That includes the other kinds under `echo.dpo@1` and every intent under `echo.dpo@2`, the two target profiles the lowerer accepts (lowerer `lib.rs:358-375`). The compiler's canonical encoder sorts map keys by their encoded bytes (compiler `canonical.rs:122`; the map encoder at `:1862-1881` sorts at `:1877`). For the retained program the key and value are these 49 bytes:
+**In the target IR.** The target IR intent map must gain the key `semanticBound`. Echo's published schema (`schema.echo-provider-artifacts.cddl:1141-1148`) must gain `? semanticBound: semantic-bound` in `target-ir-intent-common`, in its one current version. Echo publishes that schema, but its text is generated from the compiler's ABI fragment (compiler `docs/abi/edict-target-ir.cddl`) and reaches Echo through a generated contract pack (Echo `crates/echo-wesley-gen/assets/v1/edict-provider/contracts/v1/edict-provider-contracts.cddl:1-3`), so the source change originates in the compiler. The lowerer must require the key in an intent it lowers to `compiler-produced-bounded-read/v1` and refuse it in every other intent. That includes the other kinds under `echo.dpo@1` and every intent under `echo.dpo@2`, the two target profiles the lowerer accepts (lowerer `lib.rs:358-375`). The compiler's canonical encoder sorts map keys by their encoded bytes (compiler `canonical.rs:122`; the map encoder at `:1862-1881` sorts at `:1877`). For the retained program the key and value are these 49 bytes:
 
 ```text
 6d 73656d616e746963426f756e64
@@ -2555,7 +2555,7 @@ _Table 64. Merge order. `E` (#359's merge commit) is to be computed by flyingrob
 
     A second CI round may be needed.
 
-5. **The fixture.** flyingrobots/echo#1052 must regenerate the fixture, its manifest and C006 Table 32's vectors with compiler `E`. It must also show generation: the public compiler witness must rebuild the fixture with `E` and compare the result byte for byte with the committed package. Agreement between two revision strings is not generation evidence.
+5. **The fixture.** flyingrobots/echo#1052 must regenerate the fixture, its manifest and C006 Table 32's vectors with compiler `E`. It must also show generation: the public compiler witness must rebuild the fixture with `E` and compare the result byte for byte with the committed package. Agreement between two revision strings is not generation evidence. The rebuild must be a new path that compiles `node-atom-read` through the current provider. The existing predecessor control uses the old provider and compares nothing with the retained package (`xtask/examples/graph_read_publication.rs:222-257`), so it cannot supply this proof.
 6. **The oracle.** flyingrobots/amblicit#376 keeps its three settling checks (`OAP` "What changes with the format"). Until it merges, the oracle translates its own ten-field copy and cannot read the replacement. Every consumer that translates the replacement, W9 among them, waits for #376.
 7. **What emission may merge without.** The compiler's emission may merge before any witness through Echo's components passes, provided that:
     - #359 establishes its output contract (requirement 8);
@@ -2565,24 +2565,72 @@ _Table 64. Merge order. `E` (#359's merge commit) is to be computed by flyingrob
     This sequences the evidence; it does not waive it.
 
 8. **#359's output contract.** flyingrobots/amblicit#359 must:
-    - add `? semanticBound` to `target-ir-intent-common` in the compiler's ABI fragment;
-    - regenerate the current contract pack and its manifest;
-    - update the target IR encoder and decoder (compiler `crates/amblicit-syntax/src/canonical.rs:862-875`, `:1336-1350`, `target_ir.rs:523`);
-    - update the canonical target IR goldens and schema-registry tests that its emission affects.
+    - add `? semanticBound` to `target-ir-intent-common` in the compiler's ABI fragment (compiler `docs/abi/edict-target-ir.cddl:168-175`);
+    - regenerate the current contract pack and its manifest (compiler `xtask/src/provider_contract_pack.rs:19-22`);
+    - add the field to `TargetIrIntent` (compiler `target_ir.rs:523`) and to its encoder `target_ir_intent_value` (compiler `canonical.rs:858-875`);
+    - add a target IR golden that contains a typed read. None of the seven `target-ir-goldens` cases (compiler `xtask/src/goldens.rs:256-291`), and none of the three `fixtures/lawpack/*/*.target-ir.cbor` files, contains `node-atom-read`. The check was a byte search with `grep -a -c`.
 
-    Its tests must assert the complete emitted value (`tariff` = `"ambyte-tariff/2"`, unsigned `units` = 1,048,584), refusal through `InvalidBound`, and the absence of the field in other intent kinds. Echo's replacement must take its schema text from that regenerated pack at `E`, not from a hand edit.
+    The compiler has no target IR decoder: `git grep` for decode functions finds only the encoder `encode_target_ir_artifact` (compiler `canonical.rs:255`). Target IR is validated against the provider's schema registry under the root `target-ir-artifact` (compiler `crates/amblicit-provider-schema/src/contract_pack.rs:31`, `:48`). That validation runs on the lowering request before the lowerer is invoked (compiler `application_build.rs:1418-1419`; `provider_invocation.rs:1257-1262`).
+
+    flyingrobots/amblicit#384, which implements #378, adds the module `target_ir/semantic_bound.rs` and its exports to `target_ir.rs`. It adds no `TargetIrIntent` field and no canonical emission.
+
+    #359's tests must assert:
+    - the complete emitted value (`tariff` = `"ambyte-tariff/2"`, unsigned `units` = 1,048,584);
+    - refusal through `InvalidBound`;
+    - the absence of the field in other intent kinds.
+
+    Echo's replacement must take its schema text from the pack regenerated at `E`.
 
 ### What the replacement changes in flyingrobots/echo#1045's tests
 
-At flyingrobots/echo#1090's head `9b2632e1`, `bounded_read_installation_tests.rs` has 35 tests (`grep -c '#\[test\]'`) and the read-arm decoder has a ten-entry `PACKAGE_FIELDS` (`bounded_read.rs:16`).
+**Which tests depend on the fixture.** At flyingrobots/echo#1090's head `9b2632e1`, `crates/warp-core/tests/bounded_read_installation_tests.rs` has 35 `#[test]` functions. 32 of them reach `fixture_bytes()`, directly or through `edit_package`, `padded_to` or `closure_identity`. Three do not:
 
-flyingrobots/echo#1052 must make the following changes in one change:
+- `policy_without_host_policy_keeps_its_base_identity_and_encoding`;
+- `target_set_beyond_the_decoder_node_budget_is_refused_when_built`;
+- `target_set_one_over_the_limit_is_refused_when_built`.
 
-- move every test that calls `fixture_bytes` to the replacement package;
-- recompute the constants and byte offsets that are tied to the ten-field bytes: `ACCEPTED`, the Table 32 rows, and the offsets in `edit` calls;
-- keep each assertion's expected kind, code and outcome.
+The procedure was:
 
-A new vector, the ten-field package under its own correct pin, must be refused as `InvalidStructure`, not as `PackageIdentityMismatch`. This inventory must be checked again against #1045 as merged.
+1. extract every `fn` body by brace matching;
+2. mark a function as dependent if it calls `fixture_bytes` or a function already marked;
+3. repeat to a fixed point;
+4. classify each test.
+
+The property test (256 cases) and the boundary sweep are each one test function. Both read the fixture, so every case inside them depends on it. flyingrobots/echo#1052 must re-derive these counts at #1045's merged commit.
+
+**Encoding assumptions the eleven-field layout changes.** The retained package's outer header is `aa`, a map of ten. Its keys sort by encoded bytes: `schema` at offset 1, `program` at 35, `package_kind` and `budget_ceiling` later. The new `semantic_bound` sorts after `budget_ceiling` and before `semantic_closure`. The embedded target IR also grows by 49 bytes, so every offset that lies after the target IR inside `program`, or after `program`, moves. New offsets, lengths and digests are to be computed by flyingrobots/echo#1052.
+
+| Line          | Test               | Ten-field bytes                                         | Eleven-field bytes                                                              | Reason                                         |
+| ------------- | ------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 38-41         | `ACCEPTED`         | length 10,473, SHA-256 `afd93170…`, digest `a2ae35d3…`  | to be computed by #1052                                                         | new package                                    |
+| 310           | unknown field      | header `aa` to `ab`                                     | header `ab` to `ac`                                                             | one more entry                                 |
+| 309, 312, 316 | unknown field      | splice at 9650 (before `budget_ceiling`); length 10,488 | new offset of `budget_ceiling`; length = new `ACCEPTED` + 15                    | shifted key                                    |
+| 323, 377      | envelope kind      | `1` at 9649                                             | to be computed                                                                  | shifted                                        |
+| 332           | program kind       | `1` at 86                                               | 86, unless the target IR precedes it (to be checked)                            | inside `program`                               |
+| 341           | configuration kind | `1` at 9583                                             | to be computed                                                                  | shifted                                        |
+| 391, 1250     | pure arm           | `read` at 9643                                          | to be computed                                                                  | shifted                                        |
+| 316-346       | Table 32 rows      | four lengths, SHA-256 values and digests                | to be computed                                                                  | new bytes                                      |
+| 619-621       | embedded artifact  | `program` map header `ab` at 46                         | 46 and `ab`, unless the program's top-level field count changes (to be checked) | precedes the target IR                         |
+| 1263-1266     | non-minimal length | `aa` to `b8 0a`                                         | `ab` to `b8 0b`                                                                 | must still encode the true count non-minimally |
+| 1292-1296     | indefinite map     | `aa` to `bf`, append `ff`                               | `ab` to `bf`, append `ff`                                                       | header of eleven                               |
+| 1319-1323     | duplicate key      | `aa` to `ab`; splice bytes 1 to 35 at 35                | `ab` to `ac`; same splice                                                       | `schema` stays first; one more entry           |
+| 1334-1335     | invalid UTF-8 key  | `s` at 2                                                | unchanged                                                                       | `schema` first                                 |
+| 561-563       | `padded_to`        | `ACCEPTED.length`                                       | new `ACCEPTED.length`; formula unchanged                                        | derived                                        |
+
+_Table 65. Hard-coded package encoding in the installation tests at `9b2632e1`. The comments at lines 1263, 1292 and 1319 that say "ten" or "eleventh" must say "eleven" and "twelfth". The comment at line 524 counts invocation fields and is unaffected._
+
+**What must be kept.** Every existing outcome and error-category assertion is kept with its inputs updated:
+
+- `InvalidStructure`, `UnsupportedProgram`, `UnsupportedTargetProfile`, `PackageIdentityMismatch`, `NonCanonical` and `MalformedCanonicalBytes`, with their detail prefixes;
+- the ceiling, recovery and two-host assertions.
+
+**New vector.** The ten-field package, under its own correct pin, must be refused as `InvalidStructure`, not as `PackageIdentityMismatch`.
+
+**Other replacements in the same change:**
+
+- `PACKAGE_FIELDS` grows from ten entries to eleven (`bounded_read.rs:16`);
+- the manifest test `ambyte_node_atom_read_fixture.rs` changes;
+- the lowerer's captured `node-atom-read` target IR is replaced.
 
 | Task                                                    | Blocked by                                                                                                                   |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -2592,9 +2640,9 @@ A new vector, the ten-field package under its own correct pin, must be refused a
 | flyingrobots/amblicit#376                               | flyingrobots/amblicit#359, flyingrobots/echo#1052                                                                            |
 | flyingrobots/amblicit#379                               | the compiler pin task                                                                                                        |
 
-_Table 65. Prerequisite edges under the default. If the owner permits a design-branch pin, flyingrobots/amblicit#364 leaves #1052's list. The graph has no cycle._
+_Table 66. Prerequisite edges under the default. If the owner permits a design-branch pin, flyingrobots/amblicit#364 leaves #1052's list. The graph has no cycle._
 
-**Not ruled, for the owner:** whether Echo's required check may pin a compiler commit that is reachable only from `design/ambyte-language`.
+**Not ruled, for the owner:** whether Echo's required check may pin a compiler commit that is reachable only from `design/ambyte-language`. Rewriting that branch does not change the pinned commit's bytes. It can, however, make the commit unavailable to fetch later. That is a durability risk, not a certain failure.
 
 ## Appendix A. Editorial changes
 

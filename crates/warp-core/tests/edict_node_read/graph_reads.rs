@@ -474,6 +474,58 @@ fn each_closure_bound_accepts_its_exact_value_and_rejects_one_unit_short() {
     );
 }
 
+/// Ruling C011: a graph-read package is of the bounded-read kind, so graph
+/// delivery charges no step per delivered node byte. Only leaf `l1`'s payload
+/// changes (2 bytes, then 34); topology, guide and every other operation stay
+/// fixed. Edge scans are unchanged, and the read-byte and allocation ceilings
+/// still refuse one unit below the run's own use.
+#[test]
+fn graph_read_meter_charges_no_step_per_delivered_byte() {
+    let closure = |l1: Vec<u8>, limits: ReadLimits| {
+        let (frontier, root) = tree(|store| {
+            store.set_node_attachment(
+                node("l1"),
+                Some(AttachmentValue::Atom(AtomPayload {
+                    type_id: kind("text"),
+                    bytes: l1.into(),
+                })),
+            );
+        });
+        run(
+            &frontier,
+            root,
+            &closure_build(7, 6, 5),
+            closure_request(root, boundary_guide(), 7, 2),
+            14,
+            limits,
+        )
+    };
+    let short = closure(b"ab".to_vec(), limits()).unwrap();
+    let long = closure(vec![b'a'; 34], limits()).unwrap();
+    assert_eq!(long.read_bytes, short.read_bytes + 32, "l1 is delivered");
+    assert_eq!(
+        long.steps, short.steps,
+        "steps with a 34-byte l1 ({}) equal steps with a 2-byte l1 ({})",
+        long.steps, short.steps
+    );
+    // root 3 edges, lower 2, upper 2, the two leaves 0; each scanned per type.
+    assert_eq!((short.edge_scans, long.edge_scans), (14, 14));
+    let mut read_bytes = limits();
+    read_bytes.max_read_bytes = long.read_bytes - 1;
+    assert_eq!(
+        closure(vec![b'a'; 34], read_bytes),
+        Err(ReadError::ReadBytesExceeded)
+    );
+    let mut allocation = limits();
+    allocation.evaluation.max_allocated_bytes = long.allocated_bytes - 1;
+    assert_eq!(
+        closure(vec![b'a'; 34], allocation),
+        Err(ReadError::Evaluation(
+            EvaluationError::AllocationBudgetExceeded
+        ))
+    );
+}
+
 #[test]
 fn an_empty_selection_still_pays_for_what_it_inspected() {
     let (frontier, root) = tree(|_| {});

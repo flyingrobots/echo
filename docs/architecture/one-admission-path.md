@@ -74,6 +74,7 @@ The first useful implementation work remains the already approved **Stage A**: p
 - [B9. Acceptance and falsification](#b9-acceptance-and-falsification)
 - [B10. Decisions requested](#b10-decisions-requested)
 - [Reconciliation with the phase-1 bridge design](#reconciliation-with-the-phase-1-bridge-design)
+- [Commit receipt identity (O11)](#commit-receipt-identity-o11)
 - [Appendix A. Editorial changes](#appendix-a-editorial-changes)
 - [Appendix B. Evidence still required](#appendix-b-evidence-still-required)
 - [References](#references)
@@ -807,6 +808,86 @@ The main crates write and decode more than one provenance format: the writer sel
 O1 to O14 are identifiers local to this design. They are not mapped to Echo's numbered ADRs: that archive is closed, and `AGENTS.md` forbids allocating a new number. This design refines the scheduler-owned Action pipeline that it takes as its foundation ([B3](#b3-the-fate-of-each-existing-surface)). [Authored operation effects](authored-operation-effects.md) refines ADR 0023 and ADR 0025, as its head states. No O-decision was decided by either ADR.
 
 This section adds no "superseded in part by" link at the head of this document. It refines the design and supersedes no part of it; a section cannot supersede the document that contains it. The status line at the head points here instead.
+
+## Commit receipt identity (O11)
+
+**Proposed; not ruled.** This section is the contract that flyingrobots/echo#1041 asks for. It is written under the recommended answers of a Decisions Requested packet that the council has not yet ruled on. It refines O11 and changes no adopted decision.
+
+**Code read.** Locators mean `crates/warp-core/src/<file>:<line>` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, found by static reading. No test was run for this section. The oracle is the `crates/ambyte-oracle` crate of `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle).
+
+### Scope
+
+This contract governs one of the four commit sinks of the [route census](#route-census): the Action batch, `commit_scheduler_action_batch_to_state_v1` (`echo_operation.rs:6851`), called from `SchedulerCoordinator::super_tick_inner` (`coordinator.rs:5670`, call at `:5872`). It applies to every program kind that the Action batch admits (Table 20), so it changes nothing for one kind that it does not change for the others.
+
+It does not govern the native commit, the direct operation seam or strand settlement. Leaving them out leaves one fact standing: strand settlement advances a frontier without a tick receipt bound into its commit identity. It computes commit hash v2, which takes no receipt (`settlement.rs:1381-1386`), and advances the frontier tick (`settlement.rs:1418`). This section reports that fact and does not change it.
+
+Crash recovery, durability and visibility are gate G7. This section claims identities for the live host only. It does not claim that an identity it names is the one a reopened host recovers: flyingrobots/echo#1062 records an open question about a Tick that the live host undid returning after a reopen.
+
+### What happens today
+
+When the scheduler admits a non-empty Action batch for a head, the following happens whatever the patch holds. An Action batch whose candidates are all obstructed or in conflict has an empty patch, because only `Applied` decisions contribute operations (`echo_operation.rs:7044-7052`, `:7159-7181`). That empty patch is committed, not dropped or refused:
+
+| Quantity                        | What the code does                                                                                                                                                                                                                       | Locator                                                                 |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Application state root          | The patch is applied; with no operations the recomputed root equals the root before                                                                                                                                                      | `echo_operation.rs:7062-7065`                                           |
+| Parent (causal commit) identity | A new commit identity is hashed from the root, the previous snapshot's hash as parent, the patch digest and the tick receipt (commit hash v3, because the receipt binds the commit); it becomes the frontier's last snapshot             | `echo_operation.rs:7066-7078`, `:7138`; `snapshot.rs:803-820`           |
+| Frontier position               | The frontier tick advances by one; at its maximum the pass fails with `FrontierTickOverflow` and is undone, never wrapped                                                                                                                | `coordinator.rs:6022-6024`; `worldline_state.rs:1056-1059`              |
+| Tick sequence                   | The global tick advances once per scheduler pass, even a pass in which no head commits; at its maximum the pass fails with `GlobalTickOverflow`                                                                                          | `coordinator.rs:5700-5708`, `:6083`                                     |
+| Receipt and provenance          | A `TickReceipt` with one entry per candidate, a provenance entry carrying that receipt, and per-candidate outcomes; a committed Action's receipt binds the evaluation basis, the commit identity, both ticks and the tick receipt digest | `echo_operation.rs:7041-7042`, `:7520-7593`; `coordinator.rs:5988-6004` |
+
+_Table 22. What an Action batch commit does today, with and without effects._
+
+A batch with no admitted work commits nothing for that head (`coordinator.rs:5757-5759`). The live host writes one `SchedulerTick` WAL transaction for the Tick's correlations (`trusted_runtime_host.rs:2138-2260`; `causal_wal.rs:324`); its durability is G7's subject.
+
+### The rule
+
+A **commit** is a Tick in which the Action batch decides at least one admitted candidate and its settlement unit is not aborted under O10. Every commit is receipt-bearing and advances the parent, with effects or without. The table states the rule for each quantity.
+
+| Quantity                        | Commit with effects                                                                    | Commit without effects (empty patch)                                                   |
+| ------------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Application state root          | The root after applying the committed patch                                            | Unchanged: equal to the root before                                                    |
+| Parent (causal commit) identity | A new commit identity; its parent is the previous commit identity                      | A new commit identity; its parent is the previous commit identity                      |
+| Frontier position               | Advances by exactly one                                                                | Advances by exactly one                                                                |
+| Tick sequence                   | The commit carries the global tick of its scheduler pass                               | The commit carries the global tick of its scheduler pass                               |
+| Receipt                         | One tick receipt, bound into the commit identity, with one entry per decided candidate | One tick receipt, bound into the commit identity, with one entry per decided candidate |
+
+_Table 23. The proposed rule. The rows for a commit with effects and without differ only in the state root._
+
+Further rules:
+
+1. **No wrap.** The parent identity and the frontier position never wrap or saturate. When either cannot advance, the Tick commits nothing, every candidate that would have committed stays pending, and the state, parent and frontier are unchanged. Echo meets this today by failing the pass and undoing it (`coordinator.rs:6022-6024`); the oracle aborts the settlement instead ([`harness.rs:381-392`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness.rs#L381-L392)). Both leave the candidates pending.
+2. **Aborted unit.** A Tick whose settlement unit O10 aborts is not a commit: the state, parent and frontier are unchanged, as the oracle test `a_violation_aborts_the_whole_settlement` checks. How the violating intent's terminal refusal is recorded without a commit belongs to O13 (flyingrobots/echo#1042).
+3. **No committed candidate.** A Tick in which every decided candidate is refused, obstructed or in conflict is still a commit with an empty patch (Table 22 is today's behaviour). This differs from the oracle, which advances the parent only when at least one candidate commits ([`harness.rs:384`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness.rs#L384)). The difference does not reach the W9 witness, which runs one intent that commits, but a multi-tick conformance vector would see it.
+4. **A read-only success.** A `BoundedRead`, or an `EffectProgram` that proposes nothing, that succeeds is `Committed`: its receipt records its observation (value, reads, charge) and its digest, and the commit follows Table 23's right-hand column.
+
+### Identity of repeated identical results
+
+Two read-only successes with identical observations have distinct receipt identities because the one current receipt binds, for each committed candidate:
+
+- the evaluation basis it named, which includes the commit identity, frontier tick and state root of its parent (`echo_operation.rs:3138-3145`); and
+- the commit coordinate it settled in: the new commit identity, the frontier tick after, the global tick and the tick receipt digest.
+
+The current committed-Action receipt digest already binds all of these (`echo_operation.rs:7520-7593`). The parent advances on every commit, so a second commit always has a different parent and a different commit identity. Within one Tick, two candidates with identical invocation bytes cannot both be decided: ingress identity is content-addressed (`head_inbox.rs:957-975`), and the batch refuses duplicate ingress (`echo_operation.rs:6867-6872`). Two different invocations differ in invocation identity, which the receipt binds.
+
+The contract therefore needs no new field in the fixed-operation receipt, and no change to fixed-operation receipt bytes. If the task that changes the receipt format (G5, under C002's one-current-encoding ruling) moves these bindings, it must keep all of them for every kind at once; the G2 golden receipts are then updated in place at that gate, as the [version policy section](#how-this-design-reads-under-echos-version-policy) states. This section depends on no particular digest version; flyingrobots/echo#1064 records the coexisting digest formats 2 to 4 in `receipt.rs` as debt.
+
+### Staleness after a commit
+
+After any commit, with effects or without, the parent an intent named is no longer the current parent:
+
+- An `EffectProgram` or `BoundedRead` intent that names the old parent is refused `RefusedStale` (exact basis, O4). It is never rebased. The oracle test [`commit_without_effects_advances_the_parent`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/tests/review/gaps.rs#L51-L71) checks this for a commit without effects: the parent advances from 0 to 1, the state is unchanged, and a later intent naming parent 0 is `RefusedStale`. The test was added at `3ea0f74d203b3a145b15a1312070dd8a50ef81ef` and is unchanged at the pinned head.
+- A `FixedOperation` Action keeps dependency-scoped validity under O4 (flyingrobots/echo#837): when its named basis is behind, the scheduler corroborates its origin against the slots written since (`coordinator.rs:5831-5847`; `echo_operation.rs:4387-4393`). A commit without effects writes no slot, so it does not by itself make a fixed Action fail.
+
+Advancing the parent on read-only commits makes more exact-basis intents stale than keeping it would. That is the cost O11 accepted.
+
+### Witnesses
+
+The implementation task (flyingrobots/echo#1047) can start from these failing tests, each through `TrustedRuntimeHost::tick_once`:
+
+1. A `BoundedRead` Action that succeeds: the state root after equals the root before; the commit identity differs from the previous one and names it as parent; the frontier tick is one higher; the receipt is `Committed` and records the observation digest.
+2. The same invocation resubmitted against the new parent, with an identical observation: its receipt identity differs from the first.
+3. A second `BoundedRead` Action naming the first one's parent, decided after the first commits: `RefusedStale`, with no evaluation observation (Table 11).
+4. A fixed-only batch: its receipt bytes equal the G2 golden bytes, so this contract changed none of them.
 
 ## Appendix A. Editorial changes
 

@@ -98,6 +98,20 @@ The section [The scalar semantic budget (O7)](one-admission-path.md#the-scalar-s
 
 Not ruled: whether `EffectProgram` inputs must carry `B` (C002's open item 1). Reported for the owner: the retained package is not admissible until the compiler re-emits it with a sufficient step ceiling (flyingrobots/echo#1052, flyingrobots/amblicit#359), and the pilot's admitted-path test is a refusal test until then.
 
+## Validation outcome matrix
+
+The section [Validation outcome matrix](one-admission-path.md#validation-outcome-matrix) of the design is ruling C007 of 2026-11-30, for flyingrobots/echo#1038. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It turns adopted O2 into a per-code matrix and changes no adopted decision:
+
+- **M1:** a bounded enumeration with stated exclusions: 13 enums and 119 variants on the Action path at Echo `19e34593`, one row each, checked by variant name. Tick and host-loop errors are grouped as propagated, reconciled, not produced, or outside the pass, with a payload-to-class rule.
+- **M2:** four classes, assigned by cause: language semantics, host obstruction, invariant failure and infrastructure interruption. A failure of Echo's own checks and a semantic charge over its meter are never infrastructure.
+- **M3:** fixed-operation precondition results are tagged fixed-operation semantics (language class), with no Ambyte analogue; projection errors that mean an admission guarantee failed are invariant failures.
+- **M4:** classification is by cause and path condition. Three codes span several classes; causes classed as invariant failures move to O10.
+- **M5:** a static admission refusal is terminal once its record is durable, and not before. A later installation does not revive a refused submission.
+- **M6:** a failed observation keeps `Failed` as its primary disposition; the coverage result is host evidence outside the observation and its digest; O10 applies first.
+- **M7:** as C005: an operational limit reached during evaluation is a void attempt, recurring or not; a semantic charge over its meter or bound is a violation; a static requirement is an admission refusal.
+
+Not ruled, or reported for the owner: the fourth class as a refinement of O2; the changes to current `FixedOperation` behaviour; that no requirement to wait for a later installation was found, which is not proof that none exists; that the other answer to M6 would change the specification's settlement order; C002's open items 1 and 3; how key deferral meets fixed footprint conflict in a mixed batch; and section B4's sentence that conflicts with C001.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

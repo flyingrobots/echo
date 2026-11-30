@@ -1270,3 +1270,73 @@ fn non_minimal_outer_map_length_is_non_canonical_as_ruled() {
         EchoOperationArtifactErrorKindV1::NonCanonical
     );
 }
+
+/// Admits `vector` under its own pin and returns the artifact refusal's kind
+/// and detail; the detail starts with the outer decoder's category label.
+fn outer_refusal(vector: Vec<u8>) -> (EchoOperationArtifactErrorKindV1, String) {
+    let pinned = supported(&vector);
+    let error = host()
+        .admit_echo_operation_package(&pinned, vector)
+        .expect_err("the outer bytes are refused");
+    let artifact = error.artifact().expect("an artifact refusal");
+    (artifact.kind(), artifact.detail().to_owned())
+}
+
+// C006 Table 30, as amended: only the outer decoder's `NonCanonical`
+// category maps to `NonCanonical`; every other category maps to
+// `MalformedCanonicalBytes`. One witness per category a small edit of the
+// fixture can produce.
+
+#[test]
+fn indefinite_length_outer_map_is_malformed_as_ruled() {
+    // `aa` (definite map of ten) becomes `bf` (indefinite map), terminated by
+    // `ff`: well-formed CBOR outside the canonical profile, which the decoder
+    // reports as `UnsupportedCbor`.
+    let mut vector = edit(fixture_bytes(), 0, &[0xaa], &[0xbf]);
+    vector.push(0xff);
+    let (kind, detail) = outer_refusal(vector);
+    assert_eq!(
+        kind,
+        EchoOperationArtifactErrorKindV1::MalformedCanonicalBytes
+    );
+    assert!(detail.starts_with("unsupported-cbor"), "{detail}");
+}
+
+#[test]
+fn trailing_outer_byte_is_malformed_as_ruled() {
+    let mut vector = fixture_bytes();
+    vector.push(0x00);
+    let (kind, detail) = outer_refusal(vector);
+    assert_eq!(
+        kind,
+        EchoOperationArtifactErrorKindV1::MalformedCanonicalBytes
+    );
+    assert!(detail.starts_with("trailing-data"), "{detail}");
+}
+
+#[test]
+fn duplicate_outer_key_is_malformed_as_ruled() {
+    // An eleventh entry repeating `"schema": "echo.operation-package/v1"`
+    // (bytes 1 to 34) right after the first.
+    let fixture = fixture_bytes();
+    let mut vector = edit(fixture.clone(), 0, &[0xaa], &[0xab]);
+    vector.splice(35..35, fixture[1..35].iter().copied());
+    let (kind, detail) = outer_refusal(vector);
+    assert_eq!(
+        kind,
+        EchoOperationArtifactErrorKindV1::MalformedCanonicalBytes
+    );
+    assert!(detail.starts_with("duplicate-map-key"), "{detail}");
+}
+
+#[test]
+fn invalid_utf8_outer_key_is_malformed_as_ruled() {
+    // The first byte of the key text `schema` (offset 2) becomes `ff`.
+    let vector = edit(fixture_bytes(), 2, b"s", &[0xff]);
+    let (kind, detail) = outer_refusal(vector);
+    assert_eq!(
+        kind,
+        EchoOperationArtifactErrorKindV1::MalformedCanonicalBytes
+    );
+    assert!(detail.starts_with("invalid-utf8"), "{detail}");
+}

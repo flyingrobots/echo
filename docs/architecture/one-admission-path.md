@@ -1310,16 +1310,21 @@ Installation must follow these rules. Since flyingrobots/echo#1045, package admi
 
 7. **No admitted run reaches a guard.** See [Internal limits](#internal-limits).
 
-| Read decoder result                                                                              | Installation error kind   |
-| ------------------------------------------------------------------------------------------------ | ------------------------- |
-| `InvalidArtifact` (from `exact_fields` and other structure checks, `edict_pure/values.rs:64-70`) | `InvalidStructure`        |
-| `UnsupportedProgram` (from `require_text`, `edict_pure/values.rs:72-78`)                         | `UnsupportedProgram`      |
-| `PackageTooLarge`                                                                                | `InvalidStructure`        |
-| Malformed outer package bytes that do not decode as CBOR (truncation and the like)               | `MalformedCanonicalBytes` |
-| Well-formed outer package bytes that are not canonical (for example a non-minimal length)        | `NonCanonical`            |
-| Decode failure of an embedded artifact (reported by the read decoder as `InvalidArtifact`)       | `InvalidStructure`        |
+| Read decoder result                                                                                                                           | Installation error kind   |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `InvalidArtifact` (from `exact_fields` and other structure checks, `edict_pure/values.rs:64-70`)                                              | `InvalidStructure`        |
+| `UnsupportedProgram` (from `require_text`, `edict_pure/values.rs:72-78`)                                                                      | `UnsupportedProgram`      |
+| `PackageTooLarge`                                                                                                                             | `InvalidStructure`        |
+| Outer decoder category `NonCanonical`: a supported value decodes but does not reproduce the supplied bytes (for example a non-minimal length) | `NonCanonical`            |
+| Every other outer decoder category (see the note below the table)                                                                             | `MalformedCanonicalBytes` |
+| Decode failure of an embedded artifact (reported by the read decoder as `InvalidArtifact`)                                                    | `InvalidStructure`        |
 
-_Table 30. Error mapping at installation. The two outer-decode rows are the shared mapping every package kind uses, because the outer bytes are decoded before their kind is known (`echo_operation.rs:2317` through `canonical_error`, `:8474-8481`). The ruling's original single row, "canonical CBOR decode failure of the outer package bytes: `MalformedCanonicalBytes`", was amended during the first implementation (flyingrobots/echo#1045) to keep that shared, finer distinction; see the decision record._
+_Table 30. Error mapping at installation. The two outer-decode rows are the shared mapping every package kind uses, because the outer bytes are decoded before their kind is known (`echo_operation.rs:2317`, through `canonical_error` at `:8474-8481`, which maps only the decoder's `NonCanonical` category to `NonCanonical`). The ruling's original single row, "canonical CBOR decode failure of the outer package bytes: `MalformedCanonicalBytes`", was amended during the first implementation (flyingrobots/echo#1045); see the decision record._
+
+The outer decoder's categories (`CanonicalValueErrorKind`, `echo-edict-canonical/src/lib.rs:52-71`) and what installation returns for each:
+
+- `NonCanonical`: `NonCanonical`.
+- `UnexpectedEof` (truncated bytes), `TrailingData`, `UnsupportedCbor` (for example an indefinite length, which is well-formed CBOR outside the canonical profile), `DuplicateMapKey`, `InvalidUtf8`, `UnsupportedValue` (including the decoded-node budget), `NestingLimitExceeded`, and `InvalidInteger` (which only the encoder reports): `MalformedCanonicalBytes`.
 
 **The bound `U` replaces this layout.** flyingrobots/echo#1051 and flyingrobots/echo#1052 add a compiler bound to the package as a new top-level field of this map; [ruling C008](#the-bound-u-computation-and-carriage) names it `semantic_bound` and fixes its encoding, which makes Table 29 eleven fields. Under the [version policy](#how-this-design-reads-under-echos-version-policy) that change replaces the ten-field layout. From then on the decoder must refuse a package without the field, and the retained fixture, the standalone decoder and the vectors below are regenerated in the same change. No decoder keeps both layouts.
 

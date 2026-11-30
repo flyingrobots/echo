@@ -31,9 +31,12 @@
   an admitted installation therefore recovers under the same code, at about
   twice the cost of admission. A bounded-read host policy names at most
   `MAX_SUPPORTED_TARGET_PROFILES` (256) target identities; its constructor
-  and decoder refuse more. Ruling C006's error-mapping table is amended: a
-  well-formed but non-canonical outer encoding is `NonCanonical`, as for every
-  package kind, and malformed outer bytes stay `MalformedCanonicalBytes`.
+  and decoder refuse more. Ruling C006's error-mapping table is amended to the
+  mapping every package kind shares: the outer decoder's `NonCanonical`
+  category (a value that does not reproduce its bytes, such as a non-minimal
+  length) is `NonCanonical`, and every other outer decoder category,
+  including truncation, indefinite lengths, duplicate keys and resource
+  limits, is `MalformedCanonicalBytes`.
 - Ruling C009 (#1077): how a bounded read's grant represents the read
   capability and an authorized read aperture, as the section "The bounded-read
   grant: read capability and authorized aperture" of

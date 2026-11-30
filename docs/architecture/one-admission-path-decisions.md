@@ -60,6 +60,44 @@ The section [Reconciliation with the phase-1 bridge design](one-admission-path.m
 
 Not ruled, waiting for the owner: whether the Ambyte effect profile is the admission contract for every `EdictEffect` input that flyingrobots/echo#1027 admits (R2 and R3 apply to every effect program only if it is); approval of flyingrobots/echo#1027 itself; and whether fixed operations retire.
 
+## Commit receipt identity
+
+The section [Commit receipt identity (O11)](one-admission-path.md#commit-receipt-identity-o11) of the design is ruling C003 of 2026-11-30, for flyingrobots/echo#1041. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It refines O11 and changes no adopted decision:
+
+- **I1:** every commit, including one whose committed proposals have no effects, carries a tick receipt bound into its commit identity and advances the parent and the frontier.
+- **I2:** an Action batch Tick with no committed candidate is not a commit: the parent and frontier are unchanged. Echo today commits an all-refused Tick; that diverges from the specification's L4.
+- **I3:** outcomes in successive commits are told apart by the receipt's existing bindings; occurrences within one commit by the decision coordinate, which committed outcomes also carry.
+- **I4:** after a commit, an exact-basis intent naming the old parent is refused stale; fixed operations keep O4's dependency-scoped validity.
+- **I5:** a terminal refusal in a Tick that is not a commit is recorded with the parent and frontier unchanged, attributable to the attempt that decided it, and never reconsidered; its encoding is left to the implementing task and G7.
+- **I6:** the rule applies to every Action batch Tick on a head, fixed operations included, because one batch can mix kinds.
+
+Reported for the owner: I6 stops an all-refused fixed-operation Tick from advancing the parent; Section 6.2 of the Ambyte specification records "no outcome" for an aborted settlement while refusing the violating intent terminally; strand settlement advances a frontier with no receipt bound into its commit identity.
+
+## Settlement unit
+
+The section [B6a. The settlement unit and its commit point (O13)](one-admission-path.md#b6a-the-settlement-unit-and-its-commit-point-o13) of the design is ruling C004 of 2026-11-30, for flyingrobots/echo#1042. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It refines O10 and O13 and changes no adopted decision:
+
+- **S1:** the atomic settlement unit is one head's Action batch in one scheduler pass. Nothing is claimed across heads; heads that share a worldline are not independent, and a later head's unit is built on an earlier head's successor. A filesystem WAL keeps refusing a pass that would write more than one Tick transaction.
+- **S2:** the sync of the unit's commit marker is the event that makes it durable, in the live host or when a reopening host's lease syncs it. Where the live host rolled back and returned an error, that does not establish absence from durable history.
+- **S3:** claimed now: the fault-free path with recovery after reconstructing the host in the same process, in-process rollback for errors the host catches before the marker is written, and the live half of a failed marker sync. Recovery immediately after a fault, crash survival, reader isolation and the coordinator-error path wait for gate G7.
+- **S4:** O10's affected settlement unit is the S1 unit. An abort is a disposition of that unit, recorded durably without an application commit and without advancing the parent or the frontier position.
+
+Not ruled: what the error from `tick_once` means to a caller where the live host and a reopened log disagree, and what a reopened host shows for those Actions (flyingrobots/echo#1062, the owner's); C002's open items. S4 relies on C003; recording a refusal without a commit is flyingrobots/echo#1065.
+
+## Scalar semantic budget
+
+The section [The scalar semantic budget (O7)](one-admission-path.md#the-scalar-semantic-budget-o7) of the design is ruling C005 of 2026-11-30, for flyingrobots/echo#1040. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It refines O7 and changes no adopted decision:
+
+- **B1:** `B` is the invocation field `semantic_budget = {tariff, units: u64}`, required under the Ambyte profile and refused under every other; the installed package's trusted metadata decides the profile.
+- **B2:** the tariff comes from the package. Echo supports `ambyte-tariff/2` alone; support and equality are separate checks, and no budget is converted between tariffs.
+- **B3:** `U` is computed with checked `u64` arithmetic; malformed input, `SemanticBoundUnavailable { Overflow | MissingPrice }`, `UnsupportedTariff`, `TariffMismatch`, `SemanticBudgetExceeded` and `OperationalRequirementExceeded` are distinct from the vector `BudgetExceeded`. Reported precedence belongs to flyingrobots/echo#1038.
+- **B4:** a charge above `U` or semantic-meter overflow is a violation under O10; `U > B` and other static refusals are admission refusals; an internal resource-limit interruption is a void attempt whether or not it recurs. No declared ceiling, vector budget or internal counter is `B`, `U` or the charge.
+- **B5:** until the package carries `U`, admission uses a labelled `U_reference` derived from the validated package under `ambyte-tariff/2`; the package's `U` replaces it.
+- **B6:** recovery verifies every duplicated budget and tariff value by equality, then `U ≤ B`, without renewed admission.
+- **B7:** no deterministic internal guard may be reachable by an admitted run. Admission refuses without a proved operational bound; the retained package is refused (`1 + 1,048,576 > 1,048,576`).
+
+Not ruled: whether `EffectProgram` inputs must carry `B` (C002's open item 1). Reported for the owner: the retained package is not admissible until the compiler re-emits it with a sufficient step ceiling (flyingrobots/echo#1052, flyingrobots/amblicit#359), and the pilot's admitted-path test is a refusal test until then.
+
 ## Bounded-read program variant
 
 The section [Bounded-read program variant](one-admission-path.md#bounded-read-program-variant) of the design is ruling C006 of 2026-11-30, for flyingrobots/echo#1039. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It refines O6 and changes no adopted decision:

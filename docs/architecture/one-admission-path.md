@@ -69,11 +69,13 @@ The first useful implementation work remains the already approved **Stage A**: p
 - [B4. A gated migration](#b4-a-gated-migration)
 - [B5. Receipts, evidence, and replay](#b5-receipts-evidence-and-replay)
 - [B6. Keys, footprints, capacity, and determinism](#b6-keys-footprints-capacity-and-determinism)
+- [B6a. The settlement unit and its commit point (O13)](#b6a-the-settlement-unit-and-its-commit-point-o13)
 - [B7. Native rules](#b7-native-rules)
 - [B8. Risks and limits](#b8-risks-and-limits)
 - [B9. Acceptance and falsification](#b9-acceptance-and-falsification)
 - [B10. Decisions requested](#b10-decisions-requested)
 - [Reconciliation with the phase-1 bridge design](#reconciliation-with-the-phase-1-bridge-design)
+- [Commit receipt identity (O11)](#commit-receipt-identity-o11)
 - [The scalar semantic budget (O7)](#the-scalar-semantic-budget-o7)
 - [Appendix A. Editorial changes](#appendix-a-editorial-changes)
 - [Appendix B. Evidence still required](#appendix-b-evidence-still-required)
@@ -603,6 +605,126 @@ For complete admitted executions, decisions should be functions of the frozen in
 
 Infrastructure availability remains a distinct input to whether an attempt completes at all. A timeout does not furnish an alternative authoritative observation. The design must record or retry void attempts according to the chosen host policy without turning nondeterministic resource pressure into semantic disagreement.
 
+## B6a. The settlement unit and its commit point (O13)
+
+**Ruled 2026-11-30 (C004).** This section is ruling C004, for flyingrobots/echo#1042: decisions S1 to S4 as written in the second-round packet. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It refines O10 and O13 and changes no adopted decision. See the [decision record](one-admission-path-decisions.md#settlement-unit).
+
+Not ruled here:
+
+- What the error returned by `tick_once` means to a caller in rows U and S of Table 17a, where the live host and a reopened log can disagree, and what a reopened host shows for those Actions. This is the owner's, under flyingrobots/echo#1062.
+- The open items of ruling C002: whether the Ambyte effect profile is the admission contract for every `EdictEffect` input, approval of flyingrobots/echo#1027, and whether fixed operations retire.
+- S4 relies on ruling C003 (flyingrobots/echo#1041): a Tick in which no candidate commits does not advance the parent or the frontier position. Recording a refusal without a commit is implemented by flyingrobots/echo#1065.
+
+Every locator in this section means `crates/warp-core/src/<file>:<line>` at Echo commit `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, unless it names a test file. The source under `crates/warp-core/src` at that commit is identical to the Route census commit `ecde3487173d215d096a5a6a4addef45becdbe53`: `git diff --stat ecde3487173d215d096a5a6a4addef45becdbe53 19e34593ed92be7fa07ba5ae9bfa1dda424e53ec -- crates/warp-core/src` prints nothing. The behaviour described is that of `TrustedRuntimeHost::tick_once` with the `trusted_runtime` feature. Statements marked "not traced" were not read on the path they concern. Each durability statement gives separately (i) the live host's state, (ii) what the log holds, and (iii) what a host that reopens the log recovers.
+
+### The unit
+
+The **settlement unit** is one head's Action batch in one scheduler pass: the candidates that the coordinator admitted for one `WriterHeadKey` in one call of `super_tick_with_echo_operation_actions_v1`, settled by one call of `commit_scheduler_action_batch_to_state_v1`. When the unit commits, it produces one patch, one tick receipt and one provenance entry. It produces one `SchedulerTick` WAL transaction only when the host has a WAL and the unit's admitted envelopes carry ticketed ingress: a commit with no ticketed ingress gets no receipt correlation (`coordinator.rs:4320-4328`) and so no WAL record in that pass (`trusted_runtime_host.rs:2165-2166`). Whether the host admits such work to a head is not traced.
+
+What one pass settles across heads today:
+
+- Each head's admitted batch holds either Action candidates or other work, never both (`head_inbox.rs:1193-1218`, called at `coordinator.rs:5746`; the classification is stated at `coordinator.rs:5769-5772`).
+- In process, a pass is all-or-nothing across heads when the coordinator returns an error: it takes one checkpoint of every runnable head and its provenance (`coordinator.rs:5731-5735`), and an error on any head restores all of them and records a head or runtime fault (`coordinator.rs:6054-6068`). When the host undoes a completed pass, `undo_host_tick_v1` restores the whole pass (`trusted_runtime_host.rs:2379-2387`).
+- The host groups the pass's WAL records by commit (`trusted_runtime_host.rs:2221-2234`). On a filesystem WAL, a pass with more than one group is refused before any Tick transaction write and undone (`FilesystemAtomicBatchUnsupported`, `trusted_runtime_host.rs:2237-2250`). Writes made earlier, such as submission acceptances, stay in the log. The test `filesystem_runtime_wal_ack_multi_head_tick_rejects_before_partial_filesystem_append` (`tests/trusted_runtime_host_loop_tests.rs:1856`) drives two ticketed submissions on two worldlines, expects this error, and reads the live log read-only; it does not reopen a host. On an in-memory WAL, each group is its own transaction (`trusted_runtime_host.rs:2256-2281`), and an error rewinds the log to a mark taken before the first (`:2255`, `:2287-2295`).
+
+Heads are not independent state domains. A worldline owns one frontier state, and several writer heads may target it, running serially in `(worldline_id, head_id)` order (`head.rs:9-12`; `head_inbox.rs:1187-1188`). Read on the code for two heads on one worldline in one pass: the checkpoint holds that worldline's frontier once (`coordinator.rs:1655-1664`). The second head resolves its frontier basis inside its own iteration (`coordinator.rs:5811`), reads the shared frontier state (`:5819-5823`) and takes its parents from the worldline's provenance tip (`:5767`), all after the first head's patch was applied and its frontier tick advanced (`:6004`, `:6026`). The second head's candidates are therefore prepared against the first head's successor, and its commit's parent is the first head's commit. The two commits have different commit hashes, so on a filesystem WAL with ticketed ingress on both, the pass makes two groups and is refused. No test of this case was found; this is a source trace.
+
+Assumption: no consumer requires cross-head atomicity. This is a scope assumption, not a demonstrated property.
+
+The contract:
+
+1. The unit is per head. The contract claims no atomicity across heads, in process or durably. Today's in-process behaviour, which undoes every head in the pass on one head's error, is permitted and is not a claim.
+2. A per-head contract promises neither independent progress of heads nor that another head cannot change the parent of a head that shares its worldline. A unit's parent is the worldline's state when that head's turn in the pass begins.
+3. A pass that would write more than one `SchedulerTick` transaction to a filesystem WAL keeps failing with `FilesystemAtomicBatchUnsupported` before any Tick transaction write. Cross-head atomicity needs its own decision and a commit protocol that does not exist (flyingrobots/echo#819).
+4. The contract governs only the Action batch sink of the [Route census](#route-census). The native commit, the direct operation seam and strand settlement are outside it. When a pass also commits native work on another head, that commit is a separate unit, and this contract says nothing about its atomicity or durability.
+
+### Order and commit point
+
+For one unit on a host with a filesystem WAL, the steps run in this order. The numbers are referred to below.
+
+1. **Admission staging.** The host stages the pending Actions (`trusted_runtime_host.rs:2141-2152`).
+2. **Checkpoint and freeze.** The coordinator checkpoints the heads and provenance (`coordinator.rs:5731-5735`) and admits the head's batch (`:5746`).
+3. **Patch construction.** Candidates are prepared against the frontier (`coordinator.rs:5797-5858`); the batch is decided and its patch built (`echo_operation.rs:6851-7061`). Every fallible step of the commit precedes the application (`echo_operation.rs:7056-7057`).
+4. **State application.** The patch is applied to the live frontier state, with an undo journal (`echo_operation.rs:7062`).
+5. **Receipt into provenance.** The provenance entry with its tick receipt is appended (`coordinator.rs:6004`), the frontier tick advances (`:6026`), and the receipt correlations are recorded (`:6030`). From here the runtime's outcome surface reports the submission as decided (`coordinator.rs:2447-2458`).
+6. **WAL record construction.** The host builds and groups the records (`trusted_runtime_host.rs:2165-2234`) and applies the multi-group refusal (`:2237-2250`). The WAL adapter's own refusals (`StorageFailed`, `UncertainWriterPrefix`, `apply_frames`) also come before storage (`trusted_runtime_host.rs:3821`, `:3847-3855`, `:3860`).
+7. **Commit point: the unit's commit marker is synced.** The store writes the transaction's frames (`causal_wal.rs:6170-6172`), then its commit marker, syncs the segment file and returns `Ok` (`causal_wal.rs:6231-6236`, `:8248-8250`), and the adapter returns `Ok` (`trusted_runtime_host.rs:3862`, `:3877`; for a batch, `:3661-3664`).
+8. **Outcome delivery.** The host removes the Actions from its pending and admitted maps and stores their outcomes (`trusted_runtime_host.rs:2311-2318`); `tick_once` returns `Ok` (`:2320`).
+
+Rules for this order:
+
+- The sync of the unit's commit marker is the event that makes the unit durable. It is not an outcome on which the live host and a reopened host always agree. The sync can happen in the live host at step 7, or later, when a host that reopens the log takes the writer lease and syncs the complete records it finds (`trusted_runtime_host.rs:2710`, `causal_wal.rs:6099-6103`; row U of Table 17a).
+- Before the marker is synced, the unit is not durable, even though steps 4 and 5 have changed the live state and provenance. The live host learns of a sync at step 7 from an `Ok` return from the store, or after a store error from reconciliation (row R). In row R, `tick_once` returns `Ok` although the store returned an error; the store's result and `tick_once`'s result are different layers.
+- An error that the host catches in steps 1 and 6 restores the host: on an admission-staging error the host rolls back the staging and the admitted-Action map (`trusted_runtime_host.rs:2145-2151`); on a step 6 error it calls `undo_host_tick_v1` and restores the admitted-Action map (`:2174-2180`, `:2205-2211`, `:2239-2245`). An error returned by the coordinator in steps 2 to 5 is different: the coordinator restores its runtime and provenance (`coordinator.rs:6054-6068`), but `tick_once` returns it by `?` (`trusted_runtime_host.rs:2153-2160`) without rolling back the host's admission staging or restoring its admitted-Action map. The host's state after that path is not traced (row V).
+- No outcome of the unit is delivered at step 8 before step 7 succeeds or reconciliation finds the receipt.
+- `tick_once` takes `&mut self` (`trusted_runtime_host.rs:2138`), so no caller of the same host can call it between steps 4 and 8. Whether another holder of the runtime, such as a consumer of `TrustedRuntimeHost::into_parts`, can read the state between those steps is not traced. Reader isolation is not claimed (gate G7).
+- On an in-memory WAL, step 7 returning `Ok` is the in-process commit point and no durability is claimed. Without a WAL, no step is a durable commit point and no durability is claimed.
+
+### A WAL write error
+
+The table gives, for each fault point, (i), (ii) and (iii) separately. Column (iii) is never inferred from column (i). In every row where step 7 returns an error, `tick_once` first asks the WAL whether the Tick committed anyway (`recover_filesystem_tick_commit_after_error`, `trusted_runtime_host.rs:2284`, `:3397-3415`). If it answers yes, the host keeps the Tick (`:2285`); if no, it undoes the Tick (`:2297-2307`).
+
+| Fault point                                                                                                                                        | (i) Live host                                                                                                                                                                                                                                                                                           | (ii) Log on disk                                                                                   | (iii) Host that reopens the log                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P. Error in step 6, before any Tick transaction write                                                                                              | Undone (`trusted_runtime_host.rs:2174`, `:2205`, `:2239`, `:2297`); error returned; Actions pending                                                                                                                                                                                                     | No Tick transaction for this pass; earlier records stay                                            | No Tick transaction for this pass. No test reopens after this fault                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| T. Frames may be written, no marker (fault `AppendFrame` or `FlushCommit`)                                                                         | Undone; error returned. `compiler_cas_tick_wal_failure_restores_exact_runtime_and_provenance` (`tests/edict_projected_cas_tests.rs:291`) checks the live state for both faults                                                                                                                          | Possibly frames of this transaction; no marker                                                     | Writable recovery truncates frames after the last marker (`causal_wal.rs:9132-9141`). `scheduler_wal_failure_rolls_back_and_requeues_action` (`tests/executable_operation_pipeline_tests.rs:4391`) injects `AppendFrame` on an Action Tick (`:4423-4427`), checks the live rollback (`:4444`), retries the Tick successfully (`:4455`), then drops the host and reconstructs one on the same log in the same process (`:4476-4489`). It shows recovery after a failed attempt followed by a successful retry; no test reopens immediately after the fault |
+| U. Marker written, its sync fails (fault `CommitMarkerSync`, `causal_wal.rs:6211-6229`)                                                            | Undone: reconciliation is refused after a failed commit sync (`trusted_runtime_host.rs:3331-3336`); error returned; later writes fail with `StorageFailed`. `compiler_cas_tick_whose_commit_sync_failed_is_not_visible` (`tests/edict_projected_cas_tests.rs:371`) checks this live and does not reopen | The complete marker, written and not known to be durable (`causal_wal.rs:6246-6247`, `:6401-6409`) | If the bytes survive until reopening, the new writer's lease syncs them (`trusted_runtime_host.rs:2710`, `causal_wal.rs:6099-6103`) and recovery accepts the commit, so the Tick is committed history. If a machine crash loses them, it is absent. Which happens is not traced. No test                                                                                                                                                                                                                                                                  |
+| R. Marker synced, then an error; reconciliation finds the receipt (fault `CommitMarkerSynced`, `causal_wal.rs:6268-6275`, compiled only for tests) | Kept: outcomes delivered (`trusted_runtime_host.rs:2284-2285`, `:2311-2318`); `tick_once` returns `Ok`. No test drives a Tick into this fault                                                                                                                                                           | The transaction, synced                                                                            | Committed history, by the source path. No test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| S. Marker synced, then an error; reconciliation answers no (`trusted_runtime_host.rs:3404`, `:3407`, `:3410-3414`)                                 | Undone (`:2297`); error returned                                                                                                                                                                                                                                                                        | The transaction, synced                                                                            | Committed history by the source path, which contradicts the live host. What the reopened host shows for the Actions is not traced. No test exercises this combination                                                                                                                                                                                                                                                                                                                                                                                     |
+| V. Coordinator error (`trusted_runtime_host.rs:2153-2160`, returned by `?`)                                                                        | The coordinator restored every head and recorded a fault (`coordinator.rs:6054-6068`); the host's staging rollback and admitted-map restore do not run. The resulting host state is not traced                                                                                                          | No Tick transaction for this pass                                                                  | No Tick transaction for this pass, by the source path                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+
+_Table 17a. The Action batch unit at each fault point, on a filesystem WAL, in three states._
+
+On the paths read, the store returns `Ok` once a synced commit succeeds, and the adapter has no fallible step after the store call (`trusted_runtime_host.rs:3862-3877`, `:3661-3664`). Rows R and S are therefore reached by the test-only fault; whether a production I/O error reaches them was not established.
+
+### What is claimed now, and what waits
+
+Claimed now, each with its condition:
+
+- **Fault-free path, filesystem WAL, one head.** The unit commits at step 7 and the live host delivers its outcomes. After the host is dropped and a new host is constructed on the same log in the same process, the new host recovers the committed result (`compiler_cas_recovers_pending_action_committed_result_and_stale_obstruction`, `tests/edict_projected_cas_tests.rs:503`, reconstruction at `:587-600`). Recovery after the process exits, or after a machine crash, is not tested.
+- **In-process rollback when step 6 or 7 fails before the marker is written.** In rows P and T, the live host undoes the unit, returns the error and leaves its Actions pending. Row T is tested live for both faults (`tests/edict_projected_cas_tests.rs:291`; `tests/executable_operation_pipeline_tests.rs:4391`). Row P is tested only for the multi-head refusal (`tests/trusted_runtime_host_loop_tests.rs:1856`); for the other row P exits it is a requirement derived from the source, not tested behaviour.
+- **Row U, live host only.** The live host rolls back its state, returns an error and refuses further writes (`tests/edict_projected_cas_tests.rs:371`). This does not establish that the unit is absent from durable history.
+
+Not claimed until gate G7 and flyingrobots/echo#1062 settle them:
+
+- Column (iii) immediately after any fault. The only test that reopens after a fault on a Tick retries successfully first.
+- Agreement between the live host and a reopened host in rows U and S. In those rows the current code has no single outcome on which both agree: the live host rolls back, and a reopened host can recover the unit as committed.
+- Survival across process exit or machine crash.
+- Reader isolation between steps 4 and 7.
+- The host's state after row V.
+
+What the live host shows a caller in rows U and S: the live host rolled back its state and returned an error; this does not establish absence from durable history. What that error means to a caller is flyingrobots/echo#1062.
+
+### The affected settlement unit for O10
+
+Under O10, "the affected atomic settlement unit" is the unit defined above: one head's Action batch in one pass. The Ambyte oracle uses the whole tick because it has one head ([oracle harness](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness.rs#L336-L358)); for a single-head pass the two coincide.
+
+When a candidate in a head's batch reports an invariant violation:
+
+1. The aborted unit applies no patch and causes no advance of the parent or of the frontier position. A later head in the same pass that shares the worldline can still advance them with its own unit.
+2. Every intent in the unit that reports a violation is refused terminally (`RefusedViolation`). Every other evaluated candidate in the unit, including one whose evaluation ended in a language failure, stays pending and keeps its observation. Candidates that were stale, deferred, void or already terminal keep those dispositions, as the specification states them.
+3. Units of other heads in the same pass are outside the affected unit. This does not establish that their selection or validation cannot depend on the aborted unit; that needs evidence (O10).
+4. The abort is a disposition of the unit, not an error of the Action batch commit. Today an error from `commit_scheduler_action_batch_to_state_v1` restores every head in the pass and records a head fault (`coordinator.rs:6054-6068`, `:4657`), which is wider than the unit and is a fault, not a disposition.
+5. A committed WAL record of an abort is distinct from an application settlement commit. The `RefusedViolation` outcomes are terminal, so they are delivered only after their record's marker is synced. A `SchedulerTick` record with no state delta is acceptable for them only if recovery keeps the distinction: it must recover the refusals without advancing the parent or the frontier position. This holds under the rule that a Tick in which no candidate commits does not advance the parent or the frontier position and records its refusals without a commit (flyingrobots/echo#1041). Recording those refusals without a commit is flyingrobots/echo#1065. A no-delta patch alone does not establish the distinction. The record's encoding is not decided here; it uses the one current encoding of ruling R4.
+6. A stored value longer than its bound is a language failure, not an invariant violation, under the [published tariff](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md), so a test of O10 must not use one. An adapter that returns more than the bound is a violation (`AdapterExceededBound`).
+
+### Witnesses the implementing tasks supply
+
+These are the smallest tests that turn the claims above into evidence. None exists at the cited commit.
+
+| Claim                 | Witness                                                                                                                                                                                                                                                   |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared worldline (S1) | Two heads on one worldline in one pass: assert the second unit's basis and parent are the first unit's successor. Repeat with ticketed ingress on both and a filesystem WAL: assert `FilesystemAtomicBatchUnsupported` and no Tick transaction in the log |
+| Row U (S2)            | Inject `CommitMarkerSync` on an Action Tick, check the live rollback, then reconstruct the host immediately, without a retry. Record the recovered history and the Actions' dispositions separately                                                       |
+| Rows R and S (S2)     | Inject an error after the marker sync, once with reconciliation finding the receipt and once with it answering no; check (i), (ii) and (iii) for each                                                                                                     |
+| Row T (S3)            | Inject `AppendFrame` on an Action Tick and reconstruct the host immediately, without the successful retry of `scheduler_wal_failure_rolls_back_and_requeues_action`                                                                                       |
+| Row V (S3)            | Force a coordinator error and inspect the host's admission staging and admitted-Action map as well as runtime and provenance                                                                                                                              |
+| O10 abort (S4)        | One batch with a violator, a would-be success and a language-failed peer: check the dispositions and an unchanged parent and frontier position, then reconstruct the host and check the same facts. Separately add a later head that shares the worldline |
+
+_Table 17b. Witnesses for the claims of this section._
+
+A caller cannot assume that retrying after row U or row S creates no duplicate effect: a rollback and an error return do not establish durable absence.
+
 ## B7. Native rules
 
 Native rules cannot satisfy the target merely by being wrapped in an Action. The surveyed code has three material differences: matcher-based dispatch, execution against live state, and footprint enforcement that depends on build configuration.
@@ -809,9 +931,125 @@ O1 to O14 are identifiers local to this design. They are not mapped to Echo's nu
 
 This section adds no "superseded in part by" link at the head of this document. It refines the design and supersedes no part of it; a section cannot supersede the document that contains it. The status line at the head points here instead.
 
+## Commit receipt identity (O11)
+
+**Ruled 2026-11-30.** This section is ruling C003 of 2026-11-30, made for flyingrobots/echo#1041. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#commit-receipt-identity). It refines O11 and changes no adopted decision.
+
+**Not ruled, or reported for the owner:**
+
+1. Under this ruling an Action batch Tick in which only `FixedOperation` candidates are decided and all are refused stops advancing the parent. That changes visible behaviour of fixed operations, although it changes no adopted ruling (O4, O8 and C002's R2 stand). Counsel judged it settleable by the council; the owner may overrule it.
+2. Section 6.2 of the Ambyte specification says an aborted settlement records "no outcome", while it refuses the violating intent terminally as `RefusedViolation`. That contradiction is reported to the specification's maintainers and is not resolved here; where that refusal is recorded belongs to O13 (flyingrobots/echo#1042).
+3. Found, outside this task: strand settlement advances a frontier with no receipt bound into its commit identity (`settlement.rs:1381-1386`, `:1418`).
+
+**Sources.** Echo locators mean `crates/warp-core/src/<file>:<line>` at `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, found by static reading; no test was run for this section. The specification is [`docs/SPEC_ambyte-core-semantics-v0.md`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md) and the oracle is [`crates/ambyte-oracle`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle), both at `flyingrobots/amblicit` `f04228dfa8c2e2bd352e45bfb62376c62ae94d48`.
+
+### Scope
+
+This contract governs one of the four commit sinks of the [route census](#route-census): the Action batch, `commit_scheduler_action_batch_to_state_v1` (`echo_operation.rs:6851`). Two callers were found: the scheduler (`coordinator.rs:5872`) and recovery (`trusted_runtime_host.rs:5521`). The rule is stated per Tick on a writer head, not per program kind, because the parent and frontier belong to the head (see [Mixed kinds on one head](#mixed-kinds-on-one-head)).
+
+It does not govern the native commit, the direct operation seam or strand settlement. One fact about them is reported and not changed here: strand settlement advances a frontier without a tick receipt bound into its commit identity. It computes commit hash v2, which takes no receipt (`settlement.rs:1381-1386`), and advances the frontier tick (`settlement.rs:1418`).
+
+Crash recovery, durability and visibility are gate G7. This section claims behaviour of the live host only. It does not claim that any record it names is the one a reopened host recovers: flyingrobots/echo#1062 records an open question about a Tick that the live host undid returning after a reopen.
+
+### Terms
+
+- A **commit** is a Tick attempt on one head in which at least one candidate is `Committed` and the settlement unit is not aborted under O10.
+- A **commit without effects** is a commit whose committed proposals hold no effects. It is a commit.
+- A Tick attempt with **no committed candidate** (every decided candidate refused, deferred or void, or the unit aborted, or nothing admitted) is not a commit.
+
+These follow L4 of the specification: "Every commit is receipt-bearing and advances the parent, including a tick whose committed proposals have no effects", and "Only a commit advances the parent: a tick with no candidates, a tick whose candidates are all deferred or void, and an aborted settlement leave it unchanged" ([L4](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md#l4-atomic-host-refinement)). L4 also states that "A tick that is refused or interrupted leaves S unchanged". The all-refused case is not in L4's list by name; it is covered by the definition of a commit, by the oracle, which advances the parent only when at least one candidate committed ([`harness.rs:381-392`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness.rs#L381-L392)), and by the oracle test `host_refuses_a_proposal_outside_its_keys`, which asserts parent 0 after a Tick whose proposals are all refused ([`gaps.rs:122-150`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/tests/review/gaps.rs#L122-L150)).
+
+### Disposition matrix: target
+
+"Spec" cites L4 or Section 6.2 of the specification; "here" marks a rule this section decides.
+
+| Tick outcome on one head             | State root                  | Parent identity                    | Frontier position      | Tick sequence (global tick)           | Durable record                                                                         |
+| ------------------------------------ | --------------------------- | ---------------------------------- | ---------------------- | ------------------------------------- | -------------------------------------------------------------------------------------- |
+| Commit with effects                  | Root after the patch (spec) | New; parent is the previous (spec) | Advances by one (here) | Carries its pass's global tick (here) | Tick receipt bound into the commit identity (spec: receipt-bearing; binding here)      |
+| Commit without effects               | Unchanged (spec)            | New; parent is the previous (spec) | Advances by one (here) | Carries its pass's global tick (here) | Tick receipt bound into the commit identity (spec; binding here)                       |
+| No committed candidate, some refused | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | Not a commit; no claim (here)         | A non-commit decision record for each terminal refusal (here; see I5)                  |
+| All deferred                         | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None required for pending intents; completed observations retained (Table 11)          |
+| Void only                            | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None authoritative (Table 11)                                                          |
+| Aborted under O10                    | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | The violating intent's terminal refusal; recording left to O13, flyingrobots/echo#1042 |
+| Idle (nothing admitted)              | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None                                                                                   |
+
+_Table 22. Target. "Frontier position" means the head's frontier tick; the specification has one parent identity, and this section ties the frontier position to it._
+
+A Tick attempt that is a commit for the head and also refuses some candidates is a commit: the refusals are entries of its tick receipt.
+
+### Disposition matrix: Echo today
+
+Behaviour of the Action batch at `19e34593`. Rows marked **divergence** differ from Table 22. **Echo at that commit diverges from the specification in the all-refused case:** it commits an empty patch and advances the parent and frontier. This contract rules the target (Table 22), not today's behaviour. flyingrobots/echo#1047 commits a bounded read through the Tick under this contract; the change that stops an all-refused Tick from committing and records its refusals without a commit (next subsection) is not owned by any task found.
+
+| Tick outcome on one head             | What Echo does                                                                                                                                                                                   | Locators                                                                                  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| Commit with effects                  | Applies the patch; new commit identity hashed from root, previous snapshot hash, patch digest and the tick receipt; provenance entry with the receipt; frontier tick +1; global tick +1 per pass | `echo_operation.rs:7062-7078`, `:7138`; `coordinator.rs:5988-6004`, `:6022-6024`, `:6083` |
+| Commit without effects               | Same path as above with an empty patch. No current program kind was found to produce a committed empty proposal; `BoundedRead` is not installable                                                | as above                                                                                  |
+| No committed candidate, some refused | **Divergence.** The batch builds an empty patch, because only `Applied` decisions contribute operations, and commits it: new commit identity, provenance entry, frontier tick +1                 | `echo_operation.rs:7044-7052`, `:7159-7181`; `coordinator.rs:6022-6024`                   |
+| All deferred                         | Not reachable: the batch's decisions are `Applied`, `Obstructed` and `RejectedFootprintConflict`; it has no deferral                                                                             | `echo_operation.rs:6915-7031`                                                             |
+| Void only                            | A pass error undoes the runtime and provenance and returns before the global tick is advanced                                                                                                    | `coordinator.rs:6050-6075`                                                                |
+| Aborted under O10                    | Not implemented                                                                                                                                                                                  | —                                                                                         |
+| Idle (nothing admitted)              | The head is skipped; the pass still advances the global tick                                                                                                                                     | `coordinator.rs:5757-5759`, `:6083`                                                       |
+
+_Table 23. Echo today. The global tick counts scheduler passes, not commits; Table 22 makes no claim on it outside a commit._
+
+Overflow: Echo fails the pass and undoes it when the frontier tick or global tick cannot advance (`coordinator.rs:5700-5708`, `:6022-6024`; `worldline_state.rs:1056-1059`). The specification requires that a parent identity never wraps or saturates and that the settlement is then aborted with its candidates pending; Echo's undo leaves the candidates pending and the parent unchanged, which meets that.
+
+### Recording a refusal when nothing commits
+
+A terminal refusal is an outcome and must be recorded even though the Tick attempt is not a commit. The required observable properties are:
+
+1. The parent identity and the frontier position are unchanged.
+2. The refusal is attributable to the Tick attempt that decided it: the head, the parent it was decided against, and the candidate's position in that attempt. Attribution distinguishes successive attempts against the same parent and binds each member position to its submission. Head, parent and member position alone are not a unique attempt identity.
+3. The intent's terminal state can be read back by the live host after the attempt, and a later Tick does not consider the intent again.
+
+Today the Action batch meets property 3 only by committing (Table 23). The admission obstructions recorded by `tick_once` are kept in an in-memory map as a pending posture and re-queued, not as terminal durable outcomes (`trusted_runtime_host.rs:2093-2112`, `:2008-2012`, `:1118-1128`). O10's violation refusal is not implemented in Echo. The encoding of the record, whether it lives in the `SchedulerTick` WAL transaction (`causal_wal.rs:324`) or beside it, and its recovery belong to the task that implements this contract and to G7. Any such record is a variant of the one current encoding of its structure (C002).
+
+### Mixed kinds on one head
+
+Every program kind travels in one intent kind, the Action kind (`echo_operation.rs:314-316`). `HeadInbox::admit_partitioned` splits pending work into Action and non-Action partitions only (`head_inbox.rs:1193-1221`), so one admitted Action batch can hold `FixedOperation` and `EffectProgram` candidates together, and would hold `BoundedRead` candidates once that kind is admitted. When both partitions are pending, successive passes alternate between them by global tick parity (`head_inbox.rs:1217`). A non-Action Tick on the same head that commits is a commit and may make Ambyte intents stale; that is conformant.
+
+The no-commit rule therefore applies to every Action batch Tick on the head, whatever kinds it holds: an Action batch Tick in which no candidate of any kind commits does not advance the parent or the frontier position (I6). `FixedOperation` outcomes, validity under O4 and terminal conflict under C002 are unchanged; only whether an all-refused fixed Tick advances the head changes. The G2 golden receipts for that case are updated in place at the gate that implements it, as the [version policy section](#how-this-design-reads-under-echos-version-policy) states.
+
+### Identity of results
+
+**Across successive commits.** Two committed outcomes in different commits have distinct receipt identities. The committed-Action receipt digest binds the evaluation basis named (which holds the parent's commit identity, frontier tick and state root, `echo_operation.rs:3138-3145`), the invocation identity, the new commit identity, the frontier tick after, the global tick and the tick receipt digest (`echo_operation.rs:7520-7593`). Each commit has a new parent, so these differ.
+
+**Within one commit.** Two occurrences can share invocation bytes and observation in one commit. Ingress identity hashes causal parents and an optional Continuum occurrence key as well as the bytes (`head_inbox.rs:957-990`). The public constructors `local_intent_with_causal_parents` and `continuum_occurred_intent` (`head_inbox.rs:364-395`) can wrap one invocation in envelopes with distinct ingress identities, and no submission check that refuses this for the Action kind was found (`coordinator.rs:3398-3480`). Under D3, two such candidates with overlapping declared keys cannot both be selected; with disjoint or empty keys both may be. Whether production Action admission reaches this case is not established; the test that would establish it submits one invocation under two occurrence keys and ticks once.
+
+The outcome identity of a committed candidate is therefore its receipt digest together with its decision coordinate: writer head, frontier tick after, global tick, commit identity, tick receipt digest and member index (`echo_operation.rs:7097-7104`). The tick receipt's attribution section names each candidate's submission and entry, and the tick receipt is bound into the commit identity (`echo_operation.rs:6898-6909`, `:7041-7042`). Echo attaches the decision coordinate to obstructed and conflicting outcomes but not to committed ones (`echo_operation.rs:7097-7132`); the implementing task attaches it to committed ones. No change to the per-candidate receipt digest computation is shown to be needed, but attaching the coordinate changes the encoding of the committed outcome: the committed variant of the one current outcome structure gains the decision coordinate, for every kind at once, under C002's one-current-encoding rule (R4). Consumers that identify an occurrence keep the coordinate together with the receipt.
+
+### Staleness after a commit
+
+After a commit, with effects or without:
+
+- An `EffectProgram` or `BoundedRead` intent that names the old parent is refused `RefusedStale` (exact basis, O4), and is never rebased. The oracle test [`commit_without_effects_advances_the_parent`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/tests/review/gaps.rs#L51-L71) checks this for a commit without effects. The test was added at `3ea0f74d203b3a145b15a1312070dd8a50ef81ef` and is unchanged at the pinned head.
+- A `FixedOperation` Action keeps dependency-scoped validity under O4 (flyingrobots/echo#837): when its named basis is behind, the scheduler corroborates its origin against the slots written since (`coordinator.rs:5831-5847`; `echo_operation.rs:4387-4393`). A commit without effects adds no written slot, which removes one cause of invalidation; the other admission and corroboration requirements still apply.
+
+After a Tick attempt that is not a commit, the parent is unchanged and an intent naming it is not stale on that account.
+
+### Witnesses
+
+The implementing tasks can start from these failing tests, each through `TrustedRuntimeHost::tick_once`:
+
+1. A Tick in which at least one candidate is actually `Committed` and whose committed proposals have no effects: the state root after equals the root before; the commit identity is new and names the previous one as parent; the frontier tick is one higher; the Tick carries its pass's global tick; the tick receipt is bound into the commit identity.
+2. An Action batch Tick whose only candidate is refused: the parent and frontier tick are unchanged; the refusal can be read back as terminal. Tick again: the refused submission stays terminal and is not reconsidered, and a fresh submission naming the unchanged parent is eligible and not refused stale.
+3. The same as 2 with a `FixedOperation` candidate: parent and frontier unchanged, the fixed refusal terminal, and an exact-basis intent naming that parent then eligible. The existing witness of fixed terminal footprint conflict is kept separately.
+4. After witness 1, an exact-basis intent naming the old parent is `RefusedStale`. A `FixedOperation` with valid retained origin evidence, untouched dependencies and every other admission prerequisite is eligible; the witness asserts eligibility, not that it eventually commits.
+5. Two successive all-refused attempts against the same parent, each with member zero but different submissions: both terminal results stay separately attributable, and neither submission is reconsidered.
+6. Identical invocation bytes submitted under two distinct occurrence keys and ticked once. If both commit, their member indexes differ, each submission is attributed to its own entry, and a check of the attribution detects the two coordinates swapped.
+7. Separately from witness 1, the boundary of `commit_scheduler_action_batch_to_state_v1` for an empty candidate vector. The function accepts one (`echo_operation.rs:6860-6862` checks only the upper limit). The scheduler never passes one (`coordinator.rs:5757-5759`); the recovery caller's behaviour for it was not traced.
+
 ## The scalar semantic budget (O7)
 
-**Proposed; not ruled.** This section is the contract for flyingrobots/echo#1040. It applies adopted O7 as qualified by ruling C001 and ruling C002 (R7): the scalar semantic budget `B` joins Echo's vector budget and its other operational guards as an independently typed limit, and replaces none of them. Nothing here is implemented.
+**Ruled 2026-11-30.** This section is ruling C005 of 2026-11-30, made for flyingrobots/echo#1040. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#scalar-semantic-budget). It refines O7 and changes no adopted decision.
+
+**Not ruled, or reported for the owner:**
+
+1. Whether `EffectProgram` inputs must carry `B` (C002's open item 1).
+2. Under [the meter boundary](#the-meter-boundary) the retained package is not admissible (`1 + 1,048,576 > 1,048,576`) until the compiler re-emits it with a sufficient step ceiling, which replaces the fixture (flyingrobots/echo#1052, flyingrobots/amblicit#359). Until then the pilot's admitted-path test is a refusal test.
+
+This section applies adopted O7 as qualified by ruling C001 and ruling C002 (R7): the scalar semantic budget `B` joins Echo's vector budget and its other operational guards as an independently typed limit, and replaces none of them. Nothing here is implemented.
 
 Code locators name `crates/warp-core/src` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`. Ambyte locators name `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48): the [specification](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md) (cited as "spec"), the [`ambyte-tariff/2` decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md) (cited as "tariff decision") and the [oracle](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle).
 
@@ -836,7 +1074,7 @@ None of the following is `B` or `U`, and no conversion between them and `B` or `
 | `ReadLimits` and its `EvaluationLimits`                                                  | `edict_read.rs:30-40`                                                             | Host ceilings of the standalone read, intersected with the package's declared budgets |
 | The package's `coreEvaluationBudget` (`maxSteps`, `maxAllocatedBytes`, `maxOutputBytes`) | `edict_effects/compiled_program.rs:270-276`; `edict_effects/execution.rs:112-119` | Author limits on Echo's internal meters                                               |
 
-_Table 22. Operational limits that are never `B`. Each stays in force for the kinds that have it today (C002, R7)._
+_Table 24. Operational limits that are never `B`. Each stays in force for the kinds that have it today (C002, R7)._
 
 The retained package shows why the distinction matters. It declares `max_steps` = 1,048,576 (fixture `MANIFEST.json`, `declared_ceilings`). Under `ambyte-tariff/2` its bound is `U = (5 + 1,048,576) + 2 + 1 = 1,048,584` tariff units (tariff decision, Table 4, line 99), which is larger than that ceiling. The tariff decision states that `max_steps` "is **not** the delegated budget `B`" and that an invocation of this program needs `B ≥ 1,048,584` (line 107). The manifest's `U_reference` of 3,145,738 uses the oracle's test coefficients `a = 7`, `b = 3`, which the manifest labels "not a tariff"; it is never an admission bound.
 
@@ -850,7 +1088,7 @@ The invocation's canonical map (`echo.operation-invocation/v1`, `echo_operation.
 | `tariff`          | Text: the tariff identifier, for example `ambyte-tariff/2` |
 | `units`           | An unsigned integer in `0 ..= 2^64 - 1` (Rust `u64`): `B`  |
 
-_Table 23. The `semantic_budget` field._
+_Table 25. The `semantic_budget` field._
 
 The encoding is `edict.canonical-cbor/v1` (`crates/echo-edict-canonical/src/lib.rs`), as for every other invocation field: definite lengths, minimal integer and length encodings, map keys sorted by their canonical encoded bytes, and decoded bytes validated by exact re-encoding (`lib.rs:133`, `:140`, `:159`). `units` is read with the same check as every other `u64` field, `take_u64` (`echo_operation.rs:8220-8234`). `u64` is a sufficient width: it holds every charge the specification's observation encoding can carry (spec Section 4.2).
 
@@ -912,7 +1150,7 @@ The implementing task's first tests cover these cases for the retained package u
 | Package and invocation both name an unsupported tariff | Refused, `UnsupportedTariff`                         |
 | `semantic_budget` absent                               | Malformed input                                      |
 
-_Table 24. First test cases. "Admitted on the semantic checks" still requires the meter-boundary check below, which refuses the retained package as it stands._
+_Table 26. First test cases. "Admitted on the semantic checks" still requires the meter-boundary check below, which refuses the retained package as it stands._
 
 ### Exhaustion classification
 
@@ -924,11 +1162,11 @@ The specification has no outcome called semantic exhaustion, so the issue's phra
 | 2. A host policy rejection decided at admission from static facts: `U > B`, an unsupported tariff, a static operational requirement above a guard | Not an evaluation result: Γ is checked "at admission" (Section 2.5, line 159); nothing runs                                               | One of the admission refusals above; no observation                                                                                                                          |
 | 3. Execution interrupted by an internal resource limit (step, read-byte, allocation or time) mid-evaluation, reproducible or not                  | Infrastructure: "Crash, timeout, exhaustion"; the attempt is void and a partial Φ is never authoritative (Section 4.4, Table 7, line 409) | Void attempt; no authoritative observation; the intent stays pending (Table 11, last row); no charge reported. Never `ChargeOverflow`, which names the semantic charge meter |
 
-_Table 25. Classification from the specification. The O2 matrix of flyingrobots/echo#1038 assigns the terminal or pending state and precedence of each code._
+_Table 27. Classification from the specification. The O2 matrix of flyingrobots/echo#1038 assigns the terminal or pending state and precedence of each code._
 
 An internal resource-limit interruption yields a void attempt with no authoritative observation, whether or not the interruption is reproducible. If an admitted invocation reproducibly reaches a deterministic internal guard, that additionally demonstrates a defect in the admission or operational-bound guarantee of [the meter boundary](#the-meter-boundary). It does not change the interruption into a language failure, a semantic-charge violation, or a terminal host obstruction. With a correct implementation of the meter boundary, deterministic guard exhaustion is unreachable for admitted runs.
 
-This is consistent with adopted O7: no operational guard defines or changes the charge, no environmental fault becomes a language failure, and a guard either acts at admission (case 2) or interrupts without an authoritative result (case 3). The meter boundary below is an additional Echo admission condition, not an operational bound supplied by spec Section 2.5; tariff units are not a calibrated physical-resource bound (tariff decision, line 91).
+This is consistent with adopted O7: no operational guard defines or changes the charge, no environmental fault becomes a language failure, and a guard either acts at admission (case 2) or interrupts without an authoritative result (case 3). The meter boundary below is an additional Echo admission condition, not an operational bound supplied by spec Section 2.5; tariff units are not a calibrated physical-resource bound (tariff decision, line 85).
 
 The record never reports an internal counter (steps, read bytes, write bytes, allocated bytes, reads or edge scans) as the semantic charge, and never reports a partial charge as authoritative. The semantic charge is the `C` of the specification, computed under `T`.
 
@@ -943,6 +1181,8 @@ The record never reports an internal counter (steps, read bytes, write bytes, al
 **The retained package is refused.** The current evaluator cannot complete a read delivering `M` bytes under the retained package's `maxSteps = M`. Before the read executes, the instruction loop charges one step (`edict_read/evaluate.rs:69`); delivering `n` bytes charges `n` more (`:201`); `charge_steps` refuses any total above `max_steps` (`edict_pure/evaluate.rs:81-92`). So a delivery of `M = 1,048,576` bytes needs at least `1 + 1,048,576 = 1,048,577` steps, above the declared `maxSteps` of 1,048,576. That is a source-derived lower bound, not a completed upper-bound proof, and it suffices for refusal. A host guard cannot lift it: the effective limit is the smaller of the host's value and the package's (`edict_read/decode.rs:380`). Under package-wide admission covering that declared domain, the retained package is refused. The bounded-read variant contract of flyingrobots/echo#1039 states the same fact.
 
 **What the pilot's tests run against.** Small-payload successes remain standalone evidence, not admitted runs. Admitted end-to-end success tests require a re-emitted package with proved sufficient ceilings, or a separately specified and enforced narrower admission domain; neither exists yet. Until then the admitted-path test for the retained package is a refusal test: it expects `OperationalRequirementExceeded`. No measurement fit establishes the complete operational bound.
+
+**Limits of this ruling.** Ruling this section does not establish a completed operational upper-bound proof; it requires one before any admission. Boundary tests must assert the source-derived bound, because measurements at the endpoints alone do not prove the whole domain. An internal step-counter overflow stays distinct from the semantic `ChargeOverflow`.
 
 ### Until the compiler emits `U`
 
@@ -968,7 +1208,7 @@ This applies to the current format only (version policy, item 1; ruling C001). T
 | Retained package identity             | The identity recomputed from the retained package bytes            | `PackageMismatch`          |
 | Retained bound                        | The bound recomputed from the package under `T`                    | `BoundMismatch`            |
 
-_Table 26. Equalities recovery verifies. Every mismatch is a recovery failure with the named reason; recovery stops and settles nothing from the record._
+_Table 28. Equalities recovery verifies. Every mismatch is a recovery failure with the named reason; recovery stops and settles nothing from the record._
 
 Recovery also checks that `T` is a tariff the current profile supports (`UnsupportedTariff`) and then that the retained bound is at most the retained `B` (`RetainedBoundExceedsBudget`). These values must be covered by the retained contextual evidence; internal consistency alone is not authentication. These checks never re-run admission against current policy ceilings, current grants or the latest parent. An Ambyte-profile record without `semantic_budget` fails closed.
 

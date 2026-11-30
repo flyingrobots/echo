@@ -28,14 +28,22 @@
 //! - **`M` comes from the Core artifact.** The caller passes the Core artifact
 //!   its program is pinned to, and the calculation resolves the read binding's
 //!   type itself; no caller chooses `M`.
-//! - **Unique keys.** Every map in the intent, the configuration and the Core
-//!   artifact must have unique keys, by the canonical codec's key identity
-//!   (equal canonical encodings). The canonical decoder guarantees this; a
+//! - **Unique keys where read.** Every map whose keys the calculation reads
+//!   must have unique keys, by the canonical codec's key identity (equal
+//!   canonical encodings). The canonical decoder guarantees this; a
 //!   hand-built [`CanonicalValueV1`](echo_edict_canonical::CanonicalValueV1)
-//!   may not, and is refused as `UnsupportedConstruct` (D1).
-//! - **Types as the decoders read them.** The read binding's type is
-//!   resolved by the same rules as Echo's lowerer and runtime decoders, so
-//!   `U` is priced on the type the read will use.
+//!   may not, and is refused as `UnsupportedConstruct`.
+//! - **Types both decoders agree on.** A read is priced only when its binding
+//!   type resolves to `Bytes` with minimum 0 under a rule that both Echo
+//!   execution decoders (the lowerer and `warp-core`) agree on; every other
+//!   form, including every form on which they disagree, is refused. The
+//!   table of forms is on `bytes_maximum`.
+//! - **What is read.** The intent's keys; `steps`, `requirements`,
+//!   `executionOrder`, `result` and `basis` as far as D3 to D7 look; whether
+//!   `inputConstraints` is empty; the configuration's keys; the Core's
+//!   `coordinate`, the keys of `types` and the read type's record. A repeated
+//!   key is refused only in a map whose keys are read; every other value,
+//!   the carried `semanticBound` included, is opaque.
 //! - **Not a structural validator.** The calculation checks C008's domain and
 //!   what "one node-atom read step" means structurally; full validation of the
 //!   read step, such as its obstruction failure list, stays with the decoder
@@ -314,11 +322,9 @@ fn domain(intent: &Value, configuration: &Value, core: &Value) -> Result<u64, Bo
         D1ExactIntentFields, D2NoInputConstraints, D3OneNodeAtomRead, D4OneEqualityRequirement,
         D5OperandForms, D6Order, D7ResultAndBasis, D8NoGraphReads,
     };
-    // After this, `field` finds the one entry of a key.
-    if ![intent, configuration, core].into_iter().all(unique_keys) {
-        return Err(D1ExactIntentFields);
-    }
-    let fields = entries(intent).ok_or(D1ExactIntentFields)?;
+    // Every map whose keys are read goes through `keyed`, which refuses a
+    // repeated key; values the calculation does not read stay opaque.
+    let fields = keyed(intent).ok_or(D1ExactIntentFields)?;
     let named = |name: &str| fields.iter().any(|(key, _)| is_text(key, name));
     let recognised = fields.iter().all(|(key, _)| {
         INTENT_FIELDS
@@ -366,7 +372,7 @@ fn domain(intent: &Value, configuration: &Value, core: &Value) -> Result<u64, Bo
         return Err(D7ResultAndBasis);
     }
 
-    if entries(configuration).is_none() || field(configuration, "graphReads").is_some() {
+    if keyed(configuration).is_none() || field(configuration, "graphReads").is_some() {
         return Err(D8NoGraphReads);
     }
     Ok(read.max)
@@ -400,7 +406,7 @@ fn read_step<'a>(step: &'a Value, core: &Value) -> Option<ReadStep<'a>> {
     }
     let (binding, binding_type) = local_ref(field(step, "binding")?)?;
     let max = bytes_maximum(core, binding_type)?;
-    if !entries(field(step, "obstructionArms")?)?
+    if !keyed(field(step, "obstructionArms")?)?
         .iter()
         .all(|(key, arm)| text(key).is_some() && obstruction_arm(arm))
     {
@@ -414,30 +420,46 @@ fn read_step<'a>(step: &'a Value, core: &Value) -> Option<ReadStep<'a>> {
     })
 }
 
-/// `M` for a read binding of type `coordinate`, resolved exactly as Echo's
-/// decoders resolve a type, then D3: the minimum must be 0.
+/// The type names both decoders resolve before any Core table lookup.
+const RESERVED_SCALARS: [&str; 5] = ["Bool", "U8", "U16", "U32", "U64"];
+
+/// `M` for a read binding of type `coordinate`, or `None`.
 ///
-/// This copies the decoders' rules; neither decoder's resolver is reachable
-/// from this crate (they are private to the lowerer and `warp-core`).
+/// The calculation prices a read only when its binding type resolves to
+/// `Bytes` with minimum 0 under a rule that BOTH execution decoders agree on:
+/// the lowerer's `bounded_read/relation/types.rs` `resolve` (and the
+/// node-atom check in `relation.rs`) and `warp-core`'s
+/// `edict_pure/syntax.rs` `ty` (and `edict_read/instructions.rs` `read`).
+/// Every other form is refused, including every form on which the two
+/// decoders disagree. The rules are copied, because neither resolver is
+/// reachable from this crate.
 ///
-/// - A structural `Bytes<…>` spelling is `exact=n` (`{ n, n }`), `max=n`
-///   (`{ 0, n }`) or `min=a,max=b` with `a < b`, each number in canonical
-///   decimal (lowerer `bounded_read/relation/types.rs`, `resolve`;
-///   `warp-core` `edict_pure/syntax.rs`, `bounded_bytes`).
-/// - A named type strips the Core's `coordinate` and a `.` when present, and
-///   looks up only the resulting key in `types`; there is no fallback to the
-///   other spelling (the same two functions). With both a full and a
-///   relative entry, the relative one is the type the decoders read.
-/// - A named `Bytes` record is read for `max` and an optional `min`, which is
-///   0 when absent (`core-bytes-type`, `? min: uint`, in Echo's published
-///   `schema.echo-provider-artifacts.cddl`; the decoders read absence as 0).
-///   Other fields are not examined, as in the decoders.
+/// | Type reference | Lowerer | Runtime | This calculation |
+/// | --- | --- | --- | --- |
+/// | `Bool`, `U8`, `U16`, `U32`, `U64` | Reserved scalar, before the table | Same | Refused |
+/// | `Bytes<exact=n>`, `Bytes<max=n>`, `Bytes<min=a,max=b>` (`a < b`), canonical decimal, ending `>` | `Bytes` | `Bytes` | Priced when the minimum is 0 |
+/// | Any other text ending `>` after `Bytes<` | Refused | Refused | Refused |
+/// | `Bytes<…` not ending `>` | Named-table lookup | Structural, refused | Refused (decoders disagree) |
+/// | `List<…>`, `Record<…>` | Structural, not `Bytes` | Same | Refused |
+/// | `Option<…>` | Named-table lookup | Structural `Option` | Refused (decoders disagree) |
+/// | Other text (incl. `List<…`, `Record<…`, `Option<…` without `>`) | Strip `<core coordinate>.`, look up only that key | Same | Same |
+/// | Named record `kind: "Bytes"` | `max`, optional `min` (0 when absent), `min <= max`; other fields ignored | Same | Same; priced when the minimum is 0 |
+/// | Named record `kind: "Int"` | Resolves its `width` | No `Int` kind, refused | Refused (decoders disagree) |
+/// | Named record of any other kind (`Nominal` included) | Not `Bytes` | Not `Bytes` | Refused |
+/// | Name absent from the table | Refused | Refused | Refused |
 fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
-    let (min, max) = if let Some(spec) = coordinate
-        .strip_prefix("Bytes<")
-        .and_then(|rest| rest.strip_suffix('>'))
+    if RESERVED_SCALARS.contains(&coordinate) {
+        return None;
+    }
+    let (min, max) = if let Some(rest) = coordinate.strip_prefix("Bytes<") {
+        // The runtime treats every `Bytes<` prefix as structural.
+        structural_bytes(rest.strip_suffix('>')?)?
+    } else if ["List<", "Record<", "Option<"]
+        .iter()
+        .any(|prefix| coordinate.starts_with(prefix))
+        && coordinate.ends_with('>')
     {
-        structural_bytes(spec)?
+        return None;
     } else {
         let module = text(field(core, "coordinate")?)?;
         let key = coordinate
@@ -445,6 +467,7 @@ fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
             .and_then(|rest| rest.strip_prefix('.'))
             .unwrap_or(coordinate);
         let record = field(field(core, "types")?, key)?;
+        keyed(record)?;
         if text(field(record, "kind")?)? != "Bytes" {
             return None;
         }
@@ -504,7 +527,7 @@ fn equality_requirement(requirement: &Value) -> Option<(&str, &Value, &Value)> {
     exact_fields(reason, &["reasonKind", "payload"])?;
     text(field(reason, "reasonKind")?)?;
     if text(field(on_failure, "kind")?)? != "terminal"
-        || !entries(field(reason, "payload")?)?.is_empty()
+        || !keyed(field(reason, "payload")?)?.is_empty()
     {
         return None;
     }
@@ -587,36 +610,21 @@ fn unsigned(value: &Value) -> Option<u64> {
     }
 }
 
-/// Whether every map inside `value` has unique keys, by the canonical
-/// codec's own key identity: two keys are the same when their
-/// `edict.canonical-cbor/v1` encodings are equal. A key the codec cannot
-/// encode (a repeated key inside a map-valued key, or nesting beyond the
-/// codec's bound) is refused too. The walk is iterative, and each key is
-/// compared by its encoded bytes, never by the recursive derived `Ord`.
-fn unique_keys(value: &Value) -> bool {
-    let mut pending = vec![value];
-    while let Some(next) = pending.pop() {
-        match next {
-            Value::Map(entries) => {
-                let Ok(mut keys) = entries
-                    .iter()
-                    .map(|(key, _)| encode_canonical_cbor_v1(key))
-                    .collect::<Result<Vec<_>, _>>()
-                else {
-                    return false;
-                };
-                keys.sort_unstable();
-                if keys.windows(2).any(|pair| pair[0] == pair[1]) {
-                    return false;
-                }
-                pending.extend(entries.iter().flat_map(|(key, value)| [key, value]));
-            }
-            Value::Array(items) => pending.extend(items),
-            Value::Null | Value::Bool(_) | Value::Integer(_) | Value::Bytes(_) | Value::Text(_) => {
-            }
-        }
-    }
-    true
+/// The entries of a map whose keys the calculation reads, or `None` when it
+/// is not a map or two of its keys are the same key by the canonical codec's
+/// identity (equal `edict.canonical-cbor/v1` encodings), or a key cannot be
+/// encoded. Only this map's keys are encoded, never its values, so a value
+/// the calculation does not read stays opaque.
+fn keyed(value: &Value) -> Option<&[(Value, Value)]> {
+    let entries = entries(value)?;
+    let mut keys = entries
+        .iter()
+        .map(|(key, _)| encode_canonical_cbor_v1(key).ok())
+        .collect::<Option<Vec<_>>>()?;
+    keys.sort_unstable();
+    keys.windows(2)
+        .all(|pair| pair[0] != pair[1])
+        .then_some(entries)
 }
 
 fn is_text(value: &Value, expected: &str) -> bool {
@@ -624,7 +632,7 @@ fn is_text(value: &Value, expected: &str) -> bool {
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
-    entries(value)?
+    keyed(value)?
         .iter()
         .find(|(key, _)| is_text(key, name))
         .map(|(_, value)| value)
@@ -632,7 +640,7 @@ fn field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
 
 /// `Some(())` when `value` is a map with exactly these text keys.
 fn exact_fields(value: &Value, names: &[&str]) -> Option<()> {
-    let entries = entries(value)?;
+    let entries = keyed(value)?;
     (entries.len() == names.len() && names.iter().all(|name| field(value, name).is_some()))
         .then_some(())
 }

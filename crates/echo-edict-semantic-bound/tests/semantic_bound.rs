@@ -302,8 +302,9 @@ fn u_follows_m_not_ceilings() {
             );
         }
     }
-    for ceiling in ["maxReads", "maxReadBytes"] {
-        for value in [0, 1, 7, i128::from(u64::MAX)] {
+    // In the schema's ranges (`maxReads: 1..65536`, `maxReadBytes: 1..67108864`).
+    for (ceiling, top) in [("maxReads", 65_536), ("maxReadBytes", 67_108_864)] {
+        for value in [1, 7, top] {
             let mut changed = configuration.clone();
             *entry_mut(&mut changed, ceiling) = Value::Integer(value);
             assert_eq!(
@@ -337,7 +338,7 @@ fn unsupported_tariff_is_refused_before_the_domain() {
     insert(
         &mut intent,
         "inputConstraints",
-        Value::Array(vec![Value::Null]),
+        Value::Array(vec![valid_constraint()]),
     );
     assert_eq!(
         bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, &core_max(1)),
@@ -400,8 +401,44 @@ fn project(base: Value, field: &str) -> Value {
     ])
 }
 
+/// A schema-valid constant: `const-expr` holding a tagged `core-bytes-value`.
 fn constant() -> Value {
-    map(&[("kind", text("const")), ("value", text("alpha"))])
+    map(&[
+        ("kind", text("const")),
+        (
+            "value",
+            map(&[
+                ("kind", text("bytes")),
+                ("value", Value::Bytes(b"alpha".to_vec())),
+            ]),
+        ),
+    ])
+}
+
+/// A schema-valid `input-constraint`.
+fn valid_constraint() -> Value {
+    map(&[
+        ("coordinate", text("jedit.text.replace_range@1.where.0")),
+        ("source", text("where")),
+        (
+            "predicate",
+            map(&[
+                ("kind", text("compare")),
+                ("op", text("==")),
+                ("left", project(input_local(), "expected")),
+                ("right", project(input_local(), "expected")),
+            ]),
+        ),
+    ])
+}
+
+/// A schema-valid `echo-bounded-read-graph-reads` declaration.
+fn valid_graph_reads() -> Value {
+    map(&[
+        ("maxEdgeScans", Value::Integer(1)),
+        ("maxClosureNodes", Value::Integer(1)),
+        ("maxClosureDepth", Value::Integer(1)),
+    ])
 }
 
 fn local(id: &str) -> Value {
@@ -446,7 +483,20 @@ fn violations(rule: BoundDomainRule) -> Vec<(&'static str, Mutation)> {
     match rule {
         BoundDomainRule::D1ExactIntentFields => vec![
             ("pureBindings present", |intent, _, _| {
-                insert(intent, "pureBindings", Value::Array(Vec::new()));
+                // `[1* target-ir-ordered-pure-binding]`: one well-formed binding.
+                let binding = map(&[
+                    ("id", text("replaceRange.let.0")),
+                    (
+                        "binding",
+                        map(&[
+                            ("id", text("local.9")),
+                            ("type", text(READ_TYPE)),
+                            ("alphaName", text("$local9")),
+                        ]),
+                    ),
+                    ("value", project(input_local(), "expected")),
+                ]);
+                insert(intent, "pureBindings", Value::Array(vec![binding]));
             }),
             ("externalActionRequests present", |intent, _, _| {
                 insert(intent, "externalActionRequests", Value::Array(Vec::new()));
@@ -465,19 +515,7 @@ fn violations(rule: BoundDomainRule) -> Vec<(&'static str, Mutation)> {
             (
                 "one otherwise valid input-constraint predicate",
                 |intent, _, _| {
-                    let constraint = map(&[
-                        ("coordinate", text("jedit.text.replace_range@1.where.0")),
-                        ("source", text("where")),
-                        (
-                            "predicate",
-                            map(&[
-                                ("kind", text("compare")),
-                                ("op", text("==")),
-                                ("left", project(input_local(), "expected")),
-                                ("right", project(input_local(), "expected")),
-                            ]),
-                        ),
-                    ]);
+                    let constraint = valid_constraint();
                     insert(intent, "inputConstraints", Value::Array(vec![constraint]));
                 },
             ),
@@ -573,8 +611,14 @@ fn violations(rule: BoundDomainRule) -> Vec<(&'static str, Mutation)> {
             ("a match operand", |intent, _, _| {
                 *entry_mut(predicate(intent), "right") = map(&[
                     ("kind", text("match")),
-                    ("value", project(input_local(), "expected")),
-                    ("arms", Value::Array(Vec::new())),
+                    ("scrutinee", project(input_local(), "expected")),
+                    (
+                        "arms",
+                        Value::Array(vec![map(&[
+                            ("case", text("some")),
+                            ("body", project(input_local(), "expected")),
+                        ])]),
+                    ),
                 ]);
             }),
             ("a fold operand", |intent, _, _| {
@@ -860,11 +904,11 @@ fn graph_reads_with_another_violation_is_unsupported_construct() {
         mut configuration,
         ..
     } = retained();
-    insert(&mut configuration, "graphReads", Value::Null);
+    insert(&mut configuration, "graphReads", valid_graph_reads());
     insert(
         &mut intent,
         "inputConstraints",
-        Value::Array(vec![Value::Null]),
+        Value::Array(vec![valid_constraint()]),
     );
     // C008 orders the tariff before the domain and fixes no order among D1 to
     // D8, so the compiler's build may name D8 where Echo names D2. Only the
@@ -1125,31 +1169,213 @@ fn a_named_record_with_an_extra_field_resolves_as_the_decoders_read_it() {
     );
 }
 
+/// Two map-valued keys with the same associations in a different order:
+/// equal canonical key bytes, so the codec refuses such a map
+/// (`encode_canonical_cbor_v1`, `DuplicateMapKey`).
+fn canonically_duplicated_map() -> Value {
+    let one = map(&[("a", Value::Integer(1)), ("b", Value::Integer(2))]);
+    let other = map(&[("b", Value::Integer(2)), ("a", Value::Integer(1))]);
+    Value::Map(vec![(one, Value::Null), (other, Value::Null)])
+}
+
+fn class(intent: &Value, configuration: &Value, core: &Value) -> BoundAgreement {
+    BoundAgreement::of(&bounded_read_semantic_bound(
+        "ambyte-tariff/2",
+        intent,
+        configuration,
+        core,
+    ))
+}
+
 #[test]
-fn map_keys_equal_in_canonical_bytes_are_duplicates() {
-    // Two map-valued keys with the same associations in a different order
-    // encode to the same canonical key bytes, so the codec refuses the map
-    // (`encode_canonical_cbor_v1`, `DuplicateMapKey`); so does the calculation,
-    // wherever the map sits.
+fn map_keys_equal_in_canonical_bytes_are_duplicates_where_read() {
+    // The Core's `types` map is read: the read's type is looked up in it.
+    let Retained {
+        intent,
+        configuration,
+        mut core,
+    } = retained();
+    let Value::Map(types) = entry_mut(&mut core, "types") else {
+        panic!("types");
+    };
+    let Value::Map(duplicated) = canonically_duplicated_map() else {
+        panic!("map");
+    };
+    types.extend(duplicated);
+    assert_eq!(
+        class(&intent, &configuration, &core),
+        BoundAgreement::UnsupportedConstruct
+    );
+}
+
+#[test]
+fn a_repeated_semantic_bound_key_is_refused() {
+    // The intent map itself is read, so a repeated key in it is refused even
+    // when the key names the field whose value is never read.
     let Retained {
         mut intent,
         configuration,
         core,
     } = retained();
-    let one = map(&[("a", Value::Integer(1)), ("b", Value::Integer(2))]);
-    let other = map(&[("b", Value::Integer(2)), ("a", Value::Integer(1))]);
-    insert(
-        &mut intent,
-        "semanticBound",
-        Value::Map(vec![(one, Value::Null), (other, Value::Null)]),
-    );
+    let carried = map(&[
+        ("tariff", text("ambyte-tariff/2")),
+        ("units", Value::Integer(1_048_584)),
+    ]);
+    let Value::Map(entries) = &mut intent else {
+        panic!("intent");
+    };
+    entries.push((text("semanticBound"), carried.clone()));
+    entries.push((text("semanticBound"), carried));
     assert_eq!(
-        BoundAgreement::of(&bounded_read_semantic_bound(
-            "ambyte-tariff/2",
-            &intent,
-            &configuration,
-            &core
-        )),
+        class(&intent, &configuration, &core),
         BoundAgreement::UnsupportedConstruct
+    );
+}
+
+#[test]
+fn the_carried_bound_is_opaque() {
+    // C008 (the clarifying paragraph after D1 to D8): the calculation never
+    // reads a carried `semanticBound`. Absent, right, wrong and malformed
+    // carried values give one result.
+    let Retained {
+        intent,
+        configuration,
+        core,
+    } = retained();
+    let absent = class(&intent, &configuration, &core);
+    assert_eq!(
+        absent,
+        BoundAgreement::Bound(SemanticBound {
+            tariff: "ambyte-tariff/2",
+            units: READ_A + READ_B * RETAINED_M + CMP + REQUIRE
+        })
+    );
+    let carried = [
+        map(&[
+            ("tariff", text("ambyte-tariff/2")),
+            ("units", Value::Integer(1_048_584)),
+        ]),
+        map(&[
+            ("tariff", text("ambyte-tariff/2")),
+            ("units", Value::Integer(7)),
+        ]),
+        canonically_duplicated_map(),
+        Value::Null,
+    ];
+    for value in carried {
+        let mut with = intent.clone();
+        insert(&mut with, "semanticBound", value.clone());
+        assert_eq!(class(&with, &configuration, &core), absent, "{value:?}");
+    }
+}
+
+#[test]
+fn nothing_in_an_unread_subtree_changes_the_result() {
+    // The calculation reads: the intent's keys; `steps`, `requirements`,
+    // `executionOrder`, `result` and `basis` as far as D3 to D7 look; the
+    // emptiness of `inputConstraints`; the configuration's keys (for
+    // `graphReads`); the Core's `coordinate`, the keys of `types` and the read
+    // type's `kind`, `min` and `max`. Every other subtree is unread, and a
+    // value the codec would refuse there changes nothing.
+    type Edit = fn(&mut Value, &mut Value, &mut Value, Value);
+    let Retained {
+        intent,
+        configuration,
+        core,
+    } = retained();
+    let expected = class(&intent, &configuration, &core);
+    let poison = canonically_duplicated_map;
+    let unread: [(&str, Edit); 8] = [
+        ("operationProfile", |i, _, _, v| {
+            insert(i, "operationProfile", v);
+        }),
+        ("coreEvaluationBudget", |i, _, _, v| {
+            insert(i, "coreEvaluationBudget", v);
+        }),
+        ("configuration maxReads", |_, c, _, v| {
+            insert(c, "maxReads", v);
+        }),
+        ("configuration apiVersion", |_, c, _, v| {
+            insert(c, "apiVersion", v);
+        }),
+        ("another Core field", |_, _, k, v| {
+            insert(k, "extraField", v);
+        }),
+        ("another Core type", |_, _, k, v| {
+            insert(entry_mut(k, "types"), "Other", v);
+        }),
+        ("obstructionFailures", |i, _, _, v| {
+            insert(read_step(i), "obstructionFailures", v);
+        }),
+        ("an arm's binder", |i, _, _, v| {
+            let arms = entry_mut(read_step(i), "obstructionArms");
+            insert(entry_mut(arms, "echo.atom-missing/v1"), "binder", v);
+        }),
+    ];
+    for (name, edit) in unread {
+        let (mut i, mut c, mut k) = (intent.clone(), configuration.clone(), core.clone());
+        edit(&mut i, &mut c, &mut k, poison());
+        assert_eq!(class(&i, &c, &k), expected, "{name}");
+    }
+}
+
+// --- Third review: type-reference forms ------------------------------------
+
+#[test]
+fn a_reserved_scalar_name_is_never_a_bytes_read_type() {
+    // Both decoders resolve these names before consulting the Core table
+    // (lowerer `relation/types.rs` `resolve`; `warp-core`
+    // `edict_pure/syntax.rs` `ty`), so the read is not Bytes there, whatever
+    // the table says.
+    for name in ["Bool", "U8", "U16", "U32", "U64"] {
+        let mut core = retained().core;
+        insert(
+            entry_mut(&mut core, "types"),
+            name,
+            bytes_record(&[("max", Value::Integer(7))]),
+        );
+        assert_eq!(
+            bound_with_binding_type(&core, name),
+            unsupported(BoundDomainRule::D3OneNodeAtomRead),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_incomplete_structural_spelling_is_refused_not_looked_up() {
+    // `warp-core` treats any `Bytes<` prefix as structural and refuses it;
+    // the lowerer would look the text up in the table. The calculation
+    // refuses.
+    for spelling in [
+        "Bytes<max=7",
+        "Bytes<",
+        "Option<Bytes<max=7>>",
+        "List<U8,max=7>",
+    ] {
+        let mut core = retained().core;
+        insert(
+            entry_mut(&mut core, "types"),
+            spelling,
+            bytes_record(&[("max", Value::Integer(7))]),
+        );
+        assert_eq!(
+            bound_with_binding_type(&core, spelling),
+            unsupported(BoundDomainRule::D3OneNodeAtomRead),
+            "{spelling}"
+        );
+    }
+}
+
+#[test]
+fn a_named_int_record_is_refused() {
+    // The lowerer resolves an `Int` record's `width`; `warp-core` has no `Int`
+    // kind. The decoders disagree, so the calculation refuses.
+    assert_eq!(
+        bound_with_core(&core_with_type(map(&[
+            ("kind", text("Int")),
+            ("width", text("Bytes<max=7>")),
+        ]))),
+        unsupported(BoundDomainRule::D3OneNodeAtomRead)
     );
 }

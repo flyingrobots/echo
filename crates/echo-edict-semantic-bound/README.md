@@ -10,9 +10,14 @@ bounded-read target IR intent, ruling C008 of
 `bounded_read_semantic_bound(tariff, intent, configuration, core)` checks the
 tariff first. Only `ambyte-tariff/2` is supported. It then checks the domain
 D1 to D8. Finally it adds three charges with checked `u64` arithmetic: the
-read's `5 + M`, the comparison's 2 and the guard's 1. It resolves `M` from the
-pinned Core artifact by the same rules as Echo's lowerer and runtime decoders.
-It recomputes and never reads a carried `semanticBound`. It is not a
+read's `5 + M`, the comparison's 2 and the guard's 1. It takes `M` from the
+pinned Core artifact. It prices a read only when the binding type resolves to
+`Bytes` with minimum 0 under a rule that both of Echo's execution decoders,
+the lowerer and `warp-core`, agree on. Every other type reference is refused,
+including every form on which the two decoders disagree. The table of forms
+is in the crate documentation of `bytes_maximum`. It recomputes and never
+reads a carried `semanticBound`. A repeated key is refused only in a map whose
+keys it reads; every other value is opaque. It is not a
 structural validator of the read step. `BoundAgreement` is the result class
 that implementations must agree on.
 

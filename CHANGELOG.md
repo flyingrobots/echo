@@ -10,11 +10,14 @@
 - Echo's one calculation of the bound `U` of ruling C008, in the new crate
   `echo-edict-semantic-bound`: `bounded_read_semantic_bound` takes a
   bounded-read target IR intent, the lowering configuration and the pinned
-  Core artifact, from which it resolves the read's `M` by the same rules as
-  Echo's decoders. It returns `U` under `ambyte-tariff/2` or a typed refusal:
+  Core artifact. It prices a read only when the binding type resolves to
+  `Bytes` with minimum 0 under a rule both Echo execution decoders agree on,
+  and refuses every other form. It returns `U` under `ambyte-tariff/2` or a
+  typed refusal:
   `UnsupportedTariff` before the domain check, then `UnsupportedConstruct` for
-  an input outside D1 to D8 (including any map with keys equal in canonical
-  bytes), then `Overflow` where the checked `u64` sum fails. `BoundAgreement`
+  an input outside D1 to D8 (including a map it reads with keys equal in
+  canonical bytes; values it does not read, the carried bound included, are
+  opaque), then `Overflow` where the checked `u64` sum fails. `BoundAgreement`
   gives the result class two implementations must agree on. The intent may
   carry `semanticBound` or not; it is never read (#1075). The crate depends
   only on `echo-edict-canonical`; nothing calls it and no provider component

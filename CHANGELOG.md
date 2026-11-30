@@ -33,8 +33,10 @@
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
   (ruling C002, #1037). It names the current program kinds, gives a verdict
   for each of #1027's Decisions 0 to 7, rules the footprint-conflict,
-  oversized-proposal, `FootprintMismatch` and receipt-format conflicts, and
-  declares O1 to O14 design-local. Documentation only.
+  oversized-proposal and `FootprintMismatch` conflicts and the receipt-format
+  conflict in that proposal, and declares O1 to O14 design-local. It reports,
+  and does not rule on, the several provenance and receipt formats already in
+  the main crates (#1064). Documentation only.
 - The one-admission-path design
   ([`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
   #1034) and the record of the owner's decisions O1 to O14
@@ -90,6 +92,16 @@
   (`relation.failure-arms`). The components are promoted from byte-equal G4
   candidates (lowerer `687acde4`, verifier `2d97285b`).
 
+- A proposed design for executing bridge Actions on generic Echo (#1026,
+  draft #1027), revised in response to review. It covers the synthetic
+  receipt scope, the bridge candidate and its retained representations, the
+  versioned batch digests, a single failure matrix, ceilings, range-slot
+  projection, and addressing agreement between effect packages. It ships
+  with independent byte vectors from a generator outside `warp-core`. Its
+  Decision 0 shipped separately in #1030 (see below); Decisions 1 to 7 are
+  not implemented and govern nothing until the owner approves them. Where
+  the proposal keeps two versions of a format side by side, Echo's
+  one-current-version rule prevails, and #1037 reconciles the two.
 - The shared-read Core cost schedule, `edict.core-cost/v2` (#1001,
   amblicit#324). warp-core, the provider lowerer and the provider verifier
   admit a pure module that requires `core.cost.shared-reads/v1`. The runtime

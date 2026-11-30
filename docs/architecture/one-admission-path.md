@@ -38,7 +38,7 @@ The reported survey identifies **two production paths that can reach committed t
 
 The Action batch is the proposed foundation. In the surveyed revision it executes compare-and-set and create-if-absent operations. The compiled bounded-read format has a separate evaluator but is not an installable operation kind. An installed authored effect program reaches an `OperationUnavailable` branch in tick preparation. Connecting either evaluator to the scheduler therefore requires an admission contract, complete evaluation evidence, settlement rules, and durable outcome recording; adding a decoder arm alone does not finish the integration.[^survey]
 
-The target freezes one head's candidate sequence and parent, checks basis validity before contention, reserves declared keys in ingress order, evaluates only selected candidates against the frozen parent, and settles validated proposals in ingress order. Language failure, host obstruction, invariant violation, and infrastructure interruption remain distinct. In particular, the policy for an invariant violation is still open; this edition does not present terminal `RefusedViolation` as an adopted specification rule.[^review]
+The target freezes one head's candidate sequence and parent, checks basis validity before contention, reserves declared keys in ingress order, evaluates only selected candidates against the frozen parent, and settles validated proposals in ingress order. Language failure, host obstruction, invariant violation, and infrastructure interruption remain distinct. Under adopted O10, an unexplained invariant violation aborts the affected atomic settlement unit: every intent that reports a violation is refused terminally (`RefusedViolation`), and every other evaluated candidate in the unit stays pending. Three details remain open: what that unit is in Echo (O13, flyingrobots/echo#1042), the diagnostic format, and the evidence that would permit isolating one candidate instead.[^review]
 
 For the same admitted plan, invocation, basis, and pinned semantic versions, the accounting contract is:
 
@@ -261,7 +261,7 @@ The phase table below is the proposed order. Result classification and invariant
 
 _Table 7. Proposed per-head phase order. Completed evaluations are classified before capacity, while pre-evaluation deferrals have no observation._
 
-Reservations remain held until the tick attempt ends, including after a language failure, infrastructure fault, or capacity deferral. There is no second selection pass that recycles keys according to worker completion order. An infrastructure fault supplies no authoritative partial observation; the affected intent remains pending in the reference behavior. Whether a candidate invariant violation aborts the whole batch or is isolated is O10, and must be reproducible under the selected host profile.[^review]
+Reservations remain held until the tick attempt ends, including after a language failure, infrastructure fault, or capacity deferral. There is no second selection pass that recycles keys according to worker completion order. An infrastructure fault supplies no authoritative partial observation; the affected intent remains pending in the reference behavior. Under adopted O10, a candidate invariant violation aborts the affected atomic settlement unit; isolating one candidate would need evidence that the fault cannot invalidate its peers' selection or validation. The outcome must be reproducible under the selected host profile.[^review]
 
 Coverage validation must not disappear because an evaluation also reports a language failure. The implementation may report more than one diagnostic fact, but the primary disposition and its precedence must be defined under O2. No effects from a failed, refused, void, or deferred candidate reach settlement.
 
@@ -417,7 +417,7 @@ A capacity deferral differs from a key deferral because evaluation has already c
 
 _Table 11. Disposition and evidence. A host decision may prevent settlement without erasing an already complete observation._
 
-Adopted O10 overrides the rows of Table 11 for the peers of a violation. When a selected candidate reports an invariant violation, the affected atomic settlement unit settles nothing. Only the violating intent is refused terminally. Every other evaluated candidate in that unit is aborted: no outcome is recorded for it, it stays pending, and it keeps its completed observation. That includes a candidate whose evaluation ended in a complete language failure or would have committed, so the "Terminal `Failed`" and "Terminal success" treatments apply only when the unit is not aborted. O13 (flyingrobots/echo#1042) defines the atomic settlement unit in Echo. See the [decision record](one-admission-path-decisions.md#what-changed-in-the-ambyte-oracle).
+Adopted O10 overrides the rows of Table 11 for the peers of a violation. When a selected candidate reports an invariant violation, the affected atomic settlement unit settles nothing. Every intent that reports a violation is refused terminally. Every other evaluated candidate in that unit is aborted: no outcome is recorded for it, it stays pending, and it keeps its completed observation. That includes a candidate whose evaluation ended in a complete language failure or would have committed, so the "Terminal `Failed`" and "Terminal success" treatments apply only when the unit is not aborted. O13 (flyingrobots/echo#1042) defines the atomic settlement unit in Echo. See the [decision record](one-admission-path-decisions.md#what-changed-in-the-ambyte-oracle).
 
 Whether every deferral is included in a `TickReceipt`, a versioned outcome row, or another durable scheduler record is a schema decision. The required property is that the recorded selection and settlement decisions can be reproduced; the record must not claim an observation where evaluation never occurred or discard one merely because capacity was unavailable.
 
@@ -453,7 +453,7 @@ The reviewed reference harness counts **effect occurrences** after duplicate-tar
 
 Recommend effect-occurrence capacity for the new profile that claims the reference D4 behavior, with separate bounded backend resource controls. Choosing patch-operation capacity is viable only as an explicitly named Echo profile with its own expected decisions and lowering contract. Do not describe it as an unchanged implementation of the reference capacity unit.
 
-O14 must also settle whether a non-fitting candidate is skipped while later fitting candidates are considered, or whether it blocks the remainder of the batch. The retained reference behavior skips it; an indivisible proposal larger than every allowed tick needs a defined admission or failure policy rather than indefinite accidental deferral. Key contention likewise needs a stated liveness policy if eventual service is promised; determinism alone is not a starvation bound.
+Under adopted O14, a candidate that does not fit is skipped and later fitting candidates are considered, as in the retained reference behavior. Two parts of O14 remain open. An indivisible proposal larger than every allowed tick needs a defined admission or failure policy rather than indefinite accidental deferral. Key contention likewise needs a stated liveness policy if eventual service is promised; determinism alone is not a starvation bound.
 
 Keep the candidate limit, key-processing limit, blocker/evidence bounds, patch limits, and semantic budget distinct. Key reservation does not prove that all comparison costs disappear or become cheaper. Any performance claim needs measurements on the chosen representation.
 
@@ -582,7 +582,7 @@ Port the reported oracle scenarios into the selected Echo profile, preserving th
 | Capacity evidence                          | A capacity-deferred candidate retains its complete observation and charge; a key-deferred candidate has neither                                                                                                                                                      |
 | Reconsideration and resubmission           | `w8_second_edit_is_refused_stale_when_next_considered` and `w3_resubmitted_intent_against_new_basis_succeeds`                                                                                                                                                        |
 | Key semantics                              | `ancestor_and_descendant_keys_conflict_either_way` and `keys_cover_by_path_components`, extended to actual Echo slot and range identities                                                                                                                            |
-| Capacity scan and no-effect identity       | Keep `gap_capacity_skips_a_candidate_that_does_not_fit` and `gap_commit_without_effects_keeps_the_parent` as characterization until O14 and O11 define the intended outcomes                                                                                         |
+| Capacity scan and no-effect identity       | Keep `gap_capacity_skips_a_candidate_that_does_not_fit` and `gap_commit_without_effects_keeps_the_parent` as characterization until the oversized-proposal and liveness parts of O14 and the Echo identity contract of O11 (flyingrobots/echo#1041) are specified    |
 | Refusal, void, and rollback                | `l4_refused_and_void_ticks_leave_store_unchanged`, plus mixed successful/void batches and an actual WAL-error path                                                                                                                                                   |
 | Durability and visibility                  | Crash/restart around each commit boundary; concurrent readers never see an intermediate patch; published outcomes agree with recovered state                                                                                                                         |
 | Compatibility                              | Fixed-only golden records, supported mixed-profile ticks, range conflicts, 128/129 backend boundaries where applicable, recovery tamper refusal, and historical-version replay. See the [version policy section](#how-this-design-reads-under-echos-version-policy). |
@@ -650,19 +650,19 @@ The source draft's useful route inventory, code locators, named witnesses, and c
 
 The proposal can guide work now, but the following missing evidence blocks specific implementation or conformance claims.
 
-| Missing evidence                              | Smallest useful next step                                                                                                                                  |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Full Echo survey identities and source diff   | Retain the full `d35b68a2` resolution and the exact diff showing the test-only additions                                                                   |
-| Complete production route census              | Read `coordinator.rs:3499`, `:3622`, `:3653`, and `:3731`, trace their callers, and audit feature-gated commit capabilities                                |
-| Current flyingrobots/echo#1027 decision state | Pin the complete PR commit and records identifying which owner decisions are adopted, including receipt, scope, digest, and WAL compatibility requirements |
-| Newer specification and oracle                | Pin the Unit-corrected revision, actual typed-atom encoding profile, reported witness definitions, and their observed results                              |
-| Emitted artifact and compiler bound           | Retain the full package digest and bytes; establish whether the compiler computes `U`, merely omits it, or only emits a declared ceiling                   |
-| Real logical dependency output                | Capture accesses from the actual evaluator and demonstrate present, absent, typed, and range identities as applicable                                      |
-| Existing read-only tick identity              | Run a no-operation Action through submission, receipt creation, WAL, and recovery; compare each identity separately                                        |
-| Exact meter behavior                          | Record per-event counter semantics and compare with independent tariff expectations without relabeling counters                                            |
-| Crash and visibility behavior                 | Exercise the real persistence boundary; do not substitute an in-memory undo test                                                                           |
+| Missing evidence                              | Claim it blocks                                                                          |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Full Echo survey identities and source diff   | A reproducible survey claim                                                              |
+| Complete production route census              | The one-path claim (flyingrobots/echo#1035)                                              |
+| Current flyingrobots/echo#1027 decision state | Reconciliation with the phase-1 bridge design (flyingrobots/echo#1037)                   |
+| Newer specification and oracle                | Any comparison against the current oracle                                                |
+| Emitted artifact and compiler bound           | The pinned package (flyingrobots/echo#1036) and any claim that the compiler computes `U` |
+| Real logical dependency output                | Read-dependency and key-coverage claims (flyingrobots/echo#1046)                         |
+| Existing read-only tick identity              | The no-effect receipt identity (flyingrobots/echo#1041)                                  |
+| Exact meter behavior                          | Any charge-equality claim                                                                |
+| Crash and visibility behavior                 | Durability claims (flyingrobots/echo#1042)                                               |
 
-_Table 19. Outstanding evidence. These are named work items, not conclusions inferred from missing data._
+_Table 19. Outstanding evidence and the claim each item blocks. The work to gather it is tracked in GitHub issues, under flyingrobots/echo#1049 where an issue is named._
 
 The next implementation report should say which gate passed, identify its evidence, and state the remaining claim boundary. “Standalone evaluator matches this observation,” “the scheduler admitted and ran it,” and “the durable host profile conforms” are different conclusions.
 

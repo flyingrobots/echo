@@ -1862,89 +1862,131 @@ Section B4 says "Old records continue to replay under their recorded versions." 
 
 ## The bound `U`: computation and carriage
 
-**Proposed; not ruled.** This section is a proposal for flyingrobots/echo#1051. A decider and independent counsel rule on it; until then it binds nothing. It builds on rulings C005 ([the scalar semantic budget](#the-scalar-semantic-budget-o7)), C006 ([the bounded-read variant](#bounded-read-program-variant)) and C007 ([the validation outcome matrix](#validation-outcome-matrix)), and says in [Changes to the text of C005, C006 and C007](#changes-to-the-text-of-c005-c006-and-c007) where their wording would change. Nothing here is implemented, and no number in it comes from running Echo or the compiler.
+**Proposed; not ruled.** This section is a proposal for flyingrobots/echo#1051, revised after the council's first round. A decider and independent counsel rule on it; until then it binds nothing. It builds on rulings C005 ([the scalar semantic budget](#the-scalar-semantic-budget-o7)), C006 ([the bounded-read variant](#bounded-read-program-variant)) and C007 ([the validation outcome matrix](#validation-outcome-matrix)). [Changes to the text of C005, C006 and C007](#changes-to-the-text-of-c005-c006-and-c007) lists where their wording would change. Nothing here is implemented, and no number in it comes from running Echo or the compiler.
 
 **Not ruled, or reported for the owner:**
 
-1. The compiler's target IR schema is published by Echo (`crates/echo-wesley-gen/assets/v1/edict-provider/package/v1/generated/primary/schema.echo-provider-artifacts.cddl`). The safe intermediate state of flyingrobots/amblicit#359 proposes, if the provider contract refuses unknown fields, a new target profile version for the field. That would keep two current target IR encodings, which the version policy forbids (item 4). This section instead replaces the one current schema; see [The two fields](#the-two-fields).
-2. Whether the acceptance item "installs the fixture" of flyingrobots/echo#1045 is met by the fixture as it stands (installed under the ten-field layout before flyingrobots/echo#1052 replaces it) stays C006's owner item 2. This section adds that the replacement fixture must come from a compiler that emits `U`.
+1. Whether the acceptance item "installs the fixture" of flyingrobots/echo#1045 is waived stays C006's owner item 2. This section only adds that the replacement fixture comes from a compiler that emits `U`.
+2. Whether `max_steps` of the replacement package changes is the author's choice; it depends on C006's `R`. No value is proposed.
+3. A proposal to add provider refusal kinds would revise the provider ABI and returns for scope and authority; this section adds none.
 
-Code locators name `crates/` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, as C005 and C006 do; `git diff --stat 19e34593 5e670cfe -- crates/` prints nothing, so they hold at the base of this proposal too. Ambyte locators name `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48): "spec" and "tariff decision" as in C005, "oracle" for `crates/ambyte-oracle/src/`, and "compiler" for `crates/amblicit-syntax/src/`.
+Code locators name `crates/` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, as C005 and C006 do; `git diff --stat 19e34593 5e670cfe -- crates/` prints nothing. Ambyte locators name `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48), with these short names:
+
+- "spec" and "tariff decision", as in C005;
+- "oracle" for `crates/ambyte-oracle/src/`;
+- "compiler" for `crates/amblicit-syntax/src/`;
+- "compiler host" for `crates/amblicit-provider-host-wasmtime/src/`.
 
 ### Scope
 
-Only a `BoundedRead` package whose semantic program lies in C005's proof domain: one typed node-atom read, one comparison and one guard, with input-field projections and an application-basis expression. Bounds for effect programs, loops, collections, arrays and structs are out of scope; a package outside the domain carries no bound and is refused as [the recurrence](#the-recurrence) says.
+This section covers only a `BoundedRead` package whose semantic program lies in C005's proof domain, as [the domain check](#the-domain-check) states it exactly. Bounds for effect programs, loops, collections, arrays and structs are out of scope.
 
 ### Four quantities
 
-| Quantity                                                                                              | Unit                                        | Fixed by                                                      | Checked against                                                           | Refusal on failure                                                        |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `U`, the static bound                                                                                 | Tariff units of the package's tariff `T`    | The recurrence below, over the package's semantic program     | `B` at admission; the charge `C` of a complete run (spec Section 4.3, F5) | `SemanticBudgetExceeded` (C005); the violation `ChargeExceedsBound` (F5)  |
-| `B`, the scalar semantic budget                                                                       | Tariff units of `T`                         | The invocation's `semantic_budget` (C005, Table 25)           | `U`                                                                       | As above                                                                  |
-| Declared ceilings: `max_steps`, `max_allocated_bytes`, `max_output_bytes`, `maxReads`, `maxReadBytes` | Echo's internal meters: steps, bytes, reads | The author's budget, copied by the lowerer (Table 29, rule 6) | `R`, and the evaluator's meters during a run                              | `OperationalRequirementExceeded`; mid-run, an infrastructure interruption |
-| `R`, the operational requirement                                                                      | The same meters, one component per ceiling  | Derived from Echo's charging code (C006, rule 3; not derived) | The effective allowances (C006, rule 4)                                   | `OperationalRequirementExceeded`, `NoProvedBound` until derived           |
+| Quantity                                                                                               | Unit                                        | Fixed by                                                                       | Checked against                                                           | Refusal on failure                                                        |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `U`, the static bound                                                                                  | Tariff units of the package's tariff `T`    | The recurrence below, over the semantic program and each read's type bound `M` | `B` at admission; the charge `C` of a complete run (spec Section 4.3, F5) | `SemanticBudgetExceeded` (C005); the violation `ChargeExceedsBound` (F5)  |
+| `B`, the scalar semantic budget                                                                        | Tariff units of `T`                         | The invocation's `semantic_budget` (C005, Table 25)                            | `U`                                                                       | As above                                                                  |
+| Execution ceilings: `max_steps`, `max_allocated_bytes`, `max_output_bytes`, `maxReads`, `maxReadBytes` | Echo's internal meters: steps, bytes, reads | The author's budget and the target configuration (C006, Table 29, rule 6)      | `R`, and the evaluator's meters during a run                              | `OperationalRequirementExceeded`; mid-run, an infrastructure interruption |
+| `R`, the operational requirement                                                                       | The same meters, one component per ceiling  | Echo's charging code (C006, rule 3; not derived)                               | The effective allowances (C006, rule 4)                                   | `OperationalRequirementExceeded`, `NoProvedBound` until derived           |
 
 _Table 47. The four quantities. No conversion exists between the first two and the last two._
 
-A declared ceiling is never reported as `U`, never substituted for `U`, never compared with `U` or `B`, and never used to compute either. `U` is never compared with a ceiling or with `R`. The compiler's existing check of Core work in steps and allocated bytes against the authored budget (compiler `compiler.rs:546-590`, which calls `target_ir/fold_work.rs:103`) stays, measures Echo-meter units, and is not `U`. For the retained package `U` = 1,048,584 exceeds `max_steps` = 1,048,576; the two are unrelated numbers, and neither fact constrains the other.
+**`M` is not an execution ceiling.** A read's `M` is the `max` of the `Bytes` type its binding names: a semantic type bound, part of the program. It enters `U` as `5 + M`. The manifest lists it under `declared_ceilings` as `read_max_bytes` (`MANIFEST.json:96`); that label does not make it an execution ceiling. `maxReadBytes` is a different quantity, an operational ceiling from the target configuration (`MANIFEST.json:101`). In the retained package the two happen to equal the same number, 1,048,576.
+
+**What never meets `U`.** None of the five execution ceilings is ever reported as `U` or substituted for it. None is compared with `U` or `B`, and none enters the computation of either. `U` is never compared with an execution ceiling or with `R`. The compiler's existing check of Core work against the authored budget stays, measures Echo-meter units, and is not `U` (compiler `compiler.rs:546-590`, which calls `target_ir/fold_work.rs:103`). For the retained package `U` = 1,048,584 is larger than `max_steps` = 1,048,576. Nothing follows from that comparison.
 
 ### Who computes `U`
 
-Three parties compute `U`, and Echo checks it once more where it installs the package:
+| Party                     | Input                                                                                                        | Output and check                                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| Compiler                  | Its own representation of the program (flyingrobots/amblicit#359)                                            | Writes `semanticBound` into the target IR intent                                                                                  |
+| Lowerer                   | The target IR and Core artifacts of the lowering request                                                     | Recomputes; refuses unless the target IR's complete tagged value equals its result; writes `semantic_bound` into the package      |
+| Verifier                  | The package alone: the target IR embedded in `program` (verifier `bounded_read.rs:287-304` already reads it) | Recomputes; refuses unless both the embedded `semanticBound` and the top-level `semantic_bound` equal its result                  |
+| Echo, at installation     | The pinned package bytes                                                                                     | Recomputes; refuses unless both fields equal its result; records `U` in the installed operation. Admission reads the recorded `U` |
+| Oracle (outside the path) | The translated plan (oracle `package/translate.rs`, `static_bound.rs:50-140`)                                | Reference for the W9 witness. It never reads the supplied bound, and it is never changed to match Echo or the compiler            |
 
-| Party                     | Input                                                                                                                                  | Output and check                                                                                            |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Compiler                  | Its own representation of the program (flyingrobots/amblicit#359)                                                                      | Writes `semanticBound` into the target IR intent                                                            |
-| Lowerer                   | The target IR and Core artifacts of the lowering request                                                                               | Recomputes; refuses if the target IR's value differs; writes `semantic_bound` into the package              |
-| Verifier                  | The package alone: the target IR artifact embedded in `program` (verifier `bounded_read.rs:287-304` already reads it from the package) | Recomputes; refuses if the package field or the embedded target IR field differs from its result            |
-| Echo, at installation     | The validated package bytes                                                                                                            | Recomputes; refuses on difference; records `U` in the installed operation. Admission reads the recorded `U` |
-| Oracle (outside the path) | The translated plan (oracle `package/translate.rs`, `static_bound.rs:50-140`)                                                          | Reference for the W9 witness; never changed to match Echo or the compiler                                   |
+_Table 48. Who computes `U`. "Equal" means the complete tagged value: equal `tariff` text and equal `units`._
 
-_Table 48. Who computes `U`._
+**Installation is a boundary check, not another calculator.** Package admission takes independently pinned bytes and policy and decodes them. It neither requires nor receives a provider verification report (`admit_operation_package`, `echo_operation.rs:2907-2935`). A package that bypassed the verifier, with a correct top-level `semantic_bound` and a wrong embedded `semanticBound`, would otherwise carry a false compiler claim into the installation. Installation therefore compares both fields with its own result, and the package fails before the installation is usable.
 
-Echo keeps one implementation of the recurrence (version policy), used by the lowerer, the verifier and installation. The compiler keeps its own. Neither links the oracle crate. Because the three Echo checks share one implementation, their agreement shows that the value travelled intact, not that the calculation is right; the calculation is checked against the compiler's independent result and, by the W9 witness, against the oracle's.
+**What the agreement shows.** The lowerer, the verifier and installation call one Echo implementation of the recurrence (version policy). Their agreement shows only that the value travelled intact; it gives no independent assurance about that implementation. The independent computations are the compiler's and the oracle's. Neither the compiler nor Echo links the oracle crate.
+
+**Equal sums do not prove translation.** Equal values of `U` do not show that the translation preserved the charged events (spec Section L2, rule C5, line 555). The verifier's existing semantic checks of the package against its embedded artifacts stay as they are. The W9 witness establishes the connection between the compiler, Echo and the oracle on the observation and the charge.
+
+### The domain check
+
+Every Echo party, and the compiler for its own representation, checks the whole program against the domain before it adds anything. A construct that is not recognised is refused; it never contributes 0. The target IR intent is in the domain only if all of these hold:
+
+1. **Exact field set.** The intent has exactly the fields the retained form uses: `basis`, `steps`, `result`, `requirements`, `executionOrder`, `inputConstraints`, `operationProfile`, `coreEvaluationBudget` and, under this contract, `semanticBound`. There are no `pureBindings` and no `externalActionRequests`. The oracle reads the same eight fields before the bound (oracle `package/translate.rs:39-48`).
+2. **One read.** `steps` has exactly one entry: a read step whose `targetIntrinsic` is `echo.dpo@1.node-atom-read`, bound to a `Bytes` type with an unsigned `max` = `M`.
+3. **One requirement.** `requirements` has exactly one entry. Its predicate is a `compare` with `op` `==`, and its `onFailure` is `terminal` with an empty payload.
+4. **Operand forms.** Each operand of the read's input and of the comparison is one of two forms: the read step's own binding, used after the read, or one projected field of the input (oracle `package/translate.rs:348-370`). A constant, an arithmetic expression or any other expression is refused.
+5. **Complete order.** `executionOrder` lists the read step and the requirement exactly once each, and nothing else. This is a straight-line ordered order: it has no loop or branch entry of the structured target IR (oracle `package/translate.rs:172-187` checks the same completeness).
+6. **Result and basis.** `result` is the read step's binding. `basis` is one input-field path.
+
+Failure of any item is `UnsupportedConstruct`.
 
 ### The recurrence
 
-Every party computes spec Section L2 under `ambyte-tariff/2`. A program in the domain is one straight-line region with no branch, loop or call, so the recurrence is a sum over its charged events in `executionOrder`. Each construct contributes as follows:
+For a program that passes the domain check, spec Section L2 under `ambyte-tariff/2` is a sum over the charged events in `executionOrder`:
 
-| Target IR construct                                                                                          | Charged events (spec Table 6b)                 | Contribution to `U`                                             |
-| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- | --------------------------------------------------------------- |
-| A read step whose `targetIntrinsic` is `echo.dpo@1.node-atom-read`, bound to a `Bytes` type with `max` = `M` | One typed atom read                            | `a + b × M`, with `a` = 5 and `b` = 1: the static bound `5 + M` |
-| A requirement whose predicate is a `compare` with `op` `==` and whose `onFailure` is `terminal`              | One comparison, then one guard                 | `2 + 1`                                                         |
-| An input-field projection; the application-basis expression                                                  | None (tariff decision, "Invocation unpacking") | 0                                                               |
-| Any other construct, or a second read                                                                        | Not in the domain                              | Refused: `UnsupportedConstruct`                                 |
+| Construct                                                                | Charged events (spec Table 6b)                 | Contribution                                                |
+| ------------------------------------------------------------------------ | ---------------------------------------------- | ----------------------------------------------------------- |
+| The read step, type bound `M`                                            | One typed atom read                            | `a + b × M` with `a` = 5, `b` = 1: the static bound `5 + M` |
+| The requirement                                                          | One comparison, then one guard                 | 2, then 1, added as two events                              |
+| The input-field projections and the basis, in the forms of items 4 and 6 | None (tariff decision, "Invocation unpacking") | 0                                                           |
 
 _Table 49. Contributions under `ambyte-tariff/2`. The oracle's translator maps the same constructs to the same events (oracle `package/translate.rs:237-346`)._
 
-**Arithmetic.** Every value is a `u64`. A read's contribution is `b × M` by checked multiplication, then `a +` that by checked addition, as the oracle computes it (oracle `tariff.rs:83-88`). The sum starts at 0 and adds each contribution by checked addition. Nothing saturates, wraps or widens. The computation fails with exactly one of these reasons, the subreasons of C005's `SemanticBoundUnavailable`:
+**Arithmetic.** Every value is a `u64`. A read's contribution is `b × M` by checked multiplication, then `a +` that by checked addition, as the oracle computes it (oracle `tariff.rs:83-88`). The sum starts at 0 and adds each event's contribution in `executionOrder` by checked addition: the read, then the comparison, then the guard. Nothing saturates, wraps or widens. A failure has one of the subreasons of C005's `SemanticBoundUnavailable`:
 
 - `Overflow`: a multiplication or addition left `u64`;
 - `MissingPrice`: a charged event has no price under `T`;
-- `UnsupportedConstruct`: the program is outside the domain (new; see [Changes](#changes-to-the-text-of-c005-c006-and-c007)).
+- `UnsupportedConstruct`: the [domain check](#the-domain-check) failed (new; see [Changes](#changes-to-the-text-of-c005-c006-and-c007)).
 
-A tariff other than `ambyte-tariff/2` is refused as `UnsupportedTariff` before any arithmetic. Because every contribution is nonnegative, whether the sum overflows does not depend on the order of addition.
+A tariff other than `ambyte-tariff/2` is refused as `UnsupportedTariff` before the domain check.
 
-**Where overflow can occur.** Under `ambyte-tariff/2`, `b` = 1, so the multiplication cannot overflow; in the domain only an addition can. For the retained program's form `U = M + 8`:
+**Where overflow occurs.** Whether the sum overflows does not depend on the order of addition, because every contribution is nonnegative. Where it overflows does depend on the order, and the locations below assume the event-by-event addition just stated. Adding the requirement's 2 and 1 as one contribution of 3 would move the comparison cases to the requirement. Under `ambyte-tariff/2`, `b` = 1, so the multiplication cannot overflow; in the domain only an addition can. For the retained form `U = M + 8`:
 
-| `M`                                     | Result                                         |
-| --------------------------------------- | ---------------------------------------------- |
-| 1,048,576                               | `U` = 1,048,584                                |
-| `2^64 − 9` = 18,446,744,073,709,551,607 | `U` = `2^64 − 1` = 18,446,744,073,709,551,615  |
-| `2^64 − 8` = 18,446,744,073,709,551,608 | `Overflow`, at the guard's addition            |
-| `2^64 − 5` and above                    | `Overflow`, at the read's own addition `5 + M` |
+| `M`                                     | Result                                        |
+| --------------------------------------- | --------------------------------------------- |
+| 0                                       | `U` = 8                                       |
+| 1,048,576                               | `U` = 1,048,584                               |
+| `2^64 − 9` = 18,446,744,073,709,551,607 | `U` = `2^64 − 1` = 18,446,744,073,709,551,615 |
+| `2^64 − 8`                              | `Overflow`, at the guard's addition           |
+| `2^64 − 7`, `2^64 − 6`                  | `Overflow`, at the comparison's addition      |
+| `2^64 − 5` to `2^64 − 1`                | `Overflow`, at the read's own `5 + M`         |
 
-_Table 50. Boundary vectors for the bound calculator. The values were computed with `python3 -c "print(2**64-1, 2**64-9, 2**64-8)"`. The oracle refuses `M` = `2^64 − 1` with `Overflow` (oracle `tests/atoms/pricing.rs:137-144`)._
+_Table 50. Boundary vectors. Computed by a `python3` loop that adds 5 + `M`, 2 and 1 in order and reports the first sum at or above `2^64`. The oracle refuses `M` = `2^64 − 1` with `Overflow` (oracle `tests/atoms/pricing.rs:137-144`)._
 
-**Worked sum for the retained program.** The read's `M` is the `max` of its binding type `jedit.text@1.FactBytes`, 1,048,576 (fixture `MANIFEST.json`, `declared_ceilings.read_max_bytes`). The operand `expected` is an input-field projection, not a constant, so no `Const` is charged (oracle `tests/atoms/translation.rs:105-130`).
+**Worked sum for the retained program.** The read's `M` is the `max` of `jedit.text@1.FactBytes`, 1,048,576 (`MANIFEST.json:96`). The operand `expected` is an input-field projection, so no `Const` is charged (oracle `tests/atoms/translation.rs:105-130`).
 
-| Site | Construct                        | Price under `ambyte-tariff/2` (tariff decision, Table 2) | Contribution                    | Running sum |
+| Site | Event                            | Price under `ambyte-tariff/2` (tariff decision, Table 2) | Contribution                    | Running sum |
 | ---- | -------------------------------- | -------------------------------------------------------- | ------------------------------- | ----------- |
 | 1    | Typed atom read, `M` = 1,048,576 | Static bound `5 + M`                                     | `5 + 1 × 1,048,576 = 1,048,581` | 1,048,581   |
 | 2    | Comparison `local.0 == expected` | `Cmp` 2                                                  | 2                               | 1,048,583   |
 | 3    | Guard                            | `Require` 1                                              | 1                               | 1,048,584   |
 
-_Table 51. `U` for the retained `node-atom-read` program. It equals the bound the tariff decision records (Table 4, line 99) and the value the oracle's test `translated_plan_is_bounded_at_1_048_584_under_the_published_tariff` asserts for the translated retained plan (oracle `tests/atoms/translation.rs:214-219`)._
+_Table 51. `U` for the retained `node-atom-read` program. It equals the bound the tariff decision records (Table 4, line 99) and the value the oracle's test `translated_plan_is_bounded_at_1_048_584_under_the_published_tariff` asserts (oracle `tests/atoms/translation.rs:214-219`)._
+
+**The calculator's first tests.** The implementing tasks (flyingrobots/amblicit#359 for the compiler, flyingrobots/echo#1052 for Echo) start with these vectors:
+
+- every row of Table 50, and the retained program of Table 51;
+- the refusals `UnsupportedConstruct` for each of:
+    - a second read step;
+    - a constant operand in the comparison;
+    - a loop or branch entry in `executionOrder`;
+    - a requirement whose `op` is not `==`;
+    - an `executionOrder` that omits the requirement;
+- `UnsupportedTariff` for `ambyte-oracle-tariff/1`.
+
+**`U` follows `M`, not the ceilings.** An owed witness:
+
+- With `M` fixed, changing each of the five execution ceilings leaves `U` unchanged.
+- With the ceilings fixed, changing `M` changes `U` by `b` = 1 per byte, as L2 gives.
+
+Admission at `B = U` still depends on the separately proved `R`.
 
 ### The two fields
 
@@ -1953,57 +1995,109 @@ Both fields carry the same value, a map with exactly two keys:
 | Key      | Value                                                                                             |
 | -------- | ------------------------------------------------------------------------------------------------- |
 | `tariff` | Nonempty text: the tariff identifier `T`; under this contract only `ambyte-tariff/2` is supported |
-| `units`  | An unsigned integer in `0 ..= 2^64 − 1` (CBOR major type 0, Rust `u64`): `U`                      |
+| `units`  | An unsigned integer, CBOR major type 0, in `0 ..= 2^64 − 1` (Rust `u64`): `U`                     |
 
-_Table 52. The bound value. It has the shape of C005's `semantic_budget` (Table 25), so `U` and `B` are written the same way._
+_Table 52. The bound value. It has the shape of C005's `semantic_budget` (Table 25)._
 
-**In the target IR.** The target IR intent map gains the key `semanticBound`. The published schema's `target-ir-intent-common` (`schema.echo-provider-artifacts.cddl:1141-1148`) gains `? semanticBound: semantic-bound` in its one current version. The lowerer requires the key in an intent it lowers to `compiler-produced-bounded-read/v1` and refuses it in any other intent, so no other kind gains a bound. The compiler's canonical encoder sorts map keys by their encoded bytes (compiler `canonical.rs:122`, `:1818`). The key and its value for the retained program encode as these 49 bytes:
+**In the target IR.** The target IR intent map gains the key `semanticBound`. Echo's published schema (`schema.echo-provider-artifacts.cddl:1141-1148`) gains `? semanticBound: semantic-bound` in `target-ir-intent-common`, in its one current version. The lowerer requires the key in an intent it lowers to `compiler-produced-bounded-read/v1` and refuses it in every other intent. That includes the other kinds under `echo.dpo@1` and every intent under `echo.dpo@2`, the two target profiles the lowerer accepts (lowerer `lib.rs:358-375`). The compiler's canonical encoder sorts map keys by their encoded bytes (compiler `canonical.rs:122`, `:1818`). For the retained program the key and value are these 49 bytes:
 
 ```text
 6d 73656d616e746963426f756e64
 a2 65 756e697473 1a 00100008 66 746172696666 6f 616d627974652d7461726966662f32
 ```
 
-**In the package.** The bounded-read package map gains the top-level key `semantic_bound`, as C006 anticipated ("The bound `U` replaces this layout"). Table 29 then has eleven fields, and the read arm of the published schema (`schema.echo-provider-artifacts.cddl:1463-1474`) gains `"semantic_bound": semantic-bound`. Under the length-first key order `semantic_bound` sorts after `budget_ceiling` (same length, `b` < `s`) and before `semantic_closure`. The map header changes from `aa` to `ab` and the package grows by these 50 bytes:
+**In the package.** The bounded-read package map gains the top-level key `semantic_bound`, as C006 anticipated. Table 29 then has eleven fields, and the read arm of the published schema (`schema.echo-provider-artifacts.cddl:1463-1474`) gains `"semantic_bound": semantic-bound`. In the length-first key order `semantic_bound` sorts after `budget_ceiling` (same length, `b` < `s`) and before `semantic_closure`. The map header becomes `ab`. The entry is these 50 bytes:
 
 ```text
 6e 73656d616e7469635f626f756e64
 a2 65 756e697473 1a 00100008 66 746172696666 6f 616d627974652d7461726966662f32
 ```
 
-The value's 35 bytes are those of C005's example; `units` sorts before `tariff` because its encoded key is shorter. The byte strings were written by hand from the encoding rules and checked by counting hexadecimal digits (`printf %s <hex> | tr -d ' ' | wc -c` gives 98 and 100); no encoder was run.
+The value's 35 bytes are those of C005's example. The byte strings were written by hand from the encoding rules and checked by counting hexadecimal digits (`printf %s <hex> | tr -d ' ' | wc -c` gives 98 and 100); no encoder was run.
 
-**Decoding.** At installation Echo's decoder refuses, before computing anything:
+**Package size.** The size of the replacement package is not derived here. The package gains the 50-byte top-level entry, and its embedded target IR gains the 49-byte entry. That second change also alters the `program` byte string's length prefix, the target IR identity in `semantic_closure`, and every regenerated artifact that binds it. The size follows from the regenerated bytes.
 
-- a bounded-read package without `semantic_bound`, or a `semantic_bound` with a missing, extra or mistyped key, an empty `tariff`, or a `units` that is not CBOR major type 0: `InvalidStructure`;
-- a `tariff` other than a supported tariff: `UnsupportedTariff`.
+**Decoding at installation.** Echo's decoder refuses a bounded-read package in these cases:
 
-`EchoOperationArtifactErrorKindV1` (`warp-core/src/echo_operation.rs:2454`) gains `UnsupportedTariff`, `SemanticBoundUnavailable` and `SemanticBoundMismatch`. No decoder keeps the ten-field layout.
+- without `semantic_bound`, or with a malformed one: a missing, extra or mistyped key, an empty `tariff`, or `units` not major type 0;
+- whose embedded target IR intent lacks `semanticBound` or has a malformed one.
 
-**What replaces `U_reference`.** C005's `U_reference` is Echo's own computation from the package, used while the package carries no bound. Once the field exists, that computation is the installation check of Table 48, and the admission bound is the package's `U` after that check. The label `U_reference` then leaves the current format; the record keeps `U` only (C005, "Replay and recovery": "never both"). The retained manifest's `U_reference` of 3,145,738 (`MANIFEST.json:109-118`) is a different quantity, computed with the oracle's test coefficients `a = 7`, `b = 3`; it shares only the label.
+Both are `InvalidStructure`. The order of the checks and the remaining refusals are in Table 53. `EchoOperationArtifactErrorKindV1` (`echo_operation.rs:2454`) gains:
 
-**The retained fixture.** A decoder that requires the field refuses the 10,473-byte fixture. flyingrobots/echo#1052 therefore replaces the fixture, its manifest (with `compiler_bound` = 1,048,584, labelled "compiler bound", and the full compiler commit), the vectors of Table 32 and the standalone decoder in one change. The issue ordering already has flyingrobots/echo#1052 after flyingrobots/echo#1045, so flyingrobots/echo#1045 installs the current fixture under the current layout, and flyingrobots/echo#1052 moves its installation test to the replacement.
+- `UnsupportedTariff { field }`;
+- `SemanticBoundUnavailable { reason }`;
+- `SemanticBoundMismatch { field }`.
 
-**The step ceiling.** The lowerer copies `budget_ceiling` from the authored `coreEvaluationBudget` (lowerer `executable_operation.rs:820`, `:853-880`), which the compiler copies from the authored intent budget (compiler `compiler.rs:743`). The same re-emission can therefore carry a different `max_steps` only if the author's budget changes. C005 found the current value insufficient under the shared meter (`1 + 1,048,576 > 1,048,576`); under C006's bounded-read meter whether it suffices depends on `R`, which is not derived. This section decides no ceiling value.
+Here `field` is `Embedded` (the target IR's `semanticBound`) or `Package` (the top-level `semantic_bound`). A caller of package admission receives these wrapped in `EchoOperationAdmissionErrorKind::ArtifactInvalid` with the artifact error attached (`echo_operation.rs:2918-2923`). No decoder keeps the ten-field layout.
+
+### What changes with the format
+
+The replacement follows the version policy: producers, strict consumers, generated schema artifacts and fixtures change together, and no reader keeps the superseded shape. The change covers:
+
+- the compiler's emission (flyingrobots/amblicit#359);
+- Echo's published schema, lowerer, verifier, decoder and standalone decoder;
+- the fixture, its manifest and the vectors of C006 Table 32 (flyingrobots/echo#1052);
+- the oracle's reader (below).
+
+A profile version change does not by itself create parallel support. What the policy forbids is keeping the superseded format, and a new target profile version here would add profile churn without need. This contract therefore changes the one current schema and adds no target profile version.
+
+**Owed witness for the schema change:**
+
+- a bounded-read target IR and package with the field are accepted;
+- the same without it are refused;
+- intents under `echo.dpo@1` of other kinds and under `echo.dpo@2` lower as before, and refuse the field.
+
+**The oracle's reader.** The oracle's translator accepts exactly ten envelope fields and eight intent fields (oracle `package/translate.rs:27-48`, used at `:87` and `:147`). Its `record` rejects any map with a different field set (oracle `package/artifact.rs:18-28`). So the replacement package cannot pass the oracle's translator unchanged, and the W9 witness, which runs one package through the oracle and through Echo, is blocked on the replacement package until that reader changes. The update must meet four requirements:
+
+- it reads the approved encoding;
+- it keeps its own independent event translation and bound calculation;
+- it never reads, trusts or compares the supplied bound as an input to its own;
+- it never changes a price to match Echo.
+
+**What replaces `U_reference`.** The label has had two meanings:
+
+- In the retained manifest, `U_reference` = 3,145,738 (`MANIFEST.json:108-118`), computed as `7 + 3 × 1,048,576 + 2 + 1` with the oracle's test coefficients `a = 7`, `b = 3`, which the manifest labels "not a tariff".
+- In C005 ("Until the compiler emits `U`"), `U_reference` is Echo's own computation from the package under `ambyte-tariff/2`, which for the retained package is 1,048,584.
+
+Once the field exists, C005's computation becomes the installation check of Table 48, and the admission bound is the package's checked `U`. This contract retires the label: the current format records `U` only. The replacement manifest records `compiler_bound` = 1,048,584, labelled "compiler bound", and carries no `U_reference`.
+
+**The retained fixture.** A decoder that requires the field refuses the 10,473-byte fixture. flyingrobots/echo#1052 follows flyingrobots/echo#1045 in the issue graph. So flyingrobots/echo#1045 installs the current fixture under the current layout, and flyingrobots/echo#1052 replaces the fixture and moves the installation test to the replacement in the same change.
+
+**The step ceiling.** The lowerer copies `budget_ceiling` from the authored `coreEvaluationBudget` (lowerer `executable_operation.rs:820`, `:853-880`), which the compiler copies from the authored intent budget (compiler `compiler.rs:743`). The same re-emission carries a different `max_steps` only if the author's budget changes. Under C006's kind-specific meter, whether the current value suffices depends on `R`, which is not derived.
 
 ### Disagreement and failure
 
-| Stage        | Parties compared                                                                  | Condition                                                                | Named refusal                                                                                            | Class (C007)                            |
-| ------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| Compile time | Compiler alone                                                                    | Its computation fails                                                    | Compiler error `InvalidBound` (compiler `compiler.rs:74`) with the subreason in its message              | None: no Echo outcome                   |
-| Lowering     | Compiler and lowerer                                                              | `semanticBound` absent from a bounded-read intent, or present in another | `InvalidSemanticArtifact`, diagnostic code `semantic-bound-missing` or `semantic-bound-unexpected`       | None: no package is produced            |
-| Lowering     | Compiler and lowerer                                                              | Unsupported tariff, or the lowerer's computation fails                   | `UnsupportedSemantics`, code `unsupported-tariff` or `semantic-bound-unavailable` with the subreason     | None                                    |
-| Lowering     | Compiler and lowerer                                                              | `units` differs from the lowerer's result                                | `InvalidSemanticArtifact`, code `semantic-bound-mismatch`                                                | None                                    |
-| Verification | Lowerer and verifier: the package field against the verifier's result             | They differ                                                              | `InvalidSemanticArtifact`, code `semantic-bound-mismatch`, subject `semantic_bound`                      | None: verification fails                |
-| Verification | Compiler and verifier: the embedded `semanticBound` against the verifier's result | They differ                                                              | `InvalidSemanticArtifact`, code `semantic-bound-mismatch`, subject `semanticBound`                       | None                                    |
-| Verification | Compiler and lowerer, as carried: the two fields against each other               | They differ                                                              | `InvalidSemanticArtifact`, code `semantic-bound-mismatch`, subject `semantic_bound`                      | None                                    |
-| Installation | The package and Echo's recomputation                                              | Computation fails; or the field differs from the result                  | `SemanticBoundUnavailable { Overflow \| MissingPrice \| UnsupportedConstruct }`; `SemanticBoundMismatch` | None: not on the Action path (Table 43) |
-| Admission    | The installed `U` and the invocation's `B`                                        | `U > B`                                                                  | `SemanticBudgetExceeded` (C005)                                                                          | H (Table 37)                            |
-| Evaluation   | The installed `U` and the charge of a complete run                                | `C > U`                                                                  | The violation `ChargeExceedsBound { charge, bound }` (spec F5; oracle `observation.rs:145-154`)          | V, under O10                            |
-| Recovery     | The retained bound and the package                                                | They differ; or the retained `T` differs from `semantic_bound.tariff`    | `BoundMismatch`; `TariffMismatch` (C005, Table 28)                                                       | Recovery failure; nothing settles       |
-| Conformance  | The oracle and the compiler or Echo                                               | The values differ                                                        | The W9 witness fails; it is not a runtime refusal, and the oracle is not changed                         | Not applicable                          |
+Each component runs its bound checks in the order of the table, and reports the first that fails. The lowerer and the verifier refuse with the existing `ProviderRefusalKind` values, which the provider ABI freezes (lowerer `lib.rs:223-236`, verifier `lib.rs:234-247`). The refusal's name is the kind, the stable diagnostic `code` and the `subject`, all three of which the WIT record carries (`wit/edict-target-provider.wit:149-175`). The codes follow the existing `echo.provider.` prefix (lowerer `lib.rs:373`). This section does not order these checks against a component's unrelated checks, and it does not order admission refusals; C007 owns admission precedence.
 
-_Table 53. A named refusal for each pair and stage. The lowerer and verifier refusal kinds are the existing `ProviderRefusalKind` values (lowerer `lib.rs:223-236`, verifier `lib.rs:234-247`), which the provider ABI freezes; the name is the kind with the stable diagnostic `code` (lowerer `lib.rs:212-221`). The diagnostic codes are new._
+| Stage        | Isolated mutation or condition                                               | Kind                                                              | Code or variant                                                                       | Subject or discriminator |
+| ------------ | ---------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------ |
+| Compile time | The compiler's computation fails                                             | Compiler `InvalidBound` (`compiler.rs:74`)                        | Message names `Overflow`, `MissingPrice` or `UnsupportedConstruct`                    | The intent               |
+| Lowering     | `semanticBound` absent from a bounded-read intent                            | `InvalidSemanticArtifact`                                         | `echo.provider.semantic-bound-missing`                                                | `semanticBound`          |
+| Lowering     | `semanticBound` malformed (key set, types, empty `tariff`)                   | `InvalidSemanticArtifact`                                         | `echo.provider.semantic-bound-malformed`                                              | `semanticBound`          |
+| Lowering     | `semanticBound` present in an intent of another kind or profile              | `InvalidSemanticArtifact`                                         | `echo.provider.semantic-bound-unexpected`                                             | `semanticBound`          |
+| Lowering     | `tariff` not supported                                                       | `UnsupportedSemantics`                                            | `echo.provider.unsupported-tariff`                                                    | `semanticBound`          |
+| Lowering     | Computation fails: overflow; missing price; unsupported construct            | `UnsupportedSemantics`                                            | `echo.provider.semantic-bound-overflow`, `…-missing-price`, `…-unsupported-construct` | `semanticBound`          |
+| Lowering     | Complete value differs from the lowerer's result (`units`, or `tariff` text) | `InvalidSemanticArtifact`                                         | `echo.provider.semantic-bound-mismatch`                                               | `semanticBound`          |
+| Verification | Top-level `semantic_bound` absent or malformed                               | `InvalidSemanticArtifact`                                         | `…-missing`, `…-malformed`                                                            | `semantic_bound`         |
+| Verification | Embedded `semanticBound` absent or malformed                                 | `InvalidSemanticArtifact`                                         | `…-missing`, `…-malformed`                                                            | `semanticBound`          |
+| Verification | Either field names an unsupported tariff                                     | `UnsupportedSemantics`                                            | `echo.provider.unsupported-tariff`                                                    | The field's name         |
+| Verification | Computation fails, each of the three subreasons                              | `UnsupportedSemantics`                                            | As at lowering                                                                        | `program`                |
+| Verification | Embedded value differs from the verifier's result                            | `InvalidSemanticArtifact`                                         | `echo.provider.semantic-bound-mismatch-embedded`                                      | `semanticBound`          |
+| Verification | Top-level value differs from the verifier's result                           | `InvalidSemanticArtifact`                                         | `echo.provider.semantic-bound-mismatch-package`                                       | `semantic_bound`         |
+| Installation | Either field absent or malformed                                             | `ArtifactInvalid`                                                 | `InvalidStructure`                                                                    | None today; see below    |
+| Installation | Either field names an unsupported tariff                                     | `ArtifactInvalid`                                                 | `UnsupportedTariff { field }`                                                         | `Embedded` or `Package`  |
+| Installation | Computation fails                                                            | `ArtifactInvalid`                                                 | `SemanticBoundUnavailable { Overflow \| MissingPrice \| UnsupportedConstruct }`       | The subreason            |
+| Installation | Embedded value differs from Echo's result                                    | `ArtifactInvalid`                                                 | `SemanticBoundMismatch { field: Embedded }`                                           | `Embedded`               |
+| Installation | Top-level value differs from Echo's result                                   | `ArtifactInvalid`                                                 | `SemanticBoundMismatch { field: Package }`                                            | `Package`                |
+| Admission    | Invocation's tariff not supported; tariff differs from `T`                   | C005: `UnsupportedTariff`; `TariffMismatch`                       | C007 Table 37, class H                                                                | Not applicable           |
+| Admission    | `U > B`                                                                      | C005: `SemanticBudgetExceeded`                                    | C007 Table 37, class H                                                                | Not applicable           |
+| Evaluation   | `C > U` on a complete run; the charge exceeds the semantic meter             | Spec F5: `ChargeExceedsBound { charge, bound }`; `ChargeOverflow` | C007 Table 45, class V, O10                                                           | Not applicable           |
+| Recovery     | Retained bound differs from the package's; retained `T` differs              | C005: `BoundMismatch`; `TariffMismatch` (Table 28)                | Recovery failure; nothing settles                                                     | Not applicable           |
+| Conformance  | The oracle's charge or bound differs from Echo's or the compiler's           | The W9 witness fails                                              | Not a runtime refusal; the oracle is not changed                                      | Not applicable           |
+
+_Table 53. One isolated mutation per row. A component checks in this order: structure of the fields, then tariff support (the embedded field, then the top-level field), then the computation, then the comparisons (embedded, then top-level). The comparison of the two fields with each other follows from comparing each with the result, so it is not a separate check. With one supported tariff, two fields with equal `units` and different `tariff` texts fail at tariff support. The complete-value comparison still catches that case if a second tariff is ever supported._
+
+`InvalidStructure` carries no field discriminator today; its `detail` text is not a stable discriminator. Tests of the installation rows assert the kind and, where Table 53 gives one, the `field`.
 
 A run whose charge exceeds `U` shows a wrong bound; it is never repaired by lowering the charge or raising `U`.
 
@@ -2011,12 +2105,12 @@ A run whose charge exceeds `U` shows a wrong bound; it is never repaired by lowe
 
 If this section is ruled, these passages change in the same edit:
 
-1. **C005, "Until the compiler emits `U`".** The sentence "Whether Echo's own calculation then serves the verifier of flyingrobots/echo#1052 depends on that component's inputs and is not promised here" is answered: one Echo calculation serves the lowerer, the verifier and installation.
-2. **C005, "Admission".** Step 2 determines `U` by reading the installed bound; `SemanticBoundUnavailable` is raised at installation and gains the subreason `UnsupportedConstruct`. C005's sentence "A package whose semantic program has any other construct is refused at admission" names that subreason.
-3. **C005, Table 26.** The row "A plan whose bound multiplication overflows `u64`" cannot be built in the domain under `ambyte-tariff/2`, because `b` = 1 and there are no loops. It is replaced by the vectors of Table 50, tested against the calculator at installation.
-4. **C005, "The tariff that `B` is counted in".** `T` is `semantic_bound.tariff`.
-5. **C006, Table 29 and Table 32.** Table 29 gains the eleventh field; the vectors of Table 32 are regenerated from the replacement fixture.
-6. **C007, Table 37.** The row `SemanticBoundUnavailable` moves from admission to installation and is not produced at admission.
+1. **C005, "Until the compiler emits `U`".** The sentence "Whether Echo's own calculation then serves the verifier of flyingrobots/echo#1052 … is not promised here" is answered: one Echo calculation serves the lowerer, the verifier and installation. The label `U_reference` is retired.
+2. **C005, "Admission".** Step 2 reads the installed bound; `SemanticBoundUnavailable` is raised at installation and gains the subreason `UnsupportedConstruct`. That subreason names the refusal behind C005's sentence "A package whose semantic program has any other construct is refused at admission".
+3. **C005, Table 26 (a correction).** No in-scope plan reaches the row "A plan whose bound multiplication overflows `u64`". The domain has no loops, and the only multiplication is `b × M` with `b` = 1. The row is replaced by the vectors of Table 50.
+4. **C005, "The tariff that `B` is counted in".** `T` is the tariff of the installed bound.
+5. **C006, Tables 29 and 32.** Table 29 gains the eleventh field; the vectors of Table 32 are regenerated from the replacement fixture.
+6. **C007, Table 37.** The row `SemanticBoundUnavailable` moves from admission to installation, and is not produced at admission.
 
 ## Appendix A. Editorial changes
 

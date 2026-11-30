@@ -7,6 +7,13 @@
 
 ### Added
 
+- The reconciliation of the one-admission-path design with the bridge design
+  of #1027, as a section of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  (ruling C002, #1037). It names the current program kinds, gives a verdict
+  for each of #1027's Decisions 0 to 7, rules the footprint-conflict,
+  oversized-proposal, `FootprintMismatch` and receipt-format conflicts, and
+  declares O1 to O14 design-local. Documentation only.
 - The one-admission-path design
   ([`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
   #1034) and the record of the owner's decisions O1 to O14

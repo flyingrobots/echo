@@ -68,8 +68,10 @@ The section [Commit receipt identity (O11)](one-admission-path.md#commit-receipt
 - **I2:** an Action batch Tick with no committed candidate is not a commit: the parent and frontier are unchanged. Echo today commits an all-refused Tick; that diverges from the specification's L4.
 - **I3:** outcomes in successive commits are told apart by the receipt's existing bindings; occurrences within one commit by the decision coordinate, which committed outcomes also carry.
 - **I4:** after a commit, an exact-basis intent naming the old parent is refused stale; fixed operations keep O4's dependency-scoped validity.
-- **I5:** a terminal refusal in a Tick that is not a commit is recorded with the parent and frontier unchanged, attributable to the attempt that decided it, and never reconsidered; its encoding is left to the implementing task and G7.
+- **I5:** a terminal result (host refusal or language failure) in a Tick that is not a commit is recorded with the parent and frontier unchanged, attributable to the attempt that decided it, and never reconsidered; its encoding is left to the implementing task and G7.
 - **I6:** the rule applies to every Action batch Tick on a head, fixed operations included, because one batch can mix kinds.
+
+Clarified after the council's rounds, from independent review of the pull request: a Tick whose candidates end in a terminal language failure (`Failed`) and in which nothing commits is covered by I2 and I5, as a Tick with no committed candidate and a terminal non-commit result. Its parent and frontier are unchanged, its complete observation is retained, it is attributable to the attempt that decided it, it is not reconsidered, and it stays distinct from a host refusal. This is a clarification inside I2 and I5, not a new decision.
 
 Reported for the owner: I6 stops an all-refused fixed-operation Tick from advancing the parent; Section 6.2 of the Ambyte specification records "no outcome" for an aborted settlement while refusing the violating intent terminally; strand settlement advances a frontier with no receipt bound into its commit identity.
 
@@ -97,6 +99,18 @@ The section [The scalar semantic budget (O7)](one-admission-path.md#the-scalar-s
 - **B7:** no deterministic internal guard may be reachable by an admitted run. Admission refuses without a proved operational bound; the retained package is refused (`1 + 1,048,576 > 1,048,576`).
 
 Not ruled: whether `EffectProgram` inputs must carry `B` (C002's open item 1). Reported for the owner: the retained package is not admissible until the compiler re-emits it with a sufficient step ceiling (flyingrobots/echo#1052, flyingrobots/amblicit#359), and the pilot's admitted-path test is a refusal test until then.
+
+## Bounded-read program variant
+
+The section [Bounded-read program variant](one-admission-path.md#bounded-read-program-variant) of the design is ruling C006 of 2026-11-30, for flyingrobots/echo#1039. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It refines O6 and changes no adopted decision:
+
+- **V1:** the installable kind is `EchoOperationProgram::BoundedRead`, kind string `compiler-produced-bounded-read/v1`, installing the compiler's existing read package arm unchanged. It has five execution ceilings, with the output ceiling the minimum of the host, package and projection values, and a host-policy rule for the target identity. A compiler bound `U` will replace this layout.
+- **V2:** the invocation declares `read_aperture` and has no node anchor. Admission accepts the aperture only when the complete set is authorized, before selection. The evaluator reports a missing read capability as the violation `CapabilityNotGranted`. Echo's admission does not refuse that case in advance.
+- **V3:** the receipt scope is synthetic (the root warp and the invocation identity). It is never dereferenced, attribution stays by candidate position, and recovery checks it for equality.
+- **V4:** missing, wrong-type and oversized reads take the `ambyte-tariff/2` outcomes (`missing`, `wrong_type`, `too_large`, each charge 5). The kind has its own meter over C005's proof domain. Admission refuses with `OperationalRequirementExceeded { reason: NoProvedBound }` until the requirement `R` is derived and fits the effective allowances.
+- **V5:** five package decode vectors derived from the retained fixture, with the pin checked first and an explicit error mapping.
+
+The ruling sets a fail-closed contract. It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source. Not ruled, or for the owner: the peer abort that a grant lacking the read capability causes under O10; waiving the fixture-installation acceptance of flyingrobots/echo#1045; the overtaken pilot-rule and experimental-flag wording; and the stale Table 1 and B2 text.
 
 ## Validation outcome matrix
 

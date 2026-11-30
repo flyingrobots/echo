@@ -77,8 +77,8 @@ The first useful implementation work remains the already approved **Stage A**: p
 - [Reconciliation with the phase-1 bridge design](#reconciliation-with-the-phase-1-bridge-design)
 - [Commit receipt identity (O11)](#commit-receipt-identity-o11)
 - [The scalar semantic budget (O7)](#the-scalar-semantic-budget-o7)
+- [Bounded-read program variant](#bounded-read-program-variant)
 - [Validation outcome matrix](#validation-outcome-matrix)
-  ||||||| 19e34593
 - [Appendix A. Editorial changes](#appendix-a-editorial-changes)
 - [Appendix B. Evidence still required](#appendix-b-evidence-still-required)
 - [References](#references)
@@ -957,61 +957,67 @@ Crash recovery, durability and visibility are gate G7. This section claims behav
 
 - A **commit** is a Tick attempt on one head in which at least one candidate is `Committed` and the settlement unit is not aborted under O10.
 - A **commit without effects** is a commit whose committed proposals hold no effects. It is a commit.
-- A Tick attempt with **no committed candidate** (every decided candidate refused, deferred or void, or the unit aborted, or nothing admitted) is not a commit.
+- A Tick attempt with **no committed candidate** (every decided candidate refused by the host, failed in the language, deferred or void, or the unit aborted, or nothing admitted) is not a commit.
+- A **host refusal** (`RefusedStale`, `RefusedOutsideKeys`, `RefusedDuplicateTarget`, `RefusedViolation`, and in Echo today an obstruction or a fixed footprint conflict) and a **language failure** (`Failed`: the evaluation's own failure set, with a complete observation) are both terminal and are kept distinct. An intent that was already terminal before the Tick is not a candidate and is not reconsidered (Section 6.2, Violation row).
 
-These follow L4 of the specification: "Every commit is receipt-bearing and advances the parent, including a tick whose committed proposals have no effects", and "Only a commit advances the parent: a tick with no candidates, a tick whose candidates are all deferred or void, and an aborted settlement leave it unchanged" ([L4](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md#l4-atomic-host-refinement)). L4 also states that "A tick that is refused or interrupted leaves S unchanged". The all-refused case is not in L4's list by name; it is covered by the definition of a commit, by the oracle, which advances the parent only when at least one candidate committed ([`harness.rs:381-392`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness.rs#L381-L392)), and by the oracle test `host_refuses_a_proposal_outside_its_keys`, which asserts parent 0 after a Tick whose proposals are all refused ([`gaps.rs:122-150`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/tests/review/gaps.rs#L122-L150)).
+These follow L4 of the specification: "Every commit is receipt-bearing and advances the parent, including a tick whose committed proposals have no effects", and "Only a commit advances the parent: a tick with no candidates, a tick whose candidates are all deferred or void, and an aborted settlement leave it unchanged" ([L4](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md#l4-atomic-host-refinement)). L4 also states that "A tick that is refused or interrupted leaves S unchanged". Neither the all-refused nor the all-failed case is in L4's list by name. A language failure is never settled (Section 6.2, Outcome row), and the oracle returns `Failed` for it and puts only `Committed` candidates in the commit set ([`harness/settle.rs:20`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness/settle.rs#L20), [`harness.rs:367-369`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness.rs#L367-L369)). Both cases are covered by the definition of a commit, by the oracle, which advances the parent only when at least one candidate committed ([`harness.rs:381-392`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness.rs#L381-L392)), and by the oracle test `host_refuses_a_proposal_outside_its_keys`, which asserts parent 0 after a Tick whose proposals are all refused ([`gaps.rs:122-150`](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/tests/review/gaps.rs#L122-L150)).
 
 ### Disposition matrix: target
 
 "Spec" cites L4 or Section 6.2 of the specification; "here" marks a rule this section decides.
 
-| Tick outcome on one head             | State root                  | Parent identity                    | Frontier position      | Tick sequence (global tick)           | Durable record                                                                         |
-| ------------------------------------ | --------------------------- | ---------------------------------- | ---------------------- | ------------------------------------- | -------------------------------------------------------------------------------------- |
-| Commit with effects                  | Root after the patch (spec) | New; parent is the previous (spec) | Advances by one (here) | Carries its pass's global tick (here) | Tick receipt bound into the commit identity (spec: receipt-bearing; binding here)      |
-| Commit without effects               | Unchanged (spec)            | New; parent is the previous (spec) | Advances by one (here) | Carries its pass's global tick (here) | Tick receipt bound into the commit identity (spec; binding here)                       |
-| No committed candidate, some refused | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | Not a commit; no claim (here)         | A non-commit decision record for each terminal refusal (here; see I5)                  |
-| All deferred                         | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None required for pending intents; completed observations retained (Table 11)          |
-| Void only                            | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None authoritative (Table 11)                                                          |
-| Aborted under O10                    | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | The violating intent's terminal refusal; recording left to O13, flyingrobots/echo#1042 |
-| Idle (nothing admitted)              | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None                                                                                   |
+| Tick outcome on one head                      | State root                  | Parent identity                    | Frontier position      | Tick sequence (global tick)           | Durable record                                                                                                                      |
+| --------------------------------------------- | --------------------------- | ---------------------------------- | ---------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Commit with effects                           | Root after the patch (spec) | New; parent is the previous (spec) | Advances by one (here) | Carries its pass's global tick (here) | Tick receipt bound into the commit identity (spec: receipt-bearing; binding here)                                                   |
+| Commit without effects                        | Unchanged (spec)            | New; parent is the previous (spec) | Advances by one (here) | Carries its pass's global tick (here) | Tick receipt bound into the commit identity (spec; binding here)                                                                    |
+| No committed candidate, some host refusal     | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | Not a commit; no claim (here)         | A non-commit decision record for each terminal refusal, with its refusal kind (here; see I5)                                        |
+| No committed candidate, some language failure | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | Not a commit; no claim (here)         | A non-commit decision record for each `Failed` intent, retaining its complete observation: outcome, reads and charge (here; see I5) |
+| All deferred (keys or capacity)               | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None required for pending intents; a capacity-deferred candidate's completed observation is retained (Table 11)                     |
+| Void only                                     | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None authoritative (Table 11)                                                                                                       |
+| Aborted under O10                             | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | The violating intent's terminal refusal; recording left to O13, flyingrobots/echo#1042                                              |
+| Idle (nothing admitted)                       | Unchanged (spec)            | Unchanged (spec)                   | Unchanged (here)       | No claim (here)                       | None                                                                                                                                |
 
 _Table 22. Target. "Frontier position" means the head's frontier tick; the specification has one parent identity, and this section ties the frontier position to it._
 
-A Tick attempt that is a commit for the head and also refuses some candidates is a commit: the refusals are entries of its tick receipt.
+A Tick attempt in which some candidate commits is a commit, whatever the other candidates' dispositions: their refusals and failures are entries of its tick receipt. A Tick with no committed candidate and a mix of refusals, failures, deferrals and void attempts follows the two rows above for its terminal intents and leaves the others pending.
 
 ### Disposition matrix: Echo today
 
-Behaviour of the Action batch at `19e34593`. Rows marked **divergence** differ from Table 22. **Echo at that commit diverges from the specification in the all-refused case:** it commits an empty patch and advances the parent and frontier. This contract rules the target (Table 22), not today's behaviour. flyingrobots/echo#1047 commits a bounded read through the Tick under this contract; the change that stops an all-refused Tick from committing and records its refusals without a commit (next subsection) is not owned by any task found.
+Behaviour of the Action batch at `19e34593`. Rows marked **divergence** differ from Table 22. **Echo at that commit diverges from the specification in the all-refused case:** it commits an empty patch and advances the parent and frontier. This contract rules the target (Table 22), not today's behaviour. flyingrobots/echo#1047 commits a bounded read through the Tick under this contract; [flyingrobots/echo#1065](https://github.com/flyingrobots/echo/issues/1065) stops a Tick with no committed candidate from committing and records its terminal results without a commit (next subsection).
 
-| Tick outcome on one head             | What Echo does                                                                                                                                                                                   | Locators                                                                                  |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| Commit with effects                  | Applies the patch; new commit identity hashed from root, previous snapshot hash, patch digest and the tick receipt; provenance entry with the receipt; frontier tick +1; global tick +1 per pass | `echo_operation.rs:7062-7078`, `:7138`; `coordinator.rs:5988-6004`, `:6022-6024`, `:6083` |
-| Commit without effects               | Same path as above with an empty patch. No current program kind was found to produce a committed empty proposal; `BoundedRead` is not installable                                                | as above                                                                                  |
-| No committed candidate, some refused | **Divergence.** The batch builds an empty patch, because only `Applied` decisions contribute operations, and commits it: new commit identity, provenance entry, frontier tick +1                 | `echo_operation.rs:7044-7052`, `:7159-7181`; `coordinator.rs:6022-6024`                   |
-| All deferred                         | Not reachable: the batch's decisions are `Applied`, `Obstructed` and `RejectedFootprintConflict`; it has no deferral                                                                             | `echo_operation.rs:6915-7031`                                                             |
-| Void only                            | A pass error undoes the runtime and provenance and returns before the global tick is advanced                                                                                                    | `coordinator.rs:6050-6075`                                                                |
-| Aborted under O10                    | Not implemented                                                                                                                                                                                  | —                                                                                         |
-| Idle (nothing admitted)              | The head is skipped; the pass still advances the global tick                                                                                                                                     | `coordinator.rs:5757-5759`, `:6083`                                                       |
+| Tick outcome on one head                      | What Echo does                                                                                                                                                                                   | Locators                                                                                  |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| Commit with effects                           | Applies the patch; new commit identity hashed from root, previous snapshot hash, patch digest and the tick receipt; provenance entry with the receipt; frontier tick +1; global tick +1 per pass | `echo_operation.rs:7062-7078`, `:7138`; `coordinator.rs:5988-6004`, `:6025-6027`, `:6083` |
+| Commit without effects                        | Same path as above with an empty patch. No current program kind was found to produce a committed empty proposal; `BoundedRead` is not installable                                                | as above                                                                                  |
+| No committed candidate, some host refusal     | **Divergence.** The batch builds an empty patch, because only `Applied` decisions contribute operations, and commits it: new commit identity, provenance entry, frontier tick +1                 | `echo_operation.rs:7044-7052`, `:7159-7179`; `coordinator.rs:6025-6027`                   |
+| No committed candidate, some language failure | Not reachable: a preparation is `Prepared` or `Obstructed`; no kind in the batch reports a language failure                                                                                      | `echo_operation.rs:5349-5354`                                                             |
+| All deferred (keys or capacity)               | Not reachable: the batch's decisions are `Applied`, `Obstructed` and `RejectedFootprintConflict`; it has no deferral                                                                             | `echo_operation.rs:6917-7031`                                                             |
+| Void only                                     | A pass error or panic restores the runtime, correlations and provenance and returns before the global tick is advanced                                                                           | `coordinator.rs:6052-6076`                                                                |
+| Aborted under O10                             | Not implemented                                                                                                                                                                                  | —                                                                                         |
+| Idle (nothing admitted)                       | The head is skipped; the pass still advances the global tick                                                                                                                                     | `coordinator.rs:5757-5759`, `:6083`                                                       |
 
 _Table 23. Echo today. The global tick counts scheduler passes, not commits; Table 22 makes no claim on it outside a commit._
 
-Overflow: Echo fails the pass and undoes it when the frontier tick or global tick cannot advance (`coordinator.rs:5700-5708`, `:6022-6024`; `worldline_state.rs:1056-1059`). The specification requires that a parent identity never wraps or saturates and that the settlement is then aborted with its candidates pending; Echo's undo leaves the candidates pending and the parent unchanged, which meets that.
+Overflow: Echo never wraps either counter. Before any head is attempted, an exhausted global tick (`coordinator.rs:5700-5706`) or an exhausted frontier tick on a head (`:5722-5727`) records a scheduler fault and returns an error before the rollback checkpoint is taken, so nothing is undone because nothing was changed. If the frontier increment itself fails inside the attempt (`:6025-6027`; `worldline_state.rs:1056-1059`), the error is rolled back like any other pass error (`:6052-6076`). The specification requires that a parent identity never wraps or saturates and that the settlement is then aborted with its candidates pending; Either path leaves the candidates pending and the parent unchanged, which meets that.
 
-### Recording a refusal when nothing commits
+### Recording terminal results when nothing commits
 
-A terminal refusal is an outcome and must be recorded even though the Tick attempt is not a commit. The required observable properties are:
+A terminal host refusal and a terminal language failure are outcomes and must be recorded even though the Tick attempt is not a commit. The required observable properties are:
 
 1. The parent identity and the frontier position are unchanged.
-2. The refusal is attributable to the Tick attempt that decided it: the head, the parent it was decided against, and the candidate's position in that attempt. Attribution distinguishes successive attempts against the same parent and binds each member position to its submission. Head, parent and member position alone are not a unique attempt identity.
+2. The terminal result is attributable to the Tick attempt that decided it: the head, the parent it was decided against, and the candidate's position in that attempt. Attribution distinguishes successive attempts against the same parent and binds each member position to its submission. Head, parent and member position alone are not a unique attempt identity.
 3. The intent's terminal state can be read back by the live host after the attempt, and a later Tick does not consider the intent again.
+4. The record keeps a language failure distinct from a host refusal, and names the refusal kind. A language failure keeps its complete observation (outcome, reads, charge); a host refusal decided before evaluation claims no observation (Table 11).
 
-Today the Action batch meets property 3 only by committing (Table 23). The admission obstructions recorded by `tick_once` are kept in an in-memory map as a pending posture and re-queued, not as terminal durable outcomes (`trusted_runtime_host.rs:2093-2112`, `:2008-2012`, `:1118-1128`). O10's violation refusal is not implemented in Echo. The encoding of the record, whether it lives in the `SchedulerTick` WAL transaction (`causal_wal.rs:324`) or beside it, and its recovery belong to the task that implements this contract and to G7. Any such record is a variant of the one current encoding of its structure (C002).
+Deferred, void and aborted candidates other than the violating one stay pending and need no terminal record here (Table 11); the violating intent's refusal under O10 is O13's (flyingrobots/echo#1042).
+
+Today the Action batch meets property 3 only by committing (Table 23). The admission obstructions recorded by `tick_once` are kept in an in-memory map as a pending posture and re-queued, not as terminal durable outcomes (`trusted_runtime_host.rs:2092-2114`, `:2006-2012`, `:1118-1128`). O10's violation refusal is not implemented in Echo. The encoding of the record, whether it lives in the `SchedulerTick` WAL transaction (`causal_wal.rs:324`) or beside it, and its recovery belong to the task that implements this contract and to G7. Any such record is a variant of the one current encoding of its structure (C002).
 
 ### Mixed kinds on one head
 
 Every program kind travels in one intent kind, the Action kind (`echo_operation.rs:314-316`). `HeadInbox::admit_partitioned` splits pending work into Action and non-Action partitions only (`head_inbox.rs:1193-1221`), so one admitted Action batch can hold `FixedOperation` and `EffectProgram` candidates together, and would hold `BoundedRead` candidates once that kind is admitted. When both partitions are pending, successive passes alternate between them by global tick parity (`head_inbox.rs:1217`). A non-Action Tick on the same head that commits is a commit and may make Ambyte intents stale; that is conformant.
 
-The no-commit rule therefore applies to every Action batch Tick on the head, whatever kinds it holds: an Action batch Tick in which no candidate of any kind commits does not advance the parent or the frontier position (I6). `FixedOperation` outcomes, validity under O4 and terminal conflict under C002 are unchanged; only whether an all-refused fixed Tick advances the head changes. The G2 golden receipts for that case are updated in place at the gate that implements it, as the [version policy section](#how-this-design-reads-under-echos-version-policy) states.
+The no-commit rule therefore applies to every Action batch Tick on the head, whatever kinds it holds: an Action batch Tick in which no candidate of any kind commits does not advance the parent or the frontier position (I6). `FixedOperation` outcomes, validity under O4 and terminal conflict under C002 are unchanged; only whether a fixed Tick with no committed candidate advances the head changes. The G2 golden receipts for that case are updated in place at the gate that implements it, as the [version policy section](#how-this-design-reads-under-echos-version-policy) states.
 
 ### Identity of results
 
@@ -1038,9 +1044,10 @@ The implementing tasks can start from these failing tests, each through `Trusted
 2. An Action batch Tick whose only candidate is refused: the parent and frontier tick are unchanged; the refusal can be read back as terminal. Tick again: the refused submission stays terminal and is not reconsidered, and a fresh submission naming the unchanged parent is eligible and not refused stale.
 3. The same as 2 with a `FixedOperation` candidate: parent and frontier unchanged, the fixed refusal terminal, and an exact-basis intent naming that parent then eligible. The existing witness of fixed terminal footprint conflict is kept separately.
 4. After witness 1, an exact-basis intent naming the old parent is `RefusedStale`. A `FixedOperation` with valid retained origin evidence, untouched dependencies and every other admission prerequisite is eligible; the witness asserts eligibility, not that it eventually commits.
-5. Two successive all-refused attempts against the same parent, each with member zero but different submissions: both terminal results stay separately attributable, and neither submission is reconsidered.
-6. Identical invocation bytes submitted under two distinct occurrence keys and ticked once. If both commit, their member indexes differ, each submission is attributed to its own entry, and a check of the attribution detects the two coordinates swapped.
-7. Separately from witness 1, the boundary of `commit_scheduler_action_batch_to_state_v1` for an empty candidate vector. The function accepts one (`echo_operation.rs:6860-6862` checks only the upper limit). The scheduler never passes one (`coordinator.rs:5757-5759`); the recovery caller's behaviour for it was not traced.
+5. A Tick whose only candidate fails with a language failure: the parent and frontier tick are unchanged; the intent is terminal `Failed`, distinct from any refusal; its complete observation (outcome, reads, charge) is retained; a later Tick does not reconsider it.
+6. Two successive all-refused attempts against the same parent, each with member zero but different submissions: both terminal results stay separately attributable, and neither submission is reconsidered.
+7. Identical invocation bytes submitted under two distinct occurrence keys and ticked once. If both commit, their member indexes differ, each submission is attributed to its own entry, and a check of the attribution detects the two coordinates swapped.
+8. Separately from witness 1, the boundary of `commit_scheduler_action_batch_to_state_v1` for an empty candidate vector. The function accepts one (`echo_operation.rs:6860-6862` checks only the upper limit). Neither caller found passes one: the scheduler skips a head with nothing admitted (`coordinator.rs:5757-5759`), and recovery creates each Tick group by inserting a member (`trusted_runtime_host.rs:5424-5432`).
 
 ## The scalar semantic budget (O7)
 
@@ -1215,6 +1222,206 @@ _Table 28. Equalities recovery verifies. Every mismatch is a recovery failure wi
 Recovery also checks that `T` is a tariff the current profile supports (`UnsupportedTariff`) and then that the retained bound is at most the retained `B` (`RetainedBoundExceedsBudget`). These values must be covered by the retained contextual evidence; internal consistency alone is not authentication. These checks never re-run admission against current policy ceilings, current grants or the latest parent. An Ambyte-profile record without `semantic_budget` fails closed.
 
 A `FixedOperation` record has no `B` and replays with its vector budget under the current fixed-operation semantics.
+
+## Bounded-read program variant
+
+**Ruled 2026-11-30.** This section is ruling C006 of 2026-11-30, made for flyingrobots/echo#1039. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#bounded-read-program-variant). It refines O6 and changes no adopted decision.
+
+**What the ruling does not establish.** It sets a fail-closed contract. It does not establish that the retained package fits. The requirement `R` of [Internal limits](#internal-limits) is not yet proved, so admission refuses every invocation of this kind until `R` is derived from the source. Measurements at the endpoints alone do not discharge that.
+
+**Not ruled, or reported for the owner:**
+
+1. A grant that lacks the read capability is evaluated and settles as a violation, so under O10 it aborts its peers' settlement unit. This is Echo's admission-policy choice, made so that the conformance witness is observable. The owner may overrule it.
+2. Whether the acceptance item "installs the fixture" of flyingrobots/echo#1045 is waived if the retained package does not fit the derived `R`.
+3. The wording of flyingrobots/echo#1039 and flyingrobots/echo#1045 that this ruling overtakes: the "pilot charge" and "pilot oversize rule", the production oversize rule placed out of scope, and the experimental profile flag.
+4. Text outside this section that is out of date since `ambyte-tariff/2` was published: the row of Table 1 that says the complete numerical schedule still needs publication, and the paragraph of B2 that says oversize handling must be finalized before the successor tariff is published. Code locators name `crates/warp-core/src` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec` unless another path is given. "The specification" is [Ambyte core semantics v0](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md), and "the tariff record" is the [`ambyte-tariff/2` decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md), both at that commit. No Echo code implements this section, and no number in it comes from running Echo.
+
+### Variant and package layout
+
+The installable bounded read is `EchoOperationProgram::BoundedRead`. Its canonical kind string is `compiler-produced-bounded-read/v1`, the string the compiler already emits. The variant installs the compiler's package bytes unchanged: the `echo-compiler-produced-read-operation-package` arm of the published package schema (`crates/echo-wesley-gen/assets/v1/edict-provider/package/v1/generated/primary/schema.echo-provider-artifacts.cddl:1413-1417`, `:1463-1474`). That arm is one of the four arms of the one current `echo-operation-package` schema, so installing it adds no second encoding. The retained package in `crates/warp-core/tests/fixtures/ambyte-node-atom-read/` is a package of this arm.
+
+The layout is a canonical CBOR map (length-first key order) with exactly these ten fields, as the standalone decoder checks them today (`edict_read/decode.rs:254-298`):
+
+| Field                          | Value                                                                                                                                                                                                                                                                                             |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`                       | text `echo.operation-package/v1`                                                                                                                                                                                                                                                                  |
+| `package_kind`                 | text `compiler-produced-bounded-read/v1`                                                                                                                                                                                                                                                          |
+| `program`                      | bytes: a canonical map of exactly eleven fields, with `schema` = `echo.compiler-produced-read-program/v1` and `kind` = `compiler-produced-bounded-read/v1` (`edict_read/decode.rs:30-48`); its embedded lowering configuration has `programKind` = `compiler-produced-bounded-read/v1` (`:66-69`) |
+| `budget_ceiling`               | map of `max_steps`, `max_allocated_bytes`, `max_output_bytes` (unsigned)                                                                                                                                                                                                                          |
+| `semantic_closure`             | the semantic closure map; its identities are checked against the embedded artifacts (`edict_read/decode.rs:303-340`)                                                                                                                                                                              |
+| `operation_coordinate`         | nonempty text equal to the core coordinate and the intent name joined by `.`                                                                                                                                                                                                                      |
+| `target_profile_identity`      | 32 bytes: the content identity of the target-profile artifact bound in the lowering request (verifier `crates/echo-edict-provider-verifier/src/executable_operation/bounded_read.rs:222-226`, `:331-336`); the standalone decoder does not check it                                               |
+| `authority_profile_identity`   | 32 bytes, the profile digest of `echo.operation.authority.explicit-read-view/v1`                                                                                                                                                                                                                  |
+| `footprint_contract_identity`  | 32 bytes, the profile digest of `echo.operation.footprint.explicit-node-read-aperture/v1`                                                                                                                                                                                                         |
+| `interpreter_profile_identity` | 32 bytes, the profile digest of `echo.operation-interpreter.compiler-produced-bounded-read/v1`                                                                                                                                                                                                    |
+
+_Table 29. The installed bounded-read package. A profile digest is BLAKE3 over `echo:operation-profile:v1\0`, the label length as 8 little-endian bytes, and the label (`edict_read/decode.rs:292-298`)._
+
+Installation follows these rules:
+
+1. **Pin first.** Package admission compares the Echo package id of the bytes (`echo_operation.rs:84`, `:308`) with the policy's pin before any structural check, and refuses a difference as `PackageIdentityMismatch` (`echo_operation.rs:2911-2918`). Installation then computes the canonical digest of the same bytes (frame `edict.digest/v1`, domain `echo.operation-package/v1`; `echo-edict-canonical/src/lib.rs:218-238`) and passes it as the read decoder's pin. The read decoder's own pin check (`edict_read/decode.rs:27-29`) therefore cannot fail on bytes that are already pinned.
+2. **Family selection.** A map whose `package_kind` is `compiler-produced-bounded-read/v1` is decoded as this arm. A `package_kind` with any other value, including the pure arm's `compiler-produced-bounded-pure/v1`, is refused as `UnsupportedProgram`. All three kind strings (envelope, program, configuration) must equal `compiler-produced-bounded-read/v1`. No other label dispatches to an older decoder.
+3. **Error mapping.** The read decoder's errors become installation errors as Table 30 gives.
+4. **Node-atom reads only.** A configuration with `graphReads` (`edict_read/decode.rs:200-206`) is refused at installation as `UnsupportedProgram`, because the v0 subset has no traversal. The standalone evaluator (R6) keeps accepting it.
+5. **Installed identities.**
+    - The target identity is accepted only when it equals an identity that host policy names as supported for `compiler-produced-bounded-read/v1`; otherwise installation refuses with `UnsupportedTargetProfile`. It is not a label digest, so the fixed-kind check against `profile_digest(target_profile())` (`echo_operation.rs:2411-2415`) does not apply to this kind.
+    - The interpreter, authority and footprint identities are copied from the package after the decoder's label checks.
+    - The semantic and lawpack identities come from `semantic_closure`.
+    - The other identities are profile digests of labels formed as `EdictEffect`'s are (`echo_operation.rs:612-750`), with `compiler-produced-bounded-read` in place of `edict-effect`: `echo.operation-intrinsics.…/v1`, `echo.operation.input.…/v1`, `echo.operation.result.…/v1`, `echo.operation.obstruction.…/v1`, `echo.operation.result-interpretation.…/v1`, `echo.operation.obstruction-interpretation.…/v1` and `echo.operation.basis.…/v1`.
+    - The evaluation-basis schema is the shared `echo.operation.evaluation-basis/v1` (`echo_operation.rs:65`).
+6. **Ceilings (a new installation rule, not an existing equivalence).** The installed operation keeps five execution ceilings, each the minimum of the host's value and the package's as the decoder computes it today (`edict_read/decode.rs:186-190`, `:379-387`):
+    - steps: `max_steps`;
+    - allocation: `max_allocated_bytes`;
+    - output: `max_output_bytes`, further capped by the result projection's `maxOutputBytes`;
+    - read count: `maxReads`;
+    - aggregate read bytes: `maxReadBytes`.
+
+    The first three come from `budget_ceiling`, the last two from the lowering configuration (`:70-74`). Package bytes and input bytes are admission controls, not execution ceilings (`decode.rs:23`; `edict_read.rs:190-197`). The existing delegated-budget check sees the operation as `EchoOperationBudgetV1 { steps: max_steps, read_bytes: maxReadBytes, write_bytes: 0 }`. That projection discards no ceiling: the evaluator still enforces all five.
+
+7. **No admitted run reaches a guard.** See [Internal limits](#internal-limits).
+
+| Read decoder result                                                                              | Installation error kind   |
+| ------------------------------------------------------------------------------------------------ | ------------------------- |
+| `InvalidArtifact` (from `exact_fields` and other structure checks, `edict_pure/values.rs:64-70`) | `InvalidStructure`        |
+| `UnsupportedProgram` (from `require_text`, `edict_pure/values.rs:72-78`)                         | `UnsupportedProgram`      |
+| `PackageTooLarge`                                                                                | `InvalidStructure`        |
+| Canonical CBOR decode failure of the outer package bytes                                         | `MalformedCanonicalBytes` |
+| Decode failure of an embedded artifact (reported by the read decoder as `InvalidArtifact`)       | `InvalidStructure`        |
+
+_Table 30. Error mapping at installation._
+
+**The bound `U` replaces this layout.** flyingrobots/echo#1051 and flyingrobots/echo#1052 add a compiler bound to the package as a new top-level field of this map; they name and encode it. Under the [version policy](#how-this-design-reads-under-echos-version-policy) that change replaces the ten-field layout. From then on the decoder refuses a package without the field, and the retained fixture, the standalone decoder and the vectors below are regenerated in the same change. No decoder keeps both layouts.
+
+### Invocation addressing, authority and receipt scope
+
+A bounded-read invocation has no node anchor. Its canonical map, under `schema` = `echo.operation-invocation/v1`, has the seven common fields (`schema`, `kind`, `authority_grant_identity`, `delegated_budget`, `evaluation_basis`, `operation_coordinate`, `package_id`) and two more:
+
+- `kind` is `compiler-produced-bounded-read/v1`.
+- `application_input_bytes` (required) is the canonical application input. The address the program reads, with its warp, node and type, is a value in this input (`edict_read/evaluate.rs:138-151`).
+- `read_aperture` (required) is an array, possibly empty, of maps `{ "node_id": 32 bytes, "warp_id": 32 bytes }` in strictly ascending `NodeKey` order (warp, then node), with at most 65,536 entries (`edict_read/view.rs:11`, `:122-127`).
+
+The fields `node_id`, `warp_id` and `replacement_bytes` never appear. Static admission accepts the invocation without a node: `ExecutionUnavailable` (`echo_operation.rs:4010-4016`, `:4586-4591`) does not apply to this kind.
+
+Authority has two layers, and they never merge:
+
+1. **The read capability (the specification's rule, checked during evaluation).** A plan that contains a read needs the read capability wherever the read is, whichever arms are selected (the specification, Section 3.4). When Echo's evaluator receives an admitted context that lacks it, the result is the violation `CapabilityNotGranted`. It is decided before any step and reported alone, with no proposal, no reads and charge 0 (Section 4.3). The intent is refused terminally as `RefusedViolation` under O10. This defensive check is mandatory whatever admission did. The oracle performs the same check (`crates/ambyte-oracle/src/evaluator/mod.rs:103-105` at the Ambyte commit above).
+2. **Address authority (Echo's, finer than the specification's, checked at admission before selection).** Admission accepts `read_aperture` only when the trusted grant or host policy authorizes the complete set. A grant may authorize a whole worldline, but only explicitly. An unauthorized set is refused at admission, with no evaluation and no observation; it is never intersected with the authorized set and run. The specification has no per-address authority, so this refusal and a read outside the aperture lie outside the specification's domain and outside any conformance claim.
+
+**Admission policy for the read capability (an Echo choice, not a consequence of the specification).** For the Ambyte profile, Echo's admission does not refuse a request merely because its grant lacks the read capability. The oracle's admission helper does refuse it (`crates/ambyte-oracle/src/context.rs:63-68`), so this is a deliberate difference. An otherwise admissible request is selected and evaluated, and settles as the violation above. The reason: the W9 witness "a read without the capability is a violation" compares the two runtimes on the observation, and a refusal at admission would leave Echo with no observation to compare. The cost: an avoidable grant error aborts its peers' settlement unit under O10, and the peers stay pending with their observations.
+
+**Precedence.** Address authority is checked at admission, before selection. A request that lacks the read capability and also declares an unauthorized aperture is refused at admission, has no observation and aborts no peers. Only a request whose aperture is authorized can reach the capability violation.
+
+| Case                                                                                                                                             | Stage                            | Outcome                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Oracle: admission without the read capability (`AdmittedContext::admit`)                                                                         | Oracle admission                 | `AdmissionError::CapabilityNotGranted`, no observation. Echo's admission differs by the policy above                                                                                 |
+| Oracle: evaluation of a context without the read capability (built with `with_bound`, as the witness `ungranted_capability_is_a_violation` does) | Oracle evaluation                | Violation `CapabilityNotGranted`, charge 0, no reads. Echo matches this for a request whose aperture is authorized: evaluated, violation, `RefusedViolation`, unit aborted under O10 |
+| Echo: a request without the read capability and with an unauthorized aperture                                                                    | Echo admission, before selection | Refused for address authority, no observation, no peer aborted. The oracle has no counterpart                                                                                        |
+
+_Table 30a. The read capability and address authority, by case._
+
+A read of a node outside an accepted `read_aperture` stops evaluation before the read attempt (`edict_read/evaluate.rs:191-193`). No read event fires and no Ambyte observation exists. Echo records a host obstruction. The outcome matrix of flyingrobots/echo#1038 gives its code and whether it is terminal; the relevant fact is that the invocation binds its basis, input and aperture.
+
+The aperture is access authority. It is neither the coverage check (actual accesses within declared keys, B6) nor the scheduling keys of O12. Typed keys added at G4 do not replace this field or its authorization.
+
+The receipt scope is synthetic:
+
+```text
+scope      = NodeKey { warp_id: R, local_id: NodeId(I) }
+scope_hash = scope_hash(installed_operation_id, scope)
+```
+
+`R` is the warp id of `WorldlineState::root()` for the writer head's worldline (`worldline_state.rs:716`). `I` is the 32-byte invocation identity, the domain hash of the canonical invocation bytes under `echo:operation-invocation:v1\0` (`echo_operation.rs:86`). `scope_hash` is the existing function (`engine_impl.rs:3463-3469`). The scope is never interpreted or dereferenced as a node address, and never used as a dependency or a key; its bytes may equal a real `NodeKey`. A witness gives an invocation whose synthetic scope equals an existing node's key and shows that the node is neither recorded as a dependency nor dereferenced; recovery refuses a record whose retained invocation or head was altered. It separates no candidates: conflicts follow footprints and keys. Attribution stays explicit by candidate position (`echo_operation.rs:6894-6898`). Recovery recomputes the scope from the retained invocation and the recorded head's worldline, and the existing check refuses an entry whose scope or scope hash differs (`trusted_runtime_host.rs:6235-6240`). The receipt entry keeps its `NodeKey` field, so no receipt format changes. flyingrobots/echo#1027 proposes the same recipe for bridge Actions. This section does not depend on that proposal.
+
+### Reads that deliver nothing, and success
+
+Each row below is a read of the retained package's one typed atom read, whose declared maximum is `M` = 1,048,576 bytes. Echo's check order matches the specification's (Table 6b) and the tariff record's: missing, not an atom, wrong type, too large (`edict_read/view.rs:150-162`). The length check runs before any byte is copied. An atom that has the wrong type and is also longer than `M` is `wrong_type`.
+
+| Stored state at the address                | Echo cause and runtime tag                         | Authored coordinate (retained package) | Class: outcome code                                | Dependency             | Read charge | Charge of the retained program |
+| ------------------------------------------ | -------------------------------------------------- | -------------------------------------- | -------------------------------------------------- | ---------------------- | ----------- | ------------------------------ |
+| No store, no node, or no attachment        | `Missing`, `echo.atom-missing/v1`                  | `text.FactMissing`                     | Language failure (terminal `Failed`): `missing`    | `atom_absent(address)` | 5           | 5                              |
+| An attachment that is not an atom          | `AtomRequired`, `echo.atom-required/v1`            | `text.FactMalformed`                   | Language failure (terminal `Failed`): `wrong_type` | `atom(address)`        | 5           | 5                              |
+| An atom of another type                    | `TypeMismatch`, `echo.atom-type-mismatch/v1`       | `text.FactMalformed`                   | Language failure (terminal `Failed`): `wrong_type` | `atom(address)`        | 5           | 5                              |
+| An atom of the right type, longer than `M` | `AtomTooLarge`, `echo.atom-byte-bound-exceeded/v1` | `text.FactMalformed`                   | Language failure (terminal `Failed`): `too_large`  | `atom(address)`        | 5           | 5                              |
+| An atom of the right type, `n ≤ M` bytes   | none; the value is delivered                       | none                                   | No failure; the program continues                  | `atom(address)`        | `5 + n`     | Tariff record, Table 4         |
+
+_Table 31. Typed atom read outcomes under `ambyte-tariff/2`. Charges are tariff units from the tariff record's Tables 2, 4 and 5 and the specification's Table 6b, not Echo counters. In the four failure rows nothing is delivered or materialised, and the comparison and the guard are inactive._
+
+These rules hold for every row:
+
+- **Class.** All four failures are complete language failures (Table 11): terminal `Failed`, no proposal settles, and the complete observation (outcome, empty proposal, the one dependency and the charge) is retained. They are not violations. If another candidate's violation aborts the settlement unit, the candidate stays pending and keeps its observation (Table 11 and the paragraph after it). The matrix of flyingrobots/echo#1038 owns the class names; this section uses Table 11's.
+- **Where each name lives.** The Ambyte outcome code (`missing`, `wrong_type` or `too_large`) and the dependency belong to the normal observation. The Echo runtime tag and the authored coordinate are host evidence (Table 10, "Result evidence"); they never enter the observation or its digest. `too_large` is failure code tag `06` of observation encoding 1, which flyingrobots/echo#1054 encodes.
+- **The success row.** A delivered value costs `5 + n`, where `n` is the logical payload length. The retained program's whole charge on success also includes its comparison and guard; the tariff record's Table 4 gives it (for example, 13 for a five-byte value).
+- **A port that returns too much.** If a basis adapter returns more than `M` bytes, that is the invariant violation `AdapterExceededBound` (tariff record, "Reads that deliver nothing"), reported alone with no reads and charge 0, and O10 governs. It is not a row of Table 31.
+
+### Internal limits
+
+**No conformance claim over the admitted domain holds until this subsection is implemented.** For the Ambyte profile, an admitted run must not be able to reach an internal guard. Ruling C005 (section "The meter boundary" of the scalar-budget contract, flyingrobots/echo#1040) governs this, and the rules below apply it to this kind with the same facts and refusal names. Internal ceilings never produce an Ambyte outcome and never change a charge. If an admitted run is nevertheless interrupted by one, the attempt is an incomplete host attempt, in the specification's infrastructure layer (Table 7): void, no authoritative observation, intent pending. That also demonstrates a defect in the requirement below. It is never reported as success, `too_large` or a zero charge.
+
+**With the current shared meter the retained package is not admissible, and the `n = M` row does not pass.** The evaluator takes one step per instruction (`edict_read/evaluate.rs:69`) and then charges `n` steps to deliver an `n`-byte payload (`:201`). `charge_steps` refuses any total above `max_steps` (`edict_pure/evaluate.rs:81-92`). For this kind, `max_steps` is the smaller of the host's value and the package's 1,048,576 (`edict_read/decode.rs:380`). A delivery of `M` = 1,048,576 bytes needs at least `1 + 1,048,576 = 1,048,577` steps, so the run stops where the tariff record says it succeeds with read charge `5 + n`. Raising the host's limit does not help. This does not depend on the manifest's fitted `67 + 2n`.
+
+The bounded-read kind follows these rules:
+
+1. **Its own meter.** For `compiler-produced-bounded-read/v1` only, Echo's step meter charges no step per byte at read delivery or at bytes equality. Every other charge is as in the shared meter, which is unchanged. This is the one current meter of this kind.
+2. **Domain.** Only C005's proof domain is admitted: a semantic program of one typed node-atom read, one comparison and one guard, with the package's input-field projections and application-basis expression. Table 31a lists every byte-dependent charge site of the shared evaluator and says whether a program in the domain can contain it. A program with any construct outside the domain, including any row marked "No", is refused with `OperationalRequirementExceeded { reason: NoProvedBound }`.
+3. **Requirement `R`.** For a program in the domain, `R` is a static upper bound for each of the five execution ceilings. It is derived from the charging code at the sites of Table 31a and C005's cited sites, from each read's `M`, the input bound and the output type's bound, and either written in this document or asserted by a named test at `n = 0` and `n = M`. A measured fit is not a proof. **`R` is not yet derived.** Until it is, admission refuses every invocation of this kind with `NoProvedBound`, as C005 requires.
+4. **Checked against the effective allowances.** At invocation admission, each component of `R` is compared with the effective allowance:
+    - steps and read bytes: the minimum of the invocation's delegated budget, the package ceiling, the host limit and the policy maximum (the existing check compares a program minimum with the delegated budget, `echo_operation.rs:4094-4104`);
+    - allocation and read count: the minimum of the package and host values;
+    - output: the three-way minimum of rule 6 above.
+
+    Any tighter execution-time limit is included. A shortfall is refused with `OperationalRequirementExceeded`. The semantic condition `U ≤ B` is checked independently, as C005 specifies.
+
+5. **The retained package.** With the bounded-read meter, the retained package is admissible unchanged only if the derived `R` is at or below its effective ceilings. Because `R` is not derived, this section does not claim that it fits. If it does not fit, the compiler re-emits the package with sufficient ceilings (flyingrobots/amblicit#359, flyingrobots/echo#1052), and the re-emitted package replaces the fixture. Until one of these holds, the admitted-path test of the retained package expects `OperationalRequirementExceeded`.
+
+| Byte-dependent charge site in the shared evaluator                                    | Locator                                      | In the domain                            | Contribution to `R` under the bounded-read meter                                        |
+| ------------------------------------------------------------------------------------- | -------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------- |
+| Read delivery: `n` steps, and `n` bytes plus one value cell of allocation             | `edict_read/evaluate.rs:201-206`             | Yes, once                                | No per-byte step. Allocation: `M` plus one cell                                         |
+| Bytes equality: `max(len)` steps                                                      | `edict_pure/evaluate.rs:614-619`             | Yes, once                                | No per-byte step                                                                        |
+| Copy of a local or a field (`meter.copy`, which allocates the value's length)         | `edict_pure/evaluate.rs:149-153`, `:274-275` | Yes, once per reference to a bytes value | Allocation: the copied value's type bound per reference                                 |
+| Byte copy and concatenation (`copy_bytes`, `concat_bytes`; `ByteConcat`, `ByteSlice`) | `edict_pure/evaluate.rs:116-140`, `:493-526` | No                                       | Refused, `NoProvedBound`                                                                |
+| UTF-8 validation and byte counting (`ByteUtf8`, `ByteCount`)                          | `edict_pure/evaluate.rs:406-450`             | No                                       | Refused, `NoProvedBound`                                                                |
+| Result encoding: output length                                                        | `edict_read/evaluate.rs:119-123`             | Yes                                      | Output: the encoded-size bound of the output type, against the three-way output minimum |
+
+_Table 31a. Byte-dependent charge sites and the bounded-read domain._
+
+Acceptance evidence for flyingrobots/echo#1046 and flyingrobots/echo#1053 includes these witnesses:
+
+- the retained program at `n` = `M` once `R` is met;
+- an invocation whose delegated allowance is one unit below `R`, refused;
+- a projection output ceiling below the output requirement, refused;
+- not an atom;
+- right type and longer than `M`;
+- wrong type and longer than `M`;
+- a two-read plan, refused with `NoProvedBound`;
+- an adapter that delivers more than `M`;
+- a language-failure candidate left pending by a peer's violation.
+
+### Decode vectors
+
+The vectors are the retained package bytes and four one-place edits of them. Each edit keeps the bytes canonical, so the decoder refuses the vector for the stated reason and not as non-canonical. Offsets are zero-based byte offsets into the decoded package bytes, not into the hex text.
+
+Each structural vector is tested under its own pin. The canonical digest `P` below uses the frame and domain of installation rule 1; the same method reproduces the fixture's recorded digest. The Echo package id (BLAKE3) of each vector is computed by the first test of flyingrobots/echo#1045 with `echo_operation_package_id_v1`. A separate test passes an edited vector with the fixture's pin and expects `PackageIdentityMismatch`.
+
+| Vector                   | Edit                                                                                                                                          | Length | SHA-256 of the bytes                                               | Canonical digest `P`                                               | Expected result                                                                                        |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Accepted                 | none                                                                                                                                          | 10,473 | `afd931700018312d6c0d1e249871313d2c21c0ece1ae41d1f17f2be7af9e5284` | `a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109` | Structurally accepted as `BoundedRead`; installation also requires [Internal limits](#internal-limits) |
+| Unknown field            | Byte 0 `aa` becomes `ab`; `6d756e6b6e6f776e5f6669656c6400` (`"unknown_field": 0`) is inserted at offset 9650, before the `budget_ceiling` key | 10,488 | `6d406f033ea3221395809c4cf00ad92dfdc560ed6e5c804604e4344d55564dfb` | `5a9769b9a0610e268306ddedd6fb7e515d7dc98b47c586aef758e58bc2191df3` | `InvalidStructure`                                                                                     |
+| Wrong envelope kind      | `package_kind` text ends `/v2`: byte 9649, `31` becomes `32`                                                                                  | 10,473 | `c54875e10fd47647c5c143dd7dcafb362ea9460711ad7223545fd0a0f6b4c33e` | `79be0e90c0f188db16ddc7a5fde353bdb426f2ed811b174029db44cfd4353772` | `UnsupportedProgram`                                                                                   |
+| Wrong program kind       | The program's `kind` text ends `/v2`: byte 86, inside the `program` bytes, whose length is unchanged                                          | 10,473 | `26ddc79e39b430cc9bbd3fae45ca76e1e4e7bcc7b162a09708922e914d9a6146` | `ec49813749515b071077a644013d0842dc4036c744ebeec3ad6d6f593ce77291` | `UnsupportedProgram`                                                                                   |
+| Wrong configuration kind | The configuration's `programKind` text ends `/v2`: byte 9583, inside the `program` bytes                                                      | 10,473 | `cd970a7a95b925ba1c1f7124e0c0fc6cda3cdfdb1fc2741cc3b175d85d01a85b` | `9779d3e092c50b3e1e25414eb99c2e5a41607247669b11567fd4f8ba5c40e1e1` | `UnsupportedProgram`                                                                                   |
+
+_Table 32. Package decode vectors, derived from the retained fixture. The first test of flyingrobots/echo#1045 builds each edited vector from the fixture and checks its SHA-256 and `P` against this table._
+
+Invocation vectors are not derived here. Once the addressing above is ruled, flyingrobots/echo#1045 freezes one invocation golden, with bytes derived independently of Echo's encoder, and checks that an invocation of this kind carrying `node_id` is refused.
+
+### Why the zero-mutation effect wrapper was rejected
+
+O6 offered a second shape: wrap the read as an `EdictEffect` program that writes nothing, chosen only if the wrapper demonstrably preserves the read's events and identities (Table 17). That condition is not met, and this contract keeps the first-class variant for four reasons:
+
+1. **The kind is the program, not its behaviour.** Under C002 an effect program that writes nothing is still an `EffectProgram` (Table 20). A wrapper would place the read under the effect rules: D3 key deferral, which waits on G4, and effect execution, which waits on G5. It would also fall under owner question 1 of C002.
+2. **The artifact that runs would change.** A wrapper is a different package, with a different digest from the retained one (`a2ae35d3…`, see `MANIFEST.json`). W9 compares the compiler's package; a wrapper would compare something else.
+3. **No evidence preserves the events.** The effect program format has its own footprint law, intrinsic catalog and evaluator (`edict_effects/frame.rs:289`). Nothing shows that a wrapper fires the same typed read, with the same failure codes, dependency and charge.
+4. **The variant costs little.** It adds one decoder arm, and its kind string already exists in the published schema.
 
 ## Validation outcome matrix
 
@@ -1638,8 +1845,6 @@ _Table 46. Witnesses owed by the implementing tasks._
 ### Found outside this section
 
 Section B4 says "Old records continue to replay under their recorded versions." Ruling C001 removes that obligation: replay is required for the current formats only. This section does not edit B4.
-
-||||||| 19e34593
 
 ## Appendix A. Editorial changes
 

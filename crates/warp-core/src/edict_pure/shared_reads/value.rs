@@ -15,6 +15,7 @@ use super::super::{
     EvaluationError as Error,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// One immutable runtime value; `clone` is O(1).
@@ -109,30 +110,67 @@ pub(super) fn length(value: usize) -> Result<u64, Error> {
 }
 
 impl Shared<'_> {
-    /// The value's full size, as a comparison or the intent boundary sees it.
-    /// The walk visits every cell once.
+    /// The value's full (logical) size, as a comparison or the intent
+    /// boundary sees it: every shared child counted once per reference.
+    /// Shared children make the logical size exponential in construction
+    /// work, so each distinct node is sized once and remembered by identity;
+    /// the work is proportional to the distinct nodes, which construction
+    /// already paid for, and an oversized total refuses by checked addition.
     pub(crate) fn full_size(&self) -> Result<Size, Error> {
-        match self {
+        self.sized(&mut BTreeMap::new(), &mut 0)
+    }
+
+    /// `full_size` and the number of values the walk visited.
+    #[cfg(test)]
+    pub(crate) fn full_size_visits(&self) -> (Result<Size, Error>, u64) {
+        let mut visits = 0;
+        (self.sized(&mut BTreeMap::new(), &mut visits), visits)
+    }
+
+    fn sized(&self, known: &mut BTreeMap<usize, Size>, visits: &mut u64) -> Result<Size, Error> {
+        *visits = visits.saturating_add(1);
+        let node = self.node();
+        if let Some(size) = node.and_then(|node| known.get(&node)) {
+            return Ok(*size);
+        }
+        let size = match self {
             // Absence is one cell; a presence is one cell plus its item.
-            Self::Bool(_) | Self::Integer(_) | Self::Absent => Ok(CELL),
+            Self::Bool(_) | Self::Integer(_) | Self::Absent => CELL,
             Self::Bytes(bytes) => CELL.plus(Size {
                 cells: 0,
                 bytes: length(bytes.len())?,
-            }),
+            })?,
             Self::List(items) => items
                 .iter()
-                .try_fold(CELL, |total, item| total.plus(item.full_size()?)),
+                .try_fold(CELL, |total, item| total.plus(item.sized(known, visits)?))?,
             Self::Record(fields) => fields.iter().try_fold(CELL, |total, (key, value)| {
-                total.plus(value.full_size()?)?.field(key)
-            }),
-            Self::Present(item) => CELL.plus(item.full_size()?),
+                total.plus(value.sized(known, visits)?)?.field(key)
+            })?,
+            Self::Present(item) => CELL.plus(item.sized(known, visits)?)?,
             Self::Variant(tagged) => {
                 let payload = match &tagged.payload {
-                    Some(payload) => payload.full_size()?,
+                    Some(payload) => payload.sized(known, visits)?,
                     None => CELL,
                 };
-                Size::variant(payload, tagged.identity, tagged.case)
+                Size::variant(payload, tagged.identity, tagged.case)?
             }
+        };
+        if let Some(node) = node {
+            known.insert(node, size);
+        }
+        Ok(size)
+    }
+
+    /// The identity of this value's shared allocation, for a composite.
+    /// Equal identities are the same immutable node, so anything computed
+    /// from the node alone may be reused.
+    fn node(&self) -> Option<usize> {
+        match self {
+            Self::List(items) => Some(Rc::as_ptr(items).cast::<()>() as usize),
+            Self::Record(fields) => Some(Rc::as_ptr(fields).cast::<()>() as usize),
+            Self::Variant(tagged) => Some(Rc::as_ptr(tagged).cast::<()>() as usize),
+            Self::Present(item) => Some(Rc::as_ptr(item).cast::<()>() as usize),
+            Self::Bool(_) | Self::Integer(_) | Self::Bytes(_) | Self::Absent => None,
         }
     }
 }
@@ -484,10 +522,40 @@ pub(crate) fn to_canonical(
 }
 
 /// Whether `to_canonical(value, ty, depth)` would succeed, with the same
-/// refusal, without materializing anything.
+/// refusal, without materializing anything. A type check is not priced by
+/// the schedule, so it must not do work proportional to the logical size:
+/// each (node, type, depth) that has conformed is remembered by identity,
+/// and the walk is proportional to the distinct nodes construction paid for.
 pub(crate) fn conforms(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Result<(), Error> {
+    conforms_once(value, ty, depth, &mut BTreeSet::new(), &mut 0)
+}
+
+/// `conforms` and the number of values the walk visited.
+#[cfg(test)]
+pub(crate) fn conforms_visits(value: &Shared<'_>, ty: &RuntimeType) -> (Result<(), Error>, u64) {
+    let mut visits = 0;
+    (
+        conforms_once(value, ty, 0, &mut BTreeSet::new(), &mut visits),
+        visits,
+    )
+}
+
+fn conforms_once(
+    value: &Shared<'_>,
+    ty: &RuntimeType,
+    depth: usize,
+    known: &mut BTreeSet<(usize, usize, usize)>,
+    visits: &mut u64,
+) -> Result<(), Error> {
+    *visits = visits.saturating_add(1);
     if depth > super::super::model::MAX_DEPTH {
         return Err(Error::UnsupportedProgram);
+    }
+    let key = value
+        .node()
+        .map(|node| (node, std::ptr::from_ref(ty) as usize, depth));
+    if key.is_some_and(|key| known.contains(&key)) {
+        return Ok(());
     }
     match (value, ty.representation()) {
         (Shared::Bool(_), RuntimeType::Bool) | (Shared::Absent, RuntimeType::Option(_)) => Ok(()),
@@ -505,12 +573,14 @@ pub(crate) fn conforms(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Re
                 Err(Error::InvalidArtifact)
             }
         }
-        (Shared::Present(value), RuntimeType::Option(item)) => conforms(value, item, depth + 1),
+        (Shared::Present(value), RuntimeType::Option(item)) => {
+            conforms_once(value, item, depth + 1, known, visits)
+        }
         (Shared::List(items), RuntimeType::List { item, max }) if length(items.len())? <= *max => {
             let item = item.as_deref().ok_or(Error::InvalidArtifact)?;
             items
                 .iter()
-                .try_for_each(|value| conforms(value, item, depth + 1))
+                .try_for_each(|value| conforms_once(value, item, depth + 1, known, visits))
         }
         (Shared::Record(fields), RuntimeType::Record(types)) if fields.len() == types.len() => {
             types.iter().try_for_each(|(name, ty)| {
@@ -518,7 +588,7 @@ pub(crate) fn conforms(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Re
                     .iter()
                     .find_map(|(key, value)| (*key == name).then_some(value))
                     .ok_or(Error::InvalidArtifact)?;
-                conforms(value, ty, depth + 1)
+                conforms_once(value, ty, depth + 1, known, visits)
             })
         }
         (Shared::Variant(tagged), RuntimeType::Variant { identity, cases })
@@ -528,13 +598,17 @@ pub(crate) fn conforms(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Re
                 cases.get(tagged.case).ok_or(Error::InvalidArtifact)?,
                 &tagged.payload,
             ) {
-                (Some(ty), Some(payload)) => conforms(payload, ty, depth + 1),
+                (Some(ty), Some(payload)) => conforms_once(payload, ty, depth + 1, known, visits),
                 (None, None) => Ok(()),
                 _ => Err(Error::InvalidArtifact),
             }
         }
         _ => Err(Error::InvalidArtifact),
+    }?;
+    if let Some(key) = key {
+        known.insert(key);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -780,5 +854,69 @@ mod charge_tests {
             value.charge_canonical(&mut Meter::new(short), 0),
             Err(EvaluationError::AllocationBudgetExceeded)
         );
+    }
+
+    /// `x0` is one byte; `x(i)` is a list holding `x(i-1)` twice. Its
+    /// logical size doubles at each level while it is built from `depth`
+    /// small shells, and its type nests `depth` lists of at most two.
+    fn doubling(depth: u32) -> (Shared<'static>, crate::edict_pure::model::RuntimeType) {
+        use crate::edict_pure::model::RuntimeType as T;
+        let mut value = Shared::Bytes(Rc::from(&[1_u8][..]));
+        let mut ty = T::Bytes { min: 1, max: 1 };
+        for _ in 0..depth {
+            value = Shared::List(Rc::from(vec![value.clone(), value]));
+            ty = T::List {
+                item: Some(Box::new(ty)),
+                max: 2,
+            };
+        }
+        (value, ty)
+    }
+
+    /// Sizing a value built by doubling visits each distinct node once per
+    /// reference to it (two per level, plus the leaf), not every logical
+    /// occurrence, and still returns the logical size: 2^(d+1) - 1 cells and
+    /// 65 * 2^d + 64 * (2^d - 1) bytes.
+    #[test]
+    fn full_size_of_a_doubling_value_visits_its_distinct_nodes() {
+        let depth = 30;
+        let (value, _) = doubling(depth);
+        let (size, visits) = value.full_size_visits();
+        let leaves = 1_u64 << depth;
+        assert_eq!(
+            size,
+            Ok(super::Size {
+                cells: 2 * leaves - 1,
+                bytes: 65 * leaves + 64 * (leaves - 1),
+            })
+        );
+        assert!(visits <= 2 * u64::from(depth) + 1, "{visits} visits");
+    }
+
+    /// The decision type check is proportional to distinct nodes too.
+    #[test]
+    fn conforms_on_a_doubling_value_visits_its_distinct_nodes() {
+        let depth = 30;
+        let (value, ty) = doubling(depth);
+        let (result, visits) = super::conforms_visits(&value, &ty);
+        assert_eq!(result, Ok(()));
+        assert!(visits <= 2 * u64::from(depth) + 1, "{visits} visits");
+    }
+
+    /// A priced walk over the same shape charges per visit and is refused by
+    /// a small budget after at most that many visits.
+    #[test]
+    fn a_priced_walk_over_a_doubling_value_refuses_within_its_budget() {
+        let (value, _) = doubling(40);
+        let mut meter = Meter::new(EvaluationLimits {
+            max_steps: 1_000,
+            ..LIMITS
+        });
+        assert_eq!(
+            value.charge_canonical(&mut meter, 0),
+            Err(EvaluationError::StepBudgetExceeded)
+        );
+        // The refused step is the 1,001st; nothing is visited after it.
+        assert_eq!(meter.usage().0, 1_001);
     }
 }

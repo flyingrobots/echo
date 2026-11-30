@@ -2481,7 +2481,7 @@ The two agree on which configurations are the bounded-read kind in every row. Wh
 - the lowerer's negative cases: the field missing from a selected non-graph bounded-read intent, and the field present in an effect intent, a graph-read intent of the kind and an `echo.dpo@2` intent;
 - each refusal asserted by its diagnostic and by the absence of output.
 
-The existing graph-read publication check and its predecessor control stay in force. The predecessor control requires the repair that C010 requirement 3 already demands.
+The existing graph-read publication check and its predecessor control stay in force. The predecessor control requires the repair that C010 requirement 3 already demands. That check builds its graph-read programs with the pinned compiler and requires them to be accepted before it reaches the predecessor control, so with a compiler that follows rule 2 it fails at those builds whether or not the control is repaired: C010 step 2 cannot pass, and Echo's replacement stays blocked, until the owner decides the graph-read question.
 
 **Limits.**
 

@@ -870,8 +870,9 @@ fn the_closure_witness_minimum_is_the_compiler_minimum_plus_its_residual() {
 /// one-field payload `{ at: { value: n } }` in place of `{ at: n }` adds
 /// (6, 330) on an `attempt` arm and on a `require` (the record literal's own
 /// work (4, 197) and encoding `{ value: U64 }` instead of `U64`, (2, 133)).
-/// The last two are the same `require` in a loop bounded 3 (`payload-loop-*`),
-/// scalar and record payload. Since amblicit#350 each iteration
+/// The last six are `require` loops bounded 3 (`payload-loop-*`): scalar and
+/// record payloads, a nested loop, a record item, a bytes item and a body of
+/// `let`, `require` and `ensureNode`. Since amblicit#350 each iteration
 /// is charged its item step, the binder's validations and the body, with no
 /// binder copy or loop-body result, which the shared runtime never charges.
 const COMPILER_V2_MINIMUMS: [(&str, (u64, u64)); 16] = [

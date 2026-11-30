@@ -214,6 +214,23 @@ const WITNESSES: &[(&str, &str)] = &[
         include_str!(
             "../../warp-core/tests/fixtures/edict-effect-v2-admission/payload-loop-mixed-executable-operation-package.hex"
         ),
+    ),    (
+        "node-atom-read-v2-admission",
+        include_str!(
+            "../../warp-core/tests/fixtures/edict-effect-v2-admission/read-executable-operation-package.hex"
+        ),
+    ),
+    (
+        "outgoing-edge-read-v2-admission",
+        include_str!(
+            "../../warp-core/tests/fixtures/edict-effect-v2-admission/link-executable-operation-package.hex"
+        ),
+    ),
+    (
+        "mutations-v2-admission",
+        include_str!(
+            "../../warp-core/tests/fixtures/edict-effect-v2-admission/write-executable-operation-package.hex"
+        ),
     ),
 ];
 
@@ -1042,5 +1059,23 @@ fn loop_minimums_equal_the_compiler_minimum() {
             (1_134, 3_608),
             (339, 4_232),
         ]
+    );
+}
+
+/// The node-atom read, the outgoing-edge read with `ensure-edge` and the five
+/// mutation intrinsics under the shared-read schedule (echo#1016). The
+/// verifier's minimums equal the public compiler's, which
+/// `effect_programs_are_admitted_at_exactly_the_compiler_minimum` in the
+/// lowerer pins.
+#[test]
+fn effect_step_minimums_equal_the_compiler_minimum() {
+    assert_eq!(
+        [
+            "node-atom-read-v2-admission",
+            "outgoing-edge-read-v2-admission",
+            "mutations-v2-admission",
+        ]
+        .map(|name| minimum(name, Some(SHARED))),
+        [(100, 1_631), (244, 8_240), (176, 6_796)]
     );
 }

@@ -78,6 +78,8 @@
   program kind, its evidence, its precedence and its replay, and the
   witnesses the implementing tasks owe. It aligns the commit receipt identity
   section's description of fixed-operation results with the matrix.
+  It names the two aperture outcomes C006 delegates to it,
+  `ReadApertureUnauthorized` and `ReadOutsideAperture`.
   Documentation only.
 - The reconciliation of the one-admission-path design with the bridge design
   of #1027, as a section of

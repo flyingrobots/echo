@@ -305,7 +305,7 @@ impl<'p> Evaluator<'p, '_> {
                         .checked_add(2)
                         .ok_or(Error::StepBudgetExceeded)?,
                 )?;
-                Shared::Bytes(Rc::from(selected))
+                return self.fresh_bytes(&[selected]);
             }
             Expr::ByteConcat {
                 left_min,
@@ -322,12 +322,33 @@ impl<'p> Evaluator<'p, '_> {
                         .checked_add(scan(&right)?)
                         .ok_or(Error::StepBudgetExceeded)?,
                 )?;
-                Shared::Bytes(Rc::from([&left[..], &right[..]].concat()))
+                return self.fresh_bytes(&[&left, &right]);
             }
             _ => return Err(Error::InvalidArtifact),
         };
         self.build(result.full_size()?)?;
         Ok(result)
+    }
+
+    /// Builds a new byte value from `parts`, admitting its full charge, one
+    /// cell and its bytes, before any host storage is reserved or copied.
+    fn fresh_bytes(&mut self, parts: &[&[u8]]) -> Result<Shared<'p>, Error> {
+        let total = parts
+            .iter()
+            .try_fold(0_usize, |total, part| total.checked_add(part.len()))
+            .ok_or(Error::AllocationBudgetExceeded)?;
+        self.build(CELL.plus(Size {
+            cells: 0,
+            bytes: super::value::length(total)?,
+        })?)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(total)
+            .map_err(|_| Error::HostAllocationFailed)?;
+        for part in parts {
+            bytes.extend_from_slice(part);
+        }
+        Ok(Shared::Bytes(Rc::from(bytes)))
     }
 
     /// An identity intrinsic runs outside the shared heap: every operand is
@@ -368,7 +389,8 @@ impl<'p> Evaluator<'p, '_> {
     }
 
     /// An `Option` consumer reads its operands by reference and charges one
-    /// step per operand cell scanned. Constructors are refused by `admit`.
+    /// step per operand cell scanned. A constructor shares its item and is
+    /// charged the value it builds.
     fn option_operation(
         &mut self,
         operation: OptionOperation,

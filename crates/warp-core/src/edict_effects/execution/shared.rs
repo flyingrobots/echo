@@ -249,8 +249,10 @@ fn block<'p>(
                     Err(Error::UnmappedFailure(failure)) => {
                         // Only the selected arm's payload is evaluated.
                         let reason = arms.get(&failure).ok_or(Error::InvalidArtifact)?;
-                        let payload = run.value(program, &reason.payload)?.to_value();
-                        return Err(program.obstruct(&reason.name, payload, run.meter)?);
+                        // The encoding copy is admitted before it is materialized.
+                        let payload = run.value(program, &reason.payload)?;
+                        payload.charge_canonical(run.meter, 0)?;
+                        return Err(program.obstruct_charged(&reason.name, &payload.to_value())?);
                     }
                     value => value?,
                 };
@@ -258,8 +260,10 @@ fn block<'p>(
             }
             Instruction::Require { condition, reason } => {
                 if !run.holds(program, condition)? {
-                    let payload = run.value(program, &reason.payload)?.to_value();
-                    return Err(program.obstruct(&reason.name, payload, run.meter)?);
+                    // The encoding copy is admitted before it is materialized.
+                    let payload = run.value(program, &reason.payload)?;
+                    payload.charge_canonical(run.meter, 0)?;
+                    return Err(program.obstruct_charged(&reason.name, &payload.to_value())?);
                 }
             }
         }

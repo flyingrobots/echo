@@ -11,10 +11,11 @@
 //! operands in full. Integer operations and the `Option` consumers charge
 //! one step per operand cell, and a result they build (a word, a checked
 //! result, an `isSome` flag) is charged in full as a new value
-//! (amblicit#340). Byte and
-//! identity intrinsics, `Option` constructors and imported helpers have no
-//! shared-read rule in Echo yet, so a module that uses them is refused before
-//! evaluation.
+//! (amblicit#340). Byte and identity intrinsics, `Option` constructors,
+//! ordered records and `fail` have rules too (echo#1016). Imported helpers
+//! have no shared-read rule in Echo yet, so a module that imports one is
+//! refused before evaluation whether or not it calls it, as the provider
+//! lowerer and verifier refuse it.
 //!
 //! The copying evaluator in `evaluate.rs` is unchanged and still meters every
 //! module without the capability.

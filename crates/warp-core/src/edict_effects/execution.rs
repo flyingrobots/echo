@@ -456,6 +456,9 @@ impl Program {
     }
     fn output_bytes(&self, value: &Value, meter: &mut Meter) -> Result<Vec<u8>, EffectFrameError> {
         meter.charge(value, 0)?;
+        self.encoded_output(value)
+    }
+    fn encoded_output(&self, value: &Value) -> Result<Vec<u8>, EffectFrameError> {
         let output = encode(value).map_err(|_| Error::InvalidArtifact)?;
         if output.len() as u64 > self.limits.max_output_bytes {
             return Err(Error::OutputBudgetExceeded.into());
@@ -471,6 +474,17 @@ impl Program {
         Ok(EffectFrameError::AuthoredObstruction {
             reason_kind: name.to_owned(),
             payload: self.output_bytes(&payload, meter)?,
+        })
+    }
+    /// As `obstruct`, for a payload whose encoding copy is already charged.
+    fn obstruct_charged(
+        &self,
+        name: &str,
+        payload: &Value,
+    ) -> Result<EffectFrameError, EffectFrameError> {
+        Ok(EffectFrameError::AuthoredObstruction {
+            reason_kind: name.to_owned(),
+            payload: self.encoded_output(payload)?,
         })
     }
 }

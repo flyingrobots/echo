@@ -9,7 +9,11 @@
 //! never copies. Record keys and variant labels borrow the program's own text.
 //! Conversion to and from canonical values is the only full-size walk, and
 //! happens only at the intent's input and output.
-use super::super::{model::RuntimeType, EvaluationError as Error};
+use super::super::{
+    evaluate::{Meter, VALUE_CELL_BYTES},
+    model::RuntimeType,
+    EvaluationError as Error,
+};
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::rc::Rc;
 
@@ -139,6 +143,43 @@ impl Shared<'_> {
     /// variant is `{ type, case, payload? }` and an `Option` is `null` or a
     /// one-item array. Effect steps take canonical values; this conversion is
     /// the boundary work they already charge as an input.
+    /// Charges `meter` exactly what `meter.charge(&self.to_value(), depth)`
+    /// charges, in the same order, without materializing the canonical
+    /// value. A value that shares one child many times is charged for every
+    /// copy before any copy is made.
+    pub(crate) fn charge_canonical(&self, meter: &mut Meter, depth: usize) -> Result<(), Error> {
+        meter.step(depth)?;
+        meter.allocate(VALUE_CELL_BYTES)?;
+        let text = |meter: &mut Meter, text: &str| {
+            meter.step(depth + 1)?;
+            meter.allocate(VALUE_CELL_BYTES)?;
+            meter.allocate(text.len() as u64)
+        };
+        match self {
+            Self::Bool(_) | Self::Integer(_) | Self::Absent => Ok(()),
+            Self::Bytes(bytes) => meter.allocate(bytes.len() as u64),
+            Self::List(items) => items
+                .iter()
+                .try_for_each(|item| item.charge_canonical(meter, depth + 1)),
+            Self::Record(fields) => fields.iter().try_for_each(|(key, value)| {
+                text(meter, key)?;
+                value.charge_canonical(meter, depth + 1)
+            }),
+            Self::Variant(tagged) => {
+                text(meter, "type")?;
+                text(meter, tagged.identity)?;
+                text(meter, "case")?;
+                text(meter, tagged.case)?;
+                if let Some(payload) = &tagged.payload {
+                    text(meter, "payload")?;
+                    payload.charge_canonical(meter, depth + 1)?;
+                }
+                Ok(())
+            }
+            Self::Present(item) => item.charge_canonical(meter, depth + 1),
+        }
+    }
+
     pub(crate) fn to_value(&self) -> Value {
         match self {
             Self::Bool(value) => Value::Bool(*value),
@@ -312,5 +353,87 @@ pub(crate) fn to_canonical(
             Ok(Value::Map(entries))
         }
         _ => Err(Error::InvalidArtifact),
+    }
+}
+
+#[cfg(test)]
+mod charge_tests {
+    #![allow(clippy::unwrap_used, reason = "test fixtures fail loudly")]
+    use super::{Shared, Tagged};
+    use crate::edict_pure::{evaluate::Meter, EvaluationError, EvaluationLimits};
+    use std::rc::Rc;
+
+    const LIMITS: EvaluationLimits = EvaluationLimits {
+        max_package_bytes: 1 << 20,
+        max_input_bytes: 1 << 20,
+        max_steps: 1 << 20,
+        max_allocated_bytes: 1 << 20,
+        max_output_bytes: 1 << 20,
+    };
+
+    /// Every shape, with one byte buffer shared by several fields.
+    fn witness() -> Shared<'static> {
+        let shared = Shared::Bytes(Rc::from(&[7_u8; 40][..]));
+        let variant = Shared::Variant(Rc::new(Tagged {
+            identity: "pkg@1.Choice",
+            case: "some",
+            payload: Some(shared.clone()),
+        }));
+        let empty = Shared::Variant(Rc::new(Tagged {
+            identity: "pkg@1.Choice",
+            case: "none",
+            payload: None,
+        }));
+        Shared::Record(Rc::from(vec![
+            ("a", shared.clone()),
+            ("bb", Shared::List(Rc::from(vec![shared.clone(), shared]))),
+            ("c", variant),
+            ("d", empty),
+            ("e", Shared::Present(Rc::new(Shared::Integer(3)))),
+            ("f", Shared::Absent),
+            ("g", Shared::Bool(true)),
+        ]))
+    }
+
+    #[test]
+    fn canonical_charge_equals_the_charge_of_the_materialized_value() {
+        let value = witness();
+        let mut materialized = Meter::new(LIMITS);
+        materialized.charge(&value.to_value(), 0).unwrap();
+        let mut shared = Meter::new(LIMITS);
+        value.charge_canonical(&mut shared, 0).unwrap();
+        assert_eq!(shared.usage(), materialized.usage());
+    }
+
+    #[test]
+    fn canonical_charge_refuses_where_the_materialized_charge_refuses() {
+        let value = witness();
+        let mut full = Meter::new(LIMITS);
+        full.charge(&value.to_value(), 0).unwrap();
+        let (steps, bytes) = full.usage();
+        for (limits, refusal) in [
+            (
+                EvaluationLimits {
+                    max_steps: steps - 1,
+                    ..LIMITS
+                },
+                EvaluationError::StepBudgetExceeded,
+            ),
+            (
+                EvaluationLimits {
+                    max_allocated_bytes: bytes - 1,
+                    ..LIMITS
+                },
+                EvaluationError::AllocationBudgetExceeded,
+            ),
+        ] {
+            let mut materialized = Meter::new(limits);
+            let mut shared = Meter::new(limits);
+            assert_eq!(
+                materialized.charge(&value.to_value(), 0),
+                Err(refusal.clone())
+            );
+            assert_eq!(value.charge_canonical(&mut shared, 0), Err(refusal));
+        }
     }
 }

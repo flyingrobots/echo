@@ -811,7 +811,7 @@ This section adds no "superseded in part by" link at the head of this document. 
 
 ## Bounded-read program variant
 
-**Proposed; not ruled.** This section is the contract that flyingrobots/echo#1039 asks for under adopted O6. It is waiting for a ruling and binds no implementation until one is recorded in the [decision record](one-admission-path-decisions.md). Code locators name `crates/warp-core/src` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec` unless another path is given. Prices and outcomes are those of the published [`ambyte-tariff/2` decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md) (below: the tariff record). No Echo code implements this section, and no number in it comes from running Echo.
+**Proposed; not ruled.** This section is the contract that flyingrobots/echo#1039 asks for under adopted O6. It is waiting for a ruling and binds no implementation until one is recorded in the [decision record](one-admission-path-decisions.md). Code locators name `crates/warp-core/src` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec` unless another path is given. "The specification" is [Ambyte core semantics v0](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/SPEC_ambyte-core-semantics-v0.md), and "the tariff record" is the [`ambyte-tariff/2` decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md), both at that commit. No Echo code implements this section, and no number in it comes from running Echo.
 
 ### Variant and package layout
 
@@ -819,41 +819,64 @@ The installable bounded read is `EchoOperationProgram::BoundedRead`. Its canonic
 
 The layout is a canonical CBOR map (length-first key order) with exactly these ten fields, as the standalone decoder checks them today (`edict_read/decode.rs:254-298`):
 
-| Field                          | Value                                                                                                                                                                                     |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema`                       | text `echo.operation-package/v1`                                                                                                                                                          |
-| `package_kind`                 | text `compiler-produced-bounded-read/v1`                                                                                                                                                  |
-| `program`                      | bytes: a canonical map of exactly eleven fields, with `schema` = `echo.compiler-produced-read-program/v1` and `kind` = `compiler-produced-bounded-read/v1` (`edict_read/decode.rs:30-48`) |
-| `budget_ceiling`               | map of `max_steps`, `max_allocated_bytes`, `max_output_bytes` (unsigned)                                                                                                                  |
-| `semantic_closure`             | the semantic closure map; its identities are checked against the embedded artifacts (`edict_read/decode.rs:303-340`)                                                                      |
-| `operation_coordinate`         | nonempty text equal to the core coordinate and the intent name joined by `.`                                                                                                              |
-| `target_profile_identity`      | 32 bytes                                                                                                                                                                                  |
-| `authority_profile_identity`   | 32 bytes, the profile digest of `echo.operation.authority.explicit-read-view/v1`                                                                                                          |
-| `footprint_contract_identity`  | 32 bytes, the profile digest of `echo.operation.footprint.explicit-node-read-aperture/v1`                                                                                                 |
-| `interpreter_profile_identity` | 32 bytes, the profile digest of `echo.operation-interpreter.compiler-produced-bounded-read/v1`                                                                                            |
+| Field                          | Value                                                                                                                                                                                                                                                                                             |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`                       | text `echo.operation-package/v1`                                                                                                                                                                                                                                                                  |
+| `package_kind`                 | text `compiler-produced-bounded-read/v1`                                                                                                                                                                                                                                                          |
+| `program`                      | bytes: a canonical map of exactly eleven fields, with `schema` = `echo.compiler-produced-read-program/v1` and `kind` = `compiler-produced-bounded-read/v1` (`edict_read/decode.rs:30-48`); its embedded lowering configuration has `programKind` = `compiler-produced-bounded-read/v1` (`:66-69`) |
+| `budget_ceiling`               | map of `max_steps`, `max_allocated_bytes`, `max_output_bytes` (unsigned)                                                                                                                                                                                                                          |
+| `semantic_closure`             | the semantic closure map; its identities are checked against the embedded artifacts (`edict_read/decode.rs:303-340`)                                                                                                                                                                              |
+| `operation_coordinate`         | nonempty text equal to the core coordinate and the intent name joined by `.`                                                                                                                                                                                                                      |
+| `target_profile_identity`      | 32 bytes, as the compiler emits it; the standalone decoder does not check it against a label                                                                                                                                                                                                      |
+| `authority_profile_identity`   | 32 bytes, the profile digest of `echo.operation.authority.explicit-read-view/v1`                                                                                                                                                                                                                  |
+| `footprint_contract_identity`  | 32 bytes, the profile digest of `echo.operation.footprint.explicit-node-read-aperture/v1`                                                                                                                                                                                                         |
+| `interpreter_profile_identity` | 32 bytes, the profile digest of `echo.operation-interpreter.compiler-produced-bounded-read/v1`                                                                                                                                                                                                    |
 
 _Table 22. The installed bounded-read package. A profile digest is BLAKE3 over `echo:operation-profile:v1\0`, the label length as 8 little-endian bytes, and the label (`edict_read/decode.rs:292-298`)._
 
-The decoder arm has these rules:
+Installation follows these rules:
 
-1. `EchoOperationPackage::from_canonical_bytes` selects this arm when the map has a `package_kind` field. Inside the arm, the three kind strings (envelope `package_kind`, program `kind`, lowering configuration `programKind`) must each equal `compiler-produced-bounded-read/v1`. Any other value is refused as `UnsupportedProgram`. No other label dispatches to an older decoder.
-2. A field set other than the ten above is refused as `InvalidStructure`. Bytes that do not re-encode to themselves are refused as `NonCanonical`.
-3. The installable arm accepts only the node-atom configuration, whose lowering configuration has no `graphReads` (`edict_read/decode.rs:200-206`). A package with `graphReads` is refused at installation as `UnsupportedProgram`. The standalone evaluator (R6) keeps accepting it.
-4. The installed record derives from the package; it adds no package field. Its budget ceiling is `EchoOperationBudgetV1 { steps: max_steps, read_bytes: maxReadBytes, write_bytes: 0 }`. Its application-basis schema identity is the profile digest of `echo.operation.basis.compiler-produced-bounded-read/v1`, by the same rule `EdictEffect` uses (`echo_operation.rs:737`).
+1. **Pin first.** Package admission compares the Echo package id of the bytes (`echo_operation.rs:84`, `:308`) with the policy's pin before any structural check, and refuses a difference as `PackageIdentityMismatch` (`echo_operation.rs:2911-2918`). Installation then computes the canonical digest of the same bytes (frame `edict.digest/v1`, domain `echo.operation-package/v1`; `echo-edict-canonical/src/lib.rs:218-238`) and passes it as the read decoder's pin. The read decoder's own pin check (`edict_read/decode.rs:27-29`) therefore cannot fail on bytes that are already pinned.
+2. **Family selection.** A map whose `package_kind` is `compiler-produced-bounded-read/v1` is decoded as this arm. A `package_kind` with any other value, including the pure arm's `compiler-produced-bounded-pure/v1`, is refused as `UnsupportedProgram`. All three kind strings (envelope, program, configuration) must equal `compiler-produced-bounded-read/v1`. No other label dispatches to an older decoder.
+3. **Error mapping.** The read decoder's errors become installation errors as Table 23 gives.
+4. **Node-atom reads only.** A configuration with `graphReads` (`edict_read/decode.rs:200-206`) is refused at installation as `UnsupportedProgram`, because the v0 subset has no traversal. The standalone evaluator (R6) keeps accepting it.
+5. **Installed identities.**
+    - The target, interpreter, authority and footprint identities are copied from the package.
+    - The semantic and lawpack identities come from `semantic_closure`.
+    - The other identities are profile digests of labels formed as `EdictEffect`'s are (`echo_operation.rs:612-750`), with `compiler-produced-bounded-read` in place of `edict-effect`: `echo.operation-intrinsics.…/v1`, `echo.operation.input.…/v1`, `echo.operation.result.…/v1`, `echo.operation.obstruction.…/v1`, `echo.operation.result-interpretation.…/v1`, `echo.operation.obstruction-interpretation.…/v1` and `echo.operation.basis.…/v1`.
+    - The evaluation-basis schema is the shared `echo.operation.evaluation-basis/v1` (`echo_operation.rs:65`).
+6. **Ceilings (a new installation rule, not an existing equivalence).** The installed operation keeps six ceilings, each intersected with the host's as the decoder does today (`edict_read/decode.rs:186-190`, `:379-387`): `max_steps`, `max_allocated_bytes` and `max_output_bytes` from `budget_ceiling`, and `maxReads` and `maxReadBytes` from the lowering configuration (`:70-74`). The existing delegated-budget check sees them as `EchoOperationBudgetV1 { steps: max_steps, read_bytes: maxReadBytes, write_bytes: 0 }`. That projection discards no ceiling: the evaluator still enforces all six. Rule 7 bounds what these ceilings may be.
+7. **No admitted run reaches a guard.** See [Internal limits](#internal-limits).
 
-**The bound `U` replaces this layout.** flyingrobots/echo#1051 and flyingrobots/echo#1052 add a compiler bound to the package as a new top-level field of this map; they name and encode it. Under the [version policy](#how-this-design-reads-under-echos-version-policy) that change replaces the ten-field layout: from then on the decoder refuses a package without the field, and the retained fixture, the standalone decoder and the vectors below are regenerated in the same change. No decoder keeps both layouts.
+| Read decoder result                                                                              | Installation error kind   |
+| ------------------------------------------------------------------------------------------------ | ------------------------- |
+| `InvalidArtifact` (from `exact_fields` and other structure checks, `edict_pure/values.rs:64-70`) | `InvalidStructure`        |
+| `UnsupportedProgram` (from `require_text`, `edict_pure/values.rs:72-78`)                         | `UnsupportedProgram`      |
+| `PackageTooLarge`                                                                                | `InvalidStructure`        |
+| Canonical CBOR decode failure                                                                    | `MalformedCanonicalBytes` |
 
-### Invocation addressing and receipt scope
+_Table 23. Error mapping at installation._
+
+**The bound `U` replaces this layout.** flyingrobots/echo#1051 and flyingrobots/echo#1052 add a compiler bound to the package as a new top-level field of this map; they name and encode it. Under the [version policy](#how-this-design-reads-under-echos-version-policy) that change replaces the ten-field layout. From then on the decoder refuses a package without the field, and the retained fixture, the standalone decoder and the vectors below are regenerated in the same change. No decoder keeps both layouts.
+
+### Invocation addressing, authority and receipt scope
 
 A bounded-read invocation has no node anchor. Its canonical map, under `schema` = `echo.operation-invocation/v1`, has the seven common fields (`schema`, `kind`, `authority_grant_identity`, `delegated_budget`, `evaluation_basis`, `operation_coordinate`, `package_id`) and two more:
 
 - `kind` is `compiler-produced-bounded-read/v1`.
 - `application_input_bytes` (required) is the canonical application input. The address the program reads, with its warp, node and type, is a value in this input (`edict_read/evaluate.rs:138-151`).
-- `read_aperture` (required) is a nonempty array of maps `{ "node_id": 32 bytes, "warp_id": 32 bytes }` in strictly ascending `NodeKey` order (warp, then node), with at most 65,536 entries (`edict_read/view.rs:11`, `:122-127`). It is the set of nodes the evaluation may read.
+- `read_aperture` (required) is an array, possibly empty, of maps `{ "node_id": 32 bytes, "warp_id": 32 bytes }` in strictly ascending `NodeKey` order (warp, then node), with at most 65,536 entries (`edict_read/view.rs:11`, `:122-127`).
 
 The fields `node_id`, `warp_id` and `replacement_bytes` never appear. Static admission accepts the invocation without a node: `ExecutionUnavailable` (`echo_operation.rs:4010-4016`, `:4586-4591`) does not apply to this kind.
 
-A read of a node outside `read_aperture` stops evaluation before the read attempt, so no read event fires and no Ambyte observation exists (`edict_read/evaluate.rs:191-193`). Echo records a host obstruction; the outcome matrix of flyingrobots/echo#1038 gives its code and terminal state. The aperture is the pilot's declared read set. The typed keys of G4 (O12) replace it, and under the version policy that change replaces this invocation field.
+Authority has two layers, and they never merge:
+
+1. **The read capability (the specification's rule).** A plan that contains a read needs the read capability wherever the read is, whichever arms are selected (the specification, Section 3.4). If the admitted grant lacks it, the evaluation is the violation `CapabilityNotGranted` (Section 4.3): reported alone, with no proposal, no reads and charge 0, and the intent is refused terminally as `RefusedViolation` under O10 (Table 7 and the violation row of Section 6.2). Echo decides this from the plan and the grant before any step. It is a violation, not an admission refusal, because the oracle tests `ungranted_capability_is_a_violation` and `capability_is_checked_for_the_whole_plan_before_any_step` give it that outcome and the conformance comparison checks this case.
+2. **Address authority (Echo's, finer than the specification's).** Admission accepts `read_aperture` only when the trusted grant or host policy authorizes the complete set. A grant may authorize a whole worldline, but only explicitly. An unauthorized set is refused at admission, with no evaluation and no observation; it is never intersected with the authorized set and run. The specification has no per-address authority, so this refusal and the next case lie outside the specification's domain and outside any conformance claim.
+
+A read of a node outside an accepted `read_aperture` stops evaluation before the read attempt (`edict_read/evaluate.rs:191-193`). No read event fires and no Ambyte observation exists. Echo records a host obstruction. The outcome matrix of flyingrobots/echo#1038 gives its code and whether it is terminal; the relevant fact is that the invocation binds its basis, input and aperture.
+
+The aperture is access authority. It is neither the coverage check (actual accesses within declared keys, B6) nor the scheduling keys of O12. Typed keys added at G4 do not replace this field or its authorization.
 
 The receipt scope is synthetic:
 
@@ -862,11 +885,11 @@ scope      = NodeKey { warp_id: R, local_id: NodeId(I) }
 scope_hash = scope_hash(installed_operation_id, scope)
 ```
 
-`R` is the warp id of `WorldlineState::root()` for the writer head's worldline (`worldline_state.rs:716`). `I` is the 32-byte invocation identity, the domain hash of the canonical invocation bytes under `echo:operation-invocation:v1\0` (`echo_operation.rs:86`). `scope_hash` is the existing function (`engine_impl.rs:3463-3469`). The scope names no graph node. It is never read, never a dependency and never a key, and recovery recomputes it from the retained invocation. The receipt entry keeps its current `NodeKey` field, so no receipt format changes. This is the recipe that flyingrobots/echo#1027 proposes for bridge Actions. This section defines it independently, so it stands whether or not flyingrobots/echo#1027 is approved; while both exist they share one recipe.
+`R` is the warp id of `WorldlineState::root()` for the writer head's worldline (`worldline_state.rs:716`). `I` is the 32-byte invocation identity, the domain hash of the canonical invocation bytes under `echo:operation-invocation:v1\0` (`echo_operation.rs:86`). `scope_hash` is the existing function (`engine_impl.rs:3463-3469`). The scope is never interpreted or dereferenced as a node address, and never used as a dependency or a key; its bytes may equal a real `NodeKey`. It separates no candidates: conflicts follow footprints and keys. Attribution stays explicit by candidate position (`echo_operation.rs:6894-6898`). Recovery recomputes the scope from the retained invocation and the recorded head's worldline, and the existing check refuses an entry whose scope or scope hash differs (`trusted_runtime_host.rs:6235-6240`). The receipt entry keeps its `NodeKey` field, so no receipt format changes. flyingrobots/echo#1027 proposes the same recipe for bridge Actions. This section does not depend on that proposal.
 
 ### Reads that deliver nothing, and success
 
-Each row below is a read of the retained package's one typed atom read, whose declared maximum is `M` = 1,048,576 bytes. Echo's check order matches the tariff record's (missing, not an atom, wrong type, too large): `edict_read/view.rs:150-162`. The length check runs before any byte is copied. An atom that has the wrong type and is also longer than `M` is `wrong_type`.
+Each row below is a read of the retained package's one typed atom read, whose declared maximum is `M` = 1,048,576 bytes. Echo's check order matches the specification's (Table 6b) and the tariff record's: missing, not an atom, wrong type, too large (`edict_read/view.rs:150-162`). The length check runs before any byte is copied. An atom that has the wrong type and is also longer than `M` is `wrong_type`.
 
 | Stored state at the address                | Echo cause and runtime tag                         | Authored coordinate (retained package) | Class: outcome code                                | Dependency             | Read charge | Charge of the retained program |
 | ------------------------------------------ | -------------------------------------------------- | -------------------------------------- | -------------------------------------------------- | ---------------------- | ----------- | ------------------------------ |
@@ -876,39 +899,64 @@ Each row below is a read of the retained package's one typed atom read, whose de
 | An atom of the right type, longer than `M` | `AtomTooLarge`, `echo.atom-byte-bound-exceeded/v1` | `text.FactMalformed`                   | Language failure (terminal `Failed`): `too_large`  | `atom(address)`        | 5           | 5                              |
 | An atom of the right type, `n ≤ M` bytes   | none; the value is delivered                       | none                                   | No failure; the program continues                  | `atom(address)`        | `5 + n`     | Tariff record, Table 4         |
 
-_Table 23. Typed atom read outcomes under `ambyte-tariff/2`. Charges are tariff units from the tariff record's Tables 2, 4 and 5, not Echo counters. In the four failure rows nothing is delivered or materialised, and the comparison and the guard are inactive._
+_Table 24. Typed atom read outcomes under `ambyte-tariff/2`. Charges are tariff units from the tariff record's Tables 2, 4 and 5 and the specification's Table 6b, not Echo counters. In the four failure rows nothing is delivered or materialised, and the comparison and the guard are inactive._
 
 These rules hold for every row:
 
-- **Class.** All four failures are complete language failures (Table 11): terminal `Failed`, no proposal settles, and the complete observation (outcome, empty proposal, the one dependency and the charge) is retained. Under O10 they are not violations. If the settlement unit is aborted by another candidate's violation, the candidate stays pending and keeps its observation (Table 11 and the paragraph after it). The matrix of flyingrobots/echo#1038 owns the class names; this section uses Table 11's.
+- **Class.** All four failures are complete language failures (Table 11): terminal `Failed`, no proposal settles, and the complete observation (outcome, empty proposal, the one dependency and the charge) is retained. They are not violations. If another candidate's violation aborts the settlement unit, the candidate stays pending and keeps its observation (Table 11 and the paragraph after it). The matrix of flyingrobots/echo#1038 owns the class names; this section uses Table 11's.
 - **Where each name lives.** The Ambyte outcome code (`missing`, `wrong_type` or `too_large`) and the dependency belong to the normal observation. The Echo runtime tag and the authored coordinate are host evidence (Table 10, "Result evidence"); they never enter the observation or its digest. `too_large` is failure code tag `06` of observation encoding 1, which flyingrobots/echo#1054 encodes.
-- **The success row.** A delivered value costs `5 + n`, where `n` is the logical payload length. The whole charge for the retained program on success also includes its comparison and guard, which the tariff record gives in Table 4 (for example, 13 for a five-byte value).
-- **A port that returns too much.** If a basis adapter returns more than `M` bytes for a read, that is the invariant violation `AdapterExceededBound` (tariff record, "Reads that deliver nothing"), reported alone with no reads and charge 0, and O10 governs. It is not a row of Table 23.
-- **Internal limits.** Echo's internal ceilings (steps, allocation, aggregate read bytes, read count) never produce an Ambyte outcome or change a charge. A read stopped by one of them is not `too_large`. O7 (flyingrobots/echo#1040) classifies internal exhaustion. Two ceilings can stop a read that the tariff completes: the aggregate read-byte ceiling is checked after the length check (`edict_read/evaluate.rs:199`), and the retained package's `max_steps` of 1,048,576 is below the manifest's fitted step count `67 + 2n` once `n` exceeds 524,254. That fit comes from five measured rows of at most 64 bytes and has not been run near `M`.
+- **The success row.** A delivered value costs `5 + n`, where `n` is the logical payload length. The retained program's whole charge on success also includes its comparison and guard; the tariff record's Table 4 gives it (for example, 13 for a five-byte value).
+- **A port that returns too much.** If a basis adapter returns more than `M` bytes, that is the invariant violation `AdapterExceededBound` (tariff record, "Reads that deliver nothing"), reported alone with no reads and charge 0, and O10 governs. It is not a row of Table 24.
+
+### Internal limits
+
+**No conformance claim over the admitted domain holds until this subsection is implemented.** For the Ambyte profile, an admitted run must not be able to reach an internal guard. Internal ceilings (steps, allocation, output, read count and aggregate read bytes) never produce an Ambyte outcome and never change a charge. If execution is still interrupted by one, the attempt is an incomplete host attempt, in the specification's infrastructure layer (Table 7): void, no authoritative observation, intent pending. It is never reported as success, `too_large` or a zero charge.
+
+**The `n = M` row does not pass today.** The evaluator takes one step per instruction (`edict_read/evaluate.rs:69`) and then charges `n` steps to deliver an `n`-byte payload (`:201`). `charge_steps` refuses any total above `max_steps` (`edict_pure/evaluate.rs:81-92`). For this kind, `max_steps` is the smaller of the host's value and the package's 1,048,576 (`edict_read/decode.rs:380`). At `n` = `M` = 1,048,576 the delivery alone reaches the ceiling after at least one earlier step, so the run stops where the tariff record says it succeeds with read charge `5 + n`. Raising the host's limit does not help, because the package's value caps it. This does not depend on the manifest's fitted `67 + 2n`.
+
+Proposed rule:
+
+1. **Fix Echo's meter boundary.** For this kind, Echo's step meter does not charge per delivered or compared payload byte. Payload bytes are bounded by the read-byte, allocation and output ceilings instead. The change applies either to the shared `edict_pure` meter, if that is sound for every kind that uses it, or to a meter of this kind only. In both cases there is one current meter per kind.
+2. **Derive and check the requirement.** At installation Echo computes, from the plan and each read's `M`, a static requirement `R` for each internal guard. It refuses, before any evaluation and with no observation, a package whose ceilings (host or package) are below `R`. Whether the retained package's ceilings meet `R` is not established here. If they do not, the package is refused, and a package regenerated by the compiler with sufficient ceilings replaces the fixture.
+
+The aggregate read-byte ceiling is checked after the length check (`edict_read/evaluate.rs:199`, `edict_read/graph.rs:72-80`), so a plan whose reads' maxima sum to more than `maxReadBytes` fails rule 2.
+
+Acceptance evidence for flyingrobots/echo#1046 and flyingrobots/echo#1053 includes these witnesses:
+
+- the retained program at `n` = `M`;
+- not an atom;
+- right type and longer than `M`;
+- wrong type and longer than `M`;
+- a two-read plan whose maxima exceed `maxReadBytes`, refused at installation;
+- an adapter that delivers more than `M`;
+- a language-failure candidate left pending by a peer's violation.
 
 ### Decode vectors
 
-The vectors are the retained package bytes and three edits of them. Each edit keeps the bytes canonical, so the decoder refuses the vector for the stated reason and not as non-canonical. Offsets are zero-based byte offsets into the decoded package (not into the hex text). The SHA-256 column identifies the vector bytes.
+The vectors are the retained package bytes and four one-place edits of them. Each edit keeps the bytes canonical, so the decoder refuses the vector for the stated reason and not as non-canonical. Offsets are zero-based byte offsets into the decoded package bytes, not into the hex text.
 
-| Vector              | Bytes                                                                                                                                                                                               | Length | SHA-256                                                            | Expected result               |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------ | ----------------------------- |
-| Accepted            | `executable-operation-package.hex` unchanged                                                                                                                                                        | 10,473 | `afd931700018312d6c0d1e249871313d2c21c0ece1ae41d1f17f2be7af9e5284` | Decodes to `BoundedRead`      |
-| Unknown field       | Byte 0 `aa` becomes `ab`, and `6d756e6b6e6f776e5f6669656c6400` (`"unknown_field": 0`) is inserted at offset 9650, before the `budget_ceiling` key                                                   | 10,488 | `6d406f033ea3221395809c4cf00ad92dfdc560ed6e5c804604e4344d55564dfb` | Refused, `InvalidStructure`   |
-| Wrong envelope kind | The `package_kind` text at offset 9615 ends `/v2` instead of `/v1` (byte 9649, `31` becomes `32`)                                                                                                   | 10,473 | `c54875e10fd47647c5c143dd7dcafb362ea9460711ad7223545fd0a0f6b4c33e` | Refused, `UnsupportedProgram` |
-| Wrong program kind  | The program's `kind` text ends `/v2` instead of `/v1`; the `kind` entry starts at offset 47, inside the `program` bytes, and the changed byte is 86; the length of the `program` bytes is unchanged | 10,473 | `26ddc79e39b430cc9bbd3fae45ca76e1e4e7bcc7b162a09708922e914d9a6146` | Refused, `UnsupportedProgram` |
+Each structural vector is tested under its own pin. The canonical digest `P` below uses the frame and domain of installation rule 1; the same method reproduces the fixture's recorded digest. The Echo package id (BLAKE3) of each vector is computed by the first test of flyingrobots/echo#1045 with `echo_operation_package_id_v1`. A separate test passes an edited vector with the fixture's pin and expects `PackageIdentityMismatch`.
 
-_Table 24. Package decode vectors, derived from the retained fixture. The first test of flyingrobots/echo#1045 builds each edited vector from the fixture and checks its SHA-256 against this table._
+| Vector                   | Edit                                                                                                                                          | Length | SHA-256 of the bytes                                               | Canonical digest `P`                                               | Expected result           |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------ | ------------------------------------------------------------------ | ------------------------- |
+| Accepted                 | none                                                                                                                                          | 10,473 | `afd931700018312d6c0d1e249871313d2c21c0ece1ae41d1f17f2be7af9e5284` | `a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109` | Installs as `BoundedRead` |
+| Unknown field            | Byte 0 `aa` becomes `ab`; `6d756e6b6e6f776e5f6669656c6400` (`"unknown_field": 0`) is inserted at offset 9650, before the `budget_ceiling` key | 10,488 | `6d406f033ea3221395809c4cf00ad92dfdc560ed6e5c804604e4344d55564dfb` | `5a9769b9a0610e268306ddedd6fb7e515d7dc98b47c586aef758e58bc2191df3` | `InvalidStructure`        |
+| Wrong envelope kind      | `package_kind` text ends `/v2`: byte 9649, `31` becomes `32`                                                                                  | 10,473 | `c54875e10fd47647c5c143dd7dcafb362ea9460711ad7223545fd0a0f6b4c33e` | `79be0e90c0f188db16ddc7a5fde353bdb426f2ed811b174029db44cfd4353772` | `UnsupportedProgram`      |
+| Wrong program kind       | The program's `kind` text ends `/v2`: byte 86, inside the `program` bytes, whose length is unchanged                                          | 10,473 | `26ddc79e39b430cc9bbd3fae45ca76e1e4e7bcc7b162a09708922e914d9a6146` | `ec49813749515b071077a644013d0842dc4036c744ebeec3ad6d6f593ce77291` | `UnsupportedProgram`      |
+| Wrong configuration kind | The configuration's `programKind` text ends `/v2`: byte 9583, inside the `program` bytes                                                      | 10,473 | `cd970a7a95b925ba1c1f7124e0c0fc6cda3cdfdb1fc2741cc3b175d85d01a85b` | `9779d3e092c50b3e1e25414eb99c2e5a41607247669b11567fd4f8ba5c40e1e1` | `UnsupportedProgram`      |
 
-Invocation vectors are not derived here. Their bytes depend on the canonical encoding of the evaluation basis, which this section does not restate. The first test of flyingrobots/echo#1045 builds one with the encoder, checks that it decodes back to itself, and checks that an invocation of this kind carrying `node_id` is refused.
+_Table 25. Package decode vectors, derived from the retained fixture. The first test of flyingrobots/echo#1045 builds each edited vector from the fixture and checks its SHA-256 and `P` against this table._
+
+Invocation vectors are not derived here. Once the addressing above is ruled, flyingrobots/echo#1045 freezes one invocation golden, with bytes derived independently of Echo's encoder, and checks that an invocation of this kind carrying `node_id` is refused.
 
 ### Why the zero-mutation effect wrapper was rejected
 
-O6 offered a second shape: wrap the read as an `EdictEffect` program that writes nothing. The owner adopted the first-class variant on 2026-11-29. This contract keeps that choice for four reasons:
+O6 offered a second shape: wrap the read as an `EdictEffect` program that writes nothing, chosen only if the wrapper demonstrably preserves the read's events and identities (Table 17). That condition is not met, and this contract keeps the first-class variant for four reasons:
 
 1. **The kind is the program, not its behaviour.** Under C002 an effect program that writes nothing is still an `EffectProgram` (Table 20). A wrapper would place the read under the effect rules: D3 key deferral, which waits on G4, and effect execution, which waits on G5. It would also fall under owner question 1 of C002.
-2. **The artifact that runs would change.** A wrapper is a different package with a different digest from the retained one (`a2ae35d3…`, see `MANIFEST.json`). W9 compares the compiler's package; a wrapper would compare something else.
-3. **The events would have to be re-proved.** The effect program format carries its own footprint law, intrinsic catalog and evaluator (`edict_effects/frame.rs:289`). The wrapper would have to be shown to fire the same typed read, with the same failure codes, dependency and charge, which O6 made a condition of choosing it. No such evidence exists.
-4. **It adds nothing.** The variant costs one decoder arm and one kind string, and the kind string already exists in the published schema.
+2. **The artifact that runs would change.** A wrapper is a different package, with a different digest from the retained one (`a2ae35d3…`, see `MANIFEST.json`). W9 compares the compiler's package; a wrapper would compare something else.
+3. **No evidence preserves the events.** The effect program format has its own footprint law, intrinsic catalog and evaluator (`edict_effects/frame.rs:289`). Nothing shows that a wrapper fires the same typed read, with the same failure codes, dependency and charge.
+4. **The variant costs little.** It adds one decoder arm, and its kind string already exists in the published schema.
 
 ## Appendix A. Editorial changes
 

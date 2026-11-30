@@ -7,14 +7,17 @@
 
 ### Added
 
-- Owner amendments of 2026-11-30 (#1097, #1052) in
+- Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
   `docs/architecture/one-admission-path.md`: a bounded-read package whose
-  configuration declares `graphReads` carries neither `semanticBound` nor
-  `semantic_bound`, and every consumer refuses either if present (amending
-  rulings C006, C008, C010 and the graph-read case of C012); and Echo's
-  required check may pin a compiler commit reachable only from the
-  compiler's `design/ambyte-language` branch (amending C010). Documentation
-  only; no code changes.
+  configuration declares `graphReads` must carry neither `semanticBound` nor
+  `semantic_bound`, and each acceptance boundary that knows the configuration
+  (the lowerer, the verifier, the standalone decoder and installation) must
+  refuse either if present; the published schema, which cannot see the
+  configuration, makes the package field optional. This amends rulings C006,
+  C008, C010 and the graph-read case of C012. Echo's required check may pin
+  a compiler commit reachable only from the compiler's
+  `design/ambyte-language` branch (amending C010). Documentation only; no
+  code changes.
 - Ruling C011 (#1094), a clarification of C006 rule 1 in
   `docs/architecture/one-admission-path.md`: it requires every entry point
   that runs a `compiler-produced-bounded-read/v1` program, the standalone

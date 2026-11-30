@@ -1256,13 +1256,12 @@ fn oversized_package_of_another_kind_is_unsupported_program() {
 }
 
 #[test]
-fn non_minimal_outer_map_length_is_refused_as_non_canonical() {
-    // The outer map header `aa` (ten entries) written in its non-minimal
-    // two-byte form `b8 0a`. The shared outer decoder refuses it before the
-    // kind is known, as `NonCanonical`. C006 Table 30 names
-    // `MalformedCanonicalBytes` for outer decode failures; that conflict
-    // concerns every package kind and is left to the owner, so this test
-    // pins the current answer.
+fn non_minimal_outer_map_length_is_non_canonical_as_ruled() {
+    // Pins the ruled mapping of C006 Table 30, as amended during the first
+    // implementation: well-formed outer bytes that are not canonical are
+    // `NonCanonical`, through the mapping every package kind shares. Here the
+    // outer map header `aa` (ten entries) is written in its non-minimal
+    // two-byte form `b8 0a`.
     let mut vector = fixture_bytes();
     vector.splice(0..1, [0xb8, 0x0a]);
     let pinned = supported(&vector);

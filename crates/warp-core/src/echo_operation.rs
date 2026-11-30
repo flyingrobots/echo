@@ -2212,6 +2212,7 @@ impl ExecutableOperationPackage {
     /// from: Echo installs the compiler's package unchanged.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, EchoOperationArtifactErrorV1> {
         if let EchoOperationProgram::BoundedRead(program) = &self.program {
+            bounded_read::check_publishable(self, program)?;
             return Ok(program.package_bytes().to_vec());
         }
         if self.operation_coordinate.is_empty() {
@@ -2870,6 +2871,11 @@ impl EchoOperationAdmissionError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdmittedExecutableOperationPackage {
     package: ExecutableOperationPackage,
+    // Installation state: the program and budget ceiling the installed
+    // operation keeps. For a bounded read these carry the host-lowered
+    // ceilings; the package keeps exactly what its bytes declare.
+    installed_program: EchoOperationProgram,
+    installed_budget_ceiling: EchoOperationBudgetV1,
     canonical_package_bytes: Vec<u8>,
     package_id: EchoOperationPackageIdV1,
     program_id: EchoOperationProgramIdV1,
@@ -3013,6 +3019,14 @@ impl InstalledEchoOperation {
         self.application_result_projection.as_deref()
     }
 
+    /// Returns the installed budget ceiling the delegated-budget check sees.
+    /// For a bounded read it is `{ steps, read_bytes, 0 }` from the effective
+    /// (host-lowered) ceilings.
+    #[must_use]
+    pub const fn budget_ceiling(&self) -> EchoOperationBudgetV1 {
+        self.budget_ceiling
+    }
+
     /// Returns the semantic identity bound by the admitted package.
     #[must_use]
     pub const fn semantic_identity(&self) -> Hash {
@@ -3075,20 +3089,22 @@ pub(crate) fn admit_operation_package(
             "exact package bytes differ from the independently pinned package id",
         ));
     }
-    let package = ExecutableOperationPackage::from_canonical_bytes(&canonical_package_bytes)
-        .and_then(|mut package| {
-            bounded_read::apply_host_policy(&mut package, policy.bounded_read_host.as_ref())?;
-            Ok(package)
-        })
-        .map_err(|artifact| EchoOperationAdmissionError {
-            kind: EchoOperationAdmissionErrorKind::ArtifactInvalid,
-            detail: artifact.to_string(),
-            artifact: Some(artifact),
-        })?;
+    let (package, installed_program, installed_budget_ceiling) =
+        ExecutableOperationPackage::from_canonical_bytes(&canonical_package_bytes)
+            .and_then(|package| {
+                let (program, budget) =
+                    bounded_read::installation_state(&package, policy.bounded_read_host.as_ref())?;
+                Ok((package, program, budget))
+            })
+            .map_err(|artifact| EchoOperationAdmissionError {
+                kind: EchoOperationAdmissionErrorKind::ArtifactInvalid,
+                detail: artifact.to_string(),
+                artifact: Some(artifact),
+            })?;
     policy.validate_contract(
         &package.operation_coordinate,
         package.authority_profile_identity,
-        package.budget_ceiling,
+        installed_budget_ceiling,
     )?;
     let program_id =
         package
@@ -3102,6 +3118,8 @@ pub(crate) fn admit_operation_package(
     let admission_policy_id = policy.identity();
     Ok(AdmittedExecutableOperationPackage {
         package,
+        installed_program,
+        installed_budget_ceiling,
         program_id,
         canonical_package_bytes,
         package_id,
@@ -3127,9 +3145,9 @@ pub(crate) fn installed_from_admitted(
         intrinsic_profile_identity: package.intrinsic_profile_identity,
         authority_profile_identity: package.authority_profile_identity,
         application_basis_schema_identity: package.application_basis_schema_identity,
-        budget_ceiling: package.budget_ceiling,
+        budget_ceiling: admitted.installed_budget_ceiling,
         program_id: admitted.program_id,
-        program: package.program,
+        program: admitted.installed_program,
         application_result_projection: package
             .application_result_projection
             .map(std::sync::Arc::new),

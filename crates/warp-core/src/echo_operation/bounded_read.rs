@@ -385,15 +385,20 @@ pub(super) fn decode_package(
     })
 }
 
-/// Applies host policy at package admission: the target identity must be one
-/// the host names (C006 rule 5), and each ceiling becomes the minimum of the
-/// package's and the host's (rule 6).
-pub(super) fn apply_host_policy(
-    package: &mut ExecutableOperationPackage,
+/// The installation state of a package at admission: the program and the
+/// budget ceiling the installed operation keeps.
+///
+/// The package stays exactly what its bytes say. For a bounded read the target
+/// identity must be one the host names (C006 rule 5), each of the five ceilings
+/// becomes the minimum of the package's and the host's, and the delegated
+/// budget is `{ steps, read_bytes, 0 }` of those effective ceilings (rule 6).
+/// Every other program installs as declared.
+pub(super) fn installation_state(
+    package: &ExecutableOperationPackage,
     host: Option<&EchoOperationBoundedReadHostPolicyV1>,
-) -> Result<(), EchoOperationArtifactErrorV1> {
+) -> Result<(EchoOperationProgram, EchoOperationBudgetV1), EchoOperationArtifactErrorV1> {
     let EchoOperationProgram::BoundedRead(program) = &package.program else {
-        return Ok(());
+        return Ok((package.program.clone(), package.budget_ceiling));
     };
     let Some(host) = host.filter(|host| {
         host.supported_target_profile_identities
@@ -406,6 +411,25 @@ pub(super) fn apply_host_policy(
     };
     let mut installed = EchoOperationBoundedReadProgramV1::clone(program);
     installed.ceilings = installed.ceilings.intersect(host.ceilings);
-    package.program = EchoOperationProgram::BoundedRead(Arc::new(installed));
+    let budget =
+        EchoOperationBudgetV1::new(installed.ceilings.steps, installed.ceilings.read_bytes, 0);
+    Ok((
+        EchoOperationProgram::BoundedRead(Arc::new(installed)),
+        budget,
+    ))
+}
+
+/// Refuses to publish a bounded-read package whose fields are not exactly the
+/// ones its retained bytes decode to (for example a decoded program paired
+/// with other fields through `ExecutableOperationPackage::new`).
+pub(super) fn check_publishable(
+    package: &ExecutableOperationPackage,
+    program: &EchoOperationBoundedReadProgramV1,
+) -> Result<(), EchoOperationArtifactErrorV1> {
+    if ExecutableOperationPackage::from_canonical_bytes(program.package_bytes())? != *package {
+        return Err(invalid_structure(
+            "bounded-read package fields differ from its exact package bytes",
+        ));
+    }
     Ok(())
 }

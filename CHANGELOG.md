@@ -19,7 +19,10 @@
   projection. No invocation of the kind is decoded yet: it is refused as
   `MalformedInvocation`, and nothing new commits. The read arm checks its
   16 MiB package-byte ceiling before any copy, re-encoding or digest of the
-  package.
+  package. The installed delegated budget is projected from the effective
+  (host-lowered) ceilings, and the admission contract check runs on it; the
+  package keeps its declared values and exact bytes, and a bounded-read
+  package whose fields differ from its exact bytes refuses to serialize.
 - Ruling C008 (#1051): how the bound `U` of a typed read is computed and
   carried, as the section "The bound `U`: computation and carriage" of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

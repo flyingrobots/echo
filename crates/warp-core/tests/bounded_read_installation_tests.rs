@@ -165,11 +165,17 @@ fn installed_ceilings(
     let installed = host
         .install_admitted_echo_operation_package(admitted)
         .expect("the admitted package installs");
-    installed
+    let ceilings = installed
         .program()
         .as_bounded_read()
         .expect("a bounded read")
-        .ceilings()
+        .ceilings();
+    // The delegated budget is the projection of the same effective ceilings.
+    assert_eq!(
+        installed.budget_ceiling(),
+        EchoOperationBudgetV1::new(ceilings.steps(), ceilings.read_bytes(), 0)
+    );
+    ceilings
 }
 
 /// Replaces `old` with `new` at `offset`, checking the bytes it replaces.
@@ -663,6 +669,15 @@ fn installation_under_lowered_host_ceilings_recovers() {
         recovered.program().as_bounded_read().unwrap().ceilings(),
         lower
     );
+    assert_eq!(
+        recovered.budget_ceiling(),
+        EchoOperationBudgetV1::new(100, 500, 0)
+    );
+    // The retained package bytes are the fixture's, unchanged.
+    assert_eq!(
+        recovered.canonical_package_bytes(),
+        fixture_bytes().as_slice()
+    );
     assert_eq!(recovered, installed);
 }
 
@@ -751,4 +766,167 @@ fn installed_identities_follow_rule_5() {
     for (index, (actual, expected)) in copied.iter().chain(&closure).chain(&labelled).enumerate() {
         assert_eq!(hex(actual), hex(expected), "identity {index}");
     }
+}
+
+const LOWER_HOST: EchoOperationBoundedReadCeilingsV1 =
+    EchoOperationBoundedReadCeilingsV1::new(100, 200, 300, 4, 500);
+
+/// A policy whose contract maximum is `maximum` and whose host has the
+/// ceilings `LOWER_HOST`.
+fn lowered_policy(bytes: &[u8], maximum: EchoOperationBudgetV1) -> EchoOperationAdmissionPolicy {
+    EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(bytes).as_hash(),
+        COORDINATE,
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        maximum,
+    )
+    .with_bounded_read_host_policy(EchoOperationBoundedReadHostPolicyV1::new(
+        [hash32(FIXTURE_TARGET)],
+        LOWER_HOST,
+    ))
+}
+
+#[test]
+fn contract_check_sees_the_host_lowered_budget() {
+    // C006 rule 6: the delegated budget is `{ max_steps, maxReadBytes, 0 }`
+    // of the effective ceilings, here the host's 100 steps and 500 read
+    // bytes, which fit a contract allowing exactly that.
+    let bytes = fixture_bytes();
+    let pinned = lowered_policy(&bytes, EchoOperationBudgetV1::new(100, 500, 0));
+    let admitted = host().admit_echo_operation_package(&pinned, bytes);
+    assert!(admitted.is_ok(), "{admitted:?}");
+}
+
+#[test]
+fn installed_delegated_budget_is_the_host_lowered_budget() {
+    let bytes = fixture_bytes();
+    let pinned = lowered_policy(&bytes, EchoOperationBudgetV1::new(u64::MAX, u64::MAX, 0));
+    let admitted = host()
+        .admit_echo_operation_package(&pinned, bytes)
+        .expect("the package is admitted");
+    let installed = host()
+        .install_admitted_echo_operation_package(admitted)
+        .expect("the package installs");
+    assert_eq!(
+        installed.budget_ceiling(),
+        EchoOperationBudgetV1::new(100, 500, 0)
+    );
+}
+
+#[test]
+fn package_rebuilt_with_other_fields_does_not_publish() {
+    use warp_core::{EchoOperationSemanticClosure, ExecutableOperationPackage};
+    let bytes = fixture_bytes();
+    let admitted = host()
+        .admit_echo_operation_package(&supported(&bytes), bytes.clone())
+        .expect("the package is admitted");
+    let decoded = admitted.package();
+    // The decoded package publishes its exact bytes.
+    assert_eq!(decoded.to_canonical_bytes().unwrap(), bytes);
+    // The same program paired with another coordinate must not publish the
+    // original bytes under the new fields.
+    let rebuilt = ExecutableOperationPackage::new(
+        "jedit.text.other@1.other",
+        "jedit.text.Refusal",
+        EchoOperationSemanticClosure::new(
+            [1; 32],
+            [2; 32],
+            [3; 32],
+            [4; 32],
+            "app.Schema",
+            [5; 32],
+            "app.Law",
+            [6; 32],
+        ),
+        decoded.target_profile_identity(),
+        decoded.authority_profile_identity(),
+        decoded.budget_ceiling(),
+        decoded.program().clone(),
+    );
+    let published = rebuilt.to_canonical_bytes();
+    assert!(
+        published.is_err(),
+        "published {} bytes",
+        published.map_or(0, |b| b.len())
+    );
+}
+
+#[test]
+fn mutated_packages_install_lowered_or_refuse_by_category() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+    // Pinned seed and no persistence file, as `proptest_seed_pinning.rs`
+    // shows; rerun another seed with PROPTEST_SEED.
+    const SEED: [u8; 32] = [0x45; 32];
+    let config = Config {
+        cases: 64,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &SEED));
+    let fixture = fixture_bytes();
+    let edits = prop::collection::vec((0..fixture.len(), any::<u8>()), 1..=3);
+    let outcomes = std::cell::RefCell::new(std::collections::BTreeMap::<String, u32>::new());
+    runner
+        .run(&edits, |edits| {
+            let mut vector = fixture.clone();
+            for (offset, byte) in &edits {
+                vector[*offset] = *byte;
+            }
+            // Each vector under its own pin, so a refusal is structural.
+            let pinned = lowered_policy(&vector, EchoOperationBudgetV1::new(u64::MAX, u64::MAX, 0));
+            match host().admit_echo_operation_package(&pinned, vector) {
+                Ok(admitted) => {
+                    let installed = host()
+                        .install_admitted_echo_operation_package(admitted)
+                        .expect("an admitted package installs");
+                    let ceilings = installed.program().as_bounded_read().unwrap().ceilings();
+                    // Every declared value of the fixture is above the host's,
+                    // except that an edit may lower the projection's output.
+                    prop_assert_eq!(ceilings.steps(), 100);
+                    prop_assert_eq!(ceilings.allocated_bytes(), 200);
+                    prop_assert!(ceilings.output_bytes() <= 300);
+                    prop_assert_eq!(ceilings.reads(), 4);
+                    prop_assert_eq!(ceilings.read_bytes(), 500);
+                    prop_assert_eq!(
+                        installed.budget_ceiling(),
+                        EchoOperationBudgetV1::new(100, 500, 0)
+                    );
+                    *outcomes
+                        .borrow_mut()
+                        .entry("installed".to_owned())
+                        .or_default() += 1;
+                }
+                Err(error) => {
+                    let category = if let Some(artifact) = error.artifact() {
+                        prop_assert!(
+                            matches!(
+                                artifact.kind(),
+                                EchoOperationArtifactErrorKindV1::MalformedCanonicalBytes
+                                    | EchoOperationArtifactErrorKindV1::NonCanonical
+                                    | EchoOperationArtifactErrorKindV1::InvalidStructure
+                                    | EchoOperationArtifactErrorKindV1::UnsupportedProgram
+                                    | EchoOperationArtifactErrorKindV1::UnsupportedTargetProfile
+                            ),
+                            "unexpected artifact refusal {:?}",
+                            artifact
+                        );
+                        format!("{:?}", artifact.kind())
+                    } else {
+                        prop_assert_eq!(
+                            error.kind(),
+                            EchoOperationAdmissionErrorKind::OperationCoordinateMismatch
+                        );
+                        format!("{:?}", error.kind())
+                    };
+                    *outcomes.borrow_mut().entry(category).or_default() += 1;
+                }
+            }
+            Ok(())
+        })
+        .expect("every mutated package installs lowered or refuses by a ruled category");
+    // Witness count: every generated case reached one recorded outcome.
+    let outcomes = outcomes.into_inner();
+    assert_eq!(outcomes.values().sum::<u32>(), 64, "outcomes: {outcomes:?}");
 }

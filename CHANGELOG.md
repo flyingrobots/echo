@@ -11,11 +11,13 @@
   `crates/warp-core/tests/fixtures/ambyte-node-atom-read/` (#1036): the package
   bytes, their SHA-256 and an evidence manifest with full compiler, Echo and
   oracle commits, the event inventory, and the standalone runs' raw outputs,
-  each number labelled as G0 of the one-admission-path design requires. The
-  compiler bound is recorded as absent. The test
-  `ambyte_node_atom_read_fixture` recomputes both digests and refuses an
-  abbreviated identity or an unlabelled number. Test fixtures only; nothing
-  on the runtime path changes.
+  each evidence number labelled as G0 of the one-admission-path design
+  requires. The compiler bound is recorded as absent. The test
+  `ambyte_node_atom_read_fixture` recomputes the package and hex-file digests
+  and refuses an abbreviated identity, a bare evidence number, or a missing,
+  null or empty required section. With `trusted_runtime` it reruns the
+  standalone evaluator over every recorded row and compares each counter.
+  Tests and fixtures only; nothing on the runtime path changes.
 - The one-admission-path design
   ([`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
   #1034) and the record of the owner's decisions O1 to O14

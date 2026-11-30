@@ -14,12 +14,23 @@ Acceptance tests that depend on the package read it from here.
 | `MANIFEST.json`                       | Full compiler, Echo and oracle commits, the translator, the package digest, the event inventory and the raw outputs of the standalone runs |
 
 The test `ambyte_node_atom_read_fixture` recomputes the SHA-256 and the
-`echo.operation-package/v1` digest of the bytes and compares them with the
-manifest. It refuses a manifest in which a commit is not 40 hexadecimal
-characters, a digest is not 64, or a number lacks one of the labels actual
-counter, actual dependency, declared ceiling, `U_reference` or compiler bound.
-The compiler bound is recorded as absent, because the compiler does not yet
-emit one.
+`echo.operation-package/v1` digest of the bytes, and the SHA-256 of the hex
+file, and compares them with the manifest. It refuses a manifest in which a
+commit is not 40 hexadecimal characters, a digest is not 64, or a required
+section is missing, null or empty. Every evidence number must be the `value`
+of an object labelled actual counter, actual dependency, declared ceiling,
+`U_reference` or compiler bound. The only bare numbers allowed are structural,
+at the paths the test lists: the package byte length, site identifiers, the
+oracle test coefficients, and the inputs of the standalone runs (host limits
+and payload lengths). The compiler bound is recorded as absent, without a
+value, because the compiler does not yet emit one.
+
+With feature `trusted_runtime`, the same test reruns the standalone read
+evaluator over every success and failure row under the recorded host limits.
+It compares each actual counter, and for a failure the least step and
+allocation ceilings that still reach the authored failure. CI runs it in the
+compiler-produced pure evaluation step. The oracle's translated-plan outputs
+are recorded from the oracle repository and are not reproduced here.
 
 `U_reference` and the oracle charges use the oracle's labelled test
 coefficients, `a = 7` and `b = 3`. They are not a tariff. The Echo counters

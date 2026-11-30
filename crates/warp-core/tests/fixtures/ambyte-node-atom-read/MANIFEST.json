@@ -1,6 +1,6 @@
 {
   "schema": "echo.ambyte-node-atom-read-manifest/v1",
-  "about": "Evidence manifest for the retained Ambyte bounded-read package (G0 of docs/architecture/one-admission-path.md). Every number is labelled actual counter, actual dependency, declared ceiling, U_reference or compiler bound. Standalone evidence only: nothing here was installed or run in a tick.",
+  "about": "Evidence manifest for the retained Ambyte bounded-read package (G0 of docs/architecture/one-admission-path.md). Every evidence number is the value of an object labelled actual counter, actual dependency, declared ceiling, U_reference or compiler bound. The only bare numbers are structural: the package byte length, site identifiers, the oracle test coefficients, and the inputs of the standalone runs (host limits and payload lengths). Standalone evidence only: nothing here was installed or run in a tick.",
   "package": {
     "file": "executable-operation-package.hex",
     "encoding": "lowercase hexadecimal of the package bytes, one trailing newline",
@@ -30,7 +30,8 @@
     "echo_measurement": {
       "repository": "flyingrobots/echo",
       "commit": "ecde3487173d215d096a5a6a4addef45becdbe53",
-      "role": "Echo commit at which the standalone evaluator counters below were reproduced",
+      "role": "Echo commit at which the standalone evaluator counters below were first recorded",
+      "reproduced_by": "the test ambyte_node_atom_read_fixture with feature trusted_runtime, which runs every success and failure row below under these host limits and compares each actual counter",
       "evaluator": "warp_core::edict_read::evaluate (surface R6, the standalone read evaluator)",
       "features": ["trusted_runtime"],
       "host_limits": {
@@ -42,7 +43,7 @@
         "max_reads": 64,
         "max_read_bytes": 1048576
       },
-      "store": "one node with an atom attachment of type make_type_id(\"document\"); the input's expected value equals the payload unless stated"
+      "store": "one node with an atom attachment of type make_type_id(\"document\"); a row with payload_bytes n stores n bytes of a, and its input's expected value equals the payload unless the row states expected"
     },
     "oracle": {
       "repository": "flyingrobots/amblicit",
@@ -128,16 +129,16 @@
       ],
       "success_fit": "steps = 67 + 2n and allocated_bytes = 3588 + 8n for an n-byte payload, over the five rows above",
       "failures": [
-        { "case": "absent atom", "coordinate": "text.FactMissing", "cause": "Missing", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
-        { "case": "atom of another type", "coordinate": "text.FactMalformed", "cause": "TypeMismatch", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
-        { "case": "atom of 1048577 bytes", "coordinate": "text.FactMalformed", "cause": "AtomTooLarge", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
-        { "case": "guard fails, expected alphX for payload alpha", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 73, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3490, "label": "actual counter" } },
-        { "case": "guard fails, expected al for payload alpha", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 73, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3478, "label": "actual counter" } },
-        { "case": "guard fails, expected alphabet for payload alpha", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 76, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3502, "label": "actual counter" } }
+        { "case": "absent atom", "node": "absent", "read_type": "document", "payload": "alpha", "expected": "alpha", "coordinate": "text.FactMissing", "cause": "Missing", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
+        { "case": "atom of another type", "node": "stored", "read_type": "other", "payload": "alpha", "expected": "alpha", "coordinate": "text.FactMalformed", "cause": "TypeMismatch", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
+        { "case": "atom of 1048577 bytes", "node": "stored", "read_type": "document", "payload_bytes": 1048577, "expected": "alpha", "coordinate": "text.FactMalformed", "cause": "AtomTooLarge", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
+        { "case": "guard fails, expected alphX for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "alphX", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 73, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3490, "label": "actual counter" } },
+        { "case": "guard fails, expected al for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "al", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 73, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3478, "label": "actual counter" } },
+        { "case": "guard fails, expected alphabet for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "alphabet", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 76, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3502, "label": "actual counter" } }
       ]
     },
     "oracle_translated_plan": {
-      "note": "Outputs of the oracle's tests over the translated package at the oracle commit, under the test coefficients a = 7 and b = 3. These charges are not a tariff.",
+      "note": "Outputs of the oracle's tests over the translated package at the oracle commit, under the test coefficients a = 7 and b = 3. These charges are not a tariff. They are recorded from the oracle repository and are not reproduced by any test in this repository.",
       "five_byte_read": {
         "outcome": "value alpha",
         "charge": { "value": 25, "label": "actual counter", "derivation": "read 7 + 5*3, comparison 2, guard 1" },

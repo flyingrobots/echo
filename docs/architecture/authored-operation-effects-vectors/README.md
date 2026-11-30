@@ -9,6 +9,16 @@ digests and retained encodings that phase 2 of
 writes. They pin layouts the owner has not yet approved. If a layout in the
 document changes, regenerate the vectors.
 
+They are proposal evidence, not a requirement. Several of them, the `:v1`
+digests and receipt digest version 4 beside their `:v2` and version 5
+counterparts, show two versions of one format side by side. Echo keeps one
+current version of each format (`AGENTS.md`, "One Current Version"), and that
+rule prevails over these vectors as it does over the proposal
+([version policy](../authored-operation-effects.md#executing-bridge-actions-on-generic-echo)).
+[flyingrobots/echo#1037](https://github.com/flyingrobots/echo/issues/1037)
+reconciles the formats; no implementation may add a version-dispatch branch
+on the strength of these vectors.
+
 - `generate_bridge_vectors.py` builds every value from the layouts written in
   the document. It uses only the Python standard library, lives outside
   `warp-core` and shares no code with it.
@@ -39,7 +49,10 @@ The vectors cover these new encodings:
 - `OutcomeRow`, and a `BridgeEntryRow` for `NotBridge` and for failure-matrix
   rows D, G, K, L, N and O;
 - the 152-byte decision coordinate, and `EOACT004` in its committed,
-  obstructed and conflict variants;
+  obstructed and conflict variants. Only the committed variant is a valid
+  retained outcome. The obstructed and conflict variants check framing only:
+  they reuse the committed Tick's coordinate, whose receipt binds the committed
+  row, so recovery would refuse them against that receipt;
 - the `EPRV0004` record, the receipt digest version 5 preimage and digest;
 - the `:v2` rewrites and composition digests, both for a mixed Tick and for a
   bridge Tick in which only the fixed member applied.

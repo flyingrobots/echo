@@ -165,6 +165,12 @@ def scope_vectors(v: Vectors, rule_id: bytes, root_warp: bytes, invocation: byte
 
 
 def value_vectors(v: Vectors, warp: bytes, ids: dict[str, bytes], atom: bytes) -> dict[str, bytes]:
+    inputs = {
+        "node": {"node_type_id": hx(ids["node_type"])},
+        "atom": {"atom_type_id": hx(ids["atom_type"]), "atom_bytes_hex": hx(atom)},
+        "portal": {"portal_warp_id": hx(warp)},
+        "edge": {"edge_type_id": hx(ids["edge_type"]), "from_local_id": hx(ids["a"]), "to_local_id": hx(ids["c"])},
+    }
     out = {
         "node": blake3(b"echo.bridge.node-value.v1\0" + ids["node_type"]),
         "atom": blake3(b"echo.bridge.attachment-value.v1\0" + u8(0) + ids["atom_type"] + lp(atom)),
@@ -172,7 +178,7 @@ def value_vectors(v: Vectors, warp: bytes, ids: dict[str, bytes], atom: bytes) -
         "edge": blake3(b"echo.bridge.edge-value.v1\0" + ids["edge_type"] + ids["a"] + ids["c"]),
     }
     for name, value in out.items():
-        v.add(f"value_digest_{name}", {"atom_bytes_hex": hx(atom)}, value, SRC_DOC, digest=True)
+        v.add(f"value_digest_{name}", inputs[name], value, SRC_DOC, digest=True)
     return out
 
 
@@ -249,10 +255,9 @@ def emit_rows_and_records(v: Vectors, ids: dict[str, bytes], ctx: dict[str, obje
     proposed = {"posture": 2, "proposal_id": b("proposal"), "target_set": b("target_set"),
                 "read_set": b("read_set"), **cost}
     derived = {**proposed, "patch": 1, "write_set": b("write_set"), "patch_digest": ids["committed_patch"]}
-    empty = b("read_set_empty") if "read_set_empty" in ctx else None
     rows = {
         "D_basis_changed": {"posture": 1, "outcome": 1, "code": 0,
-                            "read_set": empty or read_set_digest([], [])},
+                            "read_set": read_set_digest([], [])},
         "G_authored": {"posture": 1, "outcome": 2, "authored_id": b("authored"), "read_set": b("read_set"),
                        **cost},
         "K_dangling_reference": {**proposed, "outcome": 1, "code": 10},
@@ -274,9 +279,10 @@ def emit_rows_and_records(v: Vectors, ids: dict[str, bytes], ctx: dict[str, obje
     prefix = b"EOACT004" + ids["submission"] + ids["ingress"]
     v.add("EOACT004_committed", {}, prefix + u8(1) + outcome_for["O_committed"] + built["O_committed"] + coordinate
           + lp(b("result")), SRC_DOC)
-    v.add("EOACT004_obstructed_dangling_reference", {}, prefix + u8(2) + outcome_for["K_dangling_reference"]
+    framing_only = "framing only: reuses the committed Tick's decision coordinate, whose receipt binds O_committed; not a valid retained outcome"
+    v.add("EOACT004_obstructed_dangling_reference", {"note": framing_only}, prefix + u8(2) + outcome_for["K_dangling_reference"]
           + built["K_dangling_reference"] + coordinate, SRC_DOC)
-    v.add("EOACT004_conflict", {"blockers": "[0]"}, prefix + u8(3) + outcome_for["N_conflict"] + built["N_conflict"]
+    v.add("EOACT004_conflict", {"blockers": "[0]", "note": framing_only}, prefix + u8(3) + outcome_for["N_conflict"] + built["N_conflict"]
           + coordinate + u64(1) + u32(0), SRC_DOC)
     emit_batch_digests(v, ids, b("proposal"), b("result_id"), b("write_set"))
 

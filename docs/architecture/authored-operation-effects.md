@@ -1254,10 +1254,21 @@ Consequences:
   A fixed-profile Action's scope is its anchored node. A bridge Action has
   none, so its scope is synthetic. [Decision 1](#decision-1-admission-into-a-scheduler-tick)
   owns its construction; this is the only scope recipe for a bridge Action.
-- **Batch digests.** [Decision 3](#decision-3-wal-record-format-and-versioning)
-  owns the recipes. A Tick that selects no bridge Action keeps the existing
-  `:v1` rewrites and composition recipes byte for byte; a Tick that selects
-  one uses the tagged `:v2` recipes.
+- **Batch digests.** The batch rewrites and composition digests, under
+  `echo:operation-action-batch-rewrites:v1\0` and
+  `echo:operation-action-batch-composition:v1\0`, hash one identity tuple per
+  applied member, each after a one-byte member kind (fixed `1`, bridge `2`), so
+  the two kinds of tuple can never alias. A fixed member contributes its
+  identity tuple. A bridge
+  member contributes its proposal identity where a fixed member has its
+  `preparation_id`, then its candidate patch digest, its `result_identity`,
+  its invocation's evaluation-basis identity, and its write-set digest as
+  its actual footprint. The rewrites digest takes the first element of each
+  tuple, as a fixed member's is its `preparation_id`.
+  [Decision 3](#decision-3-wal-record-format-and-versioning) of the unapproved
+  bridge-execution proposal would instead keep these recipes for Ticks without
+  a bridge Action and add `:v2` recipes beside them. That is a proposal only,
+  subject to Echo's version policy, and nothing here requires it.
 - **Durability** is unchanged in kind: the decided-Tick WAL record is the only
   persistence. Proposals are never retained apart from their Tick. The record
   gains a new layout version for the new evidence (see Evidence).
@@ -1548,9 +1559,8 @@ when it lands:
 | ----------------------------------------- | -------------- | --------------- | ----------- |
 | Commit-bound section with bridge evidence | version 5      | `EPRV0004`      | v3          |
 
-Only a bridge Tick, by the predicate of
-[Decision 3](#decision-3-wal-record-format-and-versioning), uses receipt
-digest version 5 and `EPRV0004`; every other Tick keeps version 4 and
+Only a Tick that contains a bridge Action uses receipt digest version 5 and
+`EPRV0004`; a Tick of fixed-profile Actions alone keeps version 4 and
 `EPRV0003`, byte for byte.
 
 The `EPRV0003` decoder and receipt digest version 4 stay unchanged, retained
@@ -1620,7 +1630,7 @@ above likewise applies to every row recorded as `Scoped`.
 | Obstructed at validation (`DanglingReference`, `ContentIdentityConflict`, `DuplicateEffectTarget`, `FootprintLawViolation`, `IdentityLawViolation`, `SchemaViolation`, `UnreachableWarp`, `NodeMissing`, `PreconditionMismatch`, validation-read `BudgetExceeded`) | `Proposed`, `NotDerived` | re-evaluate; compare pre-decision evidence                                | effects bound; read-set digest; obstruction kind; no write-set or patch digest present                                                                                                                               |
 | Obstructed by `FootprintMismatch` (after derivation)                                                                                                                                                                                                               | `Proposed`, `Derived`    | re-evaluate; compare pre-decision evidence                                | effects bound; read-set digest; re-derived patch reproduces the mismatch                                                                                                                                             |
 | `BudgetExceeded`, scheduler-assigned (Action-batch limit)                                                                                                                                                                                                          | `Proposed`, `Derived`    | accept reconstructed preparation; verify through the batch reconstruction | effects bound; read-set digest                                                                                                                                                                                       |
-| `BudgetExceeded` during evaluation, an evaluation-time `FootprintLawViolation` (an out-of-law read, an undeclared range type, or `max_reads` exceeded), an evaluation-time `UnreachableWarp` (a read through an unreachable warp), `DuplicateOutgoingEdge`, `EvaluationRefused`, or an authored guard          | `NoProposal`             | re-evaluate; compare pre-decision evidence                                | re-evaluation, at the origin for a `Scoped` Action, again yields no proposal and the same obstruction; read-set digest                                                                                               |
+| `BudgetExceeded` during evaluation, an evaluation-time `FootprintLawViolation` (an out-of-law read, an undeclared range type, or `max_reads` exceeded), an evaluation-time `UnreachableWarp` (a read through an unreachable warp), an evaluation-time `SchemaViolation` (failure matrix row F), `DuplicateOutgoingEdge`, `EvaluationRefused`, or an authored guard | `NoProposal`             | re-evaluate; compare pre-decision evidence                                | re-evaluation, at the origin for a `Scoped` Action, again yields no proposal and the same obstruction; read-set digest                                                                                               |
 | `BasisChanged`, whole-frontier (before evaluation, including unknown history); also the pre-branch `OperationUnavailable` and `EvaluationAuthorityMismatch` (failure matrix rows B–D)                                                                                                                                                                                      | `NoProposal`             | admission evidence; recomputed basis posture; no re-evaluation            | none; posture must be `NoProposal` with an empty read set and zero consumed budget                                                                                                                                   |
 | `BasisChanged`, dependency-scoped (after evaluation, before validation)                                                                                                                                                                                            | `Proposed`, `NotDerived` | none today: current programs decide this before evaluation                | re-evaluate at the origin; effects bound; read-set digest; recompute the written-slot set from replay operations, the complete dependency set (witnessed reads and effect preconditions), and the changed dependency |
 | Any outcome of a `NotBridge` entry                                                                                                                                                                                                                                 | `NotBridge`              | unchanged                                                                 | none; its bridge row is all zero                                                                                                                                                                                     |
@@ -1989,7 +1999,10 @@ propose `ReplaceEdge B -canonicalHead-> expected H1`.
 
 - **Status:** Proposal for
   [flyingrobots/echo#1026](https://github.com/flyingrobots/echo/issues/1026),
-  awaiting owner approval. Nothing here is implemented. It refines how the
+  awaiting owner approval. Nothing here is implemented except Decision 0,
+  which [flyingrobots/echo#1030](https://github.com/flyingrobots/echo/pull/1030)
+  delivered (commit `90a55286`) after this revision was written; Decisions 1
+  to 7 remain unapproved and unimplemented. It refines how the
   accepted architecture above maps onto today's code, and it governs only after
   the owner approves it. Revised in phase 4 against the owner's brief and
   the two reviews on
@@ -2006,7 +2019,12 @@ propose `ReplaceEdge B -canonicalHead-> expected H1`.
   [the one-admission-path design](one-admission-path.md#how-this-design-reads-under-echos-version-policy)
   states. [flyingrobots/echo#1037](https://github.com/flyingrobots/echo/issues/1037)
   reconciles the two documents; until it does, no implementation may add a
-  version-dispatch branch on the strength of this section.
+  version-dispatch branch on the strength of this section. That covers every
+  pointer to this section from the accepted sections above and from
+  [Required tests](#required-tests), and the `:v1`, receipt-v4 and other
+  side-by-side vectors in
+  [`authored-operation-effects-vectors/`](authored-operation-effects-vectors/README.md):
+  each is proposal text or proposal evidence, not a requirement.
 
 This section designs the first slice of bridge Action execution: a derived
 effect patch commits in a scheduler Tick, its receipt is published, the Tick is
@@ -2020,15 +2038,15 @@ profile of [What merging accepts](#what-merging-accepts): exact-basis
 Each step the runtime takes for a fixed-profile Action already exists. Today an
 authored-effect invocation is refused at each of them:
 
-| Step                    | Fixed-profile Actions today                                                                                                                                                      | Authored-effect invocations today                                                                                                                                                                    |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Action admission        | `admit_pending_echo_operation_actions_v1` calls `admit_action_invocation_v1` (`trusted_runtime_host.rs:2003`, `:2090`)                                                           | refused as `ExecutionUnavailable` because the invocation has no anchor (`echo_operation.rs:3954-3958`)                                                                                               |
-| Candidate               | `super_tick_inner` builds one `SchedulerEchoOperationCandidateV1` per admitted Action (`coordinator.rs:5818-5880`)                                                               | the candidate requires an anchor scope and errors without one (`coordinator.rs:5871-5876`; field at `echo_operation.rs:6741`)                                                                        |
-| Preparation             | `prepare_operation_v1` evaluates the fixed program (`echo_operation.rs:5438`)                                                                                                    | falls through to `OperationUnavailable` (`echo_operation.rs:5524`)                                                                                                                                   |
-| Composition and receipt | `commit_scheduler_action_batch_to_state_v1` (`echo_operation.rs:6797`)                                                                                                           | not reached                                                                                                                                                                                          |
-| WAL                     | one `SchedulerTick` transaction per Tick (`build_replayable_tick_batch_transaction`, `causal_wal.rs:9263`)                                                                       | not reached                                                                                                                                                                                          |
-| Recovery                | `validate_recovered_echo_operation_parent_states` (`trusted_runtime_host.rs:4940`)                                                                                               | inspection refuses an anchorless invocation (`echo_operation.rs:4529-4534`); patch-scope recognition returns `None` (`trusted_runtime_host.rs:4621`); basis-scope matching returns `false` (`:4809`) |
-| Export                  | `TrustedRuntimeHost`, `TrustedRuntimeWal` and `TrustedRuntimeWalRecovery` exist only under `native_rule_bootstrap` and `trusted_runtime` together (`lib.rs:207-208`, `:532-539`) | —                                                                                                                                                                                                    |
+| Step                    | Fixed-profile Actions today                                                                                                                                                                                                                                                     | Authored-effect invocations today                                                                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Action admission        | `admit_pending_echo_operation_actions_v1` calls `admit_action_invocation_v1` (`trusted_runtime_host.rs:2003`, `:2090`)                                                                                                                                                          | refused as `ExecutionUnavailable` because the invocation has no anchor (`echo_operation.rs:3954-3958`)                                                                                               |
+| Candidate               | `super_tick_inner` builds one `SchedulerEchoOperationCandidateV1` per admitted Action (`coordinator.rs:5818-5880`)                                                                                                                                                              | the candidate requires an anchor scope and errors without one (`coordinator.rs:5871-5876`; field at `echo_operation.rs:6741`)                                                                        |
+| Preparation             | `prepare_operation_v1` evaluates the fixed program (`echo_operation.rs:5438`)                                                                                                                                                                                                   | falls through to `OperationUnavailable` (`echo_operation.rs:5524`)                                                                                                                                   |
+| Composition and receipt | `commit_scheduler_action_batch_to_state_v1` (`echo_operation.rs:6797`)                                                                                                                                                                                                          | not reached                                                                                                                                                                                          |
+| WAL                     | one `SchedulerTick` transaction per Tick (`build_replayable_tick_batch_transaction`, `causal_wal.rs:9263`)                                                                                                                                                                      | not reached                                                                                                                                                                                          |
+| Recovery                | `validate_recovered_echo_operation_parent_states` (`trusted_runtime_host.rs:4940`)                                                                                                                                                                                              | inspection refuses an anchorless invocation (`echo_operation.rs:4529-4534`); patch-scope recognition returns `None` (`trusted_runtime_host.rs:4621`); basis-scope matching returns `false` (`:4809`) |
+| Export                  | At `53c78e8a`, `TrustedRuntimeHost`, `TrustedRuntimeWal` and `TrustedRuntimeWalRecovery` existed only under `native_rule_bootstrap` and `trusted_runtime` together (`lib.rs:207-208`, `:532-539`); since #1030 (`90a55286`) they build and export under `trusted_runtime` alone | —                                                                                                                                                                                                    |
 
 The derivation the Action needs exists: `edict_effects::derive::derive`
 (`edict_effects/derive.rs:111`) runs the reachability, resolution,
@@ -2042,13 +2060,15 @@ its result.
 
 **Decision.** `TrustedRuntimeHost`, `TrustedRuntimeWal`,
 `TrustedRuntimeWalConfig`, `TrustedRuntimeWalRecovery` and their error and
-report types move to the `trusted_runtime` gate. Every item that registers or
+report types move to the `trusted_runtime` gate. **Done:** #1030 (commit
+`90a55286`) delivered this decision; the paragraphs below record it as it was
+decided. Every item that registers or
 runs native Rust rules keeps the joint gate, on the item itself. That covers
 installed contract packages with native mutation handlers, and the
 provider-contract and contract-inverse seams that depend on them. The joint
-gate currently appears in `trusted_runtime_host.rs` (1), `causal_wal.rs` (18),
-`provider_contract.rs` (26), `causal_receipt_history.rs` (12) and
-`contract_inverse.rs` (1). The owner approved this decision as written.
+gate appeared, at `53c78e8a`, in `trusted_runtime_host.rs` (1),
+`causal_wal.rs` (18), `provider_contract.rs` (26), `causal_receipt_history.rs`
+(12) and `contract_inverse.rs` (1). The owner approved this decision as written.
 
 **Delivery.** Decision 0 is delivered in its own independently reviewable PR,
 separate from the phase-2 bridge implementation, reviewed by an agent that did
@@ -2058,8 +2078,9 @@ internal gate, or host, WAL, recovery and receipt machinery, which moves to
 feature-matrix build (neither feature, `trusted_runtime` alone, both) and a
 check that no native-rule registration is reachable under `trusted_runtime`
 alone. It carries no bridge behaviour and no new receipt or digest semantics.
-The phase-2 bridge work starts from `main` after it merges and depends on its
-exports.
+It merged as #1030 with this classification, and
+`scripts/check-trusted-runtime-gate.sh` runs that feature matrix. The phase-2
+bridge work starts from `main`, which now has these exports.
 
 **Alternatives rejected.**
 
@@ -2115,7 +2136,7 @@ is no new seam.
    point that now returns `OperationUnavailable` (`echo_operation.rs:5524`).
    The existing checks before it still run first: the operation is available,
    the evaluation authority matches, and the basis is current
-   (`echo_operation.rs:5469-5497`). The branch:
+   (`echo_operation.rs:5464-5490`). The branch:
     - requires the exact commit parent. The scoped corroboration argument
       (`coordinator.rs:5851-5866`) is forced to `false` for `EdictEffect`, so a
       stale bridge Action obstructs with whole-frontier `BasisChanged` before
@@ -2361,7 +2382,7 @@ Tick under its own recipe.
 - _Select the new recipe only when a bridge Action applies._ A bridge Action
   that obstructs or conflicts still contributes receipt evidence, and the
   recipe would depend on the outcome composition decides.
-- _A new `WalRecordKind` (29) for bridge outcomes._ A record kind names a
+- _A new `WalRecordKind` (the next free kind, 33, since 28 to 32 are assigned at `causal_wal.rs:617-621`) for bridge outcomes._ A record kind names a
   transport class, and the WAL decoder would then dispatch on both kind and
   magic. A mixed Tick would also carry two outcome kinds, which the
   batch-shape check would have to special-case.
@@ -2460,13 +2481,13 @@ stops. Bridge codes are those of [Encoding and memory](#encoding-and-memory).
 | C | Evaluation authority mismatch (pre-branch check) | Yes, obstructed | `NoProposal` | 15 `EvaluationAuthorityMismatch` | empty set; zero | none | admitted invocation | recomputed; no evaluation |
 | D | Stale exact basis (whole-frontier) | Yes, obstructed | `NoProposal` | 0 `BasisChanged` | empty set; zero | none | basis comparison | basis posture recomputed against the Tick parent; no evaluation |
 | E | Evaluation exhausts the budget: `StepBudgetExceeded`, `AllocationBudgetExceeded`, `OutputBudgetExceeded`, a range bucket above `max_range_edges` or above the remaining budget, a result above `max_result_bytes` | Yes, obstructed | `NoProposal` | 1 `BudgetExceeded` | rows recorded and charges made up to the stop | none | the recording frame and its meter, which the preparation owns and reads after the evaluator returns any error | re-evaluation reproduces the code, read set, and budget |
-| F | Evaluation-time `FootprintLawViolation` (out-of-law read, undeclared range type, `max_reads` exceeded) or `UnreachableWarp` (read through an unreachable warp) | Yes, obstructed | `NoProposal` | 6 or 4 | as E | none | as E | as E |
+| F | Evaluation-time `FootprintLawViolation` (out-of-law read, undeclared range type, `max_reads` exceeded, or a read outside the aperture, `ReadError::OutsideAperture` or `ReadError::OutsideGraphAperture`), `UnreachableWarp` (read through an unreachable warp), or `EffectFrameError::GraphSchemaViolation` (a resolved node and atom type the prepared graph schema does not allow, `execution.rs:393-396` at `25769c02`) | Yes, obstructed | `NoProposal` | 6, 4, or 5 `SchemaViolation` | as E | none | as E | as E |
 | G | Authored obstruction (for example `InputRejected`, `BasisNotCanonical`) | Yes, obstructed | `NoProposal` | outcome tag authored; `authored_id` | as E | none | evaluator result and frame | re-evaluation reproduces `authored_id`, read set, budget |
 | H | `EvaluationError::DuplicateOutgoingEdge` from `contentAddress` | Yes, obstructed | `NoProposal` | 12 `DuplicateOutgoingEdge` | as E, including the refused call's charge | none | as E | as E |
-| I | Any other deterministic evaluator refusal of a selected Action: `InputConstraintFailed`, `UnmappedFailure`, or an E-row preflight error that admission did not exclude | Yes, obstructed | `NoProposal` | 13 `EvaluationRefused` | as E | none | as E | as E |
-| J | `EvaluationError::HostAllocationFailed`, or a failed reservation of working storage before evaluation | **No.** Host fault | — | — | nothing retained | — | — | nothing; the Tick failed and was undone, the Action stays pending |
+| I | Any other deterministic evaluator refusal of a selected Action: `InputConstraintFailed`, `UnmappedFailure`, or a row-A preflight error that admission did not exclude | Yes, obstructed | `NoProposal` | 13 `EvaluationRefused` | as E | none | as E | as E |
+| J | `EvaluationError::HostAllocationFailed`, `EffectRangeReadError::HostAllocationFailed` (wrapped in `EffectFrameError::Read`), `EffectReadImageError::HostAllocationFailed`, or a failed reservation of working storage before evaluation | **No.** Host fault | — | — | nothing retained | — | — | nothing; the Tick failed and was undone, the Action stays pending |
 | K | Derivation refusal before a patch exists: `UnreachableWarp` 4, `DuplicateEffectTarget` 2, `SchemaViolation` 5, `IdentityLawViolation` 3, `FootprintLawViolation` 6, `NodeMissing` 7, `PreconditionMismatch` 8, `ContentIdentityConflict` 9, `DanglingReference` 10, a validation read's `BudgetExceeded` 1; and the owner-route checks if `derive` reports them: `BasisChanged` 0, `OperationUnavailable` 14, `AuthorityMismatch` 15, `OriginMismatch` 16 | Yes, obstructed | `Proposed`, `NotDerived` | as listed | evaluation rows; evaluation plus validation charges | proposal identity, target set | proposal image (built before `derive`); charges from `EffectDerivationError::consumed` | re-evaluation and re-derivation reproduce identity, target set, code, reads, budget; no write-set or patch digest present |
-| L | `FootprintMismatch` after derivation | Yes, obstructed | `Proposed`, `Derived` | 11 `FootprintMismatch` | as K | proposal identity, target set, write set, candidate patch digest | **phase 2 changes `derive`**: its error for this kind carries the derived candidate patch digest and write-set digest, which exist at the mismatch check (`derive.rs:189-191`, `:206-207`); today's `EffectDerivationError` carries only kind and consumed budget, so a wrapper cannot supply them | re-derivation reproduces the mismatch with the same digests |
+| L | `FootprintMismatch` after derivation | Yes, obstructed | `Proposed`, `Derived` | 11 `FootprintMismatch` | as K | proposal identity, target set, write set, candidate patch digest | **phase 2 changes `derive`**: its error for this kind carries the candidate patch digest and write-set digest. The write set (`expected`) exists at every `FootprintMismatch` exit, but the candidate patch does not: `WarpTickPatchV1::new` runs at `derive.rs:194-205`, after the `actual != expected` exit at `:189-191`, and only the `:206-207` exit has a patch. The operations it needs exist from `:157`, so phase 2 builds the candidate `WarpTickPatchV1` from them before the footprint loop and the `:189-191` comparison; every exit of this row then has its digest, including the defensive `:186` arm (an operation kind the bridge never produces). Today's `EffectDerivationError` carries only kind and consumed budget, so a wrapper cannot supply them | re-derivation reproduces the mismatch with the same digests |
 | M | Action-batch operation limit: the patch alone exceeds 128 operations, or does not fit beside earlier accepted Actions | Yes, obstructed | `Proposed`, `Derived` | 1 `BudgetExceeded` | as K | as L | the candidate | batch reconstruction reproduces it |
 | N | Composition conflict | Yes, `RejectedFootprintConflict` | `Proposed`, `Derived` | outcome tag none; blockers | as K | as L, plus blockers | the candidate and composition | batch reconstruction recomputes blockers, including range keys |
 | O | Committed | Yes, applied | `Proposed`, `Derived` | outcome tag none; result | as K | as L, plus `result_identity` and result bytes | the candidate | replay patch; re-derived candidate patch digest equals the row's; result bytes equal |
@@ -2706,10 +2727,14 @@ does not satisfy this milestone; its tests below are a narrow integration
 witness for the scheduler, receipt and WAL route.
 
 **Downstream consumer** (`tests/public-effect-host-consumer/`, `trusted_runtime`
-only). Its failure to compile on `main` (`TrustedRuntimeHost`,
-`TrustedRuntimeWalConfig` and `TrustedRuntimeWalRecovery` are not exported
-without `native_rule_bootstrap`, `lib.rs:532-539`) is the export-boundary
-witness, delivered by the separate Decision 0 PR.
+only). The export boundary is no longer a gap: since #1030 (`90a55286`),
+`TrustedRuntimeHost`, `TrustedRuntimeWalConfig` and
+`TrustedRuntimeWalRecovery` are exported under `trusted_runtime` alone, and
+`scripts/check-trusted-runtime-gate.sh` probes them. The consumer's RED
+evidence is therefore behavioural: each test below fails on `main` because
+admission refuses the authored-effect invocation as `ExecutionUnavailable`
+(`admit_action_invocation_v1`, `echo_operation.rs:4012-4016` at `25769c02`), not
+because a type is missing.
 
 1. `the_link_package_commits_as_a_tick_with_a_bridge_receipt`: install the
    `link` package on a filesystem-WAL host under an exact policy. Submit one
@@ -2902,7 +2927,7 @@ provisional detail into an obligation when its test lands.
 | Installation record             | A retained installation of any program kind uses schema `echo.operation-installation/v1` and recovers through the one package decoder; a record with any other schema is refused.                                                                                                                                                                                                                |
 | Bucket scan charge              | A bucket scan charges one step and 128 `read_bytes` per edge for the whole bucket before inspecting any; a scan the budget cannot cover obstructs uncharged.                                                                                                                                                                                                                                     |
 | Bridge scope                    | A bridge Action's receipt entry has the synthetic scope of Decision 1 (root warp id, invocation digest) and its `scope_hash`, for every outcome including `NoProposal`; recovery reconstructs both from the retained invocation and the worldline's root warp id, never from parent state. |
-| Batch digests                   | A bridge Tick (Decision 3 predicate) hashes its rewrites and composition digests under the `:v2` recipes, each member after its one-byte member kind; every other Tick keeps the `:v1` recipes byte for byte; recovery reproduces both (W-D1 to W-D4). |
+| Batch digests                   | A Tick's rewrites and composition digests hash each member after its one-byte member kind, so a fixed and a bridge member never alias, and recovery reproduces them. |
 | Evaluation-only proposal cost   | The same evaluation at the same origin has the same proposal identity whether validation stops at the history check or runs to the end.                                                                                                                                                                                                                                                          |
 | Allocation ceiling profile      | A program declaring more than `EFFECT_ALLOCATION_CEILING_V1` is refused at admission; a host that cannot provide the declared bytes fails the Tick as a host fault, never obstructing the Action.                                                                                                                                                                                                |
 | Range-type refusal recovery     | An evaluation-time `FootprintLawViolation` for an undeclared range type recovers as `NoProposal` by re-evaluation, with the same read set.                                                                                                                                                                                                                                                       |

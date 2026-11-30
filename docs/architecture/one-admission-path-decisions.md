@@ -125,7 +125,7 @@ The section [Validation outcome matrix](one-admission-path.md#validation-outcome
 - **M7:** as C005: an operational limit reached during evaluation is a void attempt, recurring or not; a semantic charge over its meter or bound is a violation; a static requirement is an admission refusal.
 - **Alignment:** it aligns C003's description of fixed-operation results with the matrix: today's fixed obstructions are terminal results whose class the matrix assigns per cause, some tagged language-class results and some host refusals; no kind produces an Ambyte language failure today. No ruling of C003 or C004 changes.
 
-Not ruled, or reported for the owner: the fourth class as a refinement of O2; the changes to current `FixedOperation` behaviour; that no requirement to wait for a later installation was found, which is not proof that none exists; that the other answer to M6 would change the specification's settlement order; C002's open items 1 and 3; how key deferral meets fixed footprint conflict in a mixed batch; and section B4's sentence that conflicts with C001.
+Not ruled, or reported for the owner: the fourth class as a refinement of O2; the changes to current `FixedOperation` behaviour; that M5 removes today's requeue of a refused submission when a package or admission policy is installed, and that no requirement to wait for a later installation was found, which is not proof that none exists; that the other answer to M6 would change the specification's settlement order; C002's open items 1 and 3; how key deferral meets fixed footprint conflict in a mixed batch; and section B4's sentence that conflicts with C001.
 
 ## What changed in the Ambyte oracle
 

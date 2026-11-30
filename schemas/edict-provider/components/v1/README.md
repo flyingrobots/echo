@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 845,225 bytes with SHA-256
-`217efb68725f33f1386b85636e42366431ba95747743868771f1cdb8e4288561`.
+The checked component is 849,423 bytes with SHA-256
+`9c456f1dd75091b04b2920913bf7902e512251bd52e407b6d4a4eabe9d7ee184`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 883,673 bytes
+`wit-component` version recorded above. Its checked component is 887,539 bytes
 with SHA-256
-`365943001179540e58ff302e1019149c45d7c26f6566c761ebd053762234d761`.
+`06c628252a795301b762430416e03eca19d672ec5381657052677926335031fa`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -58,8 +58,8 @@ clean-tree checks with the component evidence.
 
 The checked-in lowerer and verifier were independently reproduced by the two
 G4 candidate jobs in
-[det-gates run 46361881050](https://github.com/flyingrobots/echo/actions/runs/46361881050)
-at source commit `df2fea6b`. Both copies of each component matched
+[det-gates run 46367327482](https://github.com/flyingrobots/echo/actions/runs/46367327482)
+at source commit `8132fa1b`. Both copies of each component matched
 byte-for-byte before promotion. Component publication,
 runtime interpretation, and public compiler witnesses are separate checks.
 Both components' interfaces now call the effect-program judgment for an

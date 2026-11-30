@@ -111,7 +111,7 @@
   the `echo.dpo@1` witnesses are byte-identical under it, so
   `scripts/verify-edict-provider-host-v1.sh` uses that one compiler. The
   provider components are promoted from byte-equal G4 candidates built at
-  `df2fea6b` (lowerer `217efb68`, verifier `36594300`).
+  `8132fa1b` (lowerer `9c456f1d`, verifier `06c62825`).
 - `EffectPackageHost` (#1017) runs an authored effect package on generic
   Echo with `trusted_runtime` alone, without the internal
   `native_rule_bootstrap` feature. It admits the exact package under an exact

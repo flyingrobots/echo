@@ -182,63 +182,13 @@ def value_vectors(v: Vectors, warp: bytes, ids: dict[str, bytes], atom: bytes) -
     return out
 
 
-# Charges of the committed example, derived from warp-core's charging rules (line numbers at 25769c02).
-# Session meter (edict_effects.rs `charge`, :331-357) carries read_bytes and write_bytes; the frame's
-# shared meter carries steps and allocated_bytes (frame.rs `consumed`/`allocated_bytes`, :549-561).
-OBSERVATION_STORAGE_BYTES = 128  # edict_effects.rs:71
-VALUE_CELL_BYTES = 64  # edict_pure/evaluate.rs:12
-EMISSION_ALLOCATION = 280  # frame.rs:70, `candidate.allocate(280)` per successful emission
-# The remaining evaluator charges depend on the program's compiled expressions, which the proposal does not
-# fix (it gives no program text): the address expressions of the two reads, the type validation of the read
-# binding (edict_pure/evaluate.rs:626, cost by the binding's declared type), the expressions that build the
-# two emitted mutation values, and the result value. They are declared inputs here, added to the
-# rule-derived charges; they are the only unchecked part of these costs.
-PROGRAM_EXPRESSION_STEPS = 40
-PROGRAM_EXPRESSION_ALLOCATED = 1024
-# Validation charges (derive/context.rs at 25769c02). The read set seeds `known` (context.rs:52-83), and a
-# known slot is never charged again; a fresh node costs one step and 64 bytes, a fresh edge one step and
-# 128 bytes (context.rs:113-124); an attachment already known adds no payload charge (:149-152). A bucket
-# scan charges one step and 128 bytes per edge not already known (:263-270); root-warp reachability charges
-# nothing (:298-300).
-def validation_charges(bucket_len: int) -> dict[str, int]:
-    """The committed example's validation accesses, in derive order (checks.rs:129-161)."""
-    steps = read = 0
-    # ReplaceAtom(a): ctx.node(a) and ctx.alpha(a), both witnessed by evaluation: no charge.
-    # EnsureEdge: ctx.edge(edge) is fresh (the read set names no edge slot): 1 step, 128 bytes.
-    steps, read = steps + 1, read + 128
-    # EnsureEdge: endpoint(a) is known: no charge. endpoint(c) is fresh: 1 step, 64 bytes.
-    steps, read = steps + 1, read + 64
-    # EnsureEdge from a mutable source: bucket(a, edge_type) scans `bucket_len` unknown edges.
-    steps, read = steps + bucket_len, read + 128 * bucket_len
-    return {"steps": steps, "read_bytes": read, "write_bytes": 0, "allocated_bytes": 0}
-
-
-def read_charges(old_atom_len: int, bucket_len: int) -> dict[str, int]:
-    """The example's three witnessed reads: atom of `a` (with its node), then the range (a, edge_type)."""
-    steps = read = alloc = 0
-    # record_atom: node observation, node_reads.rs:105 charge(1, 64, OBSERVATION_STORAGE_BYTES)
-    steps, read, alloc = steps + 1, read + 64, alloc + OBSERVATION_STORAGE_BYTES
-    # record_atom: the atom, node_reads.rs:117-130 charge(1, 64 + payload, OBSERVATION_STORAGE_BYTES + payload)
-    steps, read, alloc = steps + 1, read + 64 + old_atom_len, alloc + OBSERVATION_STORAGE_BYTES + old_atom_len
-    # execution.rs:368-374: the copied value charges `count` steps and VALUE_CELL_BYTES + count allocation
-    steps, alloc = steps + old_atom_len, alloc + VALUE_CELL_BYTES + old_atom_len
-    # range read: edict_effects.rs:251 charge(1, 64, OBSERVATION_STORAGE_BYTES)
-    steps, read, alloc = steps + 1, read + 64, alloc + OBSERVATION_STORAGE_BYTES
-    # range read: edict_effects.rs:280-294 charge(count, 64 * count, 2 * EDGE_RECORD_STORAGE_BYTES * count + 128)
-    if bucket_len != 0:
-        raise ValueError("the example's witnessed bucket is empty")
-    steps, read, alloc = steps + 0, read + 0, alloc + OBSERVATION_STORAGE_BYTES
-    return {"steps": steps, "read_bytes": read, "write_bytes": 0, "allocated_bytes": alloc}
-
-
-def emission_charges(new_atom_lens: list[int], edges: int) -> dict[str, int]:
-    """mutations.rs:127-136 write bytes (atom effects 64 + len, edge effects 128); frame.rs:59-73 charges
-    one step and EMISSION_ALLOCATION per emission; execution.rs:349-350 then charges the empty-map result,
-    one step and VALUE_CELL_BYTES (edict_pure/evaluate.rs:149-151)."""
-    count = len(new_atom_lens) + edges
-    write = sum(64 + n for n in new_atom_lens) + 128 * edges
-    return {"steps": 2 * count, "read_bytes": 0, "write_bytes": write,
-            "allocated_bytes": (EMISSION_ALLOCATION + VALUE_CELL_BYTES) * count}
+# Declared budget inputs. These vectors fix the encoding: given these inputs, a conforming encoder produces
+# these bytes and digests. They do not claim that evaluating any program yields these inputs, and no vector
+# is evidence of a charge. Byte-exact charge vectors need an implementation and a compiled program; they
+# belong to phase 2's tests.
+EVALUATION_COST = {"steps": 56, "read_bytes": 201, "write_bytes": 201, "allocated_bytes": 2306}
+AUTHORED_EVALUATION_COST = {"steps": 52, "read_bytes": 201, "write_bytes": 0, "allocated_bytes": 1618}
+VALIDATION_COST = {"steps": 2, "read_bytes": 192, "write_bytes": 0, "allocated_bytes": 0}
 
 
 def add_costs(*parts: dict[str, int]) -> dict[str, int]:
@@ -283,17 +233,13 @@ def main() -> None:
     for index, row in enumerate(effects):
         v.add(f"effect_row_{index}", {}, row, SRC_DOC)
     blob = pad8(atom) + result
-    program = {"steps": PROGRAM_EXPRESSION_STEPS, "read_bytes": 0, "write_bytes": 0,
-               "allocated_bytes": PROGRAM_EXPRESSION_ALLOCATED}
-    reads_cost = read_charges(len(atom), 0)
-    evaluation = add_costs(reads_cost, emission_charges([len(atom)], 1), program)
-    authored_evaluation = add_costs(reads_cost, program)
+    evaluation = dict(EVALUATION_COST)
+    authored_evaluation = dict(AUTHORED_EVALUATION_COST)
     header = (ids["rule_id"] + ids["invocation"] + ids["basis"] + read_set + u64(evaluation["steps"])
               + u64(evaluation["read_bytes"]) + u64(evaluation["write_bytes"]) + u64(evaluation["allocated_bytes"])
               + rng(len(pad8(atom)), len(result)) + u64(len(effects)) + u64(len(blob)))
-    image = v.add("proposal_image_EBPRP001", {"costs": ", ".join(f"{k} {n}" for k, n in evaluation.items()),
-                                              "declared_program_expression_steps": str(PROGRAM_EXPRESSION_STEPS),
-                                              "declared_program_expression_allocated": str(PROGRAM_EXPRESSION_ALLOCATED)},
+    image = v.add("proposal_image_EBPRP001",
+                  {"declared_cost": ", ".join(f"{k} {n}" for k, n in evaluation.items())},
                   b"EBPRP001" + sized(header, 192) + b"".join(effects) + blob, SRC_DOC)
     proposal = v.add("proposal_identity", {}, blake3(b"echo.bridge.effect-proposal.v1\0" + image), SRC_DOC,
                      digest=True)
@@ -331,8 +277,9 @@ def emit_rows_and_records(v: Vectors, ids: dict[str, bytes], ctx: dict[str, obje
         if not isinstance(value, bytes):
             raise TypeError(name)
         return value
-    # Receipt rows carry evaluation plus validation charges, with allocated_bytes from evaluation alone (doc :1449).
-    validation = validation_charges(0)
+    # Receipt rows encode evaluation plus validation cost, with allocated_bytes from evaluation alone (doc :1449).
+    # All three are declared inputs.
+    validation = dict(VALIDATION_COST)
     cost = add_costs(evaluation, validation)
     proposed = {"posture": 2, "proposal_id": b("proposal"), "target_set": b("target_set"),
                 "read_set": b("read_set"), **cost}

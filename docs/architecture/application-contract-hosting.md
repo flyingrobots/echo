@@ -754,10 +754,14 @@ field; the copying size of the record's type is its encoding into the
 obstruction payload. An empty payload is therefore (3, 128). An `attempt`'s
 success path adds nothing, because the shared executor binds the call's
 result without validating it; a `require`'s passing path adds nothing after
-the predicate. A literal-bound loop charges each iteration one item step,
-the binder type's validations and its body; since amblicit#350 the compiler
-no longer adds the binder copy bytes or the body's `Null` result, which the
-shared executor never charges. These terms were taken from warp-core's own meter on each path,
+the predicate. For a literal-bound loop the static bound charges each
+iteration one item step, the binder type's validations and its body. The
+shared executor charges the item step and the body and does not validate the
+binder, so the binder validations are a conservative allowance in the static
+bound, as the `let` allowance is; the copying executor does validate the
+binder. Since amblicit#350 the compiler no longer adds the binder copy bytes
+or the body's `Null` result, which the shared executor never charges. The
+obstruction-payload terms were taken from warp-core's own meter on each path,
 not tuned: the lowerer and the verifier each moved one step for the record's
 expression step (counted twice before) and (1, 64) per payload field (two
 cells charged per field before).

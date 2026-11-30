@@ -2580,11 +2580,13 @@ The numbers interact as follows:
 | Program allocation         | ≤ 16 MiB                                                   | `EFFECT_ALLOCATION_CEILING_V1` (added in phase 2)                             | the program's `max_allocated_bytes`            |
 
 A node write and an attachment write are one slot and one operation each. An
-edge write is two slots (the edge and its outgoing range) and one operation
-(`edict_effects/derive.rs:169-184`). So a law that admits 256 write
-slots can derive up to 256 operations, more than one batch holds, and a
-proposal of 128 edge writes needs 256 slots and fits the 128-operation
-limit. The two limits count different things and stay distinct. Contention
+edge write is one operation and names two slots, the edge and the outgoing
+range of its source and edge type (`edict_effects/derive.rs:169-184`). The
+slots are a set, so edges that share a source and an edge type share one
+range slot. So a law that admits 256 write slots can derive up to 256
+operations, more than one batch holds, and a proposal of 128 edge writes
+fits the 128-operation limit and needs between 129 slots (all 128 edges
+share one range) and 256 slots (every range is distinct). The two limits count different things and stay distinct. Contention
 can still reduce how many Actions a Tick accepts; no throughput follows
 from the ceilings alone.
 

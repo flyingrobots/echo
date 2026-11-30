@@ -188,15 +188,29 @@ def value_vectors(v: Vectors, warp: bytes, ids: dict[str, bytes], atom: bytes) -
 OBSERVATION_STORAGE_BYTES = 128  # edict_effects.rs:71
 VALUE_CELL_BYTES = 64  # edict_pure/evaluate.rs:12
 EMISSION_ALLOCATION = 280  # frame.rs:70, `candidate.allocate(280)` per successful emission
-# The program's own expression evaluation (bindings, addresses, the result value) charges steps and
-# allocation that depend on its text, which the proposal does not fix. They are declared inputs here,
-# added to the rule-derived charges; they are the only unchecked part of these costs.
+# The remaining evaluator charges depend on the program's compiled expressions, which the proposal does not
+# fix (it gives no program text): the address expressions of the two reads, the type validation of the read
+# binding (edict_pure/evaluate.rs:626, cost by the binding's declared type), the expressions that build the
+# two emitted mutation values, and the result value. They are declared inputs here, added to the
+# rule-derived charges; they are the only unchecked part of these costs.
 PROGRAM_EXPRESSION_STEPS = 40
 PROGRAM_EXPRESSION_ALLOCATED = 1024
-# Validation charges (derive/context.rs `read` :113-160, `empty_bucket` :199-212) depend on derivation
-# order and on which slots evaluation already witnessed; declared inputs as well.
-VALIDATION_STEPS = 4
-VALIDATION_READ_BYTES = 256
+# Validation charges (derive/context.rs at 25769c02). The read set seeds `known` (context.rs:52-83), and a
+# known slot is never charged again; a fresh node costs one step and 64 bytes, a fresh edge one step and
+# 128 bytes (context.rs:113-124); an attachment already known adds no payload charge (:149-152). A bucket
+# scan charges one step and 128 bytes per edge not already known (:263-270); root-warp reachability charges
+# nothing (:298-300).
+def validation_charges(bucket_len: int) -> dict[str, int]:
+    """The committed example's validation accesses, in derive order (checks.rs:129-161)."""
+    steps = read = 0
+    # ReplaceAtom(a): ctx.node(a) and ctx.alpha(a), both witnessed by evaluation: no charge.
+    # EnsureEdge: ctx.edge(edge) is fresh (the read set names no edge slot): 1 step, 128 bytes.
+    steps, read = steps + 1, read + 128
+    # EnsureEdge: endpoint(a) is known: no charge. endpoint(c) is fresh: 1 step, 64 bytes.
+    steps, read = steps + 1, read + 64
+    # EnsureEdge from a mutable source: bucket(a, edge_type) scans `bucket_len` unknown edges.
+    steps, read = steps + bucket_len, read + 128 * bucket_len
+    return {"steps": steps, "read_bytes": read, "write_bytes": 0, "allocated_bytes": 0}
 
 
 def read_charges(old_atom_len: int, bucket_len: int) -> dict[str, int]:
@@ -219,10 +233,12 @@ def read_charges(old_atom_len: int, bucket_len: int) -> dict[str, int]:
 
 def emission_charges(new_atom_lens: list[int], edges: int) -> dict[str, int]:
     """mutations.rs:127-136 write bytes (atom effects 64 + len, edge effects 128); frame.rs:59-73 charges
-    one step and EMISSION_ALLOCATION per emission."""
+    one step and EMISSION_ALLOCATION per emission; execution.rs:349-350 then charges the empty-map result,
+    one step and VALUE_CELL_BYTES (edict_pure/evaluate.rs:149-151)."""
     count = len(new_atom_lens) + edges
     write = sum(64 + n for n in new_atom_lens) + 128 * edges
-    return {"steps": count, "read_bytes": 0, "write_bytes": write, "allocated_bytes": EMISSION_ALLOCATION * count}
+    return {"steps": 2 * count, "read_bytes": 0, "write_bytes": write,
+            "allocated_bytes": (EMISSION_ALLOCATION + VALUE_CELL_BYTES) * count}
 
 
 def add_costs(*parts: dict[str, int]) -> dict[str, int]:
@@ -235,7 +251,7 @@ def main() -> None:
     names = ("root_warp", "invocation", "rule_id", "node_type", "atom_type", "edge_type", "a", "c", "edge",
              "basis", "submission", "ingress", "program", "worldline", "head", "commit", "fixed_prep",
              "fixed_patch", "fixed_result", "fixed_basis", "fixed_footprint", "fixed_rule",
-             "fixed_submission", "committed_patch", "mixed_tick_patch", "fixed_only_tick_patch", "other_edge", "b")
+             "fixed_submission", "fixed_ingress", "f", "committed_patch", "mixed_tick_patch", "fixed_only_tick_patch", "other_edge", "b")
     ids = {name: label_id(name) for name in names}
     w = ids["root_warp"]
     # `a` is a mutable node, so an edge from it carries the slot id (content_address_v1::slot_edge_id).
@@ -316,7 +332,7 @@ def emit_rows_and_records(v: Vectors, ids: dict[str, bytes], ctx: dict[str, obje
             raise TypeError(name)
         return value
     # Receipt rows carry evaluation plus validation charges, with allocated_bytes from evaluation alone (doc :1449).
-    validation = {"steps": VALIDATION_STEPS, "read_bytes": VALIDATION_READ_BYTES, "write_bytes": 0, "allocated_bytes": 0}
+    validation = validation_charges(0)
     cost = add_costs(evaluation, validation)
     proposed = {"posture": 2, "proposal_id": b("proposal"), "target_set": b("target_set"),
                 "read_set": b("read_set"), **cost}
@@ -371,7 +387,21 @@ def emit_tick(v: Vectors, ids: dict[str, bytes], scope_h: bytes, fixed_row: byte
               result: bytes) -> bytes:
     """A two-entry bridge Tick: entry 0 a fixed applied Action, entry 1 a committed bridge Action."""
     w = ids["root_warp"]
-    fixed_scope = w + ids["a"]
+    # The fixed Action anchors on `f`, outside the bridge's complete footprint, so the two applied entries
+    # cannot conflict (attachment overlap, engine_impl.rs:3381; composition rejects a later overlapping candidate,
+    # echo_operation.rs:6942, :6996). A fixed compare-and-set reads and writes its anchor's node and alpha
+    # attachment (echo_operation.rs:5712); the bridge reads node a, alpha(a), range (a, edge_type), node c and
+    # the edge slot, and writes alpha(a), the edge and range (a, edge_type).
+    fixed_footprint = {("node", ids["f"]), ("alpha", ids["f"])}
+    bridge_footprint = {("node", ids["a"]), ("alpha", ids["a"]), ("range", ids["a"]), ("node", ids["c"]),
+                        ("edge", ids["edge"])}
+    if fixed_footprint & bridge_footprint:
+        raise SystemExit("the fixed and bridge Actions of the mixed Tick overlap")
+    # Entries are in ingress order (echo_operation.rs:6866): the fixed Action is entry 0, so its ingress id
+    # must sort before the bridge's.
+    if not ids["fixed_ingress"] < ids["ingress"]:
+        raise SystemExit("the fixed Action's ingress id must sort before the bridge Action's")
+    fixed_scope = w + ids["f"]
     # scope_hash(rule_id, scope) as engine_impl.rs scope_hash: BLAKE3 over rule id, warp id, local id.
     fixed_scope_hash = blake3(ids["fixed_rule"] + fixed_scope)
     entries = [(ids["fixed_rule"], fixed_scope_hash, fixed_scope, 1),

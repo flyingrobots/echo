@@ -2473,7 +2473,7 @@ The two agree on which configurations are the bounded-read kind in every row. Wh
 - A program outside the domain under a bounded-read configuration without `graphReads` fails with `InvalidBound` and no artifact.
 - A configuration-free projection carries no field.
 - A bounded-read configuration that declares `graphReads` fails with `InvalidBound` and no artifact, as rule 2 states for C008 as ruled.
-- An external-action build is unchanged by this ruling: one that passes the existing checks and whose bound configuration has no `apiVersion` succeeds as before, with no field.
+- An external-action build is unchanged by this ruling: under `echo.dpo@1`, the profile for which the classification reads the configuration, one that passes the existing checks and whose canonical, digest-bound configuration has no `apiVersion` succeeds as before, with no field.
 
 **What Echo's replacement must show.** flyingrobots/echo#1052 must show, with the compiler and provider it pins:
 
@@ -2485,7 +2485,7 @@ The existing graph-read publication check and its predecessor control stay in fo
 
 **Limits.**
 
-- The compiler now copies two strings of Echo's configuration contract into its own code, with no machine-readable declaration by the provider. A change to Echo's predicate can break agreement while each repository's own tests pass. An end-to-end check detects that only for the compiler and provider pair it runs, and only on the cases it runs.
+- A compiler that implements rule 1 copies two strings of Echo's configuration contract into its own code, with no machine-readable declaration by the provider. A change to Echo's predicate can break agreement while each repository's own tests pass. An end-to-end check detects that only for the compiler and provider pair it runs, and only on the cases it runs.
 - Classification can also differ through how the fact reaches emission, a stale fact, a difference in decoding the configuration, or applying the fact to the wrong intent, not only through a wrongly copied predicate.
 - Absence of the field shows the observable contract, not that the calculation was never called.
 - The restriction of classification to builds that proceed to provider lowering was added after the council's three rounds, on an independent review. That review found that the counselled text would have refused external-action builds the compiler accepted before. A clarification of C008 about the bounded-read kind adds no validation to a build that never reaches a lowerer.

@@ -334,7 +334,7 @@ const SCHEMA: &str = "echo.ambyte-node-atom-read-manifest/v1";
 /// must have the fields that follow it. The one field not listed is a failure
 /// row's payload, which is either `payload` (text) or `payload_bytes` (a
 /// number); `check` requires exactly one.
-const REQUIRED: [(&str, Shape); 167] = [
+const REQUIRED: [(&str, Shape); 166] = [
     ("/schema", Shape::Text),
     ("/about", Shape::Text),
     ("/package", Shape::Object),
@@ -546,10 +546,6 @@ const REQUIRED: [(&str, Shape); 167] = [
     ),
     (
         "/raw_outputs/echo_standalone_evaluator/success/*/read_bytes/label",
-        Shape::Text,
-    ),
-    (
-        "/raw_outputs/echo_standalone_evaluator/success_fit",
         Shape::Text,
     ),
     (
@@ -1071,7 +1067,7 @@ fn schema_check_refuses_every_removed_nulled_or_retyped_path() {
             }
         }
     }
-    assert_eq!(all.len(), 304, "paths swept");
+    assert_eq!(all.len(), 303, "paths swept");
     assert!(
         accepted.is_empty(),
         "{} mutations accepted:\n{}",

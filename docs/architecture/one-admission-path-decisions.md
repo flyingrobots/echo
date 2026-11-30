@@ -45,6 +45,21 @@ That section is ruling C001 of 2026-11-29. Claude made it under the owner's dele
 - **O4, O7 and O8:** "legacy" means the existing fixed operations as they run today, not an old version kept beside a new one.
 - **O9:** a delegating host façade may remain only as a distinct current surface, never as a compatibility wrapper or alias.
 
+## Reconciliation with the phase-1 bridge design
+
+The section [Reconciliation with the phase-1 bridge design](one-admission-path.md#reconciliation-with-the-phase-1-bridge-design) of the design is ruling C002 of 2026-11-30, for flyingrobots/echo#1037. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It refines the design and supersedes nothing. It reconciles the design with flyingrobots/echo#1027 at head `3b594d28c25134b3633b38fd0f08ea486314c99f`:
+
+- **R1:** fixed operations (`FixedOperation`), effect programs (`EffectProgram`) and bounded reads (`BoundedRead`) are three distinct current kinds. The bridge contract and the Ambyte effect profile are one effect contract if the profile covers every `EdictEffect` input.
+- **R2:** fixed operations keep terminal footprint conflict. Effect programs follow O3's D3 deferral, and effect execution waits for the key-selection contract. There is no interim terminal rule.
+- **R3:** a proposal that cannot fit under the current 128-operation limit is terminal `BudgetExceeded`. One blocked only by earlier accepted work in the Tick is `DeferredCapacity`. Fixed operations keep their existing terminal resource-limit behaviour.
+- **R4:** each shared receipt, provenance, digest and outcome structure has one current encoding, with fixed and effect outcomes as variants inside it.
+- **R5:** the three kind names are nominal and fix no durable tag value.
+- **R6:** O1 to O14 are design-local and map to no numbered ADR.
+- **R7:** of flyingrobots/echo#1027's Decisions 0 to 7, Decisions 0 and 7 agree and Decisions 1 to 6 conflict, each with its disposition after these rulings.
+- **R8:** every `FootprintMismatch` exit of the deriver is an invariant violation under O10. Isolation needs evidence.
+
+Not ruled, waiting for the owner: whether the Ambyte effect profile is the admission contract for every `EdictEffect` input that flyingrobots/echo#1027 admits (R2 and R3 apply to every effect program only if it is); approval of flyingrobots/echo#1027 itself; and whether fixed operations retire.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.
@@ -58,4 +73,4 @@ The oracle defines "the affected settlement unit" as the whole tick, because the
 
 ## Not done
 
-No Echo code has changed. The identifiers O1 to O14 belong to this design; flyingrobots/echo#1037 reconciles them with Echo's existing ADRs and with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.
+No Echo code has changed. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.

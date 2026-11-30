@@ -14,6 +14,8 @@
 - **Related:** [Batched strict submission](batched-strict-submission.md),
   [Authored operation effects](authored-operation-effects.md),
   [flyingrobots/echo#1027](https://github.com/flyingrobots/echo/pull/1027)
+- **Reconciliation with flyingrobots/echo#1027:** ruled 2026-11-30 (C002). See
+  [Reconciliation with the phase-1 bridge design](#reconciliation-with-the-phase-1-bridge-design).
 
 ## How this design reads under Echo's version policy
 
@@ -71,6 +73,7 @@ The first useful implementation work remains the already approved **Stage A**: p
 - [B8. Risks and limits](#b8-risks-and-limits)
 - [B9. Acceptance and falsification](#b9-acceptance-and-falsification)
 - [B10. Decisions requested](#b10-decisions-requested)
+- [Reconciliation with the phase-1 bridge design](#reconciliation-with-the-phase-1-bridge-design)
 - [Appendix A. Editorial changes](#appendix-a-editorial-changes)
 - [Appendix B. Evidence still required](#appendix-b-evidence-still-required)
 - [References](#references)
@@ -744,6 +747,66 @@ _Table 17. Decisions requested. Each recommendation names the choice, its altern
 G0 can proceed under the existing Stage A authorization. The first bounded-read pilot depends on O2, O6, O7, O11, and O13, plus the applicable version/receipt contract. The full profile additionally depends on the key, capacity, and invariant decisions. The final one-path claim also depends on closing the native and direct-commit bypasses under O1 and O9.
 
 flyingrobots/echo#1037 reconciles these identifiers with the repository's existing ADRs and with flyingrobots/echo#1027. Implementation work is recorded separately from the rulings, and no item is marked implemented by this edition.
+
+## Reconciliation with the phase-1 bridge design
+
+**Ruled 2026-11-30.** This section is ruling C002 of 2026-11-30, made for flyingrobots/echo#1037. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#reconciliation-with-the-phase-1-bridge-design). It refines this design and supersedes nothing. It does not edit the text of flyingrobots/echo#1027.
+
+**Not ruled; waiting for the owner:**
+
+1. Whether the Ambyte effect profile is the admission contract for every `EdictEffect` input that flyingrobots/echo#1027 admits, or only a subset. The footprint-conflict and oversized-proposal rulings below apply to every effect program only if it is.
+2. Approval of flyingrobots/echo#1027 itself, which this reconciliation does not give.
+3. Whether fixed operations retire.
+
+**Text read.** This section reads the section "Executing bridge Actions on generic Echo" of `docs/architecture/authored-operation-effects.md` at flyingrobots/echo#1027 head `3b594d28c25134b3633b38fd0f08ea486314c99f`, a merge of `main` onto `99438eeffd4c0b8b4c86f7a8b3d5771d5bb0a80e`. The issue names an older head, `07bb4d278a90b97135c97a015a914bf07fa76b6f`. The current head is the one the proposal's author would revise: it records Decision 0 as delivered by flyingrobots/echo#1030, and it defers to the version policy. Code locators name `crates/warp-core/src` at Echo `04478cae60ff384580dd709d19238c57a7406029`.
+
+### Current program kinds
+
+The names below are nominal protocol kinds: a kind is fixed by the admitted program, not by observed behaviour, so an effect program that writes nothing is still an `EffectProgram`. The names are conceptual. They do not fix durable tag values or rename schema strings.
+
+| Name             | Program                                                                             | Evidence that it is a distinct current kind                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `FixedOperation` | Anchored compare-and-set and create-if-absent (`echo_operation.rs:585-602`)         | Echo defines the meaning; the invocation names an anchored node and typed attachment; anchored obstruction kinds (`:4633-4668`) |
+| `EffectProgram`  | `EchoOperationProgram::EdictEffect` (`echo_operation.rs:583`)                       | The package defines the meaning through its schema, footprint law and resources                                                 |
+| `BoundedRead`    | The compiler-produced bounded read (`edict_read.rs:173`; `edict_read/decode.rs:19`) | Its own format and evaluator; read-only; O6 chose a first-class variant                                                         |
+
+_Table 20. Current program kinds. `Legacy(...)` in Listing 1 stands for `FixedOperation`._
+
+The bridge contract of flyingrobots/echo#1027 and the Ambyte effect profile admit the same program kind, `EdictEffect`, under the same exact-basis rule. They differ in admitted metadata: the Ambyte profile also binds a compiler bound `U`, a tariff, a scalar semantic budget and declared keys (Table 10; [B6](#b6-keys-footprints-capacity-and-determinism)), and flyingrobots/echo#1027 requires none of them. Differences of that kind do not make two current concepts, so if the Ambyte effect profile covers every `EdictEffect` invocation, there is one effect contract. Whether it does is owner question 1 above.
+
+### Rulings on the known conflicts
+
+- **Footprint conflict (Decision 1 against O3).** `FixedOperation` Actions keep terminal `RejectedFootprintConflict` (`echo_operation.rs:4943-4954`). `EffectProgram` Actions follow O3: D3 key deferral. Effect execution in a Tick does not land before the key-selection contract it depends on (O12, completed at G4). Table 9 numbers G4 before G5, but it does not itself state that G5 requires G4; the dependency follows from O3 applying to effect programs. Terminal conflict and deferral are not equivalent: a D3 reservation can block peers even when its holder later fails or the settlement unit aborts, and the recorded evidence and lifecycle differ (Table 11).
+- **Oversized and non-fitting proposals (Decision 6 against O14).** Failure-matrix row M of flyingrobots/echo#1027 joins two cases, which this section splits. Three quantities stay distinct under O5: semantic effect occurrences, the patch operations of one proposal, and the patch operations still allowed in this Tick. In case M1, a derived patch cannot fit under the current 128-operation limit even alone: it is terminal `BudgetExceeded`, with its evaluation and derivation evidence retained. In case M2, the patch fits alone, but earlier accepted Actions have used the Tick's allowance. It is mapped to `DeferredCapacity`: pending, no effects, completed observation and charge retained. M2 is transient by construction, and a terminal outcome would make an Action's fate depend on unrelated earlier work in the same Tick. O14 supplies the skip-policy rationale; this reconciliation explicitly extends that treatment to exhaustion of the aggregate patch-operation allowance. Terminal treatment of M2 is rejected by this mapping decision, not independently prohibited by O14's semantic-capacity rule. No interim terminal rule is proposed. `FixedOperation` Actions keep their existing terminal resource-limit behaviour (`echo_operation.rs:6955-6976`).
+- **`FootprintMismatch` (Decision 5 against O10).** The deriver has three exits with this kind (`edict_effects/derive.rs`). The first is an operation kind it does not support (`:186`). The second is a slot set, projected from its own operations, that differs from its expected write set (`:189-191`). The third is a canonical patch whose operation count changed (`:192-207`). Each is a failure of the deriver's agreement with itself, so O10 governs: the affected settlement unit settles nothing, the violating intent is refused terminally with a diagnostic, and every other evaluated candidate in the unit is aborted, stays pending and keeps its completed observation. Isolation remains possible only with evidence that the fault cannot invalidate peers' selection or validation. Failure before actual-footprint reservation is insufficient: under D3, the candidate already holds declared-key reservations that may have deferred peers. A later mixed-candidate fault-injection witness needs a peer deferred by the violating candidate's declared keys, alongside evaluated peers. Static inspection found no exit reachable from author input, but that is not a proof that none is.
+- **Receipt, outcome and digest versions (Decisions 2 to 4).** The version rule settles this. Each shared structure has one current encoding and recipe: the provenance record, the receipt digest, the two batch digests and the outcome record. Producers and consumers are updated together. Fixed and effect outcomes are variants of that one encoding, selected by a kind tag for current meanings, never by a magic for historical ones. Fixed-only receipt identities change when the new recipe lands; the refactoring witness of G2 is kept at G2, and its fixtures are updated at the gate that changes the format. This reconciliation claims no consolidation of codec paths it does not touch.
+
+### Verdicts on Decisions 0 to 7
+
+The verdict column judges the text at the pinned head: it is the strongest verdict that applies to any part of the decision. The disposition column states what remains after the rulings above.
+
+| flyingrobots/echo#1027 decision                                     | O-decisions      | Verdict at `3b594d28`                                            | Disposition after the rulings                                                                                                             |
+| ------------------------------------------------------------------- | ---------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 0. One host owns Ticks, WAL and recovery                            | O9               | agrees                                                           | One authority, delivered by flyingrobots/echo#1030                                                                                        |
+| 1. Admission into a scheduler Tick                                  | O3, O4, O11, O14 | conflicts: terminal effect conflict                              | The Action route, exact basis, synthetic scope and 64-candidate selection stand; conflict follows D3                                      |
+| 2. The receipt record and its identity                              | O8, O11          | conflicts: a second receipt format                               | Separate row types stand as variants of one encoding                                                                                      |
+| 3. WAL record format and versioning                                 | O13              | conflicts: formats selected by a predicate and decoded by magic  | One `SchedulerTick` transaction per Tick stands; one format per structure                                                                 |
+| 4. Recovery recognises and replays effect outcomes                  | O2, O10, O13     | conflicts: it reproduces row L and terminal composition outcomes | Replay of the committed patch, verification by re-derivation and no re-admission stand; reproduced outcomes follow the rulings            |
+| 5. Atomicity and the failure matrix                                 | O2, O10, O13     | conflicts: row L                                                 | Rows J, P and T agree with Table 11's void attempt. Rows U, S and V are open in the proposal's own text, not agreement. Row L follows O10 |
+| 6. Budget, footprint and limits                                     | O5, O7, O14      | conflicts: row M's transient case is terminal                    | Row M splits. O7's scalar semantic budget joins the vector budget and allocation ceiling as an independently typed guard                  |
+| 7. Interaction with flyingrobots/echo#837 and flyingrobots/echo#819 | O4, O13          | agrees                                                           | Exact basis; per-head Ticks; the filesystem multi-head limit stays with its own issue                                                     |
+
+_Table 21. Verdicts for flyingrobots/echo#1027 at `3b594d28`: two agree and six conflict._
+
+### Found, outside this task
+
+The main crates write and decode more than one provenance format: the writer selects `EPRV0001`, `EPRV0002` or `EPRV0003` (`provenance_codec.rs:113-118`), and the decoder accepts all three (`:154-162`). Receipt digests keep formats 2 to 4 (`receipt.rs:189-218`, `:343`). No written exemption covers them under the one-current-version rule; the only exception is flyingrobots/echo#985. This section does not rule on them.
+
+### Decision identifiers
+
+O1 to O14 are identifiers local to this design. They are not mapped to Echo's numbered ADRs: that archive is closed, and `AGENTS.md` forbids allocating a new number. This design refines the scheduler-owned Action pipeline that it takes as its foundation ([B3](#b3-the-fate-of-each-existing-surface)). [Authored operation effects](authored-operation-effects.md) refines ADR 0023 and ADR 0025, as its head states. No O-decision was decided by either ADR.
+
+This section adds no "superseded in part by" link at the head of this document. It refines the design and supersedes no part of it; a section cannot supersede the document that contains it. The status line at the head points here instead.
 
 ## Appendix A. Editorial changes
 

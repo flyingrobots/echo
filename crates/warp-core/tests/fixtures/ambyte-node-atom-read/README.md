@@ -18,8 +18,11 @@ The test `ambyte_node_atom_read_fixture` recomputes the SHA-256 and the
 file, and compares them with the manifest. It refuses a manifest in which a
 commit is not 40 hexadecimal characters, a digest is not 64, the schema is not
 `echo.ambyte-node-atom-read-manifest/v1`, or any field is missing, null, empty
-or of the wrong type. A sweep test applies each of those mutations to every
-path in the manifest and checks that each one is refused. Every evidence number must be the `value`
+or of the wrong type. A sweep test replaces the value at every path in the
+manifest with null and with a value of another type, removes every object
+field, and checks that each mutation is refused. It does not try empty values,
+which separate tests cover for the required sections, and it does not remove
+array rows, because the number of recorded rows is evidence, not schema. Every evidence number must be the `value`
 of an object labelled actual counter, actual dependency, declared ceiling,
 `U_reference` or compiler bound. The only bare numbers allowed are structural,
 at the paths the test lists: the package byte length, site identifiers, the

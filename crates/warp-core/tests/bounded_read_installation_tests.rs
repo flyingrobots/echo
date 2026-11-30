@@ -856,7 +856,8 @@ fn mutated_packages_install_lowered_or_refuse_by_category() {
     use proptest::prelude::*;
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
     // Pinned seed and no persistence file, as `proptest_seed_pinning.rs`
-    // shows; rerun another seed with PROPTEST_SEED.
+    // shows. The runner is built from `SEED` directly, so the environment
+    // cannot change the corpus: edit `SEED` to exercise another one.
     const SEED: [u8; 32] = [0x45; 32];
     let config = Config {
         cases: 64,

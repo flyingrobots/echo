@@ -417,6 +417,8 @@ A capacity deferral differs from a key deferral because evaluation has already c
 
 _Table 11. Disposition and evidence. A host decision may prevent settlement without erasing an already complete observation._
 
+Adopted O10 overrides the rows of Table 11 for the peers of a violation. When a selected candidate reports an invariant violation, the affected atomic settlement unit settles nothing. Only the violating intent is refused terminally. Every other evaluated candidate in that unit is aborted: no outcome is recorded for it, it stays pending, and it keeps its completed observation. That includes a candidate whose evaluation ended in a complete language failure or would have committed, so the "Terminal `Failed`" and "Terminal success" treatments apply only when the unit is not aborted. O13 (flyingrobots/echo#1042) defines the atomic settlement unit in Echo. See the [decision record](one-admission-path-decisions.md#what-changed-in-the-ambyte-oracle).
+
 Whether every deferral is included in a `TickReceipt`, a versioned outcome row, or another durable scheduler record is a schema decision. The required property is that the recorded selection and settlement decisions can be reproduced; the record must not claim an observation where evaluation never occurred or discard one merely because capacity was unavailable.
 
 ### Recovery

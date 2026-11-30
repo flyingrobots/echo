@@ -158,7 +158,11 @@ impl EchoOperationBoundedReadHostPolicyV1 {
     /// # Errors
     ///
     /// Refuses more than [`MAX_SUPPORTED_TARGET_PROFILES`] distinct
-    /// identities, after reading at most one identity past the limit.
+    /// identities, on the first distinct identity past the limit. The bound
+    /// is on what is stored, and so on what is hashed, encoded and retained;
+    /// repeated identities are deduplicated and do not count, so the input
+    /// iterator is consumed until it ends or a distinct identity exceeds the
+    /// limit. The input is trusted host configuration, not caller data.
     pub fn new(
         supported_target_profile_identities: impl IntoIterator<Item = Hash>,
         ceilings: EchoOperationBoundedReadCeilingsV1,
@@ -166,8 +170,8 @@ impl EchoOperationBoundedReadHostPolicyV1 {
         let mut identities = BTreeSet::new();
         for identity in supported_target_profile_identities {
             identities.insert(identity);
-            // Stops at the first identity over the limit, so an oversized
-            // input is never collected, hashed or encoded.
+            // Stops at the first distinct identity over the limit, so an
+            // oversized set is never stored, hashed or encoded.
             if identities.len() > MAX_SUPPORTED_TARGET_PROFILES {
                 return Err(too_many_targets());
             }

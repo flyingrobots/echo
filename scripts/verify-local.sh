@@ -1465,7 +1465,12 @@ prepare_warp_core_scope() {
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
-      crates/warp-core/src/echo_operation/bounded_read.rs)
+      crates/warp-core/src/echo_operation/bounded_read.rs|\
+      crates/warp-core/src/echo_operation.rs|\
+      crates/warp-core/src/effect_package_host.rs|\
+      crates/warp-core/src/trusted_runtime_host.rs|\
+      crates/warp-core/src/lib.rs)
+        # Package admission, its recovery check and both public hosts.
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
@@ -1498,8 +1503,14 @@ prepare_warp_core_scope() {
         append_unique "causal_fact_publication_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         append_unique "optic_invocation_admission_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
+      crates/warp-core/src/engine_impl.rs)
+        # Installation reaches the engine's operation catalog here.
+        append_unique "inbox" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "inbox" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        ;;
       crates/warp-core/src/coordinator.rs|\
-      crates/warp-core/src/engine_impl.rs|\
       crates/warp-core/src/head.rs|\
       crates/warp-core/src/head_inbox.rs|\
       crates/warp-core/src/worldline_state.rs|\

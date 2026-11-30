@@ -2354,7 +2354,7 @@ A `BoundedRead` grant must be a canonical document whose identity is the invocat
 | `capabilities`        | array of text, strictly ascending by bytes, possibly empty. Each element must be a label of Table 59. Any other label, a duplicate or an unsorted array is refused                                      |
 | `read_authorizations` | array of authorization maps (Table 58), strictly ascending by the bytes of `worldline_id`, at most 64 entries, possibly empty. The `nodes` arrays of all entries together hold at most 65,536 node keys |
 
-_Table 57. The grant document. Its identity is BLAKE3 over `echo:bounded-read-grant:v1\0` followed by the canonical bytes, the same construction as the invocation identity (`echo_operation.rs:86`)._
+_Table 57. The grant document. Its identity is BLAKE3 over three parts in this order: the domain `echo:bounded-read-grant:v1\0`, the length of the canonical bytes as eight little-endian bytes, and the canonical bytes. That is the construction `domain_hash` already uses for the invocation identity (`echo_operation.rs:4120`, `:8092-8097`); only the domain differs._
 
 | Shape           | Exact fields                                                                                | Authorizes, on the worldline `worldline_id`                                                                                                                                                                                                                                                                  |
 | --------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2441,7 +2441,7 @@ The internal-evaluator test of flyingrobots/echo#1082 builds its admitted contex
 | C     | `["ReadAtoms"]` | `[{ worldline_id: W, nodes: [N'] }]`           | `ReadApertureUnauthorized` at admission; no evaluation, no observation                                                                    | flyingrobots/echo#1078 |
 | C′    | `[]`            | `[{ worldline_id: W, nodes: [N'] }]`           | As C; no peer aborted (Table 30a, row 3)                                                                                                  | flyingrobots/echo#1078 |
 
-_Table 61. The three worked examples, with one variant of each. A′ is the explicit whole-worldline case; C′ is C006's precedence case._
+_Table 61. Three worked examples, with variants of A and C: five rows. A′ is the explicit whole-worldline case; C′ is C006's precedence case; B has no variant._
 
 **Boundary vectors owed by the implementing tasks.**
 

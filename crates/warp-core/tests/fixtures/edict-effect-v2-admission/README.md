@@ -17,6 +17,26 @@ below, unchanged. The history that follows describes how each program and
 its number were first established, through a private `/v3` evaluation
 provider and copying-schedule packages that these files replace.
 
+**What is checked, and where.** In CI:
+
+- `effect_programs_are_admitted_at_exactly_the_compiler_minimum` (lowerer
+  `effect_program_judgment.rs`) admits each of the sixteen packages at its
+  minimum, refuses it one step and one byte below, and measures the same
+  minimum.
+- The verifier's `effect_program_judgment.rs` measures the same sixteen
+  minimums by bisection on each axis, which also establishes refusal one
+  unit below.
+- warp-core runs every package at its minimum (`v2_admission.rs`,
+  `shared_schedule.rs`).
+
+The compiler's own minimum and its refusal one unit below come from runs of
+`xtask --example effect_v2_admission` against the Amblicit revision named for
+each program (repository `flyingrobots/amblicit`). Since echo#1029 the
+example fails unless the compiler admits the minimum and refuses one step
+and one byte below. CI does not run it, because it needs the pinned compiler
+built, and no raw compiler output is retained. The compiler-side sentences
+below record those runs; they are not re-checked by CI.
+
 Each file is the checked `executable-operation-package.cbor` that the public
 compiler, Amblicit `65dc53624856f58d21404d65d5256779ce403d49`, wrote for the
 unchanged authored source of an existing effect fixture, through the checked
@@ -70,8 +90,9 @@ and `payload-require-empty-source/` (`require input.start <= input.end else
 fx.RangeInverted`, payload schema `Record<>`), with the typed-failure
 configuration.
 
-Under Amblicit `80b52f95` with Echo's `/v3` templates the compiler reports
-these shared-read minimums, and refuses one unit below on either axis:
+Under Amblicit `80b52f95` with Echo's `/v3` templates the compiler reported
+these shared-read minimums, and refused one unit below on either axis, in
+runs of the example (not re-checked by CI):
 read (100, 1631), link (244, 8240), write (176, 6796), typed (140, 2095),
 payload-attempt (145, 2291), payload-require (131, 2227), payload-attempt-two
 (150, 2493), payload-require-empty (126, 2031). Its checked packages for the

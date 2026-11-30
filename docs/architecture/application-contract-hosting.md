@@ -771,9 +771,10 @@ What is pinned, all with the shared-read capability:
 - Exact admission against the public compiler.
   `effect_programs_are_admitted_at_exactly_the_compiler_minimum` (lowerer)
   admits sixteen packages that Amblicit `2b09e4ab` compiled through the
-  checked provider package at exactly its own shared-read minimum (the
-  compiler refuses one unit below, and Echo's packaged lowerer and verifier
-  accept the build at it), and refuses one step or one byte below: node-atom read (100, 1631),
+  checked provider package at exactly its own shared-read minimum (in runs
+  of `xtask --example effect_v2_admission`, which CI does not repeat, the
+  compiler refused one unit below and Echo's packaged lowerer and verifier
+  accepted the build at it), and refuses one step or one byte below: node-atom read (100, 1631),
   outgoing-edge read with `ensure-edge` (244, 8240), five mutations
   (176, 6796), typed failure (140, 2095), `attempt` with `{at}` (145, 2291)
   and `{at, until}` (150, 2493), `require` with `{}` (126, 2031) and `{at}`

@@ -282,6 +282,13 @@ fn main() -> Result<()> {
     ] {
         let built = compile(&arguments, &lawpack, budget, label)?;
         println!("EFFECT_V2_{label} {}", summary(&built));
+        // The minimum is exact only if the compiler admits it and refuses
+        // one unit below on either axis.
+        ensure!(
+            (built.exit_code == 0) == (label == "at-minimum"),
+            "the compiler {} at {label} {budget:?}",
+            if built.exit_code == 0 { "admitted" } else { "refused" }
+        );
     }
     let package = read(
         &arguments

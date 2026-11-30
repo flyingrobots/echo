@@ -2533,7 +2533,7 @@ The ruled order is a sequence of conditions on commits and artifacts. `E` names 
 
     It pins `E` in `AMBLICIT_REVISION` and in the fixture manifest.
 
-3. **The compiler adopts Echo's package third.** The compiler pin task copies the package from `P`, records its provenance, and moves the consumer-witness pin to `P`.
+3. **The compiler adopts Echo's package third.** The compiler pin task copies the package from `P`, records its provenance, and moves the consumer-witness pin to `P`. It merges only when compiler CI is green on its pull request and the consumer witness has passed against `P`, with the result attached. Compiler CI does not run that witness.
 
 `P` must be reachable from Echo's `main`, and no pin on either `main` may name a commit that has not merged.
 
@@ -2547,7 +2547,7 @@ Between steps 1 and 2 the integration is intentionally incomplete. A new compile
 
     A commit reachable only from `design/ambyte-language` does not satisfy requirement 1 unless the owner rules otherwise.
 
-2. **Compiler CI.** Each compiler change in the sequence above must have green compiler CI on its pull request before it merges. This is a procedural requirement, because the compiler's ruleset does not enforce it.
+2. **Compiler CI.** Each compiler change this ruling governs (the emission, the compiler pin task, the oracle reader update and the conversion of the bound refusals) must have green compiler CI on its pull request before it merges. This is a procedural requirement, because the compiler's ruleset does not enforce it.
 3. **The predecessor control.** The predecessor control in Echo's graph-read witness (`scripts/verify-edict-provider-host-v1.sh:107`, `:130-137`; `xtask/examples/graph_read_publication.rs:222-257`) compiles the `node-atom-read` source through the provider at Echo `089c849f`. That provider refuses an intent that carries `semanticBound`: at `089c849f`, `crates/echo-edict-provider-lowerer/src/executable_operation/bounded_read/relation.rs:42-55` lists the permitted fields and calls `require_exact_fields` (`executable_operation.rs:1848`). flyingrobots/echo#1052 must repair the control. The repaired control must still show that:
     - the predecessor provider compiles a program through its own components with the pinned compiler;
     - the closure program is refused for the graph-read reason.
@@ -2562,7 +2562,7 @@ Between steps 1 and 2 the integration is intentionally incomplete. A new compile
     A second CI round may be needed.
 
 5. **The fixture.** flyingrobots/echo#1052 must regenerate the fixture, its manifest and C006 Table 32's vectors with compiler `E`. It must also show generation: the public compiler witness must rebuild the fixture with `E` and compare the result byte for byte with the committed package. Agreement between two revision strings is not generation evidence. The rebuild must be a new path that compiles `node-atom-read` through the current provider. The existing predecessor control uses the old provider and compares nothing with the retained package (`xtask/examples/graph_read_publication.rs:222-257`), so it cannot supply this proof.
-6. **The oracle.** flyingrobots/amblicit#376 keeps its three settling checks (`OAP` "What changes with the format"). Until it merges, the oracle translates its own ten-field copy and cannot read the replacement. No witness that translates the replacement package through the oracle, W9 among them, can run before that reader exists.
+6. **The oracle.** The oracle's reader update follows Echo's replacement: it is made against the replacement package from `P`, after the emission and the replacement have merged. flyingrobots/amblicit#376 keeps its three settling checks (`OAP` "What changes with the format"). Until it merges, the oracle translates its own ten-field copy and cannot read the replacement. No witness that translates the replacement package through the oracle, W9 among them, can run before that reader exists.
 7. **What emission may merge without.** The compiler's emission may merge before any witness through Echo's components passes, provided that:
     - #359 establishes its output contract (requirement 8);
     - the compiler's applicable checks pass;
@@ -2590,7 +2590,11 @@ Between steps 1 and 2 the integration is intentionally incomplete. A new compile
 The replacement moves every test that depends on the ten-field fixture to the eleven-field package, in the same change as the format replacement. The rules:
 
 1. **Derive the inventory mechanically.** Which tests depend on the fixture is derived from the call chain, not from test names. A test depends on the fixture if it reaches `fixture_bytes()`, directly or through a helper. The derivation is repeated at the commit that merges.
-2. **Update every hard-coded encoding.** Every length, digest and byte offset tied to the ten-field bytes must be recomputed. So must every outer map header, which must encode eleven entries; a non-minimal-length vector must encode eleven non-minimally, or it no longer tests non-minimal length.
+2. **Update every hard-coded encoding.** Every length, digest and byte offset tied to the ten-field bytes must be recomputed. So must every outer map header. Each header must match the mutation its vector tests:
+    - the replacement package and every vector that keeps its entry count use `ab` (eleven entries);
+    - a vector that adds an entry, such as the unknown-field and duplicate-key vectors, uses `ac` (twelve entries), so that the refusal comes from the added entry and not from a miscounted map;
+    - the non-minimal-length vector encodes eleven non-minimally, `b8 0b`, or it no longer tests non-minimal length;
+    - the indefinite-length vector keeps `bf` with its closing `ff`.
 3. **Keep every assertion.** Every existing outcome and error-category assertion is kept, with its inputs updated.
 4. **Refuse the old package structurally.** The ten-field package, under its own correct pin, must be refused as `InvalidStructure`, not as `PackageIdentityMismatch`.
 5. **Replace the other fixture-bound artifacts.** In the same change, replace:

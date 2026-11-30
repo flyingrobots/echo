@@ -1,0 +1,26 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0 -->
+<!-- © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots> -->
+
+# Retained Ambyte bounded-read package
+
+This directory pins the single node-atom-read package by full identity, for
+gate G0 of the [one-admission-path design](../../../../../docs/architecture/one-admission-path.md).
+Acceptance tests that depend on the package read it from here.
+
+| File                                  | Contents                                                                                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `executable-operation-package.hex`    | The 10,473 package bytes as hexadecimal, a byte-for-byte copy of `../edict-node-read/single-executable-operation-package.hex`              |
+| `executable-operation-package.sha256` | The SHA-256 of the package bytes                                                                                                           |
+| `MANIFEST.json`                       | Full compiler, Echo and oracle commits, the translator, the package digest, the event inventory and the raw outputs of the standalone runs |
+
+The test `ambyte_node_atom_read_fixture` recomputes the SHA-256 and the
+`echo.operation-package/v1` digest of the bytes and compares them with the
+manifest. It refuses a manifest in which a commit is not 40 hexadecimal
+characters, a digest is not 64, or a number lacks one of the labels actual
+counter, actual dependency, declared ceiling, `U_reference` or compiler bound.
+The compiler bound is recorded as absent, because the compiler does not yet
+emit one.
+
+`U_reference` and the oracle charges use the oracle's labelled test
+coefficients, `a = 7` and `b = 3`. They are not a tariff. The Echo counters
+come from the standalone read evaluator, not from an admitted tick.

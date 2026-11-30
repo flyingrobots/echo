@@ -18,6 +18,14 @@
   null or empty required section. With `trusted_runtime` it reruns the
   standalone evaluator over every recorded row and compares each counter.
   Tests and fixtures only; nothing on the runtime path changes.
+- A proposed validation outcome matrix, as a section of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  (O2, #1038), headed "Proposed; not ruled". It enumerates the 13 outcome and
+  error enums on the Action path at `19e34593` (119 variants) by a stated
+  method, classes each variant as language semantics, host obstruction,
+  invariant failure or infrastructure interruption, and gives its state today
+  and under the adopted design for each program kind, its evidence, its
+  precedence and its replay. Documentation only.
 - The reconciliation of the one-admission-path design with the bridge design
   of #1027, as a section of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

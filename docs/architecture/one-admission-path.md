@@ -800,7 +800,7 @@ _Table 21. Verdicts for flyingrobots/echo#1027 at `3b594d28`: two agree and six 
 
 ### Found, outside this task
 
-The main crates write and decode more than one provenance format: the writer selects `EPRV0001`, `EPRV0002` or `EPRV0003` (`provenance_codec.rs:113-118`), and the decoder accepts all three (`:158-167`). Receipt digests keep formats 2 to 4 (`receipt.rs:189-218`, `:343`). No written exemption covers them under the one-current-version rule; the only exception is flyingrobots/echo#985. This section does not rule on them.
+The main crates write and decode more than one provenance format: the writer selects `EPRV0001`, `EPRV0002` or `EPRV0003` (`provenance_codec.rs:113-118`), and the decoder accepts all three (`:154-162`). Receipt digests keep formats 2 to 4 (`receipt.rs:189-218`, `:343`). No written exemption covers them under the one-current-version rule; the only exception is flyingrobots/echo#985. This section does not rule on them.
 
 ### Decision identifiers
 

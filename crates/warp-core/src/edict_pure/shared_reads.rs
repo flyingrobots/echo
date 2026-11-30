@@ -27,7 +27,7 @@ pub(crate) use value::{from_canonical, to_canonical, Shared};
 
 use super::{
     evaluate::Meter,
-    model::{Expr, Predicate, Program},
+    model::{Expr, Predicate, Program, RuntimeType},
     EvaluationError as Error, EvaluationResult,
 };
 use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
@@ -40,18 +40,11 @@ pub(super) fn run(
     meter: &mut Meter,
 ) -> Result<EvaluationResult, Error> {
     admit(program)?;
-    let input = from_canonical(input, &program.input_type, 0).map_err(|error| {
-        if error == Error::InvalidArtifact {
-            Error::InvalidInput
-        } else {
-            error
-        }
-    })?;
     let mut evaluator = Evaluator {
         helpers: &program.helpers,
         meter,
     };
-    evaluator.boundary(input.full_size()?)?;
+    let input = evaluator.input(input, &program.input_type)?;
     let mut locals = Locals::from([(program.input_id.as_str(), input)]);
     for (coordinate, constraint) in &program.constraints {
         if !evaluator.predicate(constraint, &mut locals, 0)? {
@@ -91,6 +84,28 @@ impl Evaluator<'_, '_> {
             cells: size.cells.checked_mul(2).ok_or(Error::StepBudgetExceeded)?,
             bytes: size.bytes,
         })
+    }
+}
+
+impl<'p> Evaluator<'p, '_> {
+    /// Converts the intent's canonical input to a shared value, admitting
+    /// the boundary charge for its full size before the conversion
+    /// allocates. A malformed input is refused first, as `InvalidInput`.
+    pub(crate) fn input(
+        &mut self,
+        input: &Value,
+        ty: &'p RuntimeType,
+    ) -> Result<Shared<'p>, Error> {
+        let invalid = |error| {
+            if error == Error::InvalidArtifact {
+                Error::InvalidInput
+            } else {
+                error
+            }
+        };
+        let size = value::canonical_size(input, ty, 0).map_err(invalid)?;
+        self.boundary(size)?;
+        from_canonical(input, ty, 0).map_err(invalid)
     }
 }
 

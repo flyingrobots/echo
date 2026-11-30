@@ -481,6 +481,10 @@
 
 ### Fixed
 
+- Under the shared-read schedule warp-core admits the intent input's
+  boundary charge before it converts the input to shared values, so an
+  input over a tighter host budget is refused before it is copied. It was
+  converted first and charged after (#1001). The charge is unchanged.
 - Under the shared-read schedule the provider lowerer and verifier refuse a
   module that imports a pure helper, whether or not it calls it, as warp-core
   already refused it (echo#1016). They refused such a module only when a call

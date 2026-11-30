@@ -129,18 +129,11 @@ pub(super) fn run_body(
 ) -> Result<Evaluation, EffectFrameError> {
     // The intent boundary converts and validates the input at full size, as
     // a pure shared-read program's does: two steps per cell and its bytes.
-    let shared = from_canonical(&input, &program.input, 0).map_err(|e| {
-        if e == Error::InvalidArtifact {
-            Error::InvalidInput
-        } else {
-            e
-        }
-    })?;
-    Evaluator {
+    let shared = Evaluator {
         helpers: &program.helpers,
         meter: &mut *meter,
     }
-    .boundary(shared.full_size()?)?;
+    .input(&input, &program.input)?;
     let mut run = Run {
         locals: Locals::from([("arg.0", shared)]),
         mutations: Vec::new(),

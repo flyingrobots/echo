@@ -412,9 +412,8 @@ impl<'p> Evaluator<'p, '_> {
             // A constructor builds a new Option, charged in full
             // (amblicit#340); its payload is shared.
             (OptionOperation::Some, [item]) => {
-                let result = Shared::Present(Rc::new(item.clone()));
-                self.build(result.full_size()?)?;
-                Ok(result)
+                self.build(CELL.plus(item.full_size()?)?)?;
+                Ok(Shared::Present(Rc::new(item.clone())))
             }
             (OptionOperation::None, []) => {
                 self.build(Shared::Absent.full_size()?)?;

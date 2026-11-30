@@ -284,6 +284,67 @@ pub(crate) fn from_canonical<'p>(
     }
 }
 
+/// The `full_size` of the shared value `from_canonical` would build from
+/// `value`, computed without building it, and refusing exactly what that
+/// conversion refuses. The intent boundary admits this size before the
+/// conversion allocates anything.
+pub(crate) fn canonical_size(value: &Value, ty: &RuntimeType, depth: usize) -> Result<Size, Error> {
+    if depth > super::super::model::MAX_DEPTH {
+        return Err(Error::UnsupportedProgram);
+    }
+    match (value, ty.representation()) {
+        (Value::Bool(_), RuntimeType::Bool) | (Value::Null, RuntimeType::Option(_)) => Ok(CELL),
+        (Value::Integer(value), RuntimeType::Unsigned(max))
+            if *value >= 0 && *value <= i128::from(*max) =>
+        {
+            Ok(CELL)
+        }
+        (Value::Bytes(bytes), RuntimeType::Bytes { min, max })
+            if (*min..=*max).contains(&length(bytes.len())?) =>
+        {
+            CELL.plus(Size {
+                cells: 0,
+                bytes: length(bytes.len())?,
+            })
+        }
+        (Value::Array(items), RuntimeType::Option(item)) => match items.as_slice() {
+            [value] => CELL.plus(canonical_size(value, item, depth + 1)?),
+            _ => Err(Error::InvalidArtifact),
+        },
+        (Value::Array(items), RuntimeType::List { item, max }) if length(items.len())? <= *max => {
+            let item = item.as_deref().ok_or(Error::InvalidArtifact)?;
+            items.iter().try_fold(CELL, |total, value| {
+                total.plus(canonical_size(value, item, depth + 1)?)
+            })
+        }
+        (Value::Map(entries), RuntimeType::Record(types)) if entries.len() == types.len() => {
+            types.iter().try_fold(CELL, |total, (name, ty)| {
+                let value = super::super::values::field(value, name)?;
+                total
+                    .plus(canonical_size(value, ty, depth + 1)?)?
+                    .field(name)
+            })
+        }
+        (Value::Map(_), RuntimeType::Variant { identity, cases }) => {
+            let case = super::super::values::text_field(value, "case")?;
+            if super::super::values::text_field(value, "type")? != identity {
+                return Err(Error::InvalidArtifact);
+            }
+            let (case, payload_type) = cases.get_key_value(case).ok_or(Error::InvalidArtifact)?;
+            let payload = if let Some(ty) = payload_type {
+                super::super::values::exact_fields(value, &["type", "case", "payload"])?;
+                let payload = super::super::values::field(value, "payload")?;
+                canonical_size(payload, ty, depth + 1)?
+            } else {
+                super::super::values::exact_fields(value, &["type", "case"])?;
+                CELL
+            };
+            Size::variant(payload, identity, case)
+        }
+        _ => Err(Error::InvalidArtifact),
+    }
+}
+
 /// Validates a result against its type while materializing it canonically.
 pub(crate) fn to_canonical(
     value: &Shared<'_>,
@@ -435,5 +496,110 @@ mod charge_tests {
             );
             assert_eq!(value.charge_canonical(&mut shared, 0), Err(refusal));
         }
+    }
+
+    /// A canonical input of every shape, and its type.
+    fn input() -> (
+        echo_edict_canonical::CanonicalValueV1,
+        crate::edict_pure::model::RuntimeType,
+    ) {
+        use crate::edict_pure::model::RuntimeType as T;
+        use echo_edict_canonical::CanonicalValueV1 as V;
+        use std::collections::BTreeMap;
+        let text = |value: &str| V::Text(value.into());
+        let ty = T::Record(vec![
+            (
+                "items".into(),
+                T::List {
+                    item: Some(Box::new(T::Bytes { min: 0, max: 64 })),
+                    max: 4,
+                },
+            ),
+            ("count".into(), T::Unsigned(255)),
+            ("flag".into(), T::Bool),
+            ("maybe".into(), T::Option(Box::new(T::Unsigned(9)))),
+            (
+                "choice".into(),
+                T::Variant {
+                    identity: "pkg@1.Choice".into(),
+                    cases: BTreeMap::from([
+                        ("some".into(), Some(T::Bytes { min: 0, max: 8 })),
+                        ("none".into(), None),
+                    ]),
+                },
+            ),
+        ]);
+        let value = V::Map(vec![
+            (text("flag"), V::Bool(true)),
+            (text("count"), V::Integer(7)),
+            (
+                text("items"),
+                V::Array(vec![V::Bytes(vec![1; 40]), V::Bytes(vec![])]),
+            ),
+            (text("maybe"), V::Array(vec![V::Integer(3)])),
+            (
+                text("choice"),
+                V::Map(vec![
+                    (text("type"), text("pkg@1.Choice")),
+                    (text("case"), text("some")),
+                    (text("payload"), V::Bytes(vec![2; 5])),
+                ]),
+            ),
+        ]);
+        (value, ty)
+    }
+
+    #[test]
+    fn canonical_size_equals_the_size_of_the_converted_value() {
+        let (value, ty) = input();
+        let converted = super::from_canonical(&value, &ty, 0).unwrap();
+        assert_eq!(
+            super::canonical_size(&value, &ty, 0).unwrap(),
+            converted.full_size().unwrap()
+        );
+    }
+
+    /// One byte or one step under the input's boundary charge refuses the
+    /// input as over budget. This pins the outcome only: the refusal
+    /// precedes the conversion's allocations, which only a counting
+    /// allocator could observe.
+    #[test]
+    fn an_input_over_the_boundary_budget_is_refused_before_conversion() {
+        use crate::edict_pure::shared_reads::Evaluator;
+        use std::collections::BTreeMap;
+        let (value, ty) = input();
+        let size = super::canonical_size(&value, &ty, 0).unwrap();
+        let (steps, bytes) = (size.cells * 2, size.bytes);
+        let helpers = BTreeMap::new();
+        for (limits, refusal) in [
+            (
+                EvaluationLimits {
+                    max_steps: steps - 1,
+                    ..LIMITS
+                },
+                EvaluationError::StepBudgetExceeded,
+            ),
+            (
+                EvaluationLimits {
+                    max_allocated_bytes: bytes - 1,
+                    ..LIMITS
+                },
+                EvaluationError::AllocationBudgetExceeded,
+            ),
+        ] {
+            let mut meter = Meter::new(limits);
+            let mut evaluator = Evaluator {
+                helpers: &helpers,
+                meter: &mut meter,
+            };
+            assert_eq!(evaluator.input(&value, &ty).err(), Some(refusal));
+        }
+        let mut meter = Meter::new(LIMITS);
+        let mut evaluator = Evaluator {
+            helpers: &helpers,
+            meter: &mut meter,
+        };
+        assert!(evaluator.input(&value, &ty).is_ok());
+        assert_eq!(meter.usage(), (steps, bytes));
     }
 }

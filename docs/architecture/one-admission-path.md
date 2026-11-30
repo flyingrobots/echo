@@ -2489,66 +2489,112 @@ The work is not free: the grant structure, the paired installer, the worldline p
 
 ## Format transition: merge order and interim pins
 
-**Proposed; not ruled.** This section is a draft for flyingrobots/echo#1076. It changes nothing in ruling C008. It proposes the order in which the two repositories merge the `semantic_bound` format replacement that C008 requires, and what each repository pins until the other side has merged. Code locators name Echo `24f491f6`, the Ambyte compiler's `main` at `2b09e4ab` and the compiler's design branch at `f04228df`.
+**Proposed; not ruled.** This section is a draft for flyingrobots/echo#1076. It changes nothing in ruling C008. It proposes the order in which the two repositories merge the `semantic_bound` format replacement that C008 requires, and what each repository pins until the other side has merged.
+
+Code locators name Echo `24f491f6`, the Ambyte compiler's `main` at `2b09e4ab` and the compiler's design branch at `f04228df`. Locators prefixed "compiler" are in the compiler repository.
 
 ### How each repository pins the other today
 
-- **Echo pins the compiler.** The public compiler witness in Echo's required check "Edict provider host contract (Rust 1.96)" (`.github/workflows/ci.yml:311-330`) installs the compiler from `AMBLICIT_REVISION` = `7dbcbc23` (`scripts/verify-edict-provider-host-v1.sh:105-118`). It then compiles authored sources through Echo's own checked provider package `schemas/edict-provider/package/v1` (for example `:130-137`). The commit `7dbcbc23` is on the compiler's `main`. The retained fixture names a different producer, compiler commit `2405a550` (`crates/warp-core/tests/fixtures/ambyte-node-atom-read/MANIFEST.json:20-23`). No check in Echo regenerates that fixture from a compiler (`git grep -n regenerates_identically` finds nothing).
-- **The compiler pins Echo, outside its CI.** The compiler's CI runs format, lint, the workspace tests and its own guest-component inventory (compiler `.github/workflows/ci.yml:37-44`). It reads no Echo provider package. Its Echo inputs are a provider envelope with placeholder digests, which is described as not an Echo semantics fixture (compiler `fixtures/providers/echo-generated/provider-manifest.json:6`; `docs/design/provider-artifact-pipeline-alpha.md:196-200`), and a copy of Echo's target profile from Echo `5413f553` (compiler `fixtures/providers/echo-target-profile/README.md:3-15`). The manual Docker consumer witness fetches Echo's package at `49e9efb6` (compiler `scripts/consumer-witnesses/jedit-state-read.Dockerfile:10-13`). No workflow runs that witness (`git grep consumer-witness -- .github` at `2b09e4ab` finds nothing).
-- **Ambyte work merges into the compiler's design branch.** The oracle exists only on `design/ambyte-language`. That branch reaches `main` through flyingrobots/amblicit#371, which is open. Each repository's ruleset protects only its default branch. Both repositories allow merge commits only and delete a branch when it merges (repository settings and rulesets, read through the GitHub API on 2026-11-30).
+- **Echo pins the compiler.**
+    - The public compiler witness runs in Echo's required check "Edict provider host contract (Rust 1.96)" (`.github/workflows/ci.yml:311-330`). It installs the compiler from `AMBLICIT_REVISION` = `7dbcbc23` (`scripts/verify-edict-provider-host-v1.sh:105-118`) and compiles authored sources through Echo's own checked provider package.
+    - `7dbcbc23` is on the compiler's `main`.
+    - The retained fixture names a different producer, compiler `2405a550` (`crates/warp-core/tests/fixtures/ambyte-node-atom-read/MANIFEST.json:20-23`). No check in Echo regenerates it.
+- **Echo's target IR schema is generated from the compiler's ABI.**
+    - Echo's contract pack begins "Generated from Edict-owned ABI fragments. DO NOT EDIT." (`crates/echo-wesley-gen/assets/v1/edict-provider/contracts/v1/edict-provider-contracts.cddl:1-3`).
+    - Its SHA-256 equals the compiler's frozen pack `fixtures/provider-contracts/typed-failures-v1/edict-provider-contracts.cddl` (`shasum -a 256`: `ed60e6ad…` for both).
+    - The compiler assembles its packs from `docs/abi/edict-target-ir.cddl` and other fragments (compiler `xtask/src/provider_contract_pack.rs:10-60`). The fragment defines `target-ir-intent-common` at compiler `docs/abi/edict-target-ir.cddl:168-175`.
+- **The compiler pins Echo outside its CI.**
+    - The compiler's CI reads no Echo provider package (compiler `.github/workflows/ci.yml:16-96`).
+    - `fixtures/providers/echo-generated/provider-manifest.json` is a provider-envelope fixture with placeholder digests. Its tests "do not load providers, execute lowerers, validate runtime-specific semantics" (compiler `crates/amblicit-syntax/tests/provider.rs:1-15`).
+    - The compiler copies Echo's target profile from Echo `5413f553` (compiler `fixtures/providers/echo-target-profile/README.md:3-15`).
+    - The manual Docker consumer witness fetches Echo's package at `49e9efb6` (compiler `scripts/consumer-witnesses/jedit-state-read.Dockerfile:10-13`).
+- **Ambyte work merges into the compiler's unprotected design branch.** For example, flyingrobots/amblicit#384, which implements #378, has base `design/ambyte-language`. That branch reaches `main` through flyingrobots/amblicit#371, which closes #364. Each repository's ruleset protects only its default branch. The compiler's ruleset requires no status checks. Both repositories merge by merge commit only.
 
 ### The order
 
-The compiler's emission merges first, Echo's replacement second, and the compiler's adoption of Echo's replacement package third. Each step names the commit it pins, and every pin names a commit that has already merged on the other side.
+The compiler's emission merges first, Echo's replacement second, and the compiler's adoption of Echo's package third.
 
-| Step | Change                                                                                                                                                                      | Echo `main` pins                                                  | Compiler pins                                         | Gates that must pass                                                        |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------- |
-| 0    | Today                                                                                                                                                                       | compiler `7dbcbc23`                                               | Echo `49e9efb6` (Docker), `5413f553` (target profile) | All, unchanged                                                              |
-| 1    | flyingrobots/amblicit#378: the compiler computes `U`; outputs unchanged                                                                                                     | unchanged                                                         | unchanged                                             | Compiler `rust` job                                                         |
-| 2    | flyingrobots/amblicit#359: the compiler emits `semanticBound`; the compiler's target IR goldens change with it                                                              | unchanged; `7dbcbc23` emits no field                              | unchanged                                             | Compiler `rust` job                                                         |
-| 3    | flyingrobots/echo#1052: schema, lowerer, verifier, both decoders, provider components and the fixture replaced together; fixture regenerated from step 2's merge commit `E` | `AMBLICIT_REVISION` = `E`; fixture manifest compiler commit = `E` | unchanged                                             | All Echo required checks, including the public compiler witness against `E` |
-| 4    | The compiler's pin task: adopts Echo's package from step 3's merge commit                                                                                                   | `E`                                                               | Echo step 3 merge commit                              | Compiler `rust` job; the consumer witness, run by hand                      |
-| 5    | flyingrobots/amblicit#376 and #379                                                                                                                                          | `E`                                                               | as step 4                                             | Compiler `rust` job                                                         |
+Between the first and second merges, the integration is intentionally incomplete:
 
-_Table 64. Merge order. "Pins" is the commit named in the file that the witness reads. `E` is to be computed by flyingrobots/amblicit#359, and step 3's merge commit by flyingrobots/echo#1052._
+- the compiler's emission is not accepted by Echo's published provider;
+- the manual consumer witness at Echo `49e9efb6` is expected to fail with the emitting compiler;
+- every witness that runs pins a compatible counterpart.
+
+No compatibility reader may close this interval.
+
+| Step | Change                                                                           | Echo pins  | Compiler pins                                         | Checks that must be green before the merge                                            |
+| ---- | -------------------------------------------------------------------------------- | ---------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| 0    | Today                                                                            | `7dbcbc23` | Echo `49e9efb6` (Docker), `5413f553` (target profile) | none                                                                                  |
+| 1    | flyingrobots/amblicit#378                                                        | unchanged  | unchanged                                             | compiler CI on the pull request                                                       |
+| 2    | flyingrobots/amblicit#359: emission, compiler ABI fragment and contract pack     | unchanged  | unchanged                                             | compiler CI on the pull request                                                       |
+| 3    | flyingrobots/echo#1052, which needs `E` on the compiler's `main` (requirement 1) | `E`        | unchanged                                             | Echo's required checks, including the repaired public witness with `E`; final-head G4 |
+| 4    | Compiler pin task                                                                | `E`        | Echo step 3 merge commit `P`                          | compiler CI; the consumer witness, run by hand                                        |
+| 5    | flyingrobots/amblicit#376 (may start right after step 3); #379 after step 4      | `E`        | `P`                                                   | compiler CI                                                                           |
+
+_Table 64. Merge order. `E` (#359's merge commit) is to be computed by flyingrobots/amblicit#359, and `P` by flyingrobots/echo#1052._
 
 **Requirements.**
 
-1. Echo's replacement must not merge before the compiler's emission has merged. Its compiler pin and the fixture manifest's compiler commit must both name the same commit `E`. `E` must be reachable from the branch into which flyingrobots/amblicit#359 merged.
-2. The compiler must not take an Echo package from an unmerged Echo branch onto a branch that it merges.
-3. The two `main` branches are not compatible for a bounded-read build between steps 2 and 3. The compiler's `main` emits a field that Echo's `main` schema does not define. No order can avoid this window, because the two repositories cannot merge at the same time. No required check builds that pair, and no compatibility reader may close the window.
-4. flyingrobots/echo#1052 performs the component promotion. It must attach the following evidence from its final head:
-    - the `det-gates` G4 run, in which candidate 1 equals candidate 2 for both components and the committed bytes equal both candidates (`.github/workflows/det-gates.yml:335-358`);
-    - the two digests that this run prints;
-    - proof that the lowerer and verifier digests in `provider-manifest.echo.json` equal the SHA-256 of the committed bytes. Today these are `165b41a8…` and `6872448b…` (`provider-manifest.echo.json:86-96`, `:196-206`; `shasum -a 256` of the committed components).
+1. **Where `E` must be.** flyingrobots/echo#1052 must not merge until both of the following hold:
+    - `git merge-base --is-ancestor E origin/main` succeeds in the compiler repository;
+    - `AMBLICIT_REVISION` and the fixture manifest's compiler commit both name `E`.
 
-    G4 is not a required check (Echo ruleset). The evidence is therefore attached explicitly.
+    A commit reachable only from `design/ambyte-language` does not satisfy requirement 1 unless the owner rules otherwise.
 
-5. flyingrobots/echo#1052 must show that the public compiler witness passes when it builds through the current package with `E`. The witness's predecessor control compiles the `node-atom-read` source through the old provider at `089c849f` (`scripts/verify-edict-provider-host-v1.sh:107`, `:130-137`; `xtask/examples/graph_read_publication.rs:222-257`). If that old lowerer refuses the new field, the same change replaces the control with a program whose intent carries no `semanticBound`. Whether the old lowerer refuses the field is not traced.
-6. flyingrobots/amblicit#376 reads the replacement package from Echo's step 3 merge commit. Until #376 merges, the oracle keeps translating its own copy of the ten-field package (compiler `crates/ambyte-oracle/src/tests/fixtures/node-atom-read/`). The oracle cannot read Echo's replacement fixture in that interval. Only the W9 conformance witness needs it to.
+2. **Compiler CI.** Each compiler merge in Table 64 must have green compiler CI on its pull request before it merges. This is a procedural requirement, because the compiler's ruleset does not enforce it.
+3. **The predecessor control.** The predecessor control in Echo's graph-read witness (`scripts/verify-edict-provider-host-v1.sh:107`, `:130-137`; `xtask/examples/graph_read_publication.rs:222-257`) compiles the `node-atom-read` source through the provider at Echo `089c849f`. That provider refuses an intent that carries `semanticBound`: at `089c849f`, `crates/echo-edict-provider-lowerer/src/executable_operation/bounded_read/relation.rs:42-55` lists the permitted fields and calls `require_exact_fields` (`executable_operation.rs:1848`). flyingrobots/echo#1052 must repair the control. The repaired control must still show that:
+    - the predecessor provider compiles a program through its own components with the pinned compiler;
+    - the closure program is refused for the graph-read reason.
 
-### What the replacement removes from flyingrobots/echo#1045
+    Deleting the control, or accepting any failure, is not a repair.
 
-flyingrobots/echo#1045 installs the ten-field package. In the same change as the replacement, flyingrobots/echo#1052 must replace the following:
+4. **Component promotion.** flyingrobots/echo#1052 performs it. The evidence must come from its final source and package state:
+    - a successful G4 comparison of both components, with candidates equal to each other and to the committed bytes (`.github/workflows/det-gates.yml:335-358`);
+    - provider-manifest digests equal to the SHA-256 of the committed components;
+    - green required component and package-current checks.
 
-- the ten-entry `PACKAGE_FIELDS` of the read arm's decoder;
-- the installation tests that read the retained fixture (`retained_bounded_read_package_installs`, `bounded_read_decode_vectors`, `edited_vector_under_the_fixture_pin_is_an_identity_mismatch`, and every other test that builds from `fixture_bytes`);
-- the fixture's manifest test (`crates/warp-core/tests/ambyte_node_atom_read_fixture.rs`);
-- the lowerer's captured `node-atom-read` target IR (`crates/echo-edict-provider-lowerer/tests/fixtures/node-atom-read/06-target-ir.hex`, read at `crates/warp-core/tests/edict_effect_package_tests.rs:473`).
+    A second CI round may be needed.
 
-The test names are from flyingrobots/echo#1090 at `1453d043`. The list must be checked against #1045's merged form.
+5. **The fixture.** flyingrobots/echo#1052 must regenerate the fixture, its manifest and C006 Table 32's vectors with compiler `E`. It must also show generation: the public compiler witness must rebuild the fixture with `E` and compare the result byte for byte with the committed package. Agreement between two revision strings is not generation evidence.
+6. **The oracle.** flyingrobots/amblicit#376 keeps its three settling checks (`OAP` "What changes with the format"). Until it merges, the oracle translates its own ten-field copy and cannot read the replacement. Every consumer that translates the replacement, W9 among them, waits for #376.
+7. **What emission may merge without.** The compiler's emission may merge before any witness through Echo's components passes, provided that:
+    - #359 establishes its output contract (requirement 8);
+    - the compiler's applicable checks pass;
+    - #1052 cannot merge without the end-to-end witness of requirements 3 and 5.
 
-| Task                                                    | Blocked by, after this ruling                                                                     |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| flyingrobots/amblicit#359                               | flyingrobots/amblicit#378, flyingrobots/echo#1076                                                 |
-| flyingrobots/echo#1052                                  | flyingrobots/echo#1075, flyingrobots/echo#1045, flyingrobots/amblicit#359, flyingrobots/echo#1076 |
-| Compiler pin task (flyingrobots/echo#1086, transferred) | flyingrobots/echo#1052                                                                            |
-| flyingrobots/amblicit#376                               | flyingrobots/amblicit#359, flyingrobots/echo#1052                                                 |
-| flyingrobots/amblicit#379                               | the compiler pin task                                                                             |
+    This sequences the evidence; it does not waive it.
 
-_Table 65. Prerequisite edges under this order. The graph has no cycle._
+8. **#359's output contract.** flyingrobots/amblicit#359 must:
+    - add `? semanticBound` to `target-ir-intent-common` in the compiler's ABI fragment;
+    - regenerate the current contract pack and its manifest;
+    - update the target IR encoder and decoder (compiler `crates/amblicit-syntax/src/canonical.rs:862-875`, `:1336-1350`, `target_ir.rs:523`);
+    - update the canonical target IR goldens and schema-registry tests that its emission affects.
 
-**Not ruled, for the owner:** whether Echo's `main` may pin `E` while `E` is reachable only from the compiler's unprotected design branch, or must wait until flyingrobots/amblicit#371 brings it to the compiler's `main`.
+    Its tests must assert the complete emitted value (`tariff` = `"ambyte-tariff/2"`, unsigned `units` = 1,048,584), refusal through `InvalidBound`, and the absence of the field in other intent kinds. Echo's replacement must take its schema text from that regenerated pack at `E`, not from a hand edit.
+
+### What the replacement changes in flyingrobots/echo#1045's tests
+
+At flyingrobots/echo#1090's head `9b2632e1`, `bounded_read_installation_tests.rs` has 35 tests (`grep -c '#\[test\]'`) and the read-arm decoder has a ten-entry `PACKAGE_FIELDS` (`bounded_read.rs:16`).
+
+flyingrobots/echo#1052 must make the following changes in one change:
+
+- move every test that calls `fixture_bytes` to the replacement package;
+- recompute the constants and byte offsets that are tied to the ten-field bytes: `ACCEPTED`, the Table 32 rows, and the offsets in `edit` calls;
+- keep each assertion's expected kind, code and outcome.
+
+A new vector, the ten-field package under its own correct pin, must be refused as `InvalidStructure`, not as `PackageIdentityMismatch`. This inventory must be checked again against #1045 as merged.
+
+| Task                                                    | Blocked by                                                                                                                   |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| flyingrobots/amblicit#359                               | flyingrobots/amblicit#378, flyingrobots/echo#1076                                                                            |
+| flyingrobots/echo#1052                                  | flyingrobots/echo#1075, flyingrobots/echo#1045, flyingrobots/amblicit#359, flyingrobots/amblicit#364, flyingrobots/echo#1076 |
+| Compiler pin task (flyingrobots/echo#1086, transferred) | flyingrobots/echo#1052                                                                                                       |
+| flyingrobots/amblicit#376                               | flyingrobots/amblicit#359, flyingrobots/echo#1052                                                                            |
+| flyingrobots/amblicit#379                               | the compiler pin task                                                                                                        |
+
+_Table 65. Prerequisite edges under the default. If the owner permits a design-branch pin, flyingrobots/amblicit#364 leaves #1052's list. The graph has no cycle._
+
+**Not ruled, for the owner:** whether Echo's required check may pin a compiler commit that is reachable only from `design/ambyte-language`.
 
 ## Appendix A. Editorial changes
 

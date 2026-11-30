@@ -23,6 +23,9 @@
   (host-lowered) ceilings, and the admission contract check runs on it; the
   package keeps its declared values and exact bytes, and a bounded-read
   package whose fields differ from its exact bytes refuses to serialize.
+  Package admission refuses a policy whose maximum allows no step
+  (`BudgetExceedsPolicy`), as recovery's policy decoder does, so every
+  admitted installation recovers.
 - Ruling C009 (#1077): how a bounded read's grant represents the read
   capability and an authorized read aperture, as the section "The bounded-read
   grant: read capability and authorized aperture" of

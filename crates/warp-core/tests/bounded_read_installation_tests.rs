@@ -21,7 +21,7 @@ use warp_core::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBudgetV1, EchoOperationInvocationAdmissionErrorKind,
     EchoOperationInvocationAdmissionPolicy, EffectPackageHost, EngineBuilder, GraphStore,
-    NodeRecord, SchedulerKind, WorldlineRuntime,
+    InstalledEchoOperation, NodeRecord, SchedulerKind, TrustedRuntimeHost, WorldlineRuntime,
 };
 
 const PACKAGE_HEX: &str =
@@ -851,83 +851,277 @@ fn package_rebuilt_with_other_fields_does_not_publish() {
     );
 }
 
+/// Installs `bytes` under `policy` through the in-memory public host, then
+/// recovers the installation from its retained bytes.
+fn install_in_memory(
+    bytes: Vec<u8>,
+    policy: &EchoOperationAdmissionPolicy,
+) -> Result<InstalledEchoOperation, String> {
+    let admitted = host()
+        .admit_echo_operation_package(policy, bytes)
+        .map_err(|error| refusal_label(&error))?;
+    host()
+        .install_admitted_echo_operation_package(admitted)
+        .map_err(|error| format!("install: {error}"))
+}
+
+/// The same through the runtime-owner host with its in-memory WAL, which
+/// revalidates the retained installation before it appends it.
+fn install_with_wal(
+    bytes: Vec<u8>,
+    policy: &EchoOperationAdmissionPolicy,
+) -> Result<InstalledEchoOperation, String> {
+    let mut graph = GraphStore::default();
+    let root = make_node_id("root");
+    graph.insert_node(
+        root,
+        NodeRecord {
+            ty: make_type_id("world"),
+        },
+    );
+    let mut owner = TrustedRuntimeHost::new(
+        WorldlineRuntime::new(),
+        EngineBuilder::new(graph, root).build(),
+    )
+    .expect("the runtime owner initializes");
+    owner
+        .enable_in_memory_runtime_wal()
+        .expect("the in-memory WAL opens");
+    let admitted = owner
+        .admit_echo_operation_package(policy, bytes)
+        .map_err(|error| refusal_label(&error))?;
+    owner
+        .install_admitted_echo_operation_package(admitted)
+        .map_err(|error| format!("install: {error}"))
+}
+
+fn refusal_label(error: &warp_core::EchoOperationAdmissionError) -> String {
+    match error.artifact() {
+        Some(artifact) => format!("{:?}", artifact.kind()),
+        None => format!("{:?}", error.kind()),
+    }
+}
+
 #[test]
-fn mutated_packages_install_lowered_or_refuse_by_category() {
+fn zero_step_policy_is_refused_at_admission() {
+    // Host steps 0 and a policy maximum of `{0, 500, 0}`: the effective
+    // budget `{0, 500, 0}` fits componentwise, but the retained policy
+    // decoder refuses a zero-step maximum.
+    let bytes = fixture_bytes();
+    let pinned = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&bytes).as_hash(),
+        COORDINATE,
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        EchoOperationBudgetV1::new(0, 500, 0),
+    )
+    .with_bounded_read_host_policy(EchoOperationBoundedReadHostPolicyV1::new(
+        [hash32(FIXTURE_TARGET)],
+        EchoOperationBoundedReadCeilingsV1::new(0, 200, 300, 4, 500),
+    ));
+    let result = host().admit_echo_operation_package(&pinned, bytes);
+    if let Ok(admitted) = &result {
+        let installed = host()
+            .install_admitted_echo_operation_package(admitted.clone())
+            .expect("the admitted package installs");
+        let recovered =
+            InstalledEchoOperation::from_retained_bytes(&installed.retained_bytes().unwrap());
+        panic!("admitted an installation; recovering it gives {recovered:?}");
+    }
+    assert_eq!(
+        result.expect_err("refused").kind(),
+        EchoOperationAdmissionErrorKind::BudgetExceedsPolicy
+    );
+}
+
+#[test]
+fn admitted_installations_recover_and_both_hosts_agree() {
     use proptest::prelude::*;
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
     // Pinned seed and no persistence file, as `proptest_seed_pinning.rs`
     // shows. The runner is built from `SEED` directly, so the environment
     // cannot change the corpus: edit `SEED` to exercise another one.
     const SEED: [u8; 32] = [0x45; 32];
+    const CASES: u32 = 256;
     let config = Config {
-        cases: 64,
+        cases: CASES,
         failure_persistence: None,
         ..Config::default()
     };
     let mut runner =
         TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &SEED));
     let fixture = fixture_bytes();
-    let edits = prop::collection::vec((0..fixture.len(), any::<u8>()), 1..=3);
+    // Boundary values around each declared value of the fixture (0, 1, one
+    // below, the value, one above, the maximum).
+    let around = |declared: u64| {
+        prop::sample::select(vec![0, 1, declared - 1, declared, declared + 1, u64::MAX])
+    };
+    let host_ceilings = (
+        around(DECLARED.steps()),
+        around(DECLARED.allocated_bytes()),
+        around(DECLARED.output_bytes()),
+        around(DECLARED.reads()),
+        around(DECLARED.read_bytes()),
+    );
+    let maximum = (
+        around(DECLARED.steps()),
+        around(DECLARED.read_bytes()),
+        prop::sample::select(vec![0_u64, 1, u64::MAX]),
+    );
+    // Half the cases keep the package unedited, so policy boundaries are reached.
+    let edits = prop::collection::vec((0..fixture.len(), any::<u8>()), 0..=1);
     let outcomes = std::cell::RefCell::new(std::collections::BTreeMap::<String, u32>::new());
     runner
-        .run(&edits, |edits| {
-            let mut vector = fixture.clone();
-            for (offset, byte) in &edits {
-                vector[*offset] = *byte;
-            }
-            // Each vector under its own pin, so a refusal is structural.
-            let pinned = lowered_policy(&vector, EchoOperationBudgetV1::new(u64::MAX, u64::MAX, 0));
-            match host().admit_echo_operation_package(&pinned, vector) {
-                Ok(admitted) => {
-                    let installed = host()
-                        .install_admitted_echo_operation_package(admitted)
-                        .expect("an admitted package installs");
-                    let ceilings = installed.program().as_bounded_read().unwrap().ceilings();
-                    // Every declared value of the fixture is above the host's,
-                    // except that an edit may lower the projection's output.
-                    prop_assert_eq!(ceilings.steps(), 100);
-                    prop_assert_eq!(ceilings.allocated_bytes(), 200);
-                    prop_assert!(ceilings.output_bytes() <= 300);
-                    prop_assert_eq!(ceilings.reads(), 4);
-                    prop_assert_eq!(ceilings.read_bytes(), 500);
-                    prop_assert_eq!(
-                        installed.budget_ceiling(),
-                        EchoOperationBudgetV1::new(100, 500, 0)
-                    );
-                    *outcomes
-                        .borrow_mut()
-                        .entry("installed".to_owned())
-                        .or_default() += 1;
+        .run(
+            &(edits, host_ceilings, maximum),
+            |(edits, ceilings, maximum)| {
+                let mut vector = fixture.clone();
+                for (offset, byte) in &edits {
+                    vector[*offset] = *byte;
                 }
-                Err(error) => {
-                    let category = if let Some(artifact) = error.artifact() {
-                        prop_assert!(
-                            matches!(
-                                artifact.kind(),
-                                EchoOperationArtifactErrorKindV1::MalformedCanonicalBytes
-                                    | EchoOperationArtifactErrorKindV1::NonCanonical
-                                    | EchoOperationArtifactErrorKindV1::InvalidStructure
-                                    | EchoOperationArtifactErrorKindV1::UnsupportedProgram
-                                    | EchoOperationArtifactErrorKindV1::UnsupportedTargetProfile
-                            ),
-                            "unexpected artifact refusal {:?}",
-                            artifact
+                let host_ceilings = EchoOperationBoundedReadCeilingsV1::new(
+                    ceilings.0, ceilings.1, ceilings.2, ceilings.3, ceilings.4,
+                );
+                let pinned = EchoOperationAdmissionPolicy::exact(
+                    echo_operation_package_id_v1(&vector).as_hash(),
+                    COORDINATE,
+                    profile_digest("echo.operation.authority.explicit-read-view/v1"),
+                    EchoOperationBudgetV1::new(maximum.0, maximum.1, maximum.2),
+                )
+                .with_bounded_read_host_policy(
+                    EchoOperationBoundedReadHostPolicyV1::new(
+                        [hash32(FIXTURE_TARGET)],
+                        host_ceilings,
+                    ),
+                );
+                let in_memory = install_in_memory(vector.clone(), &pinned);
+                let with_wal = install_with_wal(vector, &pinned);
+                // Both hosts give the same answer for the same inputs.
+                prop_assert_eq!(&in_memory, &with_wal);
+                match in_memory {
+                    Ok(installed) => {
+                        // Every admitted installation reproduces through retention.
+                        let recovered = InstalledEchoOperation::from_retained_bytes(
+                            &installed.retained_bytes().unwrap(),
                         );
-                        format!("{:?}", artifact.kind())
-                    } else {
+                        prop_assert_eq!(recovered.as_ref(), Ok(&installed));
+                        let effective = installed.program().as_bounded_read().unwrap().ceilings();
                         prop_assert_eq!(
-                            error.kind(),
-                            EchoOperationAdmissionErrorKind::OperationCoordinateMismatch
+                            installed.budget_ceiling(),
+                            EchoOperationBudgetV1::new(
+                                effective.steps(),
+                                effective.read_bytes(),
+                                0
+                            )
                         );
-                        format!("{:?}", error.kind())
-                    };
-                    *outcomes.borrow_mut().entry(category).or_default() += 1;
+                        if edits.is_empty() {
+                            // Rule 6: each ceiling is the minimum of host and package.
+                            prop_assert_eq!(
+                                effective,
+                                EchoOperationBoundedReadCeilingsV1::new(
+                                    host_ceilings.steps().min(DECLARED.steps()),
+                                    host_ceilings
+                                        .allocated_bytes()
+                                        .min(DECLARED.allocated_bytes()),
+                                    host_ceilings.output_bytes().min(DECLARED.output_bytes()),
+                                    host_ceilings.reads().min(DECLARED.reads()),
+                                    host_ceilings.read_bytes().min(DECLARED.read_bytes()),
+                                )
+                            );
+                        }
+                        *outcomes
+                            .borrow_mut()
+                            .entry("installed".to_owned())
+                            .or_default() += 1;
+                    }
+                    Err(label) => {
+                        prop_assert!(
+                            [
+                                "MalformedCanonicalBytes",
+                                "NonCanonical",
+                                "InvalidStructure",
+                                "UnsupportedProgram",
+                                "UnsupportedTargetProfile",
+                                "OperationCoordinateMismatch",
+                                "BudgetExceedsPolicy",
+                            ]
+                            .contains(&label.as_str()),
+                            "unexpected refusal {}",
+                            label
+                        );
+                        *outcomes.borrow_mut().entry(label).or_default() += 1;
+                    }
                 }
-            }
-            Ok(())
-        })
-        .expect("every mutated package installs lowered or refuses by a ruled category");
+                Ok(())
+            },
+        )
+        .expect("every admitted installation recovers, and both hosts agree");
     // Witness count: every generated case reached one recorded outcome.
     let outcomes = outcomes.into_inner();
-    assert_eq!(outcomes.values().sum::<u32>(), 64, "outcomes: {outcomes:?}");
+    assert_eq!(
+        outcomes.values().sum::<u32>(),
+        CASES,
+        "outcomes: {outcomes:?}"
+    );
+    assert!(outcomes.contains_key("installed"), "outcomes: {outcomes:?}");
+}
+
+#[test]
+fn every_step_and_read_byte_boundary_recovers_or_is_refused_by_both_hosts() {
+    // Exhaustive sweep of the unedited package over the boundary values of
+    // the host's steps and read bytes and the policy maximum's steps and
+    // read bytes: 0, 1, one below the declared value, the declared value,
+    // one above, and the maximum.
+    let bytes = fixture_bytes();
+    let around = |declared: u64| [0, 1, declared - 1, declared, declared + 1, u64::MAX];
+    let mut disagreements = Vec::new();
+    let mut installed_count = 0;
+    for host_steps in around(DECLARED.steps()) {
+        for host_read_bytes in around(DECLARED.read_bytes()) {
+            for maximum_steps in around(DECLARED.steps()) {
+                for maximum_read_bytes in around(DECLARED.read_bytes()) {
+                    let case = (
+                        host_steps,
+                        host_read_bytes,
+                        maximum_steps,
+                        maximum_read_bytes,
+                    );
+                    let pinned = EchoOperationAdmissionPolicy::exact(
+                        echo_operation_package_id_v1(&bytes).as_hash(),
+                        COORDINATE,
+                        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+                        EchoOperationBudgetV1::new(maximum_steps, maximum_read_bytes, 0),
+                    )
+                    .with_bounded_read_host_policy(
+                        EchoOperationBoundedReadHostPolicyV1::new(
+                            [hash32(FIXTURE_TARGET)],
+                            EchoOperationBoundedReadCeilingsV1::new(
+                                host_steps,
+                                u64::MAX,
+                                u64::MAX,
+                                u64::MAX,
+                                host_read_bytes,
+                            ),
+                        ),
+                    );
+                    let in_memory = install_in_memory(bytes.clone(), &pinned);
+                    let with_wal = install_with_wal(bytes.clone(), &pinned);
+                    if in_memory != with_wal {
+                        disagreements.push((case, "hosts differ"));
+                        continue;
+                    }
+                    if let Ok(installed) = in_memory {
+                        installed_count += 1;
+                        let recovered = InstalledEchoOperation::from_retained_bytes(
+                            &installed.retained_bytes().unwrap(),
+                        );
+                        if recovered.as_ref() != Ok(&installed) {
+                            disagreements.push((case, "recovery differs"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(disagreements.is_empty(), "{disagreements:?}");
+    assert!(installed_count > 0);
 }

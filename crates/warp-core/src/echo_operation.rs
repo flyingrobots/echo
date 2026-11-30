@@ -2728,6 +2728,16 @@ impl EchoOperationAdmissionPolicy {
                 "package authority profile differs from admission policy",
             ));
         }
+        // The retained policy decoder refuses a zero-step maximum, so
+        // admission refuses it too: an admitted installation must recover.
+        // Every package budget other kinds declare has nonzero steps, so
+        // they already met this refusal as `BudgetExceedsPolicy`.
+        if !self.maximum_budget.is_nonzero() {
+            return Err(admission_error(
+                EchoOperationAdmissionErrorKind::BudgetExceedsPolicy,
+                "admission policy maximum allows no step",
+            ));
+        }
         if !budget.fits_within(self.maximum_budget) {
             return Err(admission_error(
                 EchoOperationAdmissionErrorKind::BudgetExceedsPolicy,

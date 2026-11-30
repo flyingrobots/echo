@@ -7,6 +7,14 @@
 
 ### Added
 
+- The contract for the atomic and durable settlement unit (O13, #1042; ruling
+  C004), as section B6a of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
+  and in the decision record. It names the unit (one head's Action batch in
+  one scheduler pass), the synced commit marker as its commit point, the order
+  of the steps around it, the state of the live host, the log and a reopened
+  host at each WAL fault point, what is claimed now and what waits for gate G7
+  and #1062, and the unit O10 aborts. Documentation only.
 - The contract for a commit's receipt identity (O11, #1041; ruling C003), as
   the section "Commit receipt identity (O11)" of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),

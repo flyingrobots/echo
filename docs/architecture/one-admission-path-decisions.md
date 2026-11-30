@@ -75,6 +75,17 @@ Clarified after the council's rounds, from independent review of the pull reques
 
 Reported for the owner: I6 stops an all-refused fixed-operation Tick from advancing the parent; Section 6.2 of the Ambyte specification records "no outcome" for an aborted settlement while refusing the violating intent terminally; strand settlement advances a frontier with no receipt bound into its commit identity.
 
+## Settlement unit
+
+The section [B6a. The settlement unit and its commit point (O13)](one-admission-path.md#b6a-the-settlement-unit-and-its-commit-point-o13) of the design is ruling C004 of 2026-11-30, for flyingrobots/echo#1042. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It refines O10 and O13 and changes no adopted decision:
+
+- **S1:** the atomic settlement unit is one head's Action batch in one scheduler pass. Nothing is claimed across heads; heads that share a worldline are not independent, and a later head's unit is built on an earlier head's successor. A filesystem WAL keeps refusing a pass that would write more than one Tick transaction.
+- **S2:** the sync of the unit's commit marker is the event that makes it durable, in the live host or when a reopening host's lease syncs it. Where the live host rolled back and returned an error, that does not establish absence from durable history.
+- **S3:** claimed now: the fault-free path with recovery after reconstructing the host in the same process, in-process rollback for errors the host catches before the marker is written, and the live half of a failed marker sync. Recovery immediately after a fault, crash survival, reader isolation and the coordinator-error path wait for gate G7.
+- **S4:** O10's affected settlement unit is the S1 unit. An abort is a disposition of that unit, recorded durably without an application commit and without advancing the parent or the frontier position.
+
+Not ruled: what the error from `tick_once` means to a caller where the live host and a reopened log disagree, and what a reopened host shows for those Actions (flyingrobots/echo#1062, the owner's); C002's open items. S4 relies on C003; recording a refusal without a commit is flyingrobots/echo#1065.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.
@@ -84,7 +95,7 @@ O10 and O11 change two rules that the Ambyte oracle and specification already ha
 
 O5 and O14 confirm behaviour the oracle already had. The other decisions concern Echo only.
 
-The oracle defines "the affected settlement unit" as the whole tick, because the oracle has one head. O13 still has to say what that unit is in Echo. Under O10, a peer's language failure in an aborted settlement is not terminal: no outcome was recorded, so it is decided again in a later tick.
+The oracle defines "the affected settlement unit" as the whole tick, because the oracle has one head. In Echo, ruling C004 defines that unit as one head's Action batch in one scheduler pass (see [Settlement unit](#settlement-unit)). Under O10, a peer's language failure in an aborted settlement is not terminal: no outcome was recorded, so it is decided again in a later tick.
 
 ## Not done
 

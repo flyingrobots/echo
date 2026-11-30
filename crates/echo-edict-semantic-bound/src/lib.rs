@@ -522,8 +522,9 @@ const STRUCTURAL_PREFIXES: [&str; 10] = [
 /// the Core (fail closed).
 ///
 /// Everything else is refused as `UnsupportedConstruct`: `X` beginning
-/// `C.`; any intrinsic name or reserved bare constructor name; any structural spelling,
-/// complete or not, inline `Bytes<…>` included; a record with `min` (even
+/// `C.`, including `C.` with an empty rest, tested before any imported
+/// qualifier; any intrinsic name or reserved bare constructor name; any
+/// structural spelling, complete or not, inline `Bytes<…>` included; a record with `min` (even
 /// 0) or any other field; a form on which Echo's decoders differ (an
 /// incomplete `Bytes<…`, `Option<…>`, a named `Int` record), each of which
 /// one of the rules above already refuses.
@@ -553,7 +554,12 @@ fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
             .and_then(|rest| rest.strip_prefix('.'))
             .is_some_and(|name| !name.is_empty())
     };
-    if under(module) {
+    // Every `X` beginning `C.` is refused, an empty rest included, before any
+    // imported qualifier is considered: Echo's decoders strip `C.` whenever
+    // it prefixes `X` and look up only the rest.
+    if x.strip_prefix(module)
+        .is_some_and(|rest| rest.starts_with('.'))
+    {
         return None;
     }
     // The qualifying coordinates, each with the digest it is imported at.

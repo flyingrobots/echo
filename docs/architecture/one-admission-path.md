@@ -2419,7 +2419,7 @@ Made in the same change as this ruling, and changing no other ruling:
     2. `X` is a canonical, qualified named reference external to `C`, with the same record condition. That is an exact table key qualified by a coordinate other than `C`, such as `jedit.text@1.FactBytes` under the Core coordinate `jedit.text.replace_range@1`. Unqualified names are governed only by case 1.
 
     Every other form is refused as `UnsupportedConstruct`:
-    - `X` qualified with the consuming coordinate (`C.T`), whatever keys are defined;
+    - `X` qualified with the consuming coordinate (`C.T`), whatever keys are defined. This covers every `X` that begins with `C.`, including `C.` with an empty suffix, and it is tested before any imported qualifier, as Echo's decoders strip `C.` first;
     - both `T` and `C.T` defined, whatever `X` is;
     - an inline structural spelling such as `Bytes<max=7>`;
     - a `Bytes` record with an explicit `min` (even 0) or any other field;

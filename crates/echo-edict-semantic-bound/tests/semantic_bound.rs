@@ -1551,3 +1551,67 @@ fn a_repeated_key_in_an_import_reference_is_refused() {
         unsupported(BoundDomainRule::D3OneNodeAtomRead)
     );
 }
+
+/// A Core with coordinate `consuming`, one import `imported` (the retained
+/// import, re-identified), and `types[key]` = `Bytes { max: 7 }`.
+fn prefix_core(consuming: &str, imported: &str, key: &str) -> Value {
+    let mut core = retained().core;
+    insert(&mut core, "coordinate", text(consuming));
+    let Value::Array(imports) = entry_mut(&mut core, "imports") else {
+        panic!("imports");
+    };
+    *entry_mut(entry_mut(&mut imports[0], "ref"), "id") = text(imported);
+    insert(entry_mut(&mut core, "types"), key, bytes_max_record(7));
+    core
+}
+
+#[test]
+fn the_consuming_prefix_is_tested_before_imported_qualifiers() {
+    // Echo's decoders strip `C.` whenever it prefixes the text, even with an
+    // empty rest, and look up only what remains (lowerer `relation/types.rs`,
+    // `coordinate.strip_prefix(&prefix).unwrap_or(coordinate)`; `warp-core`
+    // `edict_pure/syntax.rs`, `name.strip_prefix(self.coordinate)
+    // .and_then(|name| name.strip_prefix('.')).unwrap_or(name)`).
+    let rows: [(&str, &str, &str, &str, Option<u64>); 4] = [
+        // C = a@1.2, import a@1, X = "a@1.2.": the decoders look up "" and
+        // refuse; C013 refuses every X beginning `C.`.
+        ("empty suffix after C.", "a@1.2", "a@1", "a@1.2.", None),
+        // C = a@1.2, import a@1, X = "a@1.2.T" with only the full key: the
+        // decoders look up "T", absent, and refuse; C013 refuses `C.T`.
+        (
+            "C.T where an import prefixes C",
+            "a@1.2",
+            "a@1",
+            "a@1.2.T",
+            None,
+        ),
+        // C = a@1, import a@1.b, X = "a@1.b.T": the decoders strip "a@1." and
+        // look up "b.T", absent, and refuse; C013 refuses X beginning `C.`.
+        ("an import below C", "a@1", "a@1.b", "a@1.b.T", None),
+        // C = a@1.b, import a@1, X = "a@1.T": `C.` does not prefix X, so the
+        // decoders look X up verbatim and accept; C013 case 2.
+        // (5 + 7) + 2 + 1, spec Table 6b.
+        (
+            "an import above C, not prefixed by C.",
+            "a@1.b",
+            "a@1",
+            "a@1.T",
+            Some(READ_A + READ_B * 7 + CMP + REQUIRE),
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (name, consuming, imported, x, units) in rows {
+        let result = bound_with_binding_type(&prefix_core(consuming, imported, x), x);
+        let expected = units.map_or(BoundAgreement::UnsupportedConstruct, |units| {
+            BoundAgreement::Bound(SemanticBound {
+                tariff: "ambyte-tariff/2",
+                units,
+            })
+        });
+        let actual = BoundAgreement::of(&result);
+        if actual != expected {
+            mismatches.push(format!("{name}: got {actual:?}, expected {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}

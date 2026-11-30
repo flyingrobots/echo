@@ -9,14 +9,17 @@
 
 - Echo's one calculation of the bound `U` of ruling C008:
   `echo_edict_canonical::semantic_bound::bounded_read_semantic_bound` takes a
-  bounded-read target IR intent, the lowering configuration and the read
-  binding's resolved type, and returns `U` under `ambyte-tariff/2` or a typed
-  refusal: `UnsupportedTariff` before the domain check, then
-  `UnsupportedConstruct` naming the failed condition D1 to D8, then `Overflow`
-  at the event where the checked `u64` sum fails (#1075). It lives in the one
-  crate the lowerer, the verifier and `warp-core` all depend on. Nothing calls
-  it yet: the lowerer, the verifier and package installation do not compute or
-  check `U`.
+  bounded-read target IR intent, the lowering configuration and the pinned
+  Core artifact, from which it resolves the read's `M` itself. It returns `U`
+  under `ambyte-tariff/2` or a typed refusal: `UnsupportedTariff` before the
+  domain check, then `UnsupportedConstruct` for an input outside D1 to D8
+  (including any map with a repeated key), then `Overflow` where the checked
+  `u64` sum fails. `BoundAgreement` gives the result class two
+  implementations must agree on; the domain condition a refusal names is
+  diagnostic. The intent may carry `semanticBound` or not; it is never read
+  (#1075). It lives in the one crate the lowerer, the verifier and
+  `warp-core` all depend on. Nothing calls it yet: the lowerer, the verifier
+  and package installation do not compute or check `U`.
 - Ruling C011 (#1094), a clarification of C006 rule 1 in
   `docs/architecture/one-admission-path.md`: it requires every entry point
   that runs a `compiler-produced-bounded-read/v1` program, the standalone

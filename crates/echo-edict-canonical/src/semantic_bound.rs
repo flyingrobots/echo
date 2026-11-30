@@ -12,12 +12,36 @@
 //! The lowerer, the verifier and `warp-core` all depend on this crate, so one
 //! implementation can serve all three. None of them calls it yet.
 //!
-//! The function reads only the intent's own fields, the lowering
-//! configuration's `graphReads` key (D8) and the read binding's resolved type
-//! (D3). It never reads the five execution ceilings (C008, Table 50) or a
-//! supplied `semanticBound`.
+//! # Input contract
+//!
+//! - **The calculator recomputes.** It works on an intent with or without a
+//!   carried `semanticBound` and never reads one. The strict carried format,
+//!   in which the field is required, is enforced by the components that
+//!   decode the package and the intent; comparing a carried value with this
+//!   result belongs to the lowerer, the verifier and installation (C008,
+//!   Table 51 and Table 56).
+//! - **`M` comes from the Core artifact.** The caller passes the Core artifact
+//!   its program is pinned to, and the calculation resolves the read binding's
+//!   type itself; no caller chooses `M`.
+//! - **Unique keys.** Every map in the intent, the configuration and the Core
+//!   artifact must have unique keys. The canonical decoder guarantees this;
+//!   a hand-built [`CanonicalValueV1`](crate::CanonicalValueV1) may not, and
+//!   is refused as `UnsupportedConstruct` (D1).
+//! - **Not a structural validator.** The calculation checks C008's domain and
+//!   what "one node-atom read step" means structurally; full validation of the
+//!   read step, such as its obstruction failure list, stays with the decoder
+//!   that owns it. An intent this function accepts may still be refused by
+//!   decoding.
+//! - **What implementations agree on.** Two implementations agree when both
+//!   compute the same tagged value, or both refuse `UnsupportedTariff`, or
+//!   both report the same subreason. Which domain condition a refusal names
+//!   is diagnostic: C008 orders the tariff before the domain and fixes no
+//!   order among D1 to D8. [`BoundAgreement`] is that comparison key.
+//!
+//! The function never reads the five execution ceilings (C008, Table 50).
 
 use crate::CanonicalValueV1 as Value;
+use std::cmp::Ordering;
 
 /// The one tariff this calculation supports (C008; C005, "The tariff that `B`
 /// is counted in").
@@ -78,15 +102,6 @@ pub struct SemanticBound {
     pub units: u64,
 }
 
-/// The resolved type of the read binding, when it is a `Bytes` type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReadBytesType {
-    /// The type's minimum length; the domain requires 0.
-    pub min: u64,
-    /// The type's maximum length: the read's `M`.
-    pub max: u64,
-}
-
 /// A charged event of the domain, in `executionOrder` (C008, Table 52).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargedEvent {
@@ -98,17 +113,20 @@ pub enum ChargedEvent {
     Guard,
 }
 
-/// The condition of C008's domain that an intent failed.
+/// The condition of C008's domain that an intent failed. Diagnostic only:
+/// when several conditions fail, which one is named is not part of the
+/// contract (see [`BoundAgreement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundDomainRule {
     /// D1: exactly the intent fields of the domain; no `pureBindings`, no
-    /// `externalActionRequests`.
+    /// `externalActionRequests`; no map read with a repeated key.
     D1ExactIntentFields,
     /// D2: `inputConstraints` is the empty array.
     D2NoInputConstraints,
-    /// D3: exactly one `echo.dpo@1.node-atom-read` step bound to
+    /// D3: exactly one `echo.dpo@1.node-atom-read` step, of the read step's
+    /// shape, bound to a type the Core artifact defines as
     /// `Bytes { min: 0, max: M }`, whose obstruction arms are argument-free
-    /// calls naming the failures it lists.
+    /// calls.
     D3OneNodeAtomRead,
     /// D4: exactly one `==` requirement, terminal with an empty payload.
     D4OneEqualityRequirement,
@@ -132,15 +150,17 @@ pub enum SemanticBoundUnavailable {
         /// The event whose contribution or addition overflowed.
         event: ChargedEvent,
     },
-    /// The tariff has no price for this event. `ambyte-tariff/2` prices every
-    /// event of the domain, so this calculation does not return it today.
+    /// The tariff has no price for this event. Under `ambyte-tariff/2` every
+    /// event the domain admits is priced, so the public function cannot
+    /// return this today; the subreason exists for a tariff that omits a
+    /// price.
     MissingPrice {
         /// The unpriced event.
         event: ChargedEvent,
     },
     /// The intent is outside the domain; it is never priced as zero.
     UnsupportedConstruct {
-        /// The first domain condition that failed.
+        /// A domain condition that failed; diagnostic only.
         rule: BoundDomainRule,
     },
 }
@@ -154,14 +174,40 @@ pub enum SemanticBoundRefusal {
     Unavailable(SemanticBoundUnavailable),
 }
 
-/// The supported tariffs; one today.
-#[derive(Clone, Copy)]
-enum Tariff {
-    AmbyteTariff2,
+/// What two implementations of `U` must agree on: the value, the tariff
+/// refusal, or the subreason. It drops the diagnostic detail (the domain
+/// condition named, the overflowing event).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundAgreement {
+    /// `U` was computed.
+    Bound(SemanticBound),
+    /// `UnsupportedTariff`.
+    UnsupportedTariff,
+    /// The subreason `Overflow`.
+    Overflow,
+    /// The subreason `MissingPrice`.
+    MissingPrice,
+    /// The subreason `UnsupportedConstruct`.
+    UnsupportedConstruct,
+}
+
+impl BoundAgreement {
+    /// The comparison key of one result.
+    pub const fn of(result: &Result<SemanticBound, SemanticBoundRefusal>) -> Self {
+        match result {
+            Ok(bound) => Self::Bound(*bound),
+            Err(SemanticBoundRefusal::UnsupportedTariff) => Self::UnsupportedTariff,
+            Err(SemanticBoundRefusal::Unavailable(reason)) => match reason {
+                SemanticBoundUnavailable::Overflow { .. } => Self::Overflow,
+                SemanticBoundUnavailable::MissingPrice { .. } => Self::MissingPrice,
+                SemanticBoundUnavailable::UnsupportedConstruct { .. } => Self::UnsupportedConstruct,
+            },
+        }
+    }
 }
 
 /// A price under a tariff.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Price {
     /// A fixed price per event.
     Fixed(u64),
@@ -169,89 +215,101 @@ enum Price {
     Read { lookup: u64, per_byte: u64 },
 }
 
-/// The price of `event` under `tariff`. `ambyte-tariff/2` prices every event
-/// of the domain, so the lookup is total; a supported tariff that left an
-/// event unpriced would make this return an `Option` and the caller report
-/// `MissingPrice`.
-const fn price(tariff: Tariff, event: ChargedEvent) -> Price {
-    match (tariff, event) {
-        (Tariff::AmbyteTariff2, ChargedEvent::TypedAtomRead) => Price::Read {
+/// A tariff: the price of each event it prices.
+type PriceTable = [(ChargedEvent, Price)];
+
+/// `ambyte-tariff/2` for the events of the domain.
+const TARIFF_2: [(ChargedEvent, Price); 3] = [
+    (
+        ChargedEvent::TypedAtomRead,
+        Price::Read {
             lookup: TARIFF_2_READ_LOOKUP,
             per_byte: TARIFF_2_READ_PER_BYTE,
         },
-        (Tariff::AmbyteTariff2, ChargedEvent::Comparison) => Price::Fixed(TARIFF_2_CMP),
-        (Tariff::AmbyteTariff2, ChargedEvent::Guard) => Price::Fixed(TARIFF_2_REQUIRE),
+    ),
+    (ChargedEvent::Comparison, Price::Fixed(TARIFF_2_CMP)),
+    (ChargedEvent::Guard, Price::Fixed(TARIFF_2_REQUIRE)),
+];
+
+/// The events of a domain program, in the order D6 fixes.
+const EVENTS: [ChargedEvent; 3] = [
+    ChargedEvent::TypedAtomRead,
+    ChargedEvent::Comparison,
+    ChargedEvent::Guard,
+];
+
+/// The checked sum of the events under `tariff`, for a read maximum `max`.
+fn sum_events(tariff: &PriceTable, max: u64) -> Result<u64, SemanticBoundUnavailable> {
+    let mut sum: u64 = 0;
+    for event in EVENTS {
+        let price = tariff
+            .iter()
+            .find(|(priced, _)| *priced == event)
+            .map(|(_, price)| *price)
+            .ok_or(SemanticBoundUnavailable::MissingPrice { event })?;
+        let contribution = match price {
+            Price::Fixed(units) => Some(units),
+            Price::Read { lookup, per_byte } => per_byte
+                .checked_mul(max)
+                .and_then(|bytes| lookup.checked_add(bytes)),
+        };
+        sum = contribution
+            .and_then(|units| sum.checked_add(units))
+            .ok_or(SemanticBoundUnavailable::Overflow { event })?;
     }
+    Ok(sum)
 }
 
 /// Computes `U` for one bounded-read target IR intent, or refuses.
 ///
 /// - `tariff` is the identifier `T` of the bound being checked.
-/// - `intent` is the target IR intent map.
+/// - `intent` is the target IR intent map, with or without a carried
+///   `semanticBound`, which is never read.
 /// - `configuration` is the lowering configuration map; only the presence of
 ///   `graphReads` is read (D8).
-/// - `read_type` resolves the read binding's type coordinate through the
-///   caller's type table, returning `None` when it is not a `Bytes` type.
+/// - `core` is the Core artifact the program is pinned to; its `types` table
+///   gives the read binding's type and so `M`.
 ///
-/// The function has no state and reads nothing else.
+/// The module documentation states the input contract and what agreement
+/// between implementations means. The function has no state.
 ///
 /// # Errors
 ///
 /// [`SemanticBoundRefusal::UnsupportedTariff`] for any tariff but
 /// [`AMBYTE_TARIFF_2`], before the domain is checked; otherwise
 /// [`SemanticBoundRefusal::Unavailable`] with `UnsupportedConstruct` when the
-/// intent is outside D1 to D8, and `Overflow` when the checked sum leaves
-/// `u64`. `MissingPrice` is not reachable under `ambyte-tariff/2`.
-pub fn bounded_read_semantic_bound<F>(
+/// input is outside D1 to D8, and `Overflow` when the checked sum leaves
+/// `u64`. Under `ambyte-tariff/2` every event the domain admits is priced, so
+/// `MissingPrice` is not returned today.
+pub fn bounded_read_semantic_bound(
     tariff: &str,
     intent: &Value,
     configuration: &Value,
-    read_type: F,
-) -> Result<SemanticBound, SemanticBoundRefusal>
-where
-    F: Fn(&str) -> Option<ReadBytesType>,
-{
+    core: &Value,
+) -> Result<SemanticBound, SemanticBoundRefusal> {
     if tariff != AMBYTE_TARIFF_2 {
         return Err(SemanticBoundRefusal::UnsupportedTariff);
     }
-    let tariff = Tariff::AmbyteTariff2;
-    let max = domain(intent, configuration, &read_type).map_err(|rule| {
-        SemanticBoundRefusal::Unavailable(SemanticBoundUnavailable::UnsupportedConstruct { rule })
-    })?;
-    let mut sum: u64 = 0;
-    for event in [
-        ChargedEvent::TypedAtomRead,
-        ChargedEvent::Comparison,
-        ChargedEvent::Guard,
-    ] {
-        let contribution = match price(tariff, event) {
-            Price::Fixed(units) => Some(units),
-            Price::Read { lookup, per_byte } => per_byte
-                .checked_mul(max)
-                .and_then(|bytes| lookup.checked_add(bytes)),
-        };
-        let Some(next) = contribution.and_then(|units| sum.checked_add(units)) else {
-            return Err(SemanticBoundRefusal::Unavailable(
-                SemanticBoundUnavailable::Overflow { event },
-            ));
-        };
-        sum = next;
-    }
+    let unavailable = SemanticBoundRefusal::Unavailable;
+    let max = domain(intent, configuration, core)
+        .map_err(|rule| unavailable(SemanticBoundUnavailable::UnsupportedConstruct { rule }))?;
+    let units = sum_events(&TARIFF_2, max).map_err(unavailable)?;
     Ok(SemanticBound {
         tariff: AMBYTE_TARIFF_2,
-        units: sum,
+        units,
     })
 }
 
 /// Checks D1 to D8 and returns the read's `M`.
-fn domain<F>(intent: &Value, configuration: &Value, read_type: &F) -> Result<u64, BoundDomainRule>
-where
-    F: Fn(&str) -> Option<ReadBytesType>,
-{
+fn domain(intent: &Value, configuration: &Value, core: &Value) -> Result<u64, BoundDomainRule> {
     use BoundDomainRule::{
         D1ExactIntentFields, D2NoInputConstraints, D3OneNodeAtomRead, D4OneEqualityRequirement,
         D5OperandForms, D6Order, D7ResultAndBasis, D8NoGraphReads,
     };
+    // After this, `field` finds the one entry of a key.
+    if ![intent, configuration, core].into_iter().all(unique_keys) {
+        return Err(D1ExactIntentFields);
+    }
     let fields = entries(intent).ok_or(D1ExactIntentFields)?;
     let named = |name: &str| fields.iter().any(|(key, _)| is_text(key, name));
     let recognised = fields.iter().all(|(key, _)| {
@@ -272,7 +330,7 @@ where
     let [step] = array(get("steps")?).ok_or(D3OneNodeAtomRead)? else {
         return Err(D3OneNodeAtomRead);
     };
-    let read = read_step(step, read_type).ok_or(D3OneNodeAtomRead)?;
+    let read = read_step(step, core).ok_or(D3OneNodeAtomRead)?;
 
     let [requirement] = array(get("requirements")?).ok_or(D4OneEqualityRequirement)? else {
         return Err(D4OneEqualityRequirement);
@@ -315,32 +373,29 @@ struct ReadStep<'a> {
 }
 
 /// D3: the read step's shape, intrinsic, binding type and obstruction arms.
-fn read_step<'a, F>(step: &'a Value, read_type: &F) -> Option<ReadStep<'a>>
-where
-    F: Fn(&str) -> Option<ReadBytesType>,
-{
+///
+/// The shape is the read step as Echo's read decoder defines it: exactly
+/// seven fields, and each obstruction arm `{ binder, value }` whose value is
+/// a call with no arguments and no type arguments
+/// (`crates/warp-core/src/edict_read/instructions.rs`, `read` and
+/// `obstruction`). An arm only names the coordinate a failed read reports;
+/// it is not evaluated, so in that form it carries no event. Any other arm
+/// value is a construct the domain check does not recognise (C008, "A
+/// construct the check does not recognise must be refused with
+/// `UnsupportedConstruct`"). Which failures are listed, and their order, are
+/// the decoder's to validate.
+fn read_step<'a>(step: &'a Value, core: &Value) -> Option<ReadStep<'a>> {
     exact_fields(step, &READ_STEP_FIELDS)?;
     text(field(step, "effect")?)?;
     if text(field(step, "targetIntrinsic")?)? != NODE_ATOM_READ {
         return None;
     }
     let (binding, binding_type) = local_ref(field(step, "binding")?)?;
-    let ReadBytesType { min: 0, max } = read_type(binding_type)? else {
-        return None;
-    };
-    // Each arm names the obstruction coordinate the runtime reports; it is
-    // not evaluated, so it carries no event only as an argument-free call.
-    let failures = array(field(step, "obstructionFailures")?)?;
-    let arms = entries(field(step, "obstructionArms")?)?;
-    let sorted = failures
+    let max = bytes_maximum(core, binding_type)?;
+    if !entries(field(step, "obstructionArms")?)?
         .iter()
-        .zip(failures.iter().skip(1))
-        .all(|(first, second)| matches!((text(first), text(second)), (Some(a), Some(b)) if a < b));
-    let listed = failures.len() == arms.len()
-        && arms
-            .iter()
-            .all(|(key, _)| text(key).is_some_and(|key| failures.iter().any(|f| is_text(f, key))));
-    if !sorted || !listed || !arms.iter().all(|(_, arm)| obstruction_arm(arm)) {
+        .all(|(key, arm)| text(key).is_some() && obstruction_arm(arm))
+    {
         return None;
     }
     Some(ReadStep {
@@ -349,6 +404,45 @@ where
         input: field(step, "input")?,
         max,
     })
+}
+
+/// `M` for a read binding of type `coordinate`: the type must be
+/// `Bytes { min: 0, max: M }`, written structurally as `Bytes<max=M>` or
+/// named in the Core artifact's `types` table, directly or relative to the
+/// Core's `coordinate`. A named record is `core-bytes-type`
+/// (`{ kind: "Bytes", ? min: uint, max: uint }` in Echo's published
+/// `schema.echo-provider-artifacts.cddl`); an omitted `min` is 0, as Echo's
+/// decoders read it (`warp-core` `edict_pure/syntax.rs`, the lowerer's
+/// `relation/types.rs`).
+fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
+    if let Some(spec) = coordinate
+        .strip_prefix("Bytes<")
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
+        let digits = spec.strip_prefix("max=")?;
+        let max: u64 = digits.parse().ok()?;
+        return (max.to_string() == digits).then_some(max);
+    }
+    let types = field(core, "types")?;
+    let record = field(types, coordinate).or_else(|| {
+        let module = text(field(core, "coordinate")?)?;
+        let relative = coordinate.strip_prefix(module)?.strip_prefix('.')?;
+        field(types, relative)
+    })?;
+    if text(field(record, "kind")?)? != "Bytes" {
+        return None;
+    }
+    let (min, max) = if field(record, "min").is_some() {
+        exact_fields(record, &["kind", "min", "max"])?;
+        (
+            unsigned(field(record, "min")?)?,
+            unsigned(field(record, "max")?)?,
+        )
+    } else {
+        exact_fields(record, &["kind", "max"])?;
+        (0, unsigned(field(record, "max")?)?)
+    };
+    (min == 0).then_some(max)
 }
 
 /// An obstruction arm: a binder and an argument-free, type-argument-free call.
@@ -363,7 +457,6 @@ fn obstruction_arm(arm: &Value) -> bool {
         .then_some(())
     };
     exact_fields(arm, &["binder", "value"]).is_some()
-        && field(arm, "binder").and_then(local_ref).is_some()
         && field(arm, "value").and_then(call).is_some()
 }
 
@@ -453,6 +546,38 @@ fn text(value: &Value) -> Option<&str> {
     }
 }
 
+fn unsigned(value: &Value) -> Option<u64> {
+    match value {
+        Value::Integer(number) => u64::try_from(*number).ok(),
+        _ => None,
+    }
+}
+
+/// Whether every map inside `value` has unique keys. Iterative, so a deeply
+/// nested hand-built value cannot exhaust the stack.
+fn unique_keys(value: &Value) -> bool {
+    let mut pending = vec![value];
+    while let Some(next) = pending.pop() {
+        match next {
+            Value::Map(entries) => {
+                let mut keys: Vec<&Value> = entries.iter().map(|(key, _)| key).collect();
+                keys.sort_unstable();
+                if keys
+                    .windows(2)
+                    .any(|pair| pair[0].cmp(pair[1]) == Ordering::Equal)
+                {
+                    return false;
+                }
+                pending.extend(entries.iter().flat_map(|(key, value)| [key, value]));
+            }
+            Value::Array(items) => pending.extend(items),
+            Value::Null | Value::Bool(_) | Value::Integer(_) | Value::Bytes(_) | Value::Text(_) => {
+            }
+        }
+    }
+    true
+}
+
 fn is_text(value: &Value, expected: &str) -> bool {
     text(value) == Some(expected)
 }
@@ -469,4 +594,27 @@ fn exact_fields(value: &Value, names: &[&str]) -> Option<()> {
     let entries = entries(value)?;
     (entries.len() == names.len() && names.iter().all(|name| field(value, name).is_some()))
         .then_some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sum_events, ChargedEvent, Price, SemanticBoundUnavailable, TARIFF_2};
+
+    /// `MissingPrice` through the summation path the public function uses:
+    /// a tariff table without the guard's entry.
+    #[test]
+    fn an_unpriced_event_is_missing_price() {
+        let without_guard: Vec<(ChargedEvent, Price)> = TARIFF_2
+            .into_iter()
+            .filter(|(event, _)| *event != ChargedEvent::Guard)
+            .collect();
+        assert_eq!(
+            sum_events(&without_guard, 0),
+            Err(SemanticBoundUnavailable::MissingPrice {
+                event: ChargedEvent::Guard
+            })
+        );
+        // The full table prices all three: 5 + 0, then 2, then 1 (C008 Table 53, M = 0).
+        assert_eq!(sum_events(&TARIFF_2, 0), Ok(8));
+    }
 }

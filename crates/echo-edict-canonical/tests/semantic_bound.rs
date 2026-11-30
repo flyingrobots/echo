@@ -14,7 +14,7 @@
 
 use echo_edict_canonical::decode_canonical_cbor_v1 as decode;
 use echo_edict_canonical::semantic_bound::{
-    bounded_read_semantic_bound, BoundDomainRule, ChargedEvent, ReadBytesType, SemanticBound,
+    bounded_read_semantic_bound, BoundAgreement, BoundDomainRule, ChargedEvent, SemanticBound,
     SemanticBoundRefusal, SemanticBoundUnavailable, AMBYTE_TARIFF_2,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -120,27 +120,20 @@ fn retained() -> Retained {
     }
 }
 
-/// Resolve a type coordinate through the retained Core type table, as a
-/// caller does before it asks for `U`.
-fn core_types(core: &Value) -> impl Fn(&str) -> Option<ReadBytesType> + '_ {
-    move |coordinate| {
-        let ty = entry(entry(core, "types"), coordinate);
-        if *entry(ty, "kind") != text("Bytes") {
-            return None;
-        }
-        let Value::Integer(max) = entry(ty, "max") else {
-            return None;
-        };
-        Some(ReadBytesType {
-            min: 0,
-            max: u64::try_from(*max).ok()?,
-        })
-    }
+/// The retained Core artifact with the read binding's type record replaced.
+fn core_with_type(record: Value) -> Value {
+    let mut core = retained().core;
+    *entry_mut(entry_mut(&mut core, "types"), READ_TYPE) = record;
+    core
 }
 
-/// A resolver that gives the read binding `Bytes { min: 0, max: m }`.
-fn bytes_max(m: u64) -> impl Fn(&str) -> Option<ReadBytesType> {
-    move |coordinate| (coordinate == READ_TYPE).then_some(ReadBytesType { min: 0, max: m })
+/// The retained Core artifact with `jedit.text@1.FactBytes` given maximum
+/// `m`; its record keeps the retained shape `{ kind, max }`, minimum omitted.
+fn core_max(m: u64) -> Value {
+    let mut core = retained().core;
+    let record = entry_mut(entry_mut(&mut core, "types"), READ_TYPE);
+    *entry_mut(record, "max") = Value::Integer(i128::from(m));
+    core
 }
 
 fn bound_at(m: u64) -> Result<SemanticBound, SemanticBoundRefusal> {
@@ -149,12 +142,14 @@ fn bound_at(m: u64) -> Result<SemanticBound, SemanticBoundRefusal> {
         configuration,
         ..
     } = retained();
-    bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, bytes_max(m))
+    bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, &core_max(m))
 }
 
 fn units(units: u64) -> Result<SemanticBound, SemanticBoundRefusal> {
+    // The published identifier, written out (spec Table 6b; C008 Table 55),
+    // so a change to the crate's constant cannot leave this green.
     Ok(SemanticBound {
-        tariff: AMBYTE_TARIFF_2,
+        tariff: "ambyte-tariff/2",
         units,
     })
 }
@@ -187,7 +182,7 @@ fn retained_program_bound_is_table_54() {
         "C008 Table 54 and tariff decision Table 4"
     );
     assert_eq!(
-        bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, core_types(&core)),
+        bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, &core),
         units(expected)
     );
 }
@@ -267,7 +262,7 @@ fn bound_agrees_with_the_hand_recurrence_across_m() {
             raw
         };
         assert_eq!(
-            bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, bytes_max(m)),
+            bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, &core_max(m)),
             hand_recurrence(m),
             "M = {m}"
         );
@@ -285,7 +280,7 @@ fn u_follows_m_not_ceilings() {
         AMBYTE_TARIFF_2,
         &intent,
         &configuration,
-        bytes_max(RETAINED_M),
+        &core_max(RETAINED_M),
     );
     assert_eq!(base, units(READ_A + READ_B * RETAINED_M + CMP + REQUIRE));
     // The five execution ceilings of C008 Table 50: three in the intent's
@@ -300,7 +295,7 @@ fn u_follows_m_not_ceilings() {
                     AMBYTE_TARIFF_2,
                     &changed,
                     &configuration,
-                    bytes_max(RETAINED_M)
+                    &core_max(RETAINED_M)
                 ),
                 base,
                 "{ceiling} = {value}"
@@ -316,7 +311,7 @@ fn u_follows_m_not_ceilings() {
                     AMBYTE_TARIFF_2,
                     &intent,
                     &changed,
-                    bytes_max(RETAINED_M)
+                    &core_max(RETAINED_M)
                 ),
                 base,
                 "{ceiling} = {value}"
@@ -345,7 +340,7 @@ fn unsupported_tariff_is_refused_before_the_domain() {
         Value::Array(vec![Value::Null]),
     );
     assert_eq!(
-        bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, bytes_max(1)),
+        bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, &core_max(1)),
         unsupported(BoundDomainRule::D2NoInputConstraints),
         "the same intent under the supported tariff is outside the domain"
     );
@@ -356,7 +351,7 @@ fn unsupported_tariff_is_refused_before_the_domain() {
         "Ambyte-Tariff/2",
     ] {
         assert_eq!(
-            bounded_read_semantic_bound(tariff, &intent, &configuration, bytes_max(1)),
+            bounded_read_semantic_bound(tariff, &intent, &configuration, &core_max(1)),
             Err(SemanticBoundRefusal::UnsupportedTariff),
             "tariff {tariff:?}"
         );
@@ -370,16 +365,13 @@ fn the_same_intent_gives_the_same_result() {
         configuration,
         core,
     } = retained();
-    let first =
-        bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, core_types(&core));
+    let first = bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, &core);
     // A refusal in between must leave nothing behind.
     let mut outside = intent.clone();
     remove(&mut outside, "basis");
-    let refused =
-        bounded_read_semantic_bound(AMBYTE_TARIFF_2, &outside, &configuration, core_types(&core));
-    assert!(refused.is_err());
-    let second =
-        bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, core_types(&core));
+    let refused = bounded_read_semantic_bound(AMBYTE_TARIFF_2, &outside, &configuration, &core);
+    assert_eq!(refused, unsupported(BoundDomainRule::D1ExactIntentFields));
+    let second = bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, &core);
     assert_eq!(first, second);
     assert_eq!(first, units(READ_A + READ_B * RETAINED_M + CMP + REQUIRE));
 }
@@ -444,15 +436,8 @@ fn predicate(intent: &mut Value) -> &mut Value {
     entry_mut(requirement(intent), "predicate")
 }
 
-/// One intent (and configuration, and read type) that violates one condition.
-struct Case {
-    name: &'static str,
-    intent: Value,
-    configuration: Value,
-    read_type: Option<ReadBytesType>,
-}
-
-type Mutation = fn(&mut Value, &mut Value, &mut Option<ReadBytesType>);
+/// A mutation of the intent, the configuration and the Core artifact.
+type Mutation = fn(&mut Value, &mut Value, &mut Value);
 
 /// Every condition of C008's domain, with the mutations that violate it alone.
 /// The match has no wildcard, so a new condition does not compile without its
@@ -513,14 +498,18 @@ fn violations(rule: BoundDomainRule) -> Vec<(&'static str, Mutation)> {
                 *entry_mut(read_step(intent), "targetIntrinsic") =
                     text("echo.dpo@1.outgoing-edges-read");
             }),
-            ("a binding type that is not Bytes", |_, _, read_type| {
-                *read_type = None;
+            ("a binding type that is not Bytes", |_, _, core| {
+                *entry_mut(entry_mut(entry_mut(core, "types"), READ_TYPE), "kind") = text("String");
             }),
-            ("a Bytes type with a minimum", |_, _, read_type| {
-                *read_type = Some(ReadBytesType {
-                    min: 1,
-                    max: RETAINED_M,
-                });
+            ("a Bytes type with a minimum", |_, _, core| {
+                insert(
+                    entry_mut(entry_mut(core, "types"), READ_TYPE),
+                    "min",
+                    Value::Integer(1),
+                );
+            }),
+            ("a binding type the Core does not define", |_, _, core| {
+                remove(entry_mut(core, "types"), READ_TYPE);
             }),
             ("an unknown read step field", |intent, _, _| {
                 insert(read_step(intent), "extra", Value::Null);
@@ -543,13 +532,6 @@ fn violations(rule: BoundDomainRule) -> Vec<(&'static str, Mutation)> {
                     *entry_mut(entry_mut(arm, "value"), "args") = Value::Array(vec![constant()]);
                 },
             ),
-            ("failures that differ from the arms", |intent, _, _| {
-                let Value::Array(failures) = entry_mut(read_step(intent), "obstructionFailures")
-                else {
-                    panic!("obstructionFailures");
-                };
-                failures.pop();
-            }),
         ],
         BoundDomainRule::D4OneEqualityRequirement => vec![
             ("a requirement whose op is !=", |intent, _, _| {
@@ -679,59 +661,47 @@ fn violations(rule: BoundDomainRule) -> Vec<(&'static str, Mutation)> {
     }
 }
 
-const RULES: [BoundDomainRule; 8] = [
-    BoundDomainRule::D1ExactIntentFields,
-    BoundDomainRule::D2NoInputConstraints,
-    BoundDomainRule::D3OneNodeAtomRead,
-    BoundDomainRule::D4OneEqualityRequirement,
-    BoundDomainRule::D5OperandForms,
-    BoundDomainRule::D6Order,
-    BoundDomainRule::D7ResultAndBasis,
-    BoundDomainRule::D8NoGraphReads,
-];
+/// The conditions in order. The match has no wildcard, so a new condition
+/// must be placed here, and the table test then demands its rows.
+const fn next_rule(rule: BoundDomainRule) -> Option<BoundDomainRule> {
+    match rule {
+        BoundDomainRule::D1ExactIntentFields => Some(BoundDomainRule::D2NoInputConstraints),
+        BoundDomainRule::D2NoInputConstraints => Some(BoundDomainRule::D3OneNodeAtomRead),
+        BoundDomainRule::D3OneNodeAtomRead => Some(BoundDomainRule::D4OneEqualityRequirement),
+        BoundDomainRule::D4OneEqualityRequirement => Some(BoundDomainRule::D5OperandForms),
+        BoundDomainRule::D5OperandForms => Some(BoundDomainRule::D6Order),
+        BoundDomainRule::D6Order => Some(BoundDomainRule::D7ResultAndBasis),
+        BoundDomainRule::D7ResultAndBasis => Some(BoundDomainRule::D8NoGraphReads),
+        BoundDomainRule::D8NoGraphReads => None,
+    }
+}
 
 #[test]
 fn each_domain_condition_refuses_unsupported_construct() {
     let mut cases = 0usize;
-    for rule in RULES {
+    let mut rules = 0usize;
+    let mut next = Some(BoundDomainRule::D1ExactIntentFields);
+    while let Some(rule) = next {
+        next = next_rule(rule);
+        rules += 1;
         let rows = violations(rule);
         assert!(!rows.is_empty(), "{rule:?} has no row");
         for (name, mutate) in rows {
             let Retained {
                 mut intent,
                 mut configuration,
-                ..
+                mut core,
             } = retained();
-            let mut read_type = Some(ReadBytesType {
-                min: 0,
-                max: RETAINED_M,
-            });
-            mutate(&mut intent, &mut configuration, &mut read_type);
-            let case = Case {
-                name,
-                intent,
-                configuration,
-                read_type,
-            };
-            let resolved = case.read_type;
+            mutate(&mut intent, &mut configuration, &mut core);
             assert_eq!(
-                bounded_read_semantic_bound(
-                    AMBYTE_TARIFF_2,
-                    &case.intent,
-                    &case.configuration,
-                    move |coordinate| if coordinate == READ_TYPE {
-                        resolved
-                    } else {
-                        None
-                    },
-                ),
+                bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, &core),
                 unsupported(rule),
-                "{rule:?}: {}",
-                case.name
+                "{rule:?}: {name}"
             );
             cases += 1;
         }
     }
+    assert_eq!(rules, 8, "C008 D1 to D8");
     assert_eq!(cases, 36, "rows in the table above");
 }
 
@@ -767,8 +737,301 @@ fn a_supplied_semantic_bound_is_not_an_input() {
             AMBYTE_TARIFF_2,
             &intent,
             &configuration,
-            bytes_max(RETAINED_M)
+            &core_max(RETAINED_M)
         ),
         units(READ_A + READ_B * RETAINED_M + CMP + REQUIRE)
     );
+}
+
+// --- Review of #1099: input contract -------------------------------------
+
+#[test]
+fn a_duplicated_steps_key_is_refused() {
+    let Retained {
+        mut intent,
+        configuration,
+        ..
+    } = retained();
+    let mut steps = entry(&intent, "steps").clone();
+    let Value::Array(items) = &mut steps else {
+        panic!("steps");
+    };
+    let mut second = items[0].clone();
+    *entry_mut(&mut second, "id") = text("replaceRange.step.1");
+    items.push(second);
+    let Value::Map(entries) = &mut intent else {
+        panic!("intent");
+    };
+    entries.push((text("steps"), steps));
+    assert!(matches!(
+        bounded_read_semantic_bound(
+            AMBYTE_TARIFF_2,
+            &intent,
+            &configuration,
+            &core_max(RETAINED_M)
+        ),
+        Err(SemanticBoundRefusal::Unavailable(
+            SemanticBoundUnavailable::UnsupportedConstruct { .. }
+        ))
+    ));
+}
+
+#[test]
+fn obstruction_failure_order_and_empty_arms_are_left_to_the_decoder() {
+    let Retained {
+        intent,
+        configuration,
+        ..
+    } = retained();
+    let expected = units(READ_A + READ_B * RETAINED_M + CMP + REQUIRE);
+    let mut reordered = intent.clone();
+    let Value::Array(failures) = entry_mut(read_step(&mut reordered), "obstructionFailures") else {
+        panic!("obstructionFailures");
+    };
+    failures.reverse();
+    assert_eq!(
+        bounded_read_semantic_bound(
+            AMBYTE_TARIFF_2,
+            &reordered,
+            &configuration,
+            &core_max(RETAINED_M)
+        ),
+        expected,
+        "a reordered failure list"
+    );
+    let mut empty = intent;
+    insert(
+        read_step(&mut empty),
+        "obstructionFailures",
+        Value::Array(Vec::new()),
+    );
+    insert(
+        read_step(&mut empty),
+        "obstructionArms",
+        Value::Map(Vec::new()),
+    );
+    assert_eq!(
+        bounded_read_semantic_bound(
+            AMBYTE_TARIFF_2,
+            &empty,
+            &configuration,
+            &core_max(RETAINED_M)
+        ),
+        expected,
+        "an empty mapping"
+    );
+}
+
+#[test]
+fn an_obstruction_arm_with_a_type_argument_is_unsupported() {
+    let Retained {
+        mut intent,
+        configuration,
+        ..
+    } = retained();
+    let arms = entry_mut(read_step(&mut intent), "obstructionArms");
+    let arm = entry_mut(arms, "echo.atom-missing/v1");
+    *entry_mut(entry_mut(arm, "value"), "typeArgs") = Value::Array(vec![text(READ_TYPE)]);
+    assert!(matches!(
+        bounded_read_semantic_bound(
+            AMBYTE_TARIFF_2,
+            &intent,
+            &configuration,
+            &core_max(RETAINED_M)
+        ),
+        Err(SemanticBoundRefusal::Unavailable(
+            SemanticBoundUnavailable::UnsupportedConstruct { .. }
+        ))
+    ));
+}
+
+#[test]
+fn graph_reads_with_another_violation_is_unsupported_construct() {
+    let Retained {
+        mut intent,
+        mut configuration,
+        ..
+    } = retained();
+    insert(&mut configuration, "graphReads", Value::Null);
+    insert(
+        &mut intent,
+        "inputConstraints",
+        Value::Array(vec![Value::Null]),
+    );
+    // C008 orders the tariff before the domain and fixes no order among D1 to
+    // D8, so the compiler's build may name D8 where Echo names D2. Only the
+    // subreason is asserted; which condition is named is diagnostic.
+    let result = bounded_read_semantic_bound(
+        "ambyte-tariff/2",
+        &intent,
+        &configuration,
+        &core_max(RETAINED_M),
+    );
+    assert_eq!(
+        BoundAgreement::of(&result),
+        BoundAgreement::UnsupportedConstruct
+    );
+}
+
+// --- M comes from the Core artifact --------------------------------------
+
+fn bound_with_core(core: &Value) -> Result<SemanticBound, SemanticBoundRefusal> {
+    let Retained {
+        intent,
+        configuration,
+        ..
+    } = retained();
+    bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, core)
+}
+
+fn bytes_record(entries: &[(&str, Value)]) -> Value {
+    let mut all = vec![("kind", text("Bytes"))];
+    all.extend(entries.iter().cloned());
+    map(&all)
+}
+
+#[test]
+fn m_is_the_core_maximum_not_the_read_ceiling() {
+    // The retained configuration keeps `maxReadBytes` = 1,048,576 (C008 Table
+    // 50: an execution ceiling); `M` follows the Core type alone.
+    assert_eq!(
+        bound_with_core(&core_max(1000)),
+        units(READ_A + READ_B * 1000 + CMP + REQUIRE)
+    );
+}
+
+#[test]
+fn an_omitted_or_zero_minimum_is_zero_and_any_other_is_unsupported() {
+    // The Core schema makes `min` optional (`core-bytes-type`, `? min: uint`,
+    // in Echo's published `schema.echo-provider-artifacts.cddl`); Echo's
+    // decoders read its absence as 0 (`warp-core` `edict_pure/syntax.rs`, the
+    // `"Bytes"` arm; the lowerer's `relation/types.rs`). The retained record
+    // omits it.
+    let expected = units(READ_A + READ_B * RETAINED_M + CMP + REQUIRE);
+    assert_eq!(bound_with_core(&retained().core), expected, "omitted");
+    let max = Value::Integer(i128::from(RETAINED_M));
+    assert_eq!(
+        bound_with_core(&core_with_type(bytes_record(&[
+            ("min", Value::Integer(0)),
+            ("max", max.clone())
+        ]))),
+        expected,
+        "explicit zero"
+    );
+    for min in [1, 2] {
+        assert_eq!(
+            bound_with_core(&core_with_type(bytes_record(&[
+                ("min", Value::Integer(min)),
+                ("max", max.clone())
+            ]))),
+            unsupported(BoundDomainRule::D3OneNodeAtomRead),
+            "min {min}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_or_wrong_kind_or_malformed_type_is_unsupported() {
+    let mut missing = retained().core;
+    remove(entry_mut(&mut missing, "types"), READ_TYPE);
+    let cases = [
+        ("missing coordinate", missing),
+        (
+            "String",
+            core_with_type(map(&[
+                ("kind", text("String")),
+                ("max", Value::Integer(8)),
+                ("canonical", text("raw-utf8")),
+            ])),
+        ),
+        (
+            "Nominal",
+            core_with_type(map(&[
+                ("kind", text("Nominal")),
+                ("contract", text(READ_TYPE)),
+                ("representation", text("Bytes<max=8>")),
+            ])),
+        ),
+        ("no max", core_with_type(bytes_record(&[]))),
+        (
+            "negative max",
+            core_with_type(bytes_record(&[("max", Value::Integer(-1))])),
+        ),
+        (
+            "an extra field",
+            core_with_type(bytes_record(&[
+                ("max", Value::Integer(8)),
+                ("extra", Value::Null),
+            ])),
+        ),
+    ];
+    for (name, core) in cases {
+        assert_eq!(
+            bound_with_core(&core),
+            unsupported(BoundDomainRule::D3OneNodeAtomRead),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_module_relative_or_structural_coordinate_resolves() {
+    let Retained {
+        mut intent,
+        configuration,
+        mut core,
+    } = retained();
+    // Module-relative: `<core coordinate>.Local` names `types.Local`.
+    insert(
+        entry_mut(&mut core, "types"),
+        "Local",
+        bytes_record(&[("max", Value::Integer(9))]),
+    );
+    let binding = entry_mut(read_step(&mut intent), "binding");
+    *entry_mut(binding, "type") = text("jedit.text.replace_range@1.Local");
+    assert_eq!(
+        bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, &core),
+        units(READ_A + READ_B * 9 + CMP + REQUIRE)
+    );
+    // Structural: `Bytes<max=7>`.
+    let binding = entry_mut(read_step(&mut intent), "binding");
+    *entry_mut(binding, "type") = text("Bytes<max=7>");
+    assert_eq!(
+        bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, &core),
+        units(READ_A + READ_B * 7 + CMP + REQUIRE)
+    );
+    for spelling in ["Bytes<exact=7>", "Bytes<min=1,max=7>", "Bytes<max=07>"] {
+        let binding = entry_mut(read_step(&mut intent), "binding");
+        *entry_mut(binding, "type") = text(spelling);
+        assert_eq!(
+            bounded_read_semantic_bound("ambyte-tariff/2", &intent, &configuration, &core),
+            unsupported(BoundDomainRule::D3OneNodeAtomRead),
+            "{spelling}"
+        );
+    }
+}
+
+#[test]
+fn the_agreement_key_drops_only_diagnostic_detail() {
+    let ok = units(8);
+    assert_eq!(
+        BoundAgreement::of(&ok),
+        BoundAgreement::Bound(SemanticBound {
+            tariff: "ambyte-tariff/2",
+            units: 8
+        })
+    );
+    assert_eq!(
+        BoundAgreement::of(&Err(SemanticBoundRefusal::UnsupportedTariff)),
+        BoundAgreement::UnsupportedTariff
+    );
+    assert_eq!(
+        BoundAgreement::of(&unsupported(BoundDomainRule::D2NoInputConstraints)),
+        BoundAgreement::of(&unsupported(BoundDomainRule::D8NoGraphReads)),
+    );
+    assert_eq!(
+        BoundAgreement::of(&overflow(ChargedEvent::Guard)),
+        BoundAgreement::Overflow
+    );
+    assert_ne!(BoundAgreement::of(&units(8)), BoundAgreement::of(&units(9)));
 }

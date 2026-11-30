@@ -96,9 +96,9 @@ The section [The scalar semantic budget (O7)](one-admission-path.md#the-scalar-s
 - **B4:** a charge above `U` or semantic-meter overflow is a violation under O10; `U > B` and other static refusals are admission refusals; an internal resource-limit interruption is a void attempt whether or not it recurs. No declared ceiling, vector budget or internal counter is `B`, `U` or the charge.
 - **B5:** until the package carries `U`, admission uses a labelled `U_reference` derived from the validated package under `ambyte-tariff/2`; the package's `U` replaces it.
 - **B6:** recovery verifies every duplicated budget and tariff value by equality, then `U ≤ B`, without renewed admission.
-- **B7:** no deterministic internal guard may be reachable by an admitted run. Admission refuses without a proved operational bound; the retained package is refused (`1 + 1,048,576 > 1,048,576`).
+- **B7:** no deterministic internal guard may be reachable by an admitted run. Admission refuses without a proved operational bound; under the shared evaluator's meter at Echo `19e34593` the retained package is refused (`1 + 1,048,576 > 1,048,576`).
 
-Not ruled: whether `EffectProgram` inputs must carry `B` (C002's open item 1). Reported for the owner: the retained package is not admissible until the compiler re-emits it with a sufficient step ceiling (flyingrobots/echo#1052, flyingrobots/amblicit#359), and the pilot's admitted-path test is a refusal test until then.
+Not ruled: whether `EffectProgram` inputs must carry `B` (C002's open item 1). Not fixed by C005: which remedy makes the retained package admissible. With the shared evaluator's meter as it is at Echo `19e34593`, the retained package cannot complete its declared maximum (`1 + 1,048,576 > 1,048,576`; `edict_read/evaluate.rs:69`, `:201`; `edict_pure/evaluate.rs:81-92`). C005's rule is that admission needs a proved operational requirement that fits the effective ceilings, and refuses otherwise. C005 does not fix the remedy: a meter for the kind under which the proved requirement fits the existing ceilings, re-emission by the compiler with sufficient ceilings (flyingrobots/echo#1052, flyingrobots/amblicit#359), or a narrower admitted domain. Ruling C006 chooses for the bounded-read kind. Until a remedy is in place, the pilot's admitted-path test is a refusal test.
 
 ## Bounded-read program variant
 
@@ -110,7 +110,7 @@ The section [Bounded-read program variant](one-admission-path.md#bounded-read-pr
 - **V4:** missing, wrong-type and oversized reads take the `ambyte-tariff/2` outcomes (`missing`, `wrong_type`, `too_large`, each charge 5). The kind has its own meter over C005's proof domain. Admission refuses with `OperationalRequirementExceeded { reason: NoProvedBound }` until the requirement `R` is derived and fits the effective allowances.
 - **V5:** five package decode vectors derived from the retained fixture, with the pin checked first and an explicit error mapping.
 
-The ruling sets a fail-closed contract. It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source. Not ruled, or for the owner: the peer abort that a grant lacking the read capability causes under O10; waiving the fixture-installation acceptance of flyingrobots/echo#1045; the overtaken pilot-rule and experimental-flag wording; and the stale Table 1 and B2 text.
+The ruling sets a fail-closed contract. It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source. Not ruled, or for the owner: the peer abort that a grant lacking the read capability causes under O10; waiving the fixture-installation acceptance of flyingrobots/echo#1045; and the overtaken pilot-rule and experimental-flag wording.
 
 ## Validation outcome matrix
 
@@ -125,7 +125,7 @@ The section [Validation outcome matrix](one-admission-path.md#validation-outcome
 - **M7:** as C005: an operational limit reached during evaluation is a void attempt, recurring or not; a semantic charge over its meter or bound is a violation; a static requirement is an admission refusal.
 - **Alignment:** it aligns C003's description of fixed-operation results with the matrix: today's fixed obstructions are terminal results whose class the matrix assigns per cause, some tagged language-class results and some host refusals; no kind produces an Ambyte language failure today. No ruling of C003 or C004 changes.
 
-Not ruled, or reported for the owner: the fourth class as a refinement of O2; the changes to current `FixedOperation` behaviour; that no requirement to wait for a later installation was found, which is not proof that none exists; that the other answer to M6 would change the specification's settlement order; C002's open items 1 and 3; how key deferral meets fixed footprint conflict in a mixed batch; and section B4's sentence that conflicts with C001.
+Not ruled, or reported for the owner: the fourth class as a refinement of O2; the changes to current `FixedOperation` behaviour; that M5 removes today's requeue of a refused submission when a package or admission policy is installed, and that no requirement to wait for a later installation was found, which is not proof that none exists; that the other answer to M6 would change the specification's settlement order; C002's open items 1 and 3; how key deferral meets fixed footprint conflict in a mixed batch; and section B4's sentence that conflicts with C001.
 
 ## What changed in the Ambyte oracle
 

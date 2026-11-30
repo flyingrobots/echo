@@ -489,3 +489,266 @@ fn invocation_of_the_kind_is_still_malformed() {
         EchoOperationInvocationAdmissionErrorKind::MalformedInvocation
     );
 }
+
+/// The read arm's package-byte ceiling, 16 MiB (`edict_pure/model.rs`,
+/// `MAX_ARTIFACT_BYTES`), which the read decoder checks first.
+const PACKAGE_CEILING: usize = 16 * 1024 * 1024;
+
+/// The fixture with an `unknown_field` byte string sized so that the whole
+/// package is `length` bytes: 14 bytes of key and a 5-byte string header.
+fn padded_to(length: usize) -> Vec<u8> {
+    let padding = length - ACCEPTED.length - 14 - 5;
+    let bytes = edit_package(|package| {
+        let Value::Map(entries) = package else {
+            panic!("package is a map");
+        };
+        entries.push((
+            Value::Text("unknown_field".to_owned()),
+            Value::Bytes(vec![0; padding]),
+        ));
+    });
+    assert_eq!(bytes.len(), length);
+    bytes
+}
+
+fn refusal_detail(bytes: Vec<u8>) -> (EchoOperationArtifactErrorKindV1, String) {
+    let pinned = supported(&bytes);
+    let error = host()
+        .admit_echo_operation_package(&pinned, bytes)
+        .expect_err("the vector must be refused");
+    let artifact = error.artifact().expect("an artifact refusal");
+    (artifact.kind(), artifact.detail().to_owned())
+}
+
+#[test]
+fn package_at_the_byte_ceiling_passes_the_size_check() {
+    // At the ceiling the size check passes; the unknown field then fails
+    // the decoder's structure check (Table 30: `InvalidArtifact`).
+    let (kind, detail) = refusal_detail(padded_to(PACKAGE_CEILING));
+    assert_eq!(kind, EchoOperationArtifactErrorKindV1::InvalidStructure);
+    assert!(detail.contains("InvalidArtifact"), "{detail}");
+}
+
+#[test]
+fn package_over_the_byte_ceiling_is_too_large() {
+    // Table 30: `PackageTooLarge` installs as `InvalidStructure`.
+    let (kind, detail) = refusal_detail(padded_to(PACKAGE_CEILING + 1));
+    assert_eq!(kind, EchoOperationArtifactErrorKindV1::InvalidStructure);
+    assert!(detail.contains("PackageTooLarge"), "{detail}");
+}
+
+#[test]
+fn malformed_outer_bytes_are_malformed_canonical_bytes() {
+    // Table 30: a CBOR failure of the outer bytes. The fixture cut short by
+    // one byte, under its own pin.
+    let mut bytes = fixture_bytes();
+    bytes.pop();
+    let pinned = supported(&bytes);
+    assert_eq!(
+        refusal(bytes, &pinned),
+        EchoOperationArtifactErrorKindV1::MalformedCanonicalBytes
+    );
+}
+
+#[test]
+fn malformed_embedded_artifact_is_invalid_structure() {
+    // Table 30: an embedded artifact that does not decode. The `program`
+    // byte string starts at offset 46 with its map header `ab`; `ff` is
+    // not a CBOR item start, and the outer bytes stay canonical.
+    let vector = edit(fixture_bytes(), 46, &[0xab], &[0xff]);
+    let pinned = supported(&vector);
+    assert_eq!(
+        refusal(vector, &pinned),
+        EchoOperationArtifactErrorKindV1::InvalidStructure
+    );
+}
+
+#[test]
+fn policy_without_host_policy_is_unsupported_target() {
+    let bytes = fixture_bytes();
+    let pinned = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&bytes).as_hash(),
+        COORDINATE,
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    );
+    assert_eq!(
+        refusal(bytes, &pinned),
+        EchoOperationArtifactErrorKindV1::UnsupportedTargetProfile
+    );
+}
+
+/// Recorded at the base commit `2e11d01a` (before this change) by running
+/// the same fixed package and policy through that commit's code: the policy
+/// identity, and the canonical encoding of the `admission_policy` entry of
+/// the retained installation.
+const BASE_POLICY_IDENTITY: &str =
+    "f5f1bddd05af2faf1793e076798f9e09c35de27c1fe7b3fdba2bf18df71dbdbb";
+const BASE_POLICY_ENCODING: &str = "a46e6d6178696d756d5f627564676574a3657374657073046a726561645f627974657318406b77726974655f627974657318207365787065637465645f7061636b6167655f69645820de97093bc2b0282d515e3b7fd40b45b4db137a1c76c48daeefe62d19e3186141781d65787065637465645f6f7065726174696f6e5f636f6f7264696e6174656c6170702e7570646174654031782365787065637465645f617574686f726974795f70726f66696c655f6964656e7469747958200808080808080808080808080808080808080808080808080808080808080808";
+
+#[test]
+fn policy_without_host_policy_keeps_its_base_identity_and_encoding() {
+    use warp_core::{
+        echo_operation_target_profile_identity_v1, EchoOperationProgram,
+        EchoOperationSemanticClosure, ExecutableOperationPackage, TypeId,
+    };
+    let fixed = ExecutableOperationPackage::new(
+        "app.update@1",
+        "app.Refusal",
+        EchoOperationSemanticClosure::new(
+            [1; 32],
+            [2; 32],
+            [3; 32],
+            [4; 32],
+            "app.Schema",
+            [5; 32],
+            "app.Law",
+            [6; 32],
+        ),
+        echo_operation_target_profile_identity_v1(),
+        [8; 32],
+        EchoOperationBudgetV1::new(4, 64, 32),
+        EchoOperationProgram::anchored_node_attachment_compare_and_set(
+            TypeId([1; 32]),
+            TypeId([2; 32]),
+            16,
+        ),
+    )
+    .to_canonical_bytes()
+    .unwrap();
+    let policy = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&fixed).as_hash(),
+        "app.update@1",
+        [8; 32],
+        EchoOperationBudgetV1::new(4, 64, 32),
+    );
+    assert_eq!(hex(&policy.identity()), BASE_POLICY_IDENTITY);
+    let admitted = host()
+        .admit_echo_operation_package(&policy, fixed)
+        .expect("the fixed package is admitted");
+    let installed = host()
+        .install_admitted_echo_operation_package(admitted)
+        .expect("the fixed package installs");
+    let Value::Map(entries) =
+        decode_canonical_cbor_v1(&installed.retained_bytes().unwrap()).unwrap()
+    else {
+        panic!("retained installation is a map");
+    };
+    let (_, retained_policy) = entries
+        .into_iter()
+        .find(|(key, _)| key == &Value::Text("admission_policy".to_owned()))
+        .expect("the installation retains its policy");
+    assert_eq!(
+        hex(&encode_canonical_cbor_v1(&retained_policy).unwrap()),
+        BASE_POLICY_ENCODING
+    );
+}
+
+#[test]
+fn installation_under_lowered_host_ceilings_recovers() {
+    let bytes = fixture_bytes();
+    let lower = EchoOperationBoundedReadCeilingsV1::new(100, 200, 300, 4, 500);
+    let pinned = policy(&bytes, hash32(FIXTURE_TARGET), lower);
+    let admitted = host()
+        .admit_echo_operation_package(&pinned, bytes)
+        .expect("the package is admitted");
+    let installed = host()
+        .install_admitted_echo_operation_package(admitted)
+        .expect("the package installs");
+    let recovered = warp_core::InstalledEchoOperation::from_retained_bytes(
+        &installed.retained_bytes().unwrap(),
+    )
+    .expect("the retained installation recovers");
+    assert_eq!(
+        recovered.program().as_bounded_read().unwrap().ceilings(),
+        lower
+    );
+    assert_eq!(recovered, installed);
+}
+
+fn closure_identity(key: &str) -> [u8; 32] {
+    let mut package = decode_canonical_cbor_v1(&fixture_bytes()).unwrap();
+    let Value::Bytes(bytes) = field_mut(field_mut(&mut package, "semantic_closure"), key).clone()
+    else {
+        panic!("{key} is bytes");
+    };
+    bytes.try_into().unwrap()
+}
+
+#[test]
+fn installed_identities_follow_rule_5() {
+    let bytes = fixture_bytes();
+    let admitted = host()
+        .admit_echo_operation_package(&supported(&bytes), bytes)
+        .expect("the package is admitted");
+    let package = admitted.package();
+    // Copied from the package; the labels are Table 29's.
+    let copied = [
+        (package.target_profile_identity(), hash32(FIXTURE_TARGET)),
+        (
+            package.interpreter_profile_identity(),
+            profile_digest("echo.operation-interpreter.compiler-produced-bounded-read/v1"),
+        ),
+        (
+            package.authority_profile_identity(),
+            profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        ),
+        (
+            package.footprint_contract_identity(),
+            profile_digest("echo.operation.footprint.explicit-node-read-aperture/v1"),
+        ),
+    ];
+    // From `semantic_closure`.
+    let closure = [
+        (
+            package.semantic_identity(),
+            closure_identity("canonical_meaning_identity"),
+        ),
+        (
+            package.lawpack_identity().expect("a lawpack identity"),
+            closure_identity("lawpack_identity"),
+        ),
+    ];
+    // Rule 5's labels, and the shared evaluation-basis schema.
+    let labelled = [
+        (
+            package.intrinsic_profile_identity(),
+            profile_digest("echo.operation-intrinsics.compiler-produced-bounded-read/v1"),
+        ),
+        (
+            package.input_schema_identity(),
+            profile_digest("echo.operation.input.compiler-produced-bounded-read/v1"),
+        ),
+        (
+            package.result_schema_identity(),
+            profile_digest("echo.operation.result.compiler-produced-bounded-read/v1"),
+        ),
+        (
+            package.obstruction_schema_identity(),
+            profile_digest("echo.operation.obstruction.compiler-produced-bounded-read/v1"),
+        ),
+        (
+            package.result_interpretation_identity(),
+            profile_digest(
+                "echo.operation.result-interpretation.compiler-produced-bounded-read/v1",
+            ),
+        ),
+        (
+            package.obstruction_interpretation_identity(),
+            profile_digest(
+                "echo.operation.obstruction-interpretation.compiler-produced-bounded-read/v1",
+            ),
+        ),
+        (
+            package.application_basis_schema_identity(),
+            profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1"),
+        ),
+        (
+            package.evaluation_basis_schema_identity(),
+            profile_digest("echo.operation.evaluation-basis/v1"),
+        ),
+    ];
+    for (index, (actual, expected)) in copied.iter().chain(&closure).chain(&labelled).enumerate() {
+        assert_eq!(hex(actual), hex(expected), "identity {index}");
+    }
+}

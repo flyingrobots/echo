@@ -314,11 +314,21 @@ pub(super) fn decode_package(
     bytes: &[u8],
     value: CanonicalValueV1,
 ) -> Result<ExecutableOperationPackage, EchoOperationArtifactErrorV1> {
-    let kind = text_map(value.clone())?
-        .get("package_kind")
-        .cloned()
+    // The read arm's raw-byte ceiling comes before any work sized by the
+    // package: no clone, re-encoding or digest precedes it.
+    if bytes.len() > crate::edict_pure::model::MAX_ARTIFACT_BYTES {
+        return Err(installation_error(
+            crate::edict_pure::EvaluationError::PackageTooLarge,
+        ));
+    }
+    let CanonicalValueV1::Map(entries) = &value else {
+        return Err(invalid_structure("artifact root must be a map"));
+    };
+    let kind = entries
+        .iter()
+        .find_map(|(key, kind)| (key == &text_value("package_kind")).then_some(kind))
         .ok_or_else(|| invalid_structure("package_kind is required"))?;
-    if kind != text_value(BOUNDED_READ_KIND) {
+    if kind != &text_value(BOUNDED_READ_KIND) {
         return Err(artifact_error(
             EchoOperationArtifactErrorKindV1::UnsupportedProgram,
             "package_kind names no installable program kind",

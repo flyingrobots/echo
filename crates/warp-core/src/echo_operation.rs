@@ -2127,6 +2127,66 @@ impl ExecutableOperationPackage {
         self.authority_profile_identity
     }
 
+    /// Returns the interpreter profile identity bound by this package.
+    #[must_use]
+    pub const fn interpreter_profile_identity(&self) -> Hash {
+        self.interpreter_profile_identity
+    }
+
+    /// Returns the intrinsic profile identity bound by this package.
+    #[must_use]
+    pub const fn intrinsic_profile_identity(&self) -> Hash {
+        self.intrinsic_profile_identity
+    }
+
+    /// Returns the footprint contract identity bound by this package.
+    #[must_use]
+    pub const fn footprint_contract_identity(&self) -> Hash {
+        self.footprint_contract_identity
+    }
+
+    /// Returns the input schema identity bound by this package.
+    #[must_use]
+    pub const fn input_schema_identity(&self) -> Hash {
+        self.input_schema_identity
+    }
+
+    /// Returns the result schema identity bound by this package.
+    #[must_use]
+    pub const fn result_schema_identity(&self) -> Hash {
+        self.result_schema_identity
+    }
+
+    /// Returns the obstruction schema identity bound by this package.
+    #[must_use]
+    pub const fn obstruction_schema_identity(&self) -> Hash {
+        self.obstruction_schema_identity
+    }
+
+    /// Returns the result interpretation identity bound by this package.
+    #[must_use]
+    pub const fn result_interpretation_identity(&self) -> Hash {
+        self.result_interpretation_identity
+    }
+
+    /// Returns the obstruction interpretation identity bound by this package.
+    #[must_use]
+    pub const fn obstruction_interpretation_identity(&self) -> Hash {
+        self.obstruction_interpretation_identity
+    }
+
+    /// Returns the application basis schema identity bound by this package.
+    #[must_use]
+    pub const fn application_basis_schema_identity(&self) -> Hash {
+        self.application_basis_schema_identity
+    }
+
+    /// Returns the evaluation basis schema identity bound by this package.
+    #[must_use]
+    pub const fn evaluation_basis_schema_identity(&self) -> Hash {
+        self.evaluation_basis_schema_identity
+    }
+
     /// Returns the package budget ceiling.
     #[must_use]
     pub const fn budget_ceiling(&self) -> EchoOperationBudgetV1 {

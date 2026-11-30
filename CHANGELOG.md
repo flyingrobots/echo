@@ -17,7 +17,9 @@
   names it. The installed program keeps five ceilings, each the minimum of the
   host's and the package's, with the output ceiling also capped by the result
   projection. No invocation of the kind is decoded yet: it is refused as
-  `MalformedInvocation`, and nothing new commits.
+  `MalformedInvocation`, and nothing new commits. The read arm checks its
+  16 MiB package-byte ceiling before any copy, re-encoding or digest of the
+  package.
 - Ruling C008 (#1051): how the bound `U` of a typed read is computed and
   carried, as the section "The bound `U`: computation and carriage" of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

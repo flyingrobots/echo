@@ -7,6 +7,15 @@
 
 ### Added
 
+- A proposal, not ruled, for how the bound `U` of a typed read is computed
+  and carried (#1051), as the section "The bound `U`: computation and
+  carriage" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md):
+  the compiler, lowerer and verifier each compute `U` under `ambyte-tariff/2`
+  with checked `u64` arithmetic, the target IR field `semanticBound` and the
+  package field `semantic_bound` with example bytes, the worked sum 1,048,584
+  for the retained program, a named refusal for each disagreement, and the
+  rule that a declared ceiling is never `U`. Documentation only.
 - The contract for the installable bounded-read program variant (O6, #1039;
   ruling C006), as the section "Bounded-read program variant" of
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)

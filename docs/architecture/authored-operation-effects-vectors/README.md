@@ -53,6 +53,13 @@ The vectors cover these new encodings:
   retained outcome. The obstructed and conflict variants check framing only:
   they reuse the committed Tick's coordinate, whose receipt binds the committed
   row, so recovery would refuse them against that receipt;
+- the committed example's basis: `a` is a mutable node whose atom the
+  proposal replaces; its outgoing bucket of `edge_type` is witnessed empty;
+  `c` exists. The proposal's `EnsureEdge a -> c` carries the slot edge id
+  `slot_edge_id(root_warp, a, edge_type)`, so it creates the edge without an
+  alias, and the write set is the atom, the edge and the range
+  `(a, edge_type)`. The separate `edge_pair_row` vector checks the
+  `EdgePairRow` encoding only; no read set in this file uses it;
 - the `EPRV0004` record, the receipt digest version 5 preimage and digest;
 - the `:v2` rewrites and composition digests, both for a mixed Tick and for a
   bridge Tick in which only the fixed member applied.

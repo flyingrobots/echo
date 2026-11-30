@@ -2060,11 +2060,22 @@ decided. Every item that registers or
 runs native Rust rules keeps the joint gate, on the item itself. That covers
 installed contract packages with native mutation handlers, and the
 provider-contract and contract-inverse seams that depend on them. At
-`53c78e8a` the joint gate appeared at 155 sites in 13 `warp-core` source
-files. This proposal's survey listed only five of them
+`53c78e8a` the joint gate appeared at 160 sites in 14 `warp-core` source
+files, counted by these commands (every joint gate names
+`native_rule_bootstrap` first, followed by a comma; the six multiline gates
+put `trusted_runtime` on the next line):
+
+```sh
+git grep -h 'feature = "native_rule_bootstrap",' 53c78e8a -- crates/warp-core/src | wc -l   # 160 sites
+git grep -l 'feature = "native_rule_bootstrap",' 53c78e8a -- crates/warp-core/src | wc -l   # 14 files
+git show --stat --format= 90a55286 -- crates/warp-core/src | grep -c '\.rs'                 # 12 files
+```
+
+This proposal's survey listed only five of those files
 (`trusted_runtime_host.rs`, `causal_wal.rs`, `provider_contract.rs`,
-`causal_receipt_history.rs` and `contract_inverse.rs`); #1030 classified every
-site and edited 12 of those files. The owner approved this decision as written.
+`causal_receipt_history.rs` and `contract_inverse.rs`). #1030 classified every
+site and edited 12 `warp-core` source files, the third command's count. The
+owner approved this decision as written.
 
 **Delivery.** Decision 0 was delivered in its own reviewable PR, #1030,
 separate from the phase-2 bridge implementation. That PR classified each site

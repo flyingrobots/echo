@@ -191,20 +191,22 @@ def main() -> None:
              "fixed_submission", "committed_patch", "other_edge", "b")
     ids = {name: label_id(name) for name in names}
     w = ids["root_warp"]
+    # `a` is a mutable node, so an edge from it carries the slot id (content_address_v1::slot_edge_id).
+    ids["edge"] = blake3(b"echo.bridge.slot-edge-id.v1\0" + w + ids["a"] + ids["edge_type"])
     scope_h = scope_vectors(v, ids["rule_id"], w, ids["invocation"])
     atom, result = b"version 8", b"\xa1\x62ok\xf5"
     vals = value_vectors(v, w, ids, atom)
 
-    # The witnessed bucket (a, edge_type) holds one other edge, a -> b. The proposal's EnsureEdge
-    # a -> c (id `edge`) is absent from the basis, so it creates: the write set holds the edge and
-    # the range, consistent with the witnessed reads.
-    pairs = [v.add("edge_pair_row", {"note": "the basis edge other_edge (a -> b), not the proposed edge"},
-                   sized(ids["other_edge"] + ids["b"], 64), SRC_DOC)]
+    # The witnessed bucket (a, edge_type) is empty: no alias exists, and the proposal's EnsureEdge a -> c
+    # (slot id `edge`) creates. The write set holds the edge and the range, consistent with the reads.
+    v.add("edge_pair_row", {"note": "encoding only: an EdgePairRow for other_edge (a -> b); no read set uses it"},
+          sized(ids["other_edge"] + ids["b"], 64), SRC_DOC)
+    pairs: list[bytes] = []
     rows = sorted([
         read_row(slot_row(0, w, ids["a"]), 0, bucket=1, read_type=ids["node_type"], subject=vals["node"],
-                 bucket_len=1),
+                 bucket_len=0),
         read_row(slot_row(1, w, ids["a"]), 0, read_type=ids["atom_type"], subject=vals["atom"]),
-        read_row(slot_row(3, w, ids["a"], edge_type=ids["edge_type"]), 2, pairs=rng(0, 1)),
+        read_row(slot_row(3, w, ids["a"], edge_type=ids["edge_type"]), 2, pairs=rng(0, 0)),
     ], key=lambda r: (slot_key(r[:104]), r[112:144]))
     for index, row in enumerate(rows):
         v.add(f"read_row_{index}", {}, row, SRC_DOC)
@@ -240,7 +242,8 @@ def main() -> None:
     emit_rows_and_records(v, ids, {"scope_h": scope_h, "proposal": proposal, "target_set": target_set,
                                    "write_set": write_set, "read_set": read_set, "authored": authored,
                                    "result_id": result_id, "result": result})
-    inputs = {"rule": "each named input is BLAKE3 over 'bridge-vector-input:' and its name",
+    inputs = {"rule": "each named input is BLAKE3 over 'bridge-vector-input:' and its name, except edge, which is "
+                      "slot_edge_id(root_warp, a, edge_type) because a is a mutable node",
               "values": {name: hx(value) for name, value in ids.items()}}
     json.dump({"generator": "generate_bridge_vectors.py", "document": DOC, "inputs": inputs,
                "vectors": v.items}, sys.stdout,

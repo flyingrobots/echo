@@ -554,7 +554,12 @@ fn violations(rule: BoundDomainRule) -> Vec<(&'static str, Mutation)> {
                     text("echo.dpo@1.outgoing-edges-read");
             }),
             ("a binding type that is not Bytes", |_, _, core| {
-                *entry_mut(entry_mut(entry_mut(core, "types"), READ_TYPE), "kind") = text("String");
+                // A complete `core-string-type` record, so only the kind differs.
+                *entry_mut(entry_mut(core, "types"), READ_TYPE) = map(&[
+                    ("kind", text("String")),
+                    ("max", Value::Integer(8)),
+                    ("canonical", text("raw-utf8")),
+                ]);
             }),
             ("a Bytes type with a minimum", |_, _, core| {
                 insert(
@@ -839,9 +844,11 @@ fn a_duplicated_steps_key_is_refused() {
 
 /// Ruling C013, V1: the bound calculation does not validate the
 /// `obstructionFailures` list, so a reordered or empty list has the same
-/// result in every implementation. The compiler's calculation drops its
-/// sorted-and-equal list check under the same ruling
-/// (flyingrobots/amblicit#387); list validation belongs to the decoders.
+/// result in every implementation. The compiler's calculation is to drop its
+/// sorted-and-equal list check under the same ruling; that change is in
+/// flyingrobots/amblicit#387. Agreement on this input is claimed only after
+/// both calculations have changed and a differential test compares their
+/// tagged results. List validation belongs to the decoders.
 #[test]
 fn obstruction_failure_order_and_empty_arms_are_left_to_the_decoder() {
     let Retained {
@@ -1151,7 +1158,8 @@ fn nothing_in_an_unread_subtree_changes_the_result() {
     // `executionOrder`, `result` and `basis` as far as D3 to D7 look; the
     // emptiness of `inputConstraints`; the configuration's keys (for
     // `graphReads`); the Core's `coordinate`, the keys of `types` and the read
-    // type's `kind`, `min` and `max`. Every other subtree is unread, and a
+    // type's record (its keys, `kind` and `max`), and each import's `ref.id`.
+    // Every other subtree is unread, and a
     // value the codec would refuse there changes nothing.
     type Edit = fn(&mut Value, &mut Value, &mut Value, Value);
     let Retained {
@@ -1218,7 +1226,7 @@ fn bytes_max_record(max: i128) -> Value {
 #[test]
 fn the_v2_lookup_matrix() {
     let refused = None;
-    let rows = vec![
+    let mut rows = vec![
         Row {
             name: "unqualified, one key",
             type_text: "Local",
@@ -1324,13 +1332,17 @@ fn the_v2_lookup_matrix() {
             expected: refused,
         },
         Row {
-            name: "the retained external key also defined under C",
+            // V2's both-key rule concerns only the local pair `T` and `C.T`.
+            // All four parties look `X` up verbatim here: the decoders strip
+            // `C.` only when it prefixes `X`.
+            name: "the retained external key, with C.X also defined",
             type_text: READ_TYPE,
             entries: vec![(
                 "jedit.text.replace_range@1.jedit.text@1.FactBytes",
                 bytes_max_record(1),
             )],
-            expected: refused,
+            // C008 Table 54: (5 + 1,048,576) + 2 + 1, from the original key.
+            expected: Some(READ_A + READ_B * RETAINED_M + CMP + REQUIRE),
         },
         Row {
             name: "reserved Bool",
@@ -1384,7 +1396,32 @@ fn the_v2_lookup_matrix() {
             expected: refused,
         },
     ];
-    assert_eq!(rows.len(), 24, "rows in the matrix");
+    // The reserved bare constructor names, which a `named-ref` excludes
+    // (Edict language specification, "Core Type Reference Identity"): the
+    // constructors of `structural-ref` and the names the Core reference
+    // classifier, which owns that judgment, reserves; plus `anonymous.record`.
+    for name in [
+        "String",
+        "Bytes",
+        "Record",
+        "Option",
+        "List",
+        "Map",
+        "CapabilityRef",
+        "ExternalActionRequest",
+        "Nominal",
+        "Variant",
+        "edict.external-action.request/v1",
+        "anonymous.record",
+    ] {
+        rows.push(Row {
+            name,
+            type_text: name,
+            entries: vec![(name, bytes_max_record(7))],
+            expected: refused,
+        });
+    }
+    assert_eq!(rows.len(), 36, "rows in the matrix");
     let mut mismatches = Vec::new();
     for row in rows {
         let mut core = retained().core;
@@ -1410,4 +1447,22 @@ fn the_v2_lookup_matrix() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn a_repeated_key_in_an_import_reference_is_refused() {
+    // Each import's `ref` is read for its `id` (V2's qualifier), so its keys
+    // must be unique.
+    let mut core = retained().core;
+    let Value::Array(imports) = entry_mut(&mut core, "imports") else {
+        panic!("imports");
+    };
+    let Value::Map(reference) = entry_mut(&mut imports[0], "ref") else {
+        panic!("ref");
+    };
+    reference.push((text("id"), text("jedit.text@1")));
+    assert_eq!(
+        bound_with_core(&core),
+        unsupported(BoundDomainRule::D3OneNodeAtomRead)
+    );
 }

@@ -2424,14 +2424,14 @@ Made in the same change as this ruling, and changing no other ruling:
     - an inline structural spelling such as `Bytes<max=7>`;
     - a `Bytes` record with an explicit `min` (even 0) or any other field;
     - a form on which Echo's two decoders differ from each other (flyingrobots/echo#1101);
-    - a reserved scalar name.
+    - a reserved scalar name. That includes every intrinsic spelling and every reserved bare constructor name that the grammar excludes from `named-ref`, such as `Bytes` or `ExternalActionRequest`.
 
     Both calculations implement the same two cases. The restriction widens only by a later ruling, as the oracle translator gains forms under the language specification's grammar and the tariff, independently of Echo's behaviour.
 3. **V2, how "qualified" is decided.** The Core type-reference grammar (Edict language specification, "Core Type Reference Identity") lets a `named-ref` contain any scalar but whitespace, `<`, `>`, `,`, `:` and `=`, and gives no rule for splitting a name into coordinate and name. It requires imported named definitions to sit below the owning lawpack's coordinate. `X` is therefore qualified by `D` exactly when it begins with `D.` followed by a nonempty name, where `D` is `C` or the `ref.id` of an entry in the Core's `imports`. A case this cannot decide is refused:
     - a dotted `X` with no such qualifier;
     - an `X` that more than one such coordinate could qualify.
 
-    Under case 2, `C.X` must also be undefined.
+    The rule refusing both `T` and `C.T` concerns only case 1, the disputed local pair. Under case 2 every party looks `X` up verbatim, and Echo's decoders strip `C.` only when it prefixes `X`, so a key `C.X` does not change the result.
 4. **What V2 narrows.** In v0 a read may carry a bound only through cases 1 and 2. There are no inline structural read types and no explicit minimum.
 5. **V3. Implementations agree when they return the same complete tagged success `(tariff, units)`, or `UnsupportedTariff`, or `InvalidBound` with the same subreason.** The domain rule named, any event locator and any diagnostic text are excluded from that comparison. C008 fixes three orders: tariff rejection before the domain; the whole domain before arithmetic; and the read, comparison, guard order of summation. It fixes no order among the domain conditions D1 to D8.
 

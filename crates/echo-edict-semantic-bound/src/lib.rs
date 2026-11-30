@@ -41,7 +41,8 @@
 //! - **What is read.** The intent's keys; `steps`, `requirements`,
 //!   `executionOrder`, `result` and `basis` as far as D3 to D7 look; whether
 //!   `inputConstraints` is empty; the configuration's keys; the Core's
-//!   `coordinate`, the keys of `types` and the read type's record. A repeated
+//!   `coordinate`, each `imports[*].ref.id`, the keys of `types`, and the read
+//!   type's record (its keys, `kind` and `max`). A repeated
 //!   key is refused only in a map whose keys are read; every other value,
 //!   the carried `semanticBound` included, is opaque.
 //! - **Not a structural validator.** The calculation checks C008's domain and
@@ -429,6 +430,32 @@ const INTRINSICS: [&str; 10] = [
     "Unit", "Bool", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64",
 ];
 
+/// The names a `named-ref` excludes besides the intrinsics. The specification
+/// ("Core Type Reference Identity") says: "A `named-ref` additionally excludes
+/// every intrinsic spelling, the reserved bare constructor names,
+/// `anonymous.record`, and every string that begins like a reserved
+/// structural constructor but fails its canonical grammar", and leaves the
+/// judgment to "the Core reference classifier" (section "Semantic grammar
+/// rules"). The bare constructors are those of the production
+/// `structural-ref` (`String`, `Bytes`, `Record`, `Option`, `List`, `Map`,
+/// `CapabilityRef`, `edict.external-action.request/v1`) and those the
+/// compiler's classifier reserves (`ExternalActionRequest`, `Nominal`,
+/// `Variant`; `amblicit-syntax` `core_ir.rs`, `is_named_core_type_reference`).
+const RESERVED_BARE_NAMES: [&str; 12] = [
+    "String",
+    "Bytes",
+    "Record",
+    "Option",
+    "List",
+    "Map",
+    "CapabilityRef",
+    "ExternalActionRequest",
+    "Nominal",
+    "Variant",
+    "edict.external-action.request/v1",
+    "anonymous.record",
+];
+
 /// The constructor prefixes of structural references in that grammar
 /// (`structural-ref`), and the bare constructor names it reserves.
 const STRUCTURAL_PREFIXES: [&str; 10] = [
@@ -457,7 +484,8 @@ const STRUCTURAL_PREFIXES: [&str; 10] = [
 ///    define `C.X`.
 /// 2. **Qualified, external to `C`:** `X` is `D.N` for exactly one coordinate
 ///    `D` the Core imports (`imports[*].ref.id`), with `D` different from `C`
-///    and `N` nonempty; `X` is an exact key of `types`; `C.X` is not.
+///    and `N` nonempty; `X` is an exact key of `types`. Whether `C.X` is also
+///    defined does not matter: every party looks `X` up verbatim.
 ///
 /// "Qualified by `D`" is decided from the Core alone. The type-reference
 /// grammar lets a `named-ref` contain any scalar but whitespace, `<`, `>`,
@@ -470,7 +498,7 @@ const STRUCTURAL_PREFIXES: [&str; 10] = [
 /// imported coordinate, or both an import and `C`, could qualify.
 ///
 /// Everything else is refused as `UnsupportedConstruct`: `X` beginning
-/// `C.`; any intrinsic or reserved scalar name; any structural spelling,
+/// `C.`; any intrinsic name or reserved bare constructor name; any structural spelling,
 /// complete or not, inline `Bytes<…>` included; a record with `min` (even
 /// 0) or any other field; a form on which Echo's decoders differ (an
 /// incomplete `Bytes<…`, `Option<…>`, a named `Int` record), each of which
@@ -487,6 +515,7 @@ fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
     let x = coordinate;
     if x.is_empty()
         || INTRINSICS.contains(&x)
+        || RESERVED_BARE_NAMES.contains(&x)
         || STRUCTURAL_PREFIXES
             .iter()
             .any(|prefix| x.starts_with(prefix))
@@ -514,7 +543,12 @@ fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
         return None;
     }
     let types = field(core, "types")?;
-    if field(types, &format!("{module}.{x}")).is_some() {
+    // Case 1 only: the disputed local pair `T` and `C.T`. A qualified external
+    // `X` is looked up verbatim by all four parties; Echo's decoders strip
+    // `C.` only when it prefixes `X` (lowerer `relation/types.rs`,
+    // `coordinate.strip_prefix(&prefix).unwrap_or(coordinate)`; `warp-core`
+    // `edict_pure/syntax.rs`, `name.strip_prefix(self.coordinate)…`).
+    if qualifiers == 0 && field(types, &format!("{module}.{x}")).is_some() {
         return None;
     }
     let record = field(types, x)?;

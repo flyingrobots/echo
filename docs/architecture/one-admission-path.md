@@ -1215,6 +1215,7 @@ This applies to the current format only (version policy, item 1; ruling C001). T
 | Retained `B`                          | The retained invocation's `semantic_budget.units`                  | `BudgetMismatch`           |
 | Retained `T`                          | The tariff fixed by the validated package under the current format | `TariffMismatch`           |
 | Invocation's `semantic_budget.tariff` | Retained `T`                                                       | `TariffMismatch`           |
+| Invocation's `package_id`             | Retained package identity                                          | `PackageMismatch`          |
 | Retained package identity             | The identity recomputed from the retained package bytes            | `PackageMismatch`          |
 | Retained bound                        | The bound recomputed from the package under `T`                    | `BoundMismatch`            |
 

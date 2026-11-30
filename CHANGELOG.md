@@ -12,8 +12,10 @@
   [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
   not yet ruled. It states, for an Action batch commit with effects and
   without, what happens to the state root, parent, frontier position, tick
-  sequence and receipt; how repeated identical results get distinct receipt
-  identities; and when an intent naming the old parent is stale.
+  sequence and durable record, for every kind of Tick outcome, beside what
+  Echo does today; that a Tick with no committed candidate does not advance
+  the head; how outcomes get distinct identities across and within commits;
+  and when an intent naming the old parent is stale.
   Documentation only.
 - The retained Ambyte bounded-read package is pinned by full identity in
   `crates/warp-core/tests/fixtures/ambyte-node-atom-read/` (#1036): the package

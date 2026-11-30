@@ -20,6 +20,8 @@
   [B6a](#b6a-the-settlement-unit-and-its-commit-point-o13).
 - **Bounded-read grant:** ruled 2026-11-30 (C009). See
   [The bounded-read grant](#the-bounded-read-grant-read-capability-and-authorized-aperture).
+- **Format transition order:** ruled 2026-11-30 (C010). See
+  [Format transition](#format-transition-merge-order-and-interim-pins).
 
 ## How this design reads under Echo's version policy
 
@@ -2489,7 +2491,7 @@ The work is not free: the grant structure, the paired installer, the worldline p
 
 ## Format transition: merge order and interim pins
 
-**Proposed; not ruled.** This section is a draft for flyingrobots/echo#1076. It changes nothing in ruling C008. It proposes the order in which the two repositories merge the `semantic_bound` format replacement that C008 requires, and what each repository pins until the other side has merged.
+**Ruled 2026-11-30.** This section is ruling C010 of 2026-11-30, made for flyingrobots/echo#1076. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#format-transition-order). It changes nothing in ruling C008. It fixes the order in which the two repositories merge the `semantic_bound` format replacement that C008 requires, and what each repository pins until the other side has merged.
 
 Code locators name Echo `24f491f6`, the Ambyte compiler's `main` at `2b09e4ab` and the compiler's design branch at `f04228df`. Locators prefixed "compiler" are in the compiler repository.
 
@@ -2632,17 +2634,32 @@ _Table 65. Hard-coded package encoding in the installation tests at `9b2632e1`. 
 - the manifest test `ambyte_node_atom_read_fixture.rs` changes;
 - the lowerer's captured `node-atom-read` target IR is replaced.
 
-| Task                                                    | Blocked by                                                                                                                   |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| flyingrobots/amblicit#359                               | flyingrobots/amblicit#378, flyingrobots/echo#1076                                                                            |
-| flyingrobots/echo#1052                                  | flyingrobots/echo#1075, flyingrobots/echo#1045, flyingrobots/amblicit#359, flyingrobots/amblicit#364, flyingrobots/echo#1076 |
-| Compiler pin task (flyingrobots/echo#1086, transferred) | flyingrobots/echo#1052                                                                                                       |
-| flyingrobots/amblicit#376                               | flyingrobots/amblicit#359, flyingrobots/echo#1052                                                                            |
-| flyingrobots/amblicit#379                               | the compiler pin task                                                                                                        |
+| Task                                                                      | Blocked by                                                                                                                   |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| flyingrobots/amblicit#359                                                 | flyingrobots/amblicit#378, flyingrobots/echo#1076                                                                            |
+| flyingrobots/echo#1052                                                    | flyingrobots/echo#1075, flyingrobots/echo#1045, flyingrobots/amblicit#359, flyingrobots/amblicit#364, flyingrobots/echo#1076 |
+| Compiler pin task (a new compiler issue replacing flyingrobots/echo#1086) | flyingrobots/echo#1052                                                                                                       |
+| flyingrobots/amblicit#376                                                 | flyingrobots/amblicit#359, flyingrobots/echo#1052                                                                            |
+| flyingrobots/amblicit#379                                                 | the compiler pin task                                                                                                        |
 
 _Table 66. Prerequisite edges under the default. If the owner permits a design-branch pin, flyingrobots/amblicit#364 leaves #1052's list. The graph has no cycle._
 
-**Not ruled, for the owner:** whether Echo's required check may pin a compiler commit that is reachable only from `design/ambyte-language`. Rewriting that branch does not change the pinned commit's bytes. It can, however, make the commit unavailable to fetch later. That is a durability risk, not a certain failure.
+**Not ruled, or for the owner:**
+
+1. **The design-branch pin exception.** Until the owner rules otherwise, flyingrobots/echo#1052 waits until `E` is reachable from the compiler's `main` (requirement 1). The question put to the owner:
+
+    > May Echo's required check "Edict provider host contract" pin a compiler commit reachable only from `design/ambyte-language` before flyingrobots/amblicit#371 lands? #371 needs your approval and your answer on its two `visibility: private` documents. **No (default):** flyingrobots/echo#1052, and after it #1055 and the W9 witness, wait for #371. **Yes:** #1052 may merge once #359 reaches the design branch. A rewrite of that unprotected branch would not change the pinned commit. It could, however, later make the commit unfetchable, which would fail Echo's required check until the pin moved.
+
+    On 2026-11-30, flyingrobots/amblicit#371 was open and blocked by the ruleset's requirement of extra approval for unattributed changes. Every review thread on it had an answer. Two documents on its branch, marked `visibility: private`, await the owner's answer.
+
+2. **Compiler CI is procedural.** The compiler's `main` requires no status checks. Green compiler CI before each compiler merge (requirement 2) is therefore a procedural requirement of this ruling; the repository does not enforce it.
+3. **The interval is intentionally incomplete.** Emission merges first, so between the first and second merges a new compiler with the old provider does not build a bounded read.
+
+**Counsel's caveats.**
+
+- The inventory and Table 65 are derived at flyingrobots/echo#1090's head `9b2632e1`. Re-deriving them at the commit that actually merges is required implementation work.
+- "No required gate goes red" is a prediction. Running the repaired public witness with the exact compiler commit `E` and #1052's final package confirms or refutes it.
+- The specification's semantic-charge calculation supports the reference oracle's bound and charges. Echo's internal step counters cannot substitute for them, and the oracle is not changed to match Echo.
 
 ## Appendix A. Editorial changes
 

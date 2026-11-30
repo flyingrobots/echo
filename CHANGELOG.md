@@ -7,6 +7,14 @@
 
 ### Added
 
+- Ruling C010 (#1076): the merge order and interim pins for the
+  `semantic_bound` format replacement, as the section "Format transition: merge
+  order and interim pins" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record. The compiler's emission merges first, then
+  Echo's replacement pins that commit once it is on the compiler's `main`,
+  then the compiler adopts Echo's package. It clarifies C008's description of
+  where the target IR schema text originates. Documentation only.
 - Ruling C009 (#1077): how a bounded read's grant represents the read
   capability and an authorized read aperture, as the section "The bounded-read
   grant: read capability and authorized aperture" of

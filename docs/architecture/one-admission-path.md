@@ -1339,7 +1339,7 @@ The outer decoder's categories (`CanonicalValueErrorKind`, `echo-edict-canonical
 - `NonCanonical`: `NonCanonical`.
 - `UnexpectedEof` (truncated bytes), `TrailingData`, `UnsupportedCbor` (for example an indefinite length, which is well-formed CBOR outside the canonical profile), `DuplicateMapKey`, `InvalidUtf8`, `UnsupportedValue` (including the decoded-node budget), `NestingLimitExceeded`, and `InvalidInteger` (which only the encoder reports): `MalformedCanonicalBytes`.
 
-**The bound `U` replaces this layout.** flyingrobots/echo#1051 and flyingrobots/echo#1052 add a compiler bound to the package as a new top-level field of this map; [ruling C008](#the-bound-u-computation-and-carriage) names it `semantic_bound` and fixes its encoding, which makes Table 29 eleven fields. Under the [version policy](#how-this-design-reads-under-echos-version-policy) that change replaces the ten-field layout. From then on the decoder must refuse a package without the field whose embedded configuration does not declare `graphReads`, and the retained fixture, the standalone decoder and the vectors below are regenerated in the same change. No decoder keeps both layouts for such a package. A package whose embedded configuration declares `graphReads` carries no bound field and keeps the ten-field layout: that is its one current layout, chosen by its configuration, and never a fallback for a package without `graphReads`. _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
+**The bound `U` replaces this layout.** flyingrobots/echo#1051 and flyingrobots/echo#1052 add a compiler bound to the package as a new top-level field of this map, for a package whose embedded configuration does not declare `graphReads`; [ruling C008](#the-bound-u-computation-and-carriage) names it `semantic_bound` and fixes its encoding, which makes Table 29 eleven fields for such a package. Under the [version policy](#how-this-design-reads-under-echos-version-policy) that change replaces the ten-field layout for such a package. From then on the decoder must refuse a package without the field whose embedded configuration does not declare `graphReads`, and the retained fixture, the standalone decoder and the vectors below are regenerated in the same change. No decoder keeps both layouts for such a package. A package whose embedded configuration declares `graphReads` carries no bound field and keeps the ten-field layout: that is its one current layout, chosen by its configuration, and never a fallback for a package without `graphReads`. _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
 ### Invocation addressing, authority and receipt scope
 
@@ -2112,7 +2112,7 @@ _Table 50. The four quantities. No conversion exists between the first two and t
 | Echo, at installation     | The pinned package bytes                                                                                     | Must recompute, and refuse unless both fields equal its result; records `U` in the installed operation. Admission reads the recorded `U`   |
 | Oracle (outside the path) | The translated plan (oracle `package/translate.rs`, `static_bound.rs:50-140`)                                | Reference for the W9 witness. It never uses the supplied bound as calculation input, and it is never changed to match Echo or the compiler |
 
-_Table 51. Who computes `U`. "Equal" means the complete tagged value: equal `tariff` text and equal `units`._
+_Table 51. Who computes `U`. "Equal" means the complete tagged value: equal `tariff` text and equal `units`. These obligations apply to a package whose embedded configuration does not declare `graphReads`; a graph-read package carries no bound and no party computes one for it. Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier caption._
 
 **Installation is a boundary check, not another calculator.** Package admission takes independently pinned bytes and policy and decodes them. It neither requires nor receives a provider verification report (`admit_operation_package`, `echo_operation.rs:2907-2935`). A package that bypassed the verifier, with a correct top-level `semantic_bound` and a wrong embedded `semanticBound`, would otherwise carry a false compiler claim into the installation. Installation must therefore compare both fields with its own result, so that the package fails before the installation is usable.
 
@@ -2300,7 +2300,7 @@ _Table 55. The bound value. It has the shape of C005's `semantic_budget` (Table 
 a2 65 756e697473 1a 00100008 66 746172696666 6f 616d627974652d7461726966662f32
 ```
 
-**In the package.** A bounded-read package whose embedded configuration does not declare `graphReads` must carry the top-level key `semantic_bound`, as C006 anticipated; Table 29 then has eleven fields. A package whose embedded configuration declares `graphReads` carries no `semantic_bound` and keeps ten fields. The read arm of the published schema (`schema.echo-provider-artifacts.cddl:1463-1474`) must gain `? "semantic_bound": semantic-bound`: the configuration that decides whether the field is required travels inside the `program` bytes, which that arm does not decode, so the verifier, the standalone decoder and installation enforce the dependency. _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._ In the length-first key order `semantic_bound` sorts after `budget_ceiling` (same length, `b` < `s`) and before `semantic_closure`. The map header becomes `ab`. The entry is these 50 bytes:
+**In the package.** A bounded-read package whose embedded configuration does not declare `graphReads` must carry the top-level key `semantic_bound`, as C006 anticipated; Table 29 then has eleven fields. A package whose embedded configuration declares `graphReads` carries no `semantic_bound` and keeps ten fields. The read arm of the published schema (`schema.echo-provider-artifacts.cddl:1463-1474`) must gain `? "semantic_bound": semantic-bound`: the configuration that decides whether the field is required travels inside the `program` bytes, which that arm does not decode, so the verifier, the standalone decoder and installation enforce the dependency. _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._ In the length-first key order `semantic_bound` sorts after `budget_ceiling` (same length, `b` < `s`) and before `semantic_closure`. For a package whose embedded configuration does not declare `graphReads`, the map header becomes `ab` (eleven pairs); a graph-read package keeps ten pairs and the header `aa`. _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._ The entry is these 50 bytes:
 
 ```text
 6e 73656d616e7469635f626f756e64
@@ -2319,7 +2319,7 @@ The value's 35 bytes are those of C005's example. The byte strings were written 
 
 A package whose embedded configuration declares `graphReads` and that carries neither field passes this rule with its ten-field envelope. Installation still refuses it (C006 installation rule 4), and the standalone decoder must decode it, so that a graph-read package can still be decoded and run outside installation (ruling C011). _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
-Both are `InvalidStructure`. The order of the checks and the remaining refusals are in Table 56. `EchoOperationArtifactErrorKindV1` (`echo_operation.rs:2454`, field-less today) must gain three typed variants:
+At installation each of these is `InvalidStructure`; the standalone decoder reports them as its structural `EvaluationError::InvalidArtifact` (`crates/warp-core/src/edict_pure.rs:83-91` at Echo `de5c1e80`), which installation maps to `InvalidStructure` (`crates/warp-core/src/echo_operation/bounded_read.rs:326-339`). _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._ The order of the checks and the remaining refusals are in Table 56. `EchoOperationArtifactErrorKindV1` (`echo_operation.rs:2454`, field-less today) must gain three typed variants:
 
 - `UnsupportedTariff { field }`;
 - `SemanticBoundUnavailable { reason }`;
@@ -2420,7 +2420,7 @@ Made in the same change as this ruling, and changing no other ruling:
 
 ### How the compiler knows the kind (ruling C012)
 
-**Ruling C012 of 2026-11-30, for flyingrobots/echo#1097: a clarification of ruling C008 above.** Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a third round. The owner may overrule it. It changes no rule of C006, C008, C010 or C011. How C008 applies to graph-read configurations of the kind was reserved for the owner, who decided it on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); rules 2, 4 and 6 and the passages below that depended on that decision now follow it. Locators name Echo at `40a962a6` and the compiler's `design/ambyte-language` at [`8191ea9c`](https://github.com/flyingrobots/amblicit/tree/8191ea9c04389a75219f399d0f060c18f7b3e724); locators prefixed "compiler" are in the compiler repository. Statements with "must" are requirements.
+**Ruling C012 of 2026-11-30, for flyingrobots/echo#1097: a clarification of ruling C008 above.** Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a third round. The owner may overrule it. It changes no rule of C006, C008, C010 or C011. How C008 applies to graph-read configurations of the kind was reserved for the owner, who decided it on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); rules 2, 4 and 6 and the passages below that depended on that decision now follow it. _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._ Locators name Echo at `40a962a6` and the compiler's `design/ambyte-language` at [`8191ea9c`](https://github.com/flyingrobots/amblicit/tree/8191ea9c04389a75219f399d0f060c18f7b3e724); locators prefixed "compiler" are in the compiler repository. Statements with "must" are requirements.
 
 **Current behaviour.** The kind of a lowered intent is a value in the lowering configuration, not a property of the program. On its executable-operation route, Echo's lowerer binds the configuration (`crates/echo-edict-provider-lowerer/src/executable_operation.rs:216`) and, after it has bound and decoded the Core and target IR artifacts (`:209`, `:221-222`), selects the route from the configuration before any kind-specific interpretation of the intent (`:224-237`). Two kinds can contain an `echo.dpo@1.node-atom-read` step:
 
@@ -2448,7 +2448,7 @@ The lawpack author writes the configuration as a local resource of the lawpack, 
 3. **Intents not required to carry it.** For every other intent, and on every path that has no configuration (the `project` command, the built-in lowerer entry and the configuration-free golden producers), the compiler must emit no field and must not run the bound calculation. The calculation's refusal therefore never fails compilation of such an intent. A target IR projection without a configuration is not evidence that the program belongs to another kind, and a successful projection is not a successful provider lowering.
 4. **Intents required to carry it.** _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._ The compiler must compute `U`. When the calculation refuses, it must refuse lowering with `InvalidBound` and produce no artifact. It never omits the field and never emits zero units.
 5. **Disagreement.** The lowerer is the authority for a disagreement at lowering: a field present where C008 refuses it, or absent where C008 requires it, is refused as C008's [disagreement table](#disagreement-and-failure) states. This removes none of the verifier's or installation's checks, and it gives the lowerer no authority over the specification's semantics.
-6. **Late adoption of N2.** No late adoption arises. The owner decided on 2026-11-30, while the compiler's emission (flyingrobots/amblicit#387) was still open, so `E` will carry the decided graph-read behaviour, and C010's pins, fixture generation, schema provenance and witnesses apply to `E` unchanged. The reservation and the recommendation to hold the emission's merge that this rule made are spent. _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
+6. **Late adoption of N2.** The owner decided on 2026-11-30, before the compiler's emission merged, so no late-adoption transition arises. `E` must carry the decided graph-read behaviour (rules 2 and 3), and C010's pins, fixture generation, schema provenance and witnesses apply to `E` as written. The reservation and the recommendation to hold the emission's merge that this rule made are spent. _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
 **The classification and Echo's routing.** Compiler cells state what rule 1 requires. Echo cells cite `crates/echo-edict-provider-lowerer/src/` at `40a962a6`. The table states each side's outcome for a configuration that reaches the stage named. It states no order among the checks that run before that stage, which can prevent it from being reached on either side.
 
@@ -2466,9 +2466,9 @@ The lawpack author writes the configuration as a local resource of the lawpack, 
 | The same with the key `graphReads`                                                 | The bounded read with graph reads; no field, no calculation (rules 2 and 3)       | The bounded read (`:233`); the declaration is validated                                                                                                              |
 | An external-action build that passes the existing checks                           | Not classified; no field; as before this ruling                                   | Not invoked                                                                                                                                                          |
 
-_Table 56b. The compiler's classification and Echo's lowerer's routing. Both decoders refuse duplicate map keys, so a duplicated key reaches neither._
+_Table 56b. The compiler's classification and Echo's lowerer's routing. Both decoders refuse duplicate map keys, so a duplicated key reaches neither. The graph row was changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier row._
 
-The two agree on which configurations are the bounded-read kind in every row. Where classification fails, Echo's lowerer would also refuse that configuration, so a classification failure rejects no build that Echo would have accepted. For a graph-read configuration, both sides now proceed without the field. _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
+The two agree on which configurations are the bounded-read kind in every row. Where classification fails, Echo's lowerer would also refuse that configuration, so a classification failure rejects no build that Echo would have accepted. For a graph-read configuration, the compiler must emit no field (rules 2 and 3), and Echo's lowerer routes the configuration to the bounded read, where no field is required. _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
 **What the compiler's tests must show.** Evidence that production selection and binding are exercised must come from a test through the application build; a test at emission alone does not show it.
 
@@ -2488,7 +2488,7 @@ The two agree on which configurations are the bounded-read kind in every row. Wh
 - the lowerer's negative cases: the field missing from a selected non-graph bounded-read intent, and the field present in an effect intent, a graph-read intent of the kind and an `echo.dpo@2` intent;
 - each refusal asserted by its diagnostic and by the absence of output.
 
-The existing graph-read publication check and its predecessor control stay in force. The predecessor control requires the repair that C010 requirement 3 already demands. Graph-read programs build without the field, so that check's graph-read builds can be accepted with a compiler that follows these rules. _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
+The existing graph-read publication check and its predecessor control stay in force. The predecessor control requires the repair that C010 requirement 3 already demands. Echo's replacement must show that check's graph-read programs accepted with neither bound field. _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
 **Limits.**
 
@@ -2515,39 +2515,59 @@ The owner made two decisions on 2026-11-30. They amend rulings C006, C008 and C0
 **The rule.** For a `compiler-produced-bounded-read/v1` configuration, whether it declares graph reads is the presence of the key `graphReads` (C012 rule 1).
 
 - A configuration that does **not** declare `graphReads` requires both bound fields, as C008 states.
-- A configuration that declares `graphReads` requires neither field. Each consumer refuses either field if it is present:
-    - the lowerer refuses the intent field;
-    - package production, the schema's read arm, the verifier, the standalone decoder and installation refuse the package field;
-    - the verifier, the standalone decoder and installation also refuse the intent field embedded in the package.
-- This is one current, configuration-dependent contract. It is never a fallback: a package whose configuration does not declare `graphReads` and that lacks its bounds stays refused. A graph-read package keeps the ten-field envelope as its one current layout, chosen by its configuration.
+- A configuration that declares `graphReads` requires neither field. Producers never emit either field for it, and every acceptance boundary refuses either field if it is supplied.
+- This is one current, configuration-dependent contract, and never a fallback:
+    - a package whose configuration does not declare `graphReads` and that lacks its bounds stays refused;
+    - a graph-read package keeps the ten-field envelope as its one current layout, chosen by its configuration.
 - Installation still refuses graph-read packages (C006 installation rule 4).
 
-**The behaviour matrix.** This table is normative. "Embedded" is `semanticBound` in the target IR intent and "top-level" is `semantic_bound` in the package; each is well formed and equal to the consumer's result where present. "Passes" means the input passes this rule; every other check still applies, and this amendment states no order among them. The compiler emits only the embedded field (C008, C012). The lowerer sees the target IR and writes the top-level field (C008 Table 51).
+**Structural validation and acceptance.** This is the decider's reading of the owner's decision. Claude made it under the owner's delegation, and the owner may overrule it.
 
-| Configuration        | Embedded | Top-level | Compiler         | Lowerer                     | Schema read arm | Verifier             | Standalone decoder           | Installation                        |
-| -------------------- | -------- | --------- | ---------------- | --------------------------- | --------------- | -------------------- | ---------------------------- | ----------------------------------- |
-| Without `graphReads` | present  | present   | Emits embedded   | Passes; writes top-level    | Passes          | Passes               | Passes                       | Passes this rule                    |
-| Without `graphReads` | present  | absent    | Emits embedded   | Does not produce this       | Passes          | Refuses (missing)    | Refuses (`InvalidStructure`) | Refuses (`InvalidStructure`)        |
-| Without `graphReads` | absent   | either    | Never emits this | Refuses (missing)           | Passes          | Refuses (missing)    | Refuses (`InvalidStructure`) | Refuses (`InvalidStructure`)        |
-| With `graphReads`    | absent   | absent    | Emits neither    | Passes; writes no top-level | Passes          | Passes               | Passes                       | Refused by C006 installation rule 4 |
-| With `graphReads`    | present  | either    | Never emits this | Refuses (unexpected)        | Passes          | Refuses (unexpected) | Refuses (`InvalidStructure`) | Refuses                             |
-| With `graphReads`    | absent   | present   | Emits neither    | Does not produce this       | Passes          | Refuses (unexpected) | Refuses (`InvalidStructure`) | Refuses                             |
+- **Structural validation.** The published schema's bounded-read arm is a structural check. Its `program` field is a byte string (`schemas/edict-provider/generated/v1/primary/schema.echo-provider-artifacts.cddl:1463-1474` at Echo `de5c1e80`), so the arm cannot see the embedded configuration and cannot express a dependency on it. It therefore makes the package field optional and refuses neither field on that ground.
+- **Acceptance.** The owner's "every consumer refuses either one if present" binds every boundary that accepts a package or an intent with knowledge of its configuration:
+    - the lowerer, for the intent field;
+    - the verifier, the standalone decoder and installation, for the package field and for the intent field embedded in the package.
+- **Producers.** Two components have an encoder's obligation, not a validator's: the compiler's target IR emission never emits the intent field for a graph-read configuration, and the lowerer's package production never writes the package field for one.
+- **Soundness.** Making the field optional in the schema is sound only while every acceptance boundary above enforces the dependency.
+- **Owed evidence.** A graph-read package carrying a well-formed bound passes the schema and is refused by each acceptance boundary independently. That includes correctly re-pinned bytes, so that no earlier digest or verifier refusal stands in for a later boundary's own refusal.
 
-_Table 56c. Each consumer's treatment of the bound fields, by configuration. The schema's read arm admits the top-level field as optional: the configuration that decides whether it is required travels inside the `program` bytes, which that arm does not decode, so the verifier, the standalone decoder and installation enforce the dependency._
+**The behaviour matrix.** This table is normative. "Embedded" is `semanticBound` in the target IR intent; "top-level" is `semantic_bound` in the package. Each is well formed, and equal to the consumer's own result where one is computed. "Passes" means the input passes this rule; every other check still applies, and this amendment states no order among them.
+
+Refusal names are as follows:
+
+- **Lowerer and verifier:** C008's specified codes (`…-missing`, `…-unexpected`), carried by the merged `ProviderRefusalKind::InvalidSemanticArtifact` (`crates/echo-edict-provider-lowerer/src/lib.rs:235`).
+- **Standalone decoder:** the merged structural `EvaluationError::InvalidArtifact` (`crates/warp-core/src/edict_pure.rs:83-91`).
+- **Installation:** the merged `EchoOperationArtifactErrorKindV1::InvalidStructure`, wrapped for callers as `ArtifactInvalid` (C008 Table 56). Its refusal of graph reads is `UnsupportedProgram` (`crates/warp-core/src/echo_operation/bounded_read.rs:380-385`).
+
+All these locators are at Echo `de5c1e80`.
+
+| Configuration        | Embedded | Top-level | Compiler emission (producer) | Lowerer: lowering (checks the intent) | Lowerer: package production (producer) | Schema read arm (structural) | Verifier                | Standalone decoder         | Installation                                                           |
+| -------------------- | -------- | --------- | ---------------------------- | ------------------------------------- | -------------------------------------- | ---------------------------- | ----------------------- | -------------------------- | ---------------------------------------------------------------------- |
+| Without `graphReads` | present  | present   | Emits it                     | Passes                                | Writes it                              | Passes                       | Passes                  | Passes                     | Passes this rule                                                       |
+| Without `graphReads` | present  | absent    | Emits it                     | Passes                                | Never produces this                    | Passes                       | Refuses, `…-missing`    | Refuses, `InvalidArtifact` | Refuses, `InvalidStructure`                                            |
+| Without `graphReads` | absent   | either    | Never emits this             | Refuses, `…-missing`                  | Never produces this                    | Passes                       | Refuses, `…-missing`    | Refuses, `InvalidArtifact` | Refuses, `InvalidStructure`                                            |
+| With `graphReads`    | absent   | absent    | Emits neither                | Passes                                | Writes neither                         | Passes                       | Passes                  | Passes                     | Refuses, `UnsupportedProgram` (C006 rule 4)                            |
+| With `graphReads`    | present  | either    | Never emits this             | Refuses, `…-unexpected`               | Never produces this                    | Passes                       | Refuses, `…-unexpected` | Refuses, `InvalidArtifact` | Refuses (`InvalidStructure`, or `UnsupportedProgram`; no order stated) |
+| With `graphReads`    | absent   | present   | Emits neither                | Passes                                | Never produces this                    | Passes                       | Refuses, `…-unexpected` | Refuses, `InvalidArtifact` | Refuses (`InvalidStructure`, or `UnsupportedProgram`; no order stated) |
+
+_Table 56c. Each component's treatment of the bound fields, by configuration. Producers have an encoder's obligation; the other columns refuse supplied bytes._
 
 **Graph-read packages outside installation.** Ruling C011 keeps graph-read packages of the kind running through the standalone evaluator and the effect-frame read, outside installation and admission (C011 E1, E5). The amended decoding rule (C008, "Decoding at installation") requires the standalone decoder to accept such a package with its ten-field envelope and no bound field, and to refuse one that carries either field. A graph-read package therefore keeps a format that can be decoded and run. No further statement is needed.
 
 **What it amends.**
 
-- **C006:** the paragraph "The bound `U` replaces this layout", in its two sentences on refusal and on layouts.
+- **C006:** the paragraph "The bound `U` replaces this layout", in each of its sentences on the new field, the replaced layout, refusal and layouts.
 - **C008:**
     - the field rule in "In the target IR";
     - the package field and the schema's read arm in "In the package";
     - the refusals and the last sentence of "Decoding at installation";
     - the owed witness for the schema change;
+    - the map-header sentence, the sentence on structural refusals, and Table 51's caption;
     - five rows of Table 56.
-- **C010:** test-replacement rule 4.
+- **C010:** the paragraph on the incomplete interval, the matching "not ruled" item, and test-replacement rule 4.
 - **C012:** rules 2, 4 and 6, Table 56b's graph row, the paragraph under that table, the graph-read behaviour, the paragraph on the existing gates, the owner section and its last paragraph. These follow from the decision, which C012 reserved for the owner.
+
+**For the owner.** The reading under "Structural validation and acceptance" is the decider's and may be overruled: the published schema is structural and cannot express the dependency, and the owner's "every consumer refuses" binds every acceptance boundary that knows the configuration.
 
 #### A2. A compiler pin reachable from the design branch
 
@@ -2772,7 +2792,7 @@ The ruled order is a sequence of conditions on commits and artifacts. `E` names 
 
 `P` must be reachable from Echo's `main`, and no pin on either `main` may name a commit that has not merged.
 
-Between steps 1 and 2 the integration is intentionally incomplete. A new compiler with the old provider does not build a bounded read; for example, the manual consumer witness pinned to Echo `49e9efb6` is expected to fail with the emitting compiler. Every witness that runs pins a compatible counterpart, and no compatibility reader may close this interval.
+Between steps 1 and 2 the integration is intentionally incomplete. A new compiler with the old provider does not build a bounded read whose configuration does not declare `graphReads`, because the new compiler gives it the field the old provider refuses; for example, the manual consumer witness pinned to Echo `49e9efb6` is expected to fail with the emitting compiler. Every witness that runs pins a compatible counterpart, and no compatibility reader may close this interval. _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
 **Requirements.**
 
@@ -2845,7 +2865,7 @@ The derived inventory and byte table for a specific commit belong to the impleme
 1. **The design-branch pin exception.** Decided by the owner on 2026-11-30 ([A2](#a2-a-compiler-pin-reachable-from-the-design-branch)): Echo's required check may pin a compiler commit reachable only from `design/ambyte-language`. The cost stated when the question was open stays: a rewrite of that unprotected branch could later make the pinned commit unfetchable, and Echo's required check would then fail until the pin moved.
 
 2. **Compiler CI is procedural.** The compiler's `main` requires no status checks, so green compiler CI before each compiler merge (requirement 2) is a procedural requirement of this ruling.
-3. **The interval is intentionally incomplete.** Between the first and second merges, a new compiler with the old provider does not build a bounded read.
+3. **The interval is intentionally incomplete.** Between the first and second merges, a new compiler with the old provider does not build a bounded read whose configuration does not declare `graphReads`. _Amended by the owner on 2026-11-30 ([A1](#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
 **Counsel's caveats.**
 

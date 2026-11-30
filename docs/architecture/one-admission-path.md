@@ -2501,7 +2501,7 @@ The existing graph-read publication check and its predecessor control stay in fo
     - rule 5 of this ruling, as to which checks remain;
     - Echo's standalone decoder envelope.
 
-    Installation would still refuse graph-read packages (C006 installation rule 4). Until the owner decides, a compiler that follows rule 2 builds no graph-read package of the kind, although C011 (E5) expects such packages to keep being produced; that too is reconciled only by the owner's decision.
+    Installation would still refuse graph-read packages (C006 installation rule 4). Until the owner decides, a compiler that follows rule 2 builds no graph-read package of the kind. That stops the fresh builds the graph-read publication check requires (C010); it does not stop C011's graph-read meter witness, which runs a retained package and needs no fresh build.
 
 2. **Late adoption.** If the owner decides after `E` merges, C010's pins on `E` must be reconciled (rule 6). So must any amendment of C010 that would make the owner's decision a precondition of the emission's merge.
 

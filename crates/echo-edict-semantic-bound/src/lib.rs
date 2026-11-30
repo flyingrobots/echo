@@ -38,13 +38,32 @@
 //!   once, or a qualified name external to the Core, whose record is exactly
 //!   `{ kind: "Bytes", max }`; every other type text is refused. The rule is
 //!   on `bytes_maximum`. D3's range is enforced by the decoding consumers.
-//! - **What is read.** The intent's keys; `steps`, `requirements`,
-//!   `executionOrder`, `result` and `basis` as far as D3 to D7 look; whether
-//!   `inputConstraints` is empty; the configuration's keys; the Core's
-//!   `coordinate`, each `imports[*].ref.id`, the keys of `types`, and the read
-//!   type's record (its keys, `kind` and `max`). A repeated
-//!   key is refused only in a map whose keys are read; every other value,
-//!   the carried `semanticBound` included, is opaque.
+//! - **What is read.** Re-derived from every lookup on the path:
+//!   - the intent's keys, and the values of `steps`, `requirements`,
+//!     `executionOrder`, `result` and `basis` as far as D3 to D7 look:
+//!     - each read step's keys, `id`, `effect` and `targetIntrinsic`;
+//!     - its `binding` (`id`, `type`, `alphaName`) and `input`;
+//!     - the keys of `obstructionArms`, each arm's keys, and each arm
+//!       value's `kind`, `callee`, `args` and `typeArgs`;
+//!     - each requirement's keys and `id`, its `predicate` (`kind`, `op`,
+//!       `left`, `right`), and its `onFailure` (`kind`, `reason`,
+//!       `reasonKind`, and whether `payload` is empty);
+//!     - each expression's `kind`, `ref`, `base` and `field`;
+//!   - whether `inputConstraints` is an empty array;
+//!   - the configuration's keys (for `graphReads`);
+//!   - the Core's keys, `coordinate`, `imports` and `types`;
+//!   - for every import, its keys, its `ref`'s keys, `ref.id` (text) and the
+//!     presence of `ref.digest`;
+//!   - the value of `ref.digest`, only among the imports whose `ref.id`
+//!     qualifies the read type: same id and same digest count once; same id
+//!     and different digests refuse;
+//!   - the keys of `types`, and the read type's record (its keys, `kind` and
+//!     `max`).
+//!
+//!   A repeated key is refused only in a map whose keys are read. Every other
+//!   value is opaque: the carried `semanticBound`, an arm's `binder`,
+//!   `obstructionFailures`, an import's `kind` and `alias`, and the digest of
+//!   a sole qualifying import.
 //! - **Not a structural validator.** The calculation checks C008's domain and
 //!   what "one node-atom read step" means structurally; full validation of the
 //!   read step, such as its obstruction failure list, stays with the decoder
@@ -496,8 +515,9 @@ const STRUCTURAL_PREFIXES: [&str; 10] = [
 /// begins with `D.` for an imported `D`. Undecidable cases are refused: a
 /// dotted `X` with no imported qualifier, and an `X` that more than one
 /// imported coordinate, or both an import and `C`, could qualify. Imports
-/// are compared by `ref.id`: several aliased imports of one coordinate at one
-/// digest count once; one coordinate imported at two different digests is
+/// are compared by `ref.id`, and among those whose `ref.id` qualifies `X` by
+/// `ref.digest`: several aliased imports of one coordinate at one digest
+/// count once; one coordinate imported at two different digests is
 /// refused, because which definition the name denotes is then not fixed by
 /// the Core (fail closed).
 ///

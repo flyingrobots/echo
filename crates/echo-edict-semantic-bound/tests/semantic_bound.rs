@@ -1162,7 +1162,8 @@ fn nothing_in_an_unread_subtree_changes_the_result() {
     // `executionOrder`, `result` and `basis` as far as D3 to D7 look; the
     // emptiness of `inputConstraints`; the configuration's keys (for
     // `graphReads`); the Core's `coordinate`, the keys of `types` and the read
-    // type's record (its keys, `kind` and `max`), and each import's `ref.id`.
+    // type's record (its keys, `kind` and `max`), each import's keys, `ref`
+    // keys and `ref.id`, and `ref.digest` among qualifying duplicates only.
     // Every other subtree is unread, and a
     // value the codec would refuse there changes nothing.
     type Edit = fn(&mut Value, &mut Value, &mut Value, Value);
@@ -1173,7 +1174,7 @@ fn nothing_in_an_unread_subtree_changes_the_result() {
     } = retained();
     let expected = class(&intent, &configuration, &core);
     let poison = canonically_duplicated_map;
-    let unread: [(&str, Edit); 8] = [
+    let unread: [(&str, Edit); 11] = [
         ("operationProfile", |i, _, _, v| {
             insert(i, "operationProfile", v);
         }),
@@ -1194,6 +1195,24 @@ fn nothing_in_an_unread_subtree_changes_the_result() {
         }),
         ("obstructionFailures", |i, _, _, v| {
             insert(read_step(i), "obstructionFailures", v);
+        }),
+        ("an import's alias", |_, _, k, v| {
+            let Value::Array(imports) = entry_mut(k, "imports") else {
+                panic!("imports");
+            };
+            insert(&mut imports[0], "alias", v);
+        }),
+        ("an import's kind", |_, _, k, v| {
+            let Value::Array(imports) = entry_mut(k, "imports") else {
+                panic!("imports");
+            };
+            insert(&mut imports[0], "kind", v);
+        }),
+        ("the digest of the sole qualifying import", |_, _, k, v| {
+            let Value::Array(imports) = entry_mut(k, "imports") else {
+                panic!("imports");
+            };
+            insert(entry_mut(&mut imports[0], "ref"), "digest", v);
         }),
         ("an arm's binder", |i, _, _, v| {
             let arms = entry_mut(read_step(i), "obstructionArms");

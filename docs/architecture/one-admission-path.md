@@ -2430,6 +2430,9 @@ Made in the same change as this ruling, and changing no other ruling:
 3. **V2, how "qualified" is decided.** The Core type-reference grammar (Edict language specification, "Core Type Reference Identity") lets a `named-ref` contain any scalar but whitespace, `<`, `>`, `,`, `:` and `=`, and gives no rule for splitting a name into coordinate and name. It requires imported named definitions to sit below the owning lawpack's coordinate. `X` is therefore qualified by `D` exactly when it begins with `D.` followed by a nonempty name, where `D` is `C` or the `ref.id` of an entry in the Core's `imports`. A case this cannot decide is refused:
     - a dotted `X` with no such qualifier;
     - an `X` that more than one such coordinate could qualify.
+    - an `X` whose one qualifying coordinate is imported at two different digests.
+
+    Imports are compared by `ref.id`. Several aliased imports of one coordinate at one digest count as one coordinate.
 
     The rule refusing both `T` and `C.T` concerns only case 1, the disputed local pair. Under case 2 every party looks `X` up verbatim, and Echo's decoders strip `C.` only when it prefixes `X`, so a key `C.X` does not change the result.
 4. **What V2 narrows.** In v0 a read may carry a bound only through cases 1 and 2. There are no inline structural read types and no explicit minimum.

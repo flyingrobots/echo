@@ -495,7 +495,11 @@ const STRUCTURAL_PREFIXES: [&str; 10] = [
 /// coordinate" (same section). So `X` is qualified by `D` exactly when it
 /// begins with `D.` for an imported `D`. Undecidable cases are refused: a
 /// dotted `X` with no imported qualifier, and an `X` that more than one
-/// imported coordinate, or both an import and `C`, could qualify.
+/// imported coordinate, or both an import and `C`, could qualify. Imports
+/// are compared by `ref.id`: several aliased imports of one coordinate at one
+/// digest count once; one coordinate imported at two different digests is
+/// refused, because which definition the name denotes is then not fixed by
+/// the Core (fail closed).
 ///
 /// Everything else is refused as `UnsupportedConstruct`: `X` beginning
 /// `C.`; any intrinsic name or reserved bare constructor name; any structural spelling,
@@ -532,14 +536,25 @@ fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
     if under(module) {
         return None;
     }
-    let mut qualifiers = 0usize;
+    // The qualifying coordinates, each with the digest it is imported at.
+    // Aliased imports of one resource (`core-import`'s optional `alias`) are
+    // one coordinate; one coordinate imported at two digests is refused.
+    let mut qualifier: Option<(&str, &Value)> = None;
     for import in array(field(core, "imports")?)? {
-        let imported = text(field(field(import, "ref")?, "id")?)?;
-        if imported != module && under(imported) {
-            qualifiers += 1;
+        let reference = field(import, "ref")?;
+        let imported = text(field(reference, "id")?)?;
+        let digest = field(reference, "digest")?;
+        if imported == module || !under(imported) {
+            continue;
+        }
+        match qualifier {
+            None => qualifier = Some((imported, digest)),
+            Some((id, pinned)) if id == imported && pinned == digest => {}
+            Some(_) => return None,
         }
     }
-    if qualifiers > 1 || (qualifiers == 0 && x.contains('.')) {
+    let qualifiers = usize::from(qualifier.is_some());
+    if qualifiers == 0 && x.contains('.') {
         return None;
     }
     let types = field(core, "types")?;

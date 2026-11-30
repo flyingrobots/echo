@@ -1428,29 +1428,91 @@ fn the_v2_lookup_matrix() {
     assert_eq!(rows.len(), 36, "rows in the matrix");
     let mut mismatches = Vec::new();
     for row in rows {
-        let mut core = retained().core;
-        for (key, record) in row.entries {
-            insert(entry_mut(&mut core, "types"), key, record);
-        }
-        let result = bound_with_binding_type(&core, row.type_text);
-        let expected = row.expected.map_or_else(
-            || BoundAgreement::UnsupportedConstruct,
-            |units| {
-                BoundAgreement::Bound(SemanticBound {
-                    tariff: "ambyte-tariff/2",
-                    units,
-                })
-            },
-        );
-        let actual = BoundAgreement::of(&result);
-        if actual != expected {
-            mismatches.push(format!(
-                "{}: got {actual:?}, expected {expected:?}",
-                row.name
-            ));
-        }
+        let core = retained().core;
+        check_row(row, core, &mut mismatches);
     }
+    // Import rows: the same coordinate imported twice under two aliases has
+    // one qualifying coordinate; two distinct coordinates that could both
+    // qualify `X` are undecidable.
+    let mut aliased = retained().core;
+    let Value::Array(imports) = entry_mut(&mut aliased, "imports") else {
+        panic!("imports");
+    };
+    let mut second = imports[0].clone();
+    insert(&mut second, "alias", text("text2"));
+    imports.push(second);
+    check_row(
+        Row {
+            name: "the retained key, its coordinate imported twice under two aliases",
+            type_text: READ_TYPE,
+            entries: vec![],
+            // C008 Table 54: (5 + 1,048,576) + 2 + 1.
+            expected: Some(READ_A + READ_B * RETAINED_M + CMP + REQUIRE),
+        },
+        aliased,
+        &mut mismatches,
+    );
+    let mut two = retained().core;
+    let Value::Array(imports) = entry_mut(&mut two, "imports") else {
+        panic!("imports");
+    };
+    let mut other = imports[0].clone();
+    *entry_mut(entry_mut(&mut other, "ref"), "id") = text("jedit");
+    imports.push(other);
+    check_row(
+        Row {
+            name: "two distinct imported coordinates that could both qualify X",
+            type_text: READ_TYPE,
+            entries: vec![],
+            expected: None,
+        },
+        two,
+        &mut mismatches,
+    );
+    let mut redigested = retained().core;
+    let Value::Array(imports) = entry_mut(&mut redigested, "imports") else {
+        panic!("imports");
+    };
+    let mut third = imports[0].clone();
+    let Value::Array(digest) = entry_mut(entry_mut(&mut third, "ref"), "digest") else {
+        panic!("digest");
+    };
+    digest[1] = Value::Bytes(vec![0; 32]);
+    imports.push(third);
+    check_row(
+        Row {
+            name: "one coordinate imported twice with different digests",
+            type_text: READ_TYPE,
+            entries: vec![],
+            expected: None,
+        },
+        redigested,
+        &mut mismatches,
+    );
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+fn check_row(row: Row, mut core: Value, mismatches: &mut Vec<String>) {
+    for (key, record) in row.entries {
+        insert(entry_mut(&mut core, "types"), key, record);
+    }
+    let result = bound_with_binding_type(&core, row.type_text);
+    let expected = row.expected.map_or_else(
+        || BoundAgreement::UnsupportedConstruct,
+        |units| {
+            BoundAgreement::Bound(SemanticBound {
+                tariff: "ambyte-tariff/2",
+                units,
+            })
+        },
+    );
+    let actual = BoundAgreement::of(&result);
+    if actual != expected {
+        mismatches.push(format!(
+            "{}: got {actual:?}, expected {expected:?}",
+            row.name
+        ));
+    }
 }
 
 #[test]

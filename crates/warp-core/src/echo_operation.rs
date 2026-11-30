@@ -29,7 +29,12 @@ use echo_edict_canonical::{
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+mod bounded_read;
 mod observed;
+pub use bounded_read::{
+    EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
+    EchoOperationBoundedReadProgramV1, MAX_SUPPORTED_TARGET_PROFILES,
+};
 pub use observed::EchoOperationObservationV1;
 
 use crate::{
@@ -600,6 +605,11 @@ pub enum EchoOperationProgram {
         /// Maximum attachment byte count accepted by the program.
         max_replacement_bytes: u64,
     },
+    /// A compiler-produced bounded read, `compiler-produced-bounded-read/v1`,
+    /// installed from the compiler's package bytes unchanged (ruling C006).
+    /// Installation does not make it invocable: the invocation decoder knows
+    /// no invocation of this kind.
+    BoundedRead(Arc<EchoOperationBoundedReadProgramV1>),
 }
 
 impl EchoOperationProgram {
@@ -612,15 +622,37 @@ impl EchoOperationProgram {
         }
     }
 
+    /// Returns the bounded-read payload when this is that program kind.
+    #[must_use]
+    pub fn as_bounded_read(&self) -> Option<&EchoOperationBoundedReadProgramV1> {
+        match self {
+            Self::BoundedRead(program) => Some(program),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical program kind string.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::EdictEffect(_) => "edict-effect-program/v1",
+            Self::AnchoredNodeAttachmentCompareAndSet { .. } => PROGRAM_KIND,
+            Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => CREATE_PROGRAM_KIND,
+            Self::BoundedRead(_) => bounded_read::BOUNDED_READ_KIND,
+        }
+    }
+
     const fn interpreter_profile(&self) -> &'static str {
         match self {
             Self::EdictEffect(_) => "echo.operation-interpreter.edict-effect/v1",
+            Self::BoundedRead(_) => bounded_read::labels::INTERPRETER,
             _ => INTERPRETER_PROFILE,
         }
     }
     const fn intrinsic_profile(&self) -> &'static str {
         match self {
             Self::EdictEffect(_) => "echo.operation-intrinsics.edict-effect/v1",
+            Self::BoundedRead(_) => bounded_read::labels::INTRINSICS,
             _ => INTRINSIC_PROFILE,
         }
     }
@@ -662,6 +694,9 @@ impl EchoOperationProgram {
 
     /// Encodes this program using Edict's canonical CBOR profile.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, EchoOperationArtifactErrorV1> {
+        if let Self::BoundedRead(program) = self {
+            return Ok(program.program_bytes().to_vec());
+        }
         self.validate_supported_profile()?;
         encode_canonical_cbor_v1(&self.to_value()).map_err(canonical_error)
     }
@@ -673,12 +708,16 @@ impl EchoOperationProgram {
                 profile_digest(CREATE_FOOTPRINT_CONTRACT)
             }
             Self::EdictEffect(program) => program.footprint_identity(),
+            Self::BoundedRead(_) => profile_digest(bounded_read::labels::FOOTPRINT),
         }
     }
 
     const fn minimum_budget(&self) -> EchoOperationBudgetV1 {
         match self {
-            Self::EdictEffect(_) => EchoOperationBudgetV1::new(1, 0, 0),
+            // No invocation of a bounded read is decoded, so this minimum is
+            // never consulted for it; its requirement `R` (C006, "Internal
+            // limits") is not derived.
+            Self::EdictEffect(_) | Self::BoundedRead(_) => EchoOperationBudgetV1::new(1, 0, 0),
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => {
                 EchoOperationBudgetV1::new(4, 64, 32)
             }
@@ -694,6 +733,7 @@ impl EchoOperationProgram {
 
     const fn input_schema(&self) -> &'static str {
         match self {
+            Self::BoundedRead(_) => bounded_read::labels::INPUT,
             Self::EdictEffect(_) => "echo.operation.input.edict-effect/v1",
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => INPUT_SCHEMA,
             Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => CREATE_INPUT_SCHEMA,
@@ -702,6 +742,7 @@ impl EchoOperationProgram {
 
     const fn result_schema(&self) -> &'static str {
         match self {
+            Self::BoundedRead(_) => bounded_read::labels::RESULT,
             Self::EdictEffect(_) => "echo.operation.result.edict-effect/v1",
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => RESULT_SCHEMA,
             Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => CREATE_RESULT_SCHEMA,
@@ -710,6 +751,7 @@ impl EchoOperationProgram {
 
     const fn obstruction_schema(&self) -> &'static str {
         match self {
+            Self::BoundedRead(_) => bounded_read::labels::OBSTRUCTION,
             Self::EdictEffect(_) => "echo.operation.obstruction.edict-effect/v1",
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => OBSTRUCTION_SCHEMA,
             Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => CREATE_OBSTRUCTION_SCHEMA,
@@ -718,6 +760,7 @@ impl EchoOperationProgram {
 
     const fn result_interpretation(&self) -> &'static str {
         match self {
+            Self::BoundedRead(_) => bounded_read::labels::RESULT_INTERPRETATION,
             Self::EdictEffect(_) => "echo.operation.result-interpretation.edict-effect/v1",
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => RESULT_INTERPRETATION,
             Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => CREATE_RESULT_INTERPRETATION,
@@ -726,6 +769,7 @@ impl EchoOperationProgram {
 
     const fn obstruction_interpretation(&self) -> &'static str {
         match self {
+            Self::BoundedRead(_) => bounded_read::labels::OBSTRUCTION_INTERPRETATION,
             Self::EdictEffect(_) => "echo.operation.obstruction-interpretation.edict-effect/v1",
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => OBSTRUCTION_INTERPRETATION,
             Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => CREATE_OBSTRUCTION_INTERPRETATION,
@@ -734,6 +778,7 @@ impl EchoOperationProgram {
 
     const fn application_basis_schema(&self) -> &'static str {
         match self {
+            Self::BoundedRead(_) => bounded_read::labels::BASIS,
             Self::EdictEffect(_) => "echo.operation.basis.edict-effect/v1",
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => APPLICATION_BASIS_SCHEMA,
             Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => CREATE_APPLICATION_BASIS_SCHEMA,
@@ -742,6 +787,7 @@ impl EchoOperationProgram {
 
     const fn target_profile(&self) -> &'static str {
         match self {
+            Self::BoundedRead(_) => bounded_read::labels::TARGET,
             Self::EdictEffect(_) => "echo.operation-target.edict-effect/v1",
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => TARGET_PROFILE,
             Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => CREATE_TARGET_PROFILE,
@@ -785,6 +831,7 @@ impl EchoOperationProgram {
                 "program replacement bound must be nonzero",
             )),
             Self::EdictEffect(_)
+            | Self::BoundedRead(_)
             | Self::AnchoredNodeAttachmentCompareAndSet { .. }
             | Self::AnchoredNodeAttachmentCreateIfAbsent { .. } => Ok(()),
         }
@@ -794,6 +841,9 @@ impl EchoOperationProgram {
         let (kind, required_node_type, required_attachment_type, max_replacement_bytes) = match self
         {
             Self::EdictEffect(program) => return program.to_value(),
+            // `to_canonical_bytes` returns a bounded read's exact bytes and
+            // never reaches this arm.
+            Self::BoundedRead(_) => return CanonicalValueV1::Null,
             Self::AnchoredNodeAttachmentCompareAndSet {
                 required_node_type,
                 required_attachment_type,
@@ -2077,6 +2127,66 @@ impl ExecutableOperationPackage {
         self.authority_profile_identity
     }
 
+    /// Returns the interpreter profile identity bound by this package.
+    #[must_use]
+    pub const fn interpreter_profile_identity(&self) -> Hash {
+        self.interpreter_profile_identity
+    }
+
+    /// Returns the intrinsic profile identity bound by this package.
+    #[must_use]
+    pub const fn intrinsic_profile_identity(&self) -> Hash {
+        self.intrinsic_profile_identity
+    }
+
+    /// Returns the footprint contract identity bound by this package.
+    #[must_use]
+    pub const fn footprint_contract_identity(&self) -> Hash {
+        self.footprint_contract_identity
+    }
+
+    /// Returns the input schema identity bound by this package.
+    #[must_use]
+    pub const fn input_schema_identity(&self) -> Hash {
+        self.input_schema_identity
+    }
+
+    /// Returns the result schema identity bound by this package.
+    #[must_use]
+    pub const fn result_schema_identity(&self) -> Hash {
+        self.result_schema_identity
+    }
+
+    /// Returns the obstruction schema identity bound by this package.
+    #[must_use]
+    pub const fn obstruction_schema_identity(&self) -> Hash {
+        self.obstruction_schema_identity
+    }
+
+    /// Returns the result interpretation identity bound by this package.
+    #[must_use]
+    pub const fn result_interpretation_identity(&self) -> Hash {
+        self.result_interpretation_identity
+    }
+
+    /// Returns the obstruction interpretation identity bound by this package.
+    #[must_use]
+    pub const fn obstruction_interpretation_identity(&self) -> Hash {
+        self.obstruction_interpretation_identity
+    }
+
+    /// Returns the application basis schema identity bound by this package.
+    #[must_use]
+    pub const fn application_basis_schema_identity(&self) -> Hash {
+        self.application_basis_schema_identity
+    }
+
+    /// Returns the evaluation basis schema identity bound by this package.
+    #[must_use]
+    pub const fn evaluation_basis_schema_identity(&self) -> Hash {
+        self.evaluation_basis_schema_identity
+    }
+
     /// Returns the package budget ceiling.
     #[must_use]
     pub const fn budget_ceiling(&self) -> EchoOperationBudgetV1 {
@@ -2098,7 +2208,13 @@ impl ExecutableOperationPackage {
     }
 
     /// Encodes exact package bytes using Edict's canonical CBOR profile.
+    /// A bounded-read package is returned as the exact bytes it was decoded
+    /// from: Echo installs the compiler's package unchanged.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, EchoOperationArtifactErrorV1> {
+        if let EchoOperationProgram::BoundedRead(program) = &self.program {
+            bounded_read::check_publishable(self, program)?;
+            return Ok(program.package_bytes().to_vec());
+        }
         if self.operation_coordinate.is_empty() {
             return Err(artifact_error(
                 EchoOperationArtifactErrorKindV1::EmptyOperationCoordinate,
@@ -2205,6 +2321,11 @@ impl ExecutableOperationPackage {
                 .any(|(key, _)| key == &CanonicalValueV1::Text(name.to_owned())),
             _ => false,
         };
+        // The bounded-read arm is the one arm that names its kind in the
+        // envelope; every other `package_kind` is refused there.
+        if has_key("package_kind") {
+            return bounded_read::decode_package(bytes, value);
+        }
         let has_application_result_projection = has_key("application_result_projection");
         let has_obstruction_coordinate = has_key("obstruction_coordinate");
         let mut expected_fields = vec![
@@ -2537,6 +2658,7 @@ pub struct EchoOperationAdmissionPolicy {
     expected_operation_coordinate: String,
     expected_authority_profile_identity: Hash,
     maximum_budget: EchoOperationBudgetV1,
+    bounded_read_host: Option<EchoOperationBoundedReadHostPolicyV1>,
 }
 
 impl EchoOperationAdmissionPolicy {
@@ -2553,7 +2675,21 @@ impl EchoOperationAdmissionPolicy {
             expected_operation_coordinate: expected_operation_coordinate.into(),
             expected_authority_profile_identity,
             maximum_budget,
+            bounded_read_host: None,
         }
+    }
+
+    /// Adds the host policy a bounded-read package is installed under: the
+    /// target-profile identities the host supports and its five ceilings.
+    /// Without it, a bounded-read package is refused as
+    /// `UnsupportedTargetProfile`.
+    #[must_use]
+    pub fn with_bounded_read_host_policy(
+        mut self,
+        host: EchoOperationBoundedReadHostPolicyV1,
+    ) -> Self {
+        self.bounded_read_host = Some(host);
+        self
     }
 
     /// Identity of the independently selected pins and resource ceiling.
@@ -2565,6 +2701,12 @@ impl EchoOperationAdmissionPolicy {
         hash_len_bytes(&mut hasher, self.expected_operation_coordinate.as_bytes());
         hasher.update(&self.expected_authority_profile_identity);
         hash_budget(&mut hasher, self.maximum_budget);
+        // Absent host policy adds nothing, so a policy without it keeps its
+        // identity; the fields before this point are fixed-width or
+        // length-prefixed, so the suffix is unambiguous.
+        if let Some(host) = &self.bounded_read_host {
+            host.hash_into(&mut hasher);
+        }
         hasher.finalize().into()
     }
 
@@ -2586,6 +2728,16 @@ impl EchoOperationAdmissionPolicy {
                 "package authority profile differs from admission policy",
             ));
         }
+        // The retained policy decoder refuses a zero-step maximum, so
+        // admission refuses it too: an admitted installation must recover.
+        // Every package budget other kinds declare has nonzero steps, so
+        // they already met this refusal as `BudgetExceedsPolicy`.
+        if !self.maximum_budget.is_nonzero() {
+            return Err(admission_error(
+                EchoOperationAdmissionErrorKind::BudgetExceedsPolicy,
+                "admission policy maximum allows no step",
+            ));
+        }
         if !budget.fits_within(self.maximum_budget) {
             return Err(admission_error(
                 EchoOperationAdmissionErrorKind::BudgetExceedsPolicy,
@@ -2596,7 +2748,7 @@ impl EchoOperationAdmissionPolicy {
     }
 
     pub(crate) fn to_value(&self) -> CanonicalValueV1 {
-        map_value([
+        let mut fields = vec![
             (
                 "expected_authority_profile_identity",
                 hash_value(self.expected_authority_profile_identity),
@@ -2607,22 +2759,41 @@ impl EchoOperationAdmissionPolicy {
             ),
             ("expected_package_id", hash_value(self.expected_package_id)),
             ("maximum_budget", self.maximum_budget.to_value()),
-        ])
+        ];
+        if let Some(host) = &self.bounded_read_host {
+            fields.push(("bounded_read_host_policy", host.to_value()));
+        }
+        CanonicalValueV1::Map(
+            fields
+                .into_iter()
+                .map(|(key, value)| (text_value(key), value))
+                .collect(),
+        )
     }
 
     pub(crate) fn from_value(
         value: CanonicalValueV1,
     ) -> Result<Self, EchoOperationArtifactErrorV1> {
-        let mut fields = exact_text_map(
-            value,
-            &[
-                "expected_authority_profile_identity",
-                "expected_operation_coordinate",
-                "expected_package_id",
-                "maximum_budget",
-            ],
-        )?;
+        let has_host = text_map(value.clone())?.contains_key("bounded_read_host_policy");
+        let mut names = vec![
+            "expected_authority_profile_identity",
+            "expected_operation_coordinate",
+            "expected_package_id",
+            "maximum_budget",
+        ];
+        if has_host {
+            names.push("bounded_read_host_policy");
+        }
+        let mut fields = exact_text_map(value, &names)?;
+        let bounded_read_host = if has_host {
+            Some(EchoOperationBoundedReadHostPolicyV1::from_value(
+                take_field(&mut fields, "bounded_read_host_policy")?,
+            )?)
+        } else {
+            None
+        };
         let policy = Self {
+            bounded_read_host,
             expected_package_id: take_hash(&mut fields, "expected_package_id")?,
             expected_operation_coordinate: take_text(&mut fields, "expected_operation_coordinate")?,
             expected_authority_profile_identity: take_hash(
@@ -2710,6 +2881,11 @@ impl EchoOperationAdmissionError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdmittedExecutableOperationPackage {
     package: ExecutableOperationPackage,
+    // Installation state: the program and budget ceiling the installed
+    // operation keeps. For a bounded read these carry the host-lowered
+    // ceilings; the package keeps exactly what its bytes declare.
+    installed_program: EchoOperationProgram,
+    installed_budget_ceiling: EchoOperationBudgetV1,
     canonical_package_bytes: Vec<u8>,
     package_id: EchoOperationPackageIdV1,
     program_id: EchoOperationProgramIdV1,
@@ -2853,6 +3029,14 @@ impl InstalledEchoOperation {
         self.application_result_projection.as_deref()
     }
 
+    /// Returns the installed budget ceiling the delegated-budget check sees.
+    /// For a bounded read it is `{ steps, read_bytes, 0 }` from the effective
+    /// (host-lowered) ceilings.
+    #[must_use]
+    pub const fn budget_ceiling(&self) -> EchoOperationBudgetV1 {
+        self.budget_ceiling
+    }
+
     /// Returns the semantic identity bound by the admitted package.
     #[must_use]
     pub const fn semantic_identity(&self) -> Hash {
@@ -2904,7 +3088,33 @@ impl EchoOperationInstallationErrorV1 {
     }
 }
 
+/// Admits exact package bytes under `policy`, and issues the token only when
+/// the installation it yields reproduces through retention and recovery.
+///
+/// Admission does not list the retained form's invariants: it runs
+/// recovery's own decoder and checks on the retained installation it would
+/// produce, so an admitted installation recovers by construction. The cost is
+/// one retention encoding and one recovery pass, which itself re-admits the
+/// package once, so roughly twice the admission work.
 pub(crate) fn admit_operation_package(
+    policy: &EchoOperationAdmissionPolicy,
+    canonical_package_bytes: Vec<u8>,
+) -> Result<AdmittedExecutableOperationPackage, EchoOperationAdmissionError> {
+    let admitted = admit_operation_package_unchecked(policy, canonical_package_bytes)?;
+    let installed = installed_from_admitted(admitted.clone());
+    retain_operation_installation(&installed)
+        .and_then(|retained| recover_operation_installation(&retained))
+        .map_err(|artifact| EchoOperationAdmissionError {
+            kind: EchoOperationAdmissionErrorKind::ArtifactInvalid,
+            detail: format!("the installation would not recover: {artifact}"),
+            artifact: Some(artifact),
+        })?;
+    Ok(admitted)
+}
+
+/// Admission without the recovery check: the re-admission step recovery
+/// itself performs.
+fn admit_operation_package_unchecked(
     policy: &EchoOperationAdmissionPolicy,
     canonical_package_bytes: Vec<u8>,
 ) -> Result<AdmittedExecutableOperationPackage, EchoOperationAdmissionError> {
@@ -2915,16 +3125,22 @@ pub(crate) fn admit_operation_package(
             "exact package bytes differ from the independently pinned package id",
         ));
     }
-    let package = ExecutableOperationPackage::from_canonical_bytes(&canonical_package_bytes)
-        .map_err(|artifact| EchoOperationAdmissionError {
-            kind: EchoOperationAdmissionErrorKind::ArtifactInvalid,
-            detail: artifact.to_string(),
-            artifact: Some(artifact),
-        })?;
+    let (package, installed_program, installed_budget_ceiling) =
+        ExecutableOperationPackage::from_canonical_bytes(&canonical_package_bytes)
+            .and_then(|package| {
+                let (program, budget) =
+                    bounded_read::installation_state(&package, policy.bounded_read_host.as_ref())?;
+                Ok((package, program, budget))
+            })
+            .map_err(|artifact| EchoOperationAdmissionError {
+                kind: EchoOperationAdmissionErrorKind::ArtifactInvalid,
+                detail: artifact.to_string(),
+                artifact: Some(artifact),
+            })?;
     policy.validate_contract(
         &package.operation_coordinate,
         package.authority_profile_identity,
-        package.budget_ceiling,
+        installed_budget_ceiling,
     )?;
     let program_id =
         package
@@ -2938,6 +3154,8 @@ pub(crate) fn admit_operation_package(
     let admission_policy_id = policy.identity();
     Ok(AdmittedExecutableOperationPackage {
         package,
+        installed_program,
+        installed_budget_ceiling,
         program_id,
         canonical_package_bytes,
         package_id,
@@ -2963,9 +3181,9 @@ pub(crate) fn installed_from_admitted(
         intrinsic_profile_identity: package.intrinsic_profile_identity,
         authority_profile_identity: package.authority_profile_identity,
         application_basis_schema_identity: package.application_basis_schema_identity,
-        budget_ceiling: package.budget_ceiling,
+        budget_ceiling: admitted.installed_budget_ceiling,
         program_id: admitted.program_id,
-        program: package.program,
+        program: admitted.installed_program,
         application_result_projection: package
             .application_result_projection
             .map(std::sync::Arc::new),
@@ -3044,8 +3262,8 @@ pub(crate) fn recover_operation_installation(
             "retained package-admission identity does not match package and policy",
         ));
     }
-    let admitted =
-        admit_operation_package(&admission_policy, canonical_package_bytes).map_err(|error| {
+    let admitted = admit_operation_package_unchecked(&admission_policy, canonical_package_bytes)
+        .map_err(|error| {
             invalid_structure(format!(
                 "retained executable-operation package no longer admits: {error}"
             ))
@@ -4161,6 +4379,11 @@ fn current_application_basis(
         EchoOperationProgram::EdictEffect(_) => Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "effect publication validation grants no invocation authority",
+        )),
+        // Unreachable today: the invocation decoder refuses this kind first.
+        EchoOperationProgram::BoundedRead(_) => Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+            "no bounded-read invocation is admitted",
         )),
         EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet { .. } => {
             let node = invocation

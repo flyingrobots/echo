@@ -1197,7 +1197,7 @@ pre_push_mapped_feature_string_for_test_target() {
     warp-core:parallel_parallel_exec)
       printf '%s\n' "delta_validate"
       ;;
-    warp-core:scheduler_fault_recovery_authority|warp-core:edict_pure_evaluation_tests|warp-core:edict_pure_predicates_tests|warp-core:edict_pure_unsigned_subtraction_tests|warp-core:edict_pure_byte_length_tests|warp-core:edict_byte_equality_tests|warp-core:edict_byte_slice_tests|warp-core:edict_node_read_tests|warp-core:edict_byte_concat_tests|warp-core:edict_byte_literal_tests|warp-core:edict_source_functions_tests|warp-core:ambyte_node_atom_read_fixture)
+    warp-core:scheduler_fault_recovery_authority|warp-core:edict_pure_evaluation_tests|warp-core:edict_pure_predicates_tests|warp-core:edict_pure_unsigned_subtraction_tests|warp-core:edict_pure_byte_length_tests|warp-core:edict_byte_equality_tests|warp-core:edict_byte_slice_tests|warp-core:edict_node_read_tests|warp-core:edict_byte_concat_tests|warp-core:edict_byte_literal_tests|warp-core:edict_source_functions_tests|warp-core:ambyte_node_atom_read_fixture|warp-core:bounded_read_installation_tests)
       printf '%s\n' "trusted_runtime"
       ;;
     warp-math:determinism_policy_tests)
@@ -1456,10 +1456,23 @@ prepare_warp_core_scope() {
         append_unique "edict_byte_literal_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         append_unique "edict_source_functions_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "edict_source_functions_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
       crates/warp-core/tests/fixtures/ambyte-node-atom-read/*)
         append_unique "ambyte_node_atom_read_fixture" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "ambyte_node_atom_read_fixture" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        ;;
+      crates/warp-core/src/echo_operation/bounded_read.rs|\
+      crates/warp-core/src/echo_operation.rs|\
+      crates/warp-core/src/effect_package_host.rs|\
+      crates/warp-core/src/trusted_runtime_host.rs|\
+      crates/warp-core/src/lib.rs)
+        # Package admission, its recovery check and both public hosts.
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
       crates/warp-core/tests/support/edict_byte_concat.rs)
         append_unique "edict_byte_concat_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
@@ -1490,8 +1503,14 @@ prepare_warp_core_scope() {
         append_unique "causal_fact_publication_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         append_unique "optic_invocation_admission_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
+      crates/warp-core/src/engine_impl.rs)
+        # Installation reaches the engine's operation catalog here.
+        append_unique "inbox" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "inbox" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        ;;
       crates/warp-core/src/coordinator.rs|\
-      crates/warp-core/src/engine_impl.rs|\
       crates/warp-core/src/head.rs|\
       crates/warp-core/src/head_inbox.rs|\
       crates/warp-core/src/worldline_state.rs|\

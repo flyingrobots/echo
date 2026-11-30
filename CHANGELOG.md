@@ -7,6 +7,14 @@
 
 ### Added
 
+- A proposed contract for the atomic and durable settlement unit (#1042), as
+  section B6a of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
+  marked "Proposed; not ruled". It names the unit (one head's Action batch in
+  one scheduler pass), the synced commit marker as its commit point, the order
+  of the steps around it, the state of the live host, the log and a reopened
+  host at each WAL fault point, what is claimed now and what waits for gate G7
+  and #1062, and the unit O10 aborts. Documentation only.
 - The retained Ambyte bounded-read package is pinned by full identity in
   `crates/warp-core/tests/fixtures/ambyte-node-atom-read/` (#1036): the package
   bytes, their SHA-256 and an evidence manifest with full compiler, Echo and

@@ -69,6 +69,7 @@ The first useful implementation work remains the already approved **Stage A**: p
 - [B4. A gated migration](#b4-a-gated-migration)
 - [B5. Receipts, evidence, and replay](#b5-receipts-evidence-and-replay)
 - [B6. Keys, footprints, capacity, and determinism](#b6-keys-footprints-capacity-and-determinism)
+- [B6a. The settlement unit and its commit point (O13)](#b6a-the-settlement-unit-and-its-commit-point-o13)
 - [B7. Native rules](#b7-native-rules)
 - [B8. Risks and limits](#b8-risks-and-limits)
 - [B9. Acceptance and falsification](#b9-acceptance-and-falsification)
@@ -601,6 +602,96 @@ Specify the commit point and the ordering of private patch construction, state v
 For complete admitted executions, decisions should be functions of the frozen ingress, parent, context, and versions. That property requires deterministic evaluators and adapters, retained reservations, specified error precedence, and ingress-ordered settlement. Worker count and completion order then become implementation choices that the acceptance suite can vary.
 
 Infrastructure availability remains a distinct input to whether an attempt completes at all. A timeout does not furnish an alternative authoritative observation. The design must record or retry void attempts according to the chosen host policy without turning nondeterministic resource pressure into semantic disagreement.
+
+## B6a. The settlement unit and its commit point (O13)
+
+**Proposed; not ruled.** This section is the draft for flyingrobots/echo#1042, written under the recommended answers to its decisions S1 to S4. No council or owner has ruled on it. Until a ruling, it binds nothing, and the O13 text in Table 17 is the only adopted text.
+
+Every locator in this section means `crates/warp-core/src/<file>:<line>` at Echo commit `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, unless it names a test file. The source under `crates/warp-core/src` at that commit is identical to the Route census commit `ecde3487173d215d096a5a6a4addef45becdbe53`: `git diff --stat ecde3487173d215d096a5a6a4addef45becdbe53 19e34593ed92be7fa07ba5ae9bfa1dda424e53ec -- crates/warp-core/src` prints nothing. The behaviour described is that of `TrustedRuntimeHost::tick_once` with the `trusted_runtime` feature. Statements marked "not traced" were not read on the path they concern.
+
+### The unit
+
+The **settlement unit** is one head's Action batch in one scheduler pass: the candidates that the coordinator admitted for one `WriterHeadKey` in one call of `super_tick_with_echo_operation_actions_v1`, settled by one call of `commit_scheduler_action_batch_to_state_v1`. When the unit commits, it produces one patch, one tick receipt, one provenance entry, and one `SchedulerTick` WAL transaction.
+
+What one pass settles across heads today:
+
+- Each head's admitted batch holds either Action candidates or other work, never both (`head_inbox.rs:1193-1218`, called at `coordinator.rs:5746`; the classification is stated at `coordinator.rs:5769-5772`).
+- In process, a pass is all-or-nothing across heads. The coordinator takes one checkpoint of every runnable head and its provenance (`coordinator.rs:5731-5735`). An error on any head restores all of them and records a head or runtime fault (`coordinator.rs:6054-6068`). `undo_host_tick_v1` restores the whole pass (`trusted_runtime_host.rs:2379-2387`).
+- The host groups the pass's WAL records by commit (`trusted_runtime_host.rs:2221-2234`), one group per committed head that has ticketed correlations. On a filesystem WAL, a pass with more than one group is refused before any WAL write and undone (`FilesystemAtomicBatchUnsupported`, `trusted_runtime_host.rs:2237-2250`; tested by `filesystem_runtime_wal_ack_multi_head_tick_rejects_before_partial_filesystem_append`, `tests/trusted_runtime_host_loop_tests.rs:1856`). On an in-memory WAL, each group is its own transaction (`trusted_runtime_host.rs:2256-2281`), and an error rewinds the log to a mark taken before the first (`:2255`, `:2287-2295`).
+- A commit whose admitted envelopes carry no ticketed ingress produces no receipt correlation (`coordinator.rs:4320-4328`) and so no WAL record in that pass (`trusted_runtime_host.rs:2165-2166`). Whether the host admits such work to a head is not traced.
+
+The contract:
+
+1. The unit is per head. The contract claims no atomicity across heads, in process or durably. Today's in-process behaviour, which undoes every head in the pass on one head's error, is permitted and is not a claim.
+2. A pass that would write more than one `SchedulerTick` transaction to a filesystem WAL keeps failing with `FilesystemAtomicBatchUnsupported` before any write. Cross-head atomicity needs its own decision and a commit protocol that does not exist (flyingrobots/echo#819).
+3. The contract governs only the Action batch sink of the [Route census](#route-census). The native commit, the direct operation seam and strand settlement are outside it. When a pass also commits native work on another head, that commit is a separate unit, and this contract says nothing about its atomicity or durability.
+
+### Order and commit point
+
+For one unit on a host with a filesystem WAL, the steps run in this order. The numbers are referred to below.
+
+1. **Admission staging.** The host stages the pending Actions (`trusted_runtime_host.rs:2141-2152`).
+2. **Checkpoint and freeze.** The coordinator checkpoints the heads and provenance (`coordinator.rs:5731-5735`) and admits the head's batch (`:5746`).
+3. **Patch construction.** Candidates are prepared against the frontier (`coordinator.rs:5797-5858`); the batch is decided and its patch built (`echo_operation.rs:6851-7061`). Every fallible step of the commit precedes the application (`echo_operation.rs:7056-7057`).
+4. **State application.** The patch is applied to the live frontier state, with an undo journal (`echo_operation.rs:7062`).
+5. **Receipt into provenance.** The provenance entry with its tick receipt is appended (`coordinator.rs:6004`), the frontier tick advances (`:6026`), and the receipt correlations are recorded (`:6030`). From here the runtime's outcome surface reports the submission as decided (`coordinator.rs:2447-2458`).
+6. **WAL record construction.** The host builds and groups the records (`trusted_runtime_host.rs:2165-2234`) and applies the multi-group refusal (`:2237-2250`). The WAL adapter's own refusals (`StorageFailed`, `UncertainWriterPrefix`, `apply_frames`) also come before storage (`trusted_runtime_host.rs:3821`, `:3847-3855`, `:3860`).
+7. **Commit point: the unit's commit marker is synced.** The store writes the transaction's frames (`causal_wal.rs:6170-6172`), then its commit marker, syncs the segment file and returns `Ok` (`causal_wal.rs:6231-6236`, `:8248-8250`), and the adapter returns `Ok` (`trusted_runtime_host.rs:3862`, `:3877`; for a batch, `:3661-3664`).
+8. **Outcome delivery.** The host removes the Actions from its pending and admitted maps and stores their outcomes (`trusted_runtime_host.rs:2311-2318`); `tick_once` returns `Ok` (`:2320`).
+
+Rules for this order:
+
+- Step 7 is the one commit point: the unit is committed when its commit marker is synced. Before that the unit is not committed, even though steps 4 and 5 have changed the live state and provenance. The live host learns of the sync from an `Ok` return, or after an error from reconciliation (row R of Table 17a). Rows U and S of Table 17a are the cases where the live host and a reopened log can disagree about this point.
+- An error in steps 1 to 6 undoes steps 1 to 5 through `undo_host_tick_v1` and returns the error. No outcome of the unit is delivered before step 7 returns `Ok`.
+- `tick_once` takes `&mut self` (`trusted_runtime_host.rs:2138`), so no caller of the same host can call it between steps 4 and 8. Whether another holder of the runtime, such as a consumer of `TrustedRuntimeHost::into_parts`, can read the state between those steps is not traced. Reader isolation is not claimed (gate G7).
+- On an in-memory WAL, step 7 returning `Ok` is the in-process commit point and no durability is claimed. Without a WAL, no step is a durable commit point and no durability is claimed.
+
+### A WAL write error
+
+The table gives, for each fault point at or after step 6, three things separately: (i) the live host after the error; (ii) what the log on disk holds; (iii) what a host that reopens the log recovers. Column (iii) is never inferred from column (i). In every row where step 7 fails, `tick_once` first asks the WAL whether the Tick committed anyway (`recover_filesystem_tick_commit_after_error`, `trusted_runtime_host.rs:2284`, `:3397-3415`). If it answers yes, the host keeps the Tick (`:2285`); if no, it undoes the Tick (`:2297-2307`).
+
+| Fault point                                                                                                                                        | (i) Live host                                                                                                                                                                                                                                                     | (ii) Log on disk                                                                                   | (iii) Host that reopens the log                                                                                                                                                                                                                                                          |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P. Error before any WAL write (step 6)                                                                                                             | Undone (`trusted_runtime_host.rs:2174`, `:2205`, `:2239`, `:2297`); error returned; Actions pending                                                                                                                                                               | Nothing for this Tick                                                                              | Nothing for this Tick                                                                                                                                                                                                                                                                    |
+| T. Frames may be written, no marker (fault `AppendFrame` or `FlushCommit`)                                                                         | Undone; error returned; tested by `compiler_cas_tick_wal_failure_restores_exact_runtime_and_provenance` (`tests/edict_projected_cas_tests.rs:291`)                                                                                                                | Possibly frames of this transaction; no marker                                                     | Writable recovery truncates frames after the last marker (`causal_wal.rs:9132-9141`); no committed transaction for this Tick. No test reopens after this fault on a Tick                                                                                                                 |
+| U. Marker written, its sync fails (fault `CommitMarkerSync`, `causal_wal.rs:6211-6229`)                                                            | Undone: reconciliation is refused after a failed commit sync (`trusted_runtime_host.rs:3331-3336`); error returned; later writes fail with `StorageFailed`; tested by `compiler_cas_tick_whose_commit_sync_failed_is_not_visible` (`:371`), which does not reopen | The complete marker, written and not known to be durable (`causal_wal.rs:6246-6247`, `:6401-6409`) | If the bytes survive until reopening, the new writer's lease syncs them (`trusted_runtime_host.rs:2710`, `causal_wal.rs:6099-6103`) and recovery accepts the commit, so the Tick is committed history. If a machine crash loses them, it is absent. Which happens is not traced. No test |
+| R. Marker synced, then an error; reconciliation finds the receipt (fault `CommitMarkerSynced`, `causal_wal.rs:6268-6275`, compiled only for tests) | Kept: outcomes delivered (`trusted_runtime_host.rs:2284-2285`, `:2311-2318`); `Ok` returned. No test drives a Tick into this fault                                                                                                                                | The transaction, synced                                                                            | Committed history. No test                                                                                                                                                                                                                                                               |
+| S. Marker synced, then an error; reconciliation answers no (`trusted_runtime_host.rs:3404`, `:3407`, `:3410-3414`)                                 | Undone (`:2297`); error returned                                                                                                                                                                                                                                  | The transaction, synced                                                                            | Committed history, which contradicts the live host. What the reopened host shows for the Actions is not traced. No test                                                                                                                                                                  |
+| V. Coordinator error (`trusted_runtime_host.rs:2153-2160`, returned by `?`)                                                                        | The coordinator restored every head and recorded a fault (`coordinator.rs:6054-6068`); the host's staging rollback and admitted-map restore do not run on this path. The resulting host state is not traced                                                       | Nothing for this Tick                                                                              | Nothing for this Tick                                                                                                                                                                                                                                                                    |
+
+_Table 17a. The Action batch unit at each fault point, on a filesystem WAL, in three states. Proposed; not ruled._
+
+On the paths read, the store returns `Ok` once a synced commit succeeds, and the adapter has no fallible step after the store call (`trusted_runtime_host.rs:3862-3877`, `:3661-3664`). Row R and row S are therefore reached by the test-only fault; whether a production I/O error reaches them was not established.
+
+### What is claimed now, and what waits
+
+Claimed now, each with the condition under which it holds:
+
+- **Fault-free path, filesystem WAL, one head.** The unit commits at step 7, the live host delivers its outcomes, and a host reopened after the process exits recovers the committed result (`compiler_cas_recovers_pending_action_committed_result_and_stale_obstruction`, `tests/edict_projected_cas_tests.rs:503`, reopening at `:587-600`).
+- **In-process rollback on a returned error before the marker is written.** In rows P and T, the live host undoes the unit, returns the error, and leaves its Actions pending. Row T is tested on a Tick; row P is tested for the multi-head refusal (`tests/trusted_runtime_host_loop_tests.rs:1856`). For the other row P exits this is a contract requirement, not tested behaviour.
+- **Row U, in process only.** The live host undoes the unit, returns the error, and refuses further writes (test at `tests/edict_projected_cas_tests.rs:371`).
+
+Not claimed until gate G7 and flyingrobots/echo#1062 settle them:
+
+- Column (iii) of every row except the fault-free path. No test reopens a log after a fault on a Tick.
+- Agreement between the live host and a reopened host in rows U and S. In those rows the current code has no single commit point on which both agree: the live host undoes the unit, and a reopened host can recover it as committed.
+- Survival of the unit across a machine crash, as opposed to a process exit.
+- Reader isolation between steps 4 and 7.
+- The live host's state after row V.
+
+What the live host tells a caller in rows U and S: the error means that this process did not commit the unit, and the unit's Actions are pending in this process. It is not a statement that the log lacks the unit. Whether that error should say "outcome unknown", and what a reopened host shows, is flyingrobots/echo#1062.
+
+### The affected settlement unit for O10
+
+Under O10, "the affected atomic settlement unit" is the unit defined above: one head's Action batch in one pass. The Ambyte oracle uses the whole tick because it has one head ([oracle harness](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/crates/ambyte-oracle/src/harness.rs#L336-L358)); for a single-head pass the two coincide.
+
+When a candidate in a head's batch reports an invariant violation:
+
+1. That head's unit settles nothing: no patch is applied, and the head's parent and worldline tick do not advance.
+2. Every intent in the unit that reports a violation is refused terminally (`RefusedViolation`). Every other evaluated candidate in the unit stays pending and keeps its observation.
+3. Units of other heads in the same pass are not affected by O10. Native commits in the same pass are outside the unit.
+4. The abort is a settled result of the unit, not an error of the Action batch commit. Today an error from `commit_scheduler_action_batch_to_state_v1` restores every head in the pass and records a head fault (`coordinator.rs:6054-6068`, `:4657`), which is wider than the unit and is a fault, not a settlement.
+5. "Settles nothing" holds in process when the unit's abort is delivered. Durably it means that no `SchedulerTick` transaction carrying the unit's patch reaches step 7. The `RefusedViolation` outcomes are terminal, so they are delivered only after they reach step 7 under the same rules as any outcome. The form of that record is not decided here; it uses the one current encoding of ruling R4.
 
 ## B7. Native rules
 

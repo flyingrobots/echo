@@ -867,9 +867,11 @@ fn assert_exact(
 /// exactly, with the output ceiling finite: 67 steps, `3,588 + 4n + 4e`
 /// allocation, `cbor_bytes_len(n)` output bytes, one read, `n` read bytes.
 /// One less of any of them interrupts the run. A success has `e = n` (its
-/// value equals `expected`), so these rows fix the sum of the allocation
-/// coefficients; the unequal rows below separate them. The largest row is
-/// the largest success an invocation can carry.
+/// value equals `expected`), so these rows pin only the SUM of the success
+/// row's allocation coefficients (8 per byte). No success can separate
+/// them: the split `4n + 4e` comes from the charge-site derivation of
+/// flyingrobots/echo#1112, not from a test here. The largest row is the
+/// largest success an invocation can carry.
 #[test]
 fn admitted_success_meets_every_derived_ceiling_exactly() {
     for n in [0, 1, 5, 24, 256, MAX_EXPECTED] {
@@ -900,11 +902,12 @@ fn admitted_success_meets_every_derived_ceiling_exactly() {
 
 /// Unequal lengths (`n != e`, so the guard is false) meet Table 31h's guard
 /// row exactly: 63 steps, `3,460 + 2n + 4e` allocation, one read, `n` read
-/// bytes. Rows with `n = 0` and with `e = 0` fix each coefficient
-/// separately, which a success cannot. The guard row writes no output, so
-/// its output ceiling is open.
+/// bytes. Rows with `n = 0` and with `e = 0` pin each of the GUARD row's
+/// coefficients separately. They end at the guard, so they say nothing
+/// about the success row's split. The guard row writes no output, so its
+/// output ceiling is open.
 #[test]
-fn admitted_unequal_lengths_separate_the_allocation_coefficients() {
+fn admitted_unequal_lengths_pin_the_guard_coefficients() {
     for (n, e) in [(5, 0), (0, 5), (3, 11), (11, 3)] {
         let label = format!("n = {n}, e = {e}");
         let evaluation = assert_exact(

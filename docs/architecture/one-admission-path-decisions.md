@@ -211,4 +211,4 @@ The oracle defines "the affected settlement unit" as the whole tick, because the
 
 ## Not done
 
-No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); its invocation, evaluation and meter are not implemented. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.
+No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1), and flyingrobots/echo#1074 decodes its ten-field invocation, which invocation admission then refuses as `ExecutionUnavailable`; its admission, evaluation and meter are not implemented. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.

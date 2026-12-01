@@ -152,8 +152,9 @@ fn shape(verdict: EvaluationVerdict) -> Verdict {
         EvaluationVerdict::Complete(CompletedEvaluation {
             result: ProgramResult::Legacy(LegacyEvaluation::Refused(cause)),
         }) => Verdict::Language(cause),
-        EvaluationVerdict::Obstructed(HostObstruction { cause }) => Verdict::Host(cause),
-        EvaluationVerdict::Violated(InvariantDiagnostic { cause }) => Verdict::Invariant(cause),
+        EvaluationVerdict::Obstructed(HostObstruction::Fixed(cause)) => Verdict::Host(cause),
+        EvaluationVerdict::Violated(InvariantDiagnostic::Fixed(cause)) => Verdict::Invariant(cause),
+        other => panic!("a fixed evaluator gives a fixed verdict, got {other:?}"),
     }
 }
 
@@ -212,7 +213,7 @@ fn verdict(
     };
     match evaluator_for(installed).evaluate(admitted, &parent) {
         Ok(verdict) => shape(verdict),
-        Err(fault) => match fault {},
+        Err(fault) => panic!("no fixed cause is class I, got {fault:?}"),
     }
 }
 

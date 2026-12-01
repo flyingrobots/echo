@@ -33,9 +33,11 @@ mod admitted_evaluator;
 #[cfg(test)]
 mod authority_scan_tests;
 mod bounded_read;
+#[cfg(feature = "trusted_runtime")]
+mod bounded_read_evaluator;
+mod bounded_read_invocation;
 #[cfg(test)]
 mod fixed_characterization_tests;
-mod bounded_read_invocation;
 mod observed;
 pub(crate) mod settlement;
 pub use bounded_read::{
@@ -5980,9 +5982,14 @@ pub(crate) fn prepare_operation_through_v1(
     let prepared = match verdict {
         Ok(verdict) => match verdict.into_fixed_preparation() {
             Ok(prepared) => prepared,
-            Err(cause) => return obstruction(cause.kind()),
+            Err(kind) => return obstruction(kind),
         },
-        Err(fault) => match fault {},
+        // No fixed evaluator reports an infrastructure fault (C007, Tables 38
+        // and 39), and preparation dispatches no bounded read yet
+        // (flyingrobots/echo#1047).
+        Err(admitted_evaluator::InfrastructureFault::OperationalLimit(_)) => {
+            return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
+        }
     };
     let admitted_evaluator::FixedPreparation {
         scope,

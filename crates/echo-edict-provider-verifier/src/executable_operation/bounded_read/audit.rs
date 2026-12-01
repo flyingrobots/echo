@@ -128,6 +128,10 @@ pub(super) fn check(e: &Evidence<'_>) -> Check<()> {
     if super::map_field(target, "pureBindings").is_some() {
         expected_fields.push("pureBindings");
     }
+    // Its presence and value are checked by `semantic_bound` (C008, A1).
+    if super::map_field(target, "semanticBound").is_some() {
+        expected_fields.push("semanticBound");
+    }
     exact(target, &expected_fields)?;
     if text(target, "operationProfile")? != PROFILE {
         return Err(());

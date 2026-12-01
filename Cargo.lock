@@ -648,6 +648,7 @@ dependencies = [
  "blake3",
  "echo-edict-canonical",
  "echo-edict-provider-lowerer",
+ "echo-edict-semantic-bound",
  "hex",
  "sha2",
  "warp-core",

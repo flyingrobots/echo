@@ -273,8 +273,9 @@ fn direct_seam_file_is_pinned_whole() {
 /// too (a false alarm is preferred to a parse); every `cfg_attr` is pinned
 /// in full, from the line it starts on through its closing parenthesis's
 /// line, plus the one line after, which covers a `path` inside it; and each
-/// module on the path to the leaves is declared by exactly one `mod <name>`
-/// on a line equal to a pinned line. See the module header for the scope.
+/// module on the path to the leaves appears on exactly one line holding both
+/// the word `mod` and its name, equal to a pinned line, and no `mod` line is
+/// left unterminated. See the module header for the scope.
 const CRATE_ROOT: &str = include_str!("../lib.rs");
 const ECHO_OPERATION: &str = include_str!("../echo_operation.rs");
 const SETTLEMENT: &str = include_str!("settlement.rs");
@@ -404,30 +405,43 @@ fn ancestor_cfg_attrs_are_pinned() {
     }
 }
 
-/// Byte offsets of `mod`, whitespace, then `name`, then a non-identifier
-/// byte, with `mod` itself bounded on the left.
-fn declaration_offsets(text: &str, name: &str) -> Vec<usize> {
-    let bytes = text.as_bytes();
-    word_offsets(text, "mod")
-        .into_iter()
-        .filter(|&at| {
-            let mut next = at + 3;
-            while bytes.get(next).is_some_and(u8::is_ascii_whitespace) {
-                next += 1;
-            }
-            next > at + 3
-                && bytes[next..].starts_with(name.as_bytes())
-                && bytes
-                    .get(next + name.len())
-                    .is_none_or(|&after| !is_identifier_byte(after))
-        })
+/// Every line of `text` holding both the word `mod` and the word `name`,
+/// in any order and with anything between them. `r#name` contains the word,
+/// since `#` is not an identifier byte.
+fn declaration_lines<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    text.lines()
+        .filter(|line| !word_offsets(line, "mod").is_empty())
+        .filter(|line| !word_offsets(line, name).is_empty())
         .collect()
 }
 
+/// No ancestor line holds the word `mod` with no `;` or `{` after its last
+/// occurrence, so a declaration cannot be split across lines (`mod` at a
+/// line end, or before a block comment that continues on the next line).
+#[test]
+fn ancestor_mod_lines_are_terminated() {
+    for (file, text) in ANCESTORS {
+        let open: Vec<&str> = text
+            .lines()
+            .filter(|line| {
+                word_offsets(line, "mod")
+                    .last()
+                    .is_some_and(|&at| !line[at..].contains([';', '{']))
+            })
+            .collect();
+        assert!(
+            open.is_empty(),
+            "{file} has an unterminated `mod` line: {open:?}"
+        );
+    }
+}
+
 /// Each module on the path from the crate root to the two leaves is
-/// declared once, on a line equal to its pinned line, so an inline
-/// `mod name { … }`, a second or split declaration, or a macro invocation in
-/// its place fails.
+/// declared on the one line that holds both words `mod` and the name, and
+/// that line equals its pinned line, so an inline `mod name { … }`, a second
+/// declaration in any spelling (`r#name`, a comment between the words), or
+/// a macro invocation in its place fails. A comment or string mentioning
+/// both words on one line also fails: a false alarm is preferred to a parse.
 #[test]
 fn declarations_selecting_the_leaves_are_pinned() {
     for (parent, name, expected) in [
@@ -441,10 +455,10 @@ fn declarations_selecting_the_leaves_are_pinned() {
         (SETTLEMENT, "authority", "mod authority;"),
         (HOST, "direct_seam", "pub(crate) mod direct_seam;"),
     ] {
-        let lines: Vec<&str> = declaration_offsets(parent, name)
-            .into_iter()
-            .map(|at| line_at(parent, at))
-            .collect();
-        assert_eq!(lines, [expected], "the declaration of `{name}`");
+        assert_eq!(
+            declaration_lines(parent, name),
+            [expected],
+            "the declaration of `{name}`"
+        );
     }
 }

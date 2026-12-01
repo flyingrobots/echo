@@ -623,4 +623,6 @@ fn prepare_anchored(
 }
 
 #[cfg(test)]
+mod projection_depth_tests;
+#[cfg(test)]
 mod tests;

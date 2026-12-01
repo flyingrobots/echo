@@ -298,6 +298,11 @@ echo-compiler-produced-read-operation-package = {
   "package_kind": "compiler-produced-bounded-read/v1",
   program: bstr,
   schema: "echo.operation-package/v1",
+  ; Ruling C008, as amended by A1: required when the configuration inside
+  ; `program` does not declare `graphReads`, forbidden when it does. The arm
+  ; cannot see that configuration, so it is optional here and the verifier,
+  ; the read decoder and installation enforce the dependency.
+  ? "semantic_bound": semantic-bound,
   "semantic_closure": echo-operation-semantic-closure,
   "target_profile_identity": bstr .size 32,
 }

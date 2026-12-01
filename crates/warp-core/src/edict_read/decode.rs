@@ -78,6 +78,20 @@ pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Pro
     }
     let intent = field(field(&core, "intents")?, name)?;
     let target_intent = field(field(&target, "intents")?, name)?;
+    // Ruling C008 "Decoding at installation", as amended by A1: without
+    // `graphReads` both bound fields are required and well formed; with it,
+    // neither may be present. Only structure is checked here.
+    match graph {
+        None => {
+            semantic_bound(field(&package, "semantic_bound")?)?;
+            semantic_bound(field(target_intent, "semanticBound")?)?;
+        }
+        Some(_) => {
+            if field(target_intent, "semanticBound").is_ok() {
+                return Err(Error::InvalidArtifact);
+            }
+        }
+    }
     require_text(
         intent,
         "requiredOperationProfile",
@@ -251,22 +265,44 @@ pub(crate) fn graph_declaration(declared: &Value, coordinate: &str) -> Result<Gr
     Ok(graph)
 }
 
+/// The envelope of C006 Table 29: ten fields for a graph-read package, and
+/// eleven, with `semantic_bound`, for every other (C008 as amended by A1).
+const ENVELOPE: [&str; 10] = [
+    "schema",
+    "program",
+    "package_kind",
+    "budget_ceiling",
+    "semantic_closure",
+    "operation_coordinate",
+    "target_profile_identity",
+    "authority_profile_identity",
+    "footprint_contract_identity",
+    "interpreter_profile_identity",
+];
+
+/// A well-formed bound value (C008 Table 55): exactly `tariff`, nonempty
+/// text, and `units`, an unsigned 64-bit integer. Returns both.
+pub(crate) fn semantic_bound(value: &Value) -> Result<(&str, u64), Error> {
+    exact_fields(value, &["tariff", "units"])?;
+    let tariff = text_field(value, "tariff")?;
+    if tariff.is_empty() {
+        return Err(Error::InvalidArtifact);
+    }
+    let Value::Integer(units) = field(value, "units")? else {
+        return Err(Error::InvalidArtifact);
+    };
+    let units = u64::try_from(*units).map_err(|_| Error::InvalidArtifact)?;
+    Ok((tariff, units))
+}
+
 fn envelope(package: &Value, graph_reads: bool) -> Result<(), Error> {
-    exact_fields(
-        package,
-        &[
-            "schema",
-            "program",
-            "package_kind",
-            "budget_ceiling",
-            "semantic_closure",
-            "operation_coordinate",
-            "target_profile_identity",
-            "authority_profile_identity",
-            "footprint_contract_identity",
-            "interpreter_profile_identity",
-        ],
-    )?;
+    if graph_reads {
+        exact_fields(package, &ENVELOPE)?;
+    } else {
+        let mut fields = ENVELOPE.to_vec();
+        fields.push("semantic_bound");
+        exact_fields(package, &fields)?;
+    }
     require_text(package, "schema", PACKAGE_DOMAIN)?;
     require_text(package, "package_kind", KIND)?;
     for (key, profile) in [

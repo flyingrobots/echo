@@ -294,3 +294,86 @@ fn the_same_substitutions_with_the_genuine_values_are_accepted() {
         assert_accepted(same);
     }
 }
+
+/// A1, Table 56c: a graph-read intent or package carrying a bound, even a
+/// malformed one, is refused as `semantic-bound-unexpected` by the lowerer
+/// (intent field) and by the verifier (each field on its own, the other
+/// absent). The packages without either field are the controls above.
+#[test]
+fn a_graph_read_bound_is_refused_by_each_boundary() {
+    use echo_edict_provider_lowerer::ProviderRefusalKind as LK;
+    let bound = || {
+        Value::Map(vec![
+            (
+                Value::Text("tariff".to_owned()),
+                Value::Text("ambyte-tariff/2".to_owned()),
+            ),
+            (Value::Text("units".to_owned()), Value::Integer(8)),
+        ])
+    };
+    for (intent, package) in [
+        ("readEdges", EDGE_PACKAGE),
+        ("readClosure", CLOSURE_PACKAGE),
+    ] {
+        for value in [bound(), Value::Null] {
+            // Lowerer: the intent field.
+            let mut lowering = lowering_request(package);
+            let target = &mut lowering.semantic_inputs[5].artifact;
+            let mut ir = decode(&target.artifact.bytes).expect("target");
+            mutate(&mut ir, "intents", |intents| {
+                mutate(intents, intent, |entry| {
+                    let Value::Map(entries) = entry else {
+                        panic!("intent")
+                    };
+                    entries.push((Value::Text("semanticBound".to_owned()), value.clone()));
+                });
+            });
+            *target = bound_artifact(&ir);
+            let refusal = lower(lowering).expect_err("lowerer refuses the field");
+            assert_eq!(refusal.kind, LK::InvalidSemanticArtifact);
+            assert_eq!(refusal.subject.as_deref(), Some("semanticBound"));
+            assert!(refusal
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "echo.provider.semantic-bound-unexpected"));
+
+            // Verifier: the top-level field alone.
+            let mut top = request(lowering_request(package));
+            change_package(&mut top, |package| {
+                let Value::Map(entries) = package else {
+                    panic!("package")
+                };
+                entries.push((Value::Text("semantic_bound".to_owned()), value.clone()));
+            });
+            let refusal = verifier::verify(top).expect_err("verifier refuses semantic_bound");
+            assert_eq!(refusal.subject.as_deref(), Some("semantic_bound"));
+            assert!(refusal
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "echo.provider.semantic-bound-unexpected"));
+
+            // Verifier: the embedded field alone.
+            let mut embedded = request(lowering_request(package));
+            changed_target_named(&mut embedded, intent, |entry| {
+                let Value::Map(entries) = entry else {
+                    panic!("intent")
+                };
+                entries.push((Value::Text("semanticBound".to_owned()), value.clone()));
+            });
+            let refusal = verifier::verify(embedded).expect_err("verifier refuses semanticBound");
+            assert_eq!(refusal.subject.as_deref(), Some("semanticBound"));
+            assert!(refusal
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "echo.provider.semantic-bound-unexpected"));
+        }
+    }
+}
+
+fn bound_artifact(target: &Value) -> echo_edict_provider_lowerer::BoundArtifact {
+    bound(
+        "echo.span-ir/v2",
+        "edict.target-ir.artifact/v1",
+        echo_edict_canonical::encode_canonical_cbor_v1(target).expect("target bytes"),
+    )
+}

@@ -13,7 +13,7 @@ use super::*;
 
 /// The canonical kind string of the bounded-read program arm.
 pub(super) const BOUNDED_READ_KIND: &str = "compiler-produced-bounded-read/v1";
-const PACKAGE_FIELDS: [&str; 10] = [
+const PACKAGE_FIELDS: [&str; 11] = [
     "authority_profile_identity",
     "budget_ceiling",
     "footprint_contract_identity",
@@ -22,6 +22,7 @@ const PACKAGE_FIELDS: [&str; 10] = [
     "package_kind",
     "program",
     "schema",
+    "semantic_bound",
     "semantic_closure",
     "target_profile_identity",
 ];
@@ -269,6 +270,7 @@ pub struct EchoOperationBoundedReadProgramV1 {
     package_bytes: Arc<[u8]>,
     program_bytes: Arc<[u8]>,
     package_digest: Hash,
+    semantic_bound: u64,
     ceilings: EchoOperationBoundedReadCeilingsV1,
 }
 
@@ -278,6 +280,13 @@ impl EchoOperationBoundedReadProgramV1 {
     #[must_use]
     pub const fn package_digest(&self) -> Hash {
         self.package_digest
+    }
+
+    /// The checked bound `U`, in units of `ambyte-tariff/2`, that both carried
+    /// fields equal (ruling C008, Table 51). Admission reads this value.
+    #[must_use]
+    pub const fn semantic_bound(&self) -> u64 {
+        self.semantic_bound
     }
 
     /// The five ceilings: before admission the package's own, after admission
@@ -383,7 +392,9 @@ pub(super) fn decode_package(
             "graphReads is outside the installable node-atom read subset",
         ));
     }
+    let semantic_bound = check_semantic_bound(&value)?;
     let mut fields = exact_text_map(value, &PACKAGE_FIELDS)?;
+    let _ = take_field(&mut fields, "semantic_bound")?;
     let program_bytes = take_bytes(&mut fields, "program")?;
     let semantic_closure =
         EchoOperationSemanticClosure::from_value(take_field(&mut fields, "semantic_closure")?)?;
@@ -392,6 +403,7 @@ pub(super) fn decode_package(
         package_bytes: bytes.into(),
         program_bytes: program_bytes.into(),
         package_digest,
+        semantic_bound,
         ceilings: EchoOperationBoundedReadCeilingsV1::new(
             shape.max_steps,
             shape.max_allocated_bytes,
@@ -471,4 +483,93 @@ pub(super) fn check_publishable(
         ));
     }
     Ok(())
+}
+
+/// Installation's check of the two bound fields (ruling C008, Table 51 and
+/// Table 56's installation rows), after the read decoder has accepted their
+/// structure and refused graph-read packages: tariff support (embedded,
+/// then top-level), Echo's own computation, then the comparisons (embedded,
+/// then top-level). Returns the checked `U`.
+fn check_semantic_bound(package: &CanonicalValueV1) -> Result<u64, EchoOperationArtifactErrorV1> {
+    use crate::echo_operation::{
+        EchoOperationSemanticBoundFieldV1 as Field,
+        EchoOperationSemanticBoundUnavailableV1 as Reason,
+    };
+    use echo_edict_semantic_bound::{
+        bounded_read_semantic_bound, SemanticBoundRefusal, SemanticBoundUnavailable,
+    };
+    let structure = |_| invalid_structure("bounded-read bound fields are malformed");
+    let get = |value: &CanonicalValueV1, name: &str| {
+        crate::edict_pure::values::field(value, name)
+            .map(Clone::clone)
+            .map_err(structure)
+    };
+    let embedded_artifact = |program: &CanonicalValueV1, name: &str| {
+        let CanonicalValueV1::Bytes(bytes) = get(program, name)? else {
+            return Err(invalid_structure("embedded artifact must be bytes"));
+        };
+        echo_edict_canonical::decode_canonical_cbor_v1(&bytes)
+            .map_err(|_| invalid_structure("embedded artifact is not canonical"))
+    };
+    let program = embedded_artifact(package, "program")?;
+    let core = embedded_artifact(&program, "core_artifact")?;
+    let target = embedded_artifact(&program, "target_ir_artifact")?;
+    let configuration = embedded_artifact(&program, "target_configuration_artifact")?;
+    let CanonicalValueV1::Text(name) = get(&program, "intent")? else {
+        return Err(invalid_structure("intent must be text"));
+    };
+    let intent = get(&get(&target, "intents")?, &name)?;
+    let carried_package = get(package, "semantic_bound")?;
+    let carried_embedded = get(&intent, "semanticBound")?;
+    let package_bound =
+        crate::edict_read::semantic_bound_value(&carried_package).map_err(structure)?;
+    let embedded_bound =
+        crate::edict_read::semantic_bound_value(&carried_embedded).map_err(structure)?;
+    let compute =
+        |tariff: &str| bounded_read_semantic_bound(tariff, &intent, &configuration, &core);
+    let kind_error = |kind, detail: &str| artifact_error(kind, detail);
+    let result = compute(embedded_bound.0);
+    if result == Err(SemanticBoundRefusal::UnsupportedTariff) {
+        return Err(kind_error(
+            EchoOperationArtifactErrorKindV1::UnsupportedTariff {
+                field: Field::Embedded,
+            },
+            "semanticBound names an unsupported tariff",
+        ));
+    }
+    if compute(package_bound.0) == Err(SemanticBoundRefusal::UnsupportedTariff) {
+        return Err(kind_error(
+            EchoOperationArtifactErrorKindV1::UnsupportedTariff {
+                field: Field::Package,
+            },
+            "semantic_bound names an unsupported tariff",
+        ));
+    }
+    let computed = result.map_err(|refused| {
+        let reason = match refused {
+            SemanticBoundRefusal::Unavailable(SemanticBoundUnavailable::Overflow { .. }) => {
+                Reason::Overflow
+            }
+            SemanticBoundRefusal::Unavailable(SemanticBoundUnavailable::MissingPrice {
+                ..
+            }) => Reason::MissingPrice,
+            _ => Reason::UnsupportedConstruct,
+        };
+        kind_error(
+            EchoOperationArtifactErrorKindV1::SemanticBoundUnavailable { reason },
+            "Echo could not compute the bound",
+        )
+    })?;
+    for (field, (tariff, units)) in [
+        (Field::Embedded, embedded_bound),
+        (Field::Package, package_bound),
+    ] {
+        if tariff != computed.tariff || units != computed.units {
+            return Err(kind_error(
+                EchoOperationArtifactErrorKindV1::SemanticBoundMismatch { field },
+                "a carried bound differs from Echo's own result",
+            ));
+        }
+    }
+    Ok(computed.units)
 }

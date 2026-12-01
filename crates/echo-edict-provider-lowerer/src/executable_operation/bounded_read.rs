@@ -126,6 +126,17 @@ pub(super) fn lower(
     if target_name != name {
         return Err(invalid());
     }
+    // C008 Table 56: a configuration without `graphReads` requires the
+    // field; a graph-read one was refused it before routing (A1).
+    let semantic_bound = if graph.is_none() {
+        Some(super::semantic_bound::check(
+            target_intent,
+            &configuration,
+            &core,
+        )?)
+    } else {
+        None
+    };
     let context = relation::ReadRelation {
         core: &core,
         exports: &exports,
@@ -170,6 +181,7 @@ pub(super) fn lower(
         &coordinate,
         program,
         CompilerPackageProfile {
+            semantic_bound,
             kind: KIND,
             authority: "echo.operation.authority.explicit-read-view/v1",
             footprint: if graph.is_some() {

@@ -9,6 +9,7 @@ pub(crate) mod effect_program;
 mod effect_resources;
 mod intrinsic_names;
 mod record_type;
+mod semantic_bound;
 mod source_functions;
 mod source_modules;
 
@@ -220,6 +221,15 @@ pub(super) fn lower(
     )?;
     let target_ir = validate_bound(&closure.target_ir.artifact, TARGET_IR_DOMAIN)?;
     let source = validate_source(&source, closure.source, &request.core)?;
+
+    // Ruling C008 as amended by A1: only a bounded read under `echo.dpo@1`
+    // whose configuration declares no `graphReads` may carry `semanticBound`.
+    let requires_bound = profile == super::SelectedTargetProfile::Dpo
+        && bounded_read::is_configuration(&configuration)
+        && map_field(&configuration, "graphReads").is_none();
+    if !requires_bound {
+        semantic_bound::refuse_in_every_intent(&target_ir)?;
+    }
 
     if effect_resources::is_configuration(&configuration) {
         effect_resources::validate(&configuration, &request.target_profile)?;
@@ -793,6 +803,7 @@ fn encode_pure_package(
         operation_coordinate,
         program,
         CompilerPackageProfile {
+            semantic_bound: None,
             kind: PURE_PROGRAM_KIND,
             authority: PURE_AUTHORITY_PROFILE,
             footprint: PURE_FOOTPRINT_CONTRACT,
@@ -802,6 +813,8 @@ fn encode_pure_package(
 }
 
 struct CompilerPackageProfile {
+    /// The package's `semantic_bound` (C008), when the kind carries one.
+    semantic_bound: Option<CanonicalValueV1>,
     kind: &'static str,
     authority: &'static str,
     footprint: &'static str,
@@ -905,6 +918,13 @@ fn encode_compiler_package(
             hash_value(hash_from_bound(&request.target_profile)?),
         ),
     ]);
+    let package = match (package, profile.semantic_bound) {
+        (CanonicalValueV1::Map(mut entries), Some(bound)) => {
+            entries.push((canonical_text("semantic_bound"), bound));
+            CanonicalValueV1::Map(entries)
+        }
+        (package, _) => package,
+    };
     encode_canonical_cbor_v1(&package)
         .map_err(|_| invalid_artifact(PACKAGE_ROLE, "pure package could not be encoded"))
 }

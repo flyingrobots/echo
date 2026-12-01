@@ -20,7 +20,7 @@
   rows, three of them without a fault). A
   read maximum outside `1..=67,108,864` is invalid, not outside the domain.
   The compiler's emission at `75f78f51` on `design/ambyte-language` refuses
-  an outside-domain build under a bounded-read configuration; the compiler
+  an outside-domain build under a bounded-read configuration without `graphReads`; the compiler
   that Echo CI and Jim pin (`7dbcbc23`) has no emission of the bound. The
   compiler change that omits the bound and publishes a new contract pack (catalog `/v3` only, with the bound) merges as one pull request, whose merge commit Echo pins; Echo adopts that pack, #1029 and #1052 in one publication with one component promotion. Amends C006, C008, C010 and C012; restates two sentences of the
   owner's amendment A1 without changing its decision. Documentation only;

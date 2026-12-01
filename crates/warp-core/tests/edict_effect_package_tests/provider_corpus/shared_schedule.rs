@@ -140,3 +140,97 @@ fn effect_runs_never_exceed_the_lowerer_minimum() {
         assert_eq!(run_on(&exact, &input, &frame), copying, "{name}");
     }
 }
+
+/// The least delegated step budget at which `package` runs on `input` under
+/// the shared schedule, checked to refuse at one step less, and the steps the
+/// run consumed there.
+fn least_shared_steps(package: &V, input: &[u8]) -> u64 {
+    let package = with_allocation(&with_budget(&shared(package), AMPLE), AMPLE);
+    let runs = |steps: u64| {
+        let frame = Frame {
+            steps,
+            ..Frame::widest(None)
+        };
+        run_traced(&package, input, &frame)
+    };
+    let (result, _, consumed, _) = runs(AMPLE);
+    result.expect("the program runs with an ample budget");
+    let (at_least, _, again, _) = runs(consumed);
+    at_least.expect("the program runs with exactly the steps it consumed");
+    assert_eq!(
+        again, consumed,
+        "the charge does not depend on the allowance"
+    );
+    assert!(
+        runs(consumed - 1).0.is_err(),
+        "one step below the consumed steps refuses"
+    );
+    consumed
+}
+
+/// `core.bytes.isUtf8<Bytes<max=64>>` over `value`.
+fn is_utf8(value: V) -> V {
+    map([
+        ("kind", text("call")),
+        ("callee", text("core.bytes.isUtf8")),
+        ("typeArgs", V::Array(vec![text("Bytes<max=64>")])),
+        ("args", V::Array(vec![value])),
+    ])
+}
+
+/// `core.bytes.length` under the shared schedule keeps its copying call
+/// charge. Amblicit's `edict.core-cost/v2` (`fold_work/shared_reads.rs` at
+/// the pinned compiler): "every operation without a rule here keeps its
+/// copying (`v1`) charge"; `core.bytes.length` has no shared rule, and the
+/// v1 `call` rule (`fold_work.rs`) charges one step per operand cell plus
+/// the bytes of each operand and of the result. So the input constraint
+/// `at <= len(text)` costs exactly one more step per byte of `text`: the
+/// runtime's least step allowance for the program with that constraint,
+/// less that of the same program without it, grows by one per byte.
+#[test]
+fn shared_byte_length_charges_one_step_per_operand_byte() {
+    let measured = |constraints: Vec<V>, width: usize| {
+        let bytes = encoded(&map([
+            ("at", V::Integer(0)),
+            ("other", V::Bytes(Vec::new())),
+            ("text", V::Bytes(vec![b'a'; width])),
+        ]));
+        let program = package(
+            constraints,
+            vec![Node::Let(ok_binding(), is_utf8(input("text")))],
+            local(&ok_binding()),
+        );
+        least_shared_steps(&program, &bytes)
+    };
+    let extra = |width| {
+        measured(vec![at_most(input("at"), len(input("text")))], width)
+            - measured(Vec::new(), width)
+    };
+    for (narrow, wide) in [(8_usize, 16_usize), (0, 64)] {
+        assert_eq!(
+            extra(wide) - extra(narrow),
+            u64::try_from(wide - narrow).expect("width"),
+            "one step per operand byte between widths {narrow} and {wide}"
+        );
+    }
+}
+
+/// At exact width (every byte operand at its declared 64-byte maximum, so the
+/// static sizes are the actual ones) `slice-proven` consumes the lowerer's
+/// shared minimum of 873 steps (`byte_effects_run_within_the_lowerer_minimum`)
+/// less one: its single `let` binding's `Bool` validation, which the static
+/// bound counts and the shared executor does not perform (the `let`
+/// allowance, `docs/architecture/application-contract-hosting.md`). Before
+/// the byte calls kept their copying charge the runtime consumed 232.
+#[test]
+fn exact_width_byte_program_consumes_the_lowerer_minimum_less_the_let_allowance() {
+    let input = encoded(&map([
+        ("at", V::Integer(64)),
+        ("other", V::Bytes(vec![b'a'; 64])),
+        ("text", V::Bytes(vec![b'a'; 64])),
+    ]));
+    assert_eq!(
+        least_shared_steps(&retained("slice-proven"), &input),
+        873 - 1
+    );
+}

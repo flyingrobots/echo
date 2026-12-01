@@ -239,30 +239,46 @@ impl<'p> Evaluator<'p, '_> {
         usize::try_from(index).map_err(|_| Error::InvalidArtifact)
     }
 
-    /// A byte operation keeps its copying call work, one step per operand
-    /// cell and per operand byte, and its result is a new value charged in
-    /// full (amblicit#340). Each charge is admitted before the work.
+    /// A byte operation keeps its copying call work (amblicit#340; Amblicit's
+    /// `edict.core-cost/v2` keeps the v1 charge of every operation without a
+    /// shared rule): one step per operand cell plus the full-size bytes of
+    /// each operand and of the result, as the provider lowerer and verifier
+    /// charge it. A byte operand is one cell of `CELL.bytes` plus its bytes;
+    /// an index or needle operand and a scalar result are one cell. Its
+    /// result is a new value charged in full. Each charge is admitted before
+    /// the work.
     fn byte_operation(
         &mut self,
         expr: &'p Expr,
         locals: &mut Locals<'p>,
         depth: usize,
     ) -> Result<Shared<'p>, Error> {
-        let scan = |bytes: &[u8]| {
-            u64::try_from(bytes.len())
-                .ok()
-                .and_then(|length| length.checked_add(1))
-                .ok_or(Error::StepBudgetExceeded)
-        };
+        /// Operand cells and bytes plus the result's bytes, or `None` on
+        /// overflow.
+        fn work(operands: &[&[u8]], scalars: u64, result: u64) -> Option<u64> {
+            let cell = CELL.cells.checked_add(CELL.bytes)?;
+            operands
+                .iter()
+                .try_fold(scalars.checked_mul(cell)?, |total, bytes| {
+                    total
+                        .checked_add(cell)?
+                        .checked_add(u64::try_from(bytes.len()).ok()?)
+                })?
+                .checked_add(result)
+        }
         let result = match expr {
             Expr::ByteUtf8 { min, max, value } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
-                self.meter.charge_steps(scan(&bytes)?)?;
+                self.meter.charge_steps(
+                    work(&[&bytes], 0, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
+                )?;
                 Shared::Bool(std::str::from_utf8(&bytes).is_ok())
             }
             Expr::ByteLength { min, max, value } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
-                self.meter.charge_steps(1)?;
+                self.meter.charge_steps(
+                    work(&[&bytes], 0, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
+                )?;
                 Shared::Integer(i128::try_from(bytes.len()).map_err(|_| Error::InvalidArtifact)?)
             }
             Expr::ByteCount {
@@ -272,7 +288,9 @@ impl<'p> Evaluator<'p, '_> {
                 needle,
             } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
-                self.meter.charge_steps(scan(&bytes)?)?;
+                self.meter.charge_steps(
+                    work(&[&bytes], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
+                )?;
                 let count = bytes
                     .iter()
                     .fold(0_usize, |count, byte| count + usize::from(byte == needle));
@@ -286,7 +304,9 @@ impl<'p> Evaluator<'p, '_> {
             } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
                 let index = self.index(index, locals, depth)?;
-                self.meter.charge_steps(2)?;
+                self.meter.charge_steps(
+                    work(&[&bytes], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
+                )?;
                 Shared::Integer(i128::from(*bytes.get(index).ok_or(Error::InvalidArtifact)?))
             }
             Expr::ByteSlice {
@@ -300,9 +320,12 @@ impl<'p> Evaluator<'p, '_> {
                 let start = self.index(start, locals, depth)?;
                 let end = self.index(end, locals, depth)?;
                 let selected = bytes.get(start..end).ok_or(Error::InvalidArtifact)?;
+                let result = u64::try_from(selected.len())
+                    .ok()
+                    .and_then(|length| length.checked_add(CELL.bytes));
                 self.meter.charge_steps(
-                    scan(selected)?
-                        .checked_add(2)
+                    result
+                        .and_then(|result| work(&[&bytes], 2, result))
                         .ok_or(Error::StepBudgetExceeded)?,
                 )?;
                 return self.fresh_bytes(&[selected]);
@@ -317,9 +340,13 @@ impl<'p> Evaluator<'p, '_> {
             } => {
                 let left = self.bytes(left, (*left_min, *left_max), locals, depth)?;
                 let right = self.bytes(right, (*right_min, *right_max), locals, depth)?;
+                let result = u64::try_from(left.len())
+                    .ok()
+                    .and_then(|left| left.checked_add(u64::try_from(right.len()).ok()?))
+                    .and_then(|length| length.checked_add(CELL.bytes));
                 self.meter.charge_steps(
-                    scan(&left)?
-                        .checked_add(scan(&right)?)
+                    result
+                        .and_then(|result| work(&[&left, &right], 0, result))
                         .ok_or(Error::StepBudgetExceeded)?,
                 )?;
                 return self.fresh_bytes(&[&left, &right]);

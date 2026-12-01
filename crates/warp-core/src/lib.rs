@@ -290,10 +290,11 @@ pub use echo_operation::{
     EchoOperationInvocationIdV1, EchoOperationObservationV1, EchoOperationObstructionIdV1,
     EchoOperationObstructionKindV1, EchoOperationObstructionV1, EchoOperationPackageAdmissionIdV1,
     EchoOperationPackageIdV1, EchoOperationPreparationV1, EchoOperationPrivateEvaluationIdV1,
-    EchoOperationProgram, EchoOperationProgramIdV1, EchoOperationReceiptV1,
-    EchoOperationResultIdV1, EchoOperationSemanticClosure, EchoOperationTerminalPostureV1,
-    ExecutableOperationPackage, InstalledEchoOperation, InstalledEchoOperationIdV1,
-    PreparedEchoOperationIdV1, PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1,
+    EchoOperationProgram, EchoOperationProgramIdV1, EchoOperationReadApertureV1,
+    EchoOperationReceiptV1, EchoOperationResultIdV1, EchoOperationSemanticBudgetV1,
+    EchoOperationSemanticClosure, EchoOperationTerminalPostureV1, ExecutableOperationPackage,
+    InstalledEchoOperation, InstalledEchoOperationIdV1, PreparedEchoOperationIdV1,
+    PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1, MAX_READ_APERTURE_ENTRIES,
     MAX_SUPPORTED_TARGET_PROFILES,
 };
 pub use edict_target_ir::{

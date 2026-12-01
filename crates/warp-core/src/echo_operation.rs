@@ -33,6 +33,7 @@ mod admitted_evaluator;
 #[cfg(test)]
 mod authority_scan_tests;
 mod bounded_read;
+mod bounded_read_invocation;
 #[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
@@ -40,6 +41,10 @@ pub(crate) mod settlement;
 pub use bounded_read::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBoundedReadProgramV1, MAX_SUPPORTED_TARGET_PROFILES,
+};
+use bounded_read_invocation::{BoundedReadInvocationFieldsV1, BOUNDED_READ_INVOCATION_FIELDS};
+pub use bounded_read_invocation::{
+    EchoOperationReadApertureV1, EchoOperationSemanticBudgetV1, MAX_READ_APERTURE_ENTRIES,
 };
 pub use observed::EchoOperationObservationV1;
 
@@ -613,8 +618,10 @@ pub enum EchoOperationProgram {
     },
     /// A compiler-produced bounded read, `compiler-produced-bounded-read/v1`,
     /// installed from the compiler's package bytes unchanged (ruling C006).
-    /// Installation does not make it invocable: the invocation decoder knows
-    /// no invocation of this kind.
+    /// Its ten-field invocation decodes, and every entry point then refuses
+    /// it in the order "Refusal order of a bounded-read invocation" in
+    /// `docs/architecture/one-admission-path.md` states: no admitted
+    /// evaluation of this kind exists.
     BoundedRead(Arc<EchoOperationBoundedReadProgramV1>),
 }
 
@@ -720,9 +727,9 @@ impl EchoOperationProgram {
 
     const fn minimum_budget(&self) -> EchoOperationBudgetV1 {
         match self {
-            // No invocation of a bounded read is decoded, so this minimum is
-            // never consulted for it; its requirement `R` (C006, "Internal
-            // limits") is not derived.
+            // Bounded read: a structural minimum that shared admission checks
+            // (decoding already requires steps >= 1, so it never refuses);
+            // its operational requirement `R` (C006) is not derived.
             Self::EdictEffect(_) | Self::BoundedRead(_) => EchoOperationBudgetV1::new(1, 0, 0),
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => {
                 EchoOperationBudgetV1::new(4, 64, 32)
@@ -819,6 +826,9 @@ impl EchoOperationProgram {
             ) | (
                 Self::AnchoredNodeAttachmentCreateIfAbsent { .. },
                 EchoOperationInvocationKind::AnchoredNodeAttachmentCreateIfAbsent
+            ) | (
+                Self::BoundedRead(_),
+                EchoOperationInvocationKind::BoundedRead
             )
         )
     }
@@ -3526,6 +3536,9 @@ enum EchoOperationInvocationKind {
         expected_value_digest: Hash,
     },
     AnchoredNodeAttachmentCreateIfAbsent,
+    /// `compiler-produced-bounded-read/v1`: no anchor; its own fields live in
+    /// `EchoOperationInvocation::bounded_read`.
+    BoundedRead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3547,6 +3560,8 @@ pub struct EchoOperationInvocation {
     kind: EchoOperationInvocationKind,
     replacement_bytes: Vec<u8>,
     application_input_bytes: Option<Vec<u8>>,
+    /// Present exactly when `kind` is `BoundedRead`.
+    bounded_read: Option<BoundedReadInvocationFieldsV1>,
 }
 
 impl EchoOperationInvocation {
@@ -3576,6 +3591,7 @@ impl EchoOperationInvocation {
             replacement_bytes,
             application_input_bytes: None,
             observation: None,
+            bounded_read: None,
         }
     }
 
@@ -3610,6 +3626,7 @@ impl EchoOperationInvocation {
             replacement_bytes,
             application_input_bytes: Some(canonical_application_input_bytes),
             observation: None,
+            bounded_read: None,
         }
     }
 
@@ -3636,6 +3653,7 @@ impl EchoOperationInvocation {
             replacement_bytes,
             application_input_bytes: None,
             observation: None,
+            bounded_read: None,
         }
     }
 
@@ -3664,6 +3682,7 @@ impl EchoOperationInvocation {
             replacement_bytes,
             application_input_bytes: Some(canonical_application_input_bytes),
             observation: None,
+            bounded_read: None,
         }
     }
 
@@ -3692,6 +3711,39 @@ impl EchoOperationInvocation {
     pub const fn delegated_budget(&self) -> EchoOperationBudgetV1 {
         self.delegated_budget
     }
+    /// Claimed package, corroborated only by owner admission.
+    #[must_use]
+    pub const fn package_id(&self) -> EchoOperationPackageIdV1 {
+        self.package_id
+    }
+    /// Public operation coordinate.
+    #[must_use]
+    pub fn operation_coordinate(&self) -> &str {
+        &self.operation_coordinate
+    }
+    /// The canonical invocation kind string.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self.kind {
+            #[cfg(feature = "trusted_runtime")]
+            EchoOperationInvocationKind::EdictEffect => "edict-effect-program/v1",
+            EchoOperationInvocationKind::AnchoredNodeAttachmentCompareAndSet { .. } => PROGRAM_KIND,
+            EchoOperationInvocationKind::AnchoredNodeAttachmentCreateIfAbsent => {
+                CREATE_PROGRAM_KIND
+            }
+            EchoOperationInvocationKind::BoundedRead => bounded_read::BOUNDED_READ_KIND,
+        }
+    }
+    /// The scalar semantic budget `B`, present exactly for a bounded read.
+    #[must_use]
+    pub fn semantic_budget(&self) -> Option<&EchoOperationSemanticBudgetV1> {
+        self.bounded_read.as_ref().map(|read| &read.semantic_budget)
+    }
+    /// The declared read aperture, present exactly for a bounded read.
+    #[must_use]
+    pub fn read_aperture(&self) -> Option<&EchoOperationReadApertureV1> {
+        self.bounded_read.as_ref().map(|read| &read.read_aperture)
+    }
 
     /// Prepares current invocation bytes against the selected publication.
     /// This establishes static binding only, not a grant or runtime freshness.
@@ -3703,6 +3755,14 @@ impl EchoOperationInvocation {
         package: &ExecutableOperationPackage,
     ) -> Result<Self, EchoOperationArtifactErrorV1> {
         let invocation = Self::from_canonical_bytes(bytes)?;
+        if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+            // Its budget ceiling is the installed operation's effective
+            // (host-lowered) budget (C006 rule 6), which a package alone
+            // does not carry; only invocation admission can check it.
+            return Err(invalid_structure(
+                "a bounded-read invocation is checked only against an installed operation",
+            ));
+        }
         if invocation.package_id != echo_operation_package_id_v1(&package.to_canonical_bytes()?)
             || invocation.operation_coordinate != package.operation_coordinate()
             || !package.program().accepts_invocation_kind(invocation.kind)
@@ -3746,8 +3806,15 @@ impl EchoOperationInvocation {
             }
             return Ok(());
         }
-        #[cfg(not(feature = "trusted_runtime"))]
-        let _ = program;
+        if let EchoOperationProgram::BoundedRead(_) = program {
+            // Decoding requires the input; its admission controls belong to
+            // invocation admission (flyingrobots/echo#1055).
+            return self
+                .application_input_bytes
+                .as_ref()
+                .map(|_| ())
+                .ok_or_else(|| invalid_structure("bounded-read invocation requires input"));
+        }
         match (projection, self.application_input_bytes.as_deref()) {
             (Some(projection), Some(input)) => projection.validate_application_input_binding(
                 input,
@@ -3797,6 +3864,13 @@ impl EchoOperationInvocation {
             ));
         }
         if let Some(observation) = &self.observation {
+            if self.kind == EchoOperationInvocationKind::BoundedRead {
+                // The decoder refuses an observation wrapper around an
+                // anchorless invocation; never emit one it would refuse.
+                return Err(invalid_structure(
+                    "a bounded-read invocation carries no observation",
+                ));
+            }
             let mut inner = self.clone();
             inner.observation = None;
             return encode_canonical_cbor_v1(&map_value([
@@ -3837,6 +3911,24 @@ impl EchoOperationInvocation {
                 }
                 fields.push(("kind", text_value("edict-effect-program/v1")));
             }
+            EchoOperationInvocationKind::BoundedRead => {
+                let read = self
+                    .bounded_read
+                    .as_ref()
+                    .filter(|_| {
+                        self.node.is_none()
+                            && self.replacement_bytes.is_empty()
+                            && self.application_input_bytes.is_some()
+                            && self.observation.is_none()
+                    })
+                    .ok_or_else(|| {
+                        invalid_structure(
+                            "bounded-read invocation requires input, budget and aperture and has no anchor",
+                        )
+                    })?;
+                fields.push(("kind", text_value(bounded_read::BOUNDED_READ_KIND)));
+                read.append(&mut fields);
+            }
             kind => {
                 let node = self
                     .node
@@ -3866,6 +3958,9 @@ impl EchoOperationInvocation {
                     #[cfg(feature = "trusted_runtime")]
                     EchoOperationInvocationKind::EdictEffect => {
                         return Err(invalid_structure("effect invocation is not anchored"))
+                    }
+                    EchoOperationInvocationKind::BoundedRead => {
+                        return Err(invalid_structure("bounded-read invocation is not anchored"))
                     }
                 }
             }
@@ -3936,6 +4031,11 @@ impl EchoOperationInvocation {
                 }
             }
             let mut invocation = Self::from_canonical_bytes(&inner_bytes)?;
+            if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+                return Err(invalid_structure(
+                    "a bounded-read invocation carries no observation",
+                ));
+            }
             if invocation.node.is_none() {
                 return Err(invalid_structure(
                     "effect observation wrappers are not executable",
@@ -3986,6 +4086,15 @@ impl EchoOperationInvocation {
             {
                 false
             }
+            Some(CanonicalValueV1::Text(kind)) if kind == bounded_read::BOUNDED_READ_KIND => {
+                // Ten fields (C006): the seven common fields, the required
+                // input, `semantic_budget` and `read_aperture`.
+                expected_fields.extend(BOUNDED_READ_INVOCATION_FIELDS);
+                if !projected {
+                    expected_fields.push("application_input_bytes");
+                }
+                false
+            }
             _ => return Err(invalid_structure("unsupported invocation kind")),
         };
         if anchored {
@@ -4010,7 +4119,13 @@ impl EchoOperationInvocation {
             }
             #[cfg(feature = "trusted_runtime")]
             "edict-effect-program/v1" => EchoOperationInvocationKind::EdictEffect,
+            bounded_read::BOUNDED_READ_KIND => EchoOperationInvocationKind::BoundedRead,
             _ => return Err(invalid_structure("unsupported invocation kind")),
+        };
+        let bounded_read = if kind == EchoOperationInvocationKind::BoundedRead {
+            Some(BoundedReadInvocationFieldsV1::take(&mut fields)?)
+        } else {
+            None
         };
         let invocation = Self {
             observation: None,
@@ -4044,6 +4159,7 @@ impl EchoOperationInvocation {
             } else {
                 None
             },
+            bounded_read,
         };
         if invocation.operation_coordinate.is_empty() || !invocation.delegated_budget.is_nonzero() {
             return Err(invalid_structure(
@@ -4237,6 +4353,14 @@ pub(crate) fn admit_action_invocation_v1(
 ) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
     let (invocation, installed) =
         admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
+    if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+        // Decoded and statically bound, but not admissible until
+        // flyingrobots/echo#1055 admits the kind without an anchor.
+        return Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+            "bounded-read invocation admission is not implemented",
+        ));
+    }
     if invocation.node.is_none() {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
@@ -4390,7 +4514,8 @@ fn current_application_basis(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "effect publication validation grants no invocation authority",
         )),
-        // Unreachable today: the invocation decoder refuses this kind first.
+        // A decoded bounded-read invocation stops here until
+        // flyingrobots/echo#1055 admits the kind.
         EchoOperationProgram::BoundedRead(_) => Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "no bounded-read invocation is admitted",

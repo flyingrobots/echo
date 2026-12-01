@@ -134,6 +134,22 @@ fn embedded(program: &Value, name: &str) -> Value {
     };
     decode(bytes).unwrap()
 }
+/// Removes both bound fields: a program built here is a graph read or lies
+/// outside the bound's domain, so it carries neither (ruling C015 rule 1;
+/// owner amendment A1).
+fn strip_bound(package: &mut Value, target: &mut Value) {
+    if let Value::Map(entries) = package {
+        entries.retain(|(key, _)| key != &Value::Text("semantic_bound".to_owned()));
+    }
+    if let Value::Map(intents) = field_mut(target, "intents") {
+        for (_, intent) in intents.iter_mut() {
+            if let Value::Map(entries) = intent {
+                entries.retain(|(key, _)| key != &Value::Text("semanticBound".to_owned()));
+            }
+        }
+    }
+}
+
 fn rewrite(
     raw: Vec<u8>,
     edit: impl FnOnce(&mut Value, &mut Value, &mut Value),
@@ -143,6 +159,7 @@ fn rewrite(
     let mut core = embedded(&program, "core_artifact");
     let mut target = embedded(&program, "target_ir_artifact");
     edit(&mut program, &mut core, &mut target);
+    strip_bound(&mut package, &mut target);
     let core_digest = digest("edict.core.module/v1", &core).unwrap();
     set_field(
         field_mut(&mut package, "semantic_closure"),

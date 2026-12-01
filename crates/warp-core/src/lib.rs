@@ -43,6 +43,7 @@ pub mod content_address_v1;
 
 mod actual_footprint;
 mod admission;
+mod ambyte_observation;
 #[cfg(feature = "application_root_shadow")]
 pub mod application_root;
 mod attachment;
@@ -228,6 +229,10 @@ pub use admission::{
     AdmissionOutcome, AdmissionOutcomeKind, AdmissionPolicyRef, AffectedRegion, BoundedSite,
     PluralArtifact, ReintegrationBoundary,
 };
+pub use ambyte_observation::{
+    AmbyteFailureCode, AmbyteFailureOccurrence, AmbyteInstanceIdentity, AmbyteObservationV1,
+    AmbyteOutcome, AmbyteReadDependency, AmbyteTypedAddress, AmbyteValue,
+};
 pub use attachment::{
     AtomPayload, AttachmentKey, AttachmentOwner, AttachmentPlane, AttachmentValue, Codec,
     DecodeError,
@@ -291,7 +296,8 @@ pub use echo_operation::{
     EchoOperationObstructionKindV1, EchoOperationObstructionV1, EchoOperationPackageAdmissionIdV1,
     EchoOperationPackageIdV1, EchoOperationPreparationV1, EchoOperationPrivateEvaluationIdV1,
     EchoOperationProgram, EchoOperationProgramIdV1, EchoOperationReadApertureV1,
-    EchoOperationReceiptV1, EchoOperationResultIdV1, EchoOperationSemanticBudgetV1,
+    EchoOperationReceiptV1, EchoOperationResultIdV1, EchoOperationSemanticBoundFieldV1,
+    EchoOperationSemanticBoundUnavailableV1, EchoOperationSemanticBudgetV1,
     EchoOperationSemanticClosure, EchoOperationTerminalPostureV1, ExecutableOperationPackage,
     InstalledEchoOperation, InstalledEchoOperationIdV1, PreparedEchoOperationIdV1,
     PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1, MAX_READ_APERTURE_ENTRIES,

@@ -7,8 +7,8 @@
 //! The package reads one typed atom, `document`, at the address its input
 //! names, with maximum `M` = 1,048,576 bytes, and requires the value to equal
 //! the input's `expected`. Expected outcomes and dependencies come from C006
-//! Table 31; read prices from design Table 14 with its test-only
-//! coefficients `a = 7`, `b = 3`, which are not a tariff.
+//! Table 31; charges from `ambyte-tariff/2` (spec Table 6b), summed by hand
+//! in each test.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -34,9 +34,6 @@ pub(crate) const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
 const FIXTURE_TARGET: &str = "2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04";
 /// The retained package's declared read maximum `M` (MANIFEST.json).
 pub(crate) const M: u64 = 1_048_576;
-/// Design Table 14's test-only coefficients. Not a tariff.
-const A: u64 = 7;
-const B: u64 = 3;
 
 pub(crate) fn package_bytes() -> Vec<u8> {
     hex::decode(PACKAGE_HEX.trim()).unwrap()
@@ -249,6 +246,7 @@ pub(crate) fn present(address: NodeKey, delivered: u64) -> RecordedRead {
         atom_type: document(),
         maximum: M,
         dependency: ReadDependency::Present { delivered },
+        site: 1,
     }
 }
 
@@ -277,6 +275,7 @@ pub(crate) fn absent(address: NodeKey) -> RecordedRead {
         atom_type: document(),
         maximum: M,
         dependency: ReadDependency::Absent,
+        site: 1,
     }
 }
 
@@ -287,10 +286,14 @@ fn failure(evaluation: &BoundedReadEvaluation) -> &ReadFailure {
     }
 }
 
-/// The read contribution under Table 14's test-only coefficients.
+/// The run's semantic charge under `ambyte-tariff/2`.
 fn charge(evaluation: &BoundedReadEvaluation) -> u64 {
-    evaluation.read_contribution(A, B).expect("no overflow")
+    evaluation.semantic_charge().expect("no overflow")
 }
+
+/// A read that delivers nothing charges the lookup fee `a` = 5 (Table 6b);
+/// the comparison and guard after it are inactive.
+const LOOKUP_ONLY: u64 = 5;
 
 /// A state whose node `first` holds a non-atom (descended) attachment.
 fn non_atom_state() -> WorldlineState {
@@ -333,11 +336,11 @@ fn not_an_atom_is_wrong_type() {
         ReadFailure::WrongType { .. }
     ));
     assert_eq!(evaluation.reads, [present(first, 0)]);
-    assert_eq!(charge(&evaluation), A);
+    assert_eq!(charge(&evaluation), LOOKUP_ONLY);
 }
 
 /// C006 Table 31, row 4: an atom of the right type longer than `M` is
-/// `too_large`, priced at the lookup fee only (Table 14).
+/// `too_large`, priced at the lookup fee only (Table 6b).
 #[test]
 fn right_type_longer_than_m_is_too_large() {
     let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
@@ -346,7 +349,7 @@ fn right_type_longer_than_m_is_too_large() {
     let evaluation = complete(read(&state, first, document(), b"", None));
     assert!(matches!(failure(&evaluation), ReadFailure::TooLarge { .. }));
     assert_eq!(evaluation.reads, [present(first, 0)]);
-    assert_eq!(charge(&evaluation), A);
+    assert_eq!(charge(&evaluation), LOOKUP_ONLY);
 }
 
 /// C006 Table 31: an atom of the wrong type that is also longer than `M` is
@@ -373,35 +376,7 @@ fn missing_atom_is_missing_with_an_absent_dependency() {
     let evaluation = complete(read(&state, first, document(), b"", None));
     assert!(matches!(failure(&evaluation), ReadFailure::Missing { .. }));
     assert_eq!(evaluation.reads, [absent(first)]);
-    assert_eq!(charge(&evaluation), A);
-}
-
-/// Design Table 14 for the retained package's one read, `M` = 1,048,576,
-/// with the test-only `a = 7`, `b = 3`. Rows that need a different `M` or
-/// two reads cannot be built from the retained package and are not here.
-#[test]
-fn read_pricing_matrix_for_the_retained_read() {
-    let m = usize::try_from(M).unwrap();
-    for (label, payload, expected, charge_expected) in [
-        ("n = 1", vec![b'a'; 1], vec![b'a'; 1], A + B),
-        ("n = 5", b"hello".to_vec(), b"hello".to_vec(), A + 5 * B),
-        ("empty success", Vec::new(), Vec::new(), A),
-        // The invocation's input cannot carry `M` expected bytes, so this
-        // row's guard fails; the delivered read keeps its charge.
-        ("n = M", vec![b'a'; m], Vec::new(), A + B * M),
-        // A five-byte read followed by a failed guard keeps its charge.
-        (
-            "five bytes, failed guard",
-            b"hello".to_vec(),
-            b"other".to_vec(),
-            A + 5 * B,
-        ),
-    ] {
-        let state = state(atom(document(), &payload), None);
-        let first = key(&state, "first");
-        let evaluation = complete(read(&state, first, document(), &expected, None));
-        assert_eq!(charge(&evaluation), charge_expected, "{label}");
-    }
+    assert_eq!(charge(&evaluation), LOOKUP_ONLY);
 }
 
 /// Identical payloads at two addresses price the same; the dependency tells
@@ -756,6 +731,8 @@ fn adapter_charges_nothing_and_refuses_before_delivery() {
                 state.state_root(),
             ),
             reads: Vec::new(),
+            requirements: Vec::new(),
+            next_site: 1,
         };
         let limits = crate::edict_pure::EvaluationLimits {
             max_package_bytes: usize::MAX,
@@ -783,9 +760,12 @@ fn adapter_charges_nothing_and_refuses_before_delivery() {
                 atom_type: document(),
                 maximum: M,
                 dependency,
+                site: 1,
             }],
             "{label}"
         );
+        assert!(access.requirements.is_empty(), "{label}");
+        assert_eq!(access.next_site, 2, "{label}");
     }
 }
 
@@ -943,4 +923,329 @@ fn admitted_unequal_lengths_pin_the_guard_coefficients() {
             "{label}"
         );
     }
+}
+
+/// The Ambyte typed address of a read of `node` as `document`: Echo's warp,
+/// node and type identities, 32 bytes each (TA-Values).
+fn ambyte_address(node: NodeKey) -> crate::AmbyteTypedAddress {
+    crate::AmbyteTypedAddress::new(node.warp_id.0, node.local_id.0, document().0)
+}
+
+/// The retained program's sites (spec Appendix A.1, Table 15): the read is
+/// site 1, the comparison site 2, the guard site 3.
+const READ_SITE: u64 = 1;
+const GUARD_SITE: u64 = 3;
+
+/// Table 6b: a read that delivers five bytes, then one comparison and one
+/// guard, `(5 + 5) + 2 + 1 = 13`; a read that delivers nothing, 5.
+const FIVE_BYTE_CHARGE: u64 = 13;
+const EMPTY_CHARGE: u64 = 8;
+
+fn read_failure_observation(
+    code: crate::AmbyteFailureCode,
+    read: crate::AmbyteReadDependency,
+) -> crate::AmbyteObservationV1 {
+    crate::AmbyteObservationV1::new(
+        crate::AmbyteOutcome::Failure(crate::AmbyteFailureOccurrence::new(
+            crate::AmbyteInstanceIdentity::top_level(READ_SITE),
+            code,
+        )),
+        [read],
+        LOOKUP_ONLY,
+    )
+}
+
+fn observation_of(evaluation: &BoundedReadEvaluation) -> crate::AmbyteObservationV1 {
+    evaluation
+        .observation()
+        .expect("a complete evaluation has an observation")
+}
+
+/// flyingrobots/echo#1054: a value's observation is the `Bytes` payload the
+/// program returned, with the one `atom` dependency it read.
+#[test]
+fn value_observation_is_the_payload_and_its_read() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"hello", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        crate::AmbyteObservationV1::new(
+            crate::AmbyteOutcome::Value(crate::AmbyteValue::Bytes(b"hello".to_vec())),
+            [crate::AmbyteReadDependency::Atom(ambyte_address(first))],
+            FIVE_BYTE_CHARGE,
+        )
+    );
+}
+
+/// An empty value is the empty `Bytes` payload (vector T2's shape).
+#[test]
+fn empty_value_observation_is_empty_bytes() {
+    let state = state(atom(document(), b""), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&evaluation).outcome(),
+        &crate::AmbyteOutcome::Value(crate::AmbyteValue::Bytes(Vec::new()))
+    );
+    assert_eq!(observation_of(&evaluation).charge(), EMPTY_CHARGE);
+}
+
+/// Acceptance: a missing read keeps its slot in the reads, as
+/// `atom_absent`, and fails at the read's site with `missing` (vector T3's
+/// shape).
+#[test]
+fn missing_read_keeps_its_slot_in_the_reads() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        read_failure_observation(
+            crate::AmbyteFailureCode::Missing,
+            crate::AmbyteReadDependency::AtomAbsent(ambyte_address(first)),
+        )
+    );
+}
+
+/// Acceptance: a wrong-type read keeps its slot in the reads, as `atom`
+/// (vector T4's shape).
+#[test]
+fn wrong_type_read_keeps_its_slot_in_the_reads() {
+    let state = state(atom(crate::make_type_id("other"), b"hello"), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        read_failure_observation(
+            crate::AmbyteFailureCode::WrongType,
+            crate::AmbyteReadDependency::Atom(ambyte_address(first)),
+        )
+    );
+}
+
+/// A too-large read fails at the read's site with `too_large` (tag `06`),
+/// recording `atom` (vector T5's shape).
+#[test]
+fn too_large_read_observation() {
+    let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
+    let state = state(atom(document(), &long), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        read_failure_observation(
+            crate::AmbyteFailureCode::TooLarge,
+            crate::AmbyteReadDependency::Atom(ambyte_address(first)),
+        )
+    );
+}
+
+/// A failed guard fails at the guard's site with `require`, keeping the
+/// read it made.
+#[test]
+fn failed_guard_observation_is_require_at_the_guard_site() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"other", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        crate::AmbyteObservationV1::new(
+            crate::AmbyteOutcome::Failure(crate::AmbyteFailureOccurrence::new(
+                crate::AmbyteInstanceIdentity::top_level(GUARD_SITE),
+                crate::AmbyteFailureCode::Require,
+            )),
+            [crate::AmbyteReadDependency::Atom(ambyte_address(first))],
+            FIVE_BYTE_CHARGE,
+        )
+    );
+}
+
+/// Acceptance: Echo's runtime failure tag does not change the encoding. Not
+/// an atom (`echo.atom-required/v1`) and an atom of another type
+/// (`echo.atom-type-mismatch/v1`) encode identically, as vector T4 states.
+#[test]
+fn runtime_tag_does_not_change_the_encoding() {
+    let other_type = state(atom(crate::make_type_id("other"), b"hello"), None);
+    let first = key(&other_type, "first");
+    let by_type = complete(read(&other_type, first, document(), b"", None));
+    let mut not_atom = state(None, None);
+    let child = crate::make_warp_id("observation-child");
+    let child_root = crate::make_node_id("child-root");
+    let mut store = crate::GraphStore::new(child);
+    store.insert_node(
+        child_root,
+        NodeRecord {
+            ty: crate::make_type_id("node"),
+        },
+    );
+    let warp_state = not_atom.warp_state_mut();
+    warp_state.upsert_instance(
+        crate::WarpInstance {
+            warp_id: child,
+            root_node: child_root,
+            parent: Some(AttachmentKey::node_alpha(first)),
+        },
+        store,
+    );
+    warp_state
+        .store_mut(&first.warp_id)
+        .unwrap()
+        .set_node_attachment(first.local_id, Some(AttachmentValue::Descend(child)));
+    let by_kind = complete(read(&not_atom, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&by_type).encode(),
+        observation_of(&by_kind).encode()
+    );
+}
+
+/// Acceptance: the authored coordinate is host evidence, outside the
+/// encoding and the digest.
+#[test]
+fn authored_coordinate_does_not_change_the_encoding() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    let mut renamed = evaluation.clone();
+    renamed.outcome = BoundedReadOutcome::Failed(ReadFailure::Missing {
+        coordinate: "another.coordinate".to_owned(),
+    });
+    assert_ne!(renamed.outcome, evaluation.outcome);
+    assert_eq!(
+        observation_of(&renamed).digest(),
+        observation_of(&evaluation).digest()
+    );
+}
+
+/// A charge row: label, stored type, payload (`None` for missing), the
+/// input's expected bytes, and the charge.
+type ChargeRow<'a> = (&'a str, TypeId, Option<&'a [u8]>, &'a [u8], u64);
+
+/// `ambyte-tariff/2` (spec Table 6b; tariff decision Table 2), written here
+/// as literals so the test does not read the table it checks: lookup fee
+/// `a = 5`, per delivered byte `b = 1`, `Cmp` 2, `Require` 1.
+/// Each row's expected charge is summed by hand from those prices.
+#[test]
+fn bounded_read_charge_matches_the_published_tariff() {
+    assert_eq!(BoundedReadEvaluation::tariff(), "ambyte-tariff/2");
+    let m = usize::try_from(M).unwrap();
+    let other = crate::make_type_id("other");
+    let long = vec![b'a'; m + 1];
+    let at_m = vec![b'a'; m];
+    let rows: [ChargeRow<'_>; 9] = [
+        // read 5 + 0, cmp 2, require 1
+        ("empty", document(), Some(b""), b"", 8),
+        // read 5 + 1, cmp 2, require 1
+        ("one byte", document(), Some(b"a"), b"a", 9),
+        // read 5 + 5, cmp 2, require 1 (vector T1's 13)
+        ("five bytes", document(), Some(b"hello"), b"hello", 13),
+        // read 5 + M, cmp 2, require 1 (the guard fires and fails)
+        ("n = M", document(), Some(&at_m), b"", 1_048_584),
+        // read 5 + 5, cmp 2, require 1 (fires, fails, still charged)
+        ("failed guard", document(), Some(b"hello"), b"other", 13),
+        // read 5; the comparison and guard are inactive
+        ("missing", document(), None, b"", 5),
+        ("wrong type", other, Some(b"hello"), b"", 5),
+        ("wrong type, longer than M", other, Some(&long), b"", 5),
+        ("too large", document(), Some(&long), b"", 5),
+    ];
+    for (label, ty, payload, expected, charge) in rows {
+        let state = state(payload.and_then(|bytes| atom(ty, bytes)), None);
+        let first = key(&state, "first");
+        let evaluation = complete(read(&state, first, document(), expected, None));
+        assert_eq!(evaluation.semantic_charge(), Some(charge), "{label}");
+    }
+}
+
+/// Unit level (a two-read package is refused at installation): two reads,
+/// five bytes and a wrong-type read, then one held requirement, charge
+/// (5 + 5) + (5 + 0) + 2 + 1 = 18. A not-an-atom read charges `a` = 5.
+#[test]
+fn two_reads_and_not_an_atom_charge_from_the_tariff() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let mut second = present(first, 0);
+    second.site = 2;
+    let evaluation = BoundedReadEvaluation {
+        outcome: BoundedReadOutcome::Value(Vec::new()),
+        proposal: Vec::new(),
+        reads: vec![present(first, 5), second],
+        requirements: vec![super::RecordedRequirement {
+            guard_site: 4,
+            one_comparison: true,
+            held: true,
+        }],
+        internal: None,
+    };
+    assert_eq!(evaluation.semantic_charge(), Some(18));
+    let mut not_atom = state;
+    let child = crate::make_warp_id("charge-child");
+    let child_root = crate::make_node_id("child-root");
+    let mut store = crate::GraphStore::new(child);
+    store.insert_node(
+        child_root,
+        NodeRecord {
+            ty: crate::make_type_id("node"),
+        },
+    );
+    let warp_state = not_atom.warp_state_mut();
+    warp_state.upsert_instance(
+        crate::WarpInstance {
+            warp_id: child,
+            root_node: child_root,
+            parent: Some(AttachmentKey::node_alpha(first)),
+        },
+        store,
+    );
+    warp_state
+        .store_mut(&first.warp_id)
+        .unwrap()
+        .set_node_attachment(first.local_id, Some(AttachmentValue::Descend(child)));
+    let evaluation = complete(read(&not_atom, first, document(), b"", None));
+    assert_eq!(evaluation.semantic_charge(), Some(5));
+}
+
+proptest::proptest! {
+    /// For one read delivering `n <= M` bytes and one held comparison guard,
+    /// the charge is `a + b*n + 2 + 1` with `a = 5`, `b = 1`.
+    #[test]
+    fn charge_is_lookup_plus_bytes_plus_fixed_events(n in 0_u64..=M) {
+        let state = state(None, None);
+        let first = key(&state, "first");
+        let evaluation = BoundedReadEvaluation {
+            outcome: BoundedReadOutcome::Value(Vec::new()),
+            proposal: Vec::new(),
+            reads: vec![present(first, n)],
+            requirements: vec![super::RecordedRequirement {
+                guard_site: 3,
+                one_comparison: true,
+                held: true,
+            }],
+            internal: None,
+        };
+        proptest::prop_assert_eq!(evaluation.semantic_charge(), Some(5 + n + 2 + 1));
+    }
+}
+
+/// A requirement that is not one comparison has no price, so its run has no
+/// observation, and the refusal names that shape, not a charge overflow.
+#[test]
+fn requirement_shape_is_refused_before_pricing() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let evaluation = BoundedReadEvaluation {
+        outcome: BoundedReadOutcome::Value(Vec::new()),
+        proposal: Vec::new(),
+        reads: vec![present(first, 0)],
+        requirements: vec![super::RecordedRequirement {
+            guard_site: 3,
+            one_comparison: false,
+            held: true,
+        }],
+        internal: None,
+    };
+    assert_eq!(
+        evaluation.observation(),
+        Err(super::ObservationUnavailable::RequirementNotOneComparison)
+    );
 }

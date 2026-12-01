@@ -11,11 +11,9 @@
 //!
 //! This crate depends only on `echo-edict-canonical`, which the lowerer, the
 //! verifier and `warp-core` already depend on, so each can depend on this
-//! crate without a cycle; one implementation can serve all three. None of
-//! them calls it yet, and no provider component links it. When the lowerer
-//! and verifier components link it (flyingrobots/echo#1052), its sources must
-//! join the provider package's source closure and the components need a
-//! promotion round.
+//! crate without a cycle; one implementation serves all three. The lowerer
+//! and verifier components link it (flyingrobots/echo#1052), so a change to
+//! it changes their component bytes and needs a promotion round.
 //!
 //! # Input contract
 //!
@@ -85,7 +83,7 @@ use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
 
 /// The one tariff this calculation supports (C008; C005, "The tariff that `B`
 /// is counted in").
-pub const AMBYTE_TARIFF_2: &str = "ambyte-tariff/2";
+pub const AMBYTE_TARIFF_2: &str = tariff_2::IDENTIFIER;
 
 /// The one read intrinsic of the domain (C008, D3).
 const NODE_ATOM_READ: &str = "echo.dpo@1.node-atom-read";
@@ -118,20 +116,14 @@ const READ_STEP_FIELDS: [&str; 7] = [
     "obstructionFailures",
 ];
 
-// `ambyte-tariff/2`: the Ambyte specification, Table 6b
-// (`docs/SPEC_ambyte-core-semantics-v0.md`), and the tariff decision, Table 2
-// (`docs/design/ambyte-tariff-2-decision.md`), in flyingrobots/amblicit at
-// f04228dfa8c2e2bd352e45bfb62376c62ae94d48. These are the only copies of the
-// prices in Echo.
+pub mod tariff_2;
 
-/// Typed atom read: the lookup fee `a`.
-const TARIFF_2_READ_LOOKUP: u64 = 5;
-/// Typed atom read: the price `b` of each byte of the declared maximum `M`.
-const TARIFF_2_READ_PER_BYTE: u64 = 1;
-/// `Cmp`: one comparison.
-const TARIFF_2_CMP: u64 = 2;
-/// `Require`: one guard.
-const TARIFF_2_REQUIRE: u64 = 1;
+// The prices live in `tariff_2.rs`, the only copy in Echo; the evaluator's
+// charge in `warp-core` compiles the same file.
+const TARIFF_2_READ_LOOKUP: u64 = tariff_2::READ_LOOKUP;
+const TARIFF_2_READ_PER_BYTE: u64 = tariff_2::READ_PER_BYTE;
+const TARIFF_2_CMP: u64 = tariff_2::CMP;
+const TARIFF_2_REQUIRE: u64 = tariff_2::REQUIRE;
 
 /// The value `U` in the shape of C008 Table 55: the tariff and the units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,6 +330,28 @@ pub fn bounded_read_semantic_bound(
         tariff: AMBYTE_TARIFF_2,
         units,
     })
+}
+
+/// Decides membership in C008's domain D1 to D8, without a tariff and
+/// without pricing (ruling C015, rules 2 and 7).
+///
+/// This is the one domain predicate: [`bounded_read_semantic_bound`] applies
+/// the same check after its tariff check. The lowerer, the verifier, the
+/// standalone decoder and installation call this to decide whether a valid
+/// program without `graphReads` is inside the domain, and so whether it must
+/// carry the bound (C015 rule 1). The arguments are those of
+/// [`bounded_read_semantic_bound`].
+///
+/// # Errors
+///
+/// The [`BoundDomainRule`] of a condition the input fails. Which condition is
+/// named when several fail is diagnostic only (ruling C013, V3).
+pub fn bounded_read_domain(
+    intent: &Value,
+    configuration: &Value,
+    core: &Value,
+) -> Result<(), BoundDomainRule> {
+    domain(intent, configuration, core).map(|_| ())
 }
 
 /// Checks D1 to D8 and returns the read's `M`.

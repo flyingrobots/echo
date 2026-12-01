@@ -15,8 +15,8 @@
 use echo_edict_canonical::decode_canonical_cbor_v1 as decode;
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use echo_edict_semantic_bound::{
-    bounded_read_semantic_bound, BoundAgreement, BoundDomainRule, ChargedEvent, SemanticBound,
-    SemanticBoundRefusal, SemanticBoundUnavailable, AMBYTE_TARIFF_2,
+    bounded_read_domain, bounded_read_semantic_bound, BoundAgreement, BoundDomainRule,
+    ChargedEvent, SemanticBound, SemanticBoundRefusal, SemanticBoundUnavailable, AMBYTE_TARIFF_2,
 };
 
 /// The retained Ambyte `node-atom-read` package (C008, Table 54; Echo's
@@ -1716,5 +1716,49 @@ fn every_qualifying_import_digest_is_validated() {
         bound_with_core(&other),
         units(READ_A + READ_B * RETAINED_M + CMP + REQUIRE),
         "a non-qualifying import with a malformed digest"
+    );
+}
+
+/// Ruling C015 rules 2 and 7: membership is decided by the one domain
+/// predicate, without a tariff and without pricing, and agrees with the
+/// calculation's own membership check: inside for the retained program,
+/// outside (`UnsupportedConstruct`) for an intent with `pureBindings` (D1) and
+/// for a configuration that declares `graphReads` (D8).
+#[test]
+fn domain_predicate_agrees_with_the_calculation() {
+    let Retained {
+        intent,
+        configuration,
+        core,
+    } = retained();
+    assert_eq!(bounded_read_domain(&intent, &configuration, &core), Ok(()));
+
+    let mut with_bindings = intent.clone();
+    insert(&mut with_bindings, "pureBindings", Value::Array(vec![]));
+    assert_eq!(
+        bounded_read_domain(&with_bindings, &configuration, &core),
+        Err(BoundDomainRule::D1ExactIntentFields)
+    );
+    assert_eq!(
+        BoundAgreement::of(&bounded_read_semantic_bound(
+            AMBYTE_TARIFF_2,
+            &with_bindings,
+            &configuration,
+            &core
+        )),
+        BoundAgreement::UnsupportedConstruct
+    );
+
+    let mut graph = configuration.clone();
+    insert(&mut graph, "graphReads", map(&[]));
+    assert_eq!(
+        bounded_read_domain(&intent, &graph, &core),
+        Err(BoundDomainRule::D8NoGraphReads)
+    );
+    // No tariff is read: an intent inside the domain is a member whatever
+    // tariff a carried bound names.
+    assert_eq!(
+        bounded_read_semantic_bound("ambyte-tariff/1", &intent, &configuration, &core),
+        Err(SemanticBoundRefusal::UnsupportedTariff)
     );
 }

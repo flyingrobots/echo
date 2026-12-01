@@ -19,6 +19,56 @@
   frontier, and reports the remaining frontier count. The top-level test
   `w9_typed_read_conformance` fails until no frontier remains. It replaces
   the earlier in-workspace harness. Test only; no runtime change.
+- The bounded-read evaluator computes the `ambyte-tariff/2` semantic charge
+  (#1053), counted at the semantic events that fired: each read `5 + n`
+  (`n` delivered payload bytes, 0 for `missing`, `wrong_type` or
+  `too_large`), each requirement one comparison (2) and one guard (1). The
+  retained program charges 13 for a five-byte value, 8 for an empty value and
+  5 for each read failure. The Ambyte observation is built from this
+  charge; no production path builds it yet: the non-commit record (#1065) and
+  admission (#1081) bring its caller. The prices
+  live in one file, `echo-edict-semantic-bound/src/tariff_2.rs`, which the
+  bound calculation uses and `warp-core` now depends on, so charge and bound
+  price from one table. The test-only coefficients `a = 7`, `b = 3` and the
+  `read_contribution` seam are removed; the step, read-byte and allocation
+  meters stay internal limits.
+- Bounded-read packages carry the bound `U` by domain (#1052; rulings
+  C008, C010 and C015). Echo adopts the compiler's contract pack
+  `typed-failures-bound-v1` (flyingrobots/amblicit#401, merge commit
+  `fe87531d` on `design/ambyte-language`, the compiler commit `E` that the
+  public compiler witness now pins). A valid program inside C008's domain,
+  without `graphReads`, carries `semanticBound` in its target IR intent and
+  `semantic_bound` in an eleven-field package; a program outside the domain
+  or a graph read carries neither and keeps the ten-field envelope. The
+  lowerer, the verifier, the standalone read decoder and installation each
+  run rule 4's ordered checks with the one domain predicate
+  (`echo_edict_semantic_bound::bounded_read_domain`): the lowerer and the
+  verifier recompute `U` and refuse with C008 Table 56's codes; the
+  standalone decoder classifies membership without pricing; installation
+  installs only with a verified `U`, which the installed program records,
+  and refuses with the new `UnsupportedTariff { field }`,
+  `SemanticBoundUnavailable { reason }` and `SemanticBoundMismatch { field }`
+  kinds. The superseded ten-field encoding of an in-domain program is
+  refused at all four boundaries; there is no fallback decoder. Every other
+  intent, under `echo.dpo@1` or an `echo.dpo@2` effect configuration,
+  refuses `semanticBound`. The retained `node-atom-read` fixture is the
+  10,572-byte eleven-field package, its manifest records the compiler bound
+  1,048,584 and no `U_reference`, and C006 Table 32 is regenerated. The
+  provider publication is refreshed; the lowerer and verifier components
+  link `echo-edict-semantic-bound` and are promoted from the det-gates G4
+  candidates.
+
+- Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
+- Echo encodes a bounded read's Ambyte observation (#1054):
+  `AmbyteObservationV1` (outcome, empty proposal, reads, charge) with
+  encoding version 1 of the typed-atom profile (`FF`, `u64(1)`, then the
+  specification's Appendix A layout) and its SHA-256 digest, written from the
+  specification and checked byte for byte against its five typed-atom vectors
+  (Appendix A.1, Table 15). The bounded-read evaluator maps a complete run to
+  it: the `Bytes` value, or one failure (`missing`, `wrong_type`,
+  `too_large`, `require`) at its plan site, and each read as `atom` or
+  `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
+  host evidence outside the encoding.
 - Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
 
 - The bounded-read kind has an evaluator behind the common evaluator protocol
@@ -28,8 +78,8 @@
   `too_large` or a failed guard), the empty proposal and each logical read at
   its typed address, present or absent. A read outside the aperture stops
   before the read; an adapter delivering more than `M` bytes is a violation;
-  an operational limit reached mid-run voids the attempt. It reports no
-  semantic charge.
+  an operational limit reached mid-run voids the attempt. Its semantic
+  charge arrived later with #1053.
 - Ruling C015 (#1106), under the owner's delegation after two rounds of
   counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
   bounded-read format replacement (#1052) and the compiler's emission: a

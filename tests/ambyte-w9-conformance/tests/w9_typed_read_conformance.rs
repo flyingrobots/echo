@@ -40,7 +40,8 @@ use ambyte_oracle::profile::Profile;
 use ambyte_oracle::schedule::Standard;
 use ambyte_oracle::tariff::Tariff;
 use echo_edict_canonical::{
-    decode_canonical_cbor_v1, encode_canonical_cbor_v1, CanonicalValueV1 as Cbor,
+    decode_canonical_cbor_v1, digest_canonical_value_bytes_v1, encode_canonical_cbor_v1,
+    CanonicalValueV1 as Cbor,
 };
 use echo_edict_semantic_bound::{bounded_read_semantic_bound, AMBYTE_TARIFF_2};
 use sha2::{Digest, Sha256};
@@ -197,7 +198,7 @@ const FRONTIERS: &[Frontier] = &[
     Frontier {
         part: "low_u_violation",
         at: Step::PackageBound,
-        error: "no public entry point: installation recomputes U and refuses a package whose semantic_bound differs (C008), so a falsified U is reachable only by the labelled mutation run of #1085 option 3, which is not built",
+        error: "no public entry point: the mutation run of #1085 option 3 needs the violation settlement of echo#1087",
         task: "echo#1085 option 3 (labelled mutation run), #1083",
     },
 ];
@@ -284,6 +285,11 @@ struct Input {
 }
 
 impl Input {
+    /// A read of `M` bytes at `B = U`.
+    fn full() -> Self {
+        Self::new(&vec![b'a'; usize::try_from(M).unwrap_or(0)])
+    }
+
     fn new(expected: &[u8]) -> Self {
         Self {
             expected: expected.to_vec(),
@@ -753,8 +759,17 @@ fn echo_drive(
     input: &Input,
     wal: &TrustedRuntimeWalConfig,
 ) -> Result<Reached, Stop> {
+    echo_drive_package(package(), stored, input, wal)
+}
+
+/// [`echo_drive`] for the given package bytes.
+fn echo_drive_package(
+    bytes: Vec<u8>,
+    stored: &Stored,
+    input: &Input,
+    wal: &TrustedRuntimeWalConfig,
+) -> Result<Reached, Stop> {
     let mut echo = echo_host(stored, wal);
-    let bytes = package();
     let admitted = at(
         Step::EchoPackageAdmission,
         echo.host
@@ -1141,19 +1156,79 @@ fn capability_violation() -> Part {
     }
 }
 
-/// An artificially low `U` is a violation, not an outcome (#1085, option 3:
-/// a labelled mutation run of the package's `U` to `U - 1`, run at `n = M`).
+fn entry_mut<'a>(value: &'a mut Cbor, key: &str) -> &'a mut Cbor {
+    let Cbor::Map(entries) = value else {
+        panic!("a map")
+    };
+    let (_, found) = entries
+        .iter_mut()
+        .find(|(name, _)| *name == text(key))
+        .unwrap_or_else(|| panic!("no field {key}"));
+    found
+}
+
+fn embedded_mut(parent: &mut Cbor, key: &str) -> Cbor {
+    let Cbor::Bytes(bytes) = entry_mut(parent, key).clone() else {
+        panic!("{key} is bytes")
+    };
+    decode_canonical_cbor_v1(&bytes).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// `{tariff, units}` as C005 carries a bound.
+fn bound_record(units: u64) -> Cbor {
+    record([
+        ("tariff", text(AMBYTE_TARIFF_2)),
+        ("units", Cbor::Integer(units.into())),
+    ])
+}
+
+/// The retained package with both bound fields (the intent's `semanticBound`
+/// and the top-level `semantic_bound`) set to `units` and the Core, target IR
+/// and closure identities recomputed: the bytes a compiler and lowerer that
+/// computed `units` would have produced. No byte is edited by hand.
+fn package_with_bound(units: u64) -> Vec<u8> {
+    let mut root = decode_canonical_cbor_v1(&package()).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut program = embedded_mut(&mut root, "program");
+    let core = embedded_mut(&mut program, "core_artifact");
+    let mut target = embedded_mut(&mut program, "target_ir_artifact");
+    let Cbor::Map(intents) = entry_mut(&mut target, "intents") else {
+        panic!("intents")
+    };
+    for (_, intent) in intents.iter_mut() {
+        *entry_mut(intent, "semanticBound") = bound_record(units);
+    }
+    let core_identity = digest_canonical_value_bytes_v1("edict.core.module/v1", &core)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let target_identity = digest_canonical_value_bytes_v1("edict.target-ir.artifact/v1", &target)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let encoded_target = encode_canonical_cbor_v1(&target).unwrap_or_else(|e| panic!("{e:?}"));
+    *entry_mut(&mut program, "target_ir_artifact") = Cbor::Bytes(encoded_target);
+    let encoded_program = encode_canonical_cbor_v1(&program).unwrap_or_else(|e| panic!("{e:?}"));
+    *entry_mut(&mut root, "program") = Cbor::Bytes(encoded_program);
+    let closure = entry_mut(&mut root, "semantic_closure");
+    *entry_mut(closure, "target_ir_identity") = Cbor::Bytes(target_identity.to_vec());
+    *entry_mut(closure, "core_identity") = Cbor::Bytes(core_identity.to_vec());
+    *entry_mut(&mut root, "semantic_bound") = bound_record(units);
+    encode_canonical_cbor_v1(&root).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// An artificially low `U` is a violation, not an outcome (#1085, option 3).
+///
+/// Ordinary run: Echo's calculation gives `U`, and a package whose two bound
+/// fields carry `U - 1` (identities recomputed) is refused at admission or
+/// installation (C008): the ordinary run rejects unequal independent bounds.
+/// The oracle's violation for `U - 1` at `n = M` is asserted here too.
+///
+/// Mutation run: `scripts/ambyte-w9-low-u-mutation.sh` removes the guard's
+/// price from the shared calculation in a scratch copy, so the calculation
+/// gives `U - 1`. That is mutation evidence of runtime detection of an
+/// under-bound defect, never normal conformance evidence.
 fn low_u_violation() -> Part {
     let stored = Stored::Document(vec![b'a'; usize::try_from(M).unwrap_or(0)]);
-    let input = Input {
-        expected: vec![b'a'; usize::try_from(M).unwrap_or(0)],
-        budget: U,
-        capability: true,
-    };
     let t = oracle_translation()?;
     let ctx =
         AdmittedContext::with_bound_unchecked(read_grant(), versions(), Tariff::ambyte_v2(), U_LOW);
-    let inv = oracle_invocation(&t, &input, 0);
+    let inv = oracle_invocation(&t, &Input::full(), 0);
     let obs = ambyte_oracle::evaluate(
         &t.plan,
         &inv,
@@ -1170,9 +1245,30 @@ fn low_u_violation() -> Part {
         }),
         "oracle low-U violation"
     );
+    assert!(obs.reads().is_empty(), "a violation has no reads");
+    assert!(obs.proposal().is_empty(), "a violation has no proposal");
+    let (_, _, calculated) = calculated_bound()?;
+    assert_eq!(
+        calculated.units, U,
+        "the ordinary run's calculation is the specified U"
+    );
+    let refusal = echo_drive_package(
+        package_with_bound(U_LOW),
+        &stored,
+        &Input::full(),
+        &memory_wal(),
+    );
+    match refusal {
+        Err(stop) if matches!(stop.at, Step::EchoPackageAdmission | Step::EchoInstallation) => {}
+        Err(stop) => panic!("the falsified bound was not refused at installation: {stop}"),
+        Ok(reached) => panic!(
+            "the falsified bound was installed and ran: {:?}",
+            reached.outcome
+        ),
+    }
     Err(missing(
         Step::PackageBound,
-        "installation recomputes U and refuses a package whose semantic_bound differs (C008), so a falsified U is reachable only by the labelled mutation run of #1085 option 3, which is not built",
+        "the mutation run of #1085 option 3 needs the violation settlement of echo#1087",
     ))
 }
 
@@ -1317,11 +1413,10 @@ fn embedded(value: &Cbor, key: &str) -> Option<Cbor> {
     }
 }
 
-/// Condition 6: the oracle's calculation, Echo's one calculation, and the
-/// compiler's value carried in the package agree on `U`.
-fn u_agreement() -> Part {
-    let t = oracle_translation()?;
-    assert_eq!(oracle_admit(&t)?.static_bound(), U, "U_oracle");
+/// The package, its intent, and the bound Echo's one calculation gives for
+/// them. In the labelled mutation run (#1085 option 3) this calculation is
+/// the mutated one.
+fn calculated_bound() -> Result<(Cbor, Cbor, echo_edict_semantic_bound::SemanticBound), Stop> {
     let root = decode_canonical_cbor_v1(&package()).unwrap_or_else(|e| panic!("{e:?}"));
     let program = embedded(&root, "program").unwrap_or_else(|| panic!("program"));
     let core = embedded(&program, "core_artifact").unwrap_or_else(|| panic!("core"));
@@ -1334,10 +1429,19 @@ fn u_agreement() -> Part {
     let intent = field(&target, "intents")
         .and_then(|intents| field(&intents, &name))
         .unwrap_or_else(|| panic!("intent {name}"));
-    let echo = at(
+    let calculated = at(
         Step::EchoBound,
         bounded_read_semantic_bound(AMBYTE_TARIFF_2, &intent, &configuration, &core),
     )?;
+    Ok((root, intent, calculated))
+}
+
+/// Condition 6: the oracle's calculation, Echo's one calculation, and the
+/// compiler's value carried in the package agree on `U`.
+fn u_agreement() -> Part {
+    let t = oracle_translation()?;
+    assert_eq!(oracle_admit(&t)?.static_bound(), U, "U_oracle");
+    let (root, intent, echo) = calculated_bound()?;
     assert_eq!((echo.tariff, echo.units), (AMBYTE_TARIFF_2, U), "U_Echo");
     let carried = (
         field(&root, "semantic_bound"),

@@ -342,3 +342,200 @@ fn violation_rejection_vectors() {
         refused(&owner, tamper, expected);
     }
 }
+
+/// `invocation` with its input's `expected` bytes replaced by `expected`.
+fn expecting(invocation: &[u8], expected: &[u8]) -> Vec<u8> {
+    use echo_edict_canonical::{
+        decode_canonical_cbor_v1 as decode, encode_canonical_cbor_v1 as encode,
+        CanonicalValueV1 as Value,
+    };
+    let Value::Map(mut fields) = decode(invocation).expect("canonical invocation") else {
+        panic!("an invocation is a map");
+    };
+    for (key, value) in &mut fields {
+        if *key == Value::Text("application_input_bytes".to_owned()) {
+            let Value::Bytes(input) = value.clone() else {
+                panic!("the input is bytes");
+            };
+            let Value::Map(mut input) = decode(&input).expect("canonical input") else {
+                panic!("the input is a map");
+            };
+            for (name, field) in &mut input {
+                if *name == Value::Text("expected".to_owned()) {
+                    *field = Value::Bytes(expected.to_vec());
+                }
+            }
+            *value = Value::Bytes(encode(&Value::Map(input)).expect("the input encodes"));
+        }
+    }
+    encode(&Value::Map(fields)).expect("the invocation encodes")
+}
+
+/// C016 N3, N4 rule 1 and the writer's own basis rule: a compare-and-set
+/// whose origin predates an unrelated commit keeps a valid dependency-scoped
+/// basis (#837) and fails its precondition beside a violating read. It is
+/// recorded pending (129/2), and recovery re-derives it under the same
+/// corroborated origin the writer used, in the log scan and on reopen.
+#[test]
+fn a_dependency_scoped_fixed_peer_beside_a_violator_reopens() {
+    let wal_dir = super::TempWalDir::new();
+    let (mut owner, head_key) = bare_host(b"hello");
+    owner
+        .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+            wal_dir.path(),
+        ))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    let fixed = install_fixed_on_root(&mut owner);
+    let without = grant_without_capability();
+    // The peer is built on the origin basis, before any commit.
+    let peer_invocation = fixed_invocation(&owner, &fixed, head_key, without.identity(), b"nope");
+    // An unrelated commit: a read of the root writes nothing.
+    let first_read = read_root_invocation(&owner, head_key);
+    let first = submit(&mut owner, head_key, first_read);
+    owner.tick_once().expect("the first pass runs");
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&first),
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ));
+    let before = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .unwrap();
+
+    install_grant(&mut owner, &without);
+    let violator = naming(&read_root_invocation(&owner, head_key), without.identity());
+    let violator = submit(&mut owner, head_key, violator);
+    let peer = submit(&mut owner, head_key, peer_invocation);
+    assert!(owner.tick_once().expect("the abort pass runs").is_empty());
+    assert!(
+        owner
+            .echo_operation_action_admission_obstruction_v1(&peer)
+            .is_none(),
+        "the stale peer is admitted"
+    );
+    assert!(owner.echo_operation_action_outcome_v1(&peer).is_none());
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&violator),
+        Some(EchoOperationActionOutcomeV1::Violated(_))
+    ));
+    let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    let last = recovered.action_attempt_count_for_test() - 1;
+    let mut arms = recovered.action_attempt_member_arms_for_test(last);
+    arms.sort();
+    assert_eq!(arms, ["129/2", "9"]);
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("recovery re-derives the peer under the writer's basis rule");
+    drop(recovered);
+    drop(owner);
+
+    let (mut reopened, head_key) = bare_host(b"hello");
+    reopened
+        .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+            wal_dir.path(),
+        ))
+        .expect("a fresh writer host activates against the abort record");
+    assert!(matches!(
+        reopened.echo_operation_action_outcome_v1(&violator),
+        Some(EchoOperationActionOutcomeV1::Violated(_))
+    ));
+    assert!(reopened.echo_operation_action_outcome_v1(&peer).is_none());
+    assert_eq!(
+        reopened
+            .echo_operation_evaluation_basis_v1(head_key, application_basis())
+            .unwrap(),
+        before
+    );
+}
+
+/// V8 resolves the grant the INVOCATION named: a record naming grant A in its
+/// invocation but carrying grant B's digest is refused for the digest, with
+/// both grants durably in the log. (The in-crate vector in
+/// `violation_record_tests` pins the capability the substitution would
+/// otherwise validate.)
+#[test]
+fn a_violation_carrying_another_grants_digest_is_refused() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = runtime_host();
+    // Grant A is in the log through a committed read.
+    let first_read = read_root_invocation(&owner, head_key);
+    let first = submit(&mut owner, head_key, first_read);
+    owner.tick_once().expect("the first pass runs");
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&first),
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ));
+    let held = super::bounded_read_reopen::grant();
+    let without = grant_without_capability();
+    install_grant(&mut owner, &without);
+    let read = naming(&read_root_invocation(&owner, head_key), without.identity());
+    submit(&mut owner, head_key, read);
+    owner.tick_once().expect("the abort pass runs");
+    let mut recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    let last = recovered.action_attempt_count_for_test() - 1;
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("the untampered record validates");
+    recovered.tamper_action_attempt_for_test(last, Tamper::GrantDigest(held.identity()));
+    let error = recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect_err("another grant's digest is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("not the one its invocation names"),
+        "{error}"
+    );
+}
+
+/// C016 N6-b confines the abort rule to units that hold a bounded read. An
+/// abort record whose members are all fixed is refused, though its grammar
+/// and its abort matrix are legal.
+#[test]
+fn an_abort_with_no_bounded_read_is_refused() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = runtime_host();
+    aborting_unit(&mut owner, head_key);
+    owner.tick_once().expect("the pass runs");
+    let mut recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("the untampered record validates");
+    recovered.tamper_action_attempt_for_test(0, Tamper::FixedOnlyAbort);
+    let error = recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect_err("a fixed-only abort is refused");
+    assert!(
+        error.to_string().contains("holds no bounded read"),
+        "{error}"
+    );
+}
+
+/// One vector per tag 0 cause (C016 "Required outcomes"): cause 2, an
+/// infrastructure interruption (the injected void stands for a transient
+/// `HostAllocationFailed`) beside a violator, is kept void and recorded
+/// with cause 2, not the operational limit's cause 1; it reopens as
+/// recorded.
+#[test]
+fn an_infrastructure_void_beside_a_violator_is_cause_two() {
+    let (mut owner, head_key) = runtime_host();
+    let without = grant_without_capability();
+    install_grant(&mut owner, &without);
+    let base = naming(&read_root_invocation(&owner, head_key), without.identity());
+    let first = submit(&mut owner, head_key, base.clone());
+    let second = submit(&mut owner, head_key, expecting(&base, b"hellp"));
+    owner.inject_bounded_read_void_for_test();
+    assert!(owner.tick_once().expect("the pass runs").is_empty());
+    let pending = [first, second]
+        .into_iter()
+        .filter(|read| owner.echo_operation_action_outcome_v1(read).is_none())
+        .count();
+    assert_eq!(pending, 1, "the void read stays pending");
+    let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    let mut arms = recovered.action_attempt_member_arms_for_test(0);
+    arms.sort();
+    assert_eq!(arms, ["0/2", "9"]);
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("recovery accepts the void member as recorded");
+}

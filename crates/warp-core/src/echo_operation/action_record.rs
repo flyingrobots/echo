@@ -2036,10 +2036,11 @@ pub(crate) struct SchedulerActionAttemptV1 {
     parent_frontier_tick: WorldlineTick,
     pass_global_tick: GlobalTick,
     /// Each member in canonical ingress order with its decision; `None` is
-    /// a void member (tag 0, cause 1).
+    /// a void member (tag 0, cause 1 or 2).
     members: Vec<(
         SchedulerActionAttemptMemberV1,
         Option<EchoOperationNoCommitDecisionV1>,
+        Option<EchoOperationVoidCauseV1>,
     )>,
 }
 
@@ -2068,6 +2069,10 @@ pub(crate) type AttemptOutcomeV1 = (
 impl SchedulerActionAttemptV1 {
     /// Assembles the unit's record from its bound members and the decided
     /// members; a bound member with no decision was void.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the unit's coordinates, its bound members, its decisions and its void causes"
+    )]
     pub(crate) fn assemble(
         commits_before: usize,
         writer_head: WriterHeadKey,
@@ -2076,6 +2081,7 @@ impl SchedulerActionAttemptV1 {
         pass_global_tick: GlobalTick,
         mut bound: BTreeMap<Hash, SchedulerActionAttemptMemberV1>,
         decided: Vec<(Hash, Hash, EchoOperationNoCommitDecisionV1)>,
+        void_causes: &BTreeMap<Hash, EchoOperationVoidCauseV1>,
     ) -> Result<Self, EchoOperationCommitErrorV1> {
         let mut decided = decided
             .into_iter()
@@ -2095,7 +2101,8 @@ impl SchedulerActionAttemptV1 {
                 }
                 None => None,
             };
-            members.push((member, decision));
+            let cause = void_causes.get(&ingress_id).copied();
+            members.push((member, decision, cause));
         }
         if !decided.is_empty() {
             return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
@@ -2133,12 +2140,16 @@ impl SchedulerActionAttemptV1 {
             members: Vec::with_capacity(self.members.len()),
         };
         let mut outcomes = Vec::new();
-        for (index, (member, decision)) in self.members.into_iter().enumerate() {
+        for (index, (member, decision, cause)) in self.members.into_iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| invalid_structure("attempt member index exceeds u32"))?;
             let coordinate = EchoOperationActionCoordinateV1::Attempt(record.coordinate(index));
             let arm = match decision {
-                None => AttemptArmV1::NoArm(NO_ARM_VOID_LIMIT),
+                None => AttemptArmV1::NoArm(
+                    cause
+                        .unwrap_or(EchoOperationVoidCauseV1::OperationalLimit)
+                        .code(),
+                ),
                 // Table 67: an evaluated peer of an aborted unit stays
                 // pending with its evidence; an aperture stop records
                 // nothing.
@@ -2371,7 +2382,13 @@ pub(crate) fn validate_bounded_read_arm(
 /// The member's admission is re-admitted from its fixed evidence. Tag 4 is
 /// re-derived by the writer's preparation at the parent and must give the
 /// same cause; tag 2 is attested, and code 2 (`BasisChanged`) requires the
-/// exact-basis decision to fail (V2).
+/// exact-basis decision to fail (V2). `origin_corroborated` is the writer's
+/// own evidence for a stale origin (dependency-scoped validity, #837),
+/// computed by the same function from the reconstructed history.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recovery re-derives one recorded fixed result from its retained parts"
+)]
 pub(crate) fn validate_fixed_arm(
     recorded: &EchoOperationObstructionV1,
     installed: &InstalledEchoOperation,
@@ -2380,6 +2397,7 @@ pub(crate) fn validate_fixed_arm(
     state: &WorldlineState,
     policy_id: u32,
     grants: RecordedBoundedReadGrantsV1<'_>,
+    origin_corroborated: bool,
 ) -> Result<(), RecordError> {
     let admitted = readmit_recorded_action_v1(
         installed,
@@ -2403,7 +2421,7 @@ pub(crate) fn validate_fixed_arm(
                 state,
                 policy_id,
                 &authority,
-                false,
+                origin_corroborated,
             ) {
                 EchoOperationPreparationV1::Obstructed(rederived)
                     if rederived.has_same_predecision_evidence(recorded) =>

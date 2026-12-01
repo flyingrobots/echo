@@ -62,7 +62,7 @@ fn abort_decision(
     preparation: EchoOperationPreparationV1,
 ) -> Result<EchoOperationNoCommitDecisionV1, EchoOperationCommitErrorV1> {
     Ok(match preparation {
-        EchoOperationPreparationV1::Void => {
+        EchoOperationPreparationV1::Void(_) => {
             return Err(EchoOperationCommitErrorV1::VoidCandidateSettled)
         }
         EchoOperationPreparationV1::Violated(violator) => {

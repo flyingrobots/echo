@@ -25,7 +25,10 @@
   program error; the input refusal is no longer an obstruction. Recovery
   attests the violation with the validity predicates V8, V10, V13 and V14,
   and re-derives each pending observation at the frozen parent. Fixed-only
-  units are unchanged. The low-bound violation is witnessed by labelled
+  units are unchanged. Recovery re-derives a dependency-scoped fixed peer
+  under the writer's own origin rule, binds a violation's grant digest to the
+  grant its invocation names, refuses an abort unit with no bounded read, and
+  a transient host allocation failure is recorded as tag 0 cause 2. The low-bound violation is witnessed by labelled
   mutation evidence (#1085, option 3), not by the ordinary run.
 
 - The non-commit record of ruling C016 for the bounded-read kind

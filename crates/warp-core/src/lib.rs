@@ -305,11 +305,11 @@ pub use echo_operation::{
     EchoOperationSemanticBoundUnavailableV1, EchoOperationSemanticBudgetV1,
     EchoOperationSemanticClosure, EchoOperationTerminalPostureV1,
     EchoOperationViolationCapabilityV1, EchoOperationViolationResultV1, EchoOperationViolationV1,
-    EchoOperationViolatorV1, ExecutableOperationPackage, InstalledEchoOperation,
-    InstalledEchoOperationIdV1, PreparedEchoOperationIdV1, PreparedEchoOperationV1,
-    ACTION_BATCH_CANDIDATE_LIMIT_V1, MAX_BOUNDED_READ_GRANT_AUTHORIZATIONS,
-    MAX_BOUNDED_READ_GRANT_CAPABILITIES, MAX_BOUNDED_READ_GRANT_NODE_KEYS,
-    MAX_READ_APERTURE_ENTRIES, MAX_SUPPORTED_TARGET_PROFILES,
+    EchoOperationViolatorV1, EchoOperationVoidCauseV1, ExecutableOperationPackage,
+    InstalledEchoOperation, InstalledEchoOperationIdV1, PreparedEchoOperationIdV1,
+    PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1,
+    MAX_BOUNDED_READ_GRANT_AUTHORIZATIONS, MAX_BOUNDED_READ_GRANT_CAPABILITIES,
+    MAX_BOUNDED_READ_GRANT_NODE_KEYS, MAX_READ_APERTURE_ENTRIES, MAX_SUPPORTED_TARGET_PROFILES,
 };
 pub use edict_target_ir::{
     accept_edict_echo_target_ir, execute_accepted_edict_echo_target_ir, AcceptedEdictEchoTargetIr,

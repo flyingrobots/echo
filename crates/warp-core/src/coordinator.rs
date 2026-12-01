@@ -5953,7 +5953,9 @@ impl SchedulerCoordinator {
                         );
                             #[cfg(any(test, feature = "host_test"))]
                             let preparation = if injected_void {
-                                crate::echo_operation::EchoOperationPreparationV1::Void
+                                crate::echo_operation::EchoOperationPreparationV1::Void(
+                                    crate::echo_operation::EchoOperationVoidCauseV1::Infrastructure,
+                                )
                             } else {
                                 preparation
                             };
@@ -5974,7 +5976,8 @@ impl SchedulerCoordinator {
                         }
                         let (candidates, carried) =
                             crate::echo_operation::settlement::carry_void_forward_v1(candidates);
-                        void_ingress = carried;
+                        void_ingress = carried.iter().map(|(ingress, _)| *ingress).collect();
+                        let void_causes = carried.into_iter().collect::<BTreeMap<_, _>>();
                         // C003: a unit in which nothing is settled is not a commit:
                         // no patch, and neither the parent nor the frontier
                         // position advances. Its void attempts stay pending, and
@@ -6045,6 +6048,7 @@ impl SchedulerCoordinator {
                                         next_global_tick,
                                         unit_members,
                                         decided,
+                                        &void_causes,
                                     )
                                     .map_err(RuntimeError::EchoOperationCommit)?,
                                 );

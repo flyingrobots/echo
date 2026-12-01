@@ -50,6 +50,8 @@ pub(crate) struct RecordedReadMember<'a> {
     pub(crate) state: &'a WorldlineState,
     pub(crate) policy_id: u32,
     pub(crate) grants: RecordedBoundedReadGrantsV1<'a>,
+    /// Whether the writer's rule corroborates a stale fixed origin here.
+    pub(crate) origin_corroborated: bool,
 }
 
 impl RecordedReadMember<'_> {
@@ -60,6 +62,14 @@ impl RecordedReadMember<'_> {
                 "a bounded read's installation is not a bounded read",
             )),
         }
+    }
+
+    /// Whether the member's grant digest is the grant identity its retained
+    /// invocation names (C016 Table 69; C009 "Admission"): re-admission
+    /// resolves exactly that identity, so a record may carry no other.
+    pub(crate) fn digest_is_the_invocations(&self) -> bool {
+        EchoOperationInvocation::from_canonical_bytes(self.invocation_bytes)
+            .is_ok_and(|invocation| invocation.authority_grant_identity == self.grant_digest)
     }
 
     /// The read steps the retained plan takes on the retained input at the
@@ -95,6 +105,11 @@ pub(crate) fn validate_bounded_read_violation(
     let program = member.program()?;
     match violation {
         EchoOperationViolationV1::CapabilityNotGranted { capability } => {
+            if !member.digest_is_the_invocations() {
+                return Err(RecordError(
+                    "V8: the grant digest is not the one its invocation names",
+                ));
+            }
             let grant = member
                 .grants
                 .resolve(&member.grant_digest)

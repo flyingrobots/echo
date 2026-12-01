@@ -730,7 +730,7 @@ fn delegated_read(
     // C014 K3 steps 4 and 6: a void attempt is carried forward unsettled,
     // with no observation and no record; it is not the interim refusal.
     let void = match prepare(&installed, &read, &state, basis(&state)) {
-        EchoOperationPreparationV1::Void => true,
+        EchoOperationPreparationV1::Void(_) => true,
         EchoOperationPreparationV1::Prepared(_) => false,
         other => panic!("a delegated read prepares or is void, got {other:?}"),
     };
@@ -1084,7 +1084,11 @@ fn void_candidate_beside_a_committing_peer_stays_pending() {
         candidate(1, &state, &read, prepare(&installed, &read, &state, on)),
     ];
     let (settled, carried) = settlement::carry_void_forward_v1(batch);
-    assert_eq!(carried, vec![[110; 32]], "the void attempt is carried");
+    assert_eq!(
+        carried,
+        vec![([110; 32], EchoOperationVoidCauseV1::OperationalLimit)],
+        "the void attempt is carried with its cause"
+    );
     assert_eq!(settled.len(), 1);
     let material = settle(&mut state, settled, 1);
     assert_eq!(material.outcomes.len(), 1);
@@ -1110,7 +1114,10 @@ fn void_only_unit_settles_nothing() {
     let (settled, carried) =
         settlement::carry_void_forward_v1(vec![candidate(0, &state, &void, preparation.clone())]);
     assert!(settled.is_empty(), "nothing is settled");
-    assert_eq!(carried, vec![[110; 32]]);
+    assert_eq!(
+        carried,
+        vec![([110; 32], EchoOperationVoidCauseV1::OperationalLimit)]
+    );
 
     let writer_head = head(&state);
     let state_root_before = state.state_root();
@@ -1453,4 +1460,32 @@ fn every_violator_is_refused() {
         panic!("the would-be success stays pending");
     };
     assert_eq!(observation, &expected_observation);
+}
+
+/// C016 N2 rule 3: an under-delegated read is void for an operational limit
+/// (tag 0 cause 1); a transient host allocation failure is an infrastructure
+/// interruption (cause 2). The byte each writes is the record's cause.
+#[test]
+fn void_cause_follows_the_limit_reached() {
+    use bounded_read_evaluator::OperationalLimit as Limit;
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let void = void_read(&installed, &state);
+    assert!(matches!(
+        prepare(&installed, &void, &state, basis(&state)),
+        EchoOperationPreparationV1::Void(EchoOperationVoidCauseV1::OperationalLimit)
+    ));
+    for limit in [
+        Limit::Steps,
+        Limit::AllocatedBytes,
+        Limit::OutputBytes,
+        Limit::Reads,
+        Limit::ReadBytes,
+    ] {
+        assert_eq!(EchoOperationVoidCauseV1::of(limit).code(), 1, "{limit:?}");
+    }
+    assert_eq!(
+        EchoOperationVoidCauseV1::of(Limit::HostAllocation).code(),
+        2
+    );
 }

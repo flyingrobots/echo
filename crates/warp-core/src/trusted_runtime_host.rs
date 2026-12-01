@@ -6144,7 +6144,7 @@ fn validate_recovered_echo_operation_parent_states(
                                 EchoOperationPreparationV1::Obstructed(_)
                                 | EchoOperationPreparationV1::Violated(_)
                                 | EchoOperationPreparationV1::BoundedRead(_)
-                                | EchoOperationPreparationV1::Void => None,
+                                | EchoOperationPreparationV1::Void(_) => None,
                             };
                             reconstructed_evaluations.insert(*submission_id, evaluation);
                             prepared
@@ -7331,6 +7331,24 @@ fn validate_recovered_action_attempts(
                 return Err(refuse("an attempt member was accepted for another head"));
             }
         }
+        // N6-b: only a unit that holds a bounded read aborts, so an abort
+        // record names a bounded-read member.
+        if record.aborts()
+            && !record.members.iter().any(|member| {
+                submissions
+                    .get(&member.submission_id)
+                    .and_then(|retained| {
+                        echo_operation_action_invocation_bytes_v1(&retained.envelope)
+                    })
+                    .and_then(|bytes| inspect_action_invocation_v1(bytes).ok())
+                    .is_some_and(|invocation| {
+                        invocation.kind
+                            == crate::echo_operation::EchoOperationInvocationKind::BoundedRead
+                    })
+            })
+        {
+            return Err(refuse("an abort unit holds no bounded read"));
+        }
         // N1 rules 4 and 7: the parent is what the frontier resolver gives
         // at the record's position, genesis included.
         if runtime.heads().get(&head).is_none() {
@@ -7421,7 +7439,27 @@ fn validate_recovered_action_attempts(
                 state: &parent_state,
                 policy_id,
                 grants,
+                // The writer's rule (#837): a stale origin is corroborated
+                // by the history between it and the parent, which recovery
+                // reads from the reconstructed provenance.
+                origin_corroborated: invocation.evaluation_basis != deciding_basis
+                    && crate::echo_operation::recovered_origin_corroborated_v1(
+                        recovered_provenance,
+                        invocation_bytes,
+                        crate::echo_operation::echo_operation_written_slots_v1(
+                            recovered_provenance,
+                            head.worldline_id,
+                            invocation.evaluation_basis.worldline_tick(),
+                            record.parent_frontier_tick,
+                        )
+                        .as_ref(),
+                    ),
             };
+            if is_bounded_read && !read_member.digest_is_the_invocations() {
+                return Err(refuse(
+                    "a bounded read's grant digest is not the one its invocation names",
+                ));
+            }
             let crate::echo_operation::AttemptArmV1::Terminal {
                 arm: terminal,
                 ticket_digest,
@@ -7515,6 +7553,7 @@ fn validate_recovered_action_attempts(
                         &parent_state,
                         policy_id,
                         grants,
+                        read_member.origin_corroborated,
                     )
                     .map_err(|error| refuse(error.0))?;
                     let mut obstruction = obstruction.clone();
@@ -7658,6 +7697,7 @@ fn validate_pending_member_v1(
                 member.state,
                 member.policy_id,
                 member.grants,
+                member.origin_corroborated,
             )
         }
     }
@@ -7904,6 +7944,11 @@ pub enum ActionAttemptTamperForTest {
     /// 12, not `Arith`); V14 needs a primitive the plan uses and the tariff
     /// does not price.
     ViolationUnpriced(u8),
+    /// Sets the first member's grant digest.
+    GrantDigest([u8; 32]),
+    /// Reduces the record to its first fixed peer made a class-4 fixed
+    /// violator: an abort whose unit holds no bounded read (N6-b).
+    FixedOnlyAbort,
 }
 
 /// The violation a violation tamper puts in place of the recorded one.
@@ -8042,6 +8087,38 @@ impl TrustedRuntimeWalRecovery {
             _ => {}
         }
         let record = &mut self.action_attempts[index].record;
+        if matches!(tamper, ActionAttemptTamperForTest::FixedOnlyAbort) {
+            use crate::echo_operation::action_record::PendingArmV1;
+            let fixed = record.members.iter().find_map(|member| match &member.arm {
+                AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { evidence, .. }) => {
+                    Some((member.clone(), *evidence))
+                }
+                _ => None,
+            });
+            if let Some((mut member, evidence)) = fixed {
+                let obstruction = evidence.into_obstruction(
+                    crate::EchoOperationObstructionKindV1::EvaluationAuthorityMismatch,
+                    crate::echo_operation::action_record::ObstructionCauseV1::NONE,
+                    None,
+                );
+                member.arm = AttemptArmV1::Terminal {
+                    arm: TerminalArmV1::Violation {
+                        invocation_id: evidence.invocation_id,
+                        violation: crate::EchoOperationViolationV1::FixedInvariant(Box::new(
+                            obstruction,
+                        )),
+                    },
+                    ticket_digest: [0; 32],
+                    contract: None,
+                };
+                record.members = vec![member];
+            }
+            return;
+        }
+        if let ActionAttemptTamperForTest::GrantDigest(digest) = tamper {
+            record.members[0].grant_digest = digest;
+            return;
+        }
         if let Some(replacement) = violation_tamper_for_test(tamper) {
             for member in &mut record.members {
                 if let AttemptArmV1::Terminal {

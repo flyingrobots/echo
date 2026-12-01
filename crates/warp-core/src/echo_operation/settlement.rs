@@ -40,12 +40,15 @@ use authority::{BatchCommitAuthorization, DirectSeamCommitAuthorization};
 #[cfg(any(test, feature = "trusted_runtime"))]
 pub(crate) fn carry_void_forward_v1(
     candidates: Vec<SchedulerEchoOperationCandidateV1>,
-) -> (Vec<SchedulerEchoOperationCandidateV1>, Vec<Hash>) {
+) -> (
+    Vec<SchedulerEchoOperationCandidateV1>,
+    Vec<(Hash, EchoOperationVoidCauseV1)>,
+) {
     let mut settled = Vec::with_capacity(candidates.len());
     let mut void = Vec::new();
     for candidate in candidates {
-        if matches!(candidate.preparation, EchoOperationPreparationV1::Void) {
-            void.push(candidate.ingress_id);
+        if let EchoOperationPreparationV1::Void(cause) = candidate.preparation {
+            void.push((candidate.ingress_id, cause));
         } else {
             settled.push(candidate);
         }
@@ -147,7 +150,7 @@ fn commit_scheduler_action_batch_to_state_v1(
         let scope_hash = crate::scope_hash(&candidate.rule_id, &candidate.scope);
         match candidate.preparation {
             // C014 K3 step 6: a void attempt is carried forward unsettled.
-            EchoOperationPreparationV1::Void => {
+            EchoOperationPreparationV1::Void(_) => {
                 return Err(EchoOperationCommitErrorV1::VoidCandidateSettled);
             }
             EchoOperationPreparationV1::Violated(violator) => {

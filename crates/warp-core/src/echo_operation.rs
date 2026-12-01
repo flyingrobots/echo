@@ -5771,7 +5771,7 @@ pub(crate) fn reconstruct_action_preparation_v1(
         EchoOperationPreparationV1::Obstructed(_)
         | EchoOperationPreparationV1::Violated(_)
         | EchoOperationPreparationV1::BoundedRead(_)
-        | EchoOperationPreparationV1::Void => None,
+        | EchoOperationPreparationV1::Void(_) => None,
     }
 }
 
@@ -6375,7 +6375,7 @@ pub enum EchoOperationPreparationV1 {
     /// operational limit or a candidate-local infrastructure interruption.
     /// It has no observation, is not settled and records nothing: the
     /// intent stays pending (C003 Table 22, "Void only"; K3 step 6).
-    Void,
+    Void(EchoOperationVoidCauseV1),
     /// A bounded read's terminal result that does not commit (ruling C016,
     /// Table 66 tags 5 to 8), with its Ambyte observation where it has one.
     BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
@@ -6384,6 +6384,37 @@ pub enum EchoOperationPreparationV1 {
     /// N6-b, Table 67); a fixed-only unit still settles it as its
     /// obstruction in a commit (rule 5a).
     Violated(Box<EchoOperationViolatorV1>),
+}
+
+/// Why an attempt is void, as an abort record's tag 0 records it (ruling
+/// C016 N2 rule 3): an operational limit the evaluation reached, or a
+/// candidate-local infrastructure interruption such as a transient host
+/// allocation failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationVoidCauseV1 {
+    /// Tag 0 cause 1: a delegated or installed ceiling was reached.
+    OperationalLimit,
+    /// Tag 0 cause 2: an infrastructure interruption.
+    Infrastructure,
+}
+
+impl EchoOperationVoidCauseV1 {
+    /// The cause the limit `limit` gives: a host allocation failure is an
+    /// infrastructure interruption; every other limit is operational.
+    pub(crate) const fn of(limit: bounded_read_evaluator::OperationalLimit) -> Self {
+        match limit {
+            bounded_read_evaluator::OperationalLimit::HostAllocation => Self::Infrastructure,
+            _ => Self::OperationalLimit,
+        }
+    }
+
+    /// The tag 0 cause byte.
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::OperationalLimit => action_record::NO_ARM_VOID_LIMIT,
+            Self::Infrastructure => action_record::NO_ARM_VOID_INFRASTRUCTURE,
+        }
+    }
 }
 
 /// A bounded read's terminal non-committing preparation: its arm and, for
@@ -6740,8 +6771,8 @@ pub(crate) fn prepare_operation_through_v1(
             // C014 K3 steps 4 and 6: a void attempt has no observation, is
             // carried forward unsettled and records nothing (C003 Table 22,
             // "Void only"); the scheduler keeps it pending.
-            bounded_read_commit::BoundedReadDisposition::Void(_) => {
-                return EchoOperationPreparationV1::Void
+            bounded_read_commit::BoundedReadDisposition::Void(limit) => {
+                return EchoOperationPreparationV1::Void(EchoOperationVoidCauseV1::of(limit))
             }
             // A violation: tag 9, which aborts the unit (O10). Its
             // obstruction is never settled: its unit holds a bounded read.

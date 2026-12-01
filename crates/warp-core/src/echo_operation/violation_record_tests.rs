@@ -37,6 +37,8 @@ struct Fixture {
     installed: InstalledEchoOperation,
     state: WorldlineState,
     invocation_bytes: Vec<u8>,
+    /// The same read, naming the grant without the capability.
+    naming_lacking: Vec<u8>,
     basis: EchoOperationEvaluationBasisV1,
     first: NodeKey,
     second: NodeKey,
@@ -79,7 +81,10 @@ fn fixture(stored: &[u8], expected: &[u8]) -> Fixture {
     .unwrap();
     let (held, lacking) = (holding.identity(), without.identity());
     let grants = BTreeMap::from([(held, (0, holding)), (lacking, (0, without))]);
+    let mut naming_lacking = read.invocation.clone();
+    naming_lacking.authority_grant_identity = lacking;
     Fixture {
+        naming_lacking: naming_lacking.to_canonical_bytes().unwrap(),
         invocation_bytes: read.invocation.to_canonical_bytes().unwrap(),
         basis: read.invocation.evaluation_basis,
         second: key(&state, "second"),
@@ -96,7 +101,12 @@ impl Fixture {
     fn member(&self, grant_digest: Hash, attempt_position: usize) -> RecordedReadMember<'_> {
         RecordedReadMember {
             installed: &self.installed,
-            invocation_bytes: &self.invocation_bytes,
+            // A record names the grant its invocation named.
+            invocation_bytes: if grant_digest == self.lacking {
+                &self.naming_lacking
+            } else {
+                &self.invocation_bytes
+            },
             grant_digest,
             deciding_basis: self.basis,
             state: &self.state,
@@ -106,6 +116,7 @@ impl Fixture {
                 attempt_position,
                 worldline: self.basis.writer_head().worldline_id,
             },
+            origin_corroborated: false,
         }
     }
 }
@@ -135,6 +146,15 @@ fn v8_capability_is_the_first_the_grant_lacks() {
     validate_bounded_read_violation(&missing, &fixture.member(fixture.lacking, 1))
         .expect("grant B lacks ReadAtoms, which the plan needs");
 
+    // The substitution: an invocation naming grant A (which holds
+    // ReadAtoms) with grant B's digest (which lacks it) is refused, with
+    // both grants in the log.
+    let mut substituted = fixture.member(fixture.lacking, 1);
+    substituted.invocation_bytes = &fixture.invocation_bytes;
+    assert_eq!(
+        refusal(validate_bounded_read_violation(&missing, &substituted)),
+        "V8: the grant digest is not the one its invocation names"
+    );
     // A grant that holds ReadAtoms lacks nothing.
     assert!(refusal(validate_bounded_read_violation(
         &missing,

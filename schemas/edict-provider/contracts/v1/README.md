@@ -3,21 +3,24 @@
 
 # Current upstream provider contract pack
 
-This is the exact schema/manifest pair from Amblicit merge
-`0734b499adb7c79ddbf6b8290256c83d5240731e`, [PR #317](https://github.com/flyingrobots/amblicit/pull/317), published upstream as `typed-failures-v1`. The bytes are unchanged at
-Amblicit `da1574f169cda98206440e4d8f785b1ea9e01fcf`, whose own current-pack test
-asserts them.
+PROVISIONAL (branch `wip/bounded-read-format`, never merged as is): this is
+the exact schema/manifest pair that `cargo xtask provider-contract-pack`
+writes at the compiler candidate `fffb6f306196ccce1e70a17205394978c5204ed8`
+([PR #387](https://github.com/flyingrobots/amblicit/pull/387)), published
+upstream as `effect-cost-catalog-v1` with `? semanticBound` in
+`target-ir-intent-common` (ruling C008). Before merge it must be replaced by
+the pair generated at the merged compiler commit `E` (ruling C010).
 The API and coordinate remain `edict.provider-contract-pack/v1` and
 `edict.provider-contract-pack.cddl@1`; exact bytes identify this publication.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `edict-provider-contracts.cddl` | `ed60e6ad6e0a80e23f915a8f791342b9e97cadd03034541865e754ef30352233` |
-| `manifest.json` | `ef57e32542bea8c07f4629e54174c1598fb1852378dc147ee2da505fdaf069fa` |
+| `edict-provider-contracts.cddl` | `d04403e70991aa97d661e048f227452f2999bad591e0b3fe53e5dbffb598ab11` |
+| `manifest.json` | `f38f4dfd322999ba35dd39c2faa662f6b1fe2d23910da722814e83781b9f3a95` |
 
 Both files are Apache-2.0 upstream inputs. Replace them together; do not edit
 one independently. The sole production admission API pins this pair, its
-92,284-byte manifest ceiling, twelve contracts, eight domains and five resources.
+115,648-byte manifest ceiling, twelve contracts, eight domains and five resources.
 Earlier pairs are rejected. Historical bytes survive only in Git and test-only
 rejection fixtures, without a production selector or historical decoder.
 

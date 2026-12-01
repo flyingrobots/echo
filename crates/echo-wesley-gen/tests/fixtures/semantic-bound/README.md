@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0 -->
+<!-- © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots> -->
+
+# Bounded-read target IR with `semanticBound`
+
+`echo-bounded-read.target-ir.hex` is the hexadecimal form of the compiler's
+target IR golden `fixtures/target-ir/canonical/echo-bounded-read.target-ir.cbor`
+(2,301 bytes, SHA-256
+`79a173689dbfd4594e2c6fe003d28e3429f8c3a3da6ca205bb286ee8daca3ee3`) at
+flyingrobots/amblicit `fffb6f306196ccce1e70a17205394978c5204ed8`, the head of
+flyingrobots/amblicit#387 (a candidate, not a merged commit).
+
+It equals the lowerer's captured `node-atom-read` target IR (2,252 bytes) with
+the 49-byte `semanticBound` entry of ruling C008 inserted and the intent map
+header changed from `a8` to `a9`; no other byte differs.
+
+PROVISIONAL: before merge this must come from the merged compiler commit `E`.

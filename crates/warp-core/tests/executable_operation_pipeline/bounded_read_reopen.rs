@@ -60,6 +60,17 @@ fn root() -> NodeKey {
 /// A runtime-owner host with an in-memory WAL, one writer head, the root's
 /// `document` atom `hello`, and the retained package installed.
 fn runtime_host() -> (TrustedRuntimeHost, WriterHeadKey) {
+    let (mut owner, head_key) = bare_host(b"hello");
+    owner
+        .enable_in_memory_runtime_wal()
+        .expect("the in-memory WAL opens");
+    install_package(&mut owner);
+    (owner, head_key)
+}
+
+/// A host with one writer head and the root's `document` atom `stored`,
+/// with no WAL and no package installed.
+fn bare_host(stored: &'static [u8]) -> (TrustedRuntimeHost, WriterHeadKey) {
     let root = root();
     let mut store = GraphStore::new(root.warp_id);
     store.insert_node(
@@ -71,7 +82,7 @@ fn runtime_host() -> (TrustedRuntimeHost, WriterHeadKey) {
     store.set_node_attachment(
         root.local_id,
         Some(warp_core::AttachmentValue::Atom(
-            warp_core::AtomPayload::new(document(), bytes::Bytes::from_static(b"hello")),
+            warp_core::AtomPayload::new(document(), bytes::Bytes::from_static(stored)),
         )),
     );
     let worldline_id = WorldlineId::from_bytes(*blake3::hash(b"bounded-read-reopen").as_bytes());
@@ -107,10 +118,14 @@ fn runtime_host() -> (TrustedRuntimeHost, WriterHeadKey) {
         .scheduler(SchedulerKind::Radix)
         .workers(1)
         .build();
-    let mut owner = TrustedRuntimeHost::new(runtime, engine).expect("the host initializes");
-    owner
-        .enable_in_memory_runtime_wal()
-        .expect("the in-memory WAL opens");
+    (
+        TrustedRuntimeHost::new(runtime, engine).expect("the host initializes"),
+        head_key,
+    )
+}
+
+/// Installs the retained package and the Action admission policy.
+fn install_package(owner: &mut TrustedRuntimeHost) {
     let package = unhex(PACKAGE_HEX);
     let open =
         EchoOperationBoundedReadCeilingsV1::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
@@ -140,7 +155,6 @@ fn runtime_host() -> (TrustedRuntimeHost, WriterHeadKey) {
             EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
         ),
     );
-    (owner, head_key)
 }
 
 /// The ten-field bounded-read invocation on the host's current basis,
@@ -292,4 +306,89 @@ fn committed_read_reopens() {
     assert!(other_root
         .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
         .is_err());
+}
+
+fn application_basis() -> EchoOperationApplicationBasisV1 {
+    EchoOperationApplicationBasisV1::new(
+        profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1"),
+        root().local_id.0,
+    )
+}
+
+/// A bounded read committed on a filesystem WAL is recovered by a fresh
+/// writer host through the production activation boundary,
+/// `enable_runtime_wal`, which validates parent states and installs the
+/// restored runtime.
+#[test]
+fn committed_read_reopens_from_a_filesystem_wal() {
+    let wal_dir = super::TempWalDir::new();
+    let (submission_id, head_key, receipt, after) = {
+        let (mut owner, head_key) = bare_host(b"hello");
+        owner
+            .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+                wal_dir.path(),
+            ))
+            .expect("the filesystem WAL opens");
+        install_package(&mut owner);
+        owner.open_bounded_read_admission_for_test();
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head_key },
+            read_root_invocation(&owner, head_key),
+        )
+        .expect("public invocation decoding accepts the read");
+        let submission_id = owner
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("the read is durably submitted")
+            .submission_id;
+        owner.tick_once().expect("the pass runs");
+        let Some(warp_core::EchoOperationActionOutcomeV1::Committed(receipt)) =
+            owner.echo_operation_action_outcome_v1(&submission_id)
+        else {
+            panic!("the read commits");
+        };
+        let receipt = receipt.clone();
+        let after = owner
+            .echo_operation_evaluation_basis_v1(head_key, application_basis())
+            .expect("the basis after the read");
+        (submission_id, head_key, receipt, after)
+    };
+
+    let (mut reopened, reopened_head) = bare_host(b"hello");
+    reopened
+        .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+            wal_dir.path(),
+        ))
+        .expect("a fresh writer host activates against the WAL");
+    assert_eq!(reopened_head, head_key);
+    let Some(warp_core::EchoOperationActionOutcomeV1::Committed(recovered)) =
+        reopened.echo_operation_action_outcome_v1(&submission_id)
+    else {
+        panic!("the committed read is recovered");
+    };
+    assert_eq!(*recovered, receipt);
+    let basis = reopened
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .expect("the reopened writer head resolves its basis");
+    assert_eq!(basis.writer_head(), head_key);
+    assert_eq!(basis.state_root(), after.state_root());
+    assert_eq!(basis.commit_id(), after.commit_id());
+    assert_eq!(basis.worldline_tick(), after.worldline_tick());
+
+    // A fresh host whose parent state differs from the one the read
+    // observed (another five-byte value) is refused at activation.
+    // The reopened writer holds the WAL lease; release it first.
+    drop(reopened);
+    let (mut diverged, _) = bare_host(b"jello");
+    let refusal = diverged
+        .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+            wal_dir.path(),
+        ))
+        .expect_err("a diverged parent state is refused");
+    // Parent-state validation refuses it: the read's frozen basis is not
+    // the reconstructed parent.
+    assert_eq!(
+        format!("{refusal:?}"),
+        "Wal(EchoOperationExecutionMismatch { detail: \"Action basis disagrees with reconstructed causal state\" })"
+    );
 }

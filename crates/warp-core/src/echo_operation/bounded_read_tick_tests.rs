@@ -818,3 +818,153 @@ fn changed_projected_field_is_refused_stale() {
         Some(false)
     );
 }
+
+/// Ruling C016 N10: the selected basis is the projected field's 32 bytes. A
+/// record whose `address.nodeId` is not a 32-byte identity selects none and
+/// is refused at admission as a malformed invocation record. The invocation
+/// decoder accepts it, because it does not check the input against the
+/// package's input type; selection is where it is refused.
+#[test]
+fn short_projected_field_is_a_malformed_record() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let short = encode_canonical_cbor_v1(&map_value([
+        (
+            "address",
+            map_value([
+                ("nodeId", CanonicalValueV1::Bytes(vec![7; 31])),
+                ("typeId", CanonicalValueV1::Bytes(document().0.to_vec())),
+                ("warpId", CanonicalValueV1::Bytes(first.warp_id.0.to_vec())),
+            ]),
+        ),
+        ("expected", CanonicalValueV1::Bytes(b"hello".to_vec())),
+    ]))
+    .unwrap();
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(&installed, on, short, vec![first]);
+    // The decoder accepts the record.
+    EchoOperationInvocation::from_canonical_bytes(&read.canonical_invocation_bytes)
+        .expect("the invocation decoder does not check the input's type");
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("a 31-byte node id selects no basis");
+    // Ruling C016: malformed application input, the kind admission gives it
+    // today, and not `BasisMismatch`.
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch
+    );
+    assert!(!error.is_void());
+    // Recovery gives the same refusal, not a mismatch verdict.
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .map_err(|error| error.kind()),
+        Err(EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch)
+    );
+}
+
+/// The retained package installed under host ceilings of `steps` steps.
+fn installed_with_steps(steps: u64) -> InstalledEchoOperation {
+    let bytes = super::bounded_read_evaluator::tests::package_bytes();
+    let target: [u8; 32] =
+        hex::decode("2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let ceilings =
+        EchoOperationBoundedReadCeilingsV1::new(steps, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+    let policy = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&bytes).as_hash(),
+        super::bounded_read_evaluator::tests::COORDINATE,
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    )
+    .with_bounded_read_host_policy(
+        EchoOperationBoundedReadHostPolicyV1::new([target], ceilings).unwrap(),
+    );
+    installed_from_admitted(admit_operation_package(&policy, bytes).expect("installs"))
+}
+
+/// Ruling C016: a selection interrupted by an operational limit is void,
+/// never a refusal, at admission and in recovery.
+#[test]
+fn interrupted_basis_selection_is_void() {
+    let installed = installed_with_steps(1);
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("one step cannot select the basis");
+    assert!(error.is_void(), "{error:?}");
+    let recovered = action_application_basis_matches_state_v1(
+        &installed,
+        &read.canonical_invocation_bytes,
+        &state,
+    );
+    assert!(
+        recovered
+            .as_ref()
+            .is_err_and(EchoOperationInvocationAdmissionError::is_void),
+        "{recovered:?}"
+    );
+}
+
+/// Ruling C016: a valid selection that differs from the frozen basis is
+/// `BasisMismatch`, never void, and recovery's verdict is a mismatch.
+#[test]
+fn unequal_selection_is_basis_mismatch() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, [3; 32]);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("the selection differs from the frozen basis");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::BasisMismatch
+    );
+    assert!(!error.is_void());
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .ok(),
+        Some(false)
+    );
+}

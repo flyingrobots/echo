@@ -2063,6 +2063,9 @@ impl TrustedRuntimeHost {
                 self.echo_operation_evaluation_authority.clone(),
             ) {
                 Ok(admitted) => admitted,
+                // An interrupted admission is void: the Action stays pending
+                // and nothing terminal is recorded (ruling C016).
+                Err(error) if error.is_void() => continue,
                 Err(error) => {
                     self.echo_operation_action_admission_obstructions
                         .insert(submission.submission_id, error.kind());
@@ -5188,13 +5191,22 @@ fn validate_recovered_echo_operation_parent_states(
                     work.note_states([parent_state, state].into_iter());
                     state
                 };
+                let basis_selection = action_application_basis_matches_state_v1(
+                    installed,
+                    invocation_bytes,
+                    basis_state,
+                );
+                if basis_selection.as_ref().is_err_and(
+                    crate::echo_operation::EchoOperationInvocationAdmissionError::is_void,
+                ) {
+                    // An interrupted selection decides nothing about the
+                    // record (ruling C016); recovery cannot proceed.
+                    return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                        detail: "Action basis selection was interrupted",
+                    });
+                }
                 if basis_state.state_root() != basis.state_root()
-                    || !action_application_basis_matches_state_v1(
-                        installed,
-                        invocation_bytes,
-                        basis_state,
-                    )
-                    .unwrap_or(false)
+                    || !basis_selection.unwrap_or(false)
                     || !evaluation_basis_matches_recovered_coordinate(basis, &entries)
                 {
                     return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {

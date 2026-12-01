@@ -4244,9 +4244,18 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
 pub struct EchoOperationInvocationAdmissionError {
     kind: EchoOperationInvocationAdmissionErrorKind,
     detail: String,
+    /// An infrastructure interruption, not a refusal: the candidate stays
+    /// pending (ruling C016; C007 class I).
+    void: bool,
 }
 
 impl EchoOperationInvocationAdmissionError {
+    /// Whether admission was interrupted rather than refused: such a
+    /// candidate stays pending and nothing terminal is recorded.
+    pub(crate) const fn is_void(&self) -> bool {
+        self.void
+    }
+
     /// Returns the stable refusal category.
     #[must_use]
     pub const fn kind(&self) -> EchoOperationInvocationAdmissionErrorKind {
@@ -4603,7 +4612,34 @@ pub(crate) fn bounded_read_selected_basis_v1(
             max_read_bytes: ceilings.read_bytes(),
         },
     )
-    .map_err(|_| refused("bounded-read input selects no application basis"))?;
+    // Ruling C016: a projected field that is absent, of the wrong type or
+    // not a 32-byte identity is a malformed record, refused with the kind
+    // malformed application input gets today; the invocation decoder does
+    // not check the input against the package's input type, so selection
+    // is where it is refused. An interruption is void.
+    .map_err(|error| {
+        use crate::edict_pure::EvaluationError as Eval;
+        match error {
+            // An operational limit or a host allocation failure interrupts
+            // the selection: void, never a refusal.
+            crate::edict_read::ReadError::Evaluation(
+                Eval::StepBudgetExceeded
+                | Eval::AllocationBudgetExceeded
+                | Eval::OutputBudgetExceeded
+                | Eval::HostAllocationFailed,
+            ) => EchoOperationInvocationAdmissionError {
+                kind: EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+                detail: "bounded-read basis selection was interrupted".to_owned(),
+                void: true,
+            },
+            // The input admission refuses as malformed input today
+            // (`validate_input_contract`).
+            _ => invocation_admission_error(
+                EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
+                "bounded-read input selects no 32-byte application basis",
+            ),
+        }
+    })?;
     Ok(EchoOperationApplicationBasisV1::new(
         installed.application_basis_schema_identity,
         value,
@@ -8377,6 +8413,7 @@ fn invocation_admission_error(
     EchoOperationInvocationAdmissionError {
         kind,
         detail: detail.into(),
+        void: false,
     }
 }
 

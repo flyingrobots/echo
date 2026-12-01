@@ -255,9 +255,7 @@ fn direct_seam_does_not_prepare_a_bounded_read() {
                 obstruction.kind(),
                 warp_core::EchoOperationObstructionKindV1::OperationUnavailable
             ),
-            warp_core::EchoOperationPreparationV1::Prepared(prepared) => {
-                panic!("the direct seam must not prepare a bounded read: {prepared:?}")
-            }
+            other => panic!("the direct seam must not prepare a bounded read: {other:?}"),
         }
     }
 }

@@ -289,15 +289,15 @@ impl FixedOperationCause {
 }
 
 impl EvaluationVerdict {
-    /// The prepared consequence of a fixed operation, or the obstruction kind
-    /// a verdict that prepares nothing settles as. Every class of a fixed
-    /// cause still settles as today's terminal obstruction. A bounded read's
-    /// verdict is not a fixed preparation: preparation decides it through
+    /// The prepared consequence of a fixed operation, or the typed cause of
+    /// a verdict that prepares nothing, which preparation records with its
+    /// class (ruling C016 N2 rule 5a). A bounded read's verdict is not a
+    /// fixed preparation: preparation decides it through
     /// `bounded_read_commit::dispose` (flyingrobots/echo#1047), so this
-    /// returns `OperationUnavailable` for it.
+    /// returns no cause for it.
     pub(crate) fn into_fixed_preparation(
         self,
-    ) -> Result<FixedPreparation, EchoOperationObstructionKindV1> {
+    ) -> Result<FixedPreparation, Option<FixedOperationCause>> {
         match self {
             Self::Complete(CompletedEvaluation {
                 result: ProgramResult::Legacy(LegacyEvaluation::Prepared(prepared)),
@@ -306,14 +306,12 @@ impl EvaluationVerdict {
                 result: ProgramResult::Legacy(LegacyEvaluation::Refused(cause)),
             })
             | Self::Obstructed(HostObstruction::Fixed(cause))
-            | Self::Violated(InvariantDiagnostic::Fixed(cause)) => Err(cause.kind()),
+            | Self::Violated(InvariantDiagnostic::Fixed(cause)) => Err(Some(cause)),
             Self::Complete(CompletedEvaluation {
                 result: ProgramResult::BoundedRead(_),
             })
             | Self::Obstructed(HostObstruction::BoundedRead(_))
-            | Self::Violated(InvariantDiagnostic::BoundedRead(_)) => {
-                Err(EchoOperationObstructionKindV1::OperationUnavailable)
-            }
+            | Self::Violated(InvariantDiagnostic::BoundedRead(_)) => Err(None),
         }
     }
 }

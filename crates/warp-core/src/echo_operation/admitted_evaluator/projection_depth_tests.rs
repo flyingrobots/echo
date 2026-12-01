@@ -274,7 +274,9 @@ fn projected_result_too_deep_to_encode_is_invariant_class() {
     let (installed, state, admitted) = deep_projection(127);
     let authority = admitted.evaluation_authority.clone();
     let basis = admitted.invocation.evaluation_basis;
-    let EchoOperationPreparationV1::Obstructed(obstruction) = prepare_operation_v1(
+    // P5 is an invariant cause: a violator, settled as its obstruction until
+    // the O10 abort of flyingrobots/echo#1087 (ruling C016 N2 rule 5a).
+    let EchoOperationPreparationV1::Violated(obstruction) = prepare_operation_v1(
         Some(&installed),
         admitted,
         basis,

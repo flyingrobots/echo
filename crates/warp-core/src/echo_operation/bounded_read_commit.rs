@@ -29,11 +29,17 @@
 //!    flyingrobots/echo#1053 and the check of flyingrobots/echo#1083.
 //! 7. Publication: the batch authority's commit, under the host's mode (C004).
 //!
-//! Only `Commit` reaches settlement as a prepared consequence. Every other
-//! disposition is a seam: preparation still settles it as the obstruction
-//! `OperationUnavailable`, which is today's refusal, until its record exists
-//! (flyingrobots/echo#1065 for `Failed`, `RefusedOutsideKeys`, the aperture
-//! stop and `Void`; flyingrobots/echo#1087 for `Violated`).
+//! Only `Commit` reaches settlement as a prepared consequence. `Void` is
+//! prepared as `EchoOperationPreparationV1::Void`: the scheduler carries it
+//! forward unsettled and it stays pending with nothing recorded (step 6;
+//! C003 Table 22, "Void only"), and a unit with nothing to settle makes no
+//! commit. `Failed`, `RefusedOutsideKeys` and the aperture stop are prepared
+//! as their arms of ruling C016 Table 66 ([`terminal_arm`]), which a unit
+//! that commits records with a Commit coordinate and a unit that does not
+//! records in its attempt record (flyingrobots/echo#1065). `Violated` is
+//! prepared as `EchoOperationPreparationV1::Violated` and settled as the
+//! obstruction `OperationUnavailable` until the O10 abort exists
+//! (flyingrobots/echo#1087).
 
 use super::admitted_evaluator::{
     CompletedEvaluation, EvaluationVerdict, FixedPreparation, FrozenParent, HostObstruction,
@@ -110,7 +116,7 @@ fn uncovered(aperture: &[NodeKey], evaluation: &BoundedReadEvaluation) -> Vec<Re
 #[derive(Debug)]
 #[allow(
     dead_code,
-    reason = "the payloads are the seams flyingrobots/echo#1065 and flyingrobots/echo#1087 record"
+    reason = "a violation's payload is recorded by flyingrobots/echo#1087"
 )]
 #[expect(
     clippy::large_enum_variant,
@@ -273,5 +279,84 @@ fn read_only_preparation(
         result_id,
         private_evaluation_id,
         preparation_id,
+    }
+}
+
+/// The terminal arm of a disposition that does not commit (ruling C016,
+/// Table 66): `Failed` (tag 6) and `RefusedOutsideKeys` (tag 7) with their
+/// observation and coverage evidence, and the aperture stop (tag 8). `None`
+/// for a violation, an input refusal at evaluation (admission and
+/// evaluation disagree about one shared check: a violation, C016 N2 rule 6)
+/// and a run whose observation Echo cannot build: each is the O10 abort of
+/// flyingrobots/echo#1087.
+pub(crate) fn terminal_arm(
+    admitted: &AdmittedEchoOperationInvocation,
+    disposition: BoundedReadDisposition,
+) -> Option<EchoOperationBoundedReadPreparationV1> {
+    let coverage = |uncovered: &[RecordedRead]| {
+        uncovered
+            .iter()
+            .map(|read| EchoOperationCoverageEntryV1 {
+                address: read.address,
+                requested_type: read.atom_type,
+            })
+            .collect::<Vec<_>>()
+    };
+    match disposition {
+        BoundedReadDisposition::Failed {
+            evaluation,
+            uncovered,
+        } => {
+            let observation = evaluation.observation().ok()?;
+            Some(EchoOperationBoundedReadPreparationV1 {
+                arm: EchoOperationBoundedReadArmV1::Failed {
+                    invocation_id: admitted.invocation_id,
+                    observation: observation.encode(),
+                    coverage: coverage(&uncovered),
+                },
+                observation: Some(observation),
+            })
+        }
+        BoundedReadDisposition::RefusedOutsideKeys {
+            evaluation,
+            uncovered,
+        } => {
+            let observation = evaluation.observation().ok()?;
+            Some(EchoOperationBoundedReadPreparationV1 {
+                arm: EchoOperationBoundedReadArmV1::RefusedOutsideKeys {
+                    invocation_id: admitted.invocation_id,
+                    observation: observation.encode(),
+                    coverage: coverage(&uncovered),
+                },
+                observation: Some(observation),
+            })
+        }
+        BoundedReadDisposition::Obstructed(BoundedReadObstruction::ReadOutsideAperture {
+            address,
+        }) => {
+            let aperture = admitted
+                .invocation
+                .read_aperture()
+                .map_or(&[][..], |aperture| aperture.entries());
+            Some(EchoOperationBoundedReadPreparationV1 {
+                arm: EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+                    invocation_id: admitted.invocation_id,
+                    evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
+                    input_digest: action_record::operation_input_digest(
+                        admitted
+                            .invocation
+                            .application_input_bytes()
+                            .unwrap_or_default(),
+                    ),
+                    aperture_digest: action_record::aperture_digest(aperture),
+                    address,
+                },
+                observation: None,
+            })
+        }
+        BoundedReadDisposition::Obstructed(BoundedReadObstruction::InputRefused(_))
+        | BoundedReadDisposition::Violated(_)
+        | BoundedReadDisposition::Commit { .. }
+        | BoundedReadDisposition::Void(_) => None,
     }
 }

@@ -7,6 +7,39 @@
 
 ### Added
 
+- The non-commit record of ruling C016 for the bounded-read kind
+  (#1065, the W9 subset). A unit that holds a bounded read and in which no
+  candidate commits makes no commit: the parent and the frontier stay, and
+  the unit is one `SchedulerTick` transaction whose only frame is the new
+  record kind `ActionAttemptRecorded` (`EATT0001`, Table 65), advancing the
+  new `ActionAttemptIndex` frontier under a host-held attempt sequence
+  (N1, N6-b). `EOACT004` replaces `EOACT003` in place (N2), so the outer Action outcome
+  record format changes; the canonical receipt bytes the committed arm
+  embeds do not. The committed arm
+  gains its Commit coordinate, the conflict arm moves its coordinate to the
+  end with a `u32` blocker count, the fixed obstruction splits into tag 2
+  (host) and tag 4 (language class) with rule 5a's cause byte, and the
+  bounded read's `RefusedStale` (5), `Failed` (6), `RefusedOutsideKeys` (7)
+  and `ReadOutsideAperture` (8) arms are written with a Commit or an Attempt
+  coordinate. A missing-slot or wrong-type read through `tick_once` now
+  publishes `EchoOperationActionOutcomeV1::BoundedRead` with `Failed`, its
+  Ambyte observation (the specification's vectors T3 and T4, charge 5) and
+  an Attempt coordinate, where it was the interim `OperationUnavailable`;
+  `echo_operation_bounded_read_observation_v1` serves that observation
+  through the same bounded observation cache and facts as a committed read.
+  A pass writes its committed and attempt units in scheduler order; reopen
+  restores the global tick over commits and attempts; recovery checks that
+  each member's acceptance precedes its attempt on the same head, that its
+  contract is its ticket's, and that no submission is terminal twice.
+  Recovery re-derives `Failed`, `RefusedOutsideKeys` and a fixed language
+  result at the frozen parent, attests the rest with its bindings and the
+  predicates of Table 70 (V1, V2's basis comparison, V4 to V7, V9, V11, V12,
+  V15, V16, V18 to V21, and the grant digest of V8), and reopens with the
+  identical outcomes. The reader also reads tags 9, 10, 128 and 129, whose
+  writers are flyingrobots/echo#1087 and #1073; recovery refuses an abort
+  record until #1087. A fixed-only unit in which nothing commits keeps its
+  empty commit (N6-b; #1205). A violation or fixed invariant cause beside a
+  bounded read still settles as its obstruction in a commit until #1087.
 - A committed bounded read's Ambyte observation is public (#1047, read by
   #1048). `TrustedRuntimeHost::echo_operation_bounded_read_observation_v1`
   (by submission) and `echo_operation_bounded_read_observation_by_receipt_v1`
@@ -22,9 +55,9 @@
   (`set_echo_operation_bounded_read_observation_cache_ceiling_v1`, default
   16 MiB); reopening rebuilds the most recent within it. A miss returns
   `ObservationBytesNotRetained` with the digest and charge; on-demand
-  re-derivation is #1215. No persisted byte changes: the writer still emits
-  `EOACT003` with the committed receipt body unchanged; C016 Table 66's
-  `EOACT004` record is planned (#1065). The retained program's five-byte
+  re-derivation is #1215. The embedded receipt bytes are unchanged; the
+  outer Action outcome record is now `EOACT004` (see the non-commit record
+  entry above). The retained program's five-byte
   success is the specification's vector T1 (charge 13) and its empty success
   T2 (charge 8).
 - The bounded-read evaluator computes the `ambyte-tariff/2` semantic charge
@@ -66,6 +99,7 @@
   provider publication is refreshed; the lowerer and verifier components
   link `echo-edict-semantic-bound` and are promoted from the det-gates G4
   candidates.
+- A void bounded-read attempt (an operational limit, such as an under-delegated budget) is prepared as `EchoOperationPreparationV1::Void` instead of the interim `OperationUnavailable` refusal (#1065; ruling C014 K3 steps 4 and 6; C003 Table 22). The scheduler carries it forward unsettled and returns it to its head's inbox, so it stays pending with no outcome and no record. A head whose admitted Actions are all void makes no commit: no patch, and neither the parent nor the frontier tick advances. A void candidate beside a committing peer is neither committed ingress nor correlated with that commit. Settlement refuses a void candidate (`VoidCandidateSettled`). `Failed`, `RefusedOutsideKeys` and the aperture stop are now recorded as C016 arms (see the non-commit record entry above).
 
 - Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
 - Echo encodes a bounded read's Ambyte observation (#1054):
@@ -79,7 +113,7 @@
   `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
   host evidence outside the encoding.
 - The bounded-read evaluator checks the read capability before any step (#1082; ruling C009, "Evaluation"; C014 K3 step 4). A plan with a typed atom read needs `ReadAtoms`; when the admitted evidence lacks it, the result is the violation `CapabilityNotGranted(ReadAtoms)`, with charge 0, no reads and no proposal. Admitted evidence carries the grant's capabilities. (Superseded: "until admission of the kind carries the grant it holds none"; admission now carries the grant, see the entry for #1081 and #1135 above.) The violation's settlement, the O10 abort, is #1087.
-- Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047). (Superseded by #1081: public admission admits the kind and `tick_once` commits a read.)
+- Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047). (Superseded by #1081: public admission admits the kind and `tick_once` commits a read; and by #1065: the other verdicts are recorded as C016 arms.)
 
 - The bounded-read kind has an evaluator behind the common evaluator protocol
   (#1046). It runs the read core the standalone evaluator runs, under the

@@ -9,7 +9,7 @@
 #[cfg(any(test, feature = "trusted_runtime"))]
 use super::{commit_prepared_to_state, EchoOperationCommitMaterialV1, PreparedEchoOperationV1};
 use super::{
-    commit_scheduler_action_batch_to_state_v1, EchoOperationActionBatchCommitMaterialV1,
+    commit_scheduler_action_batch_to_state_v1, EchoOperationActionBatchSettlementV1,
     EchoOperationCommitErrorV1, GlobalTick, Hash, SchedulerEchoOperationCandidateV1,
     WorldlineState, WriterHeadKey,
 };
@@ -43,6 +43,10 @@ impl DirectSeamCommitAuthorization {
 /// Settles one head's Action batch in one scheduler pass: decides each
 /// candidate in ingress order and commits the accepted subset's patch to
 /// `state`. This is the only commit authority for Action batches.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the batch inputs plus whether its unit holds a bounded read (C016 N6-b)"
+)]
 pub(crate) fn settle_action_batch_v1(
     candidates: Vec<SchedulerEchoOperationCandidateV1>,
     writer_head: WriterHeadKey,
@@ -51,7 +55,8 @@ pub(crate) fn settle_action_batch_v1(
     state_root_before: Hash,
     commit_global_tick: GlobalTick,
     policy_id: u32,
-) -> Result<EchoOperationActionBatchCommitMaterialV1, EchoOperationCommitErrorV1> {
+    unit_holds_bounded_read: bool,
+) -> Result<EchoOperationActionBatchSettlementV1, EchoOperationCommitErrorV1> {
     commit_scheduler_action_batch_to_state_v1(
         BatchCommitAuthorization::mint(),
         candidates,
@@ -61,6 +66,7 @@ pub(crate) fn settle_action_batch_v1(
         state_root_before,
         commit_global_tick,
         policy_id,
+        unit_holds_bounded_read,
     )
 }
 

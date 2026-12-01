@@ -686,6 +686,10 @@ mod refusing_paths;
 #[path = "bounded_read_invocation/tick.rs"]
 mod tick;
 
+#[cfg(feature = "host_test")]
+#[path = "bounded_read_invocation/attempt_record.rs"]
+mod attempt_record;
+
 #[path = "bounded_read_invocation/size_characterization.rs"]
 mod size_characterization;
 

@@ -32,6 +32,26 @@ pub(crate) use authority::commit_prepared_for_test;
 pub(crate) use authority::settle_action_batch_v1;
 use authority::{BatchCommitAuthorization, DirectSeamCommitAuthorization};
 
+/// C014 K3 step 6: a void attempt is carried forward unchanged, with no
+/// further settlement. Returns the candidates that settlement decides, in
+/// their order, and the ingress identities of the void ones, which stay
+/// pending and record nothing (C003 Table 22, "Void only").
+#[cfg(any(test, feature = "trusted_runtime"))]
+pub(crate) fn carry_void_forward_v1(
+    candidates: Vec<SchedulerEchoOperationCandidateV1>,
+) -> (Vec<SchedulerEchoOperationCandidateV1>, Vec<Hash>) {
+    let mut settled = Vec::with_capacity(candidates.len());
+    let mut void = Vec::new();
+    for candidate in candidates {
+        if matches!(candidate.preparation, EchoOperationPreparationV1::Void) {
+            void.push(candidate.ingress_id);
+        } else {
+            settled.push(candidate);
+        }
+    }
+    (settled, void)
+}
+
 /// Decides one scheduler Action batch and commits its patch to `state`.
 ///
 /// The patch is written to `state` in place. `journal` receives what is needed
@@ -54,7 +74,8 @@ fn commit_scheduler_action_batch_to_state_v1(
     state_root_before: Hash,
     commit_global_tick: GlobalTick,
     policy_id: u32,
-) -> Result<EchoOperationActionBatchCommitMaterialV1, EchoOperationCommitErrorV1> {
+    unit_holds_bounded_read: bool,
+) -> Result<EchoOperationActionBatchSettlementV1, EchoOperationCommitErrorV1> {
     if candidates.len() > ACTION_BATCH_CANDIDATE_LIMIT_V1 {
         return Err(EchoOperationCommitErrorV1::TooManyCandidates);
     }
@@ -93,6 +114,11 @@ fn commit_scheduler_action_batch_to_state_v1(
     // receipt entry at its own position. The attribution section records that
     // from the batch itself, not from any correlation index (#873).
     let decided = candidates.len();
+    let ingress_ids = candidates
+        .iter()
+        .map(|candidate| candidate.ingress_id)
+        .collect::<Vec<_>>();
+    let mut holds_violator = false;
     let mut attribution = candidates
         .iter()
         .enumerate()
@@ -113,6 +139,43 @@ fn commit_scheduler_action_batch_to_state_v1(
         ordered_rule_ids.push(candidate.rule_id);
         let scope_hash = crate::scope_hash(&candidate.rule_id, &candidate.scope);
         match candidate.preparation {
+            // C014 K3 step 6: a void attempt is carried forward unsettled.
+            EchoOperationPreparationV1::Void => {
+                return Err(EchoOperationCommitErrorV1::VoidCandidateSettled);
+            }
+            EchoOperationPreparationV1::Violated(obstruction) => {
+                // A violator: settled as its obstruction until the O10 abort
+                // of flyingrobots/echo#1087 exists, and its unit commits.
+                holds_violator = true;
+                entries.push(TickReceiptEntry {
+                    rule_id: candidate.rule_id,
+                    scope_hash,
+                    scope: candidate.scope,
+                    disposition: TickReceiptDisposition::Rejected(
+                        TickReceiptRejection::ExecutableOperationObstruction,
+                    ),
+                });
+                blocked_by.push(Vec::new());
+                decisions.push((
+                    candidate.submission_id,
+                    SchedulerEchoOperationDecisionV1::Obstructed(obstruction),
+                ));
+            }
+            EchoOperationPreparationV1::BoundedRead(prepared) => {
+                entries.push(TickReceiptEntry {
+                    rule_id: candidate.rule_id,
+                    scope_hash,
+                    scope: candidate.scope,
+                    disposition: TickReceiptDisposition::Rejected(
+                        TickReceiptRejection::ExecutableOperationObstruction,
+                    ),
+                });
+                blocked_by.push(Vec::new());
+                decisions.push((
+                    candidate.submission_id,
+                    SchedulerEchoOperationDecisionV1::BoundedRead(prepared),
+                ));
+            }
             EchoOperationPreparationV1::Obstructed(obstruction) => {
                 entries.push(TickReceiptEntry {
                     rule_id: candidate.rule_id,
@@ -236,6 +299,39 @@ fn commit_scheduler_action_batch_to_state_v1(
             entries: entries.len(),
         });
     }
+    // Ruling C016 N6-b: a unit that holds a bounded read and in which no
+    // candidate commits makes no commit. Nothing above changed the state.
+    // A unit with a violator is the O10 abort of flyingrobots/echo#1087 and
+    // still commits as before.
+    let commits = decisions
+        .iter()
+        .any(|(_, decision)| matches!(decision, SchedulerEchoOperationDecisionV1::Applied(_)));
+    if unit_holds_bounded_read && !commits && !holds_violator {
+        return Ok(EchoOperationActionBatchSettlementV1::NoCommit(
+            decisions
+                .into_iter()
+                .zip(ingress_ids)
+                .map(|((submission_id, decision), ingress_id)| {
+                    let decision = match decision {
+                        SchedulerEchoOperationDecisionV1::Obstructed(obstruction) => {
+                            EchoOperationNoCommitDecisionV1::Fixed(obstruction)
+                        }
+                        SchedulerEchoOperationDecisionV1::BoundedRead(prepared) => {
+                            EchoOperationNoCommitDecisionV1::BoundedRead(prepared)
+                        }
+                        SchedulerEchoOperationDecisionV1::Applied(_)
+                        | SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => {
+                            return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+                                decided,
+                                entries: 0,
+                            })
+                        }
+                    };
+                    Ok((submission_id, ingress_id, decision))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ));
+    }
     let tick_receipt =
         TickReceipt::new(tx, entries, blocked_by).with_bound_attribution(attribution)?;
     let plan_digest = action_batch_plan_digest(tick_receipt.entries());
@@ -244,6 +340,7 @@ fn commit_scheduler_action_batch_to_state_v1(
         .filter_map(|(_, decision)| match decision {
             SchedulerEchoOperationDecisionV1::Applied(prepared) => Some(prepared.as_ref()),
             SchedulerEchoOperationDecisionV1::Obstructed(_)
+            | SchedulerEchoOperationDecisionV1::BoundedRead(_)
             | SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => None,
         })
         .collect::<Vec<_>>();
@@ -330,8 +427,24 @@ fn commit_scheduler_action_batch_to_state_v1(
                     EchoOperationActionOutcomeV1::Committed(Box::new(receipt))
                 }
                 SchedulerEchoOperationDecisionV1::Obstructed(mut obstruction) => {
-                    obstruction.decision_coordinate = Some(Box::new(decision_coordinate));
+                    obstruction.decision_coordinate = Some(Box::new(
+                        EchoOperationActionCoordinateV1::Commit(decision_coordinate),
+                    ));
                     EchoOperationActionOutcomeV1::Obstructed(obstruction)
+                }
+                SchedulerEchoOperationDecisionV1::BoundedRead(prepared) => {
+                    let EchoOperationBoundedReadPreparationV1 { arm, observation } = *prepared;
+                    if let Some(observation) = observation {
+                        observations.insert(submission_id, observation);
+                    }
+                    EchoOperationActionOutcomeV1::BoundedRead(Box::new(
+                        EchoOperationBoundedReadResultV1 {
+                            arm,
+                            coordinate: Some(EchoOperationActionCoordinateV1::Commit(
+                                decision_coordinate,
+                            )),
+                        },
+                    ))
                 }
                 SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(mut conflict) => {
                     conflict.decision_coordinate = Some(Box::new(decision_coordinate));
@@ -348,13 +461,15 @@ fn commit_scheduler_action_batch_to_state_v1(
         .push((snapshot.clone(), tick_receipt.clone(), patch.clone()));
     state.tx_counter = tx_raw;
 
-    Ok(EchoOperationActionBatchCommitMaterialV1 {
-        snapshot,
-        tick_receipt,
-        patch,
-        outcomes,
-        observations,
-    })
+    Ok(EchoOperationActionBatchSettlementV1::Commit(
+        EchoOperationActionBatchCommitMaterialV1 {
+            snapshot,
+            tick_receipt,
+            patch,
+            outcomes,
+            observations,
+        },
+    ))
 }
 
 fn commit_prepared_to_state(

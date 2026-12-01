@@ -88,6 +88,14 @@ fn worldline() -> WorldlineId {
 /// A host whose root node is `a`'s node in `a`'s warp, carrying `stored`
 /// as an atom of `a`'s type, with no WAL and no package installed.
 fn bare_host(stored: &'static [u8]) -> (TrustedRuntimeHost, WriterHeadKey) {
+    bare_host_typed(stored, TypeId(TYPE))
+}
+
+/// As [`bare_host`], with the stored atom typed `stored_type`.
+fn bare_host_typed(
+    stored: &'static [u8],
+    stored_type: TypeId,
+) -> (TrustedRuntimeHost, WriterHeadKey) {
     let mut store = GraphStore::new(WarpId(WARP));
     store.insert_node(
         NodeId(NODE),
@@ -98,7 +106,7 @@ fn bare_host(stored: &'static [u8]) -> (TrustedRuntimeHost, WriterHeadKey) {
     store.set_node_attachment(
         NodeId(NODE),
         Some(warp_core::AttachmentValue::Atom(
-            warp_core::AtomPayload::new(TypeId(TYPE), bytes::Bytes::from_static(stored)),
+            warp_core::AtomPayload::new(stored_type, bytes::Bytes::from_static(stored)),
         )),
     );
     let head_key = WriterHeadKey {
@@ -194,12 +202,24 @@ fn read_invocation(
     head_key: WriterHeadKey,
     expected: &[u8],
 ) -> Vec<u8> {
+    read_invocation_of(owner, head_key, NODE, expected)
+}
+
+/// The bounded-read invocation on the host's current basis, reading the
+/// node `node` of `a`'s warp at `a`'s type, with that node as its aperture
+/// and its application basis, expecting `expected`.
+fn read_invocation_of(
+    owner: &TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    node: [u8; 32],
+    expected: &[u8],
+) -> Vec<u8> {
     let package = unhex(PACKAGE_HEX);
     let input = encode_canonical_cbor_v1(&Value::Map(vec![
         (
             text("address"),
             Value::Map(vec![
-                (text("nodeId"), bytes32(NODE)),
+                (text("nodeId"), bytes32(node)),
                 (text("typeId"), bytes32(TYPE)),
                 (text("warpId"), bytes32(WARP)),
             ]),
@@ -212,7 +232,7 @@ fn read_invocation(
     let basis = owner
         .echo_operation_evaluation_basis_v1(
             head_key,
-            EchoOperationApplicationBasisV1::new(schema, NODE),
+            EchoOperationApplicationBasisV1::new(schema, node),
         )
         .expect("Echo resolves the current basis");
     let tick = basis
@@ -228,7 +248,7 @@ fn read_invocation(
         (
             text("read_aperture"),
             Value::Array(vec![Value::Map(vec![
-                (text("node_id"), bytes32(NODE)),
+                (text("node_id"), bytes32(node)),
                 (text("warp_id"), bytes32(WARP)),
             ])]),
         ),
@@ -265,7 +285,7 @@ fn read_invocation(
                     Value::Integer(basis.worldline_tick().as_u64().into()),
                 ),
                 (text("commit_global_tick"), tick),
-                (text("application_basis_value_identity"), bytes32(NODE)),
+                (text("application_basis_value_identity"), bytes32(node)),
                 (text("application_basis_schema_identity"), bytes32(schema)),
             ]),
         ),
@@ -489,4 +509,390 @@ fn reopen_rebuilds_only_the_most_recent_within_the_ceiling() {
     let (submission_id, receipt) = &latest[0];
     let observation = observation_of(&reopened, submission_id, receipt);
     assert_eq!(hex::encode(observation.encode()), hex::encode(bytes));
+}
+
+/// The retained observation of an evaluated read, committed or not.
+fn retained(owner: &TrustedRuntimeHost, submission_id: &[u8; 32]) -> AmbyteObservationV1 {
+    match owner.echo_operation_bounded_read_observation_v1(submission_id) {
+        Some(EchoBoundedReadObservationLookupV1::Retained(observation)) => observation,
+        other => panic!("the observation is published and retained: {other:?}"),
+    }
+}
+
+/// Table 15's address `a′`: node `09`^32 in `a`'s warp, which the stored
+/// graph does not hold.
+const GONE: [u8; 32] = [0x09; 32];
+
+/// Submits a read of `node` expecting `expected` and ticks once. Returns
+/// the submission, the basis before and after the pass, and the steps.
+fn attempt_read(
+    owner: &mut TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    node: [u8; 32],
+) -> (
+    [u8; 32],
+    warp_core::EchoOperationEvaluationBasisV1,
+    warp_core::EchoOperationEvaluationBasisV1,
+    usize,
+) {
+    let schema = profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1");
+    let application_basis = EchoOperationApplicationBasisV1::new(schema, node);
+    let before = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis)
+        .expect("Echo resolves the basis before the read");
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        read_invocation_of(owner, head_key, node, b"alpha"),
+    )
+    .expect("public invocation decoding accepts the read");
+    let submission_id = owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id;
+    let steps = owner.tick_once().expect("the pass runs").len();
+    assert_eq!(
+        owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+        None,
+        "admission accepts the read"
+    );
+    let after = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis)
+        .expect("Echo resolves the basis after the read");
+    (submission_id, before, after, steps)
+}
+
+/// A language failure through the public `tick_once` (ruling C016, Table
+/// 66 tag 6): `Failed`, with the observation the specification's vector
+/// `name` lists and charge 5, and no commit: no step, and the parent and
+/// frontier unchanged (C016 N6-b).
+fn assert_failed_without_commit(
+    owner: &mut TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    node: [u8; 32],
+    name: &str,
+) -> [u8; 32] {
+    let (submission_id, before, after, steps) = attempt_read(owner, head_key, node);
+    let outcome = owner.echo_operation_action_outcome_v1(&submission_id);
+    let Some(EchoOperationActionOutcomeV1::BoundedRead(result)) = outcome else {
+        panic!("a language failure is published as Failed, not the interim refusal: {outcome:?}");
+    };
+    let warp_core::EchoOperationBoundedReadArmV1::Failed {
+        observation: recorded,
+        coverage,
+        ..
+    } = result.arm()
+    else {
+        panic!("the arm is Failed (C016 Table 66 tag 6): {result:?}");
+    };
+    // The aperture holds the read's node, so no read is uncovered (C014 K4).
+    assert!(coverage.is_empty(), "{coverage:?}");
+    // An Attempt coordinate naming the unchanged parent (C016 N2 rule 3).
+    let Some(warp_core::EchoOperationActionCoordinateV1::Attempt(coordinate)) = result.coordinate()
+    else {
+        panic!("a unit with no commit gives an Attempt coordinate: {result:?}");
+    };
+    assert_eq!(coordinate.writer_head(), head_key);
+    assert_eq!(coordinate.parent_commit_id(), before.commit_id());
+    assert_eq!(coordinate.parent_frontier_tick(), before.worldline_tick());
+    assert_eq!(coordinate.member_index(), 0);
+    let recorded = recorded.clone();
+    assert_eq!(steps, 0, "no commit: the pass makes no step");
+    assert_eq!(
+        after.commit_id(),
+        before.commit_id(),
+        "the parent is unchanged"
+    );
+    assert_eq!(
+        after.worldline_tick(),
+        before.worldline_tick(),
+        "the frontier is unchanged"
+    );
+    assert_eq!(after.state_root(), before.state_root());
+    let observation = retained(owner, &submission_id);
+    let (length, digest, bytes) = vector(name);
+    assert_eq!(observation.charge(), 5, "one failed read is charged 5");
+    assert_eq!(observation.encode().len(), length);
+    assert_eq!(hex::encode(observation.encode()), hex::encode(bytes));
+    assert_eq!(hex::encode(observation.digest()), hex::encode(digest));
+    // The record carries the same canonical bytes the accessor serves.
+    assert_eq!(recorded, observation.encode());
+    submission_id
+}
+
+/// The missing slot: `a′` holds nothing, so the read fails `missing` and
+/// records `atom_absent(a′)`: vector T3, charge 5 (Table 15).
+#[test]
+fn missing_slot_publishes_failed_t3_without_commit() {
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_in_memory_runtime_wal()
+        .expect("the in-memory WAL opens");
+    install_package(&mut owner);
+    assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+}
+
+/// The wrong type: `a`'s node holds an atom of another type, so the read
+/// fails `wrong_type` and records `atom(a)`: vector T4, charge 5.
+#[test]
+fn wrong_type_publishes_failed_t4_without_commit() {
+    let (mut owner, head_key) = bare_host_typed(b"alpha", make_type_id("not-the-read-type"));
+    owner
+        .enable_in_memory_runtime_wal()
+        .expect("the in-memory WAL opens");
+    install_package(&mut owner);
+    assert_failed_without_commit(&mut owner, head_key, NODE, "T4");
+}
+
+/// A fresh writer host reopening the filesystem WAL recovers the identical
+/// outcomes and observations of both failures (C016 N4: the language
+/// results are re-derived at the frozen parent).
+#[test]
+fn reopened_host_recovers_identical_failed_outcomes() {
+    let wal_dir = super::TempWalDir::new();
+    let recorded = {
+        let (mut owner, head_key) = bare_host_typed(b"alpha", make_type_id("not-the-read-type"));
+        owner
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the filesystem WAL opens");
+        install_package(&mut owner);
+        let missing = assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+        let wrong_type = assert_failed_without_commit(&mut owner, head_key, NODE, "T4");
+        [missing, wrong_type].map(|submission_id| {
+            (
+                submission_id,
+                owner
+                    .echo_operation_action_outcome_v1(&submission_id)
+                    .cloned()
+                    .expect("published"),
+                retained(&owner, &submission_id),
+            )
+        })
+    };
+    let (reopened, _) = bare_host_typed(b"alpha", make_type_id("not-the-read-type"));
+    let mut reopened = reopened;
+    reopened
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("a fresh writer host activates against the WAL");
+    for (submission_id, outcome, observation) in recorded {
+        assert_eq!(
+            reopened.echo_operation_action_outcome_v1(&submission_id),
+            Some(&outcome)
+        );
+        let recovered = retained(&reopened, &submission_id);
+        assert_eq!(recovered.encode(), observation.encode());
+        assert_eq!(recovered.digest(), observation.digest());
+        assert_eq!(recovered.charge(), 5);
+    }
+}
+
+/// C016 N1 rule 6: recovery sets the global tick to the maximum over
+/// commits and attempts. Failures at pass ticks 1 and 2 on a fresh
+/// worldline, a reopen, one more pass, and a second reopen succeed.
+#[test]
+fn reopen_restores_the_global_tick_of_durable_attempts() {
+    let wal_dir = super::TempWalDir::new();
+    let open = |stored_type| {
+        let (mut owner, head_key) = bare_host_typed(b"alpha", stored_type);
+        owner
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the filesystem WAL opens");
+        (owner, head_key)
+    };
+    let wrong = || make_type_id("not-the-read-type");
+    {
+        let (mut owner, head_key) = open(wrong());
+        install_package(&mut owner);
+        assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+        assert_failed_without_commit(&mut owner, head_key, NODE, "T4");
+        assert_eq!(owner.runtime().global_tick().as_u64(), 2);
+    }
+    {
+        let (mut owner, head_key) = open(wrong());
+        assert_eq!(
+            owner.runtime().global_tick().as_u64(),
+            2,
+            "the reopened global tick is the last durable attempt's"
+        );
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head_key },
+            read_invocation_of(&owner, head_key, [0x0a; 32], b"alpha"),
+        )
+        .expect("public invocation decoding accepts the read");
+        owner
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("the read is durably submitted");
+        owner.tick_once().expect("the third pass runs");
+        assert_eq!(owner.runtime().global_tick().as_u64(), 3);
+    }
+    let _reopened = open(wrong());
+}
+
+/// C016 N4 rule 2, pending custody: activation over a runtime that holds a
+/// durably accepted Action with its retained ticket and its envelope in the
+/// inbox, and no terminal outcome, succeeds; the Action is re-admitted from
+/// its durable acceptance and settles once its head runs. Public admission cannot make a bounded read void (it refuses an
+/// under-delegated read first), so the pending Action here is one admitted
+/// to a dormant head: it holds its ticket in that head's inbox.
+#[cfg(feature = "host_test")]
+#[test]
+fn activation_accepts_a_pending_ticketed_action() {
+    let wal_dir = super::TempWalDir::new();
+    let (owner, head_key) = bare_host(b"alpha");
+    let dormant = WriterHeadKey {
+        worldline_id: head_key.worldline_id,
+        head_id: make_head_id("bounded-read-observation-dormant"),
+    };
+    let mut parts = owner.into_parts();
+    parts
+        .runtime_mut()
+        .register_writer_head(WriterHead::with_routing(
+            dormant,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            false,
+        ))
+        .expect("the second head registers");
+    let mut owner = TrustedRuntimeHost::from_parts(parts);
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: dormant },
+        read_invocation_of(&owner, dormant, NODE, b"alpha"),
+    )
+    .expect("public invocation decoding accepts the read");
+    let read = owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id;
+    let set = |owner: TrustedRuntimeHost, eligibility| {
+        let mut parts = owner.into_parts();
+        parts
+            .runtime_mut()
+            .set_head_eligibility(dormant, eligibility)
+            .expect("the head's eligibility changes");
+        TrustedRuntimeHost::from_parts(parts)
+    };
+    let mut owner = set(owner, warp_core::HeadEligibility::Dormant);
+    // The same pass commits a read on the running head, so the pass is
+    // durable (an unrecorded pass's global tick predates C016, N1 rule 6).
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        read_invocation(&owner, head_key, b"alpha"),
+    )
+    .expect("public invocation decoding accepts the read");
+    owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted");
+    assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+    assert!(owner.echo_operation_action_outcome_v1(&read).is_none());
+    assert!(owner
+        .echo_operation_action_admission_obstruction_v1(&read)
+        .is_none());
+    drop(owner.detach_runtime_wal_for_test());
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("pending custody activates");
+    let mut owner = set(owner, warp_core::HeadEligibility::Admitted);
+    owner.run_until_idle(8).expect("the head drains");
+    // Re-admitted on the reopened runtime, it is decided against the parent
+    // the running head's commit made: its claimed basis no longer holds, so
+    // it is refused stale (C016 Table 66 tag 5) in an attempt record.
+    let Some(EchoOperationActionOutcomeV1::BoundedRead(result)) =
+        owner.echo_operation_action_outcome_v1(&read)
+    else {
+        panic!("the re-admitted Action settles");
+    };
+    assert!(matches!(
+        result.arm(),
+        warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
+    ));
+}
+
+/// Activates a WAL over `owner`'s runtime as it stands: the runtime keeps
+/// its tickets and inbox, and activation must find custody for each.
+#[cfg(feature = "host_test")]
+fn reactivate(owner: &mut TrustedRuntimeHost, wal_dir: &super::TempWalDir) {
+    drop(owner.detach_runtime_wal_for_test());
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("activation finds custody for every ticket and inbox envelope");
+}
+
+/// C016 N4 rule 2, pending custody on the real path: a durably accepted
+/// read whose pass was void (an injected infrastructure interruption) keeps
+/// its ticket and its inbox envelope; activation accepts them and the read
+/// settles on a later pass.
+#[cfg(feature = "host_test")]
+#[test]
+fn activation_accepts_a_void_read_with_its_ticket() {
+    let wal_dir = super::TempWalDir::new();
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    // Two reads in one unit: the injected interruption voids one, and the
+    // other commits, so the pass is durable (an unrecorded pass's global
+    // tick predates C016, N1 rule 6).
+    let reads = [b"alpha".as_slice(), b"omega".as_slice()].map(|expected| {
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head_key },
+            read_invocation(&owner, head_key, expected),
+        )
+        .expect("public invocation decoding accepts the read");
+        owner
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("the read is durably submitted")
+            .submission_id
+    });
+    owner.inject_bounded_read_void_for_test();
+    assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+    let pending = reads
+        .into_iter()
+        .filter(|read| owner.echo_operation_action_outcome_v1(read).is_none())
+        .collect::<Vec<_>>();
+    let [void] = pending[..] else {
+        panic!("exactly one read is void: {pending:?}");
+    };
+    assert_eq!(
+        owner.runtime().ticketed_runtime_ingress_count(),
+        2,
+        "the void read keeps its ticket beside the committed read's"
+    );
+    reactivate(&mut owner, &wal_dir);
+    owner.run_until_idle(8).expect("the head drains");
+    // Re-admitted after the commit moved its parent, it is decided stale.
+    assert!(
+        owner.echo_operation_action_outcome_v1(&void).is_some(),
+        "the re-admitted read settles"
+    );
+}
+
+/// C016 N4 rule 2, terminal-by-attempt custody: a failed read's ticket has
+/// no receipt correlation; its validated attempt record is its custody.
+#[cfg(feature = "host_test")]
+#[test]
+fn activation_accepts_an_attempt_terminal_ticket() {
+    let wal_dir = super::TempWalDir::new();
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    let read = assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+    assert_eq!(owner.runtime().ticketed_runtime_ingress_count(), 1);
+    let before = owner.echo_operation_action_outcome_v1(&read).cloned();
+    reactivate(&mut owner, &wal_dir);
+    assert_eq!(
+        owner.echo_operation_action_outcome_v1(&read).cloned(),
+        before
+    );
 }

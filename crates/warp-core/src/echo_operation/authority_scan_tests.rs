@@ -227,7 +227,7 @@ fn authority_file_is_pinned_whole() {
             "impl BatchCommitAuthorization",
             "pub ( super ) struct DirectSeamCommitAuthorization",
             "impl DirectSeamCommitAuthorization",
-            "pub ( crate ) fn settle_action_batch_v1 ( candidates : Vec < SchedulerEchoOperationCandidateV1 > , writer_head : WriterHeadKey , state : & mut WorldlineState , journal : & mut crate : : tick_patch : : StateJournal , state_root_before : Hash , commit_global_tick : GlobalTick , policy_id : u32 , ) - > Result < EchoOperationActionBatchCommitMaterialV1 , EchoOperationCommitErrorV1 >",
+            "# [ expect ( clippy : : too_many_arguments , reason = \" \" ) ] pub ( crate ) fn settle_action_batch_v1 ( candidates : Vec < SchedulerEchoOperationCandidateV1 > , writer_head : WriterHeadKey , state : & mut WorldlineState , journal : & mut crate : : tick_patch : : StateJournal , state_root_before : Hash , commit_global_tick : GlobalTick , policy_id : u32 , unit_holds_bounded_read : bool , ) - > Result < EchoOperationActionBatchSettlementV1 , EchoOperationCommitErrorV1 >",
             "# [ cfg ( feature = \" \" ) ] pub ( crate ) fn commit_direct_seam_prepared_until_g6 ( _witness : crate : : trusted_runtime_host : : direct_seam : : DirectSeamWitness , prepared : & PreparedEchoOperationV1 , state : & mut WorldlineState , commit_global_tick : GlobalTick , ) - > Result < EchoOperationCommitMaterialV1 , EchoOperationCommitErrorV1 >",
             "# [ cfg ( test ) ] pub ( crate ) fn commit_prepared_for_test ( prepared : & PreparedEchoOperationV1 , state : & mut WorldlineState , commit_global_tick : GlobalTick , ) - > Result < EchoOperationCommitMaterialV1 , EchoOperationCommitErrorV1 >",
         ],
@@ -235,7 +235,7 @@ fn authority_file_is_pinned_whole() {
     );
     assert_eq!(
         pin(AUTHORITY_BYTES),
-        "124bee89e57bbce01f33744e0d10c90b40aa39a026e8d2ee603ecc51caa386c7",
+        "a36e147a0cecbc943ba1e162bfa25e4128db8a87c30e6b249da5c04e2fc044b1",
         "authority.rs changed"
     );
 }

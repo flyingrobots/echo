@@ -294,16 +294,32 @@ Not decided, for the owner: the serialized identity and precedence of a Core typ
 
 ## Coverage of atom dependencies
 
-Proposed; not ruled. The section [Coverage of a bounded read's atom dependencies](one-admission-path.md#coverage-of-a-bounded-reads-atom-dependencies-ruling-c014) of the design is the draft of ruling C014 of 2026-11-30, for flyingrobots/echo#1102, made under the owner's delegation of 2026-11-30, which includes K6. Neither Echo nor the oracle may claim conformance to K1 until the specification replaces P7 with the relation of K1.
+The section [Coverage of a bounded read's atom dependencies](one-admission-path.md#coverage-of-a-bounded-reads-atom-dependencies-ruling-c014) of the design is ruling C014 of 2026-11-30, for flyingrobots/echo#1102. Claude made it under the owner's delegation of 2026-11-30, which covers this decision including K6, after independent counsel (codex) reviewed it in three rounds, the first blind; counsel approved K1, K2, K4 and K5, and its round-3 findings on K3 and K6 are applied as counsel directed. The owner may overrule it. It amends rulings C006 and C007 where marked; it changes no adopted decision O1 to O14 and no ruling the owner made. Neither Echo nor the oracle may claim conformance to K1 until the specification replaces P7 with the relation of K1.
 
 - **K1:** A dependency $\mathsf{atom}(w, n, t)$ or $\mathsf{atom\_absent}(w, n, t)$ is covered exactly when the pair $(w, n)$, warp and node together, is a member of the candidate's atom-read declarations; slot keys, the root key included, cover only slots. This rule does not waive coverage, and it does not close the key-adapter work of O12.
-- **K2:** For this kind, the atom-read declarations are the `read_aperture` that admission accepted; no new field carries the declaration. It amends C006's statement that the aperture is not the coverage check.
-- **K3:** The decision tree restates C004, C006, C007, C009, O10 and SPEC Table 8, and adds only the atom part of coverage. Through the public path the v0 stale-basis witness shows stale rejection, no evaluation, and a fresh peer in the same Tick committing; because a bounded read reserves nothing and has no effect demand, it cannot show staleness before contention or before capacity, and no disposition alone shows that key derivation never ran.
-- **K4:** It corrects C007's two statements that the specification asks for no coverage of a failed observation: for atom dependencies, P7 requires the evidence beside `Failed` and its retention beside `Aborted`. Where the evidence is recorded is open; the non-commit record and observation record tasks decide it, and must establish whether it affects C010's format transition.
-- **K5:** It restates C003 and O11. Whether a Tick with several committed candidates is a commit without effects depends on every committed proposal in it.
-- **K6:** A bounded read's atom-read declarations are checked by coverage only; they are not keys that D3 reserves, and a bounded read holds no D3 reservation. Until the delegation of 2026-11-30, K6 was reserved for the owner.
+- **K2:** For this kind, the atom-read declarations are the `read_aperture` that admission accepted; no new field carries the declaration. This amends C006's statement that the aperture is not the coverage check.
+- **K3:** The decision tree restates C004, C006, C007, C009, O10 and SPEC Table 8, with two changes made by this ruling: the atom part of coverage (K1) and selection without reservation (K6). It applies to a candidate that admission accepted, and publication under C004 overrides every provisional disposition. The stale-basis witness is owed: it can show stale rejection, no evaluation, and a fresh peer committing; it cannot show staleness before contention or before capacity, and no disposition shows that key derivation was skipped.
+- **K4:** For atom dependencies of the typed-atom profile, SPEC rule P7 keeps `Failed` as the primary disposition, requires the uncovered atom dependencies to be recorded beside it, and requires them retained when a peer's violation leaves the candidate `Aborted`. This corrects C007's two statements that the specification asks for no coverage of a failed observation. Where the evidence is recorded is open; the non-commit record and observation record tasks decide it, and must establish whether it affects C010's format transition.
+- **K5:** This restates C003 and O11. Whether a Tick with several committed candidates is a commit without effects depends on every committed proposal in it.
+- **K6:** A bounded read's atom-read declarations are checked by coverage only; they are not keys that D3 reserves, and a bounded read holds no D3 reservation. Decided under the owner's delegation of 2026-11-30; before that delegation, K6 was reserved for the owner. This amends C007's precedence paragraph, its mixed-kinds paragraph and its `ReadOutsideAperture` entry; those are rulings Claude made under delegation. O3 still governs actual D3 keys.
 
 Not ruled: the arbitration between writers of different kinds in one unit (C007, owner item 6); the record that holds coverage evidence for `Failed` and `Aborted` candidates; the replacement of P7, which belongs to the specification.
+
+**The earlier text of each amended passage**, as it stood at Echo `66307c28`. The marked lines of the design are counted by this command, run from the repository root:
+
+```sh
+grep -c "Amended on 2026-11-30 by ruling C014" docs/architecture/one-admission-path.md
+```
+
+When this entry was written, it printed 6.
+
+- C006, "Invocation addressing, authority and receipt scope", aperture paragraph: "The aperture is access authority. It is neither the coverage check (actual accesses within declared keys, B6) nor the scheduling keys of O12. Typed keys added at G4 do not replace this field or its authorization."
+- C007, "Precedence", the `BoundedRead` paragraph, D3 clause: "key deferral (D3, before evaluation);"
+- C007, "Precedence", the `BoundedRead` paragraph, coverage clause: "a read or write outside its keys;"
+- C007, "Precedence", mixed kinds, last sentence: "This section does not settle how D3 key reservations of `BoundedRead` or `EffectProgram` candidates interact with the actual-footprint conflict check of `FixedOperation` candidates in the same batch, because `FixedOperation` candidates declare no keys."
+- C007, `ReadOutsideAperture`, stage sentence: "Stage: evaluation, after selection, so the candidate holds its D3 keys for the rest of the tick."
+- C007, "Coverage on failed observations", opening, last sentence: "This is a host validation Echo adds; the specification does not require it for a failed observation, and does not forbid it."
+- C007, "Coverage on failed observations", "Primary disposition", last two sentences: "The oracle's short-circuit is consistent with that precedence; it performs no coverage check on a failed observation because the specification asks for none. It does not contradict O2, which binds Echo's host."
 
 ## What changed in the Ambyte oracle
 

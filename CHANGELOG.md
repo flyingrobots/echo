@@ -7,12 +7,12 @@
 
 ### Added
 
-- Draft ruling C014 (#1102), proposed and not ruled, in
-  `docs/architecture/one-admission-path.md`: an atom dependency is covered
-  when its warp and node pair is in the candidate's atom-read declarations,
-  which for `compiler-produced-bounded-read/v1` are the admitted
-  `read_aperture`; the declarations reserve nothing under D3. Documentation
-  only; no code changes.
+- Ruling C014 (#1102) in `docs/architecture/one-admission-path.md`: an atom
+  dependency is covered when its warp and node pair is in the candidate's
+  atom-read declarations, which for `compiler-produced-bounded-read/v1` are
+  the admitted `read_aperture`; the declarations reserve nothing under D3. It
+  amends rulings C006 and C007 where marked. Documentation only; no code
+  changes.
 - Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
   `docs/architecture/one-admission-path.md`: a bounded-read package whose
   configuration declares `graphReads` must carry neither `semanticBound` nor

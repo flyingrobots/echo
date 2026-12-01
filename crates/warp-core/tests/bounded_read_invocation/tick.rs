@@ -48,9 +48,9 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
     ]))
     .unwrap();
     let mut value = decode_canonical_cbor_v1(&current_basis_invocation(owner, head_key)).unwrap();
-    // The application basis recovery derives for a bounded read: the
-    // domain hash of its canonical input (flyingrobots/echo#1047).
-    let basis_value = domain_hash(b"echo:operation-bounded-read-basis:v1\0", &input);
+    // The authored application-basis selection, `address.nodeId` (ruling
+    // C016 N10).
+    let basis_value = root.local_id.0;
     let Value::Map(fields) = field_mut(&mut value, "evaluation_basis") else {
         panic!("the basis is a map");
     };

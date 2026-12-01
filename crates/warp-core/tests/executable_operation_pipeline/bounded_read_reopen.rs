@@ -161,9 +161,9 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
     ]))
     .expect("the input encodes");
     let schema = profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1");
-    // The application basis recovery derives for a bounded read: the
-    // domain hash of its canonical input (flyingrobots/echo#1047).
-    let value = domain_hash(b"echo:operation-bounded-read-basis:v1\0", &input);
+    // The authored application-basis selection, `address.nodeId` (ruling
+    // C016 N10; tariff decision, "Invocation unpacking and basis selection").
+    let value = root.local_id.0;
     let basis = owner
         .echo_operation_evaluation_basis_v1(
             head_key,

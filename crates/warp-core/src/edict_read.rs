@@ -204,6 +204,19 @@ pub(crate) fn evaluate_with_access<A: NodeAtomAccess>(
     evaluate::run(&program, input, access)
 }
 
+/// The authored application basis a bounded-read invocation selects from
+/// its input: the package's basis expression, exactly 32 bytes (ruling C016
+/// N10). The read core selects the same value when it runs.
+pub(crate) fn select_application_basis(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+    input_bytes: &[u8],
+    limits: ReadLimits,
+) -> Result<[u8; 32], ReadError> {
+    let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
+    Ok(evaluate::selected_basis(&program, input)?)
+}
+
 fn prepare(
     package_bytes: &[u8],
     verified_package_digest: [u8; 32],

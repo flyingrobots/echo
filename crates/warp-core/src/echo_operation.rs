@@ -4429,6 +4429,11 @@ pub(crate) fn admit_action_invocation_for_v1(
             "invocation application-basis schema differs from installed package",
         ));
     }
+    if recorded_read {
+        if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+            check_bounded_read_application_basis_v1(installed, program, &invocation)?;
+        }
+    }
     Ok(build_admitted_invocation_v1(
         invocation,
         installed,
@@ -4545,10 +4550,8 @@ fn build_admitted_invocation_v1(
 }
 
 /// The application basis a durably admitted Action is checked against when
-/// its parent state is reconstructed. A bounded read's basis is derived from
-/// its canonical application input under the installed schema, as an effect
-/// program's is (`effect_input_basis`): the read itself is pinned by the
-/// exact evaluation basis, and no state-derived value exists for it. The
+/// its parent state is reconstructed. A bounded read's is its authored
+/// selection (`bounded_read_selected_basis_v1`, ruling C016 N10); the
 /// admission-time refusal of the kind stays in `current_application_basis`
 /// until flyingrobots/echo#1081.
 fn recorded_application_basis(
@@ -4556,35 +4559,74 @@ fn recorded_application_basis(
     invocation: &EchoOperationInvocation,
     state: &WorldlineState,
 ) -> Result<EchoOperationApplicationBasisV1, EchoOperationInvocationAdmissionError> {
-    if let EchoOperationProgram::BoundedRead(_) = installed.program {
-        return invocation
-            .application_input_bytes
-            .as_deref()
-            .map(|input| bounded_read_application_basis_v1(installed, input))
-            .ok_or_else(|| {
-                invocation_admission_error(
-                    EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
-                    "bounded-read application input is absent",
-                )
-            });
+    if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+        return bounded_read_selected_basis_v1(installed, program, invocation);
     }
     current_application_basis(installed, invocation, state)
 }
 
-/// A bounded read's application basis: the installed schema, and the
-/// domain hash of its canonical application input, as an effect program's
-/// input basis is formed (`effect_input_basis`), under the kind's own domain.
-pub(crate) fn bounded_read_application_basis_v1(
+/// The one application-basis selection of a bounded read (ruling C016 N10;
+/// tariff decision, "Invocation unpacking and basis selection"): the
+/// installed schema and the 32 bytes the package's authored basis
+/// expression selects from the canonical input (`address.nodeId` for the
+/// retained package). Admission and recovery both compare it with the
+/// frozen basis; the exact causal basis is a separate check.
+pub(crate) fn bounded_read_selected_basis_v1(
     installed: &InstalledEchoOperation,
-    input: &[u8],
-) -> EchoOperationApplicationBasisV1 {
-    EchoOperationApplicationBasisV1::new(
-        installed.application_basis_schema_identity,
-        domain_hash(BOUNDED_READ_BASIS_DOMAIN, input),
+    program: &EchoOperationBoundedReadProgramV1,
+    invocation: &EchoOperationInvocation,
+) -> Result<EchoOperationApplicationBasisV1, EchoOperationInvocationAdmissionError> {
+    let refused = |detail: &str| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
+            detail,
+        )
+    };
+    let input = invocation
+        .application_input_bytes
+        .as_deref()
+        .ok_or_else(|| refused("bounded-read application input is absent"))?;
+    let ceilings = program.ceilings();
+    let value = crate::edict_read::select_application_basis(
+        program.package_bytes(),
+        program.package_digest(),
+        input,
+        crate::edict_read::ReadLimits {
+            evaluation: crate::edict_pure::EvaluationLimits {
+                max_package_bytes: usize::MAX,
+                max_input_bytes: usize::MAX,
+                max_steps: ceilings.steps(),
+                max_allocated_bytes: ceilings.allocated_bytes(),
+                max_output_bytes: ceilings.output_bytes(),
+            },
+            max_reads: ceilings.reads(),
+            max_read_bytes: ceilings.read_bytes(),
+        },
     )
+    .map_err(|_| refused("bounded-read input selects no application basis"))?;
+    Ok(EchoOperationApplicationBasisV1::new(
+        installed.application_basis_schema_identity,
+        value,
+    ))
 }
 
-const BOUNDED_READ_BASIS_DOMAIN: &[u8] = b"echo:operation-bounded-read-basis:v1\0";
+/// The stale-basis check at selection: the selected basis must equal the
+/// invocation's frozen application basis.
+pub(crate) fn check_bounded_read_application_basis_v1(
+    installed: &InstalledEchoOperation,
+    program: &EchoOperationBoundedReadProgramV1,
+    invocation: &EchoOperationInvocation,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
+    if bounded_read_selected_basis_v1(installed, program, invocation)?
+        != invocation.evaluation_basis.application_basis
+    {
+        return Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
+            "selected application basis differs from the frozen basis",
+        ));
+    }
+    Ok(())
+}
 
 fn current_application_basis(
     installed: &InstalledEchoOperation,

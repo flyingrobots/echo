@@ -732,3 +732,89 @@ fn bounded_read_admission_seam_exists_only_under_host_test() {
         "#[cfg(not(any(test, feature = \"host_test\")))]\n            let admission_use = crate::echo_operation::ActionAdmissionUse::PublicRoute;"
     ));
 }
+
+/// The fixture's basis carrying the application basis `value` under the
+/// installed schema.
+fn basis_with_value(
+    installed: &InstalledEchoOperation,
+    state: &WorldlineState,
+    value: Hash,
+) -> EchoOperationEvaluationBasisV1 {
+    let fixture = basis(state);
+    EchoOperationEvaluationBasisV1::new(
+        fixture.writer_head(),
+        fixture.worldline_tick(),
+        None,
+        state.state_root(),
+        fixture.commit_id(),
+        EchoOperationApplicationBasisV1::new(installed.application_basis_schema_identity, value),
+    )
+}
+
+/// Ruling C016 N10 (counsel's witness): the application basis is the
+/// authored selection, `address.nodeId` for the retained package, so an
+/// input field outside the projection does not change it.
+#[test]
+fn basis_selection_ignores_unprojected_fields() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let one = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let two = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"other"),
+        vec![first],
+    );
+    let selected = |read: &AdmittedEchoOperationInvocation| {
+        recorded_application_basis(&installed, &read.invocation, &state).unwrap()
+    };
+    assert_eq!(selected(&one), selected(&two));
+    assert_eq!(selected(&one), on.application_basis());
+}
+
+/// Ruling C016 N10: a changed projected field against a fixed frozen basis
+/// is the stale-basis refusal at admission, and reopening a record of it
+/// gives the same verdict.
+#[test]
+fn changed_projected_field_is_refused_stale() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+    let first = key(&state, "first");
+    let second = key(&state, "second");
+    // Frozen at `first`, but the input now names `second`.
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(second, document(), b"hello"),
+        vec![second],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("the selected basis differs from the frozen one");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::BasisMismatch
+    );
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .ok(),
+        Some(false)
+    );
+}

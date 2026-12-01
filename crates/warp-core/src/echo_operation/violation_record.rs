@@ -41,6 +41,9 @@ const DOMAIN_PRIMITIVES: [u8; 3] = [3, 5, 12];
 /// the read's `READ_LOOKUP` and `READ_PER_BYTE` (`tariff_2`).
 const TARIFF_2_PRIMITIVES: [u8; 3] = [3, 5, 12];
 
+/// A violation's read does not re-admit under its grant.
+const READMIT_REFUSED: &str = "a violator's read does not re-admit under its grant";
+
 /// What recovery holds for one bounded-read member of an abort record.
 pub(crate) struct RecordedReadMember<'a> {
     pub(crate) installed: &'a InstalledEchoOperation,
@@ -70,6 +73,12 @@ impl RecordedReadMember<'_> {
     pub(crate) fn digest_is_the_invocations(&self) -> bool {
         EchoOperationInvocation::from_canonical_bytes(self.invocation_bytes)
             .is_ok_and(|invocation| invocation.authority_grant_identity == self.grant_digest)
+    }
+
+    /// The retained read re-admitted under the grant its invocation names, as
+    /// the writer admitted it before evaluation.
+    fn readmit(&self) -> Option<Box<AdmittedEchoOperationInvocation>> {
+        readmit_bounded_read_v1(self.installed, self.invocation_bytes, self.grants)
     }
 
     /// The read steps the retained plan takes on the retained input at the
@@ -103,6 +112,17 @@ pub(crate) fn validate_bounded_read_violation(
     member: &RecordedReadMember<'_>,
 ) -> Result<(), RecordError> {
     let program = member.program()?;
+    // The writer admits a read against its grant before it evaluates, so a
+    // violation is attested only for a read that re-admits under the grant
+    // its invocation names (C009 "Recovery"). A V8 digest that does not
+    // resolve is refused first, as its own failure.
+    if !matches!(
+        violation,
+        EchoOperationViolationV1::CapabilityNotGranted { .. }
+    ) && member.readmit().is_none()
+    {
+        return Err(RecordError(READMIT_REFUSED));
+    }
     match violation {
         EchoOperationViolationV1::CapabilityNotGranted { capability } => {
             if !member.digest_is_the_invocations() {
@@ -114,6 +134,9 @@ pub(crate) fn validate_bounded_read_violation(
                 .grants
                 .resolve(&member.grant_digest)
                 .ok_or(RecordError("V8: the member's grant does not resolve"))?;
+            if member.readmit().is_none() {
+                return Err(RecordError(READMIT_REFUSED));
+            }
             let first_missing = program
                 .required_capabilities()
                 .first_missing_from(grant.read_capabilities())

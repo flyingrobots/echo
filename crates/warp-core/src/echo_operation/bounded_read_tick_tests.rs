@@ -1234,21 +1234,29 @@ impl admitted_evaluator::EvaluationCall for OverDeliveringCall<'_> {
     }
 }
 
-/// The observation bytes an evaluated read carries: the evaluation of a read
-/// that would commit, or the terminal arm of one that failed.
-fn observation_of(preparation: &EchoOperationPreparationV1) -> Vec<u8> {
-    match preparation {
-        EchoOperationPreparationV1::Prepared(prepared) => prepared
-            .bounded_read_evaluation()
-            .and_then(|evaluation| evaluation.observation().ok())
-            .expect("an evaluated read")
-            .encode(),
-        EchoOperationPreparationV1::BoundedRead(prepared) => match &prepared.arm {
-            EchoOperationBoundedReadArmV1::Failed { observation, .. } => observation.clone(),
-            other => panic!("not a failed read: {other:?}"),
-        },
-        other => panic!("not an evaluated read: {other:?}"),
-    }
+/// The observation of a read that would have committed: `Prepared`, and
+/// nothing else.
+fn prepared_observation(preparation: &EchoOperationPreparationV1) -> Vec<u8> {
+    let EchoOperationPreparationV1::Prepared(prepared) = preparation else {
+        panic!("the peer would have committed: {preparation:?}");
+    };
+    prepared
+        .bounded_read_evaluation()
+        .and_then(|evaluation| evaluation.observation().ok())
+        .expect("an evaluated read")
+        .encode()
+}
+
+/// The observation of a language-failed read: `BoundedRead` with `Failed`,
+/// and nothing else.
+fn failed_observation(preparation: &EchoOperationPreparationV1) -> Vec<u8> {
+    let EchoOperationPreparationV1::BoundedRead(prepared) = preparation else {
+        panic!("the peer failed: {preparation:?}");
+    };
+    let EchoOperationBoundedReadArmV1::Failed { observation, .. } = &prepared.arm else {
+        panic!("the peer failed its read: {:?}", prepared.arm);
+    };
+    observation.clone()
 }
 
 /// C016 N9 (O10 witness) and Table 67, at settlement: a genuine
@@ -1314,8 +1322,8 @@ fn over_delivering_adapter_aborts_the_unit() {
             vec![second],
         );
         let succeeds = prepare(&installed, &succeeding, &state, on);
-        let expected_failed = observation_of(&failed);
-        let expected_succeeds = observation_of(&succeeds);
+        let expected_failed = failed_observation(&failed);
+        let expected_succeeds = prepared_observation(&succeeds);
 
         let mut members = vec![
             (failing, failed, "failed"),
@@ -1415,7 +1423,7 @@ fn every_violator_is_refused() {
     let reads = [lacking(first), lacking(second)];
     let peer = hello_read(&installed, &state, on);
     let peer_preparation = prepare(&installed, &peer, &state, on);
-    let expected_observation = observation_of(&peer_preparation);
+    let expected_observation = prepared_observation(&peer_preparation);
     let mut candidates = reads
         .iter()
         .zip(0_u8..)

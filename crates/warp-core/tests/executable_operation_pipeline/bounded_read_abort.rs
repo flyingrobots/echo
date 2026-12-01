@@ -620,3 +620,79 @@ fn a_fixed_member_records_no_tag_zero_cause() {
         );
     }
 }
+
+/// C016 N1 rule 7: an abort's parent is the commit current at its position,
+/// and the direct seam is a commit too. A fixed commit through the direct
+/// seam, then an abort at that commit, validates, and the host reopens.
+#[test]
+fn an_abort_at_a_direct_commit_reopens() {
+    let wal_dir = super::TempWalDir::new();
+    let (mut owner, head_key) = bare_host(b"hello");
+    owner
+        .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+            wal_dir.path(),
+        ))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    let fixed = install_fixed_on_root(&mut owner);
+    let without = grant_without_capability();
+    let policy = EchoOperationInvocationAdmissionPolicy::new(
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        without.identity(),
+        EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    );
+    let direct = fixed_invocation(&owner, &fixed, head_key, without.identity(), b"hello");
+    let admitted = owner
+        .admit_echo_operation_invocation(&policy, &direct)
+        .expect("the direct route admits the fixed operation");
+    let warp_core::EchoOperationPreparationV1::Prepared(prepared) =
+        owner.prepare_echo_operation_v1(admitted)
+    else {
+        panic!("the fixed operation prepares");
+    };
+    owner
+        .commit_prepared_echo_operation_v1(prepared)
+        .expect("the direct seam commits");
+    let committed = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .unwrap();
+
+    install_grant(&mut owner, &without);
+    let violator = naming(&read_root_invocation(&owner, head_key), without.identity());
+    let violator = submit(&mut owner, head_key, violator);
+    assert!(owner.tick_once().expect("the abort pass runs").is_empty());
+    let Some(EchoOperationActionOutcomeV1::Violated(result)) =
+        owner.echo_operation_action_outcome_v1(&violator)
+    else {
+        panic!("a violation");
+    };
+    assert_eq!(
+        result.coordinate().parent_commit_id(),
+        committed.commit_id()
+    );
+    owner
+        .runtime_wal()
+        .unwrap()
+        .recover_read_only()
+        .unwrap()
+        .validate_action_attempts_for_test(&owner)
+        .expect("the abort's parent is the direct commit");
+    drop(owner);
+
+    let (mut reopened, head_key) = bare_host(b"hello");
+    reopened
+        .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+            wal_dir.path(),
+        ))
+        .expect("a fresh writer host activates against the abort at the direct commit");
+    assert!(matches!(
+        reopened.echo_operation_action_outcome_v1(&violator),
+        Some(EchoOperationActionOutcomeV1::Violated(_))
+    ));
+    assert_eq!(
+        reopened
+            .echo_operation_evaluation_basis_v1(head_key, application_basis())
+            .unwrap(),
+        committed
+    );
+}

@@ -573,7 +573,8 @@ pub struct TrustedRuntimeWalRecovery {
     /// The transaction ordinal of each submission's durable acceptance.
     submission_positions: BTreeMap<Hash, usize>,
     /// The ordinal and coordinate of every scheduler commit, in log order,
-    /// so an attempt's parent is resolved at its position (C016 N1 rule 7).
+    /// so an attempt's parent is resolved at its position (C016 N1 rule 7); a
+    /// direct-seam commit is one too.
     scheduler_commit_positions: Vec<(
         usize,
         crate::WorldlineId,
@@ -625,6 +626,23 @@ fn recover_action_attempts(
     let mut attempts = Vec::new();
     let mut commits = Vec::new();
     for (position, transaction) in report.transactions.iter().enumerate() {
+        // A direct-seam commit advances the frontier too: it is the parent
+        // of any attempt after it (C016 N1 rule 7).
+        if transaction.commit.transaction_kind == WalTransactionKind::ExecutableOperationTick {
+            let (_, state_delta, _) = operation_tick_records_from_transaction(transaction)?;
+            let entry = state_delta.provenance_entry();
+            commits.push((
+                position,
+                entry.worldline_id,
+                entry
+                    .worldline_tick
+                    .checked_add(1)
+                    .ok_or(RetainedProvenanceError::Inconsistent("worldline tick"))?,
+                entry.expected.commit_hash,
+                entry.commit_global_tick,
+            ));
+            continue;
+        }
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
             continue;
         }

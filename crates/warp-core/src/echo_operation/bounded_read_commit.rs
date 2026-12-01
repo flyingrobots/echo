@@ -238,8 +238,8 @@ fn completed_run_violation(
             crate::edict_pure::EvaluationError::InvalidArtifact,
         ));
     };
-    let charge = match evaluation.observation() {
-        Ok(observation) => observation.charge(),
+    let charge = match evaluation.observation_charge() {
+        Ok(charge) => charge,
         Err(ObservationUnavailable::ChargeUnavailable) => {
             return Some(BoundedReadViolation::ChargeOverflow)
         }

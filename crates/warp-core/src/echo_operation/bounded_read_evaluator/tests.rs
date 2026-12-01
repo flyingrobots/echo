@@ -21,6 +21,7 @@ use super::super::admitted_evaluator::{
     InfrastructureFault, InvariantDiagnostic, ProgramResult,
 };
 use super::super::*;
+use super::ObservationUnavailable;
 use super::{
     AtomStore, BoundedReadEvaluation, BoundedReadEvaluator, BoundedReadObstruction,
     BoundedReadOutcome, BoundedReadViolation, InternalCounters, OperationalLimit, ReadDependency,
@@ -1427,4 +1428,49 @@ fn host_allocation_failure_prepares_an_infrastructure_void() {
         preparation,
         EchoOperationPreparationV1::Void(EchoOperationVoidCauseV1::Infrastructure)
     ));
+}
+
+/// The charge the disposition compares with `U` is the observation's, with
+/// the same precedence among the shape, the charge and the outcome, without
+/// building the observation.
+#[test]
+fn observation_charge_agrees_with_the_observation() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let runs = [
+        complete(read(&state, first, document(), b"hello", None)),
+        complete(read(&state, first, document(), b"world", None)),
+        complete(read(
+            &state,
+            first,
+            crate::make_type_id("other"),
+            b"hello",
+            None,
+        )),
+        complete(read(
+            &state,
+            key(&state, "absent"),
+            document(),
+            b"hello",
+            None,
+        )),
+    ];
+    for run in &runs {
+        assert_eq!(
+            run.observation().map(|observation| observation.charge()),
+            run.observation_charge()
+        );
+    }
+    let mut unobservable = runs[0].clone();
+    unobservable.outcome = BoundedReadOutcome::Value(vec![0x01]);
+    assert_eq!(
+        unobservable.observation_charge(),
+        Err(ObservationUnavailable::OutputNotBytes)
+    );
+    assert_eq!(
+        unobservable
+            .observation()
+            .map(|observation| observation.charge()),
+        Err(ObservationUnavailable::OutputNotBytes)
+    );
 }

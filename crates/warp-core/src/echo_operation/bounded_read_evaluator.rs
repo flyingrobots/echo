@@ -234,6 +234,46 @@ impl BoundedReadEvaluation {
         tariff_2::IDENTIFIER
     }
 
+    /// The charge of [`Self::observation`], with the same errors in the same
+    /// order, without building it: a disposal only compares the charge with
+    /// the admitted bound. A read's output is a canonical byte string, so its
+    /// type check is the major type.
+    pub(crate) fn observation_charge(&self) -> Result<u64, ObservationUnavailable> {
+        if self.requirements.iter().any(|r| !r.one_comparison) {
+            return Err(ObservationUnavailable::RequirementNotOneComparison);
+        }
+        let charge = self
+            .semantic_charge()
+            .ok_or(ObservationUnavailable::ChargeUnavailable)?;
+        match &self.outcome {
+            // The output is a canonical byte string (major type 2).
+            BoundedReadOutcome::Value(output) => {
+                if !matches!(output.first(), Some(0x40..=0x5f)) {
+                    return Err(ObservationUnavailable::OutputNotBytes);
+                }
+            }
+            BoundedReadOutcome::Failed(failure) => {
+                self.failing_site(failure)
+                    .ok_or(ObservationUnavailable::NoFailingEvent)?;
+            }
+        }
+        Ok(charge)
+    }
+
+    /// The plan site of a run's failing event, if it has one.
+    fn failing_site(&self, failure: &ReadFailure) -> Option<u64> {
+        match failure {
+            ReadFailure::Guard { .. } => self
+                .requirements
+                .last()
+                .filter(|r| !r.held)
+                .map(|r| r.guard_site),
+            // The run stops at its first failure, so the failing event is
+            // the last read recorded.
+            _ => self.reads.last().map(|read| read.site),
+        }
+    }
+
     /// The Ambyte observation of this complete run with semantic charge
     /// [`Self::semantic_charge`] (spec Section 4.1 with TA-Obs). The authored coordinate and
     /// Echo's runtime failure tag are host evidence and do not enter it.

@@ -32,6 +32,9 @@ use std::collections::BTreeMap;
 /// C008 Table 54: `(5 + 1 x 1,048,576) + 2 + 1`.
 const U: u64 = 1_048_584;
 
+/// A grant identity the log never recorded.
+const UNKNOWN: Hash = [0x5a; 32];
+
 /// Everything recovery holds for one read of `first` expecting `hello`.
 struct Fixture {
     installed: InstalledEchoOperation,
@@ -39,6 +42,11 @@ struct Fixture {
     invocation_bytes: Vec<u8>,
     /// The same read, naming the grant without the capability.
     naming_lacking: Vec<u8>,
+    /// The same read, naming a grant the log never held.
+    naming_unknown: Vec<u8>,
+    /// The same read, naming a grant that authorizes another node.
+    naming_narrow: Vec<u8>,
+    narrow: Hash,
     basis: EchoOperationEvaluationBasisV1,
     first: NodeKey,
     second: NodeKey,
@@ -83,8 +91,28 @@ fn fixture(stored: &[u8], expected: &[u8]) -> Fixture {
     let grants = BTreeMap::from([(held, (0, holding)), (lacking, (0, without))]);
     let mut naming_lacking = read.invocation.clone();
     naming_lacking.authority_grant_identity = lacking;
+    let mut naming_unknown = read.invocation.clone();
+    naming_unknown.authority_grant_identity = UNKNOWN;
+    // A grant with no capability that authorizes the other node only, so
+    // admission refuses the read's aperture (`first`).
+    let narrow_grant = EchoBoundedReadGrantV1::new(
+        vec![],
+        vec![EchoBoundedReadAuthorizationV1::Nodes {
+            worldline_id: worldline,
+            nodes: vec![key(&state, "second")],
+        }],
+    )
+    .unwrap();
+    let narrow = narrow_grant.identity();
+    let mut naming_narrow = read.invocation.clone();
+    naming_narrow.authority_grant_identity = narrow;
+    let mut grants = grants;
+    grants.insert(narrow, (0, narrow_grant));
     Fixture {
         naming_lacking: naming_lacking.to_canonical_bytes().unwrap(),
+        naming_unknown: naming_unknown.to_canonical_bytes().unwrap(),
+        naming_narrow: naming_narrow.to_canonical_bytes().unwrap(),
+        narrow,
         invocation_bytes: read.invocation.to_canonical_bytes().unwrap(),
         basis: read.invocation.evaluation_basis,
         second: key(&state, "second"),
@@ -104,6 +132,10 @@ impl Fixture {
             // A record names the grant its invocation named.
             invocation_bytes: if grant_digest == self.lacking {
                 &self.naming_lacking
+            } else if grant_digest == UNKNOWN {
+                &self.naming_unknown
+            } else if grant_digest == self.narrow {
+                &self.naming_narrow
             } else {
                 &self.invocation_bytes
             },
@@ -180,11 +212,13 @@ fn v8_capability_is_the_first_the_grant_lacks() {
         &fixture.member(fixture.lacking, 0)
     ))
     .starts_with("V8"));
-    assert!(refusal(validate_bounded_read_violation(
-        &missing,
-        &fixture.member([0x5a; 32], 1)
-    ))
-    .starts_with("V8"));
+    assert_eq!(
+        refusal(validate_bounded_read_violation(
+            &missing,
+            &fixture.member(UNKNOWN, 1)
+        )),
+        "V8: the member's grant does not resolve"
+    );
 }
 
 /// V10: site, address and maximum are one read step of the retained plan,
@@ -286,5 +320,32 @@ fn pending_observation_is_the_re_derivation() {
     assert_eq!(
         refusal(validate_pending_observation(&changed, coverage, &member)),
         "a pending observation differs from its re-derivation"
+    );
+}
+
+/// The writer re-admits a read against its grant before evaluation, so a
+/// read whose declared address the grant does not authorize is refused at
+/// admission and can never be recorded as a violation. Recovery re-admits
+/// the retained read under the grant it names before it accepts any
+/// violation (V8; C009 "Recovery").
+#[test]
+fn a_violation_for_a_read_outside_the_grants_aperture_is_refused() {
+    let fixture = fixture(b"hello", b"hello");
+    let missing = EchoOperationViolationV1::CapabilityNotGranted {
+        capability: EchoOperationViolationCapabilityV1::ReadAtoms,
+    };
+    let narrow = fixture.member(fixture.narrow, 1);
+    assert_eq!(
+        refusal(validate_bounded_read_violation(&missing, &narrow)),
+        "a violator's read does not re-admit under its grant"
+    );
+    // The same refusal for a class that never touched the grant.
+    let exceeds = EchoOperationViolationV1::ChargeExceedsBound {
+        charge: U + 1,
+        bound: U,
+    };
+    assert_eq!(
+        refusal(validate_bounded_read_violation(&exceeds, &narrow)),
+        "a violator's read does not re-admit under its grant"
     );
 }

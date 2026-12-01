@@ -142,14 +142,6 @@ fn decode_inner(
     require_text(&target, "kind", "orderedTargetIrArtifact")?;
     require_text(&projection, "schema", "edict.result-projection/v1")?;
     let graph = graph_reads(&configuration, text_field(&core, "coordinate")?)?;
-    // Ruling C015 rule 4, steps 2 and 3, before the program's validity
-    // (step 4). Without a single named intent there is no field to check;
-    // validity refuses such a program below.
-    let carried = match field(field(&target, "intents")?, text_field(&program, "intent")?) {
-        Ok(intent) => super::bound::structure(&package, intent, graph.is_some())
-            .map_err(PackageRefusal::Bound)?,
-        Err(_) => None,
-    };
     envelope(&package, graph.is_some())?;
     require_text(
         &configuration,
@@ -157,6 +149,14 @@ fn decode_inner(
         "echo.operation-lowering-configuration/v1",
     )?;
     require_text(&configuration, "programKind", KIND)?;
+    // Ruling C015 rule 4, steps 2 and 3, after the envelope and kind (step 1) and before the program's validity
+    // (step 4). Without a single named intent there is no field to check;
+    // validity refuses such a program below.
+    let carried = match field(field(&target, "intents")?, text_field(&program, "intent")?) {
+        Ok(intent) => super::bound::structure(&package, intent, graph.is_some())
+            .map_err(PackageRefusal::Bound)?,
+        Err(_) => None,
+    };
     let reads = number(field(&configuration, "maxReads")?)?;
     let read_bytes = number(field(&configuration, "maxReadBytes")?)?;
     if !(1..=65_536).contains(&reads) || !(1..=67_108_864).contains(&read_bytes) {

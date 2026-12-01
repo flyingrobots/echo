@@ -375,3 +375,30 @@ fn rule_11_semantic_bound_under_echo_dpo_2() {
         .iter()
         .any(|d| d.code.starts_with("echo.provider.semantic-bound")));
 }
+
+/// C015 rule 4 step 1 precedes step 3: a Core whose `apiVersion` is wrong
+/// together with a malformed embedded field gives the Core refusal, the same
+/// as the Core fault alone.
+#[test]
+fn core_fault_precedes_a_malformed_embedded_field() {
+    let with_core_fault = |bound: Option<Value>| {
+        let mut request = fixture();
+        set_bound(&mut request, bound);
+        let mut core = decode(&request.core.artifact.bytes).expect("Core");
+        mutate(&mut core, "apiVersion", |value| {
+            *value = Value::Text("edict.core/v0".to_owned());
+        });
+        request.core = super::bound(
+            "jedit.text.replace_range@1",
+            "edict.core.module/v1",
+            encode(&core).expect("Core"),
+        );
+        refused(request)
+    };
+    let control = with_core_fault(Some(supported(RETAINED_U)));
+    assert_eq!(with_core_fault(Some(Value::Null)), control);
+    assert!(!control
+        .diagnostics
+        .iter()
+        .any(|d| d.code.starts_with("echo.provider.semantic-bound")));
+}

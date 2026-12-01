@@ -463,3 +463,18 @@ fn out_of_range_maximum_with_one_field_is_missing_first() {
         "semantic_bound",
     );
 }
+
+/// C015 rule 4 step 1 precedes steps 2 and 3 (Table 56e's combined-fault
+/// rule): a wrong outer `package_kind` together with a malformed top-level
+/// `semantic_bound` gives the envelope outcome, the audit's `rejected`
+/// report, not the bound-field refusal.
+#[test]
+fn envelope_kind_fault_precedes_a_malformed_bound_field() {
+    let mut verification = inside(Some(supported(RETAINED_U)), Some(Value::Null));
+    change_package(&mut verification, |package| {
+        mutate(package, "package_kind", |kind| {
+            *kind = Value::Text("compiler-produced-bounded-pure/v1".to_owned());
+        });
+    });
+    assert_relation_rejected(verification);
+}

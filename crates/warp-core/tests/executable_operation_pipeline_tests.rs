@@ -8893,4 +8893,33 @@ mod standalone_bound {
             );
         }
     }
+
+    /// C015 rule 4 step 1 precedes steps 2 and 3: a wrong outer
+    /// `package_kind` with a malformed top-level field gives the same
+    /// envelope refusal as the kind fault alone.
+    #[test]
+    fn envelope_kind_fault_precedes_a_malformed_bound_field() {
+        let with_kind = |top_level: V| {
+            let (bytes, _) = inside(Variant {
+                embedded: Some(supported(RETAINED_U)),
+                top_level: Some(top_level),
+                ..Variant::default()
+            });
+            let mut package = decode_canonical_cbor_v1(&bytes).expect("package");
+            *entry(&mut package, "package_kind") =
+                V::Text("compiler-produced-bounded-pure/v1".to_owned());
+            let pin = digest("echo.operation-package/v1", &package).expect("pin");
+            (encode_canonical_cbor_v1(&package).expect("bytes"), pin)
+        };
+        let control = at_each_entry(&with_kind(supported(RETAINED_U)));
+        assert!(
+            control.iter().all(|result| matches!(
+                result,
+                Err(EffectFrameError::BoundedRead(ReadError::Evaluation(error)))
+                    if *error != EvaluationError::InvalidArtifact
+            )),
+            "{control:?}"
+        );
+        assert_eq!(at_each_entry(&with_kind(V::Null)), control);
+    }
 }

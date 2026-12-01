@@ -470,3 +470,22 @@ fn row_17_and_18_read_maximum_out_of_range_is_unsupported_program() {
         }
     }
 }
+
+/// C015 rule 4 step 1 precedes step 3: a wrong outer `package_kind` with a
+/// malformed top-level field is `UnsupportedProgram`, the kind refusal.
+#[test]
+fn envelope_kind_fault_precedes_a_malformed_bound_field() {
+    let kind = |package: &mut Value| {
+        set(package, "semantic_bound", Some(Value::Null));
+        *entry(package, "package_kind") =
+            Value::Text("compiler-produced-bounded-pure/v1".to_owned());
+    };
+    let bytes = repin(
+        &fixture_bytes(),
+        &Edit {
+            package: Some(&kind),
+            ..NONE
+        },
+    );
+    assert_eq!(refused(&bytes), K::UnsupportedProgram);
+}

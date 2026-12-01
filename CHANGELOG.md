@@ -7,16 +7,21 @@
 
 ### Added
 
-- Ruling C015 (#1106), under the owner's delegation after two rounds of counsel, in
-  `docs/architecture/one-admission-path.md`: a bounded-read package carries
-  the bound `U` exactly when its program is inside the domain of ruling
-  C008. A program outside it (source functions, folds, lists, several reads)
-  carries no bound, keeps the ten-field envelope, and still builds, lowers,
-  verifies and runs in the standalone evaluator and the effect-frame read;
-  installation refuses it. Every acceptance boundary decides membership on
-  its own and refuses a package inside the domain without its bound. Amends
-  C006, C008 and C012; restates two sentences of the owner's amendment A1
-  without changing its decision. Documentation only; no code changes.
+- Ruling C015 (#1106), under the owner's delegation after two rounds of
+  counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
+  bounded-read format replacement (#1052) and the compiler's emission: a
+  bounded-read package must carry the bound `U` exactly when its program is
+  inside ruling C008's domain; a program outside it (source functions,
+  folds, lists, several reads) must carry no bound, keep the ten-field
+  envelope, and still build, lower, verify and run in the standalone
+  evaluator and the effect-frame read; installation must refuse it. Every
+  acceptance boundary must decide membership itself, in one stated order. A
+  read maximum outside `1..=67,108,864` is invalid, not outside the domain.
+  The compiler pinned today still refuses an outside-domain build under a
+  bounded-read configuration; the replacement pins the compiler commit that
+  omits the bound. Amends C006, C008 and C012; restates two sentences of the
+  owner's amendment A1 without changing its decision. Documentation only;
+  no code changes.
 - Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
   `docs/architecture/one-admission-path.md`: a bounded-read package whose
   configuration declares `graphReads` must carry neither `semanticBound` nor

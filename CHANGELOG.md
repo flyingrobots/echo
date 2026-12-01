@@ -7,6 +7,180 @@
 
 ### Added
 
+- Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
+  `docs/architecture/one-admission-path.md`: a bounded-read package whose
+  configuration declares `graphReads` must carry neither `semanticBound` nor
+  `semantic_bound`. The lowerer must refuse the intent field; the verifier,
+  the standalone decoder and installation must refuse the package field and
+  the embedded intent field. The published schema, which cannot see the
+  configuration, makes the package field optional. This amends rulings C006,
+  C008, C010 and the graph-read case of C012. Echo's required check may pin
+  a compiler commit reachable only from the compiler's
+  `design/ambyte-language` branch (amending C010). Documentation only; no
+  code changes.
+- Echo's one calculation of the bound `U` of ruling C008, in the new crate
+  `echo-edict-semantic-bound`: `bounded_read_semantic_bound` takes a
+  bounded-read target IR intent, the lowering configuration and the pinned
+  Core artifact. Under ruling C013 (V2, a clarification of C008 recorded
+  with it), it prices a read only for an unqualified type name defined once,
+  or a qualified name external to the Core, whose record is exactly
+  `{ kind: "Bytes", max }`; inline structural read types and an explicit
+  minimum are refused. It returns `U` under `ambyte-tariff/2` or a
+  typed refusal:
+  `UnsupportedTariff` before the domain check, then `UnsupportedConstruct` for
+  an input outside D1 to D8 (including a map it reads with keys equal in
+  canonical bytes; values it does not read, the carried bound included, are
+  opaque), then `Overflow` where the checked `u64` sum fails. `BoundAgreement`
+  gives the result class two implementations must agree on. The intent may
+  carry `semanticBound` or not; it is never read (#1075). The crate depends
+  only on `echo-edict-canonical`; nothing calls it and no provider component
+  links it yet. Adding the crate changes the workspace `Cargo.toml` and
+  `Cargo.lock`, which the provider package's source bundle binds, so the
+  package assets need the documented source-bound provider publication
+  refresh before this merges.
+- Ruling C011 (#1094), a clarification of C006 rule 1 in
+  `docs/architecture/one-admission-path.md`: it requires every entry point
+  that runs a `compiler-produced-bounded-read/v1` program, the standalone
+  evaluator and the effect-frame read included, to apply the kind's one
+  meter, which #1079 implements. That meter must charge no step per byte at
+  node-atom or graph read delivery; at bytes equality the per-byte charge is
+  removed only for operand forms shown to allocate the operand's length and
+  retained otherwise. Today both entry points still use the shared meter and
+  take these charges. Documentation only; no code changes.
+- Ruling C010 (#1076): the merge order and interim pins for the
+  `semantic_bound` format replacement, as the section "Format transition: merge
+  order and interim pins" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record. The compiler's emission merges first, then
+  Echo's replacement pins that commit once it is on the compiler's `main`,
+  then the compiler adopts Echo's package. It clarifies C008's description of
+  where the target IR schema text originates. Documentation only.
+- Package admission installs the bounded-read program kind
+  `compiler-produced-bounded-read/v1` as `EchoOperationProgram::BoundedRead`
+  (#1045; ruling C006). The retained compiler package installs unchanged.
+  Admission dispatches on `package_kind`, refuses any other `package_kind`
+  and `graphReads` as `UnsupportedProgram`, maps the read decoder's errors as
+  C006 Table 30 gives, and accepts the target identity only when the new
+  `EchoOperationBoundedReadHostPolicyV1` on `EchoOperationAdmissionPolicy`
+  names it. The installed program keeps five ceilings, each the minimum of the
+  host's and the package's, with the output ceiling also capped by the result
+  projection. No invocation of the kind is decoded yet: it is refused as
+  `MalformedInvocation`, and nothing new commits. After the pin hash and the
+  shared outer canonical decode, which every package kind incurs, the read
+  arm checks `package_kind` and then its 16 MiB package-byte ceiling before
+  its additional digesting, decoding and copies. The installed delegated budget is projected from the effective
+  (host-lowered) ceilings, and the admission contract check runs on it; the
+  package keeps its declared values and exact bytes, and a bounded-read
+  package whose fields differ from its exact bytes refuses to serialize.
+  Package admission refuses a policy whose maximum allows no step
+  (`BudgetExceedsPolicy`), as recovery's policy decoder does. Before it
+  issues a token, admission retains the installation it would produce and
+  runs recovery on it, refusing as `ArtifactInvalid` if recovery would fail;
+  an admitted installation therefore recovers under the same code, at about
+  twice the cost of admission. A bounded-read host policy names at most
+  `MAX_SUPPORTED_TARGET_PROFILES` (256) target identities; its constructor
+  and decoder refuse more. Ruling C006's error-mapping table is amended to the
+  mapping every package kind shares: the outer decoder's `NonCanonical`
+  category (a value that does not reproduce its bytes, such as a non-minimal
+  length) is `NonCanonical`, and every other outer decoder category,
+  including truncation, indefinite lengths, duplicate keys and resource
+  limits, is `MalformedCanonicalBytes`.
+- Ruling C009 (#1077): how a bounded read's grant represents the read
+  capability and an authorized read aperture, as the section "The bounded-read
+  grant: read capability and authorized aperture" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record. A canonical grant document, whose identity is the
+  invocation's `authority_grant_identity`, carries a closed capability list
+  (`ReadAtoms`) and per-worldline authorizations (explicit node keys or an
+  explicit whole worldline); policy and grant are installed together; a host
+  without a matching grant leaves bounded reads pending; admitted records
+  retain the grant bytes for recovery. It records that the Ambyte
+  specification does not yet state the typed read's capability rule
+  (flyingrobots/amblicit#382) and corrects C006's description of its source.
+  Documentation only.
+- Ruling C008 (#1051): how the bound `U` of a typed read is computed and
+  carried, as the section "The bound `U`: computation and carriage" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record. The compiler, lowerer, verifier and
+  installation each compute `U` under `ambyte-tariff/2` over a closed domain
+  with checked `u64` arithmetic; the target IR field `semanticBound` and the
+  package field `semantic_bound` carry it; `U` = 1,048,584 for the retained
+  program; each disagreement has a named refusal; a declared ceiling is never
+  `U`. C005's description is corrected without changing that ruling.
+  Documentation only.
+- The contract for the installable bounded-read program variant (O6, #1039;
+  ruling C006), as the section "Bounded-read program variant" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record: the variant `BoundedRead` with kind string
+  `compiler-produced-bounded-read/v1` over the existing read package arm, its
+  installation rules and ceilings, invocation addressing by an authorized read
+  aperture with a synthetic receipt scope and no node anchor, the read
+  capability check, the `ambyte-tariff/2` outcomes for missing, wrong-type and
+  oversized atoms, the internal-limit rule that refuses admission until its
+  requirement is proved, and package decode vectors derived from the retained
+  fixture. Documentation only.
+- The contract for the Ambyte profile's scalar semantic budget `B` (O7,
+  #1040; ruling C005), as a section of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  and in the decision record: the `semantic_budget` invocation field, checked
+  `U ≤ B` admission and its refusals, the classification of charge
+  violations, admission refusals and interrupted execution, the meter
+  boundary that refuses the retained package under the shared evaluator's
+  meter at the pinned commit until a proved operational requirement fits the
+  effective ceilings, the
+  interim `U_reference`, and recovery's equality checks. Documentation only.
+- The contract for the atomic and durable settlement unit (O13, #1042; ruling
+  C004), as section B6a of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
+  and in the decision record. It names the unit (one head's Action batch in
+  one scheduler pass), the synced commit marker as its commit point, the order
+  of the steps around it, the state of the live host, the log and a reopened
+  host at each WAL fault point, what is claimed now and what waits for gate G7
+  and #1062, and the unit O10 aborts. Documentation only.
+- The contract for a commit's receipt identity (O11, #1041; ruling C003), as
+  the section "Commit receipt identity (O11)" of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
+  and in the decision record. It states, for an Action batch commit with effects and
+  without, what happens to the state root, parent, frontier position, tick
+  sequence and durable record, for every kind of Tick outcome, beside what
+  Echo does today; that a Tick with no committed candidate, whether its
+  candidates were refused or failed in the language, does not advance the
+  head and records its terminal results; how outcomes get distinct identities across and within commits;
+  and when an intent naming the old parent is stale.
+  Documentation only.
+- The retained Ambyte bounded-read package is pinned by full identity in
+  `crates/warp-core/tests/fixtures/ambyte-node-atom-read/` (#1036): the package
+  bytes, their SHA-256 and an evidence manifest with full compiler, Echo and
+  oracle commits, the event inventory, and the standalone runs' raw outputs,
+  each evidence number labelled as G0 of the one-admission-path design
+  requires. The compiler bound is recorded as absent. The test
+  `ambyte_node_atom_read_fixture` recomputes the package and hex-file digests
+  and refuses an abbreviated identity, a bare evidence number, or a missing,
+  null or empty required section. With `trusted_runtime` it reruns the
+  standalone evaluator over every recorded row and compares each counter.
+  Tests and fixtures only; nothing on the runtime path changes.
+- The validation outcome matrix, as a section of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  (ruling C007, #1038). A bounded enumeration with stated exclusions covers
+  the 13 outcome and error enums on the Action path at `19e34593` (119
+  variants, checked by name). Each variant is classed by cause as language
+  semantics, host obstruction, invariant failure or infrastructure
+  interruption, with its state today and under the adopted design for each
+  program kind, its evidence, its precedence and its replay, and the
+  witnesses the implementing tasks owe. It aligns the commit receipt identity
+  section's description of fixed-operation results with the matrix.
+  It names the two aperture outcomes C006 delegates to it,
+  `ReadApertureUnauthorized` and `ReadOutsideAperture`.
+  Documentation only.
+- The reconciliation of the one-admission-path design with the bridge design
+  of #1027, as a section of
+  [`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md)
+  (ruling C002, #1037). It names the current program kinds, gives a verdict
+  for each of #1027's Decisions 0 to 7, rules the footprint-conflict,
+  oversized-proposal and `FootprintMismatch` conflicts and the receipt-format
+  conflict in that proposal, and declares O1 to O14 design-local. It reports,
+  and does not rule on, the several provenance and receipt formats already in
+  the main crates (#1064). Documentation only.
 - The one-admission-path design
   ([`docs/architecture/one-admission-path.md`](docs/architecture/one-admission-path.md),
   #1034) and the record of the owner's decisions O1 to O14
@@ -62,6 +236,16 @@
   (`relation.failure-arms`). The components are promoted from byte-equal G4
   candidates (lowerer `687acde4`, verifier `2d97285b`).
 
+- A proposed design for executing bridge Actions on generic Echo (#1026,
+  draft #1027), revised in response to review. It covers the synthetic
+  receipt scope, the bridge candidate and its retained representations, the
+  versioned batch digests, a single failure matrix, ceilings, range-slot
+  projection, and addressing agreement between effect packages. It ships
+  with independent byte vectors from a generator outside `warp-core`. Its
+  Decision 0 shipped separately in #1030 (see below); Decisions 1 to 7 are
+  not implemented and govern nothing until the owner approves them. Where
+  the proposal keeps two versions of a format side by side, Echo's
+  one-current-version rule prevails, and #1037 reconciles the two.
 - The shared-read Core cost schedule, `edict.core-cost/v2` (#1001,
   amblicit#324). warp-core, the provider lowerer and the provider verifier
   admit a pure module that requires `core.cost.shared-reads/v1`. The runtime

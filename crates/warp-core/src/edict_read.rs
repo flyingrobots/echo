@@ -201,6 +201,55 @@ fn prepare(
     Ok((program, input))
 }
 
+/// What package installation keeps from the read decoder: the package's own
+/// five execution ceilings and whether it declares `graphReads`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InstallationShape {
+    /// Package `max_steps`.
+    pub max_steps: u64,
+    /// Package `max_allocated_bytes`.
+    pub max_allocated_bytes: u64,
+    /// The smaller of package `max_output_bytes` and the projection's
+    /// `maxOutputBytes`.
+    pub max_output_bytes: u64,
+    /// Configuration `maxReads`.
+    pub max_reads: u64,
+    /// Configuration `maxReadBytes`.
+    pub max_read_bytes: u64,
+    /// The configuration declares `graphReads`.
+    pub graph_reads: bool,
+}
+
+/// Runs the unchanged standalone read decoder for package installation.
+///
+/// Host limits are left open here, so the returned ceilings are the
+/// package's own; installation intersects them with host policy.
+pub(crate) fn installation_shape(
+    package: &[u8],
+    pin: [u8; 32],
+) -> Result<InstallationShape, EvaluationError> {
+    let open = ReadLimits {
+        evaluation: EvaluationLimits {
+            max_package_bytes: usize::MAX,
+            max_input_bytes: usize::MAX,
+            max_steps: u64::MAX,
+            max_allocated_bytes: u64::MAX,
+            max_output_bytes: u64::MAX,
+        },
+        max_reads: u64::MAX,
+        max_read_bytes: u64::MAX,
+    };
+    let program = decode::package(package, pin, open)?;
+    Ok(InstallationShape {
+        max_steps: program.limits.evaluation.max_steps,
+        max_allocated_bytes: program.limits.evaluation.max_allocated_bytes,
+        max_output_bytes: program.limits.evaluation.max_output_bytes,
+        max_reads: program.limits.max_reads,
+        max_read_bytes: program.limits.max_read_bytes,
+        graph_reads: program.graph.is_some(),
+    })
+}
+
 pub(crate) fn evaluate_recorded(
     package: &[u8],
     pin: [u8; 32],

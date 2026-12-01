@@ -341,8 +341,9 @@ Rules:
     - `commit_status`: `Committed`;
     - `in_slots`: every node, edge, and attachment slot in the read set, the
       precondition and resolution slots, and the portal chains. A range key
-      has no `SlotId` form, so it is not listed here; the write-set and
-      read-set digests cover it;
+      has a `SlotId` form (`SlotId::OutgoingEdges`), but the patch's slot
+      arrays omit it, as the deriver does (`edict_effects/derive.rs:193` at
+      `ecde3487`); the write-set and read-set digests cover it;
     - `out_slots`: the write set's node, edge, and attachment slots;
     - `ops`, in canonical effect order: `UpsertNode` then `SetAttachment` for
       a creating `EnsureNode` or `CreateNode`, and nothing for an identical
@@ -1946,6 +1947,922 @@ propose `ReplaceEdge B -canonicalHead-> expected H1`.
    it obstructs with `BasisNotCanonical`. Echo never merges the two edits and
    never rewrites the first rejection; reconciling them is the application's
    decision.
+
+## Executing bridge Actions on generic Echo
+
+- **Status:** Proposal for
+  [flyingrobots/echo#1026](https://github.com/flyingrobots/echo/issues/1026),
+  awaiting owner approval. Nothing here is implemented except Decision 0,
+  which [flyingrobots/echo#1030](https://github.com/flyingrobots/echo/pull/1030)
+  delivered (commit `90a55286`) after this revision was written; Decisions 1
+  to 7 remain unapproved and unimplemented. It refines how the
+  accepted architecture above maps onto today's code, and it governs only after
+  the owner approves it. Revised in phase 4 against the owner's brief and
+  the two reviews on
+  [flyingrobots/echo#1027](https://github.com/flyingrobots/echo/pull/1027).
+  This revision was written against Echo commit `53c78e8a` (the base of
+  #1027). Every `file:line` reference names that commit; the symbol names
+  next to them stay valid after `main` moves, and an implementer follows the
+  symbol, not the line.
+- **Read with the version policy:** this proposal keeps two receipt, outcome
+  and digest recipes side by side (`EPRV0003` and `EPRV0004`, `EOACT003` and
+  `EOACT004`) and decodes each record by its own magic. Echo keeps one current
+  version of each format (`AGENTS.md`, "One Current Version"). Where this
+  section conflicts with that rule, the rule prevails, as
+  [the one-admission-path design](one-admission-path.md#how-this-design-reads-under-echos-version-policy)
+  states. [flyingrobots/echo#1037](https://github.com/flyingrobots/echo/issues/1037)
+  reconciles the two documents; until it does, no implementation may add a
+  version-dispatch branch on the strength of this section. That covers the
+  `:v1`, receipt-v4 and other side-by-side vectors in
+  [`authored-operation-effects-vectors/`](authored-operation-effects-vectors/README.md),
+  which are proposal evidence, not a requirement.
+- **Accepted text is unchanged.** This section does not edit the accepted
+  sections above or [Required tests](#required-tests).
+  [If approved, changes to accepted text](#if-approved-changes-to-accepted-text)
+  lists what approval would change there.
+
+This section designs the first slice of bridge Action execution: a derived
+effect patch commits in a scheduler Tick, its receipt is published, the Tick is
+recorded in the runtime WAL, and a fresh host recovers it. All of this works
+under the `trusted_runtime` feature alone. It implements the first bridge
+profile of [What merging accepts](#what-merging-accepts): exact-basis
+(`WholeFrontier`) validity only. Dependency-scoped validity stays deferred.
+
+### What exists and what is missing
+
+Each step the runtime takes for a fixed-profile Action already exists. Today an
+authored-effect invocation is refused at each of them:
+
+| Step                    | Fixed-profile Actions today                                                                                                                                                                                                                                                     | Authored-effect invocations today                                                                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Action admission        | `admit_pending_echo_operation_actions_v1` calls `admit_action_invocation_v1` (`trusted_runtime_host.rs:2003`, `:2090`)                                                                                                                                                          | refused as `ExecutionUnavailable` because the invocation has no anchor (`echo_operation.rs:3954-3958`)                                                                                               |
+| Candidate               | `super_tick_inner` builds one `SchedulerEchoOperationCandidateV1` per admitted Action (`coordinator.rs:5818-5880`)                                                                                                                                                              | the candidate requires an anchor scope and errors without one (`coordinator.rs:5871-5876`; field at `echo_operation.rs:6741`)                                                                        |
+| Preparation             | `prepare_operation_v1` evaluates the fixed program (`echo_operation.rs:5438`)                                                                                                                                                                                                   | falls through to `OperationUnavailable` (`echo_operation.rs:5524`)                                                                                                                                   |
+| Composition and receipt | `commit_scheduler_action_batch_to_state_v1` (`echo_operation.rs:6797`)                                                                                                                                                                                                          | not reached                                                                                                                                                                                          |
+| WAL                     | one `SchedulerTick` transaction per Tick (`build_replayable_tick_batch_transaction`, `causal_wal.rs:9263`)                                                                                                                                                                      | not reached                                                                                                                                                                                          |
+| Recovery                | `validate_recovered_echo_operation_parent_states` (`trusted_runtime_host.rs:4940`)                                                                                                                                                                                              | inspection refuses an anchorless invocation (`echo_operation.rs:4529-4534`); patch-scope recognition returns `None` (`trusted_runtime_host.rs:4621`); basis-scope matching returns `false` (`:4809`) |
+| Export                  | At `53c78e8a`, `TrustedRuntimeHost`, `TrustedRuntimeWal` and `TrustedRuntimeWalRecovery` existed only under `native_rule_bootstrap` and `trusted_runtime` together (`lib.rs:207-208`, `:532-539`); since #1030 (`90a55286`) they build and export under `trusted_runtime` alone | —                                                                                                                                                                                                    |
+
+The derivation the Action needs exists: `edict_effects::derive::derive`
+(`edict_effects/derive.rs:111`) runs the reachability, resolution,
+duplicate-target, schema, identity, law and precondition checks. It derives the
+patch, the actual footprint and the consumed budget. Since #1020,
+`EffectPackageHost` and `TrustedRuntimeHost` share it through
+`EffectPackageRoute` (`effect_package_host.rs`). Nothing composes or publishes
+its result.
+
+### If approved, changes to accepted text
+
+None of these changes is made by this proposal. If the owner approves it,
+and subject to the version policy above, the approving change would edit the
+accepted text as follows:
+
+- **Footprint law and identity laws.** State that the "afterwards" guarantee
+  of the identity law holds against every bridge writer because of the
+  addressing agreement of Decision 6, and that it does not extend to
+  fixed-profile or native-rule writers, which read no `graph_schema`.
+- **Tick scope.** Replace the scope recipe with Decision 1's: the root warp
+  id of the writer head's worldline and the invocation digest, for every
+  outcome, reconstructed by recovery without reading parent state.
+- **Batch digests and receipt version.** Adopt Decision 3's recipes and its
+  bridge-Tick predicate only in the one-current-version form that #1037
+  settles; never as a second recipe beside the first.
+- **Program allocation.** Bound `max_allocated_bytes` by
+  `EFFECT_ALLOCATION_CEILING_V1` (Decision 6), never by
+  `EFFECT_READ_STORAGE_CEILING_V1`.
+- **Evidence and recovery.** Make the failure matrix of Decision 5 the owner
+  of which exit yields which posture, code and evidence; add
+  `DuplicateOutgoingEdge`, `EvaluationRefused`, `OperationUnavailable`,
+  `EvaluationAuthorityMismatch`, the evaluation-time `SchemaViolation` and the
+  pre-branch exits to the recovery matrix; add outcome codes
+  `DuplicateOutgoingEdge` `12`, `EvaluationRefused` `13`,
+  `OperationUnavailable` `14`, `EvaluationAuthorityMismatch` `15` and
+  `OriginMismatch` `16`; and state that a bridge Action's in-memory candidate
+  is `PreparedBridgeActionV1`, never retained.
+- **Memory.** Mark the physical layout of Encoding and memory as a
+  provisional target that phase 2 does not implement.
+- **Execution traces.** Replace the slot counts with derived minimums: at
+  least eight read rows for the committed trace and three for the stale one,
+  because every range read also records its source node's record with the
+  bucket length. Enumerate them against the evaluator before freezing any
+  fixture.
+- **Required tests.** Point the Encoding vectors row at the single-format
+  values of the independent vectors, and state the Bridge scope row with
+  Decision 1's recipe.
+
+### Decision 0: one host owns Ticks, WAL and recovery
+
+**Decision.** `TrustedRuntimeHost`, `TrustedRuntimeWal`,
+`TrustedRuntimeWalConfig`, `TrustedRuntimeWalRecovery` and their error and
+report types move to the `trusted_runtime` gate. **Done:** #1030 (commit
+`90a55286`) delivered this decision; the paragraphs below record it as it was
+decided. Every item that registers or
+runs native Rust rules keeps the joint gate, on the item itself. That covers
+installed contract packages with native mutation handlers, and the
+provider-contract and contract-inverse seams that depend on them. At
+`53c78e8a` the joint gate appeared at 160 sites in 14 `warp-core` source
+files, counted by these commands (every joint gate names
+`native_rule_bootstrap` first, followed by a comma; the six multiline gates
+put `trusted_runtime` on the next line):
+
+```sh
+git grep -h 'feature = "native_rule_bootstrap",' 53c78e8a -- crates/warp-core/src | wc -l   # 160 sites
+git grep -l 'feature = "native_rule_bootstrap",' 53c78e8a -- crates/warp-core/src | wc -l   # 14 files
+git show --stat --format= 90a55286 -- crates/warp-core/src | grep -c '\.rs'                 # 12 files
+```
+
+This proposal's survey listed only five of those files
+(`trusted_runtime_host.rs`, `causal_wal.rs`, `provider_contract.rs`,
+`causal_receipt_history.rs` and `contract_inverse.rs`). #1030 classified every
+site and edited 12 `warp-core` source files, the third command's count. The
+owner approved this decision as written.
+
+**Delivery.** Decision 0 was delivered in its own reviewable PR, #1030,
+separate from the phase-2 bridge implementation. That PR classified each site
+as native authoring, which kept its internal gate, or host, WAL, recovery and
+receipt machinery, which moved to `trusted_runtime`. Its verification,
+`scripts/check-trusted-runtime-gate.sh`, builds neither feature,
+`trusted_runtime` alone, and both, and checks that no native-rule
+registration is reachable under `trusted_runtime` alone. It carried no bridge
+behaviour and no new receipt or digest semantics. The phase-2 bridge work
+starts from `main`, which has these exports.
+
+**Alternatives rejected.**
+
+- _Extend `EffectPackageHost` with its own scheduler and WAL._ This would give
+  Echo two owners of Tick construction, undo and WAL ordering, so atomicity and
+  recovery would have to be proved twice and could drift apart. #1020 made
+  `EffectPackageHost` the evaluation-only route, and it stays that.
+- _A third host type for durable effects._ This has the same duplication. A
+  head would then have no single owner of its WAL frontier digests
+  (`trusted_runtime_host.rs:3705-3740`).
+- _Leave the host behind the joint gate and have consumers enable
+  `native_rule_bootstrap`._ This is what #1017 rejected. The feature is
+  internal-only (`warp-core/Cargo.toml`, `[features]`).
+
+### Decision 1: admission into a scheduler Tick
+
+**Decision.** A bridge Action takes the existing Action path end to end. There
+is no new seam.
+
+1. **Admission.** `admit_action_invocation_v1` accepts an `EdictEffect`
+   invocation instead of refusing it (`echo_operation.rs:3954`). Every check it
+   already applies stays: package, coordinate, authority profile, grant,
+   delegated budget against policy, and the application-basis schema
+   (`echo_operation.rs:3960-3969`). It adds the effect-program checks of
+   Decision 6 (budget and allocation ceilings). A refusal here is an ingress
+   refusal, as today: no Action exists and nothing enters a Tick (row A of
+   the [failure matrix](#decision-5-atomicity-and-the-failure-matrix)).
+2. **Receipt scope.** A bridge Action's receipt scope is synthetic. It is the
+   `NodeKey`
+
+    ```text
+    scope = NodeKey { warp_id: root_warp_id, local_id: invocation_id }
+    ```
+
+    where `root_warp_id` is the root warp id of the writer head's worldline
+    (the warp that `WorldlineState` is rooted in, a property of the worldline,
+    not of any node in it), and `invocation_id` is the 32-byte canonical
+    invocation digest of the admitted invocation, the same value the
+    [proposal image](#encoding-and-memory) carries in its header. Its
+    `scope_hash` is the existing `scope_hash(rule_id, scope)`
+    (`engine_impl.rs`, `scope_hash`): BLAKE3 over `rule_id`, then
+    `scope.warp_id`, then `scope.local_id`, 96 bytes with no domain tag.
+    `rule_id` stays the installed operation id (`coordinator.rs:5877`).
+    This is the only scope recipe for a bridge Action. It holds for every
+    outcome, including a `NoProposal` outcome decided before evaluation,
+    because both inputs are fixed at admission. Echo constructs it without
+    resolving, reading, or requiring any graph node: `local_id` is not a node
+    id, no node with that id need exist, and the scope is never looked up.
+    Recovery reconstructs it from the retained invocation and the worldline's
+    root warp id, never from parent state, and refuses an entry whose
+    retained `scope` or `scope_hash` differs.
+
+3. **Preparation.** `prepare_operation_v1` gains an `EdictEffect` branch at the
+   point that now returns `OperationUnavailable` (`echo_operation.rs:5524`).
+   The existing checks before it still run first: the operation is available,
+   the evaluation authority matches, and the basis is current
+   (`echo_operation.rs:5464-5490`). The branch:
+    - requires the exact commit parent. The scoped corroboration argument
+      (`coordinator.rs:5851-5866`) is forced to `false` for `EdictEffect`, so a
+      stale bridge Action obstructs with whole-frontier `BasisChanged` before
+      evaluation, with posture `NoProposal` and no reads;
+    - opens a recording frame at the commit parent, using the same construction
+      as `EffectPackageRoute::evaluation_frame`. Its evaluation limits come from
+      the package and profile, never from the host (see Decision 6);
+    - evaluates and completes the frame, then calls `derive` with the delegated
+      budget and `engine.echo_operation_policy_id()`, as the owner route does;
+    - produces a `PreparedBridgeActionV1`, the bridge candidate defined in
+      [Decision 2](#decision-2-the-receipt-record-and-its-identity). It does
+      not produce a `PreparedEchoOperationV1`, an
+      `EchoOperationObstructionKindV1`, or an `EchoOperationReceiptV1`. Every
+      exit of the branch, successful or not, is translated by the one
+      [failure matrix](#decision-5-atomicity-and-the-failure-matrix), which
+      fixes its posture, bridge code, and retained evidence. The existing
+      pre-branch checks keep their position; for a bridge Action their
+      results are also translated by that matrix into bridge codes, so a
+      bridge Action has exactly one encoding of every outcome.
+4. **Ordering and conflicts.** These are unchanged.
+   `commit_scheduler_action_batch_to_state_v1` sorts candidates by ingress id
+   (`echo_operation.rs:6812`). It reserves footprints in that order, including
+   outgoing-edge range keys (#917), and records later overlapping candidates
+   as `RejectedFootprintConflict` with blockers (`echo_operation.rs:6856-6960`).
+   Bridge and fixed-profile Actions share one batch and one rule; the batch
+   takes a candidate enum `SchedulerActionCandidateV1 { Fixed(PreparedEchoOperationV1),
+Bridge(PreparedBridgeActionV1) }`. A bridge Action reserves its complete
+   actual footprint (Decision 6, range projection), so it conflicts with any
+   other Action whose footprint overlaps a slot it read or wrote, including an
+   observed-empty range.
+5. **Selection and the candidate limit.** Selection is unchanged: the
+   scheduler selects at most `ACTION_BATCH_CANDIDATE_LIMIT_V1` (64) pending
+   Actions per head per Tick, by the existing rule, before any of them is
+   prepared. A stale bridge Action that will obstruct with whole-frontier
+   `BasisChanged` before evaluation still occupies one of the 64 candidate
+   places: selection never depends on how an Action will be decided, so it
+   cannot depend on a basis comparison either. A Tick in which every selected
+   Action is decided without applying still seals, because each decision
+   needs the decision coordinate of a sealed Tick (`EOACT004`). Consequence
+   for hosts: a backlog of stale bridge Actions drains at most 64 per Tick,
+   and each such Tick advances the head, so a pending bridge Action that was
+   current before that Tick and was not selected in it becomes stale too. A
+   host must not queue more than 64 bridge Actions per head on one basis and
+   must resubmit obstructed ones rebased onto the head the `EOACT004`
+   decision coordinate names. Planned witness: phase-2 test W-B1.
+
+**Alternatives rejected.**
+
+- _Commit through a direct host call:
+  `TrustedRuntimeHost::commit_derived_effects(patch)`._ A caller would then
+  choose when a proposal commits and against which parent. That breaks
+  invariant 1 and ADR 0025's rule that the scheduler, not the caller, decides
+  Actions, and it bypasses composition with other Actions. The transitional
+  `ExecutableOperationTick` seam (`trusted_runtime_host.rs:3717`) is not
+  extended for the same reason.
+- _Receipt scope as the actual worldline root `NodeKey` at the commit
+  parent._ (This was the recipe of the phase-1 draft of this decision; owner
+  decision 1 of the phase-4 brief supersedes it.) It requires resolving a
+  node from parent state, which is a read outside the witnessed read set that
+  recovery would have to repeat against recovered state, although the
+  invocation already determines the scope. And it carries no per-Action
+  information: `action_batch_plan_digest` hashes only `rule_id` and
+  `scope_hash` per entry, so with the root as scope the plan digest binds
+  only which operations were selected, not which invocations. The synthetic
+  scope binds the invocation into the plan and receipt digests and is fixed
+  at admission for every outcome. Equal scope hashes are not by themselves a
+  defect, since the batch orders and attributes members by ingress and
+  submission id; that is not the reason for this rejection.
+- _Receipt scope as a zero `NodeKey` sentinel._ It is fixed and carries no
+  information, so, as with the actual root, the plan digest would not bind
+  which invocations a Tick selected. The synthetic scope also names no node,
+  so "naming a node that does not exist" does not distinguish them; what
+  distinguishes them is that the synthetic scope is a function of the
+  invocation and the sentinel is a function of nothing.
+- _Make `TickReceiptEntry::scope` optional._ This changes the entry encoding of
+  every Action Tick, fixed-profile ones included, and breaks the rule that a
+  fixed-only Tick stays byte for byte (see [Evidence](#evidence)).
+- _Scope from the first effect target._ A `NoProposal` outcome has no effects,
+  so its scope would be undefined.
+- _Keep scoped corroboration for bridge Actions._ The first profile defers
+  dependency-scoped validity (see [What merging accepts](#what-merging-accepts)).
+  `scoped_action_basis_holds_v1` (`echo_operation.rs:4190`) checks fixed
+  anchors, not witnessed reads.
+- _Decide stale bridge Actions outside the 64-candidate limit._ The receipt
+  of such a Tick would have no bound, and the selection rule, which fixed
+  Actions share, would change.
+
+### Decision 2: the receipt record and its identity
+
+**Decision.** A bridge Action has no `EchoOperationReceiptV1`, no
+`PreparedEchoOperationV1`, and no `EchoOperationObstructionKindV1`. Its
+evidence lives in four distinct representations, restricted in this profile
+to `WholeFrontier` rows:
+
+| Representation               | Name                                                                                              | Lifetime                                                       | Authority                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------- |
+| Internal candidate           | `PreparedBridgeActionV1` (in memory, `pub(crate)`)                                                | one Tick construction; discarded after the Tick seals or fails | none; it is the input to composition                            |
+| Authoritative Tick-bound row | the Action's `BridgeEntryRow` in the Tick's `EPRV0004` bridge table, at the Action's member index | retained with the Tick                                         | bound by receipt digest version 5, which commit hash v3 binds   |
+| Public consumer view         | `BridgeActionOutcomeViewV1` (read-only, returned by the host's outcome queries)                   | borrowed from retained bytes                                   | none; a projection                                              |
+| Retained outcome encoding    | `EOACT004` record in the Tick's WAL transaction                                                   | retained with the Tick                                         | checked against the row; not itself bound by the receipt digest |
+
+`PreparedBridgeActionV1` holds: the posture (`NoProposal`, or `Proposed`
+with `Derived` or `NotDerived`); the bridge code or authored obstruction id;
+the read rows and edge pairs; the consumed budget; and, where they exist, the
+proposal image and identity, target set, write set, derived candidate patch
+with its digest, complete actual footprint (Decision 6), and result bytes
+with `result_identity`.
+
+Mapping. Composition consumes the candidate and writes, per member:
+
+- `BridgeEntryRow`: every field from the candidate, as
+  [Encoding and memory](#encoding-and-memory) lays it out, with the final
+  outcome (committed, obstructed, conflict) set by composition;
+- `EOACT004`: the submission and ingress ids, the variant tag, the
+  `OutcomeRow` projected from that `BridgeEntryRow`, a byte copy of the row,
+  the decision coordinate of the sealed Tick and member index, the result
+  bytes (committed), and the blockers (conflict);
+- `BridgeActionOutcomeViewV1`: decoded from `EOACT004` after recovery has
+  checked it against the receipt-bound row; it exposes the decision
+  coordinate, variant, posture, bridge code or authored id, the digests, the
+  consumed budget, the result bytes, and the blockers.
+
+**Identity.** A bridge Action's receipt identity is its sealed Tick and
+member coordinate: the Tick receipt digest (version 5) and the Action's
+member index in that receipt, which with the writer head and commit id form
+the 152-byte decision coordinate `EOACT004` retains. The receipt digest binds
+the Action's `BridgeEntryRow`, so the coordinate names exactly one row. There
+is no per-Action receipt digest. A fixed Action keeps
+`EchoOperationReceiptV1` and its `receipt_digest` unchanged.
+
+**One encoding per outcome.** Every outcome of a bridge Action is encoded
+only as a bridge code (or an authored id) in its `BridgeEntryRow` and the
+`OutcomeRow` projected from it. In particular a bridge `BasisChanged` is
+bridge code `0` and a bridge `BudgetExceeded` is bridge code `1`, whether
+evaluation, validation, or the Action-batch operation limit decided it; the
+fixed kinds `EchoOperationObstructionKindV1::BasisChanged` and
+`::BudgetExceeded` never describe a bridge Action. The fixed-profile kinds
+and their codes do not change. The existing receipt-entry disposition code
+(`Applied` `1`, `FootprintConflict` `2`, `ExecutableOperationObstruction`
+`3`) is the coarse disposition both kinds share; it is not a second encoding
+of the outcome.
+
+**Recipe selection.** [Decision 3](#decision-3-wal-record-format-and-versioning)
+states the one predicate that selects `EPRV0004`, receipt digest version 5,
+and the `:v2` batch digests. The retained-magic selection
+(`provenance_codec.rs:113-118`) gains the `EPRV0004` arm; the decoder
+dispatch (`provenance_codec.rs:158`) gains its arm.
+
+**Alternatives rejected.**
+
+- _Reuse `EPRV0003`, receipt digest version 4 and `EOACT003`, binding bridge
+  evidence only through `EchoOperationReceiptV1`._ This is cheaper, but
+  `EOACT` sits outside the receipt digest. The proposal posture, read set and
+  budget would then not be bound by the commit hash. The accepted architecture
+  requires receipt-bound evidence.
+- _Wrap the bridge result in `PreparedEchoOperationV1` and give it an
+  `EchoOperationReceiptV1`._ (The phase-1 draft of this decision.) Both carry
+  fixed-profile identity fields, such as `preparation_id` and an anchored
+  basis, that a bridge Action does not have, so they would have to be
+  fabricated, and `EOACT004` has no place for them.
+- _Retain the full `EffectProposal` in the receipt._ Proposals are not
+  persisted apart from their Tick ([Lifecycle](#lifecycle)). The identity is
+  checked by re-derivation, which also keeps the receipt size independent of
+  the effect count.
+
+### Decision 3: WAL record format and versioning
+
+**Bridge-Tick predicate.** A Tick is a **bridge Tick** if and only if at
+least one of the Actions the scheduler selected for it is a bridge Action,
+whatever that Action's outcome: committed, obstructed before or after
+evaluation, or rejected at composition. A Tick that selects no bridge Action
+is a **legacy-recipe Tick**. This predicate is stated only here; every other
+rule in this document that depends on it refers to it.
+
+|                            | Legacy-recipe Tick                                               | Bridge Tick                                                 |
+| -------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------- |
+| Retained provenance record | `EPRV0003`                                                       | `EPRV0004`                                                  |
+| Receipt digest version     | 4                                                                | 5                                                           |
+| Rewrites digest            | `echo:operation-action-batch-rewrites:v1\0` recipe, unchanged    | `echo:operation-action-batch-rewrites:v2\0` recipe below    |
+| Composition digest         | `echo:operation-action-batch-composition:v1\0` recipe, unchanged | `echo:operation-action-batch-composition:v2\0` recipe below |
+| Per-Action outcome         | `EOACT003`                                                       | `EOACT003` (fixed Actions), `EOACT004` (bridge Actions)     |
+| Plan digest, commit hash   | unchanged (`action_batch_plan_digest`, commit hash v3)           | unchanged                                                   |
+
+Fixed-only Ticks and retained legacy Ticks keep every recipe byte for byte.
+The existing `:v1` recipes (`echo_operation.rs`,
+`action_batch_rewrites_digest` and `action_batch_composition_digest_from_parts`)
+hash no member kind.
+
+**`:v2` recipes.** Both hash the applied members of the batch (the candidates
+whose patch the Tick composes), in canonical batch order. Each member is
+preceded by a one-byte member kind, fixed `0x01` or bridge `0x02`, so a fixed
+and a bridge tuple never alias:
+
+- rewrites: BLAKE3 over `echo:operation-action-batch-rewrites:v2\0`, the
+  applied-member count as a little-endian `u64`, then per member its kind
+  byte and its 32-byte first element (a fixed member's `preparation_id`, a
+  bridge member's proposal identity);
+- composition: BLAKE3 over `echo:operation-action-batch-composition:v2\0`,
+  the committed patch digest, the applied-member count as a little-endian
+  `u64`, then per member its kind byte and five 32-byte fields. A fixed member
+  gives its `:v1` tuple (`preparation_id`, prepared patch digest, result id,
+  evaluation-basis id, actual footprint digest). A bridge member gives its
+  proposal identity, candidate patch digest, `result_identity`, its
+  invocation's `EchoOperationEvaluationBasisV1` identity, and its write-set
+  digest.
+
+A bridge Tick in which no bridge Action applies still uses the `:v2` recipes,
+so a fixed member of it carries the kind byte `0x01`. Selection depends only
+on the predicate, never on whether a bridge Action applied, so live
+construction and recovery choose the same recipe before composition runs.
+
+**WAL.** There is no new WAL transaction kind and no new record kind. A
+Tick with bridge Actions is one `SchedulerTick` transaction built by
+`build_replayable_tick_batch_transaction` (`causal_wal.rs:9263`), exactly as
+for fixed Actions:
+
+- one `TickReceiptRecorded` batch;
+- per Action, a `ReceiptCorrelationRecorded` and an
+  `ExecutableOperationActionOutcomeRecorded` (record kind 28,
+  `causal_wal.rs:617`) whose payload is `EOACT003` or `EOACT004`;
+- one `RuntimeStateDeltaRecorded`, whose provenance entry is `EPRV0003` or
+  `EPRV0004`.
+
+Versioning lives in the payload magic. Each record decodes by its own magic,
+as [Evidence](#evidence) already requires. The transaction's all-or-none
+outcome shape check (`causal_wal.rs:9273-9279`) holds unchanged, because every
+Action in an Action Tick still has an outcome record.
+
+**Recovery across legacy and new history.** Recovery decodes each retained
+record by its own magic and recomputes the predicate from the recorded
+receipt entries (an entry is a bridge entry when its `BridgeEntryRow`
+posture is not `NotBridge`). It refuses an `EPRV0004` record with no bridge
+entry, an `EPRV0003` record for a Tick whose invocations include a bridge
+Action, and a bridge Action whose outcome record is not `EOACT004`. A history
+that holds legacy-recipe Ticks before and after bridge Ticks recovers each
+Tick under its own recipe.
+
+**Alternatives rejected.**
+
+- _Add the member kind byte under the existing `:v1` domains._ (The phase-1
+  draft.) Either fixed-only Ticks change their preimage, or one domain has
+  two preimage shapes.
+- _Select the new recipe only when a bridge Action applies._ A bridge Action
+  that obstructs or conflicts still contributes receipt evidence, and the
+  recipe would depend on the outcome composition decides.
+- _A new `WalRecordKind` (the next free kind, 33, since 28 to 32 are assigned at `causal_wal.rs:617-621`) for bridge outcomes._ A record kind names a
+  transport class, and the WAL decoder would then dispatch on both kind and
+  magic. A mixed Tick would also carry two outcome kinds, which the
+  batch-shape check would have to special-case.
+- _A new `WalTransactionKind` for effect Ticks._ A Tick mixing fixed and
+  bridge Actions would need two transactions, breaking one decided Tick per
+  WAL transaction and so atomicity (Decision 5).
+- _A separate proposal record ahead of the decision._ This is rejected under
+  Decision 5.
+
+### Decision 4: recovery recognises and replays effect outcomes
+
+**Decision.** Recovery replays the committed patch from the state delta, never
+a re-derived proposal. It verifies each bridge Action through the existing
+per-class path in `validate_recovered_echo_operation_parent_states`
+(`trusted_runtime_host.rs:4940`):
+
+- `inspect_action_invocation_v1` (`echo_operation.rs:4516`) returns the
+  invocation evidence for an anchorless invocation instead of refusing it. Its
+  scope is reconstructed as in Decision 1 item 2, from the retained
+  invocation and the worldline's root warp id, never from recovered parent
+  state, and must equal the retained entry's `scope` and `scope_hash`.
+- `reconstruct_action_preparation_v1` (`echo_operation.rs:4469`) rebuilds the
+  `PreparedBridgeActionV1` at the recovered commit parent. Evaluation and
+  derivation are deterministic over a fixed basis, so it reproduces the
+  decision. The rebuilt candidate must reproduce the recorded row exactly as
+  the [failure matrix](#decision-5-atomicity-and-the-failure-matrix)
+  states for its exit, including `NoProposal` outcomes: for whole-frontier
+  `BasisChanged`, `OperationUnavailable`, and `EvaluationAuthorityMismatch`
+  recovery does not evaluate and requires an empty read set and zero budget.
+- The whole-batch reconstruction (`trusted_runtime_host.rs:5487-5520`) then
+  composes the reconstructed candidates, each with its complete actual
+  footprint including range keys (Decision 6), and requires every outcome and
+  blocker to equal the recorded ones.
+- `operation_patch_scope_v1` and `operation_application_basis_matches_scope_v1`
+  (`trusted_runtime_host.rs:4621`, `:4809`) gain bridge arms. A bridge Action's
+  committed patch is recognised only as the re-derived candidate patch: its
+  digest equals the row's `patch_digest`. Recovery never matches a patch by
+  its shape.
+- Verification is not re-admission. Recovery never consults the current
+  admission policy, grants, or ceilings for a retained decision: it verifies
+  the retained decision against the retained admission evidence. A grant
+  revoked or a policy changed after the decision does not change what
+  recovery accepts (planned witness W8).
+- The recovery matrix in [Recovery](#recovery) applies, restricted to its
+  `WholeFrontier` rows. An undecided bridge Action stays pending and is
+  evaluated when the scheduler next selects it.
+
+**Alternatives rejected.**
+
+- _Trust the retained outcome and skip re-derivation._ Recovery would accept a
+  tampered or substituted outcome whose patch still replays. The accepted
+  architecture requires recovery to verify the original decision.
+- _Recover state by re-deriving and applying the proposal._ This makes
+  recovered state depend on the evaluator, not on the committed patch, so an
+  evaluator change would silently rewrite history.
+- _Resolve the scope from recovered parent state._ The invocation already
+  determines it (Decision 1).
+
+### Decision 5: atomicity and the failure matrix
+
+**Atomicity.** It uses the existing mechanism unchanged:
+
+- Preparation is read-only. The candidate loop reads `state` immutably
+  (`coordinator.rs:5839-5843`), and the frontier is borrowed mutably only for
+  the batch commit (`coordinator.rs:5882-5900`). A refused or obstructed bridge
+  Action therefore never touches state: no patch, no partial effect.
+- The batch commit writes in place with an undo journal, and leaves `state`
+  unchanged on error (`echo_operation.rs:6786-6796`).
+- A failure on the Tick commit path has three separate states: (i) this
+  host's live in-memory state after the error; (ii) what the log on disk
+  holds at that moment (absent, written but not synced, or synced); and (iii)
+  what a host that reopens the log recovers. They differ between faults, and
+  (iii) never follows from (i). The table below states each for the current
+  code at `cc92f391`; each entry has a citation or says "not traced".
+- When recording the Tick returns an error, the host first tries to
+  reconcile on a filesystem store, then branches on the result
+  (`trusted_runtime_host.rs:2283-2307`). Reconciliation
+  (`recover_filesystem_tick_commit_after_error`, `:3397`) refreshes the
+  writer cursor from the store (`refresh_cursor_from_store_for_writer`,
+  which calls `recover_for_writer`, `:3338`), then looks for the Tick's
+  receipt. It answers no for an in-memory store, when the refresh fails
+  (including after a failed commit sync, which marks storage failed,
+  `:3331-3336`), when the read-only recovery fails, or when the receipt is
+  absent (`:3401-3414`). On yes the host keeps the Tick and publishes the
+  outcomes (`:2284-2285`, `:2311`). On no it restores runtime, provenance
+  and ingress staging with `undo_host_tick_v1` (`:2297`) and returns the
+  error without publishing outcomes.
+- Reopening a filesystem log goes through `TrustedRuntimeWal::from_config`.
+  It takes the writer lease (`trusted_runtime_host.rs:2710`), which first
+  syncs every existing segment, including records an earlier writer wrote
+  but failed to sync (`causal_wal.rs:6099-6103`). It then runs writable
+  recovery (`trusted_runtime_host.rs:2711`). The segment scanner accepts
+  every complete commit record (`causal_wal.rs:8333`), and recovery
+  truncates frames after the last commit marker as an uncommitted tail
+  (`causal_wal.rs:9135-9141`, `:6729-6735`). Whether a written but unsynced
+  marker survives a machine crash before reopening depends on the operating
+  system and is not traced. What the reopened host's runtime then shows for
+  a recovered Tick (state, receipt, Action outcomes) is not traced in this
+  document; phase 2 traces it and adds the reopening witnesses (W5).
+
+| Fault point on the Tick commit path                                                                                                                                                             | Matrix row | (i) live host after the error                                                                                                                                                                                                                                              | (ii) log on disk at that moment                                                                      | (iii) a host that reopens the log                                                                                                                                                                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Coordinator error from `super_tick_with_echo_operation_actions_v1`                                                                                                                              | V          | returned by `?` (`trusted_runtime_host.rs:2153-2160`) without `undo_host_tick_v1`; whether the coordinator leaves state unchanged on this error is not traced                                                                                                              | nothing for this Tick                                                                                | nothing for this Tick                                                                                                                                                                                                                                                                                                             |
+| Error before any WAL write: decision observation, retained state delta, `FilesystemAtomicBatchUnsupported`, or a WAL adapter refusal (`StorageFailed`, `UncertainWriterPrefix`, `apply_frames`) | P          | undone (`trusted_runtime_host.rs:2174`, `:2205`, `:2239`, `:2297`); error returned; Action pending                                                                                                                                                                         | nothing for this Tick                                                                                | nothing for this Tick; the Action's own acceptance record was written earlier, and its handling on reopening is not traced                                                                                                                                                                                                        |
+| `AppendFrame` or `FlushCommit`: frames may be written, no commit marker                                                                                                                         | T          | undone (`:2297`); error returned; tested on `tick_once` by `compiler_cas_tick_wal_failure_restores_exact_runtime_and_provenance` (`tests/edict_projected_cas_tests.rs:291`)                                                                                                | possibly some frames of this transaction, no commit marker (`causal_wal.rs:6170-6172`, `:6219-6222`) | those frames are an uncommitted tail and writable recovery truncates them (`causal_wal.rs:9135-9141`); no committed transaction for this Tick. No test reopens after this fault on a Tick                                                                                                                                         |
+| `CommitMarkerSync`: the marker is written, its sync fails                                                                                                                                       | U          | undone (`:2297`), because reconciliation is refused after a failed sync (`:3331-3336`); the next Tick fails with `StorageFailed`; tested on `tick_once` by `compiler_cas_tick_whose_commit_sync_failed_is_not_visible` (`:371`), which does not reopen                     | the complete marker is written and not synced (`causal_wal.rs:6223-6229`)                            | if the written bytes survive until reopening, the lease sync makes them durable and recovery accepts the marker, so the Tick's transaction is committed history (`causal_wal.rs:6099-6103`, `:8333`); if a machine crash loses them, the transaction is absent. Which happens is not traced, and no test reopens after this fault |
+| `CommitMarkerSynced`, reconciliation finds the receipt                                                                                                                                          | R          | committed, outcomes published (`:2284-2285`, `:2311`); no test drives a Tick into this fault                                                                                                                                                                               | the transaction is synced                                                                            | the transaction is committed history (`causal_wal.rs:8333`); no test                                                                                                                                                                                                                                                              |
+| `CommitMarkerSynced`, reconciliation answers no                                                                                                                                                 | S          | undone in memory (`:2297`), although the transaction is durable; error returned                                                                                                                                                                                            | the transaction is synced                                                                            | the transaction is committed history (`causal_wal.rs:8333`), so the reopened log contradicts the undone live host; no test                                                                                                                                                                                                        |
+| Evidence-catalog update fails after commit                                                                                                                                                      | Q          | committed; the catalog is marked `NeedsRebuild` (`:3876-3902`); tested for a submission acknowledgement on an in-memory WAL only (`runtime_wal_live_evidence_catalog_failure_marks_needs_rebuild_without_failing_commit`, `tests/trusted_runtime_host_loop_tests.rs:3320`) | the transaction is synced                                                                            | the transaction is committed history; whether reopening rebuilds the catalog for this Tick is not traced                                                                                                                                                                                                                          |
+
+- A process crash at any of these points leaves the log in state (ii) for
+  that point, with the same reopening behaviour as in (iii). The transaction
+  carries the patch, receipt and outcomes together, so a reopened log holds
+  all of them or none.
+- A proposal that cannot commit whole obstructs whole. It is never split
+  across Ticks (Decision 6).
+
+**Failure matrix.** This table is the one authority for translating every
+exit of a bridge Action into a durable outcome. [Evidence](#evidence),
+[Recovery](#recovery), [Encoding and memory](#encoding-and-memory), and the
+tests refer to it and do not restate it. "Reads/costs" is what the
+`BridgeEntryRow` retains: `read_set` and the four budget fields. "Evidence
+source" says where the required evidence exists at the moment the stage
+stops. Bridge codes are those of [Encoding and memory](#encoding-and-memory).
+
+| Row | Exit                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Outcome decided?                                                         | Posture / patch          | Code                                | Reads/costs retained                                               | Candidate evidence                                               | Evidence source at the stop                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Recovery verifies                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------ | ----------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A   | Admission refusal: package, coordinate, authority profile, grant, delegated budget above policy or above `EFFECT_BUDGET_CEILING_V1`, `max_allocated_bytes` above `EFFECT_ALLOCATION_CEILING_V1`, non-canonical or oversize input, application-basis mismatch; also the evaluator preflight errors admission must exclude (`PackageTooLarge`, `InputTooLarge`, `PackageIdentityMismatch`, `InvalidArtifact`, `UnsupportedProgram`, `InvalidInput`)         | No Action exists; ingress refusal as today                               | —                        | —                                   | none                                                               | none                                                             | admission                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | nothing (never in a Tick)                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| B   | Installed operation unavailable (pre-branch check)                                                                                                                                                                                                                                                                                                                                                                                                        | Yes, obstructed                                                          | `NoProposal`             | 14 `OperationUnavailable`           | empty set; zero                                                    | none                                                             | installation set at the parent                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | recomputed from the retained installation set; no evaluation                                                                                                                                                                                                                                                                                                                                                                                                    |
+| C   | Evaluation authority mismatch (pre-branch check)                                                                                                                                                                                                                                                                                                                                                                                                          | Yes, obstructed                                                          | `NoProposal`             | 15 `EvaluationAuthorityMismatch`    | empty set; zero                                                    | none                                                             | admitted invocation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | recomputed; no evaluation                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| D   | Stale exact basis (whole-frontier)                                                                                                                                                                                                                                                                                                                                                                                                                        | Yes, obstructed                                                          | `NoProposal`             | 0 `BasisChanged`                    | empty set; zero                                                    | none                                                             | basis comparison                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | basis posture recomputed against the Tick parent; no evaluation                                                                                                                                                                                                                                                                                                                                                                                                 |
+| E   | Evaluation exhausts the budget: `StepBudgetExceeded`, `AllocationBudgetExceeded`, `OutputBudgetExceeded`, a range bucket above `max_range_edges` or above the remaining budget, a result above `max_result_bytes`                                                                                                                                                                                                                                         | Yes, obstructed                                                          | `NoProposal`             | 1 `BudgetExceeded`                  | rows recorded and charges made up to the stop                      | none                                                             | the recording frame and its meter, which the preparation owns and reads after the evaluator returns any error                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | re-evaluation reproduces the code, read set, and budget                                                                                                                                                                                                                                                                                                                                                                                                         |
+| F   | Evaluation-time `FootprintLawViolation` (out-of-law read, undeclared range type, `max_reads` exceeded, or a read outside the aperture, `ReadError::OutsideAperture` or `ReadError::OutsideGraphAperture`), `UnreachableWarp` (read through an unreachable warp), or `EffectFrameError::GraphSchemaViolation` (a resolved node and atom type the prepared graph schema does not allow, `execution.rs:393-396` at `25769c02`)                               | Yes, obstructed                                                          | `NoProposal`             | 6, 4, or 5 `SchemaViolation`        | as E                                                               | none                                                             | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| G   | Authored obstruction (for example `InputRejected`, `BasisNotCanonical`)                                                                                                                                                                                                                                                                                                                                                                                   | Yes, obstructed                                                          | `NoProposal`             | outcome tag authored; `authored_id` | as E                                                               | none                                                             | evaluator result and frame                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | re-evaluation reproduces `authored_id`, read set, budget                                                                                                                                                                                                                                                                                                                                                                                                        |
+| H   | `EvaluationError::DuplicateOutgoingEdge` from `contentAddress`                                                                                                                                                                                                                                                                                                                                                                                            | Yes, obstructed                                                          | `NoProposal`             | 12 `DuplicateOutgoingEdge`          | as E, including the refused call's charge                          | none                                                             | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| I   | Any other deterministic evaluator refusal of a selected Action: `InputConstraintFailed`, `UnmappedFailure`, or a row-A preflight error that admission did not exclude                                                                                                                                                                                                                                                                                     | Yes, obstructed                                                          | `NoProposal`             | 13 `EvaluationRefused`              | as E                                                               | none                                                             | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | as E                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| J   | `EvaluationError::HostAllocationFailed`, `EffectRangeReadError::HostAllocationFailed` (wrapped in `EffectFrameError::Read`), `EffectReadImageError::HostAllocationFailed`, or a failed reservation of working storage before evaluation                                                                                                                                                                                                                   | **No.** Host fault                                                       | —                        | —                                   | nothing retained                                                   | —                                                                | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | nothing; the Tick failed and was undone, the Action stays pending                                                                                                                                                                                                                                                                                                                                                                                               |
+| K   | Derivation refusal before a patch exists: `UnreachableWarp` 4, `DuplicateEffectTarget` 2, `SchemaViolation` 5, `IdentityLawViolation` 3, `FootprintLawViolation` 6, `NodeMissing` 7, `PreconditionMismatch` 8, `ContentIdentityConflict` 9, `DanglingReference` 10, a validation read's `BudgetExceeded` 1; and the owner-route checks if `derive` reports them: `BasisChanged` 0, `OperationUnavailable` 14, `AuthorityMismatch` 15, `OriginMismatch` 16 | Yes, obstructed                                                          | `Proposed`, `NotDerived` | as listed                           | evaluation rows; evaluation plus validation charges                | proposal identity, target set                                    | proposal image (built before `derive`); charges from `EffectDerivationError::consumed`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | re-evaluation and re-derivation reproduce identity, target set, code, reads, budget; no write-set or patch digest present                                                                                                                                                                                                                                                                                                                                       |
+| L   | `FootprintMismatch` after derivation                                                                                                                                                                                                                                                                                                                                                                                                                      | Yes, obstructed                                                          | `Proposed`, `Derived`    | 11 `FootprintMismatch`              | as K                                                               | proposal identity, target set, write set, candidate patch digest | **phase 2 changes `derive`**: its error for this kind carries the candidate patch digest and write-set digest. The write set (`expected`) exists at every `FootprintMismatch` exit, but the candidate patch does not: `WarpTickPatchV1::new` runs at `derive.rs:194-205`, after the `actual != expected` exit at `:189-191`, and only the `:206-207` exit has a patch. The operations it needs exist from `:157`, so phase 2 builds the candidate `WarpTickPatchV1` from them before the footprint loop and the `:189-191` comparison; every exit of this row then has its digest, including the defensive `:186` arm (an operation kind the bridge never produces). Today's `EffectDerivationError` carries only kind and consumed budget, so a wrapper cannot supply them | re-derivation reproduces the mismatch with the same digests                                                                                                                                                                                                                                                                                                                                                                                                     |
+| M   | Action-batch operation limit: the patch alone exceeds 128 operations, or does not fit beside earlier accepted Actions                                                                                                                                                                                                                                                                                                                                     | Yes, obstructed                                                          | `Proposed`, `Derived`    | 1 `BudgetExceeded`                  | as K                                                               | as L                                                             | the candidate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | batch reconstruction reproduces it                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| N   | Composition conflict                                                                                                                                                                                                                                                                                                                                                                                                                                      | Yes, `RejectedFootprintConflict`                                         | `Proposed`, `Derived`    | outcome tag none; blockers          | as K                                                               | as L, plus blockers                                              | the candidate and composition                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | batch reconstruction recomputes blockers, including range keys                                                                                                                                                                                                                                                                                                                                                                                                  |
+| O   | Committed                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Yes, applied                                                             | `Proposed`, `Derived`    | outcome tag none; result            | as K                                                               | as L, plus `result_identity` and result bytes                    | the candidate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | replay patch; re-derived candidate patch digest equals the row's; result bytes equal                                                                                                                                                                                                                                                                                                                                                                            |
+| P   | Host failure before any WAL write for this Tick: the decision observation, the retained state delta, `FilesystemAtomicBatchUnsupported` for a multi-head Tick (#819), or a WAL adapter refusal (`StorageFailed`, `UncertainWriterPrefix`, `apply_frames`)                                                                                                                                                                                                 | **No.** Host fault                                                       | —                        | —                                   | nothing retained                                                   | —                                                                | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | see the failure-state table above: undone live, nothing in the log, nothing on reopening                                                                                                                                                                                                                                                                                                                                                                        |
+| T   | Store failure before the commit marker is written (faults `AppendFrame`, `FlushCommit`)                                                                                                                                                                                                                                                                                                                                                                   | **No.** Host fault                                                       | —                        | —                                   | nothing retained                                                   | —                                                                | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | see the failure-state table: undone live; possibly uncommitted frames in the log, which reopening truncates                                                                                                                                                                                                                                                                                                                                                     |
+| U   | Commit marker written but its sync fails (fault `CommitMarkerSync`)                                                                                                                                                                                                                                                                                                                                                                                       | Live, no: undone. On reopening, possibly yes                             | —                        | —                                   | live: nothing; on reopening, possibly the Tick's whole transaction | —                                                                | live: none; on reopening, possibly the written transaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | see the failure-state table: undone live and the WAL fails closed; the written marker is recovered as committed if it survives until reopening (not traced which)                                                                                                                                                                                                                                                                                               |
+| V   | Coordinator error from `super_tick_with_echo_operation_actions_v1`, returned by `?` without `undo_host_tick_v1` (`trusted_runtime_host.rs:2153-2160`)                                                                                                                                                                                                                                                                                                     | **No.** Host fault; the live host's state after it is not traced         | —                        | —                                   | nothing retained                                                   | —                                                                | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | see the failure-state table: live state not traced; nothing in the log for this Tick; nothing of it on reopening                                                                                                                                                                                                                                                                                                                                                |
+| Q   | Failure to publish a derived view after durable commit (the evidence catalog update fails; the host records `EvidenceCatalogPosture::NeedsRebuild`, `trusted_runtime_host.rs:3876-3902` at `68033c43`)                                                                                                                                                                                                                                                    | Yes, as decided                                                          | as decided               | as decided                          | as decided                                                         | as decided                                                       | the committed WAL transaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | the outcome stays committed and the catalog is marked `NeedsRebuild`; nothing in this path rebuilds it. `runtime_wal_live_evidence_catalog_failure_marks_needs_rebuild_without_failing_commit` (`trusted_runtime_host_loop_tests.rs:3320`) checks this for a submission acknowledgement on an in-memory WAL, not for a Tick; a Tick reaches the same code through `append_transaction` (`trusted_runtime_host.rs:3813`), and phase 2 adds the Tick witness (W5) |
+| R   | Error reported after a durable commit (the commit marker was written and synced, fault `CommitMarkerSynced`) and reconciliation finds the Tick's receipt (`trusted_runtime_host.rs:2284`, `:3397` at `cc92f391`)                                                                                                                                                                                                                                          | Yes, as decided                                                          | as decided               | as decided                          | as decided                                                         | as decided                                                       | the committed WAL transaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | the outcome stays committed and the outcomes are published (`:2311`); on reopening the transaction is committed history (see the failure-state table)                                                                                                                                                                                                                                                                                                           |
+| S   | Error reported after the commit marker was synced, but reconciliation answers no: the writer-cursor refresh or `recover_for_writer` fails, or the receipt is not found (`trusted_runtime_host.rs:3401-3414`)                                                                                                                                                                                                                                              | Live, no: undone (`:2297`). On reopening, yes: the transaction is synced | —                        | —                                   | —                                                                  | —                                                                | possibly the durable WAL transaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | the reopened log holds the committed transaction although the live host undid it; what the reopened host shows for the Tick is not traced                                                                                                                                                                                                                                                                                                                       |
+
+Rows J, P and T are host faults with no durable trace of the Tick, after which the live host is restored. Row V is a host fault with no durable trace, but the live host is not restored by the host, and what the coordinator leaves is not traced. Row U is
+a host fault live, but its written marker may become committed history on
+reopening. Rows Q and R are durable and kept live: in row Q only a derived
+view is stale; in row R reconciliation confirmed the commit. In row S the
+commit is durable but the live host undid it. The failure-state table above
+gives (i) to (iii) for each. Host capacity never becomes an Action
+obstruction or any other recorded outcome, as [What merging accepts](#what-merging-accepts)
+requires. Rows A through V cover the exits found by reading the code; they are
+not proved exhaustive. For the host and WAL, that reading covered every error
+return on the Tick commit path of `trusted_runtime_host.rs` and every
+`FilesystemWalFaultTarget` at `cc92f391`. The targets `PublishManifest`,
+`DeferredCommitSync` and `RecoveredSegmentSync` belong to manifest
+publication, deferred intake sync and writer takeover, which a Tick commit
+does not reach.
+
+**Alternatives rejected.**
+
+- _Persist the proposal first, then the decision._ A crash between the two
+  records would leave a proposal with no decision. That is published but
+  undecided evidence, which invariant 3 forbids.
+- _Apply effects one at a time with compensation on failure._ This creates
+  intermediate states that a crash or a concurrent reader could observe.
+- _Map `DuplicateOutgoingEdge` to an authored obstruction or to
+  `BudgetExceeded`._ It is a runtime refusal with its own contract
+  ([Identity intrinsics](#identity-intrinsics)); neither label is true of it.
+- _Map every derivation refusal to `Proposed`, `NotDerived`._ (The phase-1
+  draft.) It loses the patch evidence `FootprintMismatch` requires.
+
+### Decision 6: budget, footprint and limits
+
+The numbers interact as follows:
+
+| Limit                      | Value                                                      | Where                                                                         | Counts                                         |
+| -------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------- |
+| Footprint law `max_writes` | ≤ 256                                                      | `edict_effects/law.rs:74`                                                     | write slots                                    |
+| Action-batch operations    | 128                                                        | `ACTION_BATCH_OPERATION_LIMIT_V1`, `echo_operation.rs:99`; checked at `:6905` | patch operations, summed over accepted Actions |
+| Action-batch candidates    | 64                                                         | `ACTION_BATCH_CANDIDATE_LIMIT_V1`, `echo_operation.rs:95`                     | Actions per head per Tick                      |
+| Effects per proposal       | 1,024                                                      | `EFFECT_COUNT_CEILING_V1`, `edict_effects.rs:67`                              | emitted effects                                |
+| Evaluation budget          | 1,048,576 steps; 64 MiB `read_bytes`; 16 MiB `write_bytes` | `EFFECT_BUDGET_CEILING_V1` (added in phase 2)                                 | package ceiling and delegated budget           |
+| Program allocation         | ≤ 16 MiB                                                   | `EFFECT_ALLOCATION_CEILING_V1` (added in phase 2)                             | the program's `max_allocated_bytes`            |
+
+A node write and an attachment write are one slot and one operation each. An
+edge write is one operation and names two slots, the edge and the outgoing
+range of its source and edge type (`edict_effects/derive.rs:169-184`). The
+slots are a set, so edges that share a source and an edge type share one
+range slot. So a law that admits 256 write slots can derive up to 256
+operations, more than one batch holds, and a proposal of 128 edge writes
+fits the 128-operation limit and needs between 129 slots (all 128 edges
+share one range) and 256 slots (every range is distinct). The two limits count different things and stay distinct. Contention
+can still reduce how many Actions a Tick accepts; no throughput follows
+from the ceilings alone.
+
+**Decision.**
+
+- Keep the law ceiling at 256 and the batch limit at 128. A proposal whose
+  derived patch alone exceeds 128 operations obstructs with `BudgetExceeded`,
+  posture `Proposed` with `Derived`, and never commits or splits (failure
+  matrix row M). A proposal that fits alone but not beside earlier accepted
+  Actions takes the existing batch rule (`echo_operation.rs:6900-6915`).
+- Evaluation limits are fixed by the package and profile, never by the host:
+  `max_allocated_bytes` from the program map, and steps and bytes from the
+  delegated budget capped by the profile ceiling. The direct route's
+  caller-supplied `EvaluationLimits` (`edict_pure.rs:57`) is not used by the
+  Action path.
+- **Ceilings (owner decision 4).** Phase 2 adds two constants beside
+  `EFFECT_READ_STORAGE_CEILING_V1` and `EFFECT_COUNT_CEILING_V1`
+  (`edict_effects.rs:65-67`):
+    - `EFFECT_BUDGET_CEILING_V1`: 1,048,576 steps, 64 MiB (67,108,864)
+      `read_bytes`, and 16 MiB (16,777,216) `write_bytes`. Admission refuses
+      an effect package whose budget ceiling, or an invocation whose
+      delegated budget, exceeds it on any axis (failure matrix row A).
+    - `EFFECT_ALLOCATION_CEILING_V1`: 16 MiB (16,777,216) of program
+      allocation. Admission refuses a program whose `max_allocated_bytes`
+      exceeds it. Every allocation check that today compares against
+      `EFFECT_READ_STORAGE_CEILING_V1` compares against this constant
+      instead: `package.rs:97`, `EffectEvaluationFrame::new`
+      (`frame.rs:127`, whose inline step and byte literals at `:128-130`
+      become `EFFECT_BUDGET_CEILING_V1`), and
+      `EffectRangeReadSession::with_allocation_limit` (`edict_effects.rs:159`).
+      The frame's clamp to the read session's reservation (`frame.rs:135`,
+      seeded with the read-storage ceiling at `edict_effects.rs:143`) is
+      changed so that the evaluator's working storage is bounded by the
+      allocation ceiling, not by read storage. The two constants are separate even at equal
+      value: read storage bounds retained read evidence, allocation bounds
+      evaluator working storage, and either may change without the other.
+
+    The values are provisional ([What merging accepts](#what-merging-accepts),
+    item 3) until the profile ships with the planned witnesses. Treatment of
+    existing records:
+    - Fixed-profile packages, installations, and decisions are unaffected;
+      the ceilings apply only to effect programs.
+    - The allocation ceiling equals the read-storage ceiling the code
+      enforces today, so no package admitted under today's check exceeds it.
+    - No bridge Action decision exists before phase 2, because today every
+      effect invocation is refused at admission (see
+      [What exists and what is missing](#what-exists-and-what-is-missing)).
+    - A retained installation record whose package exceeds a ceiling (for
+      example an effect package installed before the budget ceiling existed)
+      recovers as installed, because recovery verifies and never re-admits
+      (Decision 4). Every new invocation of it is refused at admission (row
+      A). Any retained decision under it is verified against its retained
+      evidence, never against the current ceiling.
+
+- The footprint that composes is the actual derived footprint, never the
+  declared law. `derive` refuses a mismatch between the operations and the
+  expected write set (`FootprintMismatch`, `edict_effects/derive.rs:189-191`;
+  failure matrix row L).
+- **Range-slot projection (owner decision 6).** `SlotId::OutgoingEdges`
+  exists (`tick_patch.rs`, `SlotId`), and the deriver puts range keys into the
+  actual footprint and the conflict footprint (`derive.rs:169-184`), then
+  deliberately filters range slots out of the patch's `in_slots` and
+  `out_slots` (`derive.rs:192-204`). This design keeps that projection:
+    - the patch's slot arrays hold node, edge, and attachment slots only, so
+      the patch digest recipe is unchanged;
+    - every range read (including an observed-empty range) and every range
+      written by an edge insertion or retarget stays in the
+      `PreparedBridgeActionV1`'s complete actual footprint, in the read-set
+      digest (`ReadRow` class range key) and in the write-set digest
+      (`SlotRow` class `3`), which the receipt binds;
+    - composition reserves the complete actual footprint, range keys
+      included, so a same-Tick range conflict is detected live;
+    - recovery rebuilds the candidate, and so its complete footprint, by
+      re-derivation (Decision 4) and composes with it, so the range conflict
+      and its blockers are recomputed rather than read from the patch arrays.
+
+    Omission from the patch arrays therefore loses no conflict. Changing it
+    would change patch identities and needs its own version.
+
+- **Content-addressing invariant (owner decision 6).** A content node's
+  immutability ([Identity laws](#identity-laws)) is checked by the deriver
+  against the current program's `graph_schema`. Two effect packages that
+  disagree about whether one node type id is `content` or `mutable` could
+  otherwise let the second replace a node the first created as content.
+  Echo enforces **addressing agreement** among effect packages: installation
+  of an effect package is refused if any effect package ever installed in
+  the same runtime declares one of its node type ids with a different
+  addressing (`content` versus `mutable`). An addressing, once installed for
+  a type id, binds that type id for the life of the runtime, including after
+  the package is superseded. The check reads the retained installation
+  records, so recovery, replaying those records, refuses a history whose
+  installation set violates it. Scope: this protects content nodes against
+  bridge writers only. Fixed-profile and native-rule writers do not read a
+  `graph_schema` and can write any slot their own authority allows; keeping
+  them away from content-typed nodes is an obligation of the application and
+  the operator who grants them that authority. Planned witness W-B4.
+- **Working storage and allocation (phase-2 plan).** Phase 2 implements the
+  accepted resource rules, not the zero-copy arena of
+  [Encoding and memory](#encoding-and-memory), which stays a provisional
+  physical layout. Before evaluation, the preparation computes each working
+  structure's capacity from the candidate's footprint-law maxima, delegated
+  budget, `max_allocated_bytes` and `max_result_bytes` (the same pure
+  function that section states) and reserves it fallibly (`try_reserve_exact`).
+  A failed reservation is failure matrix row J. The deriver's growing
+  `Vec`/`BTreeMap`/`BTreeSet` working sets (`derive.rs:109-145`) are replaced by
+  sorted vectors within those reservations, so no structure grows during
+  evaluation, validation, or derivation. No zero-allocation or performance
+  claim follows from this plan; scratch independence is still owed and is
+  witnessed by W7.
+
+**Alternatives rejected.**
+
+- _Lower the law ceiling to 128 write slots._ Slots are not operations, so
+  this would wrongly refuse a law of 128 edge writes (256 slots, 128
+  operations). It would also change already-admitted packages.
+- _Refuse at installation any law whose `max_writes` exceeds 128._ This is
+  safe but over-strict for the same reason, and it moves a batch-composition
+  limit into package admission.
+- _Raise the batch operation limit._ This changes fixed-profile composition,
+  and the open question in this document already declines it.
+- _Split a large proposal across Ticks._ This breaks invariant 3.
+- _Put range slots into the patch's slot arrays._ It changes the patch
+  identity of every effect patch for evidence the complete footprint already
+  carries.
+- _Scope content immutability to compatible writers only, with no enforced
+  check._ The check is cheap at installation and turns an application
+  obligation into an Echo guarantee for every bridge writer.
+
+### Decision 7: interaction with #837 and #819
+
+- **#837 (Actions waiting for a later Tick obstruct with `BasisChanged`).**
+  Fixed Actions now survive an unrelated commit through scoped corroboration
+  (`coordinator.rs:5815-5866`, `echo_operation.rs:4190`, `:4224`, `:4329`).
+  Bridge Actions do not, by Decision 1: a bridge Action not decided in the
+  first Tick after its basis obstructs with whole-frontier `BasisChanged`.
+  So at most 64 bridge Actions per head commit from one basis, and a stale
+  backlog drains as Decision 1 item 5 states. A host resubmits the rest
+  rebased onto the new head, as
+  [Basis, budget, retries](#basis-budget-retries) allows. Planned witnesses:
+  W-B1 and W-B2. Adopting scoped validity for bridge Actions is the deferred
+  later profile.
+- **#819 (a filesystem WAL cannot commit a multi-head Tick).** The filesystem
+  store refuses a Tick with more than one WAL group and undoes it
+  (`trusted_runtime_host.rs:2226-2238`). Bridge Actions change neither the
+  grouping nor the refusal. A Tick of bridge Actions on one head is one group
+  and commits. A multi-head Tick refuses on a filesystem store exactly as
+  fixed Actions do (failure matrix row P). #1026 does not fix #819. Its
+  downstream witness uses one head, and the phase-2 documentation states the
+  limit.
+
+**Alternatives rejected.**
+
+- _Fix #837 for bridge Actions by enabling scoped validity now._ The accepted
+  first profile defers it, and it needs the restored-value witnesses listed in
+  [Open questions](#open-questions).
+- _Fix #819 inside #1026._ It is independent of effect execution, affects
+  every Action kind, and has its own issue and acceptance.
+
+### Phase-2 acceptance plan
+
+**Status: planned.** No test below exists, and no witness has been executed.
+Each is written first and observed red, then green. A test's expected values
+come from the oracle named in its row, never from the implementation under
+test or from a second implementation that shares its assumptions. Each
+behavioural test includes its own diagnostic case: a controlled bad input or
+a named deliberate mutation of the implementation (for example, removing the
+undo journal or the range blocker) that must turn the test red. Since #1030
+the consumer compiles on `main`; its red evidence is the admission refusal
+described under Downstream consumer below.
+
+**Byte vectors.** The independent vectors in
+[`authored-operation-effects-vectors/`](authored-operation-effects-vectors/README.md)
+give inputs and exact expected bytes or digests for every identity, digest,
+and retained encoding phase 2 writes. They are produced by
+`generate_bridge_vectors.py`, a standard-library Python program with its own
+BLAKE3 (`blake3_reference.py`, checked against the official BLAKE3 test
+vectors before it emits anything). It lives outside `warp-core` and shares no
+code with it; each expected value's source is recorded in the vector file.
+These vectors fix the encoding: given these inputs, a conforming encoder
+produces these bytes and digests. They do not claim that evaluating any
+program yields these inputs. No vector is evidence of a charge; every budget
+field in them is a declared input. Phase 2 adds the warp-core test
+`bridge_encodings_match_independent_vectors` (planned), which feeds each
+kind-A vector's stated inputs to the production encoder and compares the
+bytes; it does not run an evaluator. The vectors README classifies every
+vector as encoding-valid given its declared inputs (A) or framing only (B).
+The test covers the one current format that issue #1037 settles. Values that show a second
+version beside it (the `:v1` batch digests, receipt digest version 4) are not
+encoder targets. Kind-B vectors, which include `EPRV0004_record` (its
+`EPRV0003` payload is a placeholder the existing decoder refuses), the
+obstructed and conflict `EOACT004` records and bridge rows K and L, are
+checked for layout alone, never as encoding-valid records in an encoder or
+recovery test. The vectors pin layouts the owner has not yet approved; any
+layout change in revision regenerates them.
+
+**Open item.** Byte-exact charge vectors need an implementation and a compiled
+program, and belong to phase 2's tests, not to this document.
+
+**The eight accepted witnesses.**
+
+| Id  | Witness                     | Planned test                                                                    | Setup                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Independent oracle                                                     | Expected evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --- | --------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W1  | Validation order            | `bridge_validation_reports_the_first_violation_in_specified_order` (warp-core)  | proposals that each break two or more validation steps, one per pair of steps in [Validation order](#validation-order), generated from a hand-written step table                                                                                                                                                                                                                                                                                                                                                                            | the step table written in the test from the Validation order section   | the earliest step's bridge code and the posture failure matrix row K assigns it, live and after fresh recovery; mutation: deleting any one validation step turns some case red                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| W2  | One effect per slot         | `duplicate_effect_targets_refuse_and_are_never_deduplicated` (warp-core)        | two identical `EnsureNode`s on one target; two `EnsureEdge`s on one edge; a `contentAddress` call naming one (edge type, target) twice                                                                                                                                                                                                                                                                                                                                                                                                      | One effect per slot rule; [Identity intrinsics](#identity-intrinsics)  | `DuplicateEffectTarget` (2), `Proposed`/`NotDerived`, no write-set or patch digest, state root unchanged; the intrinsic case `DuplicateOutgoingEdge` (12), `NoProposal`; mutation: deduplicating effects before validation turns it red                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| W3  | Reads authorized before use | `a_forbidden_read_never_reaches_authored_computation` (warp-core)               | a program that reads a slot outside its footprint law and, if it could see the value, would return it; run over two bases that differ only in that slot                                                                                                                                                                                                                                                                                                                                                                                     | the footprint law; equality across the two bases                       | `FootprintLawViolation` (6), `NoProposal`, no result; the two runs' `BridgeEntryRow`s are byte-identical, so the forbidden value reached nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| W4  | Negative reads              | `a_same_tick_edge_insertion_conflicts_with_an_observed_empty_range` (warp-core) | two separately submitted Actions with distinct ingress ids: X observes range (S, t) empty, Y inserts an edge of type t from S                                                                                                                                                                                                                                                                                                                                                                                                               | footprints computed by hand from the two laws                          | the later Action in ingress order is `RejectedFootprintConflict` with the earlier as blocker; a fresh recovery recomputes the blocker from the complete footprint; mutation: dropping range keys from the reservation turns it red                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| W5  | Atomicity                   | `a_failure_on_the_last_effect_leaves_no_partial_mutation` (warp-core)           | the flat-text package's six-effect proposal with only the last effect (`ReplaceEdge`) given a wrong expected target; separately, on a filesystem WAL, each fault point of the failure-state table (rows P, T, U, R, S, Q, V), each checked twice: on the live host after the error, and on a fresh host that reopens the same log. Existing tests cover only the live checks for `AppendFrame`, `FlushCommit` and `CommitMarkerSync` on a Tick; every reopening case and every live `CommitMarkerSynced` and catalog case for a Tick is new | the state root computed before the Tick; the existing WAL fault points | `PreconditionMismatch` (8), `Proposed`/`NotDerived`, state root equal to the parent's; for each fault point, (i), (ii) and (iii) as the failure-state table states them: rows P and T leave the Action pending live and after reopening; row V records what the live host holds after a coordinator error, which is not traced today; row U leaves it pending live with the WAL failing closed (`StorageFailed`), and after reopening the witness records whether the Tick is committed history and what the host shows; row R keeps the Tick committed live and after reopening; row S records the live undo and the reopened committed transaction, and what the reopened host shows; row Q keeps the Tick committed with the catalog `NeedsRebuild`, and records the catalog after reopening; mutation: removing the undo journal turns it red |
+| W6  | Exact parent                | `a_stale_bridge_action_obstructs_without_evaluation` (consumer)                 | commit an unrelated Tick between invocation and selection; install an evaluator hook that fails the test if called                                                                                                                                                                                                                                                                                                                                                                                                                          | the exact-basis rule                                                   | `BasisChanged` (0), `NoProposal`, the empty read-set digest of the vectors, zero budget, state root unchanged by this Action, hook never called; also after fresh recovery                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| W7  | Scratch independence        | `cold_and_warm_scratch_produce_identical_bridge_evidence` (warp-core)           | the same Tick run on a fresh host (cold) and on a host that first ran large unrelated Ticks (warm)                                                                                                                                                                                                                                                                                                                                                                                                                                          | byte equality across hosts                                             | identical `EPRV0004`, `EOACT004`, and receipt-v5 bytes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| W8  | Recovered outcomes          | `recovery_reproduces_outcomes_without_a_new_admission_decision` (warp-core)     | Ticks holding committed, obstructed (rows D, K, L), and conflicting bridge Actions; before recovery, revoke the grant and change the admission policy, and install an admission hook that fails the test if called                                                                                                                                                                                                                                                                                                                          | the retained evidence; the failure matrix                              | a fresh host recovers identical receipt digests, `EOACT004` bytes, and outcome views; the admission hook is never called; the revoked grant changes nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+
+**Milestone witness.** `the_flat_text_edit_creates_content_links_moves_the_head_and_recovers`
+(consumer, planned): the `ReplaceRange` edit of
+[Execution traces](#execution-traces), run end to end on a filesystem-WAL
+host under `trusted_runtime` alone, then recovered by a fresh host. Oracle:
+the trace, written by hand. Expected: `B → H2 → T2` and `H2 → I` at `t+1`,
+the eight-operation patch, posture `Proposed`/`Derived`, the receipt fields of
+the trace, and identical evidence after recovery. The `link` package alone
+does not satisfy this milestone; its tests below are a narrow integration
+witness for the scheduler, receipt and WAL route.
+
+**Downstream consumer** (`tests/public-effect-host-consumer/`, `trusted_runtime`
+only). The export boundary is no longer a gap: since #1030 (`90a55286`),
+`TrustedRuntimeHost`, `TrustedRuntimeWalConfig` and
+`TrustedRuntimeWalRecovery` are exported under `trusted_runtime` alone, and
+`scripts/check-trusted-runtime-gate.sh` probes them. The consumer's RED
+evidence is therefore behavioural: each test below fails on `main` because
+admission refuses the authored-effect invocation as `ExecutionUnavailable`
+(`admit_action_invocation_v1`, `echo_operation.rs:4012-4016` at `25769c02`), not
+because a type is missing.
+
+1. `the_link_package_commits_as_a_tick_with_a_bridge_receipt`: install the
+   `link` package on a filesystem-WAL host under an exact policy. Submit one
+   invocation with `submit_intent_with_runtime_wal_ack`
+   (`trusted_runtime_host.rs:6840`) and run `run_until_idle`
+   (`trusted_runtime_host.rs:2317`). Assert: the outcome is committed; the
+   committed state contains exactly the `link` edge (the program's law); the
+   receipt entry's `scope` and `scope_hash` equal the synthetic scope of
+   Decision 1 recomputed in the test from the invocation digest and root warp
+   id; the posture is `Proposed`, `Derived`; its patch digest equals the
+   committed patch's.
+2. `a_fresh_host_recovers_the_committed_link_from_the_wal`: reopen the WAL in
+   a new host and recover. Assert the recovered state root, commit id,
+   receipt digest and outcome view equal test 1's, with the W8 admission hook
+   installed and never called.
+3. `a_refused_link_leaves_no_mutation_and_recovers_its_obstruction`: build the
+   graph without the `fromId` node. Assert outcome obstructed, posture
+   `Proposed`, `NotDerived`, bridge code 10 (`DanglingReference`), state root
+   unchanged, and a fresh host recovers the same `EOACT004` bytes.
+4. `a_stale_link_invocation_obstructs_basis_changed_without_evaluation`: as
+   W6 with the `link` package, then recover in a fresh host and assert the
+   same outcome view.
+
+**warp-core** (`required-features` per the existing pattern).
+
+| Id   | Planned test                                                                | Expected evidence                                                                                                                                                                                                                                                                                                                                                                   |
+| ---- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W-D1 | fixed-only Tick                                                             | writes `EPRV0003`, receipt digest version 4, `:v1` rewrites and composition digests, and `EOACT003`, byte-identical to a golden captured on `main` (change detection)                                                                                                                                                                                                               |
+| W-D2 | mixed Tick, fixed and bridge both applied                                   | `EPRV0004` with a `NotBridge` row and a bridge row; `:v2` digests equal the `:v2` recipe over the Tick's own members; recovers                                                                                                                                                                                                                                                      |
+| W-D3 | bridge Tick with no applied bridge Action (bridge obstructs, fixed applies) | `:v2` recipes, `EPRV0004`, receipt v5 although only the fixed member applied                                                                                                                                                                                                                                                                                                        |
+| W-D4 | mixed history                                                               | legacy Ticks before and after bridge Ticks recover each under its own recipe; an `EPRV0004` with no bridge entry and an `EPRV0003` holding a bridge Action are refused                                                                                                                                                                                                              |
+| W-B1 | stale backlog                                                               | 70 stale bridge Actions and 1 fresh one on one head: each Tick decides at most 64; stale ones count against the limit; an all-obstruction Tick seals and advances the head; the fresh one is decided in the first Tick that selects it: committed if that Tick's parent is its basis, otherwise `BasisChanged` (0)                                                                  |
+| W-B2 | 65 Actions from one basis                                                   | 65 bridge Actions with distinct ingress ids, pairwise independent complete footprints (distinct sources, so range keys do not conflict), patches of at most 2 operations so 64 fit the 128-operation limit, in a controlled canonical order: 64 committed in the first Tick, the 65th `BasisChanged` (0) in the next; a fresh host recovers both Ticks with identical outcome views |
+| W-B3 | batch operation limit                                                       | a derived patch of 129 operations obstructs with `BudgetExceeded` (1), `Proposed`/`Derived`, nothing commits; one of exactly 128 commits                                                                                                                                                                                                                                            |
+| W-B4 | addressing agreement                                                        | package P declares type T `content`; installing Q declaring T `mutable` is refused; a recovered history whose installation set violates it is refused                                                                                                                                                                                                                               |
+| W-B5 | ceilings                                                                    | a package ceiling or delegated budget above `EFFECT_BUDGET_CEILING_V1` on any axis, and `max_allocated_bytes` above `EFFECT_ALLOCATION_CEILING_V1`, are refused at admission; a retained installation above a ceiling recovers and its new invocations are refused                                                                                                                  |
+| W-B6 | failure-matrix rows                                                         | one fixture per row B through P, each asserting the row's posture, code, retained reads and costs, candidate evidence, and recovery result; row L uses a deriver mutated to mismatch and is labelled as such; rows J and P assert no outcome and a pending Action                                                                                                                   |
+| W-B7 | tamper                                                                      | recovery refuses a tampered `EOACT004` posture, proposal identity, patch digest, `OutcomeRow`, decision coordinate, or `scope`, and a substituted patch of the same shape                                                                                                                                                                                                           |
+| W-B8 | #819                                                                        | a two-head bridge Tick on a filesystem store refuses with `FilesystemAtomicBatchUnsupported` and leaves no mutation live and writes nothing to the log for that Tick (row P), so a reopening host recovers nothing of it                                                                                                                                                            |
+
+CI runs the consumer with `--locked` as it does today (`ci.yml`, step
+"downstream consumer of the public effect-package host"). Each new warp-core
+target is scheduled with its features, as `scripts/check-feature-gated-tests.py`
+requires. If component bytes change, the lowerer and verifier are re-promoted
+from G4 candidates.
 
 ## What this design does not do
 

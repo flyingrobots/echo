@@ -654,6 +654,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-edict-semantic-bound"
+version = "0.1.0"
+dependencies = [
+ "echo-edict-canonical",
+ "hex",
+]
+
+[[package]]
 name = "echo-file-aperture"
 version = "0.1.0"
 dependencies = [

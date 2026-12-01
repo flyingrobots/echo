@@ -7,6 +7,20 @@
 
 ### Added
 
+- The bounded-read evaluator computes the `ambyte-tariff/2` semantic charge
+  (#1053), counted at the semantic events that fired: each read `5 + n`
+  (`n` delivered payload bytes, 0 for `missing`, `wrong_type` or
+  `too_large`), each requirement one comparison (2) and one guard (1). The
+  retained program charges 13 for a five-byte value, 8 for an empty value and
+  5 for each read failure. The Ambyte observation is built from this
+  charge; no production path builds it yet: the non-commit record (#1065)
+  brings its caller (admission, #1081, has since landed; superseded in
+  part). The prices
+  live in one file, `echo-edict-semantic-bound/src/tariff_2.rs`, which the
+  bound calculation uses and `warp-core` now depends on, so charge and bound
+  price from one table. The test-only coefficients `a = 7`, `b = 3` and the
+  `read_contribution` seam are removed; the step, read-byte and allocation
+  meters stay internal limits.
 - Bounded-read packages carry the bound `U` by domain (#1052; rulings
   C008, C010 and C015). Echo adopts the compiler's contract pack
   `typed-failures-bound-v1` (flyingrobots/amblicit#401, merge commit
@@ -43,11 +57,9 @@
   it: the `Bytes` value, or one failure (`missing`, `wrong_type`,
   `too_large`, `require`) at its plan site, and each read as `atom` or
   `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
-  host evidence outside the encoding. The charge is still supplied by the
-  caller (#1053).
-- The bounded-read evaluator checks the read capability before any step (#1082; ruling C009, "Evaluation"; C014 K3 step 4). A plan with a typed atom read needs `ReadAtoms`; when the admitted evidence lacks it, the result is the violation `CapabilityNotGranted(ReadAtoms)`, with charge 0, no reads and no proposal. Admitted evidence carries the grant's capabilities; until admission of the kind carries the grant (#1081, #1135) it holds none, so a bounded read fails closed. The violation's settlement, the O10 abort, is #1087.
-
-- Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
+  host evidence outside the encoding.
+- The bounded-read evaluator checks the read capability before any step (#1082; ruling C009, "Evaluation"; C014 K3 step 4). A plan with a typed atom read needs `ReadAtoms`; when the admitted evidence lacks it, the result is the violation `CapabilityNotGranted(ReadAtoms)`, with charge 0, no reads and no proposal. Admitted evidence carries the grant's capabilities. (Superseded: "until admission of the kind carries the grant it holds none"; admission now carries the grant, see the entry for #1081 and #1135 above.) The violation's settlement, the O10 abort, is #1087.
+- Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047). (Superseded by #1081: public admission admits the kind and `tick_once` commits a read.)
 
 - The bounded-read kind has an evaluator behind the common evaluator protocol
   (#1046). It runs the read core the standalone evaluator runs, under the
@@ -56,8 +68,8 @@
   `too_large` or a failed guard), the empty proposal and each logical read at
   its typed address, present or absent. A read outside the aperture stops
   before the read; an adapter delivering more than `M` bytes is a violation;
-  an operational limit reached mid-run voids the attempt. It reports no
-  semantic charge.
+  an operational limit reached mid-run voids the attempt. Its semantic
+  charge arrived later with #1053.
 - Ruling C015 (#1106), under the owner's delegation after two rounds of
   counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
   bounded-read format replacement (#1052) and the compiler's emission: a
@@ -135,7 +147,8 @@
   successes, an address outside the aperture, a missing node, a non-atom
   attachment, a wrong type, an atom longer than `M`, and guard failures
   with unequal lengths, each at its exact published limits.
-  Admission does not compare `R` yet (#1081). The derivation covers only
+  Admission does not compare `R` yet (#1081; superseded: admission now
+  compares `R`). The derivation covers only
   the retained program shape, decided by the new public
   `edict_read::retained_read_shape` (which returns `M` and `E`, or nothing);
   for any other package no requirement is proved.

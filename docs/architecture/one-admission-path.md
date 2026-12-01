@@ -2838,27 +2838,27 @@ The tree restates C004, C006, C007, C009, O10 and SPEC Table 8, with two changes
 1. **Admission** (C009, "Admission"). The tree applies to a candidate that admission accepted. Admission runs the step-A checks, the grant skip, the C005 checks and then the aperture check, in that order. A submission with no matching grant installed is skipped and stays pending without a code. C005 refuses "with `OperationalRequirementExceeded` (with reason `NoProvedBound` when no proved bound exists)", and C009 Table 60 reports "`NoProvedBound`, and an unauthorized aperture" as "`OperationalRequirementExceeded`" because "C005 checks before the aperture". An authorized aperture after those checks is accepted; an unauthorized one is `ReadApertureUnauthorized`, with no observation and no peer affected.
 2. **Stale** (SPEC Table 8, D2; O4). A candidate whose basis is not the parent is `RefusedStale` and is not evaluated.
 3. **Selection** (SPEC Table 8, D3; changed by K6). A bounded read reserves nothing under D3, so a fresh bounded read is selected.
-4. **Evaluation** against the frozen parent (C004). For each candidate, exactly one of:
+4. **Evaluation** against the frozen parent (C004). Before any step, a plan that needs a capability the admitted grant lacks reports the violation `CapabilityNotGranted`, with charge 0, no reads and no proposal (C009, "Evaluation"; C006). Otherwise, for each candidate, exactly one of:
     - a candidate-local infrastructure interruption: the candidate is `Void`, with no observation, and keeps `Void` even when a peer violates (SPEC Table 8);
     - the read is outside the aperture: `ReadOutsideAperture` (C007), stopped before lookup, with no Ambyte observation and no charge;
-    - a violation, the capability violation included: the violation replaces the observation (SPEC Section 4.3);
+    - a violation: the violation replaces the observation (SPEC Section 4.3);
     - a complete observation, a value or failures.
 5. **Unit** (C004, "The affected settlement unit for O10"; C007, Table 33 and "Precedence"; O10). In this order:
     - a tick-level infrastructure interruption, not attributed to one candidate, voids the unit: no candidate's result is authoritative and every candidate stays pending (C007, class I);
     - a tick-level invariant failure, not attributed to any candidate, aborts the unit: every candidate stays pending (C007, class V);
     - if any candidate reports a violation, the unit's settlement is aborted: each violating candidate is `RefusedViolation`, terminally; each candidate with a complete observation is `Aborted`, pending, with its observation and its coverage evidence retained; a `ReadOutsideAperture` candidate stays pending with nothing recorded (C007); a `Void` candidate keeps `Void`; a stale candidate keeps `RefusedStale`;
     - in each of these cases the unit applies no patch and advances neither the parent nor the frontier position (C004, "The affected settlement unit for O10", item 1).
-6. **Per candidate**, only when the unit proceeds, in ingress order, provisionally until step 7:
+6. **Per candidate**, only when the unit proceeds, in ingress order, provisional until step 7:
     - `ReadOutsideAperture`: terminal, as C007 states;
     - a complete failed observation: `Failed`; coverage evidence is computed and recorded beside it (K4);
     - an otherwise successful observation: coverage of slots and of atoms; an uncovered dependency is `RefusedOutsideKeys`;
     - then D8, then capacity; a `BoundedRead` has no effect occurrences, so capacity always fits (O5);
     - otherwise `Committed` (K5).
-7. **Publication** follows C004 for the host's mode and overrides steps 5 and 6. On a filesystem WAL, C004's "Order and commit point" and "A WAL write error" apply, including Table 17a's distinction between the live host and a host that reopens the log. On an in-memory WAL or without a WAL, C004's rule for those modes in "Order and commit point" applies. When the unit makes no application commit, its terminal outcomes are published from the records that C003 ("Recording terminal results when nothing commits") and C004 ("The affected settlement unit for O10", item 5) require.
+7. **Publication** follows C004 for the host's mode, and every disposition after admission, from step 2 on and the stale refusal included, is provisional until it: no outcome of the unit is delivered before C004 allows it. On a filesystem WAL, C004's "Order and commit point" and "A WAL write error" apply, including Table 17a's distinction between the live host and a host that reopens the log. On an in-memory WAL or without a WAL, C004's rule for those modes in "Order and commit point" applies. When the unit makes no application commit, its terminal outcomes are published from the records that C003 ("Recording terminal results when nothing commits") and C004 ("The affected settlement unit for O10", item 5) require.
 
 Required behaviour:
 
-- A fresh invocation with an authorized aperture `[N′]` and input `N` is `ReadOutsideAperture` and is not a commit; its stale equivalent is `RefusedStale` and is not evaluated.
+- A fresh invocation whose grant holds `ReadAtoms`, with an authorized aperture `[N′]` and input `N`, is `ReadOutsideAperture` and is not a commit; its stale equivalent is `RefusedStale` and is not evaluated.
 - A stale bounded read is `RefusedStale` and is not evaluated, and a fresh peer in the same Tick still commits.
 - `NoProvedBound` together with an unauthorized aperture is `OperationalRequirementExceeded`.
 - A unit with a violating candidate, a complete failed peer with an uncovered atom dependency, and a void peer gives `RefusedViolation`, `Aborted` with the observation and coverage evidence retained, and `Void`, with the parent and the frontier position unchanged.

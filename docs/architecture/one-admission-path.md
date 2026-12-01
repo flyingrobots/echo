@@ -1278,16 +1278,22 @@ A `FixedOperation` record has no `B` and replays with its vector budget under th
 
 <a id="bounded-read-refusal-order"></a>**Refusal order of a bounded-read invocation (current behaviour).** This list is the one statement of the order; other passages refer to it. No entry point evaluates the kind. Each step is the first failing check, in this order:
 
-1. **Action route**, the host's admission pass inside `tick_once` (`trusted_runtime_host.rs:2092-2114`); a refusal is recorded as a host admission obstruction before scheduler ingress, so the Action gets no step and no outcome:
+1. **Action route**, `TrustedRuntimeHost::tick_once` calling `admit_pending_echo_operation_actions_v1` (`trusted_runtime_host.rs:2015-2131`). Whether an Action is checked at all depends on three prerequisites, none of which records an obstruction:
+    - no Action admission policy installed: the pass returns at once and every Action stays pending (`:2022-2024`);
+    - candidate selection: an Action whose head is not in the scheduler's order, or whose head has no candidate capacity left this pass, is deferred (`:2060-2070`);
+    - a configured WAL without durable acceptance of the submission: the Action is skipped (`:2085-2091`).
+
+    A missing submission record, envelope or Action payload is a host `UnknownIntentSubmission` error, not a refusal (`:2034-2058`, `:2072-2084`). For an Action selected for admission, the first failing check, in order, is recorded as a host admission obstruction before scheduler ingress, so the Action gets no step and no outcome:
+    1. routing decode: `MalformedInvocation` (`trusted_runtime_host.rs:2092-2101`, `echo_operation.rs:4907`);
+    2. static admission (`admit_invocation_static_v1`), in order: `MalformedInvocation` (`:4391`), `OperationUnavailable` (`:4397`), `OperationCoordinateMismatch` (`:4403`), `OperationProfileMismatch` (`:4409`), `ApplicationInputMismatch` (`:4420`), `AuthorityProfileMismatch` (`:4426`), `AuthorityGrantMismatch` (`:4432`), and `BudgetExceeded` (`:4436-4451`) when the delegated budget does not fit the installed operation's effective budget, or does not fit the runtime policy's maximum delegated budget, or is below the program's minimum budget; static admission returns success when all pass;
+    3. the kind's own refusal: `ExecutionUnavailable` (`:4346-4353`).
+
+2. **Direct route**, `admit_echo_operation_invocation` on either public host (`effect_package_host.rs:354-361`, `trusted_runtime_host.rs:1259-1266`), through `EffectPackageRoute::admit_invocation` (`effect_package_host.rs:181-208`). The first failing check, in order:
     1. routing decode: `MalformedInvocation` (`echo_operation.rs:4907`);
-    2. static admission, in order: `MalformedInvocation` (`:4391`), `OperationUnavailable` (`:4397`), `OperationCoordinateMismatch` (`:4403`), `OperationProfileMismatch` (`:4409`), `ApplicationInputMismatch` (`:4420`), `AuthorityProfileMismatch` (`:4426`), `AuthorityGrantMismatch` (`:4432`), `BudgetExceeded` against the installed effective budget (`:4448`); static admission succeeds when all pass;
-    3. the kind's own refusal: `ExecutionUnavailable` (`:4350`).
-2. **Direct route**, `admit_echo_operation_invocation` (`effect_package_host.rs:181-208`):
-    1. routing decode: `MalformedInvocation` (`echo_operation.rs:4907`);
-    2. resolving the claimed writer's current basis, whose failure is `BasisMismatch` (`effect_package_host.rs:187-200`, through `invocation_runtime_error`, `echo_operation.rs:4956`);
-    3. static admission, as in step 1.2;
-    4. exact basis: `BasisMismatch` (`:4299`); application-basis schema: `BasisMismatch` (`:4310`);
-    5. the kind's own refusal in `current_application_basis`: `ExecutionUnavailable` (`:4510`).
+    2. resolving the claimed writer's current basis, then its worldline state: `BasisMismatch` through `invocation_runtime_error` (`effect_package_host.rs:187-200`, `echo_operation.rs:4956`);
+    3. static admission, exactly as in step 1.2;
+    4. exact basis: `BasisMismatch` (`:4297-4302`); application-basis schema: `BasisMismatch` (`:4303-4313`);
+    5. the kind's own refusal in `current_application_basis`: `ExecutionUnavailable` (`:4509-4512`).
 3. **`EchoOperationInvocation::prepare`**: `InvalidStructure` (`:3748-3755`), because a package alone does not carry the effective budget of rule 6.
 4. **Observed requests**: the encoder refuses an observation wrapper around the kind (`:3857-3863`) and the decoder refuses one with its own diagnostic (`:4024-4028`), so request binding refuses it before it retains anything.
 

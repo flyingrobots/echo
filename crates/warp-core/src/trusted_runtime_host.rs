@@ -979,6 +979,7 @@ pub struct TrustedRuntimeHost {
     echo_operation_action_admission_policy: Option<EchoOperationInvocationAdmissionPolicy>,
     echo_operation_bounded_read_grant: Option<EchoBoundedReadGrantV1>,
     echo_operation_action_outcomes: BTreeMap<Hash, EchoOperationActionOutcomeV1>,
+    echo_operation_bounded_read_observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
     pending_echo_operation_actions: BTreeSet<Hash>,
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
@@ -1008,6 +1009,7 @@ pub struct TrustedRuntimeHostParts {
     echo_operation_action_admission_policy: Option<EchoOperationInvocationAdmissionPolicy>,
     echo_operation_bounded_read_grant: Option<EchoBoundedReadGrantV1>,
     echo_operation_action_outcomes: BTreeMap<Hash, EchoOperationActionOutcomeV1>,
+    echo_operation_bounded_read_observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
     pending_echo_operation_actions: BTreeSet<Hash>,
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
@@ -1090,6 +1092,7 @@ impl TrustedRuntimeHost {
             echo_operation_action_admission_policy: None,
             echo_operation_bounded_read_grant: None,
             echo_operation_action_outcomes: BTreeMap::new(),
+            echo_operation_bounded_read_observations: BTreeMap::new(),
             pending_echo_operation_actions,
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
@@ -1110,6 +1113,7 @@ impl TrustedRuntimeHost {
             echo_operation_action_admission_policy,
             echo_operation_bounded_read_grant,
             echo_operation_action_outcomes,
+            echo_operation_bounded_read_observations,
             pending_echo_operation_actions,
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
@@ -1125,6 +1129,7 @@ impl TrustedRuntimeHost {
             echo_operation_action_admission_policy,
             echo_operation_bounded_read_grant,
             echo_operation_action_outcomes,
+            echo_operation_bounded_read_observations,
             pending_echo_operation_actions,
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
@@ -1145,6 +1150,7 @@ impl TrustedRuntimeHost {
             echo_operation_action_admission_policy: self.echo_operation_action_admission_policy,
             echo_operation_bounded_read_grant: self.echo_operation_bounded_read_grant,
             echo_operation_action_outcomes: self.echo_operation_action_outcomes,
+            echo_operation_bounded_read_observations: self.echo_operation_bounded_read_observations,
             pending_echo_operation_actions: self.pending_echo_operation_actions,
             admitted_echo_operation_actions: self.admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions: self
@@ -1267,6 +1273,41 @@ impl TrustedRuntimeHost {
         submission_id: &Hash,
     ) -> Option<&EchoOperationActionOutcomeV1> {
         self.echo_operation_action_outcomes.get(submission_id)
+    }
+
+    /// Returns the Ambyte observation of a committed bounded read, by its
+    /// submission: the one its committed run produced, which the host
+    /// retains, or which recovery re-derived from the read's frozen parent
+    /// and checked against the recorded receipt (ruling C016 N4). Its
+    /// [`crate::AmbyteObservationV1::encode`] is the canonical observation
+    /// bytes, [`crate::AmbyteObservationV1::digest`] their SHA-256 digest and
+    /// [`crate::AmbyteObservationV1::charge`] the semantic charge. `None` for
+    /// any other submission.
+    #[must_use]
+    pub fn echo_operation_bounded_read_observation_v1(
+        &self,
+        submission_id: &Hash,
+    ) -> Option<&crate::AmbyteObservationV1> {
+        self.echo_operation_bounded_read_observations
+            .get(submission_id)
+    }
+
+    /// As [`Self::echo_operation_bounded_read_observation_v1`], for the
+    /// committed bounded read whose receipt equals `receipt`.
+    #[must_use]
+    pub fn echo_operation_bounded_read_observation_by_receipt_v1(
+        &self,
+        receipt: &EchoOperationReceiptV1,
+    ) -> Option<&crate::AmbyteObservationV1> {
+        self.echo_operation_action_outcomes
+            .iter()
+            .find(|(_, outcome)| {
+                matches!(outcome, EchoOperationActionOutcomeV1::Committed(committed) if **committed == *receipt)
+            })
+            .and_then(|(submission_id, _)| {
+                self.echo_operation_bounded_read_observations
+                    .get(submission_id)
+            })
     }
 
     /// Returns the typed pending posture for an executable-operation Action
@@ -1497,7 +1538,7 @@ impl TrustedRuntimeHost {
             &runtime_wal,
             &mut recovery,
         )?;
-        ensure_runtime_authority_is_durable(
+        let recovered_observations = ensure_runtime_authority_is_durable(
             &forked_runtime,
             &forked_provenance,
             &self.engine,
@@ -1535,6 +1576,7 @@ impl TrustedRuntimeHost {
             .iter()
             .map(|(submission_id, _, outcome)| (*submission_id, outcome.clone()))
             .collect();
+        self.echo_operation_bounded_read_observations = recovered_observations;
         self.runtime = restored_runtime;
         self.provenance = restored_provenance;
         self.pending_echo_operation_actions = pending_echo_operation_action_ids_v1(
@@ -2292,7 +2334,7 @@ impl TrustedRuntimeHost {
         }
         let action_outcomes_by_submission = action_outcomes
             .iter()
-            .map(|(submission_id, outcome)| (*submission_id, outcome))
+            .map(|(submission_id, outcome, _)| (*submission_id, outcome))
             .collect::<BTreeMap<_, _>>();
         let mut tick_wal_groups = BTreeMap::new();
         for (correlation, decision, state_delta, state_delta_digest) in tick_wal_records {
@@ -2382,7 +2424,11 @@ impl TrustedRuntimeHost {
                 }
             }
         }
-        for (submission_id, outcome) in action_outcomes {
+        for (submission_id, outcome, observation) in action_outcomes {
+            if let Some(observation) = observation {
+                self.echo_operation_bounded_read_observations
+                    .insert(submission_id, observation);
+            }
             self.pending_echo_operation_actions.remove(&submission_id);
             self.admitted_echo_operation_actions.remove(&submission_id);
             self.echo_operation_action_admission_obstructions
@@ -2465,7 +2511,7 @@ fn ensure_runtime_authority_is_durable(
     provenance: &ProvenanceService,
     engine: &Engine,
     recovery: &TrustedRuntimeWalRecovery,
-) -> Result<(), TrustedRuntimeWalError> {
+) -> Result<BTreeMap<Hash, crate::AmbyteObservationV1>, TrustedRuntimeWalError> {
     let recovered_operations = recovery
         .installed_echo_operations
         .iter()
@@ -2487,7 +2533,9 @@ fn ensure_runtime_authority_is_durable(
             gap: RuntimeWalActivationGap::Provenance,
         },
     )?;
-    validate_recovered_echo_operation_parent_states(runtime, &recovered_provenance, recovery)?;
+    let observations =
+        validate_recovered_echo_operation_parent_states(runtime, &recovered_provenance, recovery)?
+            .observations;
 
     let recovered_submissions = recovery
         .witnessed_submissions
@@ -2608,7 +2656,7 @@ fn ensure_runtime_authority_is_durable(
         });
     }
 
-    Ok(())
+    Ok(observations)
 }
 
 /// Represents the live cache posture of the derived evidence catalog.
@@ -4917,7 +4965,7 @@ fn operation_application_basis_matches_scope_v1(
 
 /// Test-only work and retained-data counters for one Action parent-state validation.
 #[cfg(any(test, feature = "host_test"))]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct EchoOperationParentStateWorkForTest {
     /// Complete prefix initializations, preserving the legacy replay-count meaning.
     pub replay_count: usize,
@@ -4935,6 +4983,9 @@ pub struct EchoOperationParentStateWorkForTest {
 
 #[derive(Default)]
 struct ParentStateValidationWork {
+    /// The observation of each committed bounded read, re-derived by
+    /// replaying its Tick from the reconstructed parent (C016 N4).
+    observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
     replay_count: usize,
     replayed_patches: usize,
     #[cfg(any(test, feature = "host_test"))]
@@ -5666,6 +5717,7 @@ fn validate_recovered_echo_operation_parent_states(
                 .map(|(_, state)| state)
                 .chain(std::iter::once(&reconstructed_state)),
         );
+        work.observations.extend(reconstructed_batch.observations);
         let reconstructed_outcomes = reconstructed_batch
             .outcomes
             .into_iter()

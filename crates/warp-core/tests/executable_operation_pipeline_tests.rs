@@ -9123,3 +9123,6 @@ mod standalone_bound {
 #[cfg(feature = "host_test")]
 #[path = "executable_operation_pipeline/bounded_read_reopen.rs"]
 mod bounded_read_reopen;
+
+#[path = "executable_operation_pipeline/bounded_read_observation.rs"]
+mod bounded_read_observation;

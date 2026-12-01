@@ -64,7 +64,8 @@ use crate::{
         recover_committed_execution_receipt_v1, recover_operation_installation,
         restore_operation_catalog_entry, retain_action_outcome_v1, retain_committed_execution_v1,
         retain_operation_installation, validate_receipt_application_result_v1,
-        validate_receipt_installation_v1, EchoOperationEvaluationAuthorityV1,
+        validate_receipt_installation_v1, BoundedReadAdmissionAuthorityV1, EchoBoundedReadGrantV1,
+        EchoOperationActionAdmissionV1, EchoOperationEvaluationAuthorityV1,
         SchedulerEchoOperationCandidateV1,
     },
     AdmittedEchoOperationInvocation, AdmittedExecutableOperationPackage,
@@ -888,12 +889,20 @@ pub struct TrustedRuntimeHost {
     causal_anchor_support_policy: Option<CausalAnchorRootSupportPolicy>,
     echo_operation_evaluation_authority: EchoOperationEvaluationAuthorityV1,
     echo_operation_action_admission_policy: Option<EchoOperationInvocationAdmissionPolicy>,
+    echo_operation_bounded_read_grant: Option<EchoBoundedReadGrantV1>,
     echo_operation_action_outcomes: BTreeMap<Hash, EchoOperationActionOutcomeV1>,
     pending_echo_operation_actions: BTreeSet<Hash>,
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
         BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
+    echo_operation_actions_awaiting_bounded_read_grant: BTreeSet<Hash>,
 }
+
+/// The paired installer refused a bounded-read grant whose identity differs
+/// from its policy's grant identity; neither was installed (C009).
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+#[error("bounded-read grant identity differs from the policy's grant identity")]
+pub struct EchoBoundedReadAdmissionPairMismatchV1;
 
 /// Owned decomposition of a [`TrustedRuntimeHost`].
 ///
@@ -909,11 +918,13 @@ pub struct TrustedRuntimeHostParts {
     causal_anchor_support_policy: Option<CausalAnchorRootSupportPolicy>,
     echo_operation_evaluation_authority: EchoOperationEvaluationAuthorityV1,
     echo_operation_action_admission_policy: Option<EchoOperationInvocationAdmissionPolicy>,
+    echo_operation_bounded_read_grant: Option<EchoBoundedReadGrantV1>,
     echo_operation_action_outcomes: BTreeMap<Hash, EchoOperationActionOutcomeV1>,
     pending_echo_operation_actions: BTreeSet<Hash>,
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
         BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
+    echo_operation_actions_awaiting_bounded_read_grant: BTreeSet<Hash>,
 }
 
 impl TrustedRuntimeHostParts {
@@ -989,10 +1000,12 @@ impl TrustedRuntimeHost {
             causal_anchor_support_policy: None,
             echo_operation_evaluation_authority: EchoOperationEvaluationAuthorityV1::new(),
             echo_operation_action_admission_policy: None,
+            echo_operation_bounded_read_grant: None,
             echo_operation_action_outcomes: BTreeMap::new(),
             pending_echo_operation_actions,
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
+            echo_operation_actions_awaiting_bounded_read_grant: BTreeSet::new(),
         })
     }
 
@@ -1007,10 +1020,12 @@ impl TrustedRuntimeHost {
             causal_anchor_support_policy,
             echo_operation_evaluation_authority,
             echo_operation_action_admission_policy,
+            echo_operation_bounded_read_grant,
             echo_operation_action_outcomes,
             pending_echo_operation_actions,
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
+            echo_operation_actions_awaiting_bounded_read_grant,
         } = parts;
         Self {
             runtime,
@@ -1020,10 +1035,12 @@ impl TrustedRuntimeHost {
             causal_anchor_support_policy,
             echo_operation_evaluation_authority,
             echo_operation_action_admission_policy,
+            echo_operation_bounded_read_grant,
             echo_operation_action_outcomes,
             pending_echo_operation_actions,
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
+            echo_operation_actions_awaiting_bounded_read_grant,
         }
     }
 
@@ -1038,11 +1055,14 @@ impl TrustedRuntimeHost {
             causal_anchor_support_policy: self.causal_anchor_support_policy,
             echo_operation_evaluation_authority: self.echo_operation_evaluation_authority,
             echo_operation_action_admission_policy: self.echo_operation_action_admission_policy,
+            echo_operation_bounded_read_grant: self.echo_operation_bounded_read_grant,
             echo_operation_action_outcomes: self.echo_operation_action_outcomes,
             pending_echo_operation_actions: self.pending_echo_operation_actions,
             admitted_echo_operation_actions: self.admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions: self
                 .echo_operation_action_admission_obstructions,
+            echo_operation_actions_awaiting_bounded_read_grant: self
+                .echo_operation_actions_awaiting_bounded_read_grant,
         }
     }
 
@@ -1098,12 +1118,56 @@ impl TrustedRuntimeHost {
 
     /// Installs the runtime-owned policy used to admit durably accepted
     /// executable-operation Actions before scheduler selection.
+    ///
+    /// An installed bounded-read grant whose identity differs from the new
+    /// policy's grant identity is removed (C009, "Installation, consistency
+    /// and revocation"), so the host never holds a grant that disagrees with
+    /// its policy.
     pub fn install_echo_operation_action_admission_policy_v1(
         &mut self,
         policy: EchoOperationInvocationAdmissionPolicy,
     ) {
+        if self
+            .echo_operation_bounded_read_grant
+            .as_ref()
+            .is_some_and(|grant| grant.identity() != policy.authority_grant_identity())
+        {
+            self.echo_operation_bounded_read_grant = None;
+        }
         self.echo_operation_action_admission_policy = Some(policy);
         self.requeue_obstructed_echo_operation_actions_v1();
+    }
+
+    /// Installs a bounded-read grant and its invocation policy in one
+    /// operation (C009, "Installation, consistency and revocation").
+    ///
+    /// # Errors
+    ///
+    /// Refuses the pair, installing neither and leaving the host unchanged,
+    /// unless `policy`'s grant identity equals `grant.identity()`.
+    pub fn install_bounded_read_admission_v1(
+        &mut self,
+        policy: EchoOperationInvocationAdmissionPolicy,
+        grant: EchoBoundedReadGrantV1,
+    ) -> Result<(), EchoBoundedReadAdmissionPairMismatchV1> {
+        if grant.identity() != policy.authority_grant_identity() {
+            return Err(EchoBoundedReadAdmissionPairMismatchV1);
+        }
+        self.echo_operation_bounded_read_grant = Some(grant);
+        self.echo_operation_action_admission_policy = Some(policy);
+        self.requeue_obstructed_echo_operation_actions_v1();
+        Ok(())
+    }
+
+    /// The per-submission diagnostic of C009 ("A host without a matching
+    /// grant"): whether this pending Action is a bounded read skipped at
+    /// its last admission pass because no installed grant matches the
+    /// installed policy. A skipped submission has no admission evidence and
+    /// no outcome.
+    #[must_use]
+    pub fn echo_operation_action_awaits_bounded_read_grant_v1(&self, submission_id: &Hash) -> bool {
+        self.echo_operation_actions_awaiting_bounded_read_grant
+            .contains(submission_id)
     }
 
     /// Returns the typed scheduler-owned outcome for one executable-operation
@@ -2022,6 +2086,10 @@ impl TrustedRuntimeHost {
         let Some(policy) = self.echo_operation_action_admission_policy else {
             return Ok(self.admitted_echo_operation_actions.clone());
         };
+        let matching_grant = self
+            .echo_operation_bounded_read_grant
+            .clone()
+            .filter(|grant| grant.identity() == policy.authority_grant_identity());
         let mut available_by_head = SchedulerCoordinator::peek_order(&self.runtime)
             .into_iter()
             .map(|head_key| {
@@ -2099,13 +2167,25 @@ impl TrustedRuntimeHost {
                     continue;
                 }
             };
-            let admitted = match admit_action_invocation_v1(
+            let admission = admit_action_invocation_v1(
                 self.engine.installed_echo_operation_package(package_id),
                 policy,
                 &invocation_bytes,
                 self.echo_operation_evaluation_authority.clone(),
-            ) {
-                Ok(admitted) => admitted,
+                Some(BoundedReadAdmissionAuthorityV1 {
+                    grant: matching_grant.as_ref(),
+                    worldline: submission.head_key.worldline_id,
+                }),
+            );
+            self.echo_operation_actions_awaiting_bounded_read_grant
+                .remove(&submission.submission_id);
+            let admitted = match admission {
+                Ok(EchoOperationActionAdmissionV1::Admitted(admitted)) => *admitted,
+                Ok(EchoOperationActionAdmissionV1::AwaitingGrant) => {
+                    self.echo_operation_actions_awaiting_bounded_read_grant
+                        .insert(submission.submission_id);
+                    continue;
+                }
                 Err(error) => {
                     self.echo_operation_action_admission_obstructions
                         .insert(submission.submission_id, error.kind());

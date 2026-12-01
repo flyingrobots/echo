@@ -30,6 +30,9 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 mod bounded_read;
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod bounded_read_aperture_tests;
 mod bounded_read_grant;
 mod bounded_read_invocation;
 mod observed;
@@ -4252,6 +4255,10 @@ impl EchoOperationInvocationAdmissionPolicy {
         }
     }
 
+    pub(crate) const fn authority_grant_identity(self) -> Hash {
+        self.authority_grant_identity
+    }
+
     fn identity(self) -> Hash {
         let mut hasher = Hasher::new();
         hasher.update(b"echo:operation-invocation-admission-policy:v1\0");
@@ -4300,6 +4307,14 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
         /// Why the requirement does not fit.
         reason: EchoOperationOperationalRequirementReasonV1,
     },
+    /// The installed bounded-read grant does not authorize the whole declared
+    /// `read_aperture` on the writer head's worldline (ruling C009,
+    /// "Admission", step 4; reported after the C005 checks, ruling C007).
+    ReadApertureUnauthorized {
+        /// The declared aperture's digest
+        /// ([`echo_operation_read_aperture_digest_v1`]).
+        aperture_digest: Hash,
+    },
 }
 
 /// Why a bounded read's operational requirement does not fit (ruling C006).
@@ -4336,9 +4351,20 @@ pub struct AdmittedEchoOperationInvocation {
     installed_operation_id: InstalledEchoOperationIdV1,
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
     admission_policy: EchoOperationInvocationAdmissionPolicy,
+    /// The canonical bytes of the grant a bounded read was admitted under
+    /// (C009, "Admission"); `None` for every other kind.
+    bounded_read_grant_bytes: Option<Vec<u8>>,
 }
 
 impl AdmittedEchoOperationInvocation {
+    /// The canonical bytes of the bounded-read grant this invocation was
+    /// admitted under, which evaluation and recording read (C009,
+    /// "Admission"). `None` for every other invocation kind.
+    #[must_use]
+    pub fn bounded_read_grant_bytes(&self) -> Option<&[u8]> {
+        self.bounded_read_grant_bytes.as_deref()
+    }
+
     pub(crate) fn is_owned_by(&self, authority: &EchoOperationEvaluationAuthorityV1) -> bool {
         self.evaluation_authority.same_owner(authority)
     }
@@ -4369,6 +4395,35 @@ impl AdmittedEchoOperationInvocation {
     }
 }
 
+/// What the host hands bounded-read admission (C009, "Admission"): the
+/// installed grant whose identity equals the policy's, if any, and the
+/// worldline of the writer head the Action was submitted to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BoundedReadAdmissionAuthorityV1<'a> {
+    pub(crate) grant: Option<&'a EchoBoundedReadGrantV1>,
+    pub(crate) worldline: crate::WorldlineId,
+}
+
+/// The result of admitting one Action.
+#[derive(Debug)]
+pub(crate) enum EchoOperationActionAdmissionV1 {
+    /// Admitted, with its evidence.
+    Admitted(Box<AdmittedEchoOperationInvocation>),
+    /// A bounded read with no installed grant matching the policy: skipped,
+    /// pending without a code (C009, "A host without a matching grant").
+    AwaitingGrant,
+}
+
+#[derive(Debug)]
+enum StaticAdmissionV1<'a> {
+    Ready {
+        invocation: Box<EchoOperationInvocation>,
+        installed: &'a InstalledEchoOperation,
+        bounded_read_grant_bytes: Option<Vec<u8>>,
+    },
+    AwaitingGrant,
+}
+
 pub(crate) fn admit_invocation_v1(
     installed: Option<&InstalledEchoOperation>,
     policy: EchoOperationInvocationAdmissionPolicy,
@@ -4377,8 +4432,18 @@ pub(crate) fn admit_invocation_v1(
     current_state: &WorldlineState,
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
 ) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
-    let (invocation, installed) =
-        admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
+    let StaticAdmissionV1::Ready {
+        invocation,
+        installed,
+        bounded_read_grant_bytes,
+    } = admit_invocation_static_v1(installed, policy, canonical_invocation_bytes, None)?
+    else {
+        return Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+            "the direct route carries no bounded-read grant",
+        ));
+    };
+    let invocation = *invocation;
     if invocation.evaluation_basis != current_basis {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
@@ -4410,6 +4475,7 @@ pub(crate) fn admit_invocation_v1(
         policy,
         canonical_invocation_bytes,
         evaluation_authority,
+        bounded_read_grant_bytes,
     ))
 }
 
@@ -4425,9 +4491,17 @@ pub(crate) fn admit_action_invocation_v1(
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
-) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
-    let (invocation, installed) =
-        admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
+    bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
+) -> Result<EchoOperationActionAdmissionV1, EchoOperationInvocationAdmissionError> {
+    let StaticAdmissionV1::Ready {
+        invocation,
+        installed,
+        bounded_read_grant_bytes,
+    } = admit_invocation_static_v1(installed, policy, canonical_invocation_bytes, bounded_read)?
+    else {
+        return Ok(EchoOperationActionAdmissionV1::AwaitingGrant);
+    };
+    let invocation = *invocation;
     if invocation.kind == EchoOperationInvocationKind::BoundedRead {
         // Defensive: static admission refuses every bounded read at the
         // operational check (`NoProvedBound`) until flyingrobots/echo#1081
@@ -4454,23 +4528,27 @@ pub(crate) fn admit_action_invocation_v1(
             "invocation application-basis schema differs from installed package",
         ));
     }
-    Ok(build_admitted_invocation_v1(
-        invocation,
-        installed,
-        policy,
-        canonical_invocation_bytes,
-        evaluation_authority,
-    ))
+    Ok(EchoOperationActionAdmissionV1::Admitted(Box::new(
+        build_admitted_invocation_v1(
+            invocation,
+            installed,
+            policy,
+            canonical_invocation_bytes,
+            evaluation_authority,
+            bounded_read_grant_bytes,
+        ),
+    )))
 }
 
+/// Step A, then for a bounded read the grant skip, the C005 checks and the
+/// aperture check, in C009's order ("Admission"). `bounded_read` is `None`
+/// on the direct route, which has no writer head and no installed grant.
 fn admit_invocation_static_v1<'a>(
     installed: Option<&'a InstalledEchoOperation>,
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
-) -> Result<
-    (EchoOperationInvocation, &'a InstalledEchoOperation),
-    EchoOperationInvocationAdmissionError,
-> {
+    bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
+) -> Result<StaticAdmissionV1<'a>, EchoOperationInvocationAdmissionError> {
     let invocation = EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes)
         .map_err(|error| {
             invocation_admission_error(
@@ -4535,10 +4613,31 @@ fn admit_invocation_static_v1<'a>(
             "delegated budget is below the program minimum or exceeds an admitted ceiling",
         ));
     }
-    if let EchoOperationProgram::BoundedRead(program) = &installed.program {
-        admit_bounded_read_v1(&invocation, program)?;
-    }
-    Ok((invocation, installed))
+    let bounded_read_grant_bytes =
+        if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+            let Some((grant, worldline)) = bounded_read
+                .and_then(|authority| authority.grant.map(|grant| (grant, authority.worldline)))
+            else {
+                return Ok(StaticAdmissionV1::AwaitingGrant);
+            };
+            admit_bounded_read_v1(&invocation, program)?;
+            let aperture = invocation.read_aperture().ok_or_else(|| {
+                invocation_admission_error(
+                    EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
+                    "bounded-read invocation has no read aperture",
+                )
+            })?;
+            authorize_read_aperture_v1(grant, &worldline, aperture)
+                .map_err(|kind| invocation_admission_error(kind, "read aperture refused"))?;
+            Some(grant.to_canonical_bytes())
+        } else {
+            None
+        };
+    Ok(StaticAdmissionV1::Ready {
+        invocation: Box::new(invocation),
+        installed,
+        bounded_read_grant_bytes,
+    })
 }
 
 /// The checks of ruling C005 that follow step A for a bounded read, in its
@@ -4563,14 +4662,57 @@ fn admit_bounded_read_v1(
         program.semantic_bound(),
     )
     .map_err(|kind| invocation_admission_error(kind, "semantic budget refused"))?;
-    // No operational requirement is compared with the allowances yet
-    // (flyingrobots/echo#1081), so none is proved (C005, step 4).
+    operational_admission_v1()
+}
+
+/// C005 step 4. No operational requirement is compared with the allowances
+/// yet (flyingrobots/echo#1081), so none is proved.
+fn operational_admission_v1() -> Result<(), EchoOperationInvocationAdmissionError> {
     Err(invocation_admission_error(
         EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
             reason: EchoOperationOperationalRequirementReasonV1::NoProvedBound,
         },
         "no operational requirement is proved for this bounded read",
     ))
+}
+
+const READ_APERTURE_DIGEST_DOMAIN: &[u8] = b"echo:bounded-read-aperture:v1\0";
+
+/// The digest of a declared read aperture, the evidence of
+/// `ReadApertureUnauthorized`: BLAKE3 over the domain
+/// `echo:bounded-read-aperture:v1\0`, the entry count as a little-endian
+/// `u64`, then each entry's warp id and node id bytes in canonical order.
+#[must_use]
+pub fn echo_operation_read_aperture_digest_v1(aperture: &EchoOperationReadApertureV1) -> Hash {
+    let mut hasher = Hasher::new();
+    hasher.update(READ_APERTURE_DIGEST_DOMAIN);
+    let count = u64::try_from(aperture.entries().len()).unwrap_or(u64::MAX);
+    hasher.update(&count.to_le_bytes());
+    for key in aperture.entries() {
+        hasher.update(&key.warp_id.0);
+        hasher.update(&key.local_id.0);
+    }
+    hasher.finalize().into()
+}
+
+#[cfg(test)]
+use echo_operation_read_aperture_digest_v1 as read_aperture_digest_v1;
+
+/// C009 "Admission", step 4, at its own boundary: `grant` is the admitted
+/// grant and `worldline` the writer head's.
+fn authorize_read_aperture_v1(
+    grant: &EchoBoundedReadGrantV1,
+    worldline: &crate::WorldlineId,
+    aperture: &EchoOperationReadApertureV1,
+) -> Result<(), EchoOperationInvocationAdmissionErrorKind> {
+    if !grant.authorizes_aperture(worldline, aperture.entries()) {
+        return Err(
+            EchoOperationInvocationAdmissionErrorKind::ReadApertureUnauthorized {
+                aperture_digest: echo_operation_read_aperture_digest_v1(aperture),
+            },
+        );
+    }
+    Ok(())
 }
 
 /// C005 steps 1 to 3: the installed bound's tariff `package_tariff` must be
@@ -4628,6 +4770,7 @@ fn build_admitted_invocation_v1(
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
+    bounded_read_grant_bytes: Option<Vec<u8>>,
 ) -> AdmittedEchoOperationInvocation {
     let invocation_id = EchoOperationInvocationIdV1(domain_hash(
         INVOCATION_ID_DOMAIN,
@@ -4650,6 +4793,7 @@ fn build_admitted_invocation_v1(
         installed_operation_id,
         evaluation_authority,
         admission_policy: policy,
+        bounded_read_grant_bytes,
     }
 }
 
@@ -5021,13 +5165,21 @@ pub(crate) fn reconstruct_action_evaluation_v1(
         maximum_budget,
     );
     let authority = EchoOperationEvaluationAuthorityV1::new();
-    let admitted = admit_action_invocation_v1(
+    // Recovery never re-admits against the installed grant (C009,
+    // "Recovery"); no bounded read reaches preparation yet, so none is
+    // reconstructed here.
+    let EchoOperationActionAdmissionV1::Admitted(admitted) = admit_action_invocation_v1(
         Some(installed),
         policy,
         canonical_invocation_bytes,
         authority.clone(),
+        None,
     )
-    .ok()?;
+    .ok()?
+    else {
+        return None;
+    };
+    let admitted = *admitted;
     if admitted.admission_id() != expected_admission_id {
         return None;
     }
@@ -9307,7 +9459,7 @@ mod tests {
             expected_value_digest: digest(212),
         };
         let bytes = invocation.to_canonical_bytes().expect("CAS encodes");
-        let error = admit_invocation_static_v1(Some(&installed), policy, &bytes)
+        let error = admit_invocation_static_v1(Some(&installed), policy, &bytes, None)
             .expect_err("projected CAS must bind its expected digest");
         assert_eq!(
             error.kind(),
@@ -9355,6 +9507,7 @@ mod tests {
             Some(&installed),
             policy,
             &invocation.to_canonical_bytes().expect("CAS encodes"),
+            None,
         )
         .expect("exact expected digest admits at the static boundary");
         invocation.kind = EchoOperationInvocationKind::AnchoredNodeAttachmentCompareAndSet {
@@ -9364,6 +9517,7 @@ mod tests {
             Some(&installed),
             policy,
             &invocation.to_canonical_bytes().expect("CAS encodes"),
+            None,
         )
         .expect_err("substituted expected digest refuses");
         assert_eq!(
@@ -10749,7 +10903,7 @@ mod tests {
             let encoded = invocation
                 .to_canonical_bytes()
                 .expect("legacy invocation encodes");
-            admit_invocation_static_v1(Some(&installed), policy, &encoded)
+            admit_invocation_static_v1(Some(&installed), policy, &encoded, None)
                 .expect("legacy schema imposes no declared scalar-key limit");
         }
     }

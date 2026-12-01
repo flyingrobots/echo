@@ -300,6 +300,42 @@ impl EchoBoundedReadGrantV1 {
     pub fn read_authorizations(&self) -> &[EchoBoundedReadAuthorizationV1] {
         &self.read_authorizations
     }
+
+    /// The aperture check of C009 ("Admission", step 4): no entry for
+    /// `worldline` refuses; a whole-worldline entry accepts; otherwise every
+    /// declared key must be in the entry's `nodes`. Both lists are strictly
+    /// ascending, so one merge pass decides set inclusion. The declared set
+    /// is never intersected, and the capabilities are not consulted.
+    pub(crate) fn authorizes_aperture(
+        &self,
+        worldline: &WorldlineId,
+        declared: &[NodeKey],
+    ) -> bool {
+        let Some(entry) = self
+            .read_authorizations
+            .iter()
+            .find(|entry| entry.worldline_id() == worldline)
+        else {
+            return false;
+        };
+        let EchoBoundedReadAuthorizationV1::Nodes { nodes, .. } = entry else {
+            return true;
+        };
+        let mut authorized = nodes
+            .iter()
+            .map(|key| (key.warp_id, key.local_id))
+            .peekable();
+        declared.iter().all(|key| {
+            let wanted = (key.warp_id, key.local_id);
+            while authorized
+                .next_if(|candidate| *candidate < wanted)
+                .is_some()
+            {}
+            authorized
+                .next_if(|candidate| *candidate == wanted)
+                .is_some()
+        })
+    }
 }
 
 fn count(length: usize) -> u64 {

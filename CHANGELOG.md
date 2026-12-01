@@ -7,6 +7,23 @@
 
 ### Added
 
+- Bounded-read admission authorizes the declared aperture against the
+  installed grant (#1078; ruling C009, "Admission"; candidate stack). The
+  paired installer `TrustedRuntimeHost::install_bounded_read_admission_v1`
+  refuses a policy and grant whose identities differ
+  (`EchoBoundedReadAdmissionPairMismatchV1`), and the existing policy
+  installer removes a grant that disagrees with its new policy. Admission
+  runs step A, then skips a bounded read when no installed grant matches the
+  policy (pending without a code; diagnostic
+  `echo_operation_action_awaits_bounded_read_grant_v1`), then the C005
+  checks, then the aperture check against the writer head's worldline:
+  `ReadApertureUnauthorized { aperture_digest }` unless the whole declared
+  set is authorized (never intersected; capabilities not consulted). The
+  digest is `echo_operation_read_aperture_digest_v1`. Admitted evidence
+  carries the grant's canonical bytes (`bounded_read_grant_bytes`). While
+  `NoProvedBound` precedes it, the aperture refusal is not reachable through
+  public admission. The direct route carries no grant and refuses a bounded
+  read as `ExecutionUnavailable`.
 - The bounded-read grant document `EchoBoundedReadGrantV1` of ruling C009
   (#1135; Tables 57 to 59): a public constructor, a strict decoder
   `from_canonical_bytes`, its canonical encoding and its identity

@@ -273,10 +273,10 @@ pub use echo_operation::{
     echo_operation_anchored_node_creation_application_basis_v1,
     echo_operation_atom_value_digest_v1,
     echo_operation_create_if_absent_target_profile_identity_v1, echo_operation_package_id_v1,
-    echo_operation_target_profile_identity_v1, AdmittedEchoOperationInvocation,
-    AdmittedExecutableOperationPackage, EchoBoundedReadAuthorizationV1,
-    EchoBoundedReadCapabilityV1, EchoBoundedReadGrantErrorV1, EchoBoundedReadGrantV1,
-    EchoOperationActionDecisionCoordinateV1, EchoOperationActionOutcomeV1,
+    echo_operation_read_aperture_digest_v1, echo_operation_target_profile_identity_v1,
+    AdmittedEchoOperationInvocation, AdmittedExecutableOperationPackage,
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantErrorV1,
+    EchoBoundedReadGrantV1, EchoOperationActionDecisionCoordinateV1, EchoOperationActionOutcomeV1,
     EchoOperationAdmissionError, EchoOperationAdmissionErrorKind, EchoOperationAdmissionPolicy,
     EchoOperationAnchoredNodeOccupancyV1, EchoOperationApplicationBasisV1,
     EchoOperationApplicationResultV1, EchoOperationArtifactErrorKindV1,
@@ -532,11 +532,11 @@ pub use trusted_runtime_host::EchoOperationParentStateWorkForTest;
 pub use effect_package_host::{EffectPackageHost, EffectPackageHostError};
 #[cfg(feature = "trusted_runtime")]
 pub use trusted_runtime_host::{
-    EchoOperationContextErrorV1, EvidenceCatalogPosture, RuntimeWalActivationGap,
-    TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeHostParts,
-    TrustedRuntimeHostRunReport, TrustedRuntimeWal, TrustedRuntimeWalConfig,
-    TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind,
-    WitnessedCausalAnchorAdmission,
+    EchoBoundedReadAdmissionPairMismatchV1, EchoOperationContextErrorV1, EvidenceCatalogPosture,
+    RuntimeWalActivationGap, TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError,
+    TrustedRuntimeHostParts, TrustedRuntimeHostRunReport, TrustedRuntimeWal,
+    TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalRecovery,
+    TrustedRuntimeWalStoreKind, WitnessedCausalAnchorAdmission,
 };
 pub use tx::TxId;
 pub use warp_state::{WarpInstance, WarpState};

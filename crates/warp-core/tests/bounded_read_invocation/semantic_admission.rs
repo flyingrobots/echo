@@ -18,17 +18,17 @@ const CANDIDATE_HEX: &str =
 /// `U` of the retained program under `ambyte-tariff/2`: `(5 + 1,048,576) +
 /// 2 + 1` (C005, "What `B` is"; tariff decision, Table 4), the value the
 /// package's two bound fields carry and installation verifies.
-const U: u64 = 5 + 1_048_576 + 2 + 1;
+pub(super) const U: u64 = 5 + 1_048_576 + 2 + 1;
 
 /// The package's declared `max_steps` (C005 Table 26, row "B = 1,048,576").
 const MAX_STEPS: u64 = 1_048_576;
 
-fn candidate_bytes() -> Vec<u8> {
+pub(super) fn candidate_bytes() -> Vec<u8> {
     unhex(CANDIDATE_HEX)
 }
 
 /// The golden, bound to the installed candidate package and changed once.
-fn invocation(change: impl FnOnce(&mut Value)) -> Vec<u8> {
+pub(super) fn invocation(change: impl FnOnce(&mut Value)) -> Vec<u8> {
     let package_id = domain_hash(b"echo:operation-package:v1\0", &candidate_bytes());
     mutated(|value| {
         set(value, "package_id", Value::Bytes(package_id.to_vec()));
@@ -36,7 +36,7 @@ fn invocation(change: impl FnOnce(&mut Value)) -> Vec<u8> {
     })
 }
 
-fn with_units(units: u64) -> impl FnOnce(&mut Value) {
+pub(super) fn with_units(units: u64) -> impl FnOnce(&mut Value) {
     move |value| {
         *field_mut(field_mut(value, "semantic_budget"), "units") = Value::Integer(units.into());
     }
@@ -55,7 +55,8 @@ fn submit(invocation: Vec<u8>) -> Option<EchoOperationInvocationAdmissionErrorKi
     )
 }
 
-fn no_proved_bound() -> Option<EchoOperationInvocationAdmissionErrorKind> {
+#[allow(clippy::unnecessary_wraps)] // compared with `Option` refusals
+pub(super) fn no_proved_bound() -> Option<EchoOperationInvocationAdmissionErrorKind> {
     Some(
         EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
             reason: EchoOperationOperationalRequirementReasonV1::NoProvedBound,

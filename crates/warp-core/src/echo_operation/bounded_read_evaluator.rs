@@ -228,12 +228,13 @@ impl BoundedReadEvaluation {
     /// [`Self::semantic_charge`] (spec Section 4.1 with TA-Obs). The authored coordinate and
     /// Echo's runtime failure tag are host evidence and do not enter it.
     pub(crate) fn observation(&self) -> Result<AmbyteObservationV1, ObservationUnavailable> {
-        let charge = self
-            .semantic_charge()
-            .ok_or(ObservationUnavailable::ChargeUnavailable)?;
+        // The shape first: an unpriced requirement is not a charge overflow.
         if self.requirements.iter().any(|r| !r.one_comparison) {
             return Err(ObservationUnavailable::RequirementNotOneComparison);
         }
+        let charge = self
+            .semantic_charge()
+            .ok_or(ObservationUnavailable::ChargeUnavailable)?;
         let outcome = match &self.outcome {
             BoundedReadOutcome::Value(output) => match decode_canonical_cbor_v1(output) {
                 Ok(CanonicalValueV1::Bytes(bytes)) => {

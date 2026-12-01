@@ -1226,3 +1226,26 @@ proptest::proptest! {
         proptest::prop_assert_eq!(evaluation.semantic_charge(), Some(5 + n + 2 + 1));
     }
 }
+
+/// A requirement that is not one comparison has no price, so its run has no
+/// observation, and the refusal names that shape, not a charge overflow.
+#[test]
+fn requirement_shape_is_refused_before_pricing() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let evaluation = BoundedReadEvaluation {
+        outcome: BoundedReadOutcome::Value(Vec::new()),
+        proposal: Vec::new(),
+        reads: vec![present(first, 0)],
+        requirements: vec![super::RecordedRequirement {
+            guard_site: 3,
+            one_comparison: false,
+            held: true,
+        }],
+        internal: None,
+    };
+    assert_eq!(
+        evaluation.observation(),
+        Err(super::ObservationUnavailable::RequirementNotOneComparison)
+    );
+}

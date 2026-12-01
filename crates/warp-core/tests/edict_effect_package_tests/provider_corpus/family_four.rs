@@ -87,10 +87,7 @@ fn option_constructors_run_within_the_lowerer_minimum() {
             Ok(expected.as_slice()),
             "{name}: result"
         );
-        assert!(
-            charged_steps <= steps && charged_bytes <= bytes,
-            "{name}: runtime charge ({charged_steps}, {charged_bytes}) exceeds the static bound ({steps}, {bytes})"
-        );
+        assert_sound(name, (charged_steps, charged_bytes), (steps, bytes));
     }
 }
 
@@ -112,7 +109,13 @@ fn ordered_records_fail_and_return_within_the_lowerer_minimum() {
             let input = ordered_record_input(at);
             let frame = Frame::widest(None);
             let copying = run_on(&package, &input, &frame);
-            assert_eq!(run_on(&exact, &input, &frame), copying, "{name} at {at}");
+            let (sharing, _, charged_steps, charged_bytes) = run_traced(&exact, &input, &frame);
+            assert_eq!(sharing, copying, "{name} at {at}");
+            assert_sound(
+                &format!("{name} at {at}"),
+                (charged_steps, charged_bytes),
+                (steps, bytes),
+            );
         }
     }
 }

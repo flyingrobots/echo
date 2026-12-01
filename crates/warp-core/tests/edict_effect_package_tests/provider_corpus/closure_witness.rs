@@ -259,9 +259,10 @@ fn the_closure_witness_runs_within_the_lowerer_minimum() {
     let exact = repinned(&package, "core.cost.shared-reads/v1", Some((steps, bytes)));
     let (sharing, charged_steps, charged_bytes) = run_closure(&exact);
     assert_eq!(sharing.as_deref(), Ok(closure.as_slice()), "result");
-    assert!(
-        charged_steps <= steps && charged_bytes <= bytes,
-        "runtime charge ({charged_steps}, {charged_bytes}) exceeds the static bound ({steps}, {bytes})"
+    assert_sound(
+        "closure-read-witness",
+        (charged_steps, charged_bytes),
+        (steps, bytes),
     );
 }
 

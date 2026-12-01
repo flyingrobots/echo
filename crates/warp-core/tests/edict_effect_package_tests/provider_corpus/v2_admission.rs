@@ -140,13 +140,7 @@ fn assert_runs_within(
     let sharing = run_charged(&exact, input, reads);
     assert_eq!(sharing.result, copying.result, "{name}: result");
     assert_eq!(sharing.mutations, copying.mutations, "{name}: mutations");
-    let (steps, bytes) = minimum;
-    assert!(
-        sharing.steps <= steps && sharing.bytes <= bytes,
-        "{name}: runtime charge ({}, {}) exceeds the static bound ({steps}, {bytes})",
-        sharing.steps,
-        sharing.bytes
-    );
+    assert_sound(name, (sharing.steps, sharing.bytes), minimum);
     sharing
 }
 

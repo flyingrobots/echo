@@ -598,6 +598,21 @@ fn run_on(package: &V, input: &[u8], frame: &Frame) -> Result<Vec<u8>, EffectFra
     run_metered(package, input, frame).0
 }
 
+/// Soundness of the providers' published figure for one run: the run
+/// reached the program (it charged something), and its charge on each axis
+/// is at most the published minimum budget, so a package admitted at that
+/// minimum cannot exhaust on this input.
+fn assert_sound(name: &str, runtime: (u64, u64), published: (u64, u64)) {
+    assert!(
+        runtime.0 > 0,
+        "{name}: the run charged nothing, so it never reached the program"
+    );
+    assert!(
+        runtime.0 <= published.0 && runtime.1 <= published.1,
+        "{name}: runtime {runtime:?} exceeds the published minimum {published:?}"
+    );
+}
+
 /// The captured read's input naming the witness node, expecting one byte, so
 /// the read runs at the atom's full size and its `require` fails.
 fn read_input() -> Vec<u8> {

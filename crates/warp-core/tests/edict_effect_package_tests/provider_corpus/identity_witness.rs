@@ -205,9 +205,6 @@ fn the_identity_witnesses_run_within_the_lowerer_minimum() {
             Ok(expected.as_slice()),
             "{name}: result"
         );
-        assert!(
-            charged_steps <= steps && charged_bytes <= bytes,
-            "{name}: runtime charge ({charged_steps}, {charged_bytes}) exceeds the static bound ({steps}, {bytes})"
-        );
+        assert_sound(name, (charged_steps, charged_bytes), (steps, bytes));
     }
 }

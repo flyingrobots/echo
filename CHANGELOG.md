@@ -264,13 +264,17 @@
   provider lowerer and verifier: effect steps (atom, edge and closure reads
   and the five mutations), identity intrinsics, `Option`, ordered records,
   `fail`, byte intrinsics, `attempt`, `require`, the closure-read selector
-  and the intent's input and output. Each charge matches Amblicit's
-  `edict.core-cost/v2` rules with Echo's `/v3` effect cost templates; the
-  effect-body formulas are in `docs/architecture/application-contract-hosting.md`.
-  The six byte operations keep their copying call work in the runtime too:
-  one step per operand cell plus the bytes of each operand and of the result.
-  The runtime's `Option` operations still charge only their operand cells,
-  short of the providers' copying charge; that is open.
+  and the intent's input and output. The providers' static figures follow
+  Amblicit's `edict.core-cost/v2` rules with Echo's `/v3` effect cost
+  templates (the effect-body formulas are in
+  `docs/architecture/application-contract-hosting.md`), and they are a sound
+  requirement: for every program in the effect provider corpus, on every
+  input its witness runs, the runtime's charge on each axis is at most the
+  published minimum. That the published minimum is exact (a worst-case input
+  consumes exactly it) is tested only for the byte operations and the five
+  `Option` operations, whose runtime charge is now their copying call work
+  (operand cells plus the bytes of each operand and of the result, and the
+  result built in full); for every other construct it is not established.
   Every runtime test runs the same package under both schedules and requires
   the same result and mutations. The `echo.dpo@2` profile (revised in place,
   unreleased) pins the `/v3` intrinsics catalog that carries those templates,

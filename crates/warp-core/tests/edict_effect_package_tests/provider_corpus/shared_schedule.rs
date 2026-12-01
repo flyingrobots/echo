@@ -73,7 +73,9 @@ fn byte_effects_run_within_the_lowerer_minimum() {
         let frame = Frame::widest(None);
         let copying = run_on(&package, &input, &frame);
         let exact = with_allocation(&with_budget(&shared(&package), steps), bytes);
-        assert_eq!(run_on(&exact, &input, &frame), copying, "{name}");
+        let (sharing, _, charged_steps, charged_bytes) = run_traced(&exact, &input, &frame);
+        assert_eq!(sharing, copying, "{name}");
+        assert_sound(name, (charged_steps, charged_bytes), (steps, bytes));
     }
 }
 
@@ -132,12 +134,22 @@ fn effect_runs_never_exceed_the_lowerer_minimum() {
         let (input, frame) = match name {
             "read-control" => (read_input(), Frame::widest(Some(400_000))),
             "ensure-node-control" => (largest_ensure_node_input(), Frame::widest(None)),
+            "structured-nested-control" => (largest_nested_input(), Frame::widest(None)),
             _ => (largest_structured_loop_input(), Frame::widest(None)),
         };
         let package = retained(name);
         let exact = with_allocation(&with_budget(&shared(&package), steps), bytes);
         let copying = run_on(&package, &input, &frame);
-        assert_eq!(run_on(&exact, &input, &frame), copying, "{name}");
+        assert!(
+            matches!(
+                copying,
+                Ok(_) | Err(EffectFrameError::AuthoredObstruction { .. })
+            ),
+            "{name}: the input reaches the program: {copying:?}"
+        );
+        let (sharing, _, charged_steps, charged_bytes) = run_traced(&exact, &input, &frame);
+        assert_eq!(sharing, copying, "{name}");
+        assert_sound(name, (charged_steps, charged_bytes), (steps, bytes));
     }
 }
 
@@ -218,10 +230,12 @@ fn shared_byte_length_charges_one_step_per_operand_byte() {
 /// At exact width (every byte operand at its declared 64-byte maximum, so the
 /// static sizes are the actual ones) `slice-proven` consumes the lowerer's
 /// shared minimum of 873 steps (`byte_effects_run_within_the_lowerer_minimum`)
-/// less one: its single `let` binding's `Bool` validation, which the static
-/// bound counts and the shared executor does not perform (the `let`
-/// allowance, `docs/architecture/application-contract-hosting.md`). Before
-/// the byte calls kept their copying charge the runtime consumed 232.
+/// less one: its single `let` binding's `Bool` validation. The hosting
+/// document prices `let = (1, 0) + value expression + validations(binding
+/// type)` and states "Under the shared schedule the runtime validates neither
+/// `let` nor `attempt` bindings, so the `let` validations both sides charge
+/// are safe but not tight." A `Bool` validation is one step. Before the byte
+/// calls kept their copying charge the runtime consumed 232.
 #[test]
 fn exact_width_byte_program_consumes_the_lowerer_minimum_less_the_let_allowance() {
     let input = encoded(&map([
@@ -233,4 +247,16 @@ fn exact_width_byte_program_consumes_the_lowerer_minimum_less_the_let_allowance(
         least_shared_steps(&retained("slice-proven"), &input),
         873 - 1
     );
+}
+
+/// The nested program's largest input: two groups of three items, each item
+/// as large as `largest_structured_loop_input` makes it.
+fn largest_nested_input() -> Vec<u8> {
+    let V::Array(group) =
+        echo_edict_canonical::decode_canonical_cbor_v1(&largest_structured_loop_input())
+            .expect("loop input")
+    else {
+        panic!("the loop input is a list")
+    };
+    encoded(&V::Array(vec![V::Array(group.clone()), V::Array(group)]))
 }

@@ -14,8 +14,8 @@
   retained program charges 13 for a five-byte value, 8 for an empty value and
   5 for each read failure. The observation now carries this charge. The prices
   live in one file, `echo-edict-semantic-bound/src/tariff_2.rs`, which the
-  bound calculation and `warp-core` both compile, so charge and bound price
-  from one table. The test-only coefficients `a = 7`, `b = 3` and the
+  bound calculation uses and `warp-core` now depends on, so charge and bound
+  price from one table. The test-only coefficients `a = 7`, `b = 3` and the
   `read_contribution` seam are removed; the step, read-byte and allocation
   meters stay internal limits.
 - Echo encodes a bounded read's Ambyte observation (#1054):

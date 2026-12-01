@@ -7,10 +7,9 @@
 //! in flyingrobots/amblicit at f04228dfa8c2e2bd352e45bfb62376c62ae94d48.
 //!
 //! This file is the only copy of the prices in Echo. The bound `U`
-//! (`echo-edict-semantic-bound`) and the per-run charge `C` (`warp-core`'s
-//! bounded-read evaluator, which compiles this same file as a module) both
-//! price from it, so the charge and the bound cannot disagree on a price.
-//! It holds constants only, so it compiles unchanged in either crate.
+//! (this crate) and the per-run charge `C` (`warp-core`'s bounded-read
+//! evaluator, which depends on this crate) both price from it, so the charge
+//! and the bound cannot disagree on a price.
 
 /// The tariff these prices belong to (C005, "The tariff that `B` is counted
 /// in"; C008).

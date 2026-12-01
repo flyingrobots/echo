@@ -38,10 +38,8 @@ use super::{
 use crate::edict_pure::evaluate::Meter;
 use crate::edict_pure::model::Predicate;
 
-/// `ambyte-tariff/2`'s prices: the one copy in Echo, shared with the bound
-/// calculation in `echo-edict-semantic-bound`.
-#[path = "../../../echo-edict-semantic-bound/src/tariff_2.rs"]
-mod tariff_2;
+// `ambyte-tariff/2`'s prices: the one copy in Echo, the table the bound
+// calculation uses too, so charge and bound cannot disagree on a price.
 use crate::edict_pure::{EvaluationError, EvaluationLimits};
 use crate::edict_read::{
     self, Material, NodeAtomAccess, Outgoing, ReadBasis, ReadError, ReadLimits, ReadObstruction,
@@ -52,6 +50,7 @@ use crate::{
 };
 use crate::{NodeKey, OutgoingEdgeRange, TypeId, WorldlineState};
 use echo_edict_canonical::{decode_canonical_cbor_v1, CanonicalValueV1};
+use echo_edict_semantic_bound::tariff_2;
 
 /// Where an admitted evaluation reads atoms. Production reads the frozen
 /// parent; a test can substitute a port that misbehaves.

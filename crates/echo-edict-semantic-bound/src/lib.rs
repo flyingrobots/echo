@@ -118,7 +118,7 @@ const READ_STEP_FIELDS: [&str; 7] = [
     "obstructionFailures",
 ];
 
-mod tariff_2;
+pub mod tariff_2;
 
 // The prices live in `tariff_2.rs`, the only copy in Echo; the evaluator's
 // charge in `warp-core` compiles the same file.

@@ -581,11 +581,14 @@ fn run_traced(
     let result = evaluation
         .evaluate_effect(program, input, reads)
         .map(<[u8]>::to_vec);
-    let mutations = if result.is_ok() {
-        evaluation.buffered_mutations().to_vec()
-    } else {
-        Vec::new()
-    };
+    // The frame's buffer as it stands after every outcome: a refused run
+    // must expose no mutation, whatever it emitted before it was refused.
+    let mutations = evaluation.buffered_mutations().to_vec();
+    assert!(
+        result.is_ok() || mutations.is_empty(),
+        "a refused run exposes {} buffered mutations: {result:?}",
+        mutations.len()
+    );
     (
         result,
         mutations,

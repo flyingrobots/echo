@@ -233,6 +233,155 @@ impl EchoOperationBoundedReadResultV1 {
     }
 }
 
+/// The capability a `CapabilityNotGranted` violation names (C016 N2 rule 6,
+/// class 1), in the oracle's declaration order. A bounded read can need only
+/// `ReadAtoms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationViolationCapabilityV1 {
+    /// Code 1, the oracle's `Capability::ReadSlots`.
+    ReadSlots,
+    /// Code 2, the oracle's `Capability::WriteSlots`.
+    WriteSlots,
+    /// Code 3, the oracle's `Capability::ReadAtoms`.
+    ReadAtoms,
+}
+
+impl EchoOperationViolationCapabilityV1 {
+    const fn code(self) -> u8 {
+        match self {
+            Self::ReadSlots => 1,
+            Self::WriteSlots => 2,
+            Self::ReadAtoms => 3,
+        }
+    }
+
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::ReadSlots),
+            2 => Some(Self::WriteSlots),
+            3 => Some(Self::ReadAtoms),
+            _ => None,
+        }
+    }
+}
+
+/// A violation: what replaces a candidate's observation when it violates,
+/// and aborts its unit (O10; ruling C016 N2 rule 6, tag 9, Table 68). Codes
+/// in comments are the record's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EchoOperationViolationV1 {
+    /// Class 1: the plan needs a capability the admitted grant lacks.
+    CapabilityNotGranted {
+        /// The first missing capability.
+        capability: EchoOperationViolationCapabilityV1,
+    },
+    /// Class 2: the atom port delivered more than the read's maximum. The
+    /// site and maximum are the oracle's fields; the rest is Echo's host
+    /// evidence.
+    AdapterExceededBound {
+        /// The Ambyte plan site of the read.
+        site: u64,
+        /// The read's maximum `M`.
+        maximum: u64,
+        /// The address the read took.
+        address: NodeKey,
+        /// The byte length the port delivered.
+        delivered: u64,
+        /// BLAKE3 over `echo:adapter-breach:v1\0`, the delivered length and
+        /// the delivered bytes.
+        breach_hash: Hash,
+    },
+    /// Class 3: a program error the evaluator classes as a violation; the
+    /// `EvaluationError` code of rule 6, with its text for codes 7 to 9.
+    Program {
+        /// The code, 1 to 9.
+        error: u8,
+        /// The text of codes 7 to 9, at most 1024 bytes.
+        detail: Option<String>,
+    },
+    /// Class 4: a fixed operation's invariant cause, with its fixed
+    /// evidence.
+    FixedInvariant(Box<EchoOperationObstructionV1>),
+    /// Class 5 code 1 (F5): the completed charge exceeds the admitted bound
+    /// `U`.
+    ChargeExceedsBound {
+        /// The completed charge.
+        charge: u64,
+        /// The admitted bound `U`.
+        bound: u64,
+    },
+    /// Class 5 code 2: the semantic charge overflows `u64`.
+    ChargeOverflow,
+    /// Class 6 code 1: the basis given to the evaluator is not the
+    /// invocation's; a host fault.
+    BasisMismatch,
+    /// Class 6 code 2: a primitive the tariff does not price, in the
+    /// oracle's order, with the integer type of `Arith`.
+    Unpriced {
+        /// The primitive, 1 to 12.
+        primitive: u8,
+        /// For `Arith` (2) the integer type, 1 or 2; otherwise 0.
+        integer_type: u8,
+    },
+    /// Class 6 code 3: a malformed plan.
+    MalformedPlan(String),
+}
+
+/// A violator's terminal outcome, `RefusedViolation` (tag 9): its
+/// invocation, its violation and the Attempt coordinate of its aborted unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EchoOperationViolationResultV1 {
+    pub(crate) invocation_id: EchoOperationInvocationIdV1,
+    pub(crate) violation: EchoOperationViolationV1,
+    pub(crate) coordinate: EchoOperationActionAttemptCoordinateV1,
+}
+
+impl EchoOperationViolationResultV1 {
+    /// Returns the violating invocation.
+    #[must_use]
+    pub const fn invocation_id(&self) -> EchoOperationInvocationIdV1 {
+        self.invocation_id
+    }
+
+    /// Returns the violation.
+    #[must_use]
+    pub const fn violation(&self) -> &EchoOperationViolationV1 {
+        &self.violation
+    }
+
+    /// Returns the aborted unit's coordinate.
+    #[must_use]
+    pub const fn coordinate(&self) -> EchoOperationActionAttemptCoordinateV1 {
+        self.coordinate
+    }
+}
+
+/// A violator as preparation reports it: its violation, and the obstruction
+/// a fixed-only unit still settles it as under a Commit coordinate (C016
+/// N2 rule 5a; C007 owner item 2), whose evidence binds the invocation.
+#[derive(Clone, Debug)]
+pub struct EchoOperationViolatorV1 {
+    pub(crate) obstruction: EchoOperationObstructionV1,
+    pub(crate) violation: EchoOperationViolationV1,
+}
+
+impl EchoOperationViolatorV1 {
+    /// Returns the violation.
+    #[must_use]
+    pub const fn violation(&self) -> &EchoOperationViolationV1 {
+        &self.violation
+    }
+}
+
+/// The breach hash of an over-delivery (C016 N2 rule 6, class 2).
+pub(crate) fn adapter_breach_hash(delivered: &[u8]) -> Hash {
+    let mut hasher = Hasher::new();
+    hasher.update(b"echo:adapter-breach:v1\0");
+    hasher.update(&(delivered.len() as u64).to_le_bytes());
+    hasher.update(delivered);
+    hasher.finalize().into()
+}
+
 // ---------------------------------------------------------------------------
 // Rule 5a: one encoding per fixed result
 // ---------------------------------------------------------------------------
@@ -317,6 +466,17 @@ pub(crate) const fn fixed_cause_class(
             Some(Class::Invariant)
         }
         _ => None,
+    }
+}
+
+/// The tag a fixed terminal result is recorded under: 2 for a host refusal,
+/// 4 for a language-class result (C016 N2 rule 5a). Test support.
+#[cfg(any(test, feature = "host_test"))]
+pub(crate) fn fixed_terminal_tag(obstruction: &EchoOperationObstructionV1) -> u8 {
+    let code = obstruction_kind_code(obstruction.kind);
+    match fixed_cause_class(code, obstruction.cause) {
+        Some(Class::Host) => 2,
+        _ => 4,
     }
 }
 
@@ -478,7 +638,7 @@ pub(crate) struct FixedEvidenceV1 {
 }
 
 impl FixedEvidenceV1 {
-    fn of(obstruction: &EchoOperationObstructionV1) -> Self {
+    pub(crate) fn of(obstruction: &EchoOperationObstructionV1) -> Self {
         Self {
             package_id: obstruction.package_id.as_hash(),
             installed_operation_id: obstruction.installed_operation_id.as_hash(),
@@ -518,7 +678,7 @@ impl FixedEvidenceV1 {
         })
     }
 
-    fn into_obstruction(
+    pub(crate) fn into_obstruction(
         self,
         kind: EchoOperationObstructionKindV1,
         cause: ObstructionCauseV1,
@@ -600,45 +760,11 @@ pub(crate) enum TerminalArmV1 {
     Fixed(EchoOperationObstructionV1),
     /// Tags 5 to 8.
     BoundedRead(EchoOperationBoundedReadArmV1),
-    /// Tag 9: a violator under an abort; written by flyingrobots/echo#1087.
+    /// Tag 9: a violator under an abort.
     Violation {
         invocation_id: Hash,
-        violation: ViolationV1,
+        violation: EchoOperationViolationV1,
     },
-}
-
-/// A violation's detail (C016 N2 rule 6), read so that its grammar and its
-/// intra-record predicates are enforced. Written by flyingrobots/echo#1087.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ViolationV1 {
-    CapabilityNotGranted(u8),
-    AdapterExceededBound {
-        site: u64,
-        maximum: u64,
-        address: NodeKey,
-        delivered: u64,
-        breach_hash: Hash,
-    },
-    Program {
-        error: u8,
-        detail: Option<String>,
-    },
-    FixedInvariant {
-        cause: u8,
-        projection: u8,
-        evidence: FixedEvidenceV1,
-    },
-    ChargeExceedsBound {
-        charge: u64,
-        bound: u64,
-    },
-    ChargeOverflow,
-    BasisMismatch,
-    Unpriced {
-        primitive: u8,
-        integer_type: u8,
-    },
-    MalformedPlan(String),
 }
 
 /// A pending arm (tags 128 and 129), read from an abort record only.
@@ -670,16 +796,126 @@ pub(crate) enum PendingArmV1 {
     },
 }
 
-fn read_violation(reader: &mut Reader<'_>) -> Result<ViolationV1, RecordError> {
+/// The class 4 cause byte of a fixed invariant obstruction (C016 N2 rule 6,
+/// class 4): 1 `ProgramInvocationKindMismatch`, 2 `MissingAnchor`, 3
+/// `AncestorWarpMissing`, 4 `MalformedDescent`, 5 `FootprintMismatch`, 6
+/// `Projection` (then its projection cause), 7
+/// `EvaluationAuthorityMismatch`. `None` for a cause that is not invariant.
+const fn invariant_cause_byte(code: u8, cause: ObstructionCauseV1) -> Option<u8> {
+    match (code, cause.cause, cause.projection) {
+        (1, 1, 0) => Some(1),
+        (1, 2, 0) => Some(2),
+        (10, 9, 0) => Some(3),
+        (10, 10, 0) => Some(4),
+        (10, 11, 0) => Some(5),
+        (13, 18, 1 | 2 | 4..=8) => Some(6),
+        (12, 0, 0) => Some(7),
+        _ => None,
+    }
+}
+
+/// The obstruction code and cause bytes of a class 4 cause byte: the
+/// inverse of [`invariant_cause_byte`].
+const fn invariant_cause_of_byte(byte: u8, projection: u8) -> Option<(u8, ObstructionCauseV1)> {
+    let (code, cause) = match byte {
+        1 => (1, 1),
+        2 => (1, 2),
+        3 => (10, 9),
+        4 => (10, 10),
+        5 => (10, 11),
+        6 => (13, 18),
+        7 => (12, 0),
+        _ => return None,
+    };
+    let cause = ObstructionCauseV1 {
+        cause,
+        projection: if byte == 6 { projection } else { 0 },
+    };
+    match invariant_cause_byte(code, cause) {
+        Some(_) => Some((code, cause)),
+        None => None,
+    }
+}
+
+fn push_string_u64(out: &mut Vec<u8>, text: &str) {
+    let text = truncated_detail(text);
+    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+/// Writes a violation's detail (C016 N2 rule 6).
+fn push_violation(
+    out: &mut Vec<u8>,
+    violation: &EchoOperationViolationV1,
+) -> Result<(), RecordError> {
+    match violation {
+        EchoOperationViolationV1::CapabilityNotGranted { capability } => {
+            out.extend_from_slice(&[1, capability.code()]);
+        }
+        EchoOperationViolationV1::AdapterExceededBound {
+            site,
+            maximum,
+            address,
+            delivered,
+            breach_hash,
+        } => {
+            out.push(2);
+            out.extend_from_slice(&site.to_le_bytes());
+            out.extend_from_slice(&maximum.to_le_bytes());
+            out.extend_from_slice(&address.warp_id.0);
+            out.extend_from_slice(&address.local_id.0);
+            out.extend_from_slice(&delivered.to_le_bytes());
+            out.extend_from_slice(breach_hash);
+        }
+        EchoOperationViolationV1::Program { error, detail } => {
+            out.extend_from_slice(&[3, *error]);
+            match (error, detail) {
+                (1..=6, None) => {}
+                (7..=9, Some(detail)) => push_string_u64(out, detail),
+                _ => return Err(RecordError("a program violation's code and text disagree")),
+            }
+        }
+        EchoOperationViolationV1::FixedInvariant(obstruction) => {
+            let code = obstruction_kind_code(obstruction.kind);
+            let byte = invariant_cause_byte(code, obstruction.cause)
+                .ok_or(RecordError("V11: tag 9 class 4 carries an invariant cause"))?;
+            out.extend_from_slice(&[4, byte]);
+            if byte == 6 {
+                out.push(obstruction.cause.projection);
+            }
+            FixedEvidenceV1::of(obstruction).push(out);
+        }
+        EchoOperationViolationV1::ChargeExceedsBound { charge, bound } => {
+            out.extend_from_slice(&[5, 1]);
+            out.extend_from_slice(&charge.to_le_bytes());
+            out.extend_from_slice(&bound.to_le_bytes());
+        }
+        EchoOperationViolationV1::ChargeOverflow => out.extend_from_slice(&[5, 2]),
+        EchoOperationViolationV1::BasisMismatch => out.extend_from_slice(&[6, 1]),
+        EchoOperationViolationV1::Unpriced {
+            primitive,
+            integer_type,
+        } => {
+            out.extend_from_slice(&[6, 2, *primitive]);
+            if *primitive == 2 {
+                out.push(*integer_type);
+            }
+        }
+        EchoOperationViolationV1::MalformedPlan(text) => {
+            out.extend_from_slice(&[6, 3]);
+            push_string_u64(out, text);
+        }
+    }
+    Ok(())
+}
+
+fn read_violation(reader: &mut Reader<'_>) -> Result<EchoOperationViolationV1, RecordError> {
     let class = reader.u8()?;
     Ok(match class {
-        1 => {
-            let capability = reader.u8()?;
-            if !(1..=3).contains(&capability) {
-                return Err(RecordError("unknown capability"));
-            }
-            ViolationV1::CapabilityNotGranted(capability)
-        }
+        1 => EchoOperationViolationV1::CapabilityNotGranted {
+            capability: EchoOperationViolationCapabilityV1::from_code(reader.u8()?)
+                .ok_or(RecordError("unknown capability"))?,
+        },
         2 => {
             let site = reader.u64()?;
             let maximum = reader.u64()?;
@@ -693,7 +929,7 @@ fn read_violation(reader: &mut Reader<'_>) -> Result<ViolationV1, RecordError> {
                     "V9: an adapter breach delivers more than its maximum",
                 ));
             }
-            ViolationV1::AdapterExceededBound {
+            EchoOperationViolationV1::AdapterExceededBound {
                 site,
                 maximum,
                 address,
@@ -708,25 +944,19 @@ fn read_violation(reader: &mut Reader<'_>) -> Result<ViolationV1, RecordError> {
                 7..=9 => Some(reader.bounded_string_u64()?),
                 _ => return Err(RecordError("unknown program error")),
             };
-            ViolationV1::Program { error, detail }
+            EchoOperationViolationV1::Program { error, detail }
         }
         4 => {
-            let cause = reader.u8()?;
-            let projection = if cause == 6 { reader.u8()? } else { 0 };
+            let byte = reader.u8()?;
+            let projection = if byte == 6 { reader.u8()? } else { 0 };
             // V11: an invariant cause, and never the language-class P3.
-            let legal = match cause {
-                1..=5 | 7 => true,
-                6 => matches!(projection, 1 | 2 | 4..=8),
-                _ => false,
-            };
-            if !legal {
-                return Err(RecordError("V11: tag 9 class 4 carries an invariant cause"));
-            }
-            ViolationV1::FixedInvariant {
-                cause,
-                projection,
-                evidence: FixedEvidenceV1::read(reader)?,
-            }
+            let (code, cause) = invariant_cause_of_byte(byte, projection)
+                .ok_or(RecordError("V11: tag 9 class 4 carries an invariant cause"))?;
+            let kind = obstruction_kind_from_code(code)
+                .map_err(|_| RecordError("unknown obstruction code"))?;
+            EchoOperationViolationV1::FixedInvariant(Box::new(
+                FixedEvidenceV1::read(reader)?.into_obstruction(kind, cause, None),
+            ))
         }
         5 => match reader.u8()? {
             1 => {
@@ -738,13 +968,13 @@ fn read_violation(reader: &mut Reader<'_>) -> Result<ViolationV1, RecordError> {
                         "V12: ChargeExceedsBound has charge above bound",
                     ));
                 }
-                ViolationV1::ChargeExceedsBound { charge, bound }
+                EchoOperationViolationV1::ChargeExceedsBound { charge, bound }
             }
-            2 => ViolationV1::ChargeOverflow,
+            2 => EchoOperationViolationV1::ChargeOverflow,
             _ => return Err(RecordError("unknown semantic-charge violation")),
         },
         6 => match reader.u8()? {
-            1 => ViolationV1::BasisMismatch,
+            1 => EchoOperationViolationV1::BasisMismatch,
             2 => {
                 let primitive = reader.u8()?;
                 let integer_type = if primitive == 2 { reader.u8()? } else { 0 };
@@ -753,16 +983,60 @@ fn read_violation(reader: &mut Reader<'_>) -> Result<ViolationV1, RecordError> {
                 {
                     return Err(RecordError("unknown unpriced primitive"));
                 }
-                ViolationV1::Unpriced {
+                EchoOperationViolationV1::Unpriced {
                     primitive,
                     integer_type,
                 }
             }
-            3 => ViolationV1::MalformedPlan(reader.bounded_string_u64()?),
+            3 => EchoOperationViolationV1::MalformedPlan(reader.bounded_string_u64()?),
             _ => return Err(RecordError("unknown evaluator-boundary violation")),
         },
         _ => return Err(RecordError("unknown violation class")),
     })
+}
+
+fn push_pending_arm(out: &mut Vec<u8>, arm: &PendingArmV1) -> Result<(), RecordError> {
+    match arm {
+        PendingArmV1::AbortedAmbyte {
+            invocation_id,
+            observation,
+            coverage,
+        } => {
+            out.push(128);
+            out.extend_from_slice(invocation_id);
+            push_observation(out, observation);
+            push_coverage(out, coverage)?;
+        }
+        PendingArmV1::AbortedWouldCommit {
+            preparation_id,
+            private_evaluation_id,
+            prepared_result_id,
+            prepared_patch_digest,
+            evidence,
+        } => {
+            out.extend_from_slice(&[129, 1]);
+            out.extend_from_slice(preparation_id);
+            out.extend_from_slice(private_evaluation_id);
+            out.extend_from_slice(prepared_result_id);
+            out.extend_from_slice(prepared_patch_digest);
+            evidence.push(out);
+        }
+        PendingArmV1::AbortedFixedLanguage {
+            code,
+            cause,
+            evidence,
+        } => {
+            if fixed_cause_class(*code, *cause) != Some(Class::Language) {
+                return Err(RecordError(
+                    "tag 129 sub-tag 2 holds a language-class result",
+                ));
+            }
+            out.extend_from_slice(&[129, 2]);
+            push_fixed_cause(out, *code, *cause);
+            evidence.push(out);
+        }
+    }
+    Ok(())
 }
 
 fn read_pending_arm(tag: u8, reader: &mut Reader<'_>) -> Result<PendingArmV1, RecordError> {
@@ -869,7 +1143,9 @@ fn read_terminal_arm(
             },
         )),
         9 => {
-            if site != Site::Embedded {
+            // An abort makes no commit: a violator has an Attempt coordinate
+            // or is embedded in its abort record.
+            if site == Site::Commit {
                 return Err(RecordError(
                     "RefusedViolation appears only in an abort record",
                 ));
@@ -1111,6 +1387,15 @@ pub(crate) fn encode_outcome_record(
             push_bounded_read_arm(&mut out, &result.arm)?;
             push_coordinate(&mut out, coordinate);
         }
+        EchoOperationActionOutcomeV1::Violated(result) => {
+            out.push(9);
+            out.extend_from_slice(&result.invocation_id.as_hash());
+            push_violation(&mut out, &result.violation)?;
+            push_coordinate(
+                &mut out,
+                EchoOperationActionCoordinateV1::Attempt(result.coordinate),
+            );
+        }
     }
     Ok(out)
 }
@@ -1206,12 +1491,18 @@ pub(crate) fn decode_outcome_record(
                 None,
             )
         }
-        2 | 4..=8 => {
+        2 | 4..=9 => {
             // The coordinate follows the body; the body's legality depends
             // on it (V1), so the body is read twice: once to find the
             // coordinate, once at its site.
             let body_start = reader.offset;
-            let _ = read_terminal_arm(tag, Site::Commit, &mut reader)?;
+            // The most permissive site for the tag finds the coordinate.
+            let probe = if tag == 9 {
+                Site::Attempt
+            } else {
+                Site::Commit
+            };
+            let _ = read_terminal_arm(tag, probe, &mut reader)?;
             let coordinate = read_coordinate(&mut reader)?;
             let site = match coordinate {
                 EchoOperationActionCoordinateV1::Commit(_) => Site::Commit,
@@ -1233,18 +1524,25 @@ pub(crate) fn decode_outcome_record(
                         coordinate: Some(coordinate),
                     }),
                 ),
-                TerminalArmV1::Violation { .. } => {
-                    return Err(RecordError(
-                        "RefusedViolation appears only in an abort record",
+                TerminalArmV1::Violation {
+                    invocation_id,
+                    violation,
+                } => {
+                    let EchoOperationActionCoordinateV1::Attempt(coordinate) = coordinate else {
+                        return Err(RecordError(
+                            "RefusedViolation appears only in an abort record",
+                        ));
+                    };
+                    EchoOperationActionOutcomeV1::Violated(Box::new(
+                        EchoOperationViolationResultV1 {
+                            invocation_id: EchoOperationInvocationIdV1(invocation_id),
+                            violation,
+                            coordinate,
+                        },
                     ))
                 }
             };
             (outcome, None)
-        }
-        9 => {
-            return Err(RecordError(
-                "RefusedViolation appears only in an abort record",
-            ))
         }
         10 => return Err(RecordError("an admission refusal is its own record kind")),
         128 | 129 => return Err(RecordError("the outcome reader refuses a pending arm")),
@@ -1358,10 +1656,6 @@ pub(crate) fn decode_admission_refusal_record(
 
 /// The longest prefix of `detail` that is at most 1024 bytes and ends on a
 /// character boundary (C016 N2 rule 7).
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "tag 10 is written by flyingrobots/echo#1073")
-)]
 pub(crate) fn truncated_detail(detail: &str) -> &str {
     if detail.len() <= DETAIL_LIMIT {
         return detail;
@@ -1501,6 +1795,8 @@ impl AttemptRecordV1 {
                     .is_ok_and(|count| (1..=ACTION_BATCH_CANDIDATE_LIMIT_V1).contains(&count))
             })
             .ok_or_else(|| invalid_structure("an attempt record holds 1 to the batch limit"))?;
+        // The writer emits only what the reader accepts (V19, V21).
+        self.check_abort_legality()?;
         let mut out = Vec::new();
         out.extend_from_slice(ATTEMPT_MAGIC);
         out.extend_from_slice(self.writer_head.worldline_id.as_bytes());
@@ -1532,21 +1828,19 @@ impl AttemptRecordV1 {
                             push_fixed_arm(&mut out, obstruction, Site::Embedded)?;
                         }
                         TerminalArmV1::BoundedRead(arm) => push_bounded_read_arm(&mut out, arm)?,
-                        // flyingrobots/echo#1087 writes violations.
-                        TerminalArmV1::Violation { .. } => {
-                            return Err(invalid_structure(
-                                "the abort record's writer is flyingrobots/echo#1087",
-                            ))
+                        TerminalArmV1::Violation {
+                            invocation_id,
+                            violation,
+                        } => {
+                            out.push(9);
+                            out.extend_from_slice(invocation_id);
+                            push_violation(&mut out, violation)?;
                         }
                     }
                     out.extend_from_slice(ticket_digest);
                     retain_contract_evidence_v1(&mut out, contract.as_ref());
                 }
-                AttemptArmV1::Pending(_) => {
-                    return Err(invalid_structure(
-                        "the abort record's writer is flyingrobots/echo#1087",
-                    ))
-                }
+                AttemptArmV1::Pending(arm) => push_pending_arm(&mut out, arm)?,
             }
         }
         out.extend_from_slice(&self.member_binding_digest());
@@ -1742,10 +2036,11 @@ pub(crate) struct SchedulerActionAttemptV1 {
     parent_frontier_tick: WorldlineTick,
     pass_global_tick: GlobalTick,
     /// Each member in canonical ingress order with its decision; `None` is
-    /// a void member (tag 0, cause 1).
+    /// a void member (tag 0, cause 1 or 2).
     members: Vec<(
         SchedulerActionAttemptMemberV1,
         Option<EchoOperationNoCommitDecisionV1>,
+        Option<EchoOperationVoidCauseV1>,
     )>,
 }
 
@@ -1756,6 +2051,9 @@ impl core::fmt::Debug for EchoOperationNoCommitDecisionV1 {
             Self::BoundedRead(prepared) => {
                 f.debug_tuple("BoundedRead").field(&prepared.arm).finish()
             }
+            Self::Violated(violator) => f.debug_tuple("Violated").field(violator).finish(),
+            Self::Pending(arm) => f.debug_tuple("Pending").field(arm).finish(),
+            Self::ApertureStopAborted => f.write_str("ApertureStopAborted"),
         }
     }
 }
@@ -1771,6 +2069,10 @@ pub(crate) type AttemptOutcomeV1 = (
 impl SchedulerActionAttemptV1 {
     /// Assembles the unit's record from its bound members and the decided
     /// members; a bound member with no decision was void.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the unit's coordinates, its bound members, its decisions and its void causes"
+    )]
     pub(crate) fn assemble(
         commits_before: usize,
         writer_head: WriterHeadKey,
@@ -1779,6 +2081,7 @@ impl SchedulerActionAttemptV1 {
         pass_global_tick: GlobalTick,
         mut bound: BTreeMap<Hash, SchedulerActionAttemptMemberV1>,
         decided: Vec<(Hash, Hash, EchoOperationNoCommitDecisionV1)>,
+        void_causes: &BTreeMap<Hash, EchoOperationVoidCauseV1>,
     ) -> Result<Self, EchoOperationCommitErrorV1> {
         let mut decided = decided
             .into_iter()
@@ -1798,7 +2101,8 @@ impl SchedulerActionAttemptV1 {
                 }
                 None => None,
             };
-            members.push((member, decision));
+            let cause = void_causes.get(&ingress_id).copied();
+            members.push((member, decision, cause));
         }
         if !decided.is_empty() {
             return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
@@ -1836,40 +2140,28 @@ impl SchedulerActionAttemptV1 {
             members: Vec::with_capacity(self.members.len()),
         };
         let mut outcomes = Vec::new();
-        for (index, (member, decision)) in self.members.into_iter().enumerate() {
+        for (index, (member, decision, cause)) in self.members.into_iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| invalid_structure("attempt member index exceeds u32"))?;
             let coordinate = EchoOperationActionCoordinateV1::Attempt(record.coordinate(index));
             let arm = match decision {
-                None => AttemptArmV1::NoArm(NO_ARM_VOID_LIMIT),
+                None => AttemptArmV1::NoArm(
+                    cause
+                        .unwrap_or(EchoOperationVoidCauseV1::OperationalLimit)
+                        .code(),
+                ),
+                // Table 67: an evaluated peer of an aborted unit stays
+                // pending with its evidence; an aperture stop records
+                // nothing.
+                Some(EchoOperationNoCommitDecisionV1::Pending(arm)) => AttemptArmV1::Pending(arm),
+                Some(EchoOperationNoCommitDecisionV1::ApertureStopAborted) => {
+                    AttemptArmV1::NoArm(NO_ARM_APERTURE_STOP_ABORTED)
+                }
                 Some(decision) => {
                     let ticket_digest = member.ticket_digest.ok_or_else(|| {
                         invalid_structure("a terminal attempt member has no ticket")
                     })?;
-                    let (arm, outcome, observation) = match decision {
-                        EchoOperationNoCommitDecisionV1::Fixed(mut obstruction) => {
-                            obstruction.decision_coordinate = Some(Box::new(coordinate));
-                            (
-                                TerminalArmV1::Fixed(obstruction.clone()),
-                                EchoOperationActionOutcomeV1::Obstructed(obstruction),
-                                None,
-                            )
-                        }
-                        EchoOperationNoCommitDecisionV1::BoundedRead(prepared) => {
-                            let EchoOperationBoundedReadPreparationV1 { arm, observation } =
-                                *prepared;
-                            (
-                                TerminalArmV1::BoundedRead(arm.clone()),
-                                EchoOperationActionOutcomeV1::BoundedRead(Box::new(
-                                    EchoOperationBoundedReadResultV1 {
-                                        arm,
-                                        coordinate: Some(coordinate),
-                                    },
-                                )),
-                                observation,
-                            )
-                        }
-                    };
+                    let (arm, outcome, observation) = terminal_member(decision, coordinate)?;
                     outcomes.push((member.submission_id, outcome, observation));
                     AttemptArmV1::Terminal {
                         arm,
@@ -1889,6 +2181,71 @@ impl SchedulerActionAttemptV1 {
         }
         Ok((record, outcomes))
     }
+}
+
+/// The terminal arm, published outcome and observation of a member decided
+/// terminal in a unit that made no commit, at `coordinate`.
+fn terminal_member(
+    decision: EchoOperationNoCommitDecisionV1,
+    coordinate: EchoOperationActionCoordinateV1,
+) -> Result<
+    (
+        TerminalArmV1,
+        EchoOperationActionOutcomeV1,
+        Option<crate::AmbyteObservationV1>,
+    ),
+    EchoOperationArtifactErrorV1,
+> {
+    Ok(match decision {
+        EchoOperationNoCommitDecisionV1::Fixed(mut obstruction) => {
+            obstruction.decision_coordinate = Some(Box::new(coordinate));
+            (
+                TerminalArmV1::Fixed(obstruction.clone()),
+                EchoOperationActionOutcomeV1::Obstructed(obstruction),
+                None,
+            )
+        }
+        EchoOperationNoCommitDecisionV1::BoundedRead(prepared) => {
+            let EchoOperationBoundedReadPreparationV1 { arm, observation } = *prepared;
+            (
+                TerminalArmV1::BoundedRead(arm.clone()),
+                EchoOperationActionOutcomeV1::BoundedRead(Box::new(
+                    EchoOperationBoundedReadResultV1 {
+                        arm,
+                        coordinate: Some(coordinate),
+                    },
+                )),
+                observation,
+            )
+        }
+        EchoOperationNoCommitDecisionV1::Violated(violator) => {
+            let EchoOperationActionCoordinateV1::Attempt(coordinate) = coordinate else {
+                return Err(invalid_structure("a violator has an Attempt coordinate"));
+            };
+            let EchoOperationViolatorV1 {
+                obstruction,
+                violation,
+            } = *violator;
+            (
+                TerminalArmV1::Violation {
+                    invocation_id: obstruction.invocation_id.as_hash(),
+                    violation: violation.clone(),
+                },
+                EchoOperationActionOutcomeV1::Violated(Box::new(EchoOperationViolationResultV1 {
+                    invocation_id: obstruction.invocation_id,
+                    violation,
+                    coordinate,
+                })),
+                None,
+            )
+        }
+        EchoOperationNoCommitDecisionV1::Pending(_)
+        | EchoOperationNoCommitDecisionV1::ApertureStopAborted => {
+            return Err(invalid_structure(
+                "a pending member has no terminal outcome",
+            ))
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1921,10 +2278,22 @@ pub(crate) enum BasisInvalidity {
 /// step 2). `prepare_operation_through_v1` refuses a bounded read stale
 /// exactly when this fails.
 pub(crate) fn action_basis_validity_v1(
-    claimed: EchoOperationEvaluationBasisV1,
+    installed: &InstalledEchoOperation,
+    invocation: &EchoOperationInvocation,
     deciding: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    origin_corroborated: bool,
 ) -> Result<(), BasisInvalidity> {
-    if claimed == deciding {
+    if invocation.evaluation_basis == deciding
+        || (origin_corroborated
+            && scoped_action_basis_holds_v1(
+                installed,
+                invocation,
+                deciding.writer_head(),
+                deciding.worldline_tick(),
+                state,
+            ))
+    {
         Ok(())
     } else {
         Err(BasisInvalidity::NotExact)
@@ -1968,7 +2337,11 @@ pub(crate) fn validate_bounded_read_arm(
     match recorded {
         EchoOperationBoundedReadArmV1::RefusedStale { .. } => {
             // V4.
-            if action_basis_validity_v1(invocation.evaluation_basis, deciding_basis).is_ok() {
+            // A bounded read never takes the dependency-scoped path, so no
+            // origin evidence can make its stale basis hold.
+            if action_basis_validity_v1(installed, &invocation, deciding_basis, state, false)
+                .is_ok()
+            {
                 return Err(RecordError(
                     "V4: a stale refusal's basis holds at its parent",
                 ));
@@ -2025,7 +2398,13 @@ pub(crate) fn validate_bounded_read_arm(
 /// The member's admission is re-admitted from its fixed evidence. Tag 4 is
 /// re-derived by the writer's preparation at the parent and must give the
 /// same cause; tag 2 is attested, and code 2 (`BasisChanged`) requires the
-/// exact-basis decision to fail (V2).
+/// exact-basis decision to fail (V2). `origin_corroborated` is the writer's
+/// own evidence for a stale origin (dependency-scoped validity, #837),
+/// computed by the same function from the reconstructed history.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recovery re-derives one recorded fixed result from its retained parts"
+)]
 pub(crate) fn validate_fixed_arm(
     recorded: &EchoOperationObstructionV1,
     installed: &InstalledEchoOperation,
@@ -2034,6 +2413,7 @@ pub(crate) fn validate_fixed_arm(
     state: &WorldlineState,
     policy_id: u32,
     grants: RecordedBoundedReadGrantsV1<'_>,
+    origin_corroborated: bool,
 ) -> Result<(), RecordError> {
     let admitted = readmit_recorded_action_v1(
         installed,
@@ -2057,7 +2437,7 @@ pub(crate) fn validate_fixed_arm(
                 state,
                 policy_id,
                 &authority,
-                false,
+                origin_corroborated,
             ) {
                 EchoOperationPreparationV1::Obstructed(rederived)
                     if rederived.has_same_predecision_evidence(recorded) =>
@@ -2071,8 +2451,14 @@ pub(crate) fn validate_fixed_arm(
         }
         Some(admitted_evaluator::OutcomeClass::Host) => {
             if recorded.kind == EchoOperationObstructionKindV1::BasisChanged
-                && action_basis_validity_v1(admitted.invocation.evaluation_basis, deciding_basis)
-                    .is_ok()
+                && action_basis_validity_v1(
+                    installed,
+                    &admitted.invocation,
+                    deciding_basis,
+                    state,
+                    origin_corroborated,
+                )
+                .is_ok()
             {
                 return Err(RecordError(
                     "V2: a basis refusal's basis holds at its parent",

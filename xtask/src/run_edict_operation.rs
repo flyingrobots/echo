@@ -473,6 +473,7 @@ pub fn run(config: RunEdictOperationConfig) -> Result<RunEdictOperationReport> {
                         }
                         EchoOperationActionOutcomeV1::Obstructed(_)
                         | EchoOperationActionOutcomeV1::BoundedRead(_)
+                        | EchoOperationActionOutcomeV1::Violated(_)
                         | EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => None,
                     })
                     .map(application_result_report)
@@ -984,6 +985,9 @@ fn action_outcome_summary(outcome: Option<&EchoOperationActionOutcomeV1>) -> Str
         }
         Some(EchoOperationActionOutcomeV1::BoundedRead(result)) => {
             format!("bounded read: {:?}", result.arm())
+        }
+        Some(EchoOperationActionOutcomeV1::Violated(violated)) => {
+            format!("refused violation: {:?}", violated.violation())
         }
         None => "missing typed Action outcome".to_owned(),
     }

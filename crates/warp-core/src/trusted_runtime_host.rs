@@ -573,7 +573,8 @@ pub struct TrustedRuntimeWalRecovery {
     /// The transaction ordinal of each submission's durable acceptance.
     submission_positions: BTreeMap<Hash, usize>,
     /// The ordinal and coordinate of every scheduler commit, in log order,
-    /// so an attempt's parent is resolved at its position (C016 N1 rule 7).
+    /// so an attempt's parent is resolved at its position (C016 N1 rule 7); a
+    /// direct-seam commit is one too.
     scheduler_commit_positions: Vec<(
         usize,
         crate::WorldlineId,
@@ -625,6 +626,23 @@ fn recover_action_attempts(
     let mut attempts = Vec::new();
     let mut commits = Vec::new();
     for (position, transaction) in report.transactions.iter().enumerate() {
+        // A direct-seam commit advances the frontier too: it is the parent
+        // of any attempt after it (C016 N1 rule 7).
+        if transaction.commit.transaction_kind == WalTransactionKind::ExecutableOperationTick {
+            let (_, state_delta, _) = operation_tick_records_from_transaction(transaction)?;
+            let entry = state_delta.provenance_entry();
+            commits.push((
+                position,
+                entry.worldline_id,
+                entry
+                    .worldline_tick
+                    .checked_add(1)
+                    .ok_or(RetainedProvenanceError::Inconsistent("worldline tick"))?,
+                entry.expected.commit_hash,
+                entry.commit_global_tick,
+            ));
+            continue;
+        }
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
             continue;
         }
@@ -1847,7 +1865,12 @@ impl TrustedRuntimeHost {
     }
 
     /// Injects one candidate-local infrastructure interruption: the next
-    /// bounded read prepared is void and stays pending (C007 M7; C014 K3).
+    /// bounded read's evaluator reports the shared core's
+    /// `HostAllocationFailed`, so it is void with the infrastructure cause
+    /// and stays pending (C007 M7; C014 K3). A real allocation failure
+    /// cannot be provoked from outside, so the failure is injected where the
+    /// evaluator would report it; classification, preparation, settlement and
+    /// recording run as in production.
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     pub fn inject_bounded_read_void_for_test(&mut self) {
         self.runtime.inject_bounded_read_void_for_test();
@@ -6028,6 +6051,11 @@ fn validate_recovered_echo_operation_parent_states(
                         );
                         Some(prepared)
                     }
+                    EchoOperationActionOutcomeV1::Violated(_) => {
+                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "a violation never commits",
+                        })
+                    }
                     EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                         let prepared = reconstruct_action_preparation_v1(
                             installed,
@@ -6139,7 +6167,7 @@ fn validate_recovered_echo_operation_parent_states(
                                 EchoOperationPreparationV1::Obstructed(_)
                                 | EchoOperationPreparationV1::Violated(_)
                                 | EchoOperationPreparationV1::BoundedRead(_)
-                                | EchoOperationPreparationV1::Void => None,
+                                | EchoOperationPreparationV1::Void(_) => None,
                             };
                             reconstructed_evaluations.insert(*submission_id, evaluation);
                             prepared
@@ -6221,6 +6249,11 @@ fn validate_recovered_echo_operation_parent_states(
                         }
                         EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
                             obstruction.installed_operation_id().as_hash()
+                        }
+                        EchoOperationActionOutcomeV1::Violated(_) => {
+                            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "a violation never commits",
+                            })
                         }
                         EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                             conflict.installed_operation_id.as_hash()
@@ -6315,6 +6348,11 @@ fn validate_recovered_echo_operation_parent_states(
                 }
                 Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) => {
                     Ok(obstruction.installed_operation_id().as_hash())
+                }
+                Some(EchoOperationActionOutcomeV1::Violated(_)) => {
+                    Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                        detail: "a violation never commits",
+                    })
                 }
                 Some(EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict)) => {
                     Ok(conflict.installed_operation_id.as_hash())
@@ -6892,6 +6930,9 @@ fn validate_recovered_echo_operation_action_outcomes(
             EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
                 Some(obstruction.invocation_admission_id())
             }
+            EchoOperationActionOutcomeV1::Violated(_) => {
+                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+            }
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                 Some(conflict.invocation_admission_id)
             }
@@ -6946,6 +6987,9 @@ fn validate_recovered_echo_operation_action_outcomes(
                 {
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                 }
+            }
+            EchoOperationActionOutcomeV1::Violated(_) => {
+                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             }
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                 if conflict.package_id != invocation.package_id
@@ -7005,6 +7049,9 @@ fn validate_recovered_echo_operation_action_outcomes(
                     obstruction.invocation_admission_policy_id(),
                     obstruction.invocation_admission_id(),
                 ),
+                EchoOperationActionOutcomeV1::Violated(_) => {
+                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+                }
                 EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => (
                     conflict.invocation_admission_maximum_budget,
                     conflict.invocation_admission_policy_id,
@@ -7066,7 +7113,8 @@ fn validate_recovered_echo_operation_action_outcomes(
                 EchoOperationActionOutcomeV1::Committed(receipt) => Some(receipt.as_ref()),
                 EchoOperationActionOutcomeV1::Obstructed(_)
                 | EchoOperationActionOutcomeV1::BoundedRead(_)
-                | EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => None,
+                | EchoOperationActionOutcomeV1::RejectedFootprintConflict(_)
+                | EchoOperationActionOutcomeV1::Violated(_) => None,
             })
             .collect::<Vec<_>>();
         if !committed_receipts.is_empty() {
@@ -7132,6 +7180,9 @@ fn validate_recovered_echo_operation_action_outcomes(
                     {
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                     }
+                }
+                EchoOperationActionOutcomeV1::Violated(_) => {
+                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
                 }
                 EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                     let decision_coordinate_matches =
@@ -7283,16 +7334,6 @@ fn validate_recovered_action_attempts(
             return Err(refuse("attempt sequences strictly increase"));
         }
         last_sequence = Some(record.attempt_sequence);
-        if record.aborts()
-            || record
-                .members
-                .iter()
-                .any(|member| matches!(member.arm, crate::echo_operation::AttemptArmV1::Pending(_)))
-        {
-            return Err(refuse(
-                "an abort record has no writer before flyingrobots/echo#1087",
-            ));
-        }
         let head = record.writer_head;
         // N1 rule 7: each member's durable acceptance precedes the attempt
         // and was accepted for the record's writer head.
@@ -7312,6 +7353,24 @@ fn validate_recovered_action_attempts(
             if retained.submission.head_key != head {
                 return Err(refuse("an attempt member was accepted for another head"));
             }
+        }
+        // N6-b: only a unit that holds a bounded read aborts, so an abort
+        // record names a bounded-read member.
+        if record.aborts()
+            && !record.members.iter().any(|member| {
+                submissions
+                    .get(&member.submission_id)
+                    .and_then(|retained| {
+                        echo_operation_action_invocation_bytes_v1(&retained.envelope)
+                    })
+                    .and_then(|bytes| inspect_action_invocation_v1(bytes).ok())
+                    .is_some_and(|invocation| {
+                        invocation.kind
+                            == crate::echo_operation::EchoOperationInvocationKind::BoundedRead
+                    })
+            })
+        {
+            return Err(refuse("an abort unit holds no bounded read"));
         }
         // N1 rules 4 and 7: the parent is what the frontier resolver gives
         // at the record's position, genesis included.
@@ -7388,13 +7447,69 @@ fn validate_recovered_action_attempts(
             } else if member.grant_digest != [0; 32] {
                 return Err(refuse("a fixed member names a grant"));
             }
+            let deciding_basis = parent_evaluation_basis_v1(
+                head,
+                record.parent_frontier_tick,
+                parent_state.state_root(),
+                &entries,
+                invocation.evaluation_basis.application_basis(),
+            );
+            let read_member = crate::echo_operation::violation_record::RecordedReadMember {
+                installed,
+                invocation_bytes,
+                grant_digest: member.grant_digest,
+                deciding_basis,
+                state: &parent_state,
+                policy_id,
+                grants,
+                // The writer's rule (#837): a stale origin is corroborated
+                // by the history between it and the parent, which recovery
+                // reads from the reconstructed provenance.
+                origin_corroborated: invocation.evaluation_basis != deciding_basis
+                    && crate::echo_operation::recovered_origin_corroborated_v1(
+                        recovered_provenance,
+                        invocation_bytes,
+                        crate::echo_operation::echo_operation_written_slots_v1(
+                            recovered_provenance,
+                            head.worldline_id,
+                            invocation.evaluation_basis.worldline_tick(),
+                            record.parent_frontier_tick,
+                        )
+                        .as_ref(),
+                    ),
+            };
+            if is_bounded_read && !read_member.digest_is_the_invocations() {
+                return Err(refuse(
+                    "a bounded read's grant digest is not the one its invocation names",
+                ));
+            }
             let crate::echo_operation::AttemptArmV1::Terminal {
                 arm: terminal,
                 ticket_digest,
                 contract,
             } = &member.arm
             else {
-                // A void member (tag 0, causes 1 and 2) stays pending.
+                // Tag 0 causes 1 to 3 (a void attempt, an aperture stop) are
+                // emitted for a bounded read only, and cause 4 for no member
+                // on this route (V20).
+                if let crate::echo_operation::AttemptArmV1::NoArm(_) = &member.arm {
+                    if !is_bounded_read {
+                        return Err(refuse("a fixed member records a tag 0 cause"));
+                    }
+                }
+                // A member with no arm (tag 0) stays pending, and so does an
+                // evaluated peer of an aborted unit, whose evidence is
+                // history, never a current result (N3).
+                if let crate::echo_operation::AttemptArmV1::Pending(pending) = &member.arm {
+                    validate_pending_member_v1(
+                        pending,
+                        is_bounded_read,
+                        &invocation,
+                        member.admission_id,
+                        &read_member,
+                    )
+                    .map_err(|error| refuse(error.0))?;
+                }
                 continue;
             };
             // N4 rule 2: ticket custody of a terminal member.
@@ -7421,13 +7536,6 @@ fn validate_recovered_action_attempts(
             let index = u32::try_from(index).map_err(|_| refuse("attempt index overflows"))?;
             let coordinate =
                 crate::EchoOperationActionCoordinateV1::Attempt(record.coordinate(index));
-            let deciding_basis = parent_evaluation_basis_v1(
-                head,
-                record.parent_frontier_tick,
-                parent_state.state_root(),
-                &entries,
-                invocation.evaluation_basis.application_basis(),
-            );
             let outcome = match terminal {
                 crate::echo_operation::TerminalArmV1::BoundedRead(recorded) => {
                     if !is_bounded_read
@@ -7459,13 +7567,14 @@ fn validate_recovered_action_attempts(
                 }
                 crate::echo_operation::TerminalArmV1::Fixed(obstruction) => {
                     if is_bounded_read
-                        || obstruction.invocation_id() != invocation.invocation_id
-                        || obstruction.evaluation_basis_id()
-                            != invocation.evaluation_basis.identity()
-                        || obstruction.package_id() != invocation.package_id
-                        || obstruction.installed_operation_id()
-                            != installed.installed_operation_id()
-                        || obstruction.invocation_admission_id().as_hash() != member.admission_id
+                        || !fixed_evidence_binds_member_v1(
+                            obstruction,
+                            &invocation,
+                            installed,
+                            member.admission_id,
+                            invocation_bytes,
+                            grants,
+                        )
                     {
                         return Err(refuse("a fixed arm's evidence is not bound to its member"));
                     }
@@ -7477,15 +7586,52 @@ fn validate_recovered_action_attempts(
                         &parent_state,
                         policy_id,
                         grants,
+                        read_member.origin_corroborated,
                     )
                     .map_err(|error| refuse(error.0))?;
                     let mut obstruction = obstruction.clone();
                     obstruction.decision_coordinate = Some(Box::new(coordinate));
                     EchoOperationActionOutcomeV1::Obstructed(obstruction)
                 }
-                crate::echo_operation::TerminalArmV1::Violation { .. } => {
-                    return Err(refuse(
-                        "an abort record has no writer before flyingrobots/echo#1087",
+                crate::echo_operation::TerminalArmV1::Violation {
+                    invocation_id,
+                    violation,
+                } => {
+                    if *invocation_id != invocation.invocation_id.as_hash() {
+                        return Err(refuse("a violation is not bound to its invocation"));
+                    }
+                    match violation {
+                        crate::EchoOperationViolationV1::FixedInvariant(obstruction) => {
+                            if is_bounded_read
+                                || !fixed_evidence_binds_member_v1(
+                                    obstruction,
+                                    &invocation,
+                                    installed,
+                                    member.admission_id,
+                                    invocation_bytes,
+                                    grants,
+                                )
+                            {
+                                return Err(refuse(
+                                    "a fixed violation's evidence is not bound to its member",
+                                ));
+                            }
+                        }
+                        _ if is_bounded_read => {
+                            crate::echo_operation::violation_record::validate_bounded_read_violation(
+                                violation,
+                                &read_member,
+                            )
+                            .map_err(|error| refuse(error.0))?;
+                        }
+                        _ => return Err(refuse("a fixed member records a read violation")),
+                    }
+                    EchoOperationActionOutcomeV1::Violated(Box::new(
+                        crate::EchoOperationViolationResultV1 {
+                            invocation_id: invocation.invocation_id,
+                            violation: violation.clone(),
+                            coordinate: record.coordinate(index),
+                        },
                     ))
                 }
             };
@@ -7496,6 +7642,116 @@ fn validate_recovered_action_attempts(
     }
     published.next_sequence = last_sequence.map_or(0, |last| last.saturating_add(1));
     Ok(published)
+}
+
+/// Whether a fixed arm's evidence (FE) is bound to its member: the
+/// invocation and basis of the retained invocation, the installation it
+/// names, and the member's admission (C016 Table 69).
+fn fixed_evidence_binds_member_v1(
+    obstruction: &crate::EchoOperationObstructionV1,
+    invocation: &crate::echo_operation::EchoOperationActionInvocationEvidenceV1,
+    installed: &InstalledEchoOperation,
+    admission_id: Hash,
+    invocation_bytes: &[u8],
+    grants: crate::echo_operation::RecordedBoundedReadGrantsV1<'_>,
+) -> bool {
+    obstruction.invocation_id() == invocation.invocation_id
+        && obstruction.evaluation_basis_id() == invocation.evaluation_basis.identity()
+        && obstruction.package_id() == invocation.package_id
+        && obstruction.installed_operation_id() == installed.installed_operation_id()
+        && obstruction.invocation_admission_id().as_hash() == admission_id
+        // The full admission evidence, re-admitted by the writer's own
+        // function: the identity alone does not bind the policy or the
+        // budget the member was admitted under.
+        && crate::echo_operation::readmit_recorded_action_v1(
+            installed,
+            invocation_bytes,
+            obstruction.invocation_admission_maximum_budget(),
+            obstruction.invocation_admission_policy_id(),
+            obstruction.invocation_admission_id(),
+            grants,
+        )
+        .is_some()
+}
+
+/// Validates a pending member of an abort record (C016 N3, N4 rule 1): an
+/// Ambyte observation (128) is bound to its invocation and re-derived at the
+/// parent; a fixed peer's evidence (129) is bound to its member, and its
+/// language-class result is re-derived as tag 4 is.
+fn validate_pending_member_v1(
+    pending: &crate::echo_operation::action_record::PendingArmV1,
+    is_bounded_read: bool,
+    invocation: &crate::echo_operation::EchoOperationActionInvocationEvidenceV1,
+    admission_id: Hash,
+    member: &crate::echo_operation::violation_record::RecordedReadMember<'_>,
+) -> Result<(), crate::echo_operation::action_record::RecordError> {
+    use crate::echo_operation::action_record::{PendingArmV1, RecordError};
+    let fixed_bound = |evidence: &crate::echo_operation::action_record::FixedEvidenceV1| {
+        let obstruction = evidence.into_obstruction(
+            crate::EchoOperationObstructionKindV1::OperationUnavailable,
+            crate::echo_operation::action_record::ObstructionCauseV1::NONE,
+            None,
+        );
+        !is_bounded_read
+            && fixed_evidence_binds_member_v1(
+                &obstruction,
+                invocation,
+                member.installed,
+                admission_id,
+                member.invocation_bytes,
+                member.grants,
+            )
+    };
+    match pending {
+        PendingArmV1::AbortedAmbyte {
+            invocation_id,
+            observation,
+            coverage,
+        } => {
+            if !is_bounded_read || *invocation_id != invocation.invocation_id.as_hash() {
+                return Err(RecordError(
+                    "a pending observation is not bound to its invocation",
+                ));
+            }
+            crate::echo_operation::violation_record::validate_pending_observation(
+                observation,
+                coverage,
+                member,
+            )
+        }
+        PendingArmV1::AbortedWouldCommit { evidence, .. } => {
+            if fixed_bound(evidence) {
+                Ok(())
+            } else {
+                Err(RecordError(
+                    "a pending fixed peer is not bound to its member",
+                ))
+            }
+        }
+        PendingArmV1::AbortedFixedLanguage {
+            code,
+            cause,
+            evidence,
+        } => {
+            if !fixed_bound(evidence) {
+                return Err(RecordError(
+                    "a pending fixed peer is not bound to its member",
+                ));
+            }
+            let kind = crate::echo_operation::obstruction_kind_from_code(*code)
+                .map_err(|_| RecordError("unknown obstruction code"))?;
+            crate::echo_operation::action_record::validate_fixed_arm(
+                &evidence.into_obstruction(kind, *cause, None),
+                member.installed,
+                member.invocation_bytes,
+                member.deciding_basis,
+                member.state,
+                member.policy_id,
+                member.grants,
+                member.origin_corroborated,
+            )
+        }
+    }
 }
 
 /// The evaluation basis of the parent at `tick` on `head`'s worldline, with
@@ -7550,7 +7806,8 @@ fn wal_tick_decision_for_action_outcome(outcome: &EchoOperationActionOutcomeV1) 
     match outcome {
         EchoOperationActionOutcomeV1::Committed(_) => WalTickDecision::Applied,
         EchoOperationActionOutcomeV1::Obstructed(_)
-        | EchoOperationActionOutcomeV1::BoundedRead(_) => WalTickDecision::Obstructed,
+        | EchoOperationActionOutcomeV1::BoundedRead(_)
+        | EchoOperationActionOutcomeV1::Violated(_) => WalTickDecision::Obstructed,
         EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => {
             WalTickDecision::RejectedFootprintConflict
         }
@@ -7708,10 +7965,195 @@ pub enum ActionAttemptTamperForTest {
     /// Appends a second attempt record, later in the log, that makes the
     /// same submission terminal again.
     DuplicateTerminal,
+    /// Replaces the first violation's capability with this code (1 to 3);
+    /// V8 refuses a capability that is not the first the grant lacks.
+    ViolationCapability(u8),
+    /// Replaces the first violation with an adapter breach at this plan
+    /// site, with this maximum, on this node; it
+    /// delivers one byte more than the maximum (V9). V10 accepts it only
+    /// for a read step of the retained plan inside the aperture.
+    ViolationAdapterBreach {
+        /// The Ambyte plan site.
+        site: u64,
+        /// The read's maximum.
+        maximum: u64,
+        /// The warp of the node the read took.
+        warp: [u8; 32],
+        /// The node the read took.
+        node: [u8; 32],
+    },
+    /// Replaces the first violation with `ChargeExceedsBound` (V12 needs
+    /// `charge > bound`); V13 accepts it only when `bound` is the admitted
+    /// bound.
+    ViolationChargeExceedsBound {
+        /// The completed charge.
+        charge: u64,
+        /// The bound.
+        bound: u64,
+    },
+    /// Replaces the first violation with `Unpriced` of this primitive (1 to
+    /// 12, not `Arith`); V14 needs a primitive the plan uses and the tariff
+    /// does not price.
+    ViolationUnpriced(u8),
+    /// Sets the first member's grant digest.
+    GrantDigest([u8; 32]),
+    /// Makes the first violator's member the retained submission
+    /// `submission` (its ingress, basis and a valid ticket), carrying
+    /// `grant_digest`: every custody check holds, and only the binding of the
+    /// digest to the invocation's grant can refuse it.
+    AdoptInvocation {
+        /// The submission whose retained invocation the member takes.
+        submission: [u8; 32],
+        /// The grant digest the member carries.
+        grant_digest: [u8; 32],
+    },
+    /// Alters one field of a fixed peer's admission evidence and keeps its
+    /// `admission_id`: the policy identity, or the maximum budget. The peer
+    /// is the first one that would have committed (129/1), or with
+    /// `invariant` the first language-class one (129/2) made a class-4 fixed
+    /// violator beside the bounded-read violator, with its own valid ticket.
+    AlterPeerAdmission {
+        /// Make the language-class peer a class-4 fixed violator.
+        invariant: bool,
+        /// Alter the maximum budget; otherwise the policy identity.
+        budget: bool,
+    },
+    /// Makes the first pending fixed peer a terminal host refusal
+    /// `BasisChanged` (tag 2) with its own valid ticket: recovery accepts it
+    /// only when the writer's basis predicate also fails at the parent.
+    PeerBasisChanged,
+    /// Gives the first pending fixed peer no arm (tag 0) with this cause,
+    /// which the writer emits for a bounded read only.
+    PeerNoArm(u8),
+    /// Reduces the record to its first fixed peer made a class-4 fixed
+    /// violator: an abort whose unit holds no bounded read (N6-b).
+    FixedOnlyAbort,
+}
+
+/// The violation a violation tamper puts in place of the recorded one.
+#[cfg(any(test, feature = "host_test"))]
+fn violation_tamper_for_test(
+    tamper: ActionAttemptTamperForTest,
+) -> Option<crate::EchoOperationViolationV1> {
+    use crate::{EchoOperationViolationCapabilityV1 as Capability, EchoOperationViolationV1 as V};
+    match tamper {
+        ActionAttemptTamperForTest::ViolationCapability(code) => Some(V::CapabilityNotGranted {
+            capability: match code {
+                1 => Capability::ReadSlots,
+                2 => Capability::WriteSlots,
+                _ => Capability::ReadAtoms,
+            },
+        }),
+        ActionAttemptTamperForTest::ViolationAdapterBreach {
+            site,
+            maximum,
+            warp,
+            node,
+        } => Some(V::AdapterExceededBound {
+            site,
+            maximum,
+            address: crate::NodeKey {
+                warp_id: crate::WarpId(warp),
+                local_id: crate::NodeId(node),
+            },
+            delivered: maximum.saturating_add(1),
+            breach_hash: [0x77; 32],
+        }),
+        ActionAttemptTamperForTest::ViolationChargeExceedsBound { charge, bound } => {
+            Some(V::ChargeExceedsBound { charge, bound })
+        }
+        ActionAttemptTamperForTest::ViolationUnpriced(primitive) => Some(V::Unpriced {
+            primitive,
+            integer_type: 0,
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(any(test, feature = "host_test"))]
 impl TrustedRuntimeWalRecovery {
+    /// The ticket digest of a fixed member's own admission (C016 N4 rule 2).
+    fn fixed_member_ticket_for_test(
+        &self,
+        submission_id: Hash,
+        evidence: &crate::echo_operation::action_record::FixedEvidenceV1,
+        admission_id: Hash,
+    ) -> Hash {
+        self.witnessed_submissions
+            .records()
+            .iter()
+            .find(|retained| retained.submission.submission_id == submission_id)
+            .zip(
+                self.installed_echo_operations
+                    .iter()
+                    .find(|installed| installed.package_id().as_hash() == evidence.package_id),
+            )
+            .map_or([0; 32], |(retained, installed)| {
+                echo_operation_action_admission_digest_from_parts(
+                    &retained.submission,
+                    installed.package_id(),
+                    installed.installed_operation_id(),
+                    crate::echo_operation::EchoOperationInvocationAdmissionIdV1::from_recorded(
+                        admission_id,
+                    ),
+                )
+            })
+    }
+
+    /// How each member of attempt record `index` is recorded, in order: its
+    /// tag (`"9"`, `"128"`, `"129/1"`, `"129/2"`, `"5"` to `"8"`, `"2"`,
+    /// `"4"`) or `"0/<cause>"` for a member with no arm.
+    #[must_use]
+    pub fn action_attempt_member_arms_for_test(&self, index: usize) -> Vec<String> {
+        use crate::echo_operation::action_record::PendingArmV1;
+        use crate::echo_operation::{AttemptArmV1, TerminalArmV1};
+        use crate::EchoOperationBoundedReadArmV1 as Arm;
+        self.action_attempts[index]
+            .record
+            .members
+            .iter()
+            .map(|member| match &member.arm {
+                AttemptArmV1::NoArm(cause) => format!("0/{cause}"),
+                AttemptArmV1::Pending(PendingArmV1::AbortedAmbyte { .. }) => "128".to_owned(),
+                AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit { .. }) => {
+                    "129/1".to_owned()
+                }
+                AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { .. }) => {
+                    "129/2".to_owned()
+                }
+                AttemptArmV1::Terminal { arm, .. } => match arm {
+                    TerminalArmV1::Violation { .. } => "9".to_owned(),
+                    TerminalArmV1::BoundedRead(Arm::RefusedStale { .. }) => "5".to_owned(),
+                    TerminalArmV1::BoundedRead(Arm::Failed { .. }) => "6".to_owned(),
+                    TerminalArmV1::BoundedRead(Arm::RefusedOutsideKeys { .. }) => "7".to_owned(),
+                    TerminalArmV1::BoundedRead(Arm::ReadOutsideAperture { .. }) => "8".to_owned(),
+                    TerminalArmV1::Fixed(obstruction) => {
+                        crate::echo_operation::action_record::fixed_terminal_tag(obstruction)
+                            .to_string()
+                    }
+                },
+            })
+            .collect()
+    }
+
+    /// The observation bytes of member `member` of attempt record `index`
+    /// when it is an evaluated peer held pending (tag 128).
+    #[must_use]
+    pub fn action_attempt_pending_observation_for_test(
+        &self,
+        index: usize,
+        member: usize,
+    ) -> Option<Vec<u8>> {
+        use crate::echo_operation::action_record::PendingArmV1;
+        use crate::echo_operation::AttemptArmV1;
+        match &self.action_attempts[index].record.members.get(member)?.arm {
+            AttemptArmV1::Pending(PendingArmV1::AbortedAmbyte { observation, .. }) => {
+                Some(observation.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// The number of recovered attempt records.
     #[must_use]
     pub fn action_attempt_count_for_test(&self) -> usize {
@@ -7752,6 +8194,267 @@ impl TrustedRuntimeWalRecovery {
             _ => {}
         }
         let record = &mut self.action_attempts[index].record;
+        if let ActionAttemptTamperForTest::AlterPeerAdmission { invariant, budget } = tamper {
+            use crate::echo_operation::action_record::PendingArmV1;
+            let alter = |evidence: &mut crate::echo_operation::action_record::FixedEvidenceV1| {
+                if budget {
+                    let budget = evidence.maximum_budget;
+                    evidence.maximum_budget = crate::EchoOperationBudgetV1::new(
+                        budget.steps().wrapping_sub(1),
+                        budget.read_bytes(),
+                        budget.write_bytes(),
+                    );
+                } else {
+                    evidence.admission_policy_id[0] ^= 1;
+                }
+            };
+            let position = self.action_attempts[index]
+                .record
+                .members
+                .iter()
+                .position(|member| {
+                    matches!(
+                        (&member.arm, invariant),
+                        (
+                            AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { .. }),
+                            true
+                        ) | (
+                            AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit { .. }),
+                            false
+                        )
+                    )
+                });
+            let Some(position) = position else {
+                return;
+            };
+            let member = self.action_attempts[index].record.members[position].clone();
+            match member.arm {
+                AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit {
+                    preparation_id,
+                    private_evaluation_id,
+                    prepared_result_id,
+                    prepared_patch_digest,
+                    mut evidence,
+                }) => {
+                    alter(&mut evidence);
+                    self.action_attempts[index].record.members[position].arm =
+                        AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit {
+                            preparation_id,
+                            private_evaluation_id,
+                            prepared_result_id,
+                            prepared_patch_digest,
+                            evidence,
+                        });
+                }
+                AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { evidence, .. }) => {
+                    let ticket = self.fixed_member_ticket_for_test(
+                        member.submission_id,
+                        &evidence,
+                        member.admission_id,
+                    );
+                    let mut altered = evidence;
+                    alter(&mut altered);
+                    let obstruction = altered.into_obstruction(
+                        crate::EchoOperationObstructionKindV1::EvaluationAuthorityMismatch,
+                        crate::echo_operation::action_record::ObstructionCauseV1::NONE,
+                        None,
+                    );
+                    self.action_attempts[index].record.members[position].arm =
+                        AttemptArmV1::Terminal {
+                            arm: TerminalArmV1::Violation {
+                                invocation_id: altered.invocation_id,
+                                violation: crate::EchoOperationViolationV1::FixedInvariant(
+                                    Box::new(obstruction),
+                                ),
+                            },
+                            ticket_digest: ticket,
+                            contract: None,
+                        };
+                }
+                _ => {}
+            }
+            return;
+        }
+        if matches!(
+            tamper,
+            ActionAttemptTamperForTest::PeerBasisChanged | ActionAttemptTamperForTest::PeerNoArm(_)
+        ) {
+            use crate::echo_operation::action_record::PendingArmV1;
+            let peer = self.action_attempts[index]
+                .record
+                .members
+                .iter()
+                .position(|member| {
+                    matches!(
+                        member.arm,
+                        AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { .. })
+                    )
+                });
+            let Some(position) = peer else {
+                return;
+            };
+            let member = self.action_attempts[index].record.members[position].clone();
+            let AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { evidence, .. }) =
+                &member.arm
+            else {
+                return;
+            };
+            let arm = match tamper {
+                ActionAttemptTamperForTest::PeerNoArm(cause) => AttemptArmV1::NoArm(cause),
+                _ => AttemptArmV1::Terminal {
+                    arm: TerminalArmV1::Fixed(evidence.into_obstruction(
+                        crate::EchoOperationObstructionKindV1::BasisChanged,
+                        crate::echo_operation::action_record::ObstructionCauseV1::NONE,
+                        None,
+                    )),
+                    ticket_digest: self.fixed_member_ticket_for_test(
+                        member.submission_id,
+                        evidence,
+                        member.admission_id,
+                    ),
+                    contract: None,
+                },
+            };
+            self.action_attempts[index].record.members[position].arm = arm;
+            return;
+        }
+        if matches!(tamper, ActionAttemptTamperForTest::FixedOnlyAbort) {
+            use crate::echo_operation::action_record::PendingArmV1;
+            let fixed = self.action_attempts[index]
+                .record
+                .members
+                .iter()
+                .find_map(|member| match &member.arm {
+                    AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage {
+                        evidence, ..
+                    }) => Some((member.clone(), *evidence)),
+                    _ => None,
+                });
+            if let Some((mut member, evidence)) = fixed {
+                // Custody holds: the ticket is the member's own admission's.
+                let ticket = self
+                    .witnessed_submissions
+                    .records()
+                    .iter()
+                    .find(|retained| retained.submission.submission_id == member.submission_id)
+                    .zip(
+                        self.installed_echo_operations
+                            .iter()
+                            .find(|installed| installed.package_id().as_hash() == evidence.package_id),
+                    )
+                    .map_or([0; 32], |(retained, installed)| {
+                        echo_operation_action_admission_digest_from_parts(
+                            &retained.submission,
+                            installed.package_id(),
+                            installed.installed_operation_id(),
+                            crate::echo_operation::EchoOperationInvocationAdmissionIdV1::from_recorded(
+                                member.admission_id,
+                            ),
+                        )
+                    });
+                let obstruction = evidence.into_obstruction(
+                    crate::EchoOperationObstructionKindV1::EvaluationAuthorityMismatch,
+                    crate::echo_operation::action_record::ObstructionCauseV1::NONE,
+                    None,
+                );
+                member.arm = AttemptArmV1::Terminal {
+                    arm: TerminalArmV1::Violation {
+                        invocation_id: evidence.invocation_id,
+                        violation: crate::EchoOperationViolationV1::FixedInvariant(Box::new(
+                            obstruction,
+                        )),
+                    },
+                    ticket_digest: ticket,
+                    contract: None,
+                };
+                self.action_attempts[index].record.members = vec![member];
+            }
+            return;
+        }
+        if let ActionAttemptTamperForTest::AdoptInvocation {
+            submission,
+            grant_digest,
+        } = tamper
+        {
+            let adopted = self
+                .witnessed_submissions
+                .records()
+                .iter()
+                .find(|retained| retained.submission.submission_id == submission)
+                .and_then(|retained| {
+                    let bytes = echo_operation_action_invocation_bytes_v1(&retained.envelope)?;
+                    let invocation = inspect_action_invocation_v1(bytes).ok()?;
+                    let installed = self
+                        .installed_echo_operations
+                        .iter()
+                        .find(|installed| installed.package_id() == invocation.package_id)?;
+                    Some((
+                        retained.envelope.ingress_id(),
+                        invocation.evaluation_basis.identity().as_hash(),
+                        invocation.invocation_id.as_hash(),
+                        invocation.package_id,
+                        installed.installed_operation_id(),
+                        retained.submission.clone(),
+                    ))
+                });
+            let position = self.action_attempts[index].position;
+            if adopted.is_some() {
+                // The adopted submission is decided where the member was.
+                self.echo_operation_action_positions
+                    .insert(submission, position);
+            }
+            let record = &mut self.action_attempts[index].record;
+            if let Some((ingress, basis_id, invocation_id, package_id, operation_id, accepted)) =
+                adopted
+            {
+                for member in &mut record.members {
+                    let admission = member.admission_id;
+                    if let AttemptArmV1::Terminal {
+                        arm:
+                            TerminalArmV1::Violation {
+                                invocation_id: recorded,
+                                ..
+                            },
+                        ticket_digest,
+                        ..
+                    } = &mut member.arm
+                    {
+                        member.submission_id = submission;
+                        member.ingress_id = ingress;
+                        member.evaluation_basis_id = basis_id;
+                        member.grant_digest = grant_digest;
+                        *recorded = invocation_id;
+                        *ticket_digest = echo_operation_action_admission_digest_from_parts(
+                            &accepted,
+                            package_id,
+                            operation_id,
+                            crate::echo_operation::EchoOperationInvocationAdmissionIdV1::from_recorded(
+                                admission,
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        if let ActionAttemptTamperForTest::GrantDigest(digest) = tamper {
+            record.members[0].grant_digest = digest;
+            return;
+        }
+        if let Some(replacement) = violation_tamper_for_test(tamper) {
+            for member in &mut record.members {
+                if let AttemptArmV1::Terminal {
+                    arm: TerminalArmV1::Violation { violation, .. },
+                    ..
+                } = &mut member.arm
+                {
+                    *violation = replacement;
+                    return;
+                }
+            }
+            return;
+        }
         let first_terminal = record
             .members
             .iter_mut()
@@ -10642,6 +11345,7 @@ fn recovered_echo_operation_index_root(
             EchoOperationActionOutcomeV1::Obstructed(obstruction) => obstruction
                 .decision_coordinate()
                 .map(crate::EchoOperationActionDecisionCoordinateV1::commit_id),
+            EchoOperationActionOutcomeV1::Violated(_) => None,
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => conflict
                 .decision_coordinate()
                 .map(crate::EchoOperationActionDecisionCoordinateV1::commit_id),

@@ -5953,7 +5953,16 @@ impl SchedulerCoordinator {
                         );
                             #[cfg(any(test, feature = "host_test"))]
                             let preparation = if injected_void {
-                                crate::echo_operation::EchoOperationPreparationV1::Void
+                                crate::echo_operation::prepare_operation_with_host_allocation_failure_v1(
+                                    engine.installed_echo_operation_package(
+                                        admitted_action.package_id(),
+                                    ),
+                                    admitted_action.clone(),
+                                    current_basis,
+                                    state,
+                                    engine.echo_operation_policy_id(),
+                                    evaluation_authority,
+                                )
                             } else {
                                 preparation
                             };
@@ -5974,7 +5983,8 @@ impl SchedulerCoordinator {
                         }
                         let (candidates, carried) =
                             crate::echo_operation::settlement::carry_void_forward_v1(candidates);
-                        void_ingress = carried;
+                        void_ingress = carried.iter().map(|(ingress, _)| *ingress).collect();
+                        let void_causes = carried.into_iter().collect::<BTreeMap<_, _>>();
                         // C003: a unit in which nothing is settled is not a commit:
                         // no patch, and neither the parent nor the frontier
                         // position advances. Its void attempts stay pending, and
@@ -6027,6 +6037,15 @@ impl SchedulerCoordinator {
                                         "a decided Action unit resolved its frontier basis",
                                     ),
                                 ))?;
+                                // An aborted unit's pending members return to
+                                // the inbox with its void ones; the next
+                                // eligible Tick evaluates them again (C016 N3).
+                                void_ingress.extend(
+                                    decided
+                                        .iter()
+                                        .filter(|(_, _, decision)| decision.is_pending())
+                                        .map(|(_, ingress_id, _)| *ingress_id),
+                                );
                                 action_attempts.push(
                                     crate::echo_operation::SchedulerActionAttemptV1::assemble(
                                         commits_before,
@@ -6036,6 +6055,7 @@ impl SchedulerCoordinator {
                                         next_global_tick,
                                         unit_members,
                                         decided,
+                                        &void_causes,
                                     )
                                     .map_err(RuntimeError::EchoOperationCommit)?,
                                 );

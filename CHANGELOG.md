@@ -19,6 +19,30 @@
   frontier, and reports the remaining frontier count. The top-level test
   `w9_typed_read_conformance` fails until no frontier remains. It replaces
   the earlier in-workspace harness. Test only; no runtime change.
+- The O10 abort of a settlement unit (#1087, ruling C016 N3 and Table 67).
+  A unit that holds a bounded read and a violator makes no commit: the parent
+  and the frontier stay, and the unit is one `ActionAttemptRecorded`
+  transaction. The violator is terminal `RefusedViolation` (tag 9, the new
+  `EchoOperationActionOutcomeV1::Violated` with `EchoOperationViolationV1`),
+  every violator of the unit is refused, a host refusal or stale refusal
+  stays terminal, and an evaluated peer is recorded pending with its
+  observation or fixed evidence (tags 128 and 129, tag 0 cause 3 for an
+  aperture stop) and returns to the inbox for the next eligible Tick.
+  Violations written: a read whose grant lacks `ReadAtoms`
+  (`CapabilityNotGranted`), a completed charge above the admitted `U`
+  (`ChargeExceedsBound` with the completed charge and `U`), a charge that
+  overflows (`ChargeOverflow`), an adapter over `M` (`AdapterExceededBound`
+  with the read's site and a breach hash), an evaluator basis mismatch
+  (`BasisMismatch`, a host fault) and an input refusal after admission as a
+  program error; the input refusal is no longer an obstruction. Recovery
+  attests the violation with the validity predicates V8, V10, V13 and V14,
+  and re-derives each pending observation at the frozen parent. Fixed-only
+  units are unchanged. Recovery re-derives a dependency-scoped fixed peer
+  under the writer's own origin rule, binds a violation's grant digest to the
+  grant its invocation names, refuses an abort unit with no bounded read, and
+  a transient host allocation failure is recorded as tag 0 cause 2. The low-bound violation is witnessed by labelled
+  mutation evidence (#1085, option 3), not by the ordinary run.
+
 - The non-commit record of ruling C016 for the bounded-read kind
   (#1065, the W9 subset). A unit that holds a bounded read and in which no
   candidate commits makes no commit: the parent and the frontier stay, and

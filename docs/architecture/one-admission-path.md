@@ -2848,12 +2848,11 @@ The tree restates C004, C006, C007, C009, O10 and SPEC Table 8, with two changes
     - a tick-level invariant failure, not attributed to any candidate, aborts the unit: every candidate stays pending (C007, class V);
     - if any candidate reports a violation, the unit's settlement is aborted: each violating candidate is `RefusedViolation`, terminally; each candidate with a complete observation is `Aborted`, pending, with its observation and its coverage evidence retained; a `ReadOutsideAperture` candidate stays pending with nothing recorded (C007); a `Void` candidate keeps `Void`; a stale candidate keeps `RefusedStale`;
     - in each of these cases the unit applies no patch and advances neither the parent nor the frontier position (C004, "The affected settlement unit for O10", item 1).
-6. **Per candidate**, only when the unit proceeds, in ingress order, provisional until step 7:
-    - `ReadOutsideAperture`: terminal, as C007 states;
-    - a complete failed observation: `Failed`; coverage evidence is computed and recorded beside it (K4);
-    - an otherwise successful observation: coverage of slots and of atoms; an uncovered dependency is `RefusedOutsideKeys`;
-    - then D8, then capacity; a `BoundedRead` has no effect occurrences, so capacity always fits (O5);
-    - otherwise `Committed` (K5).
+6. **Per candidate**, only when the unit proceeds (so no candidate of the unit reported a violation), in ingress order, each disposition provisional until step 7:
+    - `RefusedStale` (step 2) and `Void` (step 4): carried forward unchanged, with no further settlement;
+    - `ReadOutsideAperture` (step 4): terminal, as C007 states, with no further settlement;
+    - a complete failed observation: `Failed`, with its coverage evidence computed and recorded beside it (K4), and no further settlement;
+    - a complete successful observation, and only it: coverage of slots and of atoms, where an uncovered dependency is `RefusedOutsideKeys`; then D8; then capacity, which a `BoundedRead` always fits because it has no effect occurrences (O5); and, if none of these refuses it, `Committed` (K5).
 7. **Publication** follows C004 for the host's mode, and every disposition after admission, from step 2 on and the stale refusal included, is provisional until it: no outcome of the unit is delivered before C004 allows it. On a filesystem WAL, C004's "Order and commit point" and "A WAL write error" apply, including Table 17a's distinction between the live host and a host that reopens the log. On an in-memory WAL or without a WAL, C004's rule for those modes in "Order and commit point" applies. When the unit makes no application commit, its terminal outcomes are published from the records that C003 ("Recording terminal results when nothing commits") and C004 ("The affected settlement unit for O10", item 5) require.
 
 Required behaviour:

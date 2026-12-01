@@ -1,0 +1,970 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! A bounded read dispatched by preparation and settled by the one Action
+//! batch authority (flyingrobots/echo#1047), on the retained
+//! compiler-produced package.
+//!
+//! The boundary is the scheduler's own prepare-settle-commit pair:
+//! `prepare_operation_v1`, with the production evaluation step, and
+//! `settle_action_batch_v1`, the only Action-batch commit authority. Nothing
+//! is mocked: the evaluator is `BoundedReadEvaluator` on the frozen parent.
+//! Admission of the kind is not on this stack yet, so the admitted record is
+//! built through `build_admitted_invocation_v1`, the constructor admission
+//! uses. The public tick is witnessed in `tests/bounded_read_tick_tests.rs`.
+//!
+//! Expected values come from the rulings, not from the code under test:
+//! C003 and C014 K5 (a commit without effects), C006 (the synthetic scope
+//! `NodeKey { R, NodeId(I) }`), C014 K1 (coverage by declared pair) and K6
+//! (no reservation).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test fixtures fail loudly"
+)]
+
+use super::bounded_read_evaluator::tests::{
+    admitted_on, atom, basis, document, input, installed, key, state, M,
+};
+use super::*;
+use crate::NodeId;
+
+/// The writer head of the evaluator fixture's basis.
+fn head(state: &WorldlineState) -> WriterHeadKey {
+    basis(state).writer_head()
+}
+
+/// The fixture's basis after `snapshot` committed at `tick`.
+fn basis_after(
+    state: &WorldlineState,
+    snapshot: &Snapshot,
+    tick: u64,
+) -> EchoOperationEvaluationBasisV1 {
+    let origin = basis(state);
+    EchoOperationEvaluationBasisV1::new(
+        origin.writer_head(),
+        WorldlineTick::from_raw(tick),
+        Some(GlobalTick::from_raw(tick)),
+        state.state_root(),
+        snapshot.hash,
+        origin.application_basis(),
+    )
+}
+
+/// C006: `NodeKey { R, NodeId(I) }`, `R` the root warp of the worldline and
+/// `I` the invocation identity.
+fn synthetic_scope(state: &WorldlineState, admitted: &AdmittedEchoOperationInvocation) -> NodeKey {
+    NodeKey {
+        warp_id: state.root().warp_id,
+        local_id: NodeId(admitted.invocation_id.as_hash()),
+    }
+}
+
+/// A read of node `first` expecting `hello`, admitted on `on`.
+fn hello_read(
+    installed: &InstalledEchoOperation,
+    state: &WorldlineState,
+    on: EchoOperationEvaluationBasisV1,
+) -> AdmittedEchoOperationInvocation {
+    let first = key(state, "first");
+    admitted_on(
+        installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    )
+}
+
+/// Production preparation on `state`, at the current basis `current`.
+fn prepare(
+    installed: &InstalledEchoOperation,
+    admitted: &AdmittedEchoOperationInvocation,
+    state: &WorldlineState,
+    current: EchoOperationEvaluationBasisV1,
+) -> EchoOperationPreparationV1 {
+    prepare_operation_v1(
+        Some(installed),
+        admitted.clone(),
+        current,
+        state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &admitted.evaluation_authority,
+        false,
+    )
+}
+
+fn candidate(
+    ordinal: u8,
+    state: &WorldlineState,
+    admitted: &AdmittedEchoOperationInvocation,
+    preparation: EchoOperationPreparationV1,
+) -> SchedulerEchoOperationCandidateV1 {
+    SchedulerEchoOperationCandidateV1 {
+        submission_id: [100 + ordinal; 32],
+        ingress_id: [110 + ordinal; 32],
+        scope: synthetic_scope(state, admitted),
+        rule_id: admitted.installed_operation_id.as_hash(),
+        preparation,
+    }
+}
+
+/// Settles `candidates` on `state` through the one Action-batch authority.
+fn settle(
+    state: &mut WorldlineState,
+    candidates: Vec<SchedulerEchoOperationCandidateV1>,
+    global_tick: u64,
+) -> EchoOperationActionBatchCommitMaterialV1 {
+    let writer_head = head(state);
+    let state_root_before = state.state_root();
+    settlement::settle_action_batch_v1(
+        candidates,
+        writer_head,
+        state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(global_tick),
+        crate::POLICY_ID_NO_POLICY_V0,
+    )
+    .expect("the batch settles")
+}
+
+fn committed(outcome: &EchoOperationActionOutcomeV1) -> &EchoOperationReceiptV1 {
+    match outcome {
+        EchoOperationActionOutcomeV1::Committed(receipt) => receipt,
+        other => panic!("expected a committed read, got {other:?}"),
+    }
+}
+
+/// C003 witness 1 and C014 K5, at the settlement boundary: a read alone in
+/// its Tick is a commit without effects.
+#[test]
+fn bounded_read_commits_read_only_action() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    // Tick 1 gives the frontier a parent commit to name.
+    let origin = basis(&state);
+    let first = hello_read(&installed, &state, origin);
+    let preparation = prepare(&installed, &first, &state, origin);
+    let batch = vec![candidate(0, &state, &first, preparation)];
+    let tick_one = settle(&mut state, batch, 1);
+    committed(&tick_one.outcomes[0].1);
+
+    let root_before = state.state_root();
+    let on = basis_after(&state, &tick_one.snapshot, 1);
+    let second = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &second, &state, on);
+    // The committed preparation retains the evaluation the observation is
+    // built from (flyingrobots/echo#1054): the value read from the parent.
+    let EchoOperationPreparationV1::Prepared(prepared) = &preparation else {
+        panic!("the read prepares: {preparation:?}");
+    };
+    let evaluation = prepared.bounded_read_evaluation().expect("retained");
+    assert_eq!(
+        evaluation.outcome,
+        bounded_read_evaluator::BoundedReadOutcome::Value(
+            encode_canonical_cbor_v1(&CanonicalValueV1::Bytes(b"hello".to_vec())).unwrap()
+        )
+    );
+    let batch = vec![candidate(1, &state, &second, preparation)];
+    let tick_two = settle(&mut state, batch, 2);
+    let receipt = committed(&tick_two.outcomes[0].1);
+
+    // The state root is unchanged and the patch is empty.
+    assert_eq!(tick_two.snapshot.state_root, root_before);
+    assert_eq!(state.state_root(), root_before);
+    assert!(tick_two.patch.ops().is_empty());
+    // A new commit identity naming the previous one as parent.
+    assert_ne!(tick_two.snapshot.hash, tick_one.snapshot.hash);
+    assert_eq!(tick_two.snapshot.parents, [tick_one.snapshot.hash]);
+    // The frontier tick is one higher, and the Tick carries its pass's
+    // global tick.
+    assert_eq!(state.current_tick(), WorldlineTick::from_raw(2));
+    assert_eq!(receipt.worldline_tick_after, WorldlineTick::from_raw(2));
+    assert_eq!(receipt.commit_global_tick, Some(GlobalTick::from_raw(2)));
+    assert_eq!(receipt.state_root_before, root_before);
+    assert_eq!(receipt.state_root_after, root_before);
+    assert_eq!(receipt.commit_id, tick_two.snapshot.hash);
+    // The tick receipt is bound into the commit identity.
+    let parents = [tick_one.snapshot.hash];
+    let bound = crate::snapshot::compute_commit_hash_for_receipt(
+        &root_before,
+        &parents,
+        &tick_two.patch.digest(),
+        tick_two.patch.policy_id(),
+        Some(&tick_two.tick_receipt),
+    );
+    let unbound = crate::snapshot::compute_commit_hash_for_receipt(
+        &root_before,
+        &parents,
+        &tick_two.patch.digest(),
+        tick_two.patch.policy_id(),
+        None,
+    );
+    assert_eq!(tick_two.snapshot.hash, bound);
+    assert_ne!(bound, unbound);
+    assert_eq!(receipt.tick_receipt_digest, tick_two.tick_receipt.digest());
+    // The receipt entry is applied under the synthetic scope (C006).
+    let entries = tick_two.tick_receipt.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].scope, synthetic_scope(&state, &second));
+    assert_eq!(entries[0].disposition, TickReceiptDisposition::Applied);
+    // Two identical reads in successive ticks have distinct receipts.
+    let first_receipt = committed(&tick_one.outcomes[0].1);
+    assert_ne!(first_receipt.receipt_digest, receipt.receipt_digest);
+}
+
+/// C014 K6: two successful reads of the same atom in one Tick both commit; a
+/// read reserves nothing.
+#[test]
+fn two_same_atom_reads_both_commit() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let root_before = state.state_root();
+    let on = basis(&state);
+    let first = key(&state, "first");
+    let reads = [
+        hello_read(&installed, &state, on),
+        admitted_on(
+            &installed,
+            on,
+            input(first, document(), b"hello"),
+            vec![first],
+        ),
+    ];
+    let batch = reads
+        .iter()
+        .zip(0_u8..)
+        .map(|(admitted, ordinal)| {
+            let preparation = prepare(&installed, admitted, &state, on);
+            candidate(ordinal, &state, admitted, preparation)
+        })
+        .collect();
+    let material = settle(&mut state, batch, 1);
+    assert_eq!(material.outcomes.len(), 2);
+    for (_, outcome) in &material.outcomes {
+        committed(outcome);
+    }
+    assert!(material
+        .tick_receipt
+        .entries()
+        .iter()
+        .all(|entry| entry.disposition == TickReceiptDisposition::Applied));
+    assert_eq!(material.snapshot.state_root, root_before);
+}
+
+/// Counts the evaluator calls preparation makes, delegating to the
+/// production step.
+struct CountingCall(usize);
+
+impl admitted_evaluator::EvaluationCall for CountingCall {
+    fn call(
+        &mut self,
+        evaluator: &dyn admitted_evaluator::AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        self.0 += 1;
+        admitted_evaluator::ProductionCall.call(evaluator, admitted, parent)
+    }
+}
+
+fn prepare_counting(
+    installed: &InstalledEchoOperation,
+    admitted: &AdmittedEchoOperationInvocation,
+    state: &WorldlineState,
+    current: EchoOperationEvaluationBasisV1,
+) -> (EchoOperationPreparationV1, usize) {
+    let mut call = CountingCall(0);
+    let preparation = prepare_operation_through_v1(
+        Some(installed),
+        admitted.clone(),
+        current,
+        state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &admitted.evaluation_authority,
+        false,
+        &mut call,
+    );
+    (preparation, call.0)
+}
+
+/// C014 K3 step 2 and C003 witness 4: after a read commits, an exact-basis
+/// read naming the old parent is refused stale without reaching its
+/// evaluator, so it has no observation and no charge.
+#[test]
+fn stale_candidate_does_not_reach_evaluation() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let origin = basis(&state);
+    let read = hello_read(&installed, &state, origin);
+    let (preparation, calls) = prepare_counting(&installed, &read, &state, origin);
+    assert_eq!(calls, 1, "a fresh read reaches its evaluator");
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let material = settle(&mut state, batch, 1);
+    committed(&material.outcomes[0].1);
+
+    let stale = hello_read(&installed, &state, origin);
+    let current = basis_after(&state, &material.snapshot, 1);
+    let (preparation, calls) = prepare_counting(&installed, &stale, &state, current);
+    assert_eq!(calls, 0, "a stale read never reaches its evaluator");
+    match preparation {
+        EchoOperationPreparationV1::Obstructed(obstruction) => {
+            assert_eq!(
+                obstruction.kind,
+                EchoOperationObstructionKindV1::BasisChanged
+            );
+        }
+        EchoOperationPreparationV1::Prepared(prepared) => {
+            panic!("a stale read must not prepare: {prepared:?}")
+        }
+    }
+}
+
+/// The scheduler's scope for a bounded-read Action is the synthetic scope of
+/// C006, not a node the invocation names.
+#[test]
+fn settlement_scope_is_synthetic() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    assert_eq!(read.invocation.node, None);
+    assert_eq!(
+        read.settlement_scope(state.root().warp_id),
+        Some(synthetic_scope(&state, &read))
+    );
+}
+
+/// The verdict of `admitted` against `state`, decided by C014 K3.
+fn disposition(
+    installed: &InstalledEchoOperation,
+    admitted: &AdmittedEchoOperationInvocation,
+    state: &WorldlineState,
+) -> bounded_read_commit::BoundedReadDisposition {
+    use admitted_evaluator::AdmittedEvaluator as _;
+    let program = installed.program.as_bounded_read().expect("a bounded read");
+    let parent = admitted_evaluator::FrozenParent {
+        state,
+        basis: admitted.invocation.evaluation_basis,
+        policy_id: crate::POLICY_ID_NO_POLICY_V0,
+    };
+    let ceilings = bounded_read_commit::effective_ceilings(program, admitted);
+    let verdict = bounded_read_evaluator::BoundedReadEvaluator::new(program, ceilings)
+        .evaluate(admitted, &parent);
+    bounded_read_commit::dispose(installed, admitted, &parent, verdict)
+}
+
+/// C014 K3 step 6 and C003: a missing atom is a complete failed observation
+/// with its `atom_absent` read, which the aperture covers (K1), so its
+/// coverage evidence is empty. It is not committed.
+#[test]
+fn missing_atom_read_is_failed_with_its_evidence() {
+    let installed = installed();
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let read = hello_read(&installed, &state, basis(&state));
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Failed {
+            evaluation,
+            uncovered,
+        } => {
+            assert_eq!(
+                evaluation.reads,
+                [bounded_read_evaluator::tests::absent(first)]
+            );
+            assert!(uncovered.is_empty());
+        }
+        other => panic!("expected a failed observation, got {other:?}"),
+    }
+}
+
+/// C014 K3 step 4 (C007, "Aperture codes"): a read outside the accepted
+/// aperture stops before the read, with no observation; it is not committed.
+#[test]
+fn aperture_miss_stops_before_the_read() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+    let first = key(&state, "first");
+    let second = key(&state, "second");
+    let read = admitted_on(
+        &installed,
+        basis(&state),
+        input(first, document(), b"hello"),
+        vec![second],
+    );
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Obstructed(
+            bounded_read_evaluator::BoundedReadObstruction::ReadOutsideAperture { address },
+        ) => assert_eq!(address, first),
+        other => panic!("expected the aperture stop, got {other:?}"),
+    }
+    let EchoOperationPreparationV1::Obstructed(_) =
+        prepare(&installed, &read, &state, basis(&state))
+    else {
+        panic!("an aperture stop must not prepare a commit");
+    };
+}
+
+fn recorded(address: NodeKey) -> bounded_read_evaluator::RecordedRead {
+    bounded_read_evaluator::tests::present(address, 5)
+}
+
+/// C014 K1 with K2: coverage is by declared `(warp, node)` pair.
+#[test]
+fn coverage_is_by_declared_warp_and_node() {
+    let node = crate::make_node_id("first");
+    let declared = NodeKey {
+        warp_id: crate::make_warp_id("declared"),
+        local_id: node,
+    };
+    let other_warp = NodeKey {
+        warp_id: crate::make_warp_id("other"),
+        local_id: node,
+    };
+    let aperture = [declared];
+    // A declared pair is covered.
+    assert!(bounded_read_commit::covers(&aperture, &recorded(declared)));
+    // The same node id under another warp is not.
+    assert!(!bounded_read_commit::covers(
+        &aperture,
+        &recorded(other_warp)
+    ));
+    // `atom_absent` is covered by the same rule.
+    assert!(bounded_read_commit::covers(
+        &aperture,
+        &bounded_read_evaluator::tests::absent(declared)
+    ));
+    assert!(!bounded_read_commit::covers(
+        &aperture,
+        &bounded_read_evaluator::tests::absent(other_warp)
+    ));
+    // Only the declaration covers: an empty one, which a root slot key does
+    // not extend, covers nothing.
+    assert!(!bounded_read_commit::covers(&[], &recorded(declared)));
+}
+
+/// The public frontier test's refusal is the bounded-read admission guard,
+/// not the anchorless-Action fallback, which refuses with the same kind.
+/// The detail is the discriminator; the public host keeps only the kind.
+#[test]
+fn action_admission_frontier_is_the_bounded_read_refusal() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    let error = admit_action_invocation_v1(
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("admission refuses the kind");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable
+    );
+    assert_eq!(
+        error.detail,
+        "bounded-read invocation admission is not implemented"
+    );
+}
+
+/// C006, with the evidence WAL recovery inspects: the shared derivation
+/// gives the scope live settlement used, from the retained canonical bytes
+/// and the worldline's root warp.
+#[test]
+fn recovery_derives_the_live_scope() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    let evidence = inspect_action_invocation_v1(&read.canonical_invocation_bytes)
+        .expect("a bounded read's retained invocation is inspectable");
+    let root = state.root().warp_id;
+    assert_eq!(evidence.scope(root), read.settlement_scope(root));
+    assert_eq!(evidence.scope(root), Some(synthetic_scope(&state, &read)));
+    // Another worldline root gives another scope, so an altered head whose
+    // worldline has another root is refused.
+    let other = crate::make_warp_id("other-root");
+    assert_ne!(evidence.scope(other), evidence.scope(root));
+    // An altered invocation has another identity, so another scope.
+    let altered = admitted_on(
+        &installed,
+        basis(&state),
+        input(key(&state, "first"), document(), b"other"),
+        vec![key(&state, "first")],
+    );
+    let altered = inspect_action_invocation_v1(&altered.canonical_invocation_bytes).unwrap();
+    assert_ne!(altered.scope(root), evidence.scope(root));
+}
+
+/// C006: the synthetic scope may equal a real node's key; it is never
+/// dereferenced, and it enters no footprint, so it cannot make two reads
+/// or a read and a writer conflict (C014 K6).
+#[test]
+fn synthetic_scope_is_not_dereferenced() {
+    let installed = installed();
+    let plain = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &plain, basis(&plain));
+    let scope = synthetic_scope(&plain, &read);
+    // A state where a real node has exactly the synthetic scope's key.
+    let mut store = crate::GraphStore::default();
+    for (id, value) in [
+        (crate::make_node_id("first"), atom(document(), b"hello")),
+        (scope.local_id, None),
+    ] {
+        store.insert_node(
+            id,
+            NodeRecord {
+                ty: crate::make_type_id("node"),
+            },
+        );
+        store.set_node_attachment(id, value);
+    }
+    let colliding = WorldlineState::from_root_store(store, crate::make_node_id("first")).unwrap();
+    assert_eq!(colliding.root().warp_id, scope.warp_id);
+    assert!(colliding
+        .store(&scope.warp_id)
+        .and_then(|store| store.node(&scope.local_id))
+        .is_some());
+    let EchoOperationPreparationV1::Prepared(prepared) =
+        prepare(&installed, &read, &colliding, basis(&plain))
+    else {
+        panic!("the read prepares beside a colliding node");
+    };
+    assert_eq!(prepared.scope, scope);
+    assert_eq!(*prepared.actual_footprint(), Footprint::default());
+    let evaluation = prepared.bounded_read_evaluation().unwrap();
+    assert!(evaluation.reads.iter().all(|read| read.address != scope));
+}
+
+/// The committed receipt of one fresh read of `first`, and its invocation
+/// bytes, as live settlement produces them.
+fn committed_read() -> (InstalledEchoOperation, EchoOperationReceiptV1, Vec<u8>) {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    // The application-basis schema admission requires: the installed one.
+    let fixture = basis(&state);
+    let on = EchoOperationEvaluationBasisV1::new(
+        fixture.writer_head(),
+        fixture.worldline_tick(),
+        None,
+        state.state_root(),
+        fixture.commit_id(),
+        EchoOperationApplicationBasisV1::new(installed.application_basis_schema_identity, [11; 32]),
+    );
+    let read = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &read, &state, on);
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let material = settle(&mut state, batch, 1);
+    let receipt = committed(&material.outcomes[0].1).clone();
+    (installed, receipt, read.canonical_invocation_bytes)
+}
+
+/// WAL log validation accepts the receipt a live bounded read commits: no
+/// projection, no application result, and the invocation's canonical input.
+#[test]
+fn log_validation_accepts_a_committed_read() {
+    let (installed, receipt, bytes) = committed_read();
+    validate_receipt_application_result_v1(&receipt, &installed, &bytes)
+        .expect("a committed bounded read's result shape is valid");
+    validate_receipt_installation_v1(&receipt, &installed)
+        .expect("a committed bounded read matches its installation");
+}
+
+/// The read runs under the effective operational limits: the minimum, on
+/// each axis, of the installed ceilings and the delegated budget (the rule
+/// effect programs use, `edict_effects/frame.rs`). The committed read's
+/// consumed budget fits its delegation.
+#[test]
+fn committed_read_consumes_within_its_delegation() {
+    let (_, receipt, _) = committed_read();
+    assert!(receipt
+        .consumed_budget
+        .fits_within(receipt.delegated_budget));
+}
+
+/// The disposition of the read of `first` under the delegation
+/// (`steps`, `read_bytes`), and whether preparation refuses to commit it.
+fn delegated_read(
+    steps: u64,
+    read_bytes: u64,
+) -> (bounded_read_commit::BoundedReadDisposition, bool) {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let mut read = admitted_on(
+        &installed,
+        basis(&state),
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    read.invocation.delegated_budget = EchoOperationBudgetV1::new(steps, read_bytes, 0);
+    let refused = matches!(
+        prepare(&installed, &read, &state, basis(&state)),
+        EchoOperationPreparationV1::Obstructed(_)
+    );
+    (disposition(&installed, &read, &state), refused)
+}
+
+/// The retained read of `hello` takes 67 steps and delivers 5 bytes
+/// (`admitted_success_consumes_the_derived_figures`). Exactly that
+/// delegation completes it.
+#[test]
+fn exact_delegation_completes_the_read() {
+    let (disposition, refused) = delegated_read(67, 5);
+    assert!(matches!(
+        disposition,
+        bounded_read_commit::BoundedReadDisposition::Commit { .. }
+    ));
+    assert!(!refused);
+}
+
+/// Under-delegated steps, ample bytes: a void attempt at the step limit
+/// (C005 Table 27 row 3; C007 M7), not committed.
+#[test]
+fn under_delegated_steps_are_void() {
+    let (disposition, refused) = delegated_read(66, M);
+    assert!(
+        matches!(
+            disposition,
+            bounded_read_commit::BoundedReadDisposition::Void(
+                bounded_read_evaluator::OperationalLimit::Steps
+            )
+        ),
+        "{disposition:?}"
+    );
+    assert!(refused);
+}
+
+/// Ample steps, under-delegated read bytes: a void attempt at the read-byte
+/// limit, not committed.
+#[test]
+fn under_delegated_read_bytes_are_void() {
+    let (disposition, refused) = delegated_read(67, 4);
+    assert!(
+        matches!(
+            disposition,
+            bounded_read_commit::BoundedReadDisposition::Void(
+                bounded_read_evaluator::OperationalLimit::ReadBytes
+            )
+        ),
+        "{disposition:?}"
+    );
+    assert!(refused);
+}
+
+/// WAL log validation's scope predicate, on the entry live settlement
+/// recorded: accepted as recorded; refused for an altered invocation or an
+/// inconsistent scope hash; and, per C006's clarification, accepted for a
+/// scope on another warp with a matching hash, since only parent-state
+/// validation checks `R`.
+#[test]
+fn log_scope_predicate_attests_the_invocation_not_the_root() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let read = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &read, &state, on);
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let material = settle(&mut state, batch, 1);
+    let entry = material.tick_receipt.entries()[0];
+    let evidence = inspect_action_invocation_v1(&read.canonical_invocation_bytes).unwrap();
+    assert!(log_action_scope_attested_v1(&evidence, &entry));
+
+    let first = key(&state, "first");
+    let altered = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"other"),
+        vec![first],
+    );
+    let altered = inspect_action_invocation_v1(&altered.canonical_invocation_bytes).unwrap();
+    assert!(!log_action_scope_attested_v1(&altered, &entry));
+
+    let mut bad_hash = entry;
+    bad_hash.scope_hash = [0; 32];
+    assert!(!log_action_scope_attested_v1(&evidence, &bad_hash));
+
+    let mut other_root = entry;
+    other_root.scope.warp_id = crate::make_warp_id("other-root");
+    other_root.scope_hash = crate::scope_hash(&other_root.rule_id, &other_root.scope);
+    assert!(log_action_scope_attested_v1(&evidence, &other_root));
+}
+
+const HOST_SOURCE: &str = include_str!("../trusted_runtime_host.rs");
+
+/// The bounded-read admission seam exists only in test and `host_test`
+/// builds: its setter, its flag and the one place that reads the flag each
+/// sit under `cfg(any(test, feature = "host_test"))`, and the build without
+/// the feature names `PublicRoute` alone. A build without the feature keeps
+/// the public refusal, witnessed by the public frontier test, which CI runs
+/// with `trusted_runtime` and without `host_test`.
+#[test]
+fn bounded_read_admission_seam_exists_only_under_host_test() {
+    const GATE: &str = "#[cfg(any(test, feature = \"host_test\"))]";
+    for item in [
+        "pub fn open_bounded_read_admission_for_test(",
+        "bounded_read_admission_open_for_test: bool,",
+        "let admission_use = if self.bounded_read_admission_open_for_test {",
+    ] {
+        let at = HOST_SOURCE
+            .find(item)
+            .unwrap_or_else(|| panic!("{item} exists"));
+        let before = HOST_SOURCE[..at].trim_end();
+        let gate = before
+            .rfind(GATE)
+            .unwrap_or_else(|| panic!("{item} is gated"));
+        // Only doc comments may sit between the gate and the item.
+        assert!(
+            before[gate + GATE.len()..]
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim().starts_with("///")),
+            "{item} must directly follow its gate"
+        );
+    }
+    assert_eq!(
+        HOST_SOURCE
+            .matches("bounded_read_admission_open_for_test")
+            .count(),
+        5
+    );
+    assert!(HOST_SOURCE.contains(
+        "#[cfg(not(any(test, feature = \"host_test\")))]\n            let admission_use = crate::echo_operation::ActionAdmissionUse::PublicRoute;"
+    ));
+}
+
+/// The fixture's basis carrying the application basis `value` under the
+/// installed schema.
+fn basis_with_value(
+    installed: &InstalledEchoOperation,
+    state: &WorldlineState,
+    value: Hash,
+) -> EchoOperationEvaluationBasisV1 {
+    let fixture = basis(state);
+    EchoOperationEvaluationBasisV1::new(
+        fixture.writer_head(),
+        fixture.worldline_tick(),
+        None,
+        state.state_root(),
+        fixture.commit_id(),
+        EchoOperationApplicationBasisV1::new(installed.application_basis_schema_identity, value),
+    )
+}
+
+/// Ruling C016 N10 (counsel's witness): the application basis is the
+/// authored selection, `address.nodeId` for the retained package, so an
+/// input field outside the projection does not change it.
+#[test]
+fn basis_selection_ignores_unprojected_fields() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let one = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let two = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"other"),
+        vec![first],
+    );
+    let selected = |read: &AdmittedEchoOperationInvocation| {
+        recorded_application_basis(&installed, &read.invocation, &state).unwrap()
+    };
+    assert_eq!(selected(&one), selected(&two));
+    assert_eq!(selected(&one), on.application_basis());
+}
+
+/// Ruling C016 N10: a changed projected field against a fixed frozen basis
+/// is the stale-basis refusal at admission, and reopening a record of it
+/// gives the same verdict.
+#[test]
+fn changed_projected_field_is_refused_stale() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+    let first = key(&state, "first");
+    let second = key(&state, "second");
+    // Frozen at `first`, but the input now names `second`.
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(second, document(), b"hello"),
+        vec![second],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("the selected basis differs from the frozen one");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::BasisMismatch
+    );
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .ok(),
+        Some(false)
+    );
+}
+
+/// Ruling C016 N10: the selected basis is the projected field's 32 bytes. A
+/// record whose `address.nodeId` is not a 32-byte identity selects none and
+/// is refused at admission as a malformed invocation record. The invocation
+/// decoder accepts it, because it does not check the input against the
+/// package's input type; selection is where it is refused.
+#[test]
+fn short_projected_field_is_a_malformed_record() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let short = encode_canonical_cbor_v1(&map_value([
+        (
+            "address",
+            map_value([
+                ("nodeId", CanonicalValueV1::Bytes(vec![7; 31])),
+                ("typeId", CanonicalValueV1::Bytes(document().0.to_vec())),
+                ("warpId", CanonicalValueV1::Bytes(first.warp_id.0.to_vec())),
+            ]),
+        ),
+        ("expected", CanonicalValueV1::Bytes(b"hello".to_vec())),
+    ]))
+    .unwrap();
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(&installed, on, short, vec![first]);
+    // The decoder accepts the record.
+    EchoOperationInvocation::from_canonical_bytes(&read.canonical_invocation_bytes)
+        .expect("the invocation decoder does not check the input's type");
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("a 31-byte node id selects no basis");
+    // Ruling C016: malformed application input, the kind admission gives it
+    // today, and not `BasisMismatch`.
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch
+    );
+    assert!(!error.is_void());
+    // Recovery gives the same refusal, not a mismatch verdict.
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .map_err(|error| error.kind()),
+        Err(EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch)
+    );
+}
+
+/// The retained package installed under host ceilings of `steps` steps.
+fn installed_with_steps(steps: u64) -> InstalledEchoOperation {
+    let bytes = super::bounded_read_evaluator::tests::package_bytes();
+    let target: [u8; 32] =
+        hex::decode("2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let ceilings =
+        EchoOperationBoundedReadCeilingsV1::new(steps, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+    let policy = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&bytes).as_hash(),
+        super::bounded_read_evaluator::tests::COORDINATE,
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    )
+    .with_bounded_read_host_policy(
+        EchoOperationBoundedReadHostPolicyV1::new([target], ceilings).unwrap(),
+    );
+    installed_from_admitted(admit_operation_package(&policy, bytes).expect("installs"))
+}
+
+/// Ruling C016: a selection interrupted by an operational limit is void,
+/// never a refusal, at admission and in recovery.
+#[test]
+fn interrupted_basis_selection_is_void() {
+    let installed = installed_with_steps(1);
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("one step cannot select the basis");
+    assert!(error.is_void(), "{error:?}");
+    let recovered = action_application_basis_matches_state_v1(
+        &installed,
+        &read.canonical_invocation_bytes,
+        &state,
+    );
+    assert!(
+        recovered
+            .as_ref()
+            .is_err_and(EchoOperationInvocationAdmissionError::is_void),
+        "{recovered:?}"
+    );
+}
+
+/// Ruling C016: a valid selection that differs from the frozen basis is
+/// `BasisMismatch`, never void, and recovery's verdict is a mismatch.
+#[test]
+fn unequal_selection_is_basis_mismatch() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, [3; 32]);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("the selection differs from the frozen basis");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::BasisMismatch
+    );
+    assert!(!error.is_void());
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .ok(),
+        Some(false)
+    );
+}

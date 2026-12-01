@@ -30,20 +30,20 @@ use crate::edict_read::ReadObstruction;
 
 const PACKAGE_HEX: &str =
     include_str!("../../../tests/fixtures/ambyte-node-atom-read/executable-operation-package.hex");
-const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
+pub(crate) const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
 const FIXTURE_TARGET: &str = "2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04";
 /// The retained package's declared read maximum `M` (MANIFEST.json).
-const M: u64 = 1_048_576;
+pub(crate) const M: u64 = 1_048_576;
 /// Design Table 14's test-only coefficients. Not a tariff.
 const A: u64 = 7;
 const B: u64 = 3;
 
-fn package_bytes() -> Vec<u8> {
+pub(crate) fn package_bytes() -> Vec<u8> {
     hex::decode(PACKAGE_HEX.trim()).unwrap()
 }
 
 /// The retained package installed under an open host policy.
-fn installed() -> InstalledEchoOperation {
+pub(crate) fn installed() -> InstalledEchoOperation {
     let bytes = package_bytes();
     let target: [u8; 32] = hex::decode(FIXTURE_TARGET).unwrap().try_into().unwrap();
     let open =
@@ -62,17 +62,20 @@ fn installed() -> InstalledEchoOperation {
     )
 }
 
-fn program(installed: &InstalledEchoOperation) -> &EchoOperationBoundedReadProgramV1 {
+pub(crate) fn program(installed: &InstalledEchoOperation) -> &EchoOperationBoundedReadProgramV1 {
     installed.program.as_bounded_read().expect("a bounded read")
 }
 
-fn document() -> TypeId {
+pub(crate) fn document() -> TypeId {
     crate::make_type_id("document")
 }
 
 /// One node `first` whose alpha attachment is `alpha`; node `absent` and its
 /// neighbour `second` are as given.
-fn state(alpha: Option<AttachmentValue>, second: Option<AttachmentValue>) -> WorldlineState {
+pub(crate) fn state(
+    alpha: Option<AttachmentValue>,
+    second: Option<AttachmentValue>,
+) -> WorldlineState {
     let mut store = crate::GraphStore::default();
     for (label, value) in [("first", alpha), ("second", second)] {
         let id = crate::make_node_id(label);
@@ -92,21 +95,21 @@ fn state(alpha: Option<AttachmentValue>, second: Option<AttachmentValue>) -> Wor
     clippy::unnecessary_wraps,
     reason = "the alpha attachment of `state` is optional"
 )]
-fn atom(ty: TypeId, bytes: &[u8]) -> Option<AttachmentValue> {
+pub(crate) fn atom(ty: TypeId, bytes: &[u8]) -> Option<AttachmentValue> {
     Some(AttachmentValue::Atom(AtomPayload::new(
         ty,
         Bytes::copy_from_slice(bytes),
     )))
 }
 
-fn key(state: &WorldlineState, label: &str) -> NodeKey {
+pub(crate) fn key(state: &WorldlineState, label: &str) -> NodeKey {
     NodeKey {
         warp_id: state.root().warp_id,
         local_id: crate::make_node_id(label),
     }
 }
 
-fn input(address: NodeKey, ty: TypeId, expected: &[u8]) -> Vec<u8> {
+pub(crate) fn input(address: NodeKey, ty: TypeId, expected: &[u8]) -> Vec<u8> {
     let address = map_value([
         (
             "nodeId",
@@ -125,7 +128,7 @@ fn input(address: NodeKey, ty: TypeId, expected: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
-fn basis(state: &WorldlineState) -> EchoOperationEvaluationBasisV1 {
+pub(crate) fn basis(state: &WorldlineState) -> EchoOperationEvaluationBasisV1 {
     EchoOperationEvaluationBasisV1::new(
         WriterHeadKey {
             worldline_id: crate::WorldlineId::from_bytes([7; 32]),
@@ -143,9 +146,19 @@ fn basis(state: &WorldlineState) -> EchoOperationEvaluationBasisV1 {
 /// `aperture`, bound to an admitted context. Admission of the kind is not
 /// implemented (it refuses as `ExecutionUnavailable`), so the admitted
 /// record is built the way admission builds it.
-fn admitted(
+pub(crate) fn admitted(
     installed: &InstalledEchoOperation,
     state: &WorldlineState,
+    input: Vec<u8>,
+    aperture: Vec<NodeKey>,
+) -> AdmittedEchoOperationInvocation {
+    admitted_on(installed, basis(state), input, aperture)
+}
+
+/// As `admitted`, on the evaluation basis `evaluation_basis`.
+pub(crate) fn admitted_on(
+    installed: &InstalledEchoOperation,
+    evaluation_basis: EchoOperationEvaluationBasisV1,
     input: Vec<u8>,
     aperture: Vec<NodeKey>,
 ) -> AdmittedEchoOperationInvocation {
@@ -153,7 +166,7 @@ fn admitted(
         observation: None,
         package_id: installed.package_id(),
         operation_coordinate: COORDINATE.to_owned(),
-        evaluation_basis: basis(state),
+        evaluation_basis,
         authority_grant_identity: [12; 32],
         delegated_budget: installed.budget_ceiling,
         node: None,
@@ -230,7 +243,7 @@ fn complete(verdict: Result<EvaluationVerdict, InfrastructureFault>) -> BoundedR
     }
 }
 
-fn present(address: NodeKey, delivered: u64) -> RecordedRead {
+pub(crate) fn present(address: NodeKey, delivered: u64) -> RecordedRead {
     RecordedRead {
         address,
         atom_type: document(),
@@ -259,7 +272,7 @@ fn bounded_read_returns_five_bytes_and_one_dependency() {
     assert_eq!(evaluation.reads, [present(first, 5)]);
 }
 
-fn absent(address: NodeKey) -> RecordedRead {
+pub(crate) fn absent(address: NodeKey) -> RecordedRead {
     RecordedRead {
         address,
         atom_type: document(),
@@ -281,10 +294,8 @@ fn charge(evaluation: &BoundedReadEvaluation) -> u64 {
     evaluation.read_contribution(A, B).expect("no overflow")
 }
 
-/// C006 Table 31, row 2: an attachment that is not an atom is `wrong_type`,
-/// with dependency `atom(address)`.
-#[test]
-fn not_an_atom_is_wrong_type() {
+/// A state whose node `first` holds a non-atom (descended) attachment.
+fn non_atom_state() -> WorldlineState {
     let mut state = state(None, None);
     let first = key(&state, "first");
     let child = crate::make_warp_id("characterization-child");
@@ -309,6 +320,15 @@ fn not_an_atom_is_wrong_type() {
         .store_mut(&first.warp_id)
         .unwrap()
         .set_node_attachment(first.local_id, Some(AttachmentValue::Descend(child)));
+    state
+}
+
+/// C006 Table 31, row 2: an attachment that is not an atom is `wrong_type`,
+/// with dependency `atom(address)`.
+#[test]
+fn not_an_atom_is_wrong_type() {
+    let state = non_atom_state();
+    let first = key(&state, "first");
     let evaluation = complete(read(&state, first, document(), b"", None));
     assert!(matches!(
         failure(&evaluation),
@@ -438,14 +458,37 @@ fn adapter_over_m_is_a_violation() {
     ));
 }
 
+/// A port that fails the test if the evaluator reads through it.
+struct NeverRead;
+
+impl AtomStore for NeverRead {
+    fn atom(&self, node: NodeKey, _: TypeId, _: u64) -> Result<&[u8], ReadObstruction> {
+        panic!("the atom port was read at {node:?}, outside the aperture");
+    }
+}
+
 /// A read outside the accepted aperture stops before the read attempt:
-/// `ReadOutsideAperture`, no reads, no charge (C007, "Aperture codes").
+/// `ReadOutsideAperture`, no reads, no charge (C007, "Aperture codes"). The
+/// port fails the test if it is called, so a lookup made before the
+/// aperture check cannot pass.
 #[test]
 fn read_outside_aperture_stops_before_the_read() {
     let state = state(atom(document(), b"hello"), atom(document(), b"hello"));
     let first = key(&state, "first");
     let second = key(&state, "second");
-    let verdict = read(&state, first, document(), b"hello", Some(vec![second]));
+    let installed = installed();
+    let program = program(&installed);
+    let admitted = admitted(
+        &installed,
+        &state,
+        input(first, document(), b"hello"),
+        vec![second],
+    );
+    let verdict = evaluate_with(
+        &BoundedReadEvaluator::reading(program, program.ceilings(), &NeverRead),
+        &admitted,
+        &state,
+    );
     assert!(matches!(
         verdict,
         Ok(EvaluationVerdict::Obstructed(HostObstruction::BoundedRead(
@@ -567,10 +610,10 @@ fn standalone_evaluator_agrees_on_output_and_steps() {
 }
 
 /// The derived requirement `R` and stop points, design Tables 31f to 31h,
-/// on flyingrobots/echo#1112 at `82ef9abd` (branch
-/// `feat/bounded-read-requirement`; not yet in this stack, so the literals
-/// are asserted here). They are operational counts, never the semantic
-/// charge.
+/// derived in flyingrobots/echo#1112. That derivation exposes no constants
+/// (`edict_read/requirement_tests.rs` reads the tables from the design), so
+/// the table's literals are asserted here. They are operational counts,
+/// never the semantic charge.
 const SUCCESS_STEPS: u64 = 67;
 const SUCCESS_ALLOCATION: u64 = 3_588;
 const GUARD_STEPS: u64 = 63;
@@ -661,42 +704,252 @@ fn admitted_run_at_m_consumes_exactly_the_derived_figures() {
     }
 }
 
-/// The adapter's `contains` and `atom` charge nothing to the meter, and an
-/// atom longer than `M` is refused before delivery.
+/// The adapter's `contains` and `atom` charge no metered counter, on a
+/// delivered value and on every failed lookup (missing, wrong type, not an
+/// atom, too large), and an atom longer than `M`
+/// is refused before delivery. The meter is the only counter the adapter
+/// receives: read count and read bytes live in the core's usage, which the
+/// `NodeAtomAccess` signature does not pass to it. The core checks the
+/// aperture, charges the read attempt, calls the adapter, then charges the
+/// delivered bytes (`edict_read/evaluate.rs`, `node_atom`).
 #[test]
 fn adapter_charges_nothing_and_refuses_before_delivery() {
     let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
-    let state = state(atom(document(), &long), None);
-    let first = key(&state, "first");
-    let aperture = [first];
-    let mut access = RecordingAccess {
-        store: &state,
-        aperture: &aperture,
-        basis: crate::edict_read::ReadBasis::from_parts(
-            crate::WorldlineId::from_bytes([7; 32]),
-            WorldlineTick::ZERO,
-            state.state_root(),
+    for (label, state, dependency, outcome) in [
+        (
+            "delivered",
+            state(atom(document(), b"hello"), None),
+            ReadDependency::Present { delivered: 5 },
+            Ok(5),
         ),
-        reads: Vec::new(),
-        requirements: Vec::new(),
-        next_site: 1,
+        (
+            "missing",
+            state(None, None),
+            ReadDependency::Absent,
+            Err(ReadObstruction::Missing),
+        ),
+        (
+            "wrong type",
+            state(atom(crate::make_type_id("other"), b"hello"), None),
+            ReadDependency::Present { delivered: 0 },
+            Err(ReadObstruction::TypeMismatch),
+        ),
+        (
+            "not an atom",
+            non_atom_state(),
+            ReadDependency::Present { delivered: 0 },
+            Err(ReadObstruction::AtomRequired),
+        ),
+        (
+            "too large",
+            state(atom(document(), &long), None),
+            ReadDependency::Present { delivered: 0 },
+            Err(ReadObstruction::AtomTooLarge),
+        ),
+    ] {
+        let first = key(&state, "first");
+        let aperture = [first];
+        let mut access = RecordingAccess {
+            store: &state,
+            aperture: &aperture,
+            basis: crate::edict_read::ReadBasis::from_parts(
+                crate::WorldlineId::from_bytes([7; 32]),
+                WorldlineTick::ZERO,
+                state.state_root(),
+            ),
+            reads: Vec::new(),
+            requirements: Vec::new(),
+            next_site: 1,
+        };
+        let limits = crate::edict_pure::EvaluationLimits {
+            max_package_bytes: usize::MAX,
+            max_input_bytes: usize::MAX,
+            max_steps: u64::MAX,
+            max_allocated_bytes: u64::MAX,
+            max_output_bytes: u64::MAX,
+        };
+        let mut meter = crate::edict_pure::evaluate::Meter::new(limits);
+        let before = meter.usage();
+        assert!(crate::edict_read::NodeAtomAccess::contains(&access, first));
+        let found =
+            crate::edict_read::NodeAtomAccess::atom(&mut access, first, document(), M, &mut meter)
+                .map(|found| found.map(<[u8]>::len));
+        assert!(
+            matches!((&found, &outcome), (Ok(Ok(n)), Ok(m)) if n == m)
+                || matches!((&found, &outcome), (Ok(Err(a)), Err(b)) if a == b),
+            "{label}: {found:?}"
+        );
+        assert_eq!(meter.usage(), before, "{label}");
+        assert_eq!(
+            access.reads,
+            [RecordedRead {
+                address: first,
+                atom_type: document(),
+                maximum: M,
+                dependency,
+                site: 1,
+            }],
+            "{label}"
+        );
+        assert!(access.requirements.is_empty(), "{label}");
+        assert_eq!(access.next_site, 2, "{label}");
+    }
+}
+
+/// The encoded length of a CBOR byte string of `n` bytes (RFC 8949 §3.1:
+/// the head is one byte below 24, then 2, 3 or 5 bytes).
+fn cbor_bytes_len(n: u64) -> u64 {
+    let head = match n {
+        0..=23 => 1,
+        24..=255 => 2,
+        256..=65_535 => 3,
+        _ => 5,
     };
-    let limits = crate::edict_pure::EvaluationLimits {
-        max_package_bytes: usize::MAX,
-        max_input_bytes: usize::MAX,
-        max_steps: u64::MAX,
-        max_allocated_bytes: u64::MAX,
-        max_output_bytes: u64::MAX,
+    head + n
+}
+
+/// The largest `expected` an invocation can carry. The application input is
+/// capped at `64 * 1,024` encoded bytes (`MAX_APPLICATION_INPUT_BYTES`). The
+/// retained input is a two-entry map: `address` (a three-entry map of three
+/// 32-byte strings under six-byte keys, 124 bytes) under a seven-byte key,
+/// and `expected` under an eight-byte key: 1 + 8 + 124 + 9 = 142 bytes, plus
+/// the byte string `cbor_bytes_len(e)`. With a three-byte head that is
+/// `145 + e <= 65,536`, so `e <= 65,391`.
+const MAX_EXPECTED: u64 = 65_536 - 145;
+
+/// The input cap admits `e = 65,391` and refuses one byte more, so a
+/// success, whose value equals `expected`, is reachable up to
+/// `n = 65,391` and not at `n = M`.
+#[test]
+fn largest_expected_an_invocation_carries() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let fits = input(
+        first,
+        document(),
+        &vec![b'a'; usize::try_from(MAX_EXPECTED).unwrap()],
+    );
+    assert_eq!(fits.len(), 64 * 1_024);
+    let installed = installed();
+    let invocation = |input: Vec<u8>| {
+        let mut invocation = admitted(&installed, &state, b"\xa0".to_vec(), vec![first]).invocation;
+        invocation.application_input_bytes = Some(input);
+        invocation.to_canonical_bytes()
     };
-    let mut meter = crate::edict_pure::evaluate::Meter::new(limits);
-    let before = meter.usage();
-    assert!(crate::edict_read::NodeAtomAccess::contains(&access, first));
-    let found =
-        crate::edict_read::NodeAtomAccess::atom(&mut access, first, document(), M, &mut meter)
-            .map(|found| found.map(<[u8]>::len));
-    assert!(matches!(found, Ok(Err(ReadObstruction::AtomTooLarge))));
-    assert_eq!(meter.usage(), before);
-    assert_eq!(access.reads, [present(first, 0)]);
+    assert!(invocation(fits).is_ok());
+    let over = input(
+        first,
+        document(),
+        &vec![b'a'; usize::try_from(MAX_EXPECTED + 1).unwrap()],
+    );
+    assert!(invocation(over).is_err());
+}
+
+/// Ceilings from `[steps, allocation, output, reads, read bytes]`.
+fn ceilings_of(figures: [u64; 5]) -> EchoOperationBoundedReadCeilingsV1 {
+    EchoOperationBoundedReadCeilingsV1::new(
+        figures[0], figures[1], figures[2], figures[3], figures[4],
+    )
+}
+
+/// Under `exact` the read of `payload` expecting `expected` completes, and
+/// one less of each finite figure interrupts it at that limit. A figure of
+/// `u64::MAX` is left open, and a figure of 0 has no one-short value.
+fn assert_exact(
+    label: &str,
+    payload: &[u8],
+    expected: &[u8],
+    exact: [u64; 5],
+) -> BoundedReadEvaluation {
+    let evaluation = complete(under(payload, expected, ceilings_of(exact)));
+    for (index, limit) in [
+        (0, OperationalLimit::Steps),
+        (1, OperationalLimit::AllocatedBytes),
+        (2, OperationalLimit::OutputBytes),
+        (3, OperationalLimit::Reads),
+        (4, OperationalLimit::ReadBytes),
+    ] {
+        if exact[index] == u64::MAX || exact[index] == 0 {
+            continue;
+        }
+        let mut short = exact;
+        short[index] -= 1;
+        let found = under(payload, expected, ceilings_of(short));
+        assert!(
+            matches!(found, Err(InfrastructureFault::OperationalLimit(l)) if l == limit),
+            "{label}, {limit:?} one short: {found:?}"
+        );
+    }
+    evaluation
+}
+
+/// Successes through the admitted evaluator meet Table 31h's success row
+/// exactly, with the output ceiling finite: 67 steps, `3,588 + 4n + 4e`
+/// allocation, `cbor_bytes_len(n)` output bytes, one read, `n` read bytes.
+/// One less of any of them interrupts the run. A success has `e = n` (its
+/// value equals `expected`), so these rows pin only the SUM of the success
+/// row's allocation coefficients (8 per byte). No success can separate
+/// them: the split `4n + 4e` comes from the charge-site derivation of
+/// flyingrobots/echo#1112, not from a test here. The largest row is the
+/// largest success an invocation can carry.
+#[test]
+fn admitted_success_meets_every_derived_ceiling_exactly() {
+    for n in [0, 1, 5, 24, 256, MAX_EXPECTED] {
+        let value = vec![b'a'; usize::try_from(n).unwrap()];
+        let label = format!("n = e = {n}");
+        let evaluation = assert_exact(
+            &label,
+            &value,
+            &value,
+            [
+                SUCCESS_STEPS,
+                SUCCESS_ALLOCATION + 4 * n + 4 * n,
+                cbor_bytes_len(n),
+                1,
+                n,
+            ],
+        );
+        let BoundedReadOutcome::Value(output) = &evaluation.outcome else {
+            panic!("{label}: the read succeeds: {:?}", evaluation.outcome);
+        };
+        assert_eq!(
+            u64::try_from(output.len()).unwrap(),
+            cbor_bytes_len(n),
+            "{label}"
+        );
+    }
+}
+
+/// Unequal lengths (`n != e`, so the guard is false) meet Table 31h's guard
+/// row exactly: 63 steps, `3,460 + 2n + 4e` allocation, one read, `n` read
+/// bytes. Rows with `n = 0` and with `e = 0` pin each of the GUARD row's
+/// coefficients separately. They end at the guard, so they say nothing
+/// about the success row's split. The guard row writes no output, so its
+/// output ceiling is open.
+#[test]
+fn admitted_unequal_lengths_pin_the_guard_coefficients() {
+    for (n, e) in [(5, 0), (0, 5), (3, 11), (11, 3)] {
+        let label = format!("n = {n}, e = {e}");
+        let evaluation = assert_exact(
+            &label,
+            &vec![b'a'; n],
+            &vec![b'b'; e],
+            [
+                GUARD_STEPS,
+                GUARD_ALLOCATION + 2 * n as u64 + 4 * e as u64,
+                u64::MAX,
+                1,
+                n as u64,
+            ],
+        );
+        assert!(
+            matches!(
+                evaluation.outcome,
+                BoundedReadOutcome::Failed(ReadFailure::Guard { .. })
+            ),
+            "{label}"
+        );
+    }
 }
 
 /// The Ambyte typed address of a read of `node` as `document`: Echo's warp,

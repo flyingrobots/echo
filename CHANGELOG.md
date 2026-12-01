@@ -568,11 +568,12 @@
 ### Changed
 
 - One settlement function is the only commit authority for executable-operation
-  Action batches (#1044, gate G2). `settle_action_batch_v1` alone mints the
-  crate-private commit authorization; the scheduler and recovery call it. The
-  hidden direct seam `commit_prepared_echo_operation_v1` keeps its own
-  single-commit function until gate G6 removes it. A source-scan test pins
-  both rules. Receipts and outcomes are unchanged.
+  Action batches (#1044, gate G2). The settlement module owns a module-private
+  commit authorization; `settle_action_batch_v1` alone authorizes Action
+  batches, and the scheduler and recovery call it. The hidden direct seam
+  `commit_prepared_echo_operation_v1` separately authorizes its single commit
+  until gate G6 removes it, and a unit-test adapter mints in test builds only.
+  A token-level guard pins these sites. Receipts and outcomes are unchanged.
 - Fixed operations run behind one common evaluator (#1043, gate G2 of
   `docs/architecture/one-admission-path.md`). Preparation dispatches
   compare-and-set and create-if-absent through the crate-private

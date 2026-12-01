@@ -4,132 +4,238 @@
 //! Pins Action commit authority to the settlement module
 //! (flyingrobots/echo#1044).
 //!
-//! Privacy carries most of the rule. The two commit functions and
-//! `CommitAuthorization` are private to `echo_operation::settlement`. The
-//! seam-only function requires a `DirectSeamWitness` that only the leaf
-//! module `trusted_runtime_host::direct_seam` can construct. So no other
-//! module, the host's other children included, can call either commit, by
-//! any name or alias, without failing to compile.
+//! Privacy carries the rule. `CommitAuthorization`, its constructor and the
+//! two commit functions are private to `echo_operation::settlement`. The
+//! seam-only function requires a `DirectSeamWitness` whose field and
+//! constructor are private to `trusted_runtime_host::direct_seam`. Rust
+//! extends privacy to a module's descendants, so both modules must stay
+//! leaves.
 //!
-//! Rust extends privacy to a module's descendants, so the rule holds only
-//! while both modules stay leaves. This scan pins what privacy cannot: both
-//! modules declare no child module, the items stay private, only the
-//! settlement entry points mint the authorization, and the witness is built
-//! once, inside the direct seam's body. It reads the two files whole, test
-//! code included.
+//! This guard checks the two files at the token level: comments, strings
+//! and character literals are removed, and each remaining identifier is
+//! located by the function that encloses it. Every occurrence of the
+//! authority identifiers is pinned, by count, to its allowed enclosing
+//! item, and no `mod` item may appear. A call through a function value, an
+//! alias, a struct literal split across lines or an attributed `mod`
+//! changes those counts.
 #![allow(clippy::panic, reason = "test fixtures fail loudly")]
+
+use std::collections::BTreeMap;
 
 const SETTLEMENT: &str = include_str!("settlement.rs");
 const SEAM: &str = include_str!("../trusted_runtime_host/direct_seam.rs");
 
-/// The body of the item whose signature starts with `signature`, up to the
-/// closing brace at `indent`.
-fn body<'a>(text: &'a str, signature: &str, indent: &str) -> &'a str {
-    let start = text
-        .find(signature)
-        .unwrap_or_else(|| panic!("{signature} is missing"));
-    let close = format!("\n{indent}}}\n");
-    let end = text[start..]
-        .find(&close)
-        .unwrap_or_else(|| panic!("{signature} has no closing brace"));
-    &text[start..start + end]
+/// The enclosing item of a token outside every function body.
+const ITEM: &str = "<item>";
+
+/// Removes comments, string literals and character literals.
+fn strip(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while let Some(&current) = chars.get(index) {
+        let next = chars.get(index + 1).copied();
+        match (current, next) {
+            ('/', Some('/')) => {
+                while chars.get(index).is_some_and(|c| *c != '\n') {
+                    index += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                index += 2;
+                while index < chars.len()
+                    && !(chars.get(index) == Some(&'*') && chars.get(index + 1) == Some(&'/'))
+                {
+                    index += 1;
+                }
+                index += 2;
+                out.push(' ');
+            }
+            ('r', Some('#' | '"')) if !out.ends_with(|c: char| c.is_alphanumeric() || c == '_') => {
+                let mut hashes = 0;
+                index += 1;
+                while chars.get(index) == Some(&'#') {
+                    hashes += 1;
+                    index += 1;
+                }
+                if chars.get(index) == Some(&'"') {
+                    index += 1;
+                    loop {
+                        match chars.get(index) {
+                            None => break,
+                            Some('"')
+                                if (1..=hashes)
+                                    .all(|offset| chars.get(index + offset) == Some(&'#')) =>
+                            {
+                                index += 1 + hashes;
+                                break;
+                            }
+                            Some(_) => index += 1,
+                        }
+                    }
+                    out.push_str(" \"\" ");
+                } else {
+                    out.push('r');
+                }
+            }
+            ('"', _) => {
+                index += 1;
+                while let Some(&c) = chars.get(index) {
+                    index += if c == '\\' { 2 } else { 1 };
+                    if c == '"' {
+                        break;
+                    }
+                }
+                out.push_str(" \"\" ");
+            }
+            ('\'', _) => {
+                // A character literal closes within three characters; a
+                // lifetime does not.
+                let close = (index + 2..=index + 3).find(|end| chars.get(*end) == Some(&'\''));
+                match close {
+                    Some(end) if chars.get(index + 1) == Some(&'\\') || end == index + 2 => {
+                        index = end + 1;
+                        out.push_str(" '' ");
+                    }
+                    _ => {
+                        out.push('\'');
+                        index += 1;
+                    }
+                }
+            }
+            _ => {
+                out.push(current);
+                index += 1;
+            }
+        }
+    }
+    out
 }
 
-/// Whether `text` declares a module: `mod name;` or `mod name {`, with any
-/// visibility or attribute.
-fn declares_module(text: &str) -> bool {
-    text.lines().any(|line| {
-        let mut words = line.split_whitespace();
-        let first = words.next().unwrap_or_default();
-        let declaration = if first.starts_with("pub") {
-            words.next().unwrap_or_default()
-        } else {
-            first
-        };
-        declaration == "mod"
-    })
+/// Identifiers and single punctuation characters, in order.
+fn tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    for c in strip(text).chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            out.push(std::mem::take(&mut word));
+        }
+        if !c.is_whitespace() {
+            out.push(c.to_string());
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
 }
 
-/// Both modules that hold a private constructor stay leaves.
+/// For each occurrence of `ident`, the function whose body encloses it.
+fn locations(text: &str, ident: &str) -> BTreeMap<String, usize> {
+    let tokens = tokens(text);
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    let mut depth = 0_usize;
+    let mut pending: Option<String> = None;
+    let mut found = BTreeMap::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token.as_str() {
+            "fn" => pending = tokens.get(index + 1).cloned(),
+            ";" => pending = None,
+            "{" => {
+                depth += 1;
+                if let Some(name) = pending.take() {
+                    stack.push((name, depth));
+                }
+            }
+            "}" => {
+                if stack.last().is_some_and(|(_, open)| *open == depth) {
+                    stack.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        if token == ident {
+            let enclosing = stack.last().map_or(ITEM, |(name, _)| name.as_str());
+            *found.entry(enclosing.to_owned()).or_insert(0) += 1;
+        }
+    }
+    found
+}
+
+fn pinned(entries: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    entries
+        .iter()
+        .map(|(name, count)| ((*name).to_owned(), *count))
+        .collect()
+}
+
+/// Neither module that holds a private constructor declares a child
+/// module, whatever its attributes or visibility.
 #[test]
 fn authority_modules_are_leaves() {
-    assert!(
-        !declares_module(SETTLEMENT),
-        "settlement declares a child module"
-    );
-    assert!(
-        !declares_module(SEAM),
-        "direct_seam declares a child module"
-    );
+    assert_eq!(locations(SETTLEMENT, "mod"), pinned(&[]), "settlement");
+    assert_eq!(locations(SEAM, "mod"), pinned(&[]), "direct_seam");
 }
 
-/// The private items that hold commit authority stay private.
-#[test]
-fn commit_authority_items_stay_private_to_settlement() {
-    for item in [
-        "\nstruct CommitAuthorization {",
-        "\n    fn mint() -> Self {",
-        "\nfn commit_scheduler_action_batch_to_state_v1(",
-        "\nfn commit_prepared_to_state(",
-    ] {
-        assert!(SETTLEMENT.contains(item), "not private: {item:?}");
-    }
-    assert!(
-        SEAM.contains("\n    fn issue() -> Self {"),
-        "the direct-seam witness's constructor is not private to its module"
-    );
-    assert!(
-        SEAM.contains("\n    _private: (),\n"),
-        "the direct-seam witness's field is not private"
-    );
-}
-
-/// Only the settlement entry points mint the commit authorization, and only
-/// the direct seam constructs the witness the seam-only function requires.
+/// The commit authorization: its field is written only in its definition
+/// and `mint`, and `mint` is named only by its definition and the three
+/// settlement entry points.
 #[test]
 fn action_commit_authority_has_one_production_caller() {
-    let minting: usize = [
-        body(SETTLEMENT, "pub(crate) fn settle_action_batch_v1(", ""),
-        body(
-            SETTLEMENT,
-            "pub(crate) fn commit_direct_seam_prepared_until_g6(",
-            "",
-        ),
-        body(SETTLEMENT, "pub(crate) fn commit_prepared_for_test(", ""),
-    ]
-    .iter()
-    .map(|entry| entry.matches("CommitAuthorization::mint()").count())
-    .sum();
-    assert_eq!(minting, 3, "each settlement entry point mints once");
     assert_eq!(
-        SETTLEMENT.matches("CommitAuthorization::mint()").count(),
-        minting,
-        "the commit authorization is minted outside the settlement entry points"
+        locations(SETTLEMENT, "mint"),
+        pinned(&[
+            ("commit_direct_seam_prepared_until_g6", 1),
+            ("commit_prepared_for_test", 1),
+            ("settle_action_batch_v1", 1),
+            (ITEM, 1),
+        ]),
+        "mint"
     );
     assert_eq!(
-        SETTLEMENT.matches("_private: ()").count(),
-        2,
-        "the commit authorization is built by struct literal outside mint"
+        locations(SETTLEMENT, "_private"),
+        pinned(&[("mint", 1), (ITEM, 1)]),
+        "the commit authorization's field"
     );
+    assert_eq!(
+        locations(SETTLEMENT, "CommitAuthorization"),
+        pinned(&[
+            ("commit_direct_seam_prepared_until_g6", 1),
+            ("commit_prepared_for_test", 1),
+            ("settle_action_batch_v1", 1),
+            (ITEM, 4),
+        ]),
+        "CommitAuthorization"
+    );
+}
 
-    let seam = body(
-        SEAM,
-        "    pub fn commit_prepared_echo_operation_v1(",
-        "    ",
+/// The direct-seam witness: built only by `issue`, which only the seam
+/// calls, and the seam-only function is called only by the seam.
+#[test]
+fn direct_seam_witness_is_built_only_by_the_seam() {
+    assert_eq!(
+        locations(SEAM, "issue"),
+        pinned(&[("commit_prepared_echo_operation_v1", 1), (ITEM, 1)]),
+        "issue"
     );
     assert_eq!(
-        seam.matches("DirectSeamWitness::issue()").count(),
-        1,
-        "the direct seam constructs the witness once"
+        locations(SEAM, "_private"),
+        pinned(&[("issue", 1), (ITEM, 1)]),
+        "the witness's field"
     );
     assert_eq!(
-        SEAM.matches("DirectSeamWitness::issue()").count(),
-        1,
-        "the direct-seam witness is constructed outside the direct seam"
+        locations(SEAM, "DirectSeamWitness"),
+        pinned(&[("commit_prepared_echo_operation_v1", 1), (ITEM, 2)]),
+        "DirectSeamWitness"
     );
     assert_eq!(
-        SEAM.matches("_private: ()").count(),
-        2,
-        "the direct-seam witness is built by struct literal outside its constructor"
+        locations(SEAM, "commit_direct_seam_prepared_until_g6"),
+        pinned(&[("commit_prepared_echo_operation_v1", 1), (ITEM, 1)]),
+        "the seam-only function"
     );
 }

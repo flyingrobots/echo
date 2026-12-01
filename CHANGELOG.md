@@ -14,8 +14,10 @@
   inside ruling C008's domain; a program outside it (source functions,
   folds, lists, several reads) must carry no bound, keep the ten-field
   envelope, and still build, lower, verify and run in the standalone
-  evaluator and the effect-frame read; installation must refuse it. Every
-  acceptance boundary must decide membership itself, in one stated order. A
+  evaluator and the effect-frame read; installation must refuse it. The
+  lowerer, the verifier, the standalone decoder and installation must each
+  decide membership themselves, in one stated order (rule 4; Table 56e, 19
+  rows, three of them without a fault). A
   read maximum outside `1..=67,108,864` is invalid, not outside the domain.
   The compiler's emission at `75f78f51` on `design/ambyte-language` refuses
   an outside-domain build under a bounded-read configuration; the compiler

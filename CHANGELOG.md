@@ -536,6 +536,15 @@
 
 ### Changed
 
+- Fixed operations run behind one common evaluator (#1043, gate G2 of
+  `docs/architecture/one-admission-path.md`). Preparation dispatches
+  compare-and-set and create-if-absent through the crate-private
+  `AdmittedEvaluator` trait, whose verdict (`Complete` with a tagged legacy
+  result, `Obstructed` or `Violated`) is the class ruling C007 assigns each
+  cause. Outcomes, receipts, identities and their order are unchanged: every
+  verdict that prepares nothing settles as the same terminal obstruction.
+  New characterization tests pin the preparation identities, a mixed batch's
+  Tick receipt and per-Action receipt bytes, and recovery's reconstruction.
 - Committing a tick builds its patch differently, with identical results.
   The patch digest's small fields are staged in batches of up to 16 KiB and
   large payloads go to the hasher directly, instead of every field going to

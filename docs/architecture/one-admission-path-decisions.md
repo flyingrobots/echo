@@ -3,7 +3,7 @@
 
 # One Admission Path: Owner Decisions
 
-- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006); no other Echo code has changed.
+- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006) and the common evaluator for fixed operations (flyingrobots/echo#1043, gate G2's evaluator half); no other Echo code has changed.
 - **Decision date:** 2026-11-29
 - **Decides:** the fourteen decisions O1 to O14 in section B10 of
   [Echo: one admission path into the tick](one-admission-path.md)
@@ -211,4 +211,4 @@ The oracle defines "the affected settlement unit" as the whole tick, because the
 
 ## Not done
 
-No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); its invocation, evaluation and meter are not implemented. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.
+No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); its invocation, evaluation and meter are not implemented. flyingrobots/echo#1043 puts the fixed operations behind the common evaluator of B2 without changing their outcomes or receipts. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.

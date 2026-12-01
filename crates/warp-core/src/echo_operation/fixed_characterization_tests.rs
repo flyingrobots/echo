@@ -10,23 +10,33 @@
 //! values; they pin the existing fixed-operation behaviour byte for byte, so
 //! that refactoring the preparation cannot change an outcome, a receipt, an
 //! identity or the order of outcomes without failing here.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test fixtures fail loudly"
+)]
 
 use super::*;
+use std::fmt::Write as _;
 
-const NODE_TYPE: &str = "characterization-node";
-const ATOM_TYPE: &str = "characterization-atom";
+pub(super) const NODE_TYPE: &str = "characterization-node";
+pub(super) const ATOM_TYPE: &str = "characterization-atom";
 const CAS_COORDINATE: &str = "echo.fixture.Characterization.CompareAndSet.v1";
 const CREATE_COORDINATE: &str = "echo.fixture.Characterization.CreateIfAbsent.v1";
 
-fn digest(byte: u8) -> Hash {
+pub(super) fn digest(byte: u8) -> Hash {
     [byte; 32]
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
 }
 
-fn package_budget() -> EchoOperationBudgetV1 {
+pub(super) fn package_budget() -> EchoOperationBudgetV1 {
     EchoOperationBudgetV1::new(16, 4_096, 4_096)
 }
 
@@ -70,7 +80,7 @@ fn install(
     )
 }
 
-fn compare_and_set_installation() -> InstalledEchoOperation {
+pub(super) fn compare_and_set_installation() -> InstalledEchoOperation {
     install(
         CAS_COORDINATE,
         EchoOperationProgram::anchored_node_attachment_compare_and_set(
@@ -82,7 +92,7 @@ fn compare_and_set_installation() -> InstalledEchoOperation {
     )
 }
 
-fn create_installation() -> InstalledEchoOperation {
+pub(super) fn create_installation() -> InstalledEchoOperation {
     install(
         CREATE_COORDINATE,
         EchoOperationProgram::anchored_node_attachment_create_if_absent(
@@ -94,11 +104,11 @@ fn create_installation() -> InstalledEchoOperation {
     )
 }
 
-fn warp() -> crate::WarpId {
+pub(super) fn warp() -> crate::WarpId {
     crate::make_warp_id("characterization-warp")
 }
 
-fn node(label: &str) -> NodeKey {
+pub(super) fn node(label: &str) -> NodeKey {
     NodeKey {
         warp_id: warp(),
         local_id: crate::make_node_id(label),
@@ -106,7 +116,7 @@ fn node(label: &str) -> NodeKey {
 }
 
 /// A one-warp state holding `existing` nodes, each with an atom `before`.
-fn state_with(existing: &[NodeKey]) -> WorldlineState {
+pub(super) fn state_with(existing: &[NodeKey]) -> WorldlineState {
     let root_node = crate::make_node_id("characterization-root");
     let mut store = crate::GraphStore::new(warp());
     store.insert_node(
@@ -149,14 +159,14 @@ fn state_with(existing: &[NodeKey]) -> WorldlineState {
     .expect("fixture state is lawful")
 }
 
-fn writer_head() -> WriterHeadKey {
+pub(super) fn writer_head() -> WriterHeadKey {
     WriterHeadKey {
         worldline_id: crate::WorldlineId::from_bytes(digest(81)),
         head_id: crate::HeadId::from_bytes(digest(82)),
     }
 }
 
-fn basis(
+pub(super) fn basis(
     state: &WorldlineState,
     application: EchoOperationApplicationBasisV1,
 ) -> EchoOperationEvaluationBasisV1 {
@@ -170,7 +180,7 @@ fn basis(
     )
 }
 
-fn policy(installed: &InstalledEchoOperation) -> EchoOperationInvocationAdmissionPolicy {
+pub(super) fn policy(installed: &InstalledEchoOperation) -> EchoOperationInvocationAdmissionPolicy {
     EchoOperationInvocationAdmissionPolicy::new(
         installed.authority_profile_identity,
         digest(84),
@@ -178,7 +188,7 @@ fn policy(installed: &InstalledEchoOperation) -> EchoOperationInvocationAdmissio
     )
 }
 
-fn compare_and_set_invocation(
+pub(super) fn compare_and_set_invocation(
     installed: &InstalledEchoOperation,
     state: &WorldlineState,
     target: NodeKey,
@@ -202,7 +212,7 @@ fn compare_and_set_invocation(
     )
 }
 
-fn create_invocation(
+pub(super) fn create_invocation(
     installed: &InstalledEchoOperation,
     state: &WorldlineState,
     target: NodeKey,
@@ -223,7 +233,7 @@ fn create_invocation(
     )
 }
 
-fn prepare(
+pub(super) fn prepare(
     installed: &InstalledEchoOperation,
     invocation: &EchoOperationInvocation,
     admission_state: &WorldlineState,
@@ -338,7 +348,7 @@ fn render_preparations() -> String {
 
 /// A mixed batch of both kinds, settled by the scheduler's batch commit, with
 /// each outcome in ingress order.
-fn render_batch() -> String {
+pub(super) fn render_batch() -> String {
     let cas = compare_and_set_installation();
     let create = create_installation();
     let present = node("present");
@@ -349,9 +359,9 @@ fn render_batch() -> String {
     let mismatch = compare_and_set_invocation(&cas, &state, present, b"other", b"x", budget);
     let created = create_invocation(&create, &state, absent, b"created", budget);
     let preparations = [
-        (cas.clone(), commit, present),
-        (cas.clone(), mismatch, present),
-        (create.clone(), created, absent),
+        (&cas, commit, present),
+        (&cas, mismatch, present),
+        (&create, created, absent),
     ]
     .into_iter()
     .enumerate()
@@ -362,7 +372,7 @@ fn render_batch() -> String {
             ingress_id: digest(110 + ordinal),
             scope,
             rule_id: installed.installed_operation_id().as_hash(),
-            preparation: prepare(&installed, &invocation, &state, &state),
+            preparation: prepare(installed, &invocation, &state, &state),
         }
     })
     .collect();
@@ -400,7 +410,7 @@ fn render_batch() -> String {
             ),
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => "conflict".to_owned(),
         };
-        out += &format!("  {}: {line}\n", hex(&submission[..1]));
+        let _ = writeln!(out, "  {}: {line}", hex(&submission[..1]));
     }
     out
 }
@@ -414,7 +424,7 @@ create commits: prepared preparation=d63eda3f6889beb0f54978b13cc36ef2d695c8e974d
 create precondition mismatch: obstructed PreconditionMismatch
 create budget exceeded: obstructed BudgetExceeded
 ";
-const PINNED_BATCH: &str = r"batch: commit=7e05524ffdd11cb5f59ade079850b9bddfd0bbe570ef2f87f1c61a45ef836d07 state_root=98f36e538036c5590f1b05eba5eb01891a28edba7e1f785de31d2ef1e695bed7 tick_receipt=10899e1ece93281ce064f30014f8d6e526965ba3ecf6a4027e90edb062b00256 patch=a3df20ec400305de310d497237ebd754ce3dd91bfbf6804b4b95900c5b482862
+pub(super) const PINNED_BATCH: &str = r"batch: commit=7e05524ffdd11cb5f59ade079850b9bddfd0bbe570ef2f87f1c61a45ef836d07 state_root=98f36e538036c5590f1b05eba5eb01891a28edba7e1f785de31d2ef1e695bed7 tick_receipt=10899e1ece93281ce064f30014f8d6e526965ba3ecf6a4027e90edb062b00256 patch=a3df20ec400305de310d497237ebd754ce3dd91bfbf6804b4b95900c5b482862
   64: committed receipt_bytes=248265597a07a69fd15119729fe5c711abfcd7402ee7d39449bdd0693ce48703
   65: obstructed PreconditionMismatch at Some(EchoOperationActionDecisionCoordinateV1 { writer_head: WriterHeadKey { worldline_id: WorldlineId([81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81]), head_id: HeadId([82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82]) }, worldline_tick_after: WorldlineTick(1), commit_global_tick: GlobalTick(1), commit_id: [126, 5, 82, 79, 253, 209, 28, 181, 245, 154, 222, 7, 152, 80, 185, 189, 223, 208, 187, 229, 112, 239, 47, 135, 241, 198, 26, 69, 239, 131, 109, 7], tick_receipt_digest: [16, 137, 158, 30, 206, 147, 40, 28, 224, 100, 243, 0, 20, 248, 214, 229, 38, 150, 91, 163, 236, 246, 164, 2, 126, 144, 237, 176, 98, 176, 2, 86], member_index: 1 })
   66: committed receipt_bytes=3d5df9fd69f0eab2acee3e57f4a05dfd89bcd0d945922d908328e15284a759bc

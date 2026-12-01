@@ -258,6 +258,7 @@ readonly FULL_CRITICAL_PREFIXES=(
   "crates/warp-wasm/"
   "crates/echo-wasm-abi/"
   "crates/echo-edict-canonical/"
+  "crates/echo-edict-semantic-bound/"
   "crates/echo-edict-provider-lowerer/"
   "crates/echo-edict-provider-verifier/"
   "schemas/edict-provider/components/v1/"
@@ -314,6 +315,7 @@ readonly FULL_LOCAL_PACKAGES=(
   "warp-wasm"
   "echo-wasm-abi"
   "echo-edict-canonical"
+  "echo-edict-semantic-bound"
   "echo-edict-provider-lowerer"
   "echo-edict-provider-verifier"
   "echo-scene-port"
@@ -327,6 +329,7 @@ readonly FULL_LOCAL_TEST_PACKAGES=(
   "warp-geom"
   "warp-math"
   "echo-edict-canonical"
+  "echo-edict-semantic-bound"
   "echo-edict-provider-lowerer"
   "echo-edict-provider-verifier"
   "echo-scene-port"
@@ -345,6 +348,7 @@ readonly FULL_LOCAL_CLIPPY_CORE_PACKAGES=(
 
 readonly FULL_LOCAL_CLIPPY_SUPPORT_PACKAGES=(
   "echo-edict-canonical"
+  "echo-edict-semantic-bound"
   "echo-edict-provider-lowerer"
   "echo-edict-provider-verifier"
   "echo-scene-port"
@@ -363,6 +367,7 @@ readonly FULL_LOCAL_RUSTDOC_PACKAGES=(
   "warp-geom"
   "warp-wasm"
   "echo-edict-canonical"
+  "echo-edict-semantic-bound"
   "echo-edict-provider-lowerer"
   "echo-edict-provider-verifier"
 )

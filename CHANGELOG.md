@@ -7,6 +7,8 @@
 
 ### Added
 
+- Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
+
 - The operational requirement `R` of `compiler-produced-bounded-read/v1`
   for the standalone read evaluator (#1080; ruling C006 rule 3) is derived
   in the one-admission-path design, under "Internal limits": every charge

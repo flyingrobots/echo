@@ -643,7 +643,7 @@ Not ruled here:
 
 - What the error returned by `tick_once` means to a caller in rows U and S of Table 17a, where the live host and a reopened log can disagree, and what a reopened host shows for those Actions. This is the owner's, under flyingrobots/echo#1062.
 - The open items of ruling C002: whether the Ambyte effect profile is the admission contract for every `EdictEffect` input, approval of flyingrobots/echo#1027, and whether fixed operations retire.
-- S4 relies on ruling C003 (flyingrobots/echo#1041): a Tick in which no candidate commits does not advance the parent or the frontier position. Recording a terminal result without a commit is implemented by flyingrobots/echo#1065.
+- S4 relies on ruling C003 (flyingrobots/echo#1041), as narrowed by ruling C016 N6-b: a Tick whose unit contains a bounded read and in which no candidate commits does not advance the parent or the frontier position. Recording a terminal result without a commit is ruling C016 and is implemented by flyingrobots/echo#1065. _Amended on 2026-11-30 by ruling C016; the decision record quotes the earlier text._
 
 Every locator in this section means `crates/warp-core/src/<file>:<line>` at Echo commit `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, unless it names a test file. The source under `crates/warp-core/src` at that commit is identical to the Route census commit `ecde3487173d215d096a5a6a4addef45becdbe53`: `git diff --stat ecde3487173d215d096a5a6a4addef45becdbe53 19e34593ed92be7fa07ba5ae9bfa1dda424e53ec -- crates/warp-core/src` prints nothing. The behaviour described is that of `TrustedRuntimeHost::tick_once` with the `trusted_runtime` feature. Statements marked "not traced" were not read on the path they concern. Each durability statement gives separately (i) the live host's state, (ii) what the log holds, and (iii) what a host that reopens the log recovers.
 
@@ -1046,7 +1046,7 @@ Today the Action batch meets property 3 only by committing (Table 23). The admis
 
 Every program kind travels in one intent kind, the Action kind (`echo_operation.rs:314-316`). `HeadInbox::admit_partitioned` splits pending work into Action and non-Action partitions only (`head_inbox.rs:1193-1221`), so one admitted Action batch can hold `FixedOperation` and `EffectProgram` candidates together, and would hold `BoundedRead` candidates once that kind is admitted. When both partitions are pending, successive passes alternate between them by global tick parity (`head_inbox.rs:1217`). A non-Action Tick on the same head that commits is a commit and may make Ambyte intents stale; that is conformant.
 
-The no-commit rule therefore applies to every Action batch Tick on the head, whatever kinds it holds: an Action batch Tick in which no candidate of any kind commits does not advance the parent or the frontier position (I6). `FixedOperation` outcomes, validity under O4 and terminal conflict under C002 are unchanged; only whether a fixed Tick with no committed candidate advances the head changes. The G2 golden receipts for that case are updated in place at the gate that implements it, as the [version policy section](#how-this-design-reads-under-echos-version-policy) states.
+The no-commit rule applies to every Action batch Tick on the head whose frozen admitted unit contains a bounded read, whatever other kinds it holds: such a Tick in which no candidate of any kind commits does not advance the parent or the frontier position (I6, as narrowed by ruling C016 N6-b). A Tick whose unit holds only fixed operations and in which no candidate commits keeps today's empty commit. `FixedOperation` outcomes, validity under O4 and terminal conflict under C002 are unchanged. _Amended on 2026-11-30 by ruling C016; the decision record quotes the earlier text._ The G2 golden receipts for that case are updated in place at the gate that implements it, as the [version policy section](#how-this-design-reads-under-echos-version-policy) states.
 
 ### Identity of results
 
@@ -3053,6 +3053,279 @@ Required behaviour: in a completed Tick whose unit passes steps 5 and 6 and whos
 - The arbitration between writers of different kinds in one unit (C007, owner item 6).
 - The record that holds coverage evidence for `Failed` and `Aborted` candidates (K4).
 - The replacement of P7, which belongs to the specification.
+
+## The non-commit record (ruling C016)
+
+**Ruling C016 of 2026-11-30, for flyingrobots/echo#1065.** Claude made it under the owner's delegation of 2026-11-30. Independent counsel (codex) reviewed it in three rounds, the first blind:
+
+- Round 2 approved N3, N5, N7, N8 and N9.
+- Round 2 recommended N6-b and withheld approval of its wording.
+- Round 3 withheld approval of N1, N2, N4 and N10, each for a requirement marked MUST, and said that under the final-round rule they returned to the owner.
+
+The decider did not return them. The owner had delegated these technical choices for this goal, and none of counsel's MUSTs disputes a direction; each is a completeness requirement. Every MUST of every round is adopted below as a binding part of the ruling. The owner may overrule any decision; "If overruled" says what changes. This ruling:
+
+- narrows ruling C003's I2, I5 and I6 by N6-b, where marked;
+- conforms one sentence of C004;
+- changes no adopted decision O1 to O14 and no ruling the owner made.
+
+Code is cited at Echo `cb0ec8d5` (flyingrobots/echo#1204); every statement without a locator is a requirement. Byte order is little-endian throughout, `H32` is a 32-byte hash, and a string is a `u64` byte length followed by UTF-8 bytes.
+
+| Round | Packet SHA-256                                                     | Counsel's response SHA-256                                         |
+| ----- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| 1     | `4769d8d6ffd4a1b22a3463fce124ff98525045f4e136b90cea7f62d5962b02c1` | `87329378961f2bd73f6eb8ff26e8e9ff559a6e46e57a3409ea837ff4c7f0e33e` |
+| 2     | `e1098dea90a485ca48171eb189edb4e86c4dc443b277d50949c6a51d77613ee6` | `8e451323a8aba5a56c81c421e9713612039db002c1766268eee4d91348a788d4` |
+| 3     | `ccade47757bd94eef091d38d85ae962036444a71707c476f3e9e138ca2ac8ec1` | `b25f7c7d4953040fdb4e5b25b48b9220b71388d0330f9333c12f2c9f20afed3f` |
+
+_Table 61. The council's three rounds, archived with the council bundle of 2026-11-30._
+
+### N1. The attempt record
+
+1. **Transaction.** A settlement unit that makes no application commit and has at least one recorded member is written as one `SchedulerTick` transaction. Its only frame is the record kind `ActionAttemptRecorded`, which takes the next free `WalRecordKind` code. The transaction has no `TickReceiptRecorded` and no `RuntimeStateDeltaRecorded`, and it advances a new affected frontier, `ActionAttemptIndex`.
+    - The recovery reader dispatches on the first frame's kind.
+    - Receipt and runtime-state frontier folds skip attempt transactions.
+2. **Layout.**
+
+    | Field                                   | Width                                                                                                                                                                                                                                                                                                                                  |
+    | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | magic `EATT0001`                        | 8                                                                                                                                                                                                                                                                                                                                      |
+    | worldline id, head id                   | H32, H32                                                                                                                                                                                                                                                                                                                               |
+    | parent commit id                        | H32                                                                                                                                                                                                                                                                                                                                    |
+    | parent frontier tick                    | `u64`                                                                                                                                                                                                                                                                                                                                  |
+    | pass global tick                        | `u64`                                                                                                                                                                                                                                                                                                                                  |
+    | attempt sequence                        | `u64`                                                                                                                                                                                                                                                                                                                                  |
+    | member count `n`                        | `u32`, `1 ≤ n ≤ ACTION_BATCH_CANDIDATE_LIMIT_V1`                                                                                                                                                                                                                                                                                       |
+    | `n` members, in canonical ingress order | index `u32` (equals its position), submission id H32, ingress id H32, admission id H32 (the admission context that issued the member's ticket), evaluation basis id H32 (the invocation's origin basis), arm tag `u8` (0 = no arm), arm body (N2), then, only for a terminal arm, ticket digest H32 and contract evidence (N2, rule 4) |
+    | member-binding digest                   | H32                                                                                                                                                                                                                                                                                                                                    |
+
+    _Table 62. `ActionAttemptRecorded`._
+
+3. **Digest.** The digest is BLAKE3 over the following, in order. Its preimage repeats the stored list; reconciliation compares it.
+    - `echo:action-attempt-members:v1\0`;
+    - the worldline id, head id and parent commit id;
+    - the parent frontier tick, pass global tick and attempt sequence as `u64`;
+    - `n` as `u32`;
+    - for each member: index `u32`, submission id, ingress id, admission id, evaluation basis id.
+4. **Parent.** The parent is what the frontier resolver returns at the record's position in the log.
+    - With a provenance tip: the tip's commit hash and its frontier tick.
+    - With no tip (genesis): `genesis_commit_id(writer head, state root)`, which is BLAKE3 over `echo:operation-genesis-commit:v1\0`, the worldline id, the head id and the state root, at frontier tick 0. The head must be registered.
+5. **Sequence.** The attempt sequence is a host-held `u64`, outside `RuntimeCheckpoint`; nothing that undoes a pass restores it.
+    - It advances once per decided no-commit unit, before the WAL write, in every host mode.
+    - On recovery it resumes at the largest recorded sequence plus one.
+    - At `u64::MAX` the next no-commit unit is refused as a scheduler fault before the checkpoint, with nothing changed.
+    - Within one log, recorded sequences are strictly increasing. A repeat or decrease is refused at recovery. A gap is allowed: an attempt that never became durable leaves one.
+6. **Pass global tick.**
+    - Attempts of different heads in one pass carry the same pass global tick, and so does a commit of that pass.
+    - Across the log the pass global tick never decreases.
+    - A gap is allowed: an unrecorded idle or void pass leaves one.
+    - Recovery sets the recovered global tick to the maximum over commits and attempts. This removes the live-versus-reopened difference for recorded attempts only; the difference after unrecorded passes predates this ruling and is its own defect.
+7. **Recovery checks at the record's position.**
+    - The parent and frontier tick equal the resolver's result there.
+    - Every member's submission has a durable acceptance earlier in the log, and its retained envelope's ingress id equals the recorded one.
+    - Indexes run `0..n`, ingress ids strictly increase, no submission repeats, and the digest recomputes.
+    - Rules 5 and 6 hold.
+8. **Reconciliation.** After an uncertain write, reconciliation (`recover_filesystem_attempt_after_error`) compares the recovered record's whole header and digest, the pass global tick and the sequence included, with the attempt it wrote.
+9. **Write orders.**
+    - A filesystem WAL refuses, with `FilesystemAtomicBatchUnsupported` and before either write, a pass that would write more than one `SchedulerTick` transaction. A commit plus an attempt counts as two, even when the heads are independent.
+    - An in-memory WAL writes them in head order and rewinds them all on a failure.
+    - Delivery of terminal outcomes follows C004 for the host's mode. Pending arms are never delivered.
+10. **Idle detection.** `run_until_idle` is idle only when the pass made no step, changed no Action posture, and left no head with eligible work deferred by partition selection. This is implemented by flyingrobots/echo#1204.
+
+### N2. The outcome encoding `EOACT004`
+
+1. **Replacement.** `EOACT004` replaces `EOACT003` in place, for every kind. No decoder of `EOACT003` remains. The proposed bridge layout called `EOACT004` in [authored operation effects](authored-operation-effects.md) is superseded, together with its vectors, and its bridge Action becomes an arm of this encoding when that proposal is next revised.
+2. **Outer record.** Magic `EOACT004` (8), submission id H32, ingress id H32, arm tag `u8`, arm body, coordinate. The reader requires the input to end exactly there.
+3. **Coordinate.** A tag `u8`, then:
+    - `1` Commit: worldline id H32, head id H32, worldline tick after `u64`, commit global tick `u64`, commit id H32, tick receipt digest H32, member index `u64` (152 bytes, as today);
+    - `2` Attempt: worldline id H32, head id H32, parent commit id H32, parent frontier tick `u64`, attempt sequence `u64`, member index `u64`.
+
+    Inside an attempt record (N1) an arm is embedded without magic or coordinate.
+
+4. **Shared blocks.**
+    - **FE**, the fixed evidence block (216 bytes): package id H32, installed operation id H32, admission policy id H32, maximum budget steps, read bytes and write bytes (`u64` each), admission id H32, invocation id H32, evaluation basis id H32.
+    - **OBS**: `u64` length and the canonical observation bytes of flyingrobots/echo#1054. The observation digest is computed over those bytes only.
+    - **CE**, coverage evidence, outside OBS: `u32` count, then (warp H32, node H32, requested type H32) for each.
+    - **Contract evidence**: the existing retained encoding (`causal_wal.rs`, `push_retained_contract_evidence`):
+        - `0` none;
+        - `1` legacy contract: package id H32, ABI version `u32`, package name, package version, artifact hash, codec id (strings), registry version `u32`, generator version (string), helper API version `u32`, schema hash (string), op id `u32`, op kind `u8` (1 mutation, 2 query);
+        - `2` provider: package id H32, package reference coordinate and digest (strings), operation id `u32`, operation coordinate, target IR coordinate, digest domain and digest (strings), mutation rule id H32.
+5. **Arms.** Tags below 128 are terminal; tags 128 and above are pending. The terminal-outcome reader refuses a pending tag, and the evidence reader accepts only pending tags.
+
+    | Tag | Arm                    | Status   | Body, in order                                                                                                                                                                                                                                                                               | Coordinates                                  | Reader   |
+    | --- | ---------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | -------- |
+    | 1   | Committed              | terminal | receipt length `u64`, canonical CBOR receipt bytes, unchanged                                                                                                                                                                                                                                | Commit                                       | outcome  |
+    | 2   | FixedObstructed        | terminal | obstruction kind `u8` (codes 1 to 15 as today), FE                                                                                                                                                                                                                                           | Commit, Attempt                              | outcome  |
+    | 3   | FixedFootprintConflict | terminal | package id, installed operation id, admission policy id (H32), budget `u64` × 3, admission id, invocation id, evaluation basis id, private evaluation id, prepared patch digest, prepared result id, actual footprint digest, preparation id (H32), blocker count `u32`, blockers `u32` each | Commit, Attempt                              | outcome  |
+    | 4   | FixedLanguageResult    | terminal | obstruction kind `u8` of the C007 language class (4 to 9, 11, 13; for 10 and 13 only causes C007 classes L), FE                                                                                                                                                                              | Commit, Attempt                              | outcome  |
+    | 5   | RefusedStale           | terminal | invocation id H32, evaluation basis id H32                                                                                                                                                                                                                                                   | Commit, Attempt                              | outcome  |
+    | 6   | Failed                 | terminal | invocation id H32, OBS, CE                                                                                                                                                                                                                                                                   | Commit, Attempt                              | outcome  |
+    | 7   | RefusedOutsideKeys     | terminal | invocation id H32, OBS, CE (count ≥ 1)                                                                                                                                                                                                                                                       | Commit, Attempt                              | outcome  |
+    | 8   | ReadOutsideAperture    | terminal | invocation id H32, evaluation basis id H32, input digest H32, aperture digest H32 (C016 N8), attempted address: warp H32, node H32                                                                                                                                                           | Commit, Attempt, only when the unit proceeds | outcome  |
+    | 9   | RefusedViolation       | terminal | invocation id H32, violation (rule 6)                                                                                                                                                                                                                                                        | Attempt, abort only                          | outcome  |
+    | 10  | AdmissionRefused       | terminal | error (rule 7), admission policy id H32, identity flag `u8` (1 invocation id H32; 2 raw-envelope digest H32)                                                                                                                                                                                 | none: a standalone record (rule 8)           | outcome  |
+    | 128 | AbortedAmbyte          | pending  | invocation id H32, OBS, CE                                                                                                                                                                                                                                                                   | Attempt, abort only                          | evidence |
+    | 129 | AbortedFixed           | pending  | sub-tag `u8` (rule 9) and its body                                                                                                                                                                                                                                                           | Attempt, abort only                          | evidence |
+
+    _Table 63. The arms of `EOACT004`: twelve arms, ten terminal and two pending. Tag 0 inside an attempt record is a member with no arm. That is a void attempt, an aperture stop under an abort, or a key-deferred member._
+
+    **Changes from `EOACT003`:**
+    - the committed arm gains a coordinate (C003, "Identity of results");
+    - the conflict arm (tag 3) moves its coordinate from before the blocker tail to the outer record's end, and narrows the blocker count from `u64` to `u32`;
+    - tags 4 to 10, 128 and 129 are new.
+
+    Receipt bytes are unchanged and are compared on their own, independently of the outer record.
+
+6. **Violation detail (tag 9).** A `u8` class, then:
+    - `1` `CapabilityNotGranted`: capability `u8` (1 `ReadAtoms`);
+    - `2` `AdapterExceededBound`: address (warp H32, node H32), delivered `u64`, maximum `u64`, then the breach evidence of N4 rule 4;
+    - `3` `Program`: an evaluation error `u8`:
+        - 1 to 11: the unit variants of `EvaluationError` in declaration order (`PackageTooLarge` … `OutputBudgetExceeded`);
+        - 12 `DuplicateOutgoingEdge`;
+        - 13 `InputConstraintFailed`, then a string;
+        - 14 `UnmappedFailure`, then a string;
+    - `4` a fixed invariant cause (N6-b: a fixed violator aborts the unit): cause `u8`, 1 `ProgramInvocationKindMismatch`, 2 `MissingAnchor`, 3 `AncestorWarpMissing`, 4 `MalformedDescent`, 5 `FootprintMismatch`, 6 `Projection`, then a projection cause `u8` (open item 2), then FE.
+7. **Admission error (tag 10).** A `u8` code, in declaration order:
+    - 1 `MalformedInvocation`, 2 `OperationUnavailable`, 3 `ExecutionUnavailable`, 4 `OperationCoordinateMismatch`, 5 `OperationProfileMismatch`, 6 `ApplicationInputMismatch`, 7 `AuthorityProfileMismatch`, 8 `AuthorityGrantMismatch`, 9 `BudgetExceeded`, 10 `BasisMismatch`, 11 `UnsupportedTariff`, 12 `TariffMismatch`, 13 `SemanticBudgetExceeded`;
+    - 14 `OperationalRequirementExceeded`, then the reason `u8` of C016 N7;
+    - 15 `ReadApertureUnauthorized`, then the aperture digest H32 of C016 N8.
+
+    The raw-envelope digest is BLAKE3 over `echo:action-raw-envelope:v1\0`, the envelope byte length `u64` and the envelope bytes.
+
+8. **Where tag 10 lives.** An admission refusal precedes ticket staging, so it belongs to no unit. It is a standalone transaction of `SubmissionIntake` authority with its own record kind, `ActionAdmissionRefusalRecorded`, holding one outer `EOACT004` record with no coordinate tag. It is published after its marker syncs (C007, "Publishing an admission refusal"). flyingrobots/echo#1065 defines the arm; flyingrobots/echo#1073 activates it.
+9. **Tag 129 sub-tags.**
+    - `1` would-commit: preparation id, private evaluation id, prepared result id, prepared patch digest (H32), FE.
+    - `2` language-class result: obstruction kind `u8` as in tag 4, FE.
+
+    A fixed cause and an obstruction kind are never in the same field: a cause appears only under tag 9 class 4.
+
+10. **Abort legality.**
+
+| Member's state when a peer violates                  | Arm in the abort record      |
+| ---------------------------------------------------- | ---------------------------- |
+| The violator                                         | 9                            |
+| Stale before evaluation                              | 5, terminal, kept            |
+| Evaluated Ambyte observation, successful or failed   | 128, pending                 |
+| Evaluated fixed preparation or language-class result | 129, pending                 |
+| Aperture stop                                        | 0, pending, nothing recorded |
+| Void                                                 | 0, pending                   |
+| Key-deferred                                         | 0, pending                   |
+
+_Table 64. Abort legality (C014 K3 step 5; SPEC Table 8)._
+
+### N3. Pending abort evidence (ruled after round 2)
+
+Pending evidence is the arm 128 or 129 of the abort record, atomic with the violators' arms. Recovery treats it as history. It never reads the evidence as a current result, and it enqueues the submission once. The next eligible Tick evaluates the candidate again.
+
+### N4. Custody and validation
+
+1. **Activation custody** replaces the `TicketedIngress` and `PendingIngress` activation checks. Each ticketed or inboxed submission must show exactly one of:
+    - receipt-bearing: a correlation, compared as today;
+    - terminal by attempt: a validated member of a terminal arm whose submission, ingress, ticket digest and contract match;
+    - pending: a durable acceptance with that ingress id; no terminal outcome in the log; its envelope once in the inbox; and a ticket anchored to the admission context that issued it. The anchor is the member's admission id in an attempt record, or the admission recomputed under the same context. A ticket under a changed context is invalidated and the submission re-admitted.
+
+    Anything else fails closed. A missing correlation proves neither terminality nor rollback.
+
+2. **Unit and disposition validation together.**
+    - Members are bound to the record's writer head, to their contract and to their admission context.
+    - Each member's origin basis is kept distinct from the deciding parent.
+    - Recovery re-derives the unit's dispositions at the frozen parent: each member at the parent, then the unit rule of C014 K3 step 5. A terminal arm that the unit rule makes pending, for example a language failure beside a violator, is refused.
+3. **Parent source.** Parent-state replay takes a parent source of one of two kinds:
+    - a correlation, which derives the parent tick as today, from the worldline tick after minus one;
+    - an attempt, which takes the parent frontier tick and parent commit id from the record, checked as in N1 rule 7.
+
+    A submission is terminal in one place only. Receipt-history and WSC correlation consumers read correlations only and so expose receipt-bearing commits only.
+
+4. **`AdapterExceededBound` evidence.**
+    - The record carries the address, the delivered length and the maximum, then BLAKE3 over `echo:adapter-breach:v1\0`, the delivered length `u64` and the delivered bytes, as the adapter returned them.
+    - Recovery verifies that:
+        - delivered is greater than maximum;
+        - the address is in the invocation's aperture;
+        - maximum equals the bound the program states for that read;
+        - re-evaluation at the frozen parent reaches that read with the same address.
+    - Recovery does not expect a healthy adapter to reproduce the breach. The breach itself is attested by the record's WAL authority (`TrustedScheduler`), not re-derived.
+
+### N5, N6-b, N7, N8, N9 (ruled after round 2)
+
+- **N5.** C010 governs the cross-repository `semantic_bound` transition only. This record is Echo-local and does not affect it. The order is:
+    1. flyingrobots/echo#1054 (observation) and flyingrobots/echo#1053 (charge);
+    2. flyingrobots/echo#1065, with every arm of Table 63 in one transition;
+    3. flyingrobots/echo#1087.
+
+    Only the void attempt (flyingrobots/echo#1204) lands first.
+
+- **N6-b.** The no-commit rule applies to an Action unit that contains a bounded read, decided from the frozen admitted unit before evaluation or filtering; stale, deferred and void bounded-read members count.
+    - An all-void unit records nothing.
+    - O10 aborts the whole affected unit, a fixed violator included.
+    - A fixed member of a no-commit bounded-read unit keeps its terminal cause and evidence, with an Attempt coordinate, no receipt correlation, no commit-history entry and no committed step.
+    - The fixed-only ordinary refusal path keeps today's empty commit, pinned by a characterization test.
+    - Removing the fixed-only empty commit is the owner's separate decision.
+    - Future Ambyte `EffectProgram` units need their own conformance check before activation.
+- **N7.** Operational refusal reasons, frozen: `NoProvedBound` 1, `StepsShortfall` 2, `AllocatedBytesShortfall` 3, `OutputBytesShortfall` 4, `ReadsShortfall` 5, `ReadBytesShortfall` 6. The first shortfall is reported in that order.
+- **N8.** The aperture digest is BLAKE3 over `echo:bounded-read-aperture:v1\0`, the count `u64`, then warp H32 and node H32 for each entry, in the decoder's validated strictly ascending, duplicate-free order.
+- **N9.** flyingrobots/echo#1087's O10 witnesses are:
+    - a genuinely over-delivering adapter (`AdapterExceededBound`: no reads, charge 0), with an evaluated peer;
+    - a `too_large` stored-atom control without a violator (`Failed`, `atom(address)`, read charge 5);
+    - `CapabilityNotGranted(ReadAtoms)` as a second violator.
+
+    Whole observations are compared, and violation fields are compared structurally.
+
+### N10. A bounded read's application basis
+
+1. The application-basis value of a `compiler-produced-bounded-read/v1` invocation is the authored application-basis selection that the [tariff decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md) specifies, evaluated over the invocation's input. For the retained fixture it is the projection `address.nodeId`.
+2. Its canonical representation is the selected field's canonical CBOR bytes, hashed as BLAKE3 over `echo:operation-bounded-read-basis:v1\0`, the byte length `u64` and those bytes. The schema identity is the installed `application_basis_schema_identity`.
+3. One shared check computes it for admission (flyingrobots/echo#1081) and recovery. It compares the value with the frozen basis.
+4. A mismatch is the stale refusal, at its ruled boundary before selection.
+5. The exact causal basis (commit id and state root) stays a separate check.
+6. The whole-input hash implemented provisionally on flyingrobots/echo#1194 is replaced. No fallback decoder is kept.
+
+### Required outcomes, by boundary
+
+- **flyingrobots/echo#1065**, at the WAL reader and writer and the recovery boundary:
+    - independently authored byte vectors for every arm of Table 63 and for an attempt record with a terminal member and a member with no arm, decoded by the production reader;
+    - refusals of:
+        - a substituted ingress id;
+        - a repeated index;
+        - a wrong parent, including a wrong genesis;
+        - a regressed pass global tick;
+        - a reused sequence;
+        - an attempt-only arm under a Commit coordinate;
+        - a pending arm through the outcome reader;
+        - a member substituted from another head;
+    - a valid same-pass pair;
+    - a failed append then retry with distinct sequences;
+    - `CommitMarkerSync` then an immediate reopen, reported per Table 17a;
+    - both in-memory write orders, and the filesystem refusal before either write;
+    - activation with a terminal member, an aborted peer, a carried void and an orphan ticket;
+    - a terminal attempt before the first commit, reopened;
+    - receipt bytes of a fixed commit equal before and after;
+    - the fixed-only characterization pin;
+    - the N6-b comparison: the same fixed refusal alone, beside a failing bounded read, and beside a successful zero-effect bounded read.
+- **flyingrobots/echo#1087**, at settlement and recovery:
+    - Table 64 in one fixture with a violator;
+    - the N9 witnesses;
+    - an over-delivery attempt reopened through a healthy adapter;
+    - a carried pending peer reopened after a policy change;
+    - a language-failure peer changed from pending to terminal is refused;
+    - a fixed-violator control.
+- **flyingrobots/echo#1073**: tag 10 written, synced and published; a malformed envelope identified by its digest.
+- **flyingrobots/echo#1081** and **flyingrobots/echo#1047**, for N10: the projected field held fixed while another input field varies selects the same identity; a changed projection against a fixed frozen basis is the stale refusal at selection, with the same verdict on reopen.
+
+### Open items
+
+1. The bytes of OBS are flyingrobots/echo#1054's, and the charge inside them is flyingrobots/echo#1053's. This ruling fixes only where they sit.
+2. The `u8` codes of `ProjectionCause` under tag 9 class 4 follow that enum's declaration order. Its variants were not enumerated for this ruling, and flyingrobots/echo#1087 lists them in the decision record when it implements the class.
+3. The bridge proposal's arm for its Action is written when that proposal is revised.
+
+### If overruled
+
+- **N1.** If the owner prefers a dedicated `WalTransactionKind`, rules 1, 8 and 9 move to that kind with its own authority and reconciliation; the layout and checks stand. If the owner rejects the host sequence, C003 property 2 needs another identity that survives an undone pass.
+- **N2.** If the owner keeps `EOACT003`, the non-commit members need a separate record type, and committed outcomes keep no coordinate, contrary to C003 "Identity of results".
+- **N4.** If the owner keeps the correlation and inbox activation checks, a host holding a carried pending or attempt-terminal submission cannot activate a WAL.
+- **N6-b.** If the owner applies I6 as written (N6-a), the fixed-only empty commit is removed now: an all-refused fixed-only Tick then leaves the parent and frontier unchanged and records an Attempt coordinate, and C003's archived text below is restored.
+- **N10.** If the owner adopts the whole-input hash, rule 2 is replaced by it, the tariff decision's selection is not checked by Echo, and the decision record must say so.
+
+### Narrowing of C003 by N6-b
+
+_Amended on 2026-11-30 by ruling C016._ I2, I5 and I6 of ruling C003 apply to an Action batch Tick whose frozen admitted unit contains a bounded read. A Tick whose unit holds only fixed operations and in which no candidate commits keeps today's empty commit. The decision record quotes the earlier text.
 
 ## Format transition: merge order and interim pins
 

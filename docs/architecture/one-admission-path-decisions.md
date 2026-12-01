@@ -71,6 +71,8 @@ The section [Commit receipt identity (O11)](one-admission-path.md#commit-receipt
 - **I5:** a terminal result (host refusal or language failure) in a Tick that is not a commit is recorded with the parent and frontier unchanged, attributable to the attempt that decided it, and never reconsidered; its encoding is left to the implementing task and G7.
 - **I6:** the rule applies to every Action batch Tick on a head, fixed operations included, because one batch can mix kinds.
 
+_Ruling C016 (2026-11-30) narrows I2, I5 and I6 by its decision N6-b: they apply to an Action batch Tick whose frozen admitted unit contains a bounded read; a Tick whose unit holds only fixed operations and in which no candidate commits keeps today's empty commit. The earlier text is quoted in the C016 entry._
+
 Clarified after the council's rounds, from independent review of the pull request: a Tick whose candidates end in a terminal language failure (`Failed`) and in which nothing commits is covered by I2 and I5, as a Tick with no committed candidate and a terminal non-commit result. Its parent and frontier are unchanged, its complete observation is retained, it is attributable to the attempt that decided it, it is not reconsidered, and it stays distinct from a host refusal. This is a clarification inside I2 and I5, not a new decision.
 
 Reported for the owner: I6 stops an all-refused fixed-operation Tick from advancing the parent; Section 6.2 of the Ambyte specification records "no outcome" for an aborted settlement while refusing the violating intent terminally; strand settlement advances a frontier with no receipt bound into its commit identity.
@@ -320,6 +322,33 @@ When this entry was written, it printed 6.
 - C007, `ReadOutsideAperture`, stage sentence: "Stage: evaluation, after selection, so the candidate holds its D3 keys for the rest of the tick."
 - C007, "Coverage on failed observations", opening, last sentence: "This is a host validation Echo adds; the specification does not require it for a failed observation, and does not forbid it."
 - C007, "Coverage on failed observations", "Primary disposition", last two sentences: "The oracle's short-circuit is consistent with that precedence; it performs no coverage check on a failed observation because the specification asks for none. It does not contradict O2, which binds Echo's host."
+
+## Non-commit record
+
+The section [The non-commit record](one-admission-path.md#the-non-commit-record-ruling-c016) of the design is ruling C016 of 2026-11-30, for flyingrobots/echo#1065. Claude made it under the owner's delegation of 2026-11-30, after independent counsel (codex) reviewed it in three rounds, the first blind. Round 2 approved N3, N5, N7, N8 and N9 and recommended N6-b. Round 3 withheld approval of N1, N2, N4 and N10, each for a requirement marked MUST, and said they returned to the owner under the final-round rule. The decider ruled them instead, under the owner's delegation for this goal: none of the MUSTs disputes a direction, and each is adopted as a binding part of the ruling. The owner may overrule any decision. It narrows C003's I2, I5 and I6 and conforms C004's S4 sentence; it changes no adopted decision O1 to O14 and no ruling the owner made. The packets and counsel's responses are archived with the council bundle; their SHA-256 digests are in the design's Table 61.
+
+- **N1:** a no-commit unit is one `SchedulerTick` transaction with one `ActionAttemptRecorded` frame holding the complete ordered member list, an attempt sequence held by the host outside rolled-back state, the pass global tick, and the parent the frontier resolver gives at the record's position, genesis included. Recovery checks sequence and pass-tick order, and reconciliation compares them.
+- **N2:** `EOACT004` replaces `EOACT003` in place, with twelve arms, ten terminal and two pending, read by separate terminal and evidence readers. Its byte grammar is closed in the design (Tables 62 to 64), except the open items it names. Tag 10 is defined here and activated by flyingrobots/echo#1073.
+- **N3:** pending abort evidence is in the abort record, atomic with the violators' arms, and is never read as a current result.
+- **N4:** activation custody replaces the correlation and inbox checks; units and dispositions are validated together at the frozen parent; `AdapterExceededBound` carries durable breach evidence; pending tickets are anchored to their issuing admission context.
+- **N5:** C010 governs only the cross-repository `semantic_bound` transition; flyingrobots/echo#1054 and #1053 precede #1065, then #1087.
+- **N6-b:** I2, I5 and I6 apply to units that contain a bounded read; the fixed-only ordinary refusal path keeps its empty commit; O10 aborts the whole unit. Removing the fixed-only empty commit is the owner's separate decision.
+- **N7, N8, N9:** operational refusal reasons 1 to 6; the aperture digest; #1087's O10 witnesses.
+- **N10:** a bounded read's application basis is the authored application-basis selection of the tariff decision, checked once for admission and recovery, with the stale refusal before selection; the provisional whole-input hash is replaced.
+
+**The earlier text of each amended passage**, as it stood on `main` at `ff869244`. The marked lines of the design are counted by this command, run from the repository root:
+
+```sh
+grep -c "Amended on 2026-11-30 by ruling C016" docs/architecture/one-admission-path.md
+```
+
+When this entry was written, it printed 3.
+
+- C003 I2: "an Action batch Tick with no committed candidate is not a commit: the parent and frontier are unchanged. Echo today commits an all-refused Tick; that diverges from the specification's L4."
+- C003 I5: "a terminal result (host refusal or language failure) in a Tick that is not a commit is recorded with the parent and frontier unchanged, attributable to the attempt that decided it, and never reconsidered; its encoding is left to the implementing task and G7."
+- C003 I6: "the rule applies to every Action batch Tick on a head, fixed operations included, because one batch can mix kinds."
+- C003, "Mixed kinds on one head": "The no-commit rule therefore applies to every Action batch Tick on the head, whatever kinds it holds: an Action batch Tick in which no candidate of any kind commits does not advance the parent or the frontier position (I6). `FixedOperation` outcomes, validity under O4 and terminal conflict under C002 are unchanged; only whether a fixed Tick with no committed candidate advances the head changes."
+- C004, "Not ruled here", S4: "S4 relies on ruling C003 (flyingrobots/echo#1041): a Tick in which no candidate commits does not advance the parent or the frontier position. Recording a terminal result without a commit is implemented by flyingrobots/echo#1065."
 
 ## What changed in the Ambyte oracle
 

@@ -236,6 +236,7 @@ fn present(address: NodeKey, delivered: u64) -> RecordedRead {
         atom_type: document(),
         maximum: M,
         dependency: ReadDependency::Present { delivered },
+        site: 1,
     }
 }
 
@@ -264,6 +265,7 @@ fn absent(address: NodeKey) -> RecordedRead {
         atom_type: document(),
         maximum: M,
         dependency: ReadDependency::Absent,
+        site: 1,
     }
 }
 
@@ -676,6 +678,8 @@ fn adapter_charges_nothing_and_refuses_before_delivery() {
             state.state_root(),
         ),
         reads: Vec::new(),
+        requirements: Vec::new(),
+        next_site: 1,
     };
     let limits = crate::edict_pure::EvaluationLimits {
         max_package_bytes: usize::MAX,
@@ -693,4 +697,194 @@ fn adapter_charges_nothing_and_refuses_before_delivery() {
     assert!(matches!(found, Ok(Err(ReadObstruction::AtomTooLarge))));
     assert_eq!(meter.usage(), before);
     assert_eq!(access.reads, [present(first, 0)]);
+}
+
+/// The Ambyte typed address of a read of `node` as `document`: Echo's warp,
+/// node and type identities, 32 bytes each (TA-Values).
+fn ambyte_address(node: NodeKey) -> crate::AmbyteTypedAddress {
+    crate::AmbyteTypedAddress::new(node.warp_id.0, node.local_id.0, document().0)
+}
+
+/// The retained program's sites (spec Appendix A.1, Table 15): the read is
+/// site 1, the comparison site 2, the guard site 3.
+const READ_SITE: u64 = 1;
+const GUARD_SITE: u64 = 3;
+
+/// A charge the observation tests pass through unchanged. It is not a
+/// tariff price: flyingrobots/echo#1053 supplies the charge.
+const PASSED_CHARGE: u64 = 13;
+
+fn read_failure_observation(
+    code: crate::AmbyteFailureCode,
+    read: crate::AmbyteReadDependency,
+) -> crate::AmbyteObservationV1 {
+    crate::AmbyteObservationV1::new(
+        crate::AmbyteOutcome::Failure(crate::AmbyteFailureOccurrence::new(
+            crate::AmbyteInstanceIdentity::top_level(READ_SITE),
+            code,
+        )),
+        [read],
+        PASSED_CHARGE,
+    )
+}
+
+fn observation_of(evaluation: &BoundedReadEvaluation) -> crate::AmbyteObservationV1 {
+    evaluation
+        .observation(PASSED_CHARGE)
+        .expect("a complete evaluation has an observation")
+}
+
+/// flyingrobots/echo#1054: a value's observation is the `Bytes` payload the
+/// program returned, with the one `atom` dependency it read.
+#[test]
+fn value_observation_is_the_payload_and_its_read() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"hello", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        crate::AmbyteObservationV1::new(
+            crate::AmbyteOutcome::Value(crate::AmbyteValue::Bytes(b"hello".to_vec())),
+            [crate::AmbyteReadDependency::Atom(ambyte_address(first))],
+            PASSED_CHARGE,
+        )
+    );
+}
+
+/// An empty value is the empty `Bytes` payload (vector T2's shape).
+#[test]
+fn empty_value_observation_is_empty_bytes() {
+    let state = state(atom(document(), b""), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&evaluation).outcome(),
+        &crate::AmbyteOutcome::Value(crate::AmbyteValue::Bytes(Vec::new()))
+    );
+}
+
+/// Acceptance: a missing read keeps its slot in the reads, as
+/// `atom_absent`, and fails at the read's site with `missing` (vector T3's
+/// shape).
+#[test]
+fn missing_read_keeps_its_slot_in_the_reads() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        read_failure_observation(
+            crate::AmbyteFailureCode::Missing,
+            crate::AmbyteReadDependency::AtomAbsent(ambyte_address(first)),
+        )
+    );
+}
+
+/// Acceptance: a wrong-type read keeps its slot in the reads, as `atom`
+/// (vector T4's shape).
+#[test]
+fn wrong_type_read_keeps_its_slot_in_the_reads() {
+    let state = state(atom(crate::make_type_id("other"), b"hello"), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        read_failure_observation(
+            crate::AmbyteFailureCode::WrongType,
+            crate::AmbyteReadDependency::Atom(ambyte_address(first)),
+        )
+    );
+}
+
+/// A too-large read fails at the read's site with `too_large` (tag `06`),
+/// recording `atom` (vector T5's shape).
+#[test]
+fn too_large_read_observation() {
+    let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
+    let state = state(atom(document(), &long), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        read_failure_observation(
+            crate::AmbyteFailureCode::TooLarge,
+            crate::AmbyteReadDependency::Atom(ambyte_address(first)),
+        )
+    );
+}
+
+/// A failed guard fails at the guard's site with `require`, keeping the
+/// read it made.
+#[test]
+fn failed_guard_observation_is_require_at_the_guard_site() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"other", None));
+    assert_eq!(
+        observation_of(&evaluation),
+        crate::AmbyteObservationV1::new(
+            crate::AmbyteOutcome::Failure(crate::AmbyteFailureOccurrence::new(
+                crate::AmbyteInstanceIdentity::top_level(GUARD_SITE),
+                crate::AmbyteFailureCode::Require,
+            )),
+            [crate::AmbyteReadDependency::Atom(ambyte_address(first))],
+            PASSED_CHARGE,
+        )
+    );
+}
+
+/// Acceptance: Echo's runtime failure tag does not change the encoding. Not
+/// an atom (`echo.atom-required/v1`) and an atom of another type
+/// (`echo.atom-type-mismatch/v1`) encode identically, as vector T4 states.
+#[test]
+fn runtime_tag_does_not_change_the_encoding() {
+    let other_type = state(atom(crate::make_type_id("other"), b"hello"), None);
+    let first = key(&other_type, "first");
+    let by_type = complete(read(&other_type, first, document(), b"", None));
+    let mut not_atom = state(None, None);
+    let child = crate::make_warp_id("observation-child");
+    let child_root = crate::make_node_id("child-root");
+    let mut store = crate::GraphStore::new(child);
+    store.insert_node(
+        child_root,
+        NodeRecord {
+            ty: crate::make_type_id("node"),
+        },
+    );
+    let warp_state = not_atom.warp_state_mut();
+    warp_state.upsert_instance(
+        crate::WarpInstance {
+            warp_id: child,
+            root_node: child_root,
+            parent: Some(AttachmentKey::node_alpha(first)),
+        },
+        store,
+    );
+    warp_state
+        .store_mut(&first.warp_id)
+        .unwrap()
+        .set_node_attachment(first.local_id, Some(AttachmentValue::Descend(child)));
+    let by_kind = complete(read(&not_atom, first, document(), b"", None));
+    assert_eq!(
+        observation_of(&by_type).encode(),
+        observation_of(&by_kind).encode()
+    );
+}
+
+/// Acceptance: the authored coordinate is host evidence, outside the
+/// encoding and the digest.
+#[test]
+fn authored_coordinate_does_not_change_the_encoding() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    let mut renamed = evaluation.clone();
+    renamed.outcome = BoundedReadOutcome::Failed(ReadFailure::Missing {
+        coordinate: "another.coordinate".to_owned(),
+    });
+    assert_ne!(renamed.outcome, evaluation.outcome);
+    assert_eq!(
+        observation_of(&renamed).digest(),
+        observation_of(&evaluation).digest()
+    );
 }

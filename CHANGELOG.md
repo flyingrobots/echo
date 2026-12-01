@@ -7,6 +7,17 @@
 
 ### Added
 
+- Echo encodes a bounded read's Ambyte observation (#1054):
+  `AmbyteObservationV1` (outcome, empty proposal, reads, charge) with
+  encoding version 1 of the typed-atom profile (`FF`, `u64(1)`, then the
+  specification's Appendix A layout) and its SHA-256 digest, written from the
+  specification and checked byte for byte against its five typed-atom vectors
+  (Appendix A.1, Table 15). The bounded-read evaluator maps a complete run to
+  it: the `Bytes` value, or one failure (`missing`, `wrong_type`,
+  `too_large`, `require`) at its plan site, and each read as `atom` or
+  `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
+  host evidence outside the encoding. The charge is still supplied by the
+  caller (#1053).
 - The bounded-read kind has an evaluator behind the common evaluator protocol
   (#1046). It runs the read core the standalone evaluator runs, under the
   kind's one meter, over the frozen parent and the invocation's accepted read

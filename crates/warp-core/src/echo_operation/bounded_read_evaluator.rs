@@ -37,11 +37,17 @@ use super::{
     EchoOperationBoundedReadProgramV1,
 };
 use crate::edict_pure::evaluate::Meter;
+use crate::edict_pure::model::Predicate;
 use crate::edict_pure::{EvaluationError, EvaluationLimits};
 use crate::edict_read::{
     self, Material, NodeAtomAccess, Outgoing, ReadBasis, ReadError, ReadLimits, ReadObstruction,
 };
+use crate::{
+    AmbyteFailureCode, AmbyteFailureOccurrence, AmbyteInstanceIdentity, AmbyteObservationV1,
+    AmbyteOutcome, AmbyteReadDependency, AmbyteTypedAddress, AmbyteValue,
+};
 use crate::{NodeKey, OutgoingEdgeRange, TypeId, WorldlineState};
+use echo_edict_canonical::{decode_canonical_cbor_v1, CanonicalValueV1};
 
 /// Where an admitted evaluation reads atoms. Production reads the frozen
 /// parent; a test can substitute a port that misbehaves.
@@ -93,6 +99,33 @@ pub(crate) struct RecordedRead {
     pub(crate) maximum: u64,
     /// What the read found.
     pub(crate) dependency: ReadDependency,
+    /// The read's Ambyte plan site (see [`RecordingAccess::next_site`]).
+    pub(crate) site: u64,
+}
+
+/// One requirement that fired, recorded at the accessor in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedRequirement {
+    /// The Ambyte plan site of the guard; its comparison is the site before.
+    pub(crate) guard_site: u64,
+    /// Whether the predicate is one comparison, the only requirement shape
+    /// with an Ambyte translation (one `cmp`, then one `require`).
+    pub(crate) one_comparison: bool,
+    /// Whether the requirement held.
+    pub(crate) held: bool,
+}
+
+/// Why a complete evaluation has no Ambyte observation. Each is an Echo
+/// invariant failure (installation admits only programs that have one), never
+/// a language result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObservationUnavailable {
+    /// The program's output is not a canonical `Bytes` value.
+    OutputNotBytes,
+    /// A requirement's predicate is not one comparison.
+    RequirementNotOneComparison,
+    /// A failure with no recorded event that failed.
+    NoFailingEvent,
 }
 
 /// A language failure of a bounded read (C006 Table 31), with the authored
@@ -127,6 +160,8 @@ pub(crate) struct BoundedReadEvaluation {
     pub(crate) proposal: Vec<()>,
     /// Every logical read, in order, at its actual typed address.
     pub(crate) reads: Vec<RecordedRead>,
+    /// Every requirement that fired, in order.
+    pub(crate) requirements: Vec<RecordedRequirement>,
     /// Echo's internal counters after a delivered value; `None` after a
     /// language failure, whose run stops with an error. Operational, never
     /// the semantic charge.
@@ -144,6 +179,60 @@ pub(crate) struct InternalCounters {
 }
 
 impl BoundedReadEvaluation {
+    /// The Ambyte observation of this complete run with semantic charge
+    /// `charge` (spec Section 4.1 with TA-Obs). The authored coordinate and
+    /// Echo's runtime failure tag are host evidence and do not enter it.
+    pub(crate) fn observation(
+        &self,
+        charge: u64,
+    ) -> Result<AmbyteObservationV1, ObservationUnavailable> {
+        if self.requirements.iter().any(|r| !r.one_comparison) {
+            return Err(ObservationUnavailable::RequirementNotOneComparison);
+        }
+        let outcome = match &self.outcome {
+            BoundedReadOutcome::Value(output) => match decode_canonical_cbor_v1(output) {
+                Ok(CanonicalValueV1::Bytes(bytes)) => {
+                    AmbyteOutcome::Value(AmbyteValue::Bytes(bytes))
+                }
+                _ => return Err(ObservationUnavailable::OutputNotBytes),
+            },
+            BoundedReadOutcome::Failed(failure) => {
+                // The run stops at its first failure, so the failing event is
+                // the last one of its kind that was recorded.
+                let read_site = self.reads.last().map(|read| read.site);
+                let (site, code) = match failure {
+                    ReadFailure::Missing { .. } => (read_site, AmbyteFailureCode::Missing),
+                    ReadFailure::WrongType { .. } => (read_site, AmbyteFailureCode::WrongType),
+                    ReadFailure::TooLarge { .. } => (read_site, AmbyteFailureCode::TooLarge),
+                    ReadFailure::Guard { .. } => (
+                        self.requirements
+                            .last()
+                            .filter(|r| !r.held)
+                            .map(|r| r.guard_site),
+                        AmbyteFailureCode::Require,
+                    ),
+                };
+                let site = site.ok_or(ObservationUnavailable::NoFailingEvent)?;
+                AmbyteOutcome::Failure(AmbyteFailureOccurrence::new(
+                    AmbyteInstanceIdentity::top_level(site),
+                    code,
+                ))
+            }
+        };
+        let reads = self.reads.iter().map(|read| {
+            let address = AmbyteTypedAddress::new(
+                read.address.warp_id.0,
+                read.address.local_id.0,
+                read.atom_type.0,
+            );
+            match read.dependency {
+                ReadDependency::Absent => AmbyteReadDependency::AtomAbsent(address),
+                ReadDependency::Present { .. } => AmbyteReadDependency::Atom(address),
+            }
+        });
+        Ok(AmbyteObservationV1::new(outcome, reads, charge))
+    }
+
     /// The read contribution to a charge, priced by the caller's lookup fee
     /// `a` and per-byte price `b`: `a + b*n` per read, `n = 0` when nothing
     /// was delivered. Not a whole-plan charge and not a tariff: the caller
@@ -228,6 +317,21 @@ struct RecordingAccess<'a, S: AtomStore + ?Sized> {
     aperture: &'a [NodeKey],
     basis: ReadBasis,
     reads: Vec<RecordedRead>,
+    requirements: Vec<RecordedRequirement>,
+    /// The next Ambyte plan site. Sites are numbered in execution order, as
+    /// the specification numbers the retained program (Appendix A.1, Table
+    /// 15: read 1, comparison 2, guard 3): a read takes one site, a
+    /// requirement two. The program is straight-line, so firing order is
+    /// execution order. Starts at 1.
+    next_site: u64,
+}
+
+impl<S: AtomStore + ?Sized> RecordingAccess<'_, S> {
+    fn take_sites(&mut self, count: u64) -> u64 {
+        let first = self.next_site;
+        self.next_site = first.saturating_add(count);
+        first
+    }
 }
 
 impl<S: AtomStore + ?Sized> NodeAtomAccess for RecordingAccess<'_, S> {
@@ -264,17 +368,28 @@ impl<S: AtomStore + ?Sized> NodeAtomAccess for RecordingAccess<'_, S> {
                 ReadDependency::Present { delivered }
             }
         };
+        let site = self.take_sites(1);
         self.reads.push(RecordedRead {
             address: node,
             atom_type: expected,
             maximum: max_bytes,
             dependency,
+            site,
         });
         Ok(found)
     }
 
     fn scan_ceiling(&self) -> u64 {
         0
+    }
+
+    fn requirement(&mut self, predicate: &Predicate, held: bool) {
+        let comparison_site = self.take_sites(2);
+        self.requirements.push(RecordedRequirement {
+            guard_site: comparison_site.saturating_add(1),
+            one_comparison: matches!(predicate, Predicate::Compare { .. }),
+            held,
+        });
     }
 
     // Installation refuses a package that declares graph reads (C006), so an
@@ -378,6 +493,8 @@ impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
                 basis.state_root(),
             ),
             reads: Vec::new(),
+            requirements: Vec::new(),
+            next_site: 1,
         };
         let result = edict_read::evaluate_with_access(
             self.program.package_bytes(),
@@ -387,12 +504,14 @@ impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
             &mut access,
         );
         let reads = access.reads;
+        let requirements = access.requirements;
         let complete = |outcome, internal| {
             EvaluationVerdict::Complete(CompletedEvaluation {
                 result: ProgramResult::BoundedRead(BoundedReadEvaluation {
                     outcome,
                     proposal: Vec::new(),
                     reads,
+                    requirements,
                     internal,
                 }),
             })

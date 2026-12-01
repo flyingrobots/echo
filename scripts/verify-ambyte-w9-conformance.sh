@@ -21,6 +21,8 @@ readonly MANIFEST="$ROOT/tests/ambyte-w9-conformance/Cargo.toml"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/ambyte-w9-conformance}"
 readonly TEST=w9_typed_read_conformance
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+# Mutation mode belongs to scripts/ambyte-w9-low-u-mutation.sh alone.
+unset W9_LOW_U_MUTATION
 
 cargo +1.96.0 fmt --manifest-path "$MANIFEST" --all -- --check
 cargo +1.96.0 clippy --manifest-path "$MANIFEST" --locked --all-targets -- -D warnings

@@ -1298,9 +1298,16 @@ fn low_u_violation() -> Part {
     assert!(obs.reads().is_empty(), "a violation has no reads");
     assert!(obs.proposal().is_empty(), "a violation has no proposal");
     let (_, _, calculated) = calculated_bound()?;
-    if calculated.units != U {
-        return low_u_mutation_run(&stored, calculated.units);
+    // The mode is set only by `scripts/ambyte-w9-low-u-mutation.sh`. In that
+    // mode the test must PROVE the mutation's effect; with the guard's price
+    // intact it fails, so the mutation job cannot pass on the ordinary path.
+    if std::env::var_os("W9_LOW_U_MUTATION").is_some() {
+        return low_u_mutation_run(&stored, obs.outcome(), calculated.units);
     }
+    assert_eq!(
+        calculated.units, U,
+        "the ordinary run uses the specified calculation"
+    );
     let refusal = echo_drive_package(
         package_with_bound(U_LOW),
         &stored,
@@ -1324,32 +1331,48 @@ fn low_u_violation() -> Part {
     Ok(())
 }
 
-/// The mutation run's half (#1085 option 3), reached only when the shared
-/// bound calculation is the mutated one: the package is rebuilt consistently
-/// from that calculation, and the real runtime detects the under-bound.
-fn low_u_mutation_run(stored: &Stored, calculated: u64) -> Part {
+/// The mutation run's half (#1085 option 3), run only in mutation mode. It
+/// proves the effect, not merely that the source changed: (a) the shared
+/// calculation gives `M + 7`; (b) the package rebuilt from it INSTALLS; (c)
+/// `tick_once` produces `Violated(ChargeExceedsBound { M + 8, M + 7 })`, with
+/// the fields of the oracle's violation for the same plan.
+fn low_u_mutation_run(stored: &Stored, oracle: &Outcome, calculated: u64) -> Part {
     assert_eq!(
-        calculated, U_LOW,
-        "the mutated calculation drops exactly the guard's price"
+        calculated,
+        M + 7,
+        "(a) mutation mode, but the calculation is not the mutated M + 7: the guard's price is intact"
     );
-    let package = package_with_bound(calculated);
+    let Outcome::Violation(Violation::ChargeExceedsBound { charge, bound }) = oracle else {
+        panic!("the oracle's violation: {oracle:?}")
+    };
+    assert_eq!((*charge, *bound), (M + 8, M + 7), "the oracle's fields");
     let input = Input {
         budget: calculated,
         ..Input::new(b"hello")
     };
-    let reached = echo_drive_package(package, stored, &input, &memory_wal())?;
+    let reached = match echo_drive_package(
+        package_with_bound(calculated),
+        stored,
+        &input,
+        &memory_wal(),
+    ) {
+        Err(stop) if matches!(stop.at, Step::EchoPackageAdmission | Step::EchoInstallation) => {
+            panic!("(b) the rewritten package must install: {stop}")
+        }
+        other => other?,
+    };
     let EchoOperationActionOutcomeV1::Violated(result) = &reached.outcome else {
         return Err(refused(Step::EchoOutcome)(&reached.outcome));
     };
-    // The completed charge and the admitted (mutated) bound, equal to the
-    // oracle's for the same plan; violation digests are not compared (4.3).
+    // Echo's completed charge and admitted bound, equal to the oracle's;
+    // violation digests are not compared (4.3).
     assert_eq!(
         result.violation(),
         &EchoOperationViolationV1::ChargeExceedsBound {
-            charge: C_AT_M,
-            bound: U_LOW
+            charge: *charge,
+            bound: *bound
         },
-        "Echo's violation equals the oracle's"
+        "(c) Echo's violation equals the oracle's"
     );
     assert!(
         reached
@@ -1458,19 +1481,22 @@ fn stale_basis_refused() -> Part {
         return Err(refused(Step::EchoOutcome)(result.arm()));
     };
     // In a unit with a committing peer the stale record is published under
-    // that unit's commit decision coordinate (a lone stale read has an
-    // `Attempt` coordinate); either way it has no observation and no
-    // evaluation (the arm carries none).
-    assert!(
-        matches!(
-            result.coordinate(),
-            Some(
-                EchoOperationActionCoordinateV1::Commit(_)
-                    | EchoOperationActionCoordinateV1::Attempt(_)
-            )
-        ),
-        "a stale read is located by its unit: {:?}",
-        result.coordinate()
+    // that unit's commit decision coordinate (a lone stale read would carry
+    // an `Attempt` coordinate): the commit the fresh peer made.
+    let Some(EchoOperationActionOutcomeV1::Committed(fresh_receipt)) = &fresh_outcome else {
+        return Err(refused(Step::EchoOutcome)(&fresh_outcome));
+    };
+    let Some(EchoOperationActionCoordinateV1::Commit(stale_coordinate)) = result.coordinate()
+    else {
+        panic!(
+            "a stale read in a committing unit carries the Commit coordinate: {:?}",
+            result.coordinate()
+        )
+    };
+    assert_eq!(
+        stale_coordinate.commit_id(),
+        fresh_receipt.commit_id(),
+        "the stale record carries the fresh peer's commit"
     );
     assert!(
         host.echo_operation_bounded_read_observation_v1(&submission)

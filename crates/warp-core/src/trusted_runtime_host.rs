@@ -5001,7 +5001,6 @@ fn validate_recovered_echo_operation_parent_states(
                     },
                 )?;
                 let (invocation_bytes, invocation) = &action_invocations[index];
-                action_scopes.insert(*submission_id, invocation.scope);
                 let installed = installations.get(&invocation.package_id).ok_or(
                     TrustedRuntimeWalError::EchoOperationExecutionMismatch {
                         detail: "Action outcome has no recovered installation",
@@ -5031,6 +5030,16 @@ fn validate_recovered_echo_operation_parent_states(
                         detail: "Action outcome names an unavailable recovery worldline",
                     },
                 )?;
+                // The scope live settlement derived, from the retained
+                // invocation and the deciding head's worldline root (C006).
+                action_scopes.insert(
+                    *submission_id,
+                    invocation
+                        .scope(parent_frontier.state().root().warp_id)
+                        .ok_or(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "Action outcome invocation has no scope",
+                        })?,
+                );
                 let parent_state = recovered_worldline_state_at(
                     &mut recovered_states,
                     recovered_provenance,
@@ -6100,7 +6109,12 @@ fn validate_recovered_echo_operation_action_outcomes(
                 .get(index)
                 .ok_or(TrustedRuntimeWalError::SchedulerTickBatchMismatch)?;
             let blockers = tick_receipt.blocked_by(index);
-            if tick_entry.scope != invocation.scope
+            // This log-only check has no worldline state, so it cannot know
+            // a bounded read's root warp `R`: it checks the scope the shared
+            // derivation gives on the recorded warp, which binds `NodeId(I)`
+            // to the retained invocation. Parent-state reconstruction checks
+            // `R` against the deciding head's worldline (C006).
+            if invocation.scope(tick_entry.scope.warp_id) != Some(tick_entry.scope)
                 || tick_entry.scope_hash
                     != crate::scope_hash(&tick_entry.rule_id, &tick_entry.scope)
             {

@@ -19,7 +19,7 @@
   its typed address, present or absent. A read outside the aperture stops
   before the read; an adapter delivering more than `M` bytes is a violation;
   an operational limit reached mid-run voids the attempt. It reports no
-  semantic charge, and preparation does not dispatch it yet (#1047).
+  semantic charge.
 - The invocation decoder accepts the ten-field
   `compiler-produced-bounded-read/v1` invocation (#1074; rulings C005 and
   C006): the seven common fields plus `application_input_bytes`,

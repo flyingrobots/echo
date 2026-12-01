@@ -513,3 +513,96 @@ fn read_without_capability_is_a_violation_at_preparation() {
         other => panic!("expected a violation, got {other:?}"),
     }
 }
+
+/// The public frontier test's refusal is the bounded-read admission guard,
+/// not the anchorless-Action fallback, which refuses with the same kind.
+/// The detail is the discriminator; the public host keeps only the kind.
+#[test]
+fn action_admission_frontier_is_the_bounded_read_refusal() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    let error = admit_action_invocation_v1(
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("admission refuses the kind");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable
+    );
+    assert_eq!(
+        error.detail,
+        "bounded-read invocation admission is not implemented"
+    );
+}
+
+/// C006, with the evidence WAL recovery inspects: the shared derivation
+/// gives the scope live settlement used, from the retained canonical bytes
+/// and the worldline's root warp.
+#[test]
+fn recovery_derives_the_live_scope() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    let evidence = inspect_action_invocation_v1(&read.canonical_invocation_bytes)
+        .expect("a bounded read's retained invocation is inspectable");
+    let root = state.root().warp_id;
+    assert_eq!(evidence.scope(root), read.settlement_scope(root));
+    assert_eq!(evidence.scope(root), Some(synthetic_scope(&state, &read)));
+    // Another worldline root gives another scope, so an altered head whose
+    // worldline has another root is refused.
+    let other = crate::make_warp_id("other-root");
+    assert_ne!(evidence.scope(other), evidence.scope(root));
+    // An altered invocation has another identity, so another scope.
+    let altered = admitted_on(
+        &installed,
+        basis(&state),
+        input(key(&state, "first"), document(), b"other"),
+        vec![key(&state, "first")],
+    );
+    let altered = inspect_action_invocation_v1(&altered.canonical_invocation_bytes).unwrap();
+    assert_ne!(altered.scope(root), evidence.scope(root));
+}
+
+/// C006: the synthetic scope may equal a real node's key; it is never
+/// dereferenced, and it enters no footprint, so it cannot make two reads
+/// or a read and a writer conflict (C014 K6).
+#[test]
+fn synthetic_scope_is_not_dereferenced() {
+    let installed = installed();
+    let plain = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &plain, basis(&plain));
+    let scope = synthetic_scope(&plain, &read);
+    // A state where a real node has exactly the synthetic scope's key.
+    let mut store = crate::GraphStore::default();
+    for (id, value) in [
+        (crate::make_node_id("first"), atom(document(), b"hello")),
+        (scope.local_id, None),
+    ] {
+        store.insert_node(
+            id,
+            NodeRecord {
+                ty: crate::make_type_id("node"),
+            },
+        );
+        store.set_node_attachment(id, value);
+    }
+    let colliding = WorldlineState::from_root_store(store, crate::make_node_id("first")).unwrap();
+    assert_eq!(colliding.root().warp_id, scope.warp_id);
+    assert!(colliding
+        .store(&scope.warp_id)
+        .and_then(|store| store.node(&scope.local_id))
+        .is_some());
+    let EchoOperationPreparationV1::Prepared(prepared) =
+        prepare(&installed, &read, &colliding, basis(&plain))
+    else {
+        panic!("the read prepares beside a colliding node");
+    };
+    assert_eq!(prepared.scope, scope);
+    assert_eq!(*prepared.actual_footprint(), Footprint::default());
+    let evaluation = prepared.bounded_read_evaluation().unwrap();
+    assert!(evaluation.reads.iter().all(|read| read.address != scope));
+}

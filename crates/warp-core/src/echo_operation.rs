@@ -29,7 +29,10 @@ use echo_edict_canonical::{
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+mod admitted_evaluator;
 mod bounded_read;
+#[cfg(test)]
+mod fixed_characterization_tests;
 mod observed;
 pub use bounded_read::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
@@ -1512,38 +1515,42 @@ impl EchoOperationApplicationResultProjectionV1 {
         }
     }
 
+    /// Evaluates the projection on the invocation's application input. A
+    /// refusal names its cause (C007 Table 39, P1 to P8).
     fn evaluate(
         &self,
         canonical_application_input_bytes: &[u8],
-    ) -> Result<EchoOperationApplicationResultV1, EchoOperationArtifactErrorV1> {
-        let application_input =
-            decode_canonical_cbor_v1(canonical_application_input_bytes).map_err(canonical_error)?;
-        if encode_canonical_cbor_v1(&application_input).map_err(canonical_error)?
+    ) -> Result<EchoOperationApplicationResultV1, admitted_evaluator::ProjectionCause> {
+        use admitted_evaluator::ProjectionCause as Cause;
+        let application_input = decode_canonical_cbor_v1(canonical_application_input_bytes)
+            .map_err(|_| Cause::InputNotCanonical)?;
+        if encode_canonical_cbor_v1(&application_input).map_err(|_| Cause::InputNotCanonical)?
             != canonical_application_input_bytes
         {
-            return Err(artifact_error(
-                EchoOperationArtifactErrorKindV1::NonCanonical,
-                "application input did not reproduce the exact invocation bytes",
-            ));
+            return Err(Cause::InputNotCanonical);
         }
-        let max_output_bytes = usize::try_from(self.max_output_bytes)
-            .map_err(|_| invalid_structure("application result bound is not representable"))?;
+        let max_output_bytes =
+            usize::try_from(self.max_output_bytes).map_err(|_| Cause::BoundUnrepresentable)?;
         self.runtime_expression
-            .encoded_len_with_limit(&application_input, max_output_bytes)?;
-        let result = self.runtime_expression.evaluate(&application_input)?;
-        let canonical_result_bytes = encode_canonical_cbor_v1(&result).map_err(canonical_error)?;
+            .encoded_len_with_limit(&application_input, max_output_bytes)
+            .map_err(|_| Cause::OutputRefused)?;
+        let result = self
+            .runtime_expression
+            .evaluate(&application_input)
+            .map_err(|_| Cause::ExpressionFailed)?;
+        let canonical_result_bytes =
+            encode_canonical_cbor_v1(&result).map_err(|_| Cause::ResultNotCanonical)?;
         let result_len = u64::try_from(canonical_result_bytes.len())
-            .map_err(|_| invalid_structure("application result length is not representable"))?;
+            .map_err(|_| Cause::LengthUnrepresentable)?;
         if result_len > self.max_output_bytes {
-            return Err(invalid_structure(
-                "application result exceeds the compiler-declared output bound",
-            ));
+            return Err(Cause::ResultExceedsBound);
         }
         EchoOperationApplicationResultV1::new(
             self.artifact_identity,
             self.output_type.clone(),
             canonical_result_bytes,
         )
+        .map_err(|_| Cause::ResultInvalid)
     }
 }
 
@@ -5725,6 +5732,36 @@ pub(crate) fn prepare_operation_v1(
     evaluation_authority: &EchoOperationEvaluationAuthorityV1,
     origin_corroborated: bool,
 ) -> EchoOperationPreparationV1 {
+    prepare_operation_through_v1(
+        installed,
+        admitted,
+        current_basis,
+        state,
+        policy_id,
+        evaluation_authority,
+        origin_corroborated,
+        &mut admitted_evaluator::ProductionCall,
+    )
+}
+
+/// Preparation with its evaluation step supplied: the installation, authority
+/// and basis checks, then the evaluation step on the program kind's
+/// evaluator. `prepare_operation_v1` supplies `ProductionCall`; a test may
+/// wrap the evaluator it is handed and delegate to `ProductionCall`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preparation inputs plus the evaluator call"
+)]
+pub(crate) fn prepare_operation_through_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: AdmittedEchoOperationInvocation,
+    current_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    evaluation_authority: &EchoOperationEvaluationAuthorityV1,
+    origin_corroborated: bool,
+    call: &mut impl admitted_evaluator::EvaluationCall,
+) -> EchoOperationPreparationV1 {
     let package_id = admitted.invocation.package_id;
     let invocation_id = admitted.invocation_id;
     let obstruction = |kind| {
@@ -5770,256 +5807,74 @@ pub(crate) fn prepare_operation_v1(
         return obstruction(EchoOperationObstructionKindV1::BasisChanged);
     }
 
-    let (required_node_type, required_attachment_type, max_replacement_bytes, mode) =
-        match (&installed.program, admitted.invocation.kind) {
-            (
-                EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet {
-                    required_node_type,
-                    required_attachment_type,
-                    max_replacement_bytes,
-                },
-                EchoOperationInvocationKind::AnchoredNodeAttachmentCompareAndSet {
-                    expected_value_digest,
-                },
-            ) => (
-                *required_node_type,
-                *required_attachment_type,
-                *max_replacement_bytes,
-                AnchoredNodeOperationModeV1::CompareAndSet {
-                    expected_value_digest,
-                },
-            ),
-            (
-                EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent {
-                    required_node_type,
-                    required_attachment_type,
-                    max_replacement_bytes,
-                },
-                EchoOperationInvocationKind::AnchoredNodeAttachmentCreateIfAbsent,
-            ) => (
-                *required_node_type,
-                *required_attachment_type,
-                *max_replacement_bytes,
-                AnchoredNodeOperationModeV1::CreateIfAbsent,
-            ),
-            _ => return obstruction(EchoOperationObstructionKindV1::OperationUnavailable),
-        };
-    let Ok(replacement_len) = u64::try_from(admitted.invocation.replacement_bytes.len()) else {
-        return obstruction(EchoOperationObstructionKindV1::ReplacementTooLarge);
-    };
-    if replacement_len > max_replacement_bytes {
-        return obstruction(EchoOperationObstructionKindV1::ReplacementTooLarge);
-    }
-    let Some(node) = admitted.invocation.node else {
-        return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
-    };
-    let mut actual_footprint = Footprint::default();
-    let mut budget_meter = EchoOperationBudgetMeterV1::new(admitted.invocation.delegated_budget);
-    if let Some(observation) = &admitted.invocation.observation {
-        if let Err(kind) = observation.validate_at_execution(
-            state,
-            current_basis,
-            &mut actual_footprint,
-            &mut budget_meter,
-        ) {
-            return obstruction(kind);
-        }
-    }
-    let observed_footprint = actual_footprint.clone();
-    let descent_stack =
-        match operation_descent_stack_with_portal_reads(state, node.warp_id, |portal| {
-            if !budget_meter.charge(1, 32, 0) {
-                return false;
-            }
-            actual_footprint.a_read.insert(portal);
-            true
-        }) {
-            Ok(descent_stack) => descent_stack,
-            Err(kind) => return obstruction(kind),
-        };
-    let Some(store) = state.store(&node.warp_id) else {
-        return obstruction(EchoOperationObstructionKindV1::NodeMissing);
-    };
-    let mut declared_footprint = match mode {
-        AnchoredNodeOperationModeV1::CompareAndSet { .. } => {
-            anchored_node_compare_and_set_footprint(node, &descent_stack)
-        }
-        AnchoredNodeOperationModeV1::CreateIfAbsent => {
-            anchored_node_create_if_absent_footprint(node, &descent_stack)
-        }
-    };
-    declared_footprint.union_assign(&observed_footprint);
-    if !budget_meter.charge(1, 32, 0) {
-        return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-    }
-    record_node_read(&mut actual_footprint, node);
-    let slot = AttachmentKey::node_alpha(node);
-    let (out_slots, write_ops) = match mode {
-        AnchoredNodeOperationModeV1::CreateIfAbsent => {
-            if store.node(&node.local_id).is_some() {
-                return obstruction(EchoOperationObstructionKindV1::PreconditionMismatch);
-            }
-            if !budget_meter.charge(1, 32, 0) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            actual_footprint.a_read.insert(slot);
-            if store.node_attachment(&node.local_id).is_some() {
-                return obstruction(EchoOperationObstructionKindV1::PreconditionMismatch);
-            }
-            let Some(write_bytes) = 64_u64.checked_add(replacement_len) else {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            };
-            if !budget_meter.charge(1, 0, write_bytes) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            actual_footprint.n_write.insert(node);
-            actual_footprint.a_write.insert(slot);
-            (
-                vec![SlotId::Node(node), SlotId::Attachment(slot)],
-                vec![
-                    WarpOp::UpsertNode {
-                        node,
-                        record: NodeRecord {
-                            ty: required_node_type,
-                        },
-                    },
-                    WarpOp::SetAttachment {
-                        key: slot,
-                        value: Some(AttachmentValue::Atom(AtomPayload::new(
-                            required_attachment_type,
-                            Bytes::from(admitted.invocation.replacement_bytes.clone()),
-                        ))),
-                    },
-                ],
-            )
-        }
-        AnchoredNodeOperationModeV1::CompareAndSet {
-            expected_value_digest,
-        } => {
-            let Some(record) = store.node(&node.local_id) else {
-                return obstruction(EchoOperationObstructionKindV1::NodeMissing);
-            };
-            if record.ty != required_node_type {
-                return obstruction(EchoOperationObstructionKindV1::NodeTypeMismatch);
-            }
-            if !budget_meter.charge(1, 32, 0) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            actual_footprint.a_read.insert(slot);
-            let Some(attachment) = store.node_attachment(&node.local_id) else {
-                return obstruction(EchoOperationObstructionKindV1::AttachmentMissing);
-            };
-            let AttachmentValue::Atom(atom) = attachment else {
-                return obstruction(EchoOperationObstructionKindV1::AttachmentNotAtom);
-            };
-            if atom.type_id != required_attachment_type {
-                return obstruction(EchoOperationObstructionKindV1::AttachmentTypeMismatch);
-            }
-            let Ok(current_value_len) = u64::try_from(atom.bytes.len()) else {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            };
-            if !budget_meter.charge(1, current_value_len, 0) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            if echo_operation_atom_value_digest_v1(atom.type_id, &atom.bytes)
-                != expected_value_digest
-            {
-                return obstruction(EchoOperationObstructionKindV1::PreconditionMismatch);
-            }
-            let Some(write_bytes) = 32_u64.checked_add(replacement_len) else {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            };
-            if !budget_meter.charge(1, 0, write_bytes) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            actual_footprint.a_write.insert(slot);
-            (
-                vec![SlotId::Attachment(slot)],
-                vec![WarpOp::SetAttachment {
-                    key: slot,
-                    value: Some(AttachmentValue::Atom(AtomPayload::new(
-                        required_attachment_type,
-                        Bytes::from(admitted.invocation.replacement_bytes.clone()),
-                    ))),
-                }],
-            )
-        }
-    };
-    let consumed_budget = budget_meter.consumed();
-    if actual_footprint != declared_footprint {
-        return obstruction(EchoOperationObstructionKindV1::FootprintViolation);
-    }
-    let mut in_slots = vec![SlotId::Node(node), SlotId::Attachment(slot)];
-    in_slots.extend(descent_stack.iter().copied().map(SlotId::Attachment));
-    in_slots.extend(observed_footprint.n_read.iter().copied().map(SlotId::Node));
-    in_slots.extend(
-        observed_footprint
-            .a_read
-            .iter()
-            .copied()
-            .map(SlotId::Attachment),
-    );
-    let patch = WarpTickPatchV1::new(
+    let parent = admitted_evaluator::FrozenParent {
+        state,
+        basis: current_basis,
         policy_id,
-        installed.installed_operation_id.as_hash(),
-        TickCommitStatus::Committed,
-        in_slots,
-        out_slots,
-        write_ops,
-    );
-    let declared_footprint_digest = footprint_digest(&declared_footprint);
-    let actual_footprint_digest = footprint_digest(&actual_footprint);
-    let replacement_value_digest = echo_operation_atom_value_digest_v1(
-        required_attachment_type,
-        &admitted.invocation.replacement_bytes,
-    );
-    let application_result = match (
-        installed.application_result_projection.as_deref(),
-        admitted.invocation.application_input_bytes.as_deref(),
-    ) {
-        (Some(projection), Some(application_input_bytes)) => {
-            match projection.evaluate(application_input_bytes) {
-                Ok(result) => Some(result),
-                Err(_) => {
-                    return obstruction(EchoOperationObstructionKindV1::ResultProjectionInvalid)
-                }
-            }
-        }
-        (None, None) => None,
-        _ => return obstruction(EchoOperationObstructionKindV1::ResultProjectionInvalid),
     };
-    let result_id = operation_result_id(
-        installed,
-        node,
-        mode,
-        replacement_value_digest,
-        patch.digest(),
-        application_result.as_ref(),
-    );
-    let private_evaluation_id = private_evaluation_id_from_parts(
-        installed.installed_operation_id,
-        installed.program_id,
-        admitted.admission_id,
-        admitted.invocation_id,
-        // The origin basis, as everywhere in the preparation (#837). The
-        // receipt binds the parent it committed onto separately.
-        admitted.invocation.evaluation_basis.identity(),
+    let compare_and_set;
+    let create_if_absent;
+    let evaluator: &dyn admitted_evaluator::AdmittedEvaluator = match &installed.program {
+        EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet {
+            required_node_type,
+            required_attachment_type,
+            max_replacement_bytes,
+        } => {
+            compare_and_set = admitted_evaluator::CompareAndSetEvaluator::new(
+                installed,
+                *required_node_type,
+                *required_attachment_type,
+                *max_replacement_bytes,
+            );
+            &compare_and_set
+        }
+        EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent {
+            required_node_type,
+            required_attachment_type,
+            max_replacement_bytes,
+        } => {
+            create_if_absent = admitted_evaluator::CreateIfAbsentEvaluator::new(
+                installed,
+                *required_node_type,
+                *required_attachment_type,
+                *max_replacement_bytes,
+            );
+            &create_if_absent
+        }
+        // An unsupported preparation route: these kinds have no evaluator.
+        // A program and invocation disagreement (O2) is the fixed
+        // evaluators' own `ProgramInvocationKindMismatch`.
+        EchoOperationProgram::EdictEffect(_) | EchoOperationProgram::BoundedRead(_) => {
+            return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
+        }
+    };
+    let verdict = call.call(evaluator, &admitted, &parent);
+    let prepared = match verdict {
+        Ok(verdict) => match verdict.into_fixed_preparation() {
+            Ok(prepared) => prepared,
+            Err(cause) => return obstruction(cause.kind()),
+        },
+        Err(fault) => match fault {},
+    };
+    let admitted_evaluator::FixedPreparation {
+        scope,
+        declared_footprint,
+        actual_footprint,
         declared_footprint_digest,
         actual_footprint_digest,
         consumed_budget,
-        patch.digest(),
+        patch,
+        application_result,
         result_id,
-        application_result
-            .as_ref()
-            .map(EchoOperationApplicationResultV1::identity),
-    );
-    let preparation_id = preparation_id(private_evaluation_id, patch.digest(), result_id);
+        private_evaluation_id,
+        preparation_id,
+    } = prepared;
     // The Action keeps its origin basis, even when dependency-scoped validity
     // (#837) lets it commit onto a later parent; it is never re-stamped. The
     // receipt records that parent in its Tick fields.
     let origin_basis = admitted.invocation.evaluation_basis;
     EchoOperationPreparationV1::Prepared(Box::new(PreparedEchoOperationV1 {
-        scope: node,
+        scope,
         installed: installed.clone(),
         invocation: admitted.invocation,
         invocation_id,
@@ -8105,49 +7960,55 @@ fn operation_descent_stack_with_portal_reads(
     state: &WorldlineState,
     target_warp: crate::WarpId,
     mut read_portal: impl FnMut(AttachmentKey) -> bool,
-) -> Result<Vec<AttachmentKey>, EchoOperationObstructionKindV1> {
+) -> Result<Vec<AttachmentKey>, admitted_evaluator::DescentFailure> {
+    use admitted_evaluator::DescentFailure;
     let mut current_warp = target_warp;
     let mut visited = BTreeSet::new();
     let mut reversed = Vec::new();
 
     loop {
         if !visited.insert(current_warp) {
-            return Err(EchoOperationObstructionKindV1::FootprintViolation);
+            return Err(DescentFailure::Malformed);
         }
-        let instance = state
-            .warp_state()
-            .instance(&current_warp)
-            .ok_or(EchoOperationObstructionKindV1::FootprintViolation)?;
+        let instance =
+            state
+                .warp_state()
+                .instance(&current_warp)
+                .ok_or(if current_warp == target_warp {
+                    DescentFailure::StartWarpMissing
+                } else {
+                    DescentFailure::AncestorWarpMissing
+                })?;
         let Some(parent) = instance.parent else {
             if current_warp != state.root().warp_id {
-                return Err(EchoOperationObstructionKindV1::FootprintViolation);
+                return Err(DescentFailure::Malformed);
             }
             reversed.reverse();
             return Ok(reversed);
         };
         if !read_portal(parent) {
-            return Err(EchoOperationObstructionKindV1::BudgetExceeded);
+            return Err(DescentFailure::BudgetExhausted);
         }
         let parent_warp = match parent.owner {
             crate::AttachmentOwner::Node(node) => {
                 if state
                     .store(&node.warp_id)
-                    .ok_or(EchoOperationObstructionKindV1::FootprintViolation)?
+                    .ok_or(DescentFailure::Malformed)?
                     .node_attachment(&node.local_id)
                     != Some(&AttachmentValue::Descend(current_warp))
                 {
-                    return Err(EchoOperationObstructionKindV1::FootprintViolation);
+                    return Err(DescentFailure::Malformed);
                 }
                 node.warp_id
             }
             crate::AttachmentOwner::Edge(edge) => {
                 if state
                     .store(&edge.warp_id)
-                    .ok_or(EchoOperationObstructionKindV1::FootprintViolation)?
+                    .ok_or(DescentFailure::Malformed)?
                     .edge_attachment(&edge.local_id)
                     != Some(&AttachmentValue::Descend(current_warp))
                 {
-                    return Err(EchoOperationObstructionKindV1::FootprintViolation);
+                    return Err(DescentFailure::Malformed);
                 }
                 edge.warp_id
             }

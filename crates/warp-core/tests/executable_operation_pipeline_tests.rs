@@ -3049,6 +3049,27 @@ fn scheduler_commits_two_independent_executable_actions_in_one_durable_tick() {
                 retroactive_installation.validate_echo_operation_action_outcomes_for_test(),
                 Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             ));
+            // A coherent record whose entry scope does not derive from the
+            // retained invocation: its scope hash and every digest naming
+            // the tick receipt are recomputed, so only the scope check of
+            // `validate_recovered_echo_operation_action_outcomes` can refuse
+            // it (flyingrobots/echo#1047).
+            let mut rebound = adversarial.clone();
+            rebound.forge_echo_operation_action_scope_for_test(first_submission_id, |scope| scope);
+            rebound
+                .validate_echo_operation_action_outcomes_for_test()
+                .expect("re-forging with the recorded scope keeps the record valid");
+            let mut forged_scope = adversarial.clone();
+            forged_scope.forge_echo_operation_action_scope_for_test(first_submission_id, |scope| {
+                warp_core::NodeKey {
+                    warp_id: scope.warp_id,
+                    local_id: warp_core::make_node_id("not-the-invocation"),
+                }
+            });
+            assert!(matches!(
+                forged_scope.validate_echo_operation_action_outcomes_for_test(),
+                Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+            ));
             let mut forged_composition = adversarial.clone();
             let Some((_, _, EchoOperationActionOutcomeV1::Committed(receipt))) = forged_composition
                 .echo_operation_action_outcomes
@@ -4384,6 +4405,150 @@ fn dormant_head_actions_do_not_consume_runnable_head_admission_capacity() {
         host.echo_operation_action_outcome_v1(&runnable_submission_id),
         Some(EchoOperationActionOutcomeV1::Committed(_))
     ));
+}
+
+/// Two runnable heads on one worldline, each with an Action, in one pass.
+fn two_head_actions(wal: Option<&TempWalDir>) -> (TrustedRuntimeHost, [warp_core::Hash; 2]) {
+    let attachment_type = make_type_id("operation-fixture-atom");
+    let (mut host, first_head, first_node, second_node) = fixture_host_with_bare_node(
+        make_node_id("operation-fixture-sibling-node"),
+        make_type_id("operation-fixture-node"),
+        Some((attachment_type, b"sibling-before")),
+    );
+    let second_head = WriterHeadKey {
+        worldline_id: first_head.worldline_id,
+        head_id: make_head_id("operation-fixture-sibling-writer"),
+    };
+    let mut parts = host.into_parts();
+    parts
+        .runtime_mut()
+        .register_writer_head(WriterHead::with_routing(
+            second_head,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            false,
+        ))
+        .expect("the sibling head registers");
+    host = TrustedRuntimeHost::from_parts(parts);
+    if let Some(wal) = wal {
+        host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal.path()))
+            .expect("the filesystem WAL opens");
+    }
+    let installed = install_fixture_operation(&mut host);
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    let mut submissions = [[0; 32]; 2];
+    for (slot, (head, node, current, replacement)) in [
+        (first_head, first_node, &b"before"[..], &b"first-after"[..]),
+        (
+            second_head,
+            second_node,
+            &b"sibling-before"[..],
+            &b"second-after"[..],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let invocation = action_invocation(&host, &installed, head, node, current, replacement);
+        let envelope = warp_core::echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head },
+            invocation,
+        )
+        .expect("the invocation is one canonical Action");
+        let mut app = host.app();
+        submissions[slot] = if wal.is_some() {
+            app.submit_intent_with_runtime_wal_ack(envelope)
+                .expect("the Action acceptance is durable")
+                .submission_id
+        } else {
+            app.submit_intent(envelope)
+                .expect("the Action is accepted")
+                .submission_id
+        };
+    }
+    (host, submissions)
+}
+
+/// Ruling C004, S1 and Table 17b: heads that share a worldline settle in
+/// sequence in one pass; the second unit is built on the first unit's
+/// successor. A filesystem WAL refuses a pass that would write two Tick
+/// transactions, and the log then holds none.
+#[test]
+fn two_heads_on_one_worldline_settle_in_sequence() {
+    let (mut host, submissions) = two_head_actions(None);
+    host.tick_once().expect("both heads settle in one pass");
+    let receipts = submissions.map(|id| match host.echo_operation_action_outcome_v1(&id) {
+        Some(EchoOperationActionOutcomeV1::Committed(receipt)) => receipt,
+        other => panic!("each Action commits, got {other:?}"),
+    });
+    let (earlier, later) =
+        if receipts[0].worldline_tick_after() < receipts[1].worldline_tick_after() {
+            (&receipts[0], &receipts[1])
+        } else {
+            (&receipts[1], &receipts[0])
+        };
+    assert_eq!(
+        later.worldline_tick_after().as_u64(),
+        earlier.worldline_tick_after().as_u64() + 1,
+        "the second unit is the next Tick of the worldline"
+    );
+    assert_eq!(
+        later.state_root_before(),
+        earlier.state_root_after(),
+        "the second unit's basis is the first unit's successor"
+    );
+    assert_eq!(earlier.commit_global_tick(), later.commit_global_tick());
+    let entry_for = |receipt: &warp_core::EchoOperationReceiptV1| {
+        let tick = warp_core::WorldlineTick::from_raw(receipt.worldline_tick_after().as_u64() - 1);
+        warp_core::ProvenanceStore::entry(
+            host.provenance(),
+            receipt.evaluation_basis().writer_head().worldline_id,
+            tick,
+        )
+        .expect("each commit has its provenance entry")
+    };
+    let (earlier_entry, later_entry) = (entry_for(earlier), entry_for(later));
+    assert_eq!(earlier_entry.expected.commit_hash, earlier.commit_id());
+    assert_eq!(
+        later_entry
+            .parents
+            .iter()
+            .map(|parent| parent.commit_hash)
+            .collect::<Vec<_>>(),
+        [earlier.commit_id()],
+        "the second unit names the first unit's commit as its parent"
+    );
+
+    let wal_dir = TempWalDir::new();
+    let (mut host, _) = two_head_actions(Some(&wal_dir));
+    let error = host
+        .tick_once()
+        .expect_err("a filesystem WAL refuses a pass with two Tick transactions");
+    assert!(
+        matches!(
+            error,
+            TrustedRuntimeHostError::Wal(
+                TrustedRuntimeWalError::FilesystemAtomicBatchUnsupported {
+                    transaction_count: 2,
+                    ..
+                }
+            )
+        ),
+        "{error:?}"
+    );
+    // A fallible read of the log: recovery fails on an unreadable segment
+    // rather than reporting an empty history.
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL stays configured")
+        .recover_read_only()
+        .expect("the log recovers");
+    assert!(
+        recovery.provenance_entries.is_empty()
+            && recovery.echo_operation_action_outcomes.is_empty(),
+        "the log holds no Tick transaction"
+    );
 }
 
 #[cfg(feature = "host_test")]
@@ -8507,3 +8672,7 @@ fn fixed_operation_action_receipt_bytes_match_the_base_commit() {
 
 const RECEIPT_LEN: usize = 2_470;
 const RECEIPT_SHA256: &str = "cf2911fa686efe2a176bc5cf63fd5a84ee7bbad39052cb368c5b080254ac4bb5";
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_reopen.rs"]
+mod bounded_read_reopen;

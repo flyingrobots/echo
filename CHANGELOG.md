@@ -9,6 +9,36 @@
 
 - Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
 
+- Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
+
+- The bounded-read kind has an evaluator behind the common evaluator protocol
+  (#1046). It runs the read core the standalone evaluator runs, under the
+  kind's one meter, over the frozen parent and the invocation's accepted read
+  aperture, and reports the outcome (a value, or `missing`, `wrong_type`,
+  `too_large` or a failed guard), the empty proposal and each logical read at
+  its typed address, present or absent. A read outside the aperture stops
+  before the read; an adapter delivering more than `M` bytes is a violation;
+  an operational limit reached mid-run voids the attempt. It reports no
+  semantic charge.
+- Ruling C015 (#1106), under the owner's delegation after two rounds of
+  counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
+  bounded-read format replacement (#1052) and the compiler's emission: a
+  bounded-read package must carry the bound `U` exactly when its program is
+  inside ruling C008's domain; a program outside it (source functions,
+  folds, lists, several reads) must carry no bound, keep the ten-field
+  envelope, and still build, lower, verify and run in the standalone
+  evaluator and the effect-frame read; installation must refuse it. The
+  lowerer, the verifier, the standalone decoder and installation must each
+  decide membership themselves for a configuration without `graphReads` (a
+  graph-read configuration takes A1's path), in one stated order (rule 4; Table 56e, 19
+  rows, three of them without a fault). A
+  read maximum outside `1..=67,108,864` is invalid, not outside the domain.
+  The compiler's emission at `75f78f51` on `design/ambyte-language` refuses
+  an outside-domain build under a bounded-read configuration without `graphReads`; the compiler
+  that Echo CI and Jim pin (`7dbcbc23`) has no emission of the bound. The
+  compiler change flyingrobots/amblicit#401 omits the bound outside the domain and publishes the contract pack `typed-failures-bound-v1`; its merge commit is what Echo pins, and #1052 adopts that pack alone, with one component promotion. The `/v3`-only catalog root and #1029 land after #1052, conditional on a stage-two pack that carries both that root and the bound arm. Amends C006, C008, C010 and C012; restates two sentences of the
+  owner's amendment A1 without changing its decision. Documentation only;
+  no code changes.
 - The operational requirement `R` of `compiler-produced-bounded-read/v1`
   for the standalone read evaluator (#1080; ruling C006 rule 3) is derived
   in the one-admission-path design, under "Internal limits": every charge
@@ -634,6 +664,17 @@
 
 ### Changed
 
+- One settlement function is the only commit authority for executable-operation
+  Action batches (#1044, gate G2). The settlement module owns module-private
+  commit authorizations; `settle_action_batch_v1` alone authorizes Action
+  batches, and the scheduler and recovery call it. The hidden direct seam
+  `commit_prepared_echo_operation_v1` separately authorizes its single commit
+  until gate G6 removes it, and a unit-test adapter mints in test builds only.
+  Two distinct authorizations, `BatchCommitAuthorization` and
+  `DirectSeamCommitAuthorization`, each accepted only by its own commit, live
+  in the leaf module `settlement/authority.rs`, which, with the direct seam's
+  leaf module, a test pins whole. Receipts and
+  outcomes are unchanged.
 - Fixed operations run behind one common evaluator (#1043, gate G2 of
   `docs/architecture/one-admission-path.md`). Preparation dispatches
   compare-and-set and create-if-absent through the crate-private

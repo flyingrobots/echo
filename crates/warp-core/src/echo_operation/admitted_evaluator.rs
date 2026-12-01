@@ -66,6 +66,7 @@ impl EvaluationCall for ProductionCall {
     clippy::large_enum_variant,
     reason = "a completed verdict is moved once into the boxed prepared record"
 )]
+#[derive(Debug)]
 pub(crate) enum EvaluationVerdict {
     /// Class L: the admitted program, run on the frozen parent, defined this
     /// result.
@@ -79,14 +80,25 @@ pub(crate) enum EvaluationVerdict {
 
 /// A completed evaluation. A fixed operation's accesses and counters are
 /// carried inside its legacy result.
+#[derive(Debug)]
 pub(crate) struct CompletedEvaluation {
     pub(crate) result: ProgramResult,
 }
 
 /// A completed evaluation's result, tagged by its semantics.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "moved once into its consumer; boxing here would add an allocation"
+)]
 pub(crate) enum ProgramResult {
     /// The fixed operations' own tagged semantics (O8).
     Legacy(LegacyEvaluation),
+    /// A bounded read's complete result: its outcome, empty proposal and
+    /// recorded reads (flyingrobots/echo#1046). The Ambyte observation, its
+    /// encoding, digest and semantic charge are built from it elsewhere
+    /// (flyingrobots/echo#1053, flyingrobots/echo#1054).
+    BoundedRead(super::bounded_read_evaluator::BoundedReadEvaluation),
 }
 
 /// A fixed operation's tagged result: a prepared consequence, or one of its
@@ -95,24 +107,39 @@ pub(crate) enum ProgramResult {
     clippy::large_enum_variant,
     reason = "moved once into the boxed prepared record; boxing here would add an allocation"
 )]
+#[derive(Debug)]
 pub(crate) enum LegacyEvaluation {
     Prepared(FixedPreparation),
     Refused(FixedOperationCause),
 }
 
 /// A host obstruction and its cause.
-pub(crate) struct HostObstruction {
-    pub(crate) cause: FixedOperationCause,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HostObstruction {
+    /// A fixed operation's class-H cause.
+    Fixed(FixedOperationCause),
+    /// A bounded read's evaluation-time stop (C007, "Aperture codes").
+    BoundedRead(super::bounded_read_evaluator::BoundedReadObstruction),
 }
 
 /// An invariant failure and its cause.
-pub(crate) struct InvariantDiagnostic {
-    pub(crate) cause: FixedOperationCause,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InvariantDiagnostic {
+    /// A fixed operation's class-V cause.
+    Fixed(FixedOperationCause),
+    /// A bounded read's violation.
+    BoundedRead(super::bounded_read_evaluator::BoundedReadViolation),
 }
 
-/// Class I. No fixed-operation cause is an infrastructure interruption
-/// (C007, Tables 38 and 39), so nothing constructs this yet.
-pub(crate) enum InfrastructureFault {}
+/// Class I: the attempt did not complete for a cause outside the program,
+/// the host rules and Echo's own invariants. No fixed-operation cause is
+/// class I (C007, Tables 38 and 39).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InfrastructureFault {
+    /// An operational limit reached during evaluation, recurring or not
+    /// (C005, Table 27, row 3; C007 M7): a void attempt.
+    OperationalLimit(super::bounded_read_evaluator::OperationalLimit),
+}
 
 /// The class of a cause (C007, Table 33). No fixed-operation cause is class I.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,19 +280,24 @@ impl FixedOperationCause {
             OutcomeClass::Language => EvaluationVerdict::Complete(CompletedEvaluation {
                 result: ProgramResult::Legacy(LegacyEvaluation::Refused(self)),
             }),
-            OutcomeClass::Host => EvaluationVerdict::Obstructed(HostObstruction { cause: self }),
+            OutcomeClass::Host => EvaluationVerdict::Obstructed(HostObstruction::Fixed(self)),
             OutcomeClass::Invariant => {
-                EvaluationVerdict::Violated(InvariantDiagnostic { cause: self })
+                EvaluationVerdict::Violated(InvariantDiagnostic::Fixed(self))
             }
         }
     }
 }
 
 impl EvaluationVerdict {
-    /// The obstruction cause a verdict that prepares nothing settles as, or
-    /// the prepared consequence. Every class still settles as today's
-    /// terminal obstruction.
-    pub(crate) fn into_fixed_preparation(self) -> Result<FixedPreparation, FixedOperationCause> {
+    /// The prepared consequence of a fixed operation, or the obstruction kind
+    /// a verdict that prepares nothing settles as. Every class of a fixed
+    /// cause still settles as today's terminal obstruction. A bounded read's
+    /// verdict is not a fixed preparation: preparation decides it through
+    /// `bounded_read_commit::dispose` (flyingrobots/echo#1047), so this
+    /// returns `OperationUnavailable` for it.
+    pub(crate) fn into_fixed_preparation(
+        self,
+    ) -> Result<FixedPreparation, EchoOperationObstructionKindV1> {
         match self {
             Self::Complete(CompletedEvaluation {
                 result: ProgramResult::Legacy(LegacyEvaluation::Prepared(prepared)),
@@ -273,8 +305,15 @@ impl EvaluationVerdict {
             Self::Complete(CompletedEvaluation {
                 result: ProgramResult::Legacy(LegacyEvaluation::Refused(cause)),
             })
-            | Self::Obstructed(HostObstruction { cause })
-            | Self::Violated(InvariantDiagnostic { cause }) => Err(cause),
+            | Self::Obstructed(HostObstruction::Fixed(cause))
+            | Self::Violated(InvariantDiagnostic::Fixed(cause)) => Err(cause.kind()),
+            Self::Complete(CompletedEvaluation {
+                result: ProgramResult::BoundedRead(_),
+            })
+            | Self::Obstructed(HostObstruction::BoundedRead(_))
+            | Self::Violated(InvariantDiagnostic::BoundedRead(_)) => {
+                Err(EchoOperationObstructionKindV1::OperationUnavailable)
+            }
         }
     }
 }
@@ -308,6 +347,7 @@ impl DescentFailure {
 
 /// A fixed operation's prepared consequence, before preparation attaches the
 /// admitted invocation's own evidence.
+#[derive(Debug)]
 pub(crate) struct FixedPreparation {
     pub(crate) scope: NodeKey,
     pub(crate) declared_footprint: Footprint,

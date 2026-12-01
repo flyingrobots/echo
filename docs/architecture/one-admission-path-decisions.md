@@ -282,16 +282,6 @@ When this entry was written, it printed 29 marked lines: 26 under A1, including 
 - C012 record, K7: "- **K7:** what the compiler's tests and Echo's replacement must show is stated as behaviour, not as a plan: field presence and absence alongside acceptance, the negative lowering cases, and refusals asserted by diagnostic and by the absence of output. The existing graph-read publication check and its predecessor control stay in force; the control needs the repair that C010 requirement 3 already demands. That check requires its graph-read builds, made with the pinned compiler, to be accepted before it reaches the control, so with a compiler that follows rule 2 it fails at those builds whether or not the control is repaired: C010 step 2 cannot pass until the owner decides the graph-read question."
 - C012 record, owner sentence: "For the owner, on the proposal recorded on flyingrobots/echo#1097: how C008 applies to graph-read configurations of the kind, with the amendments to C006, C008, this ruling's rule 5 and Echo's standalone decoder that an exemption would need; and the reconciliation of C010 that K6 reserves."
 
-## Bound U clarifications
-
-The subsection [Clarifications of C008 on the read type, the failure list and agreement](one-admission-path.md#clarifications-of-c008-on-the-read-type-the-failure-list-and-agreement-ruling-c013) of the design is ruling C013 of 2026-11-30, for flyingrobots/echo#1100 and flyingrobots/amblicit#394. Claude made it under the owner's delegation, after three rounds of independent counsel (codex), the first blind. The owner may overrule it. It clarifies C008 and changes no adopted decision or earlier ruling.
-
-- **V1:** the bound calculation does not validate the `obstructionFailures` list; arms must be coordinate-only; list validation belongs to the decoding validators; the compiler drops its list check.
-- **V2:** a bound is carried only for an unqualified name defined once, or a qualified name external to the consuming Core, whose record is exactly `{ kind: "Bytes", max }`, within D3's range as the decoding consumers enforce it. Every other type text is refused as `UnsupportedConstruct`. In v0 this excludes inline structural read types and an explicit minimum.
-- **V3:** implementations agree on the tagged success, `UnsupportedTariff`, or the subreason. C008 fixes tariff before domain, domain before arithmetic, and the summation order, but no order among D1 to D8.
-
-Not decided, for the owner: the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
-
 ## Bounded reads outside the domain
 
 **Proposed; not ruled.** The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) of the design is the draft of ruling C015, for flyingrobots/echo#1106. The owner delegated the decision on 2026-11-30; it is ruled under the council process. It amends C006, C008 and C012, and restates two sentences of A1 without changing the owner's decision on graph reads.
@@ -299,10 +289,10 @@ Not decided, for the owner: the serialized identity and precedence of a Core typ
 - **P1:** a bounded-read package carries the bound exactly when its program is inside C008's domain (D1 to D8, with C013 V2); a graph-read package is outside it by D8.
 - **P2:** membership is the domain check's result alone; `Overflow`, `MissingPrice` and an unsupported tariff refuse a program inside the domain.
 - **P3:** the compiler emits the field inside the domain, none outside it, and refuses with `InvalidBound` only inside it.
-- **P4:** the lowerer, the verifier, the standalone decoder and installation each decide membership on their own and refuse any disagreement with the fields; graph-read configurations keep A1's refusals.
-- **P6:** installation refuses every package without a bound; admission reads only the installed `U`.
-- **P7:** outside installation, a program outside the domain behaves as before the format change.
-- **P9, P10:** `E` is the merge commit of the compiler change that implements P3; Echo's replacement merges after flyingrobots/echo#1029.
+- **P4, P5:** the lowerer, the verifier, the standalone decoder and installation each decide membership on their own and refuse any disagreement, in one order: graph read (A1's refusal whatever the value), structure (a malformed field, or exactly one field present, is structural), tariff, domain, absence inside the domain, arithmetic, comparisons.
+- **P6:** installation installs only with a verified `U` and refuses every package without a bound, leaving no installed operation or admission evidence; admission reads only the installed `U`; recovery compares the retained bound; no boundless package of this kind gains commit authority.
+- **P7, P8:** outside installation, a program outside the domain behaves as before; that is not Ambyte conformance, which a surface claiming it owes in outcome, dependency and charge. The standalone check uses the shared domain predicate, without pricing, before evaluation.
+- **P10, P11:** `E` is the final merge commit of the compiler change that implements P3; Echo's replacement merges after flyingrobots/echo#1029; the compiler change landing first does not change that; if #1029 stalls, a concrete alternative returns to the council.
 
 Rejected: a declared exemption in the lowering configuration (a second hand-kept fact that every consumer would still have to check against the program); withdrawing the programs (removes supported behaviour and its tests); widening the domain first (pricing folds, lists and several reads is out of scope and would hold the format change).
 
@@ -326,6 +316,16 @@ Rejected: a declared exemption in the lowering configuration (a second hand-kept
 - A1, "The rule", first sub-item: "- a package whose configuration does not declare `graphReads` and that lacks its bounds stays refused;"
 - A1, Table 56c caption: a sentence added; no cell changed.
 - C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and every acceptance boundary recomputes membership.
+
+## Bound U clarifications
+
+The subsection [Clarifications of C008 on the read type, the failure list and agreement](one-admission-path.md#clarifications-of-c008-on-the-read-type-the-failure-list-and-agreement-ruling-c013) of the design is ruling C013 of 2026-11-30, for flyingrobots/echo#1100 and flyingrobots/amblicit#394. Claude made it under the owner's delegation, after three rounds of independent counsel (codex), the first blind. The owner may overrule it. It clarifies C008 and changes no adopted decision or earlier ruling.
+
+- **V1:** the bound calculation does not validate the `obstructionFailures` list; arms must be coordinate-only; list validation belongs to the decoding validators; the compiler drops its list check.
+- **V2:** a bound is carried only for an unqualified name defined once, or a qualified name external to the consuming Core, whose record is exactly `{ kind: "Bytes", max }`, within D3's range as the decoding consumers enforce it. Every other type text is refused as `UnsupportedConstruct`. In v0 this excludes inline structural read types and an explicit minimum.
+- **V3:** implementations agree on the tagged success, `UnsupportedTariff`, or the subreason. C008 fixes tariff before domain, domain before arithmetic, and the summation order, but no order among D1 to D8.
+
+Not decided, for the owner: the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
 
 ## What changed in the Ambyte oracle
 

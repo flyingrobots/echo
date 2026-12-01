@@ -15,8 +15,8 @@
   is read from the verifier and not inferred from accept at `U` and refuse at
   `U - 1`. The component protocol is unchanged: no diagnostic is added (the
   public compiler treats any verifier diagnostic as a rejection). The verifier component is re-promoted
-  (872,061 bytes, SHA-256 `562f7eac...`) from the byte-equal G4 candidates of
-  det-gates run 46760796385; the lowerer is unchanged.
+  (872,231 bytes, SHA-256 `876399a4...`) from the byte-equal G4 candidates of
+  det-gates run 46766171764; the lowerer is unchanged.
 - W9 evidence that rested on an inference or an internal-only test now
   asserts through the public API (#1056). A stale read that would stop at the
   aperture if evaluated is published as `RefusedStale`, with no observation,

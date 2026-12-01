@@ -440,8 +440,19 @@ impl<'p> Evaluator<'p, '_> {
                 .ok_or(Error::StepBudgetExceeded)?;
             values.push(value);
         }
+        // Only `some` allocates (its presence shell); every other result is a
+        // scalar or an existing shared value. Its size is computed, and its
+        // call work and construction admitted, before the shell is created.
+        if let (OptionOperation::Some, [item]) = (operation, values.as_slice()) {
+            let size = CELL.plus(item.full_size()?)?;
+            self.meter.charge_steps(
+                work.checked_add(size.bytes)
+                    .ok_or(Error::StepBudgetExceeded)?,
+            )?;
+            self.build(size)?;
+            return Ok(Shared::Present(Rc::new(item.clone())));
+        }
         let result = match (operation, values.as_slice()) {
-            (OptionOperation::Some, [item]) => Shared::Present(Rc::new(item.clone())),
             (OptionOperation::None, []) => Shared::Absent,
             (OptionOperation::IsSome, [operand]) => Shared::Bool(match operand {
                 Shared::Present(_) => true,
@@ -854,6 +865,44 @@ mod tests {
             ]);
             assert_eq!(steps(&helpers, expr, &mut locals), *expected, "{name}");
         }
+    }
+
+    /// `some(x)` one allocation byte short of its result is refused as over
+    /// budget, and at the exact budget it is charged exactly: the shell of
+    /// 2 cells and 138 bytes (`x` of 10 bytes), nothing else allocated. As in
+    /// `an_input_over_the_boundary_budget_is_refused_before_conversion`, this
+    /// pins the outcome; that the refusal precedes creating the shell is
+    /// structural (the shell is created only after `build` admits it), which
+    /// only a counting allocator could observe.
+    #[test]
+    fn some_is_admitted_before_its_shell_is_created() {
+        use crate::edict_pure::model::{OptionOperation, RuntimeType};
+        use crate::edict_pure::EvaluationError;
+        let helpers = BTreeMap::new();
+        let expr = Expr::Option {
+            operation: OptionOperation::Some,
+            item: RuntimeType::Bytes { min: 0, max: 64 },
+            args: vec![Expr::Local("x".into())],
+        };
+        let run = |bytes: u64| {
+            let mut meter = Meter::new(EvaluationLimits {
+                max_allocated_bytes: bytes,
+                ..limits()
+            });
+            let mut evaluator = Evaluator {
+                helpers: &helpers,
+                meter: &mut meter,
+            };
+            let mut locals = Locals::from([("x", Shared::Bytes(Rc::from(vec![0x61_u8; 10])))]);
+            let outcome = evaluator.expression(&expr, &mut locals, 0).err();
+            (outcome, meter.usage())
+        };
+        assert_eq!(
+            run(137).0,
+            Some(EvaluationError::AllocationBudgetExceeded),
+            "one byte short"
+        );
+        assert_eq!(run(138), (None, (217, 138)), "exact");
     }
 
     /// Reads hand back the stored value itself, never a copy: the property

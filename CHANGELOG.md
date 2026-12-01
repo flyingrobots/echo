@@ -267,16 +267,17 @@
   and the intent's input and output. The providers' static figures follow
   Amblicit's `edict.core-cost/v2` rules with Echo's `/v3` effect cost
   templates (the effect-body formulas are in
-  `docs/architecture/application-contract-hosting.md`), and they are a sound
-  requirement: for every program in the effect provider corpus, on every
-  input its witness runs, the runtime's charge on each axis is at most the
-  published minimum. That the published minimum is exact (a worst-case input
-  consumes exactly it) is tested only for the byte operations and the five
-  `Option` operations, whose runtime charge is now their copying call work
-  (operand cells plus the bytes of each operand and of the result, and the
-  result built in full); for every other construct it is not established.
-  Every runtime test runs the same package under both schedules and requires
-  the same result and mutations. The `echo.dpo@2` profile (revised in place,
+  `docs/architecture/application-contract-hosting.md`). What the tests show:
+  exact call-work checks on the tested operands only, namely the five
+  `Option` cases, which assert expression-level step totals derived from the
+  rule, and the byte package witness, which consumes 873 - 1 steps against a
+  published 873, the difference being the documented `let` allowance; and
+  upper-bound checks, runtime charge at most the published minimum on each
+  axis, on the exercised corpus packages and inputs. Exactness is not
+  established for any other construct.
+  The runtime tests run the same package under both schedules and require
+  the same result; mutation parity is checked only by the tests that compare
+  the two schedules' mutation buffers. The `echo.dpo@2` profile (revised in place,
   unreleased) pins the `/v3` intrinsics catalog that carries those templates,
   with Amblicit's loadable `effect-cost-catalog-v1` contract pack
   (amblicit#352, cost rules written out to depth 10). Amblicit `2b09e4ab`

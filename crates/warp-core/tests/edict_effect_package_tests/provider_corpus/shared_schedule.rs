@@ -71,9 +71,11 @@ fn byte_effects_run_within_the_lowerer_minimum() {
     ] {
         let package = retained(name);
         let frame = Frame::widest(None);
-        let copying = run_on(&package, &input, &frame);
+        let (copying, copying_mutations, _, _) = run_traced(&package, &input, &frame);
         let exact = with_allocation(&with_budget(&shared(&package), steps), bytes);
-        let (sharing, _, charged_steps, charged_bytes) = run_traced(&exact, &input, &frame);
+        let (sharing, sharing_mutations, charged_steps, charged_bytes) =
+            run_traced(&exact, &input, &frame);
+        assert_eq!(sharing_mutations, copying_mutations, "{name}: mutations");
         assert_eq!(sharing, copying, "{name}");
         assert_sound(name, (charged_steps, charged_bytes), (steps, bytes));
     }
@@ -139,7 +141,7 @@ fn effect_runs_never_exceed_the_lowerer_minimum() {
         };
         let package = retained(name);
         let exact = with_allocation(&with_budget(&shared(&package), steps), bytes);
-        let copying = run_on(&package, &input, &frame);
+        let (copying, copying_mutations, _, _) = run_traced(&package, &input, &frame);
         assert!(
             matches!(
                 copying,
@@ -147,7 +149,9 @@ fn effect_runs_never_exceed_the_lowerer_minimum() {
             ),
             "{name}: the input reaches the program: {copying:?}"
         );
-        let (sharing, _, charged_steps, charged_bytes) = run_traced(&exact, &input, &frame);
+        let (sharing, sharing_mutations, charged_steps, charged_bytes) =
+            run_traced(&exact, &input, &frame);
+        assert_eq!(sharing_mutations, copying_mutations, "{name}: mutations");
         assert_eq!(sharing, copying, "{name}");
         assert_sound(name, (charged_steps, charged_bytes), (steps, bytes));
     }

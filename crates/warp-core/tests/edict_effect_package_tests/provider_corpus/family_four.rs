@@ -108,8 +108,10 @@ fn ordered_records_fail_and_return_within_the_lowerer_minimum() {
         for at in 0..=4 {
             let input = ordered_record_input(at);
             let frame = Frame::widest(None);
-            let copying = run_on(&package, &input, &frame);
-            let (sharing, _, charged_steps, charged_bytes) = run_traced(&exact, &input, &frame);
+            let (copying, copying_mutations, _, _) = run_traced(&package, &input, &frame);
+            let (sharing, sharing_mutations, charged_steps, charged_bytes) =
+                run_traced(&exact, &input, &frame);
+            assert_eq!(sharing_mutations, copying_mutations, "{name}: mutations");
             assert_eq!(sharing, copying, "{name} at {at}");
             assert_sound(
                 &format!("{name} at {at}"),

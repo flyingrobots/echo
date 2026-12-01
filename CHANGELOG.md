@@ -7,6 +7,18 @@
 
 ### Added
 
+- Static invocation admission of `compiler-produced-bounded-read/v1` runs
+  ruling C005's checks after step A, on both the Action and the direct
+  route, against the installed package's verified bound `U` (#1055; ruling
+  C015 rule 6): the installed tariff must be supported (`UnsupportedTariff`),
+  the invocation's `semantic_budget.tariff` must equal it (`TariffMismatch`),
+  and `U > B` is `SemanticBudgetExceeded`, never `BudgetExceeded`. An
+  invocation that passes is refused as `OperationalRequirementExceeded
+{ reason: NoProvedBound }` until #1081 compares its requirement. New
+  variants of `EchoOperationInvocationAdmissionErrorKind` and the new
+  `EchoOperationOperationalRequirementReasonV1`; new accessor
+  `EchoOperationBoundedReadProgramV1::semantic_tariff`. Other kinds'
+  admission is unchanged.
 - The operational requirement `R` of `compiler-produced-bounded-read/v1`
   for the standalone read evaluator (#1080; ruling C006 rule 3) is derived
   in the one-admission-path design, under "Internal limits": every charge

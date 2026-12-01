@@ -289,6 +289,14 @@ impl EchoOperationBoundedReadProgramV1 {
         self.semantic_bound
     }
 
+    /// The tariff `T` of the installed bound. Installation refuses a bound
+    /// under any tariff Echo's Ambyte profile does not implement (ruling C015,
+    /// rule 5, step 3), and `ambyte-tariff/2` is the only one (ruling C005).
+    #[must_use]
+    pub const fn semantic_tariff(&self) -> &'static str {
+        echo_edict_semantic_bound::AMBYTE_TARIFF_2
+    }
+
     /// The five ceilings: before admission the package's own, after admission
     /// each the minimum of the package's value and the host's.
     #[must_use]

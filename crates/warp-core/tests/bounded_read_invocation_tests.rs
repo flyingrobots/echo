@@ -22,10 +22,10 @@ use warp_core::{
     EchoOperationArtifactErrorKindV1, EchoOperationBoundedReadCeilingsV1,
     EchoOperationBoundedReadHostPolicyV1, EchoOperationBudgetV1, EchoOperationInvocation,
     EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
-    EffectPackageHost, EngineBuilder, ExecutableOperationPackage, GraphStore, InboxPolicy,
-    IngressTarget, NodeId, NodeKey, NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost,
-    WarpId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
-    MAX_READ_APERTURE_ENTRIES,
+    EchoOperationOperationalRequirementReasonV1, EffectPackageHost, EngineBuilder,
+    ExecutableOperationPackage, GraphStore, InboxPolicy, IngressTarget, NodeId, NodeKey,
+    NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost, WarpId, WorldlineId,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey, MAX_READ_APERTURE_ENTRIES,
 };
 
 const PACKAGE_HEX: &str =
@@ -136,8 +136,17 @@ fn fixture_package_id() -> [u8; 32] {
 /// The package-admission policy for the retained fixture, under host
 /// ceilings `host`.
 fn package_policy(host: EchoOperationBoundedReadCeilingsV1) -> EchoOperationAdmissionPolicy {
+    package_policy_for(fixture_package_id(), host)
+}
+
+/// The package-admission policy pinning `package_id`, under host ceilings
+/// `host`.
+fn package_policy_for(
+    package_id: [u8; 32],
+    host: EchoOperationBoundedReadCeilingsV1,
+) -> EchoOperationAdmissionPolicy {
     EchoOperationAdmissionPolicy::exact(
-        fixture_package_id(),
+        package_id,
         COORDINATE,
         profile_digest("echo.operation.authority.explicit-read-view/v1"),
         EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
@@ -177,6 +186,16 @@ enum Wal {
 }
 
 fn runtime_host_with(
+    host: EchoOperationBoundedReadCeilingsV1,
+    wal: Wal,
+) -> (TrustedRuntimeHost, WriterHeadKey) {
+    runtime_host_installing(fixture_bytes(), host, wal)
+}
+
+/// A runtime-owner host with one writer head and `package` installed under
+/// host ceilings `host`.
+fn runtime_host_installing(
+    package: Vec<u8>,
     host: EchoOperationBoundedReadCeilingsV1,
     wal: Wal,
 ) -> (TrustedRuntimeHost, WriterHeadKey) {
@@ -229,8 +248,11 @@ fn runtime_host_with(
             .expect("the in-memory WAL opens");
     }
     let admitted = owner
-        .admit_echo_operation_package(&package_policy(host), fixture_bytes())
-        .expect("the retained package is admitted");
+        .admit_echo_operation_package(
+            &package_policy_for(domain_hash(b"echo:operation-package:v1\0", &package), host),
+            package,
+        )
+        .expect("the package is admitted");
     owner
         .install_admitted_echo_operation_package(admitted)
         .expect("the retained package installs");
@@ -244,7 +266,15 @@ fn submit_as_action(
     host: EchoOperationBoundedReadCeilingsV1,
     invocation: Vec<u8>,
 ) -> Option<EchoOperationInvocationAdmissionErrorKind> {
-    let (mut owner, head_key) = runtime_host(host);
+    submit_installed(runtime_host(host), invocation)
+}
+
+/// Submits `invocation` as an Action to an installed host and runs one
+/// admission pass. Returns the typed admission refusal, if any.
+fn submit_installed(
+    (mut owner, head_key): (TrustedRuntimeHost, WriterHeadKey),
+    invocation: Vec<u8>,
+) -> Option<EchoOperationInvocationAdmissionErrorKind> {
     let envelope =
         echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head_key }, invocation)
             .expect("public invocation decoding accepts the invocation");
@@ -571,3 +601,6 @@ mod decoding;
 
 #[path = "bounded_read_invocation/refusing_paths.rs"]
 mod refusing_paths;
+
+#[path = "bounded_read_invocation/semantic_admission.rs"]
+mod semantic_admission;

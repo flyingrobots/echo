@@ -4279,6 +4279,28 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
     BudgetExceeded,
     /// The invocation named a basis other than the current exact parent basis.
     BasisMismatch,
+    /// The installed bound's tariff is not one Echo's Ambyte profile
+    /// implements (ruling C005, check 1).
+    UnsupportedTariff,
+    /// The invocation's `semantic_budget.tariff` differs from the installed
+    /// bound's tariff (ruling C005, check 2).
+    TariffMismatch,
+    /// The installed bound `U` exceeds the invocation's semantic budget `B`
+    /// (ruling C005, step 3). Never reported as `BudgetExceeded`.
+    SemanticBudgetExceeded,
+    /// The operational requirement does not fit an effective allowance, or
+    /// none is proved (ruling C005, step 4; ruling C006, rules 2 to 4).
+    OperationalRequirementExceeded {
+        /// Why the requirement does not fit.
+        reason: EchoOperationOperationalRequirementReasonV1,
+    },
+}
+
+/// Why a bounded read's operational requirement does not fit (ruling C006).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationOperationalRequirementReasonV1 {
+    /// No requirement is proved for the program (C005, "The meter boundary").
+    NoProvedBound,
 }
 
 /// One structured invocation-admission refusal.
@@ -4401,8 +4423,9 @@ pub(crate) fn admit_action_invocation_v1(
     let (invocation, installed) =
         admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
     if invocation.kind == EchoOperationInvocationKind::BoundedRead {
-        // Decoded and statically bound, but not admissible until
-        // flyingrobots/echo#1055 admits the kind without an anchor.
+        // Defensive: static admission refuses every bounded read at the
+        // operational check (`NoProvedBound`) until flyingrobots/echo#1081
+        // compares its requirement, so none reaches this line yet.
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "bounded-read invocation admission is not implemented",
@@ -4506,7 +4529,91 @@ fn admit_invocation_static_v1<'a>(
             "delegated budget is below the program minimum or exceeds an admitted ceiling",
         ));
     }
+    if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+        admit_bounded_read_v1(&invocation, program)?;
+    }
     Ok((invocation, installed))
+}
+
+/// The checks of ruling C005 that follow step A for a bounded read, in its
+/// order of computation, which ruling C007 makes the reported precedence:
+/// tariff support, tariff equality, `U <= B`, then the operational
+/// requirement. `U` is the installed, verified bound (ruling C015, rule 6);
+/// admission never computes it.
+fn admit_bounded_read_v1(
+    invocation: &EchoOperationInvocation,
+    program: &EchoOperationBoundedReadProgramV1,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
+    let budget = invocation.semantic_budget().ok_or_else(|| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
+            "bounded-read invocation has no semantic budget",
+        )
+    })?;
+    semantic_admission_v1(
+        program.semantic_tariff(),
+        budget.tariff(),
+        budget.units(),
+        program.semantic_bound(),
+    )
+    .map_err(|kind| invocation_admission_error(kind, "semantic budget refused"))?;
+    // No operational requirement is compared with the allowances yet
+    // (flyingrobots/echo#1081), so none is proved (C005, step 4).
+    Err(invocation_admission_error(
+        EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
+            reason: EchoOperationOperationalRequirementReasonV1::NoProvedBound,
+        },
+        "no operational requirement is proved for this bounded read",
+    ))
+}
+
+/// C005 steps 1 to 3: the installed bound's tariff `package_tariff` must be
+/// supported, the invocation's `tariff` must equal it, and the bound must
+/// not exceed `units`. There is no scaling factor.
+fn semantic_admission_v1(
+    package_tariff: &str,
+    tariff: &str,
+    units: u64,
+    bound: u64,
+) -> Result<(), EchoOperationInvocationAdmissionErrorKind> {
+    if package_tariff != echo_edict_semantic_bound::AMBYTE_TARIFF_2 {
+        return Err(EchoOperationInvocationAdmissionErrorKind::UnsupportedTariff);
+    }
+    if tariff != package_tariff {
+        return Err(EchoOperationInvocationAdmissionErrorKind::TariffMismatch);
+    }
+    if bound > units {
+        return Err(EchoOperationInvocationAdmissionErrorKind::SemanticBudgetExceeded);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod semantic_admission_tests {
+    use super::{semantic_admission_v1, EchoOperationInvocationAdmissionErrorKind as Kind};
+
+    const T: &str = "ambyte-tariff/2";
+
+    /// C005 Table 26, last row, at the internal boundary: an installed bound
+    /// under an unsupported tariff cannot be installed (C015 rule 5), so only
+    /// a constructed admitted package reaches check 1, which precedes
+    /// equality even when both tariffs agree.
+    #[test]
+    fn unsupported_package_tariff_is_refused_first() {
+        assert_eq!(
+            semantic_admission_v1("ambyte-oracle-tariff/1", "ambyte-oracle-tariff/1", 0, 1),
+            Err(Kind::UnsupportedTariff)
+        );
+    }
+
+    #[test]
+    fn bound_equal_to_budget_passes_and_one_above_is_refused() {
+        assert_eq!(semantic_admission_v1(T, T, 9, 9), Ok(()));
+        assert_eq!(
+            semantic_admission_v1(T, T, 8, 9),
+            Err(Kind::SemanticBudgetExceeded)
+        );
+    }
 }
 
 fn build_admitted_invocation_v1(
@@ -4561,8 +4668,8 @@ fn current_application_basis(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "effect publication validation grants no invocation authority",
         )),
-        // A decoded bounded-read invocation stops here until
-        // flyingrobots/echo#1055 admits the kind.
+        // Defensive: static admission refuses every bounded read first (see
+        // `admit_bounded_read_v1`).
         EchoOperationProgram::BoundedRead(_) => Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "no bounded-read invocation is admitted",

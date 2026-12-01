@@ -5740,22 +5740,14 @@ pub(crate) fn prepare_operation_v1(
         policy_id,
         evaluation_authority,
         origin_corroborated,
-        &mut |evaluator, admitted, parent| evaluator.evaluate(admitted, parent),
+        &mut admitted_evaluator::ProductionCall,
     )
 }
 
-/// The evaluator call `prepare_operation_through_v1` makes. Production calls
-/// `AdmittedEvaluator::evaluate` directly; a test may observe the call.
-pub(crate) type EvaluatorCall<'call> = dyn FnMut(
-        &dyn admitted_evaluator::AdmittedEvaluator,
-        &AdmittedEchoOperationInvocation,
-        &admitted_evaluator::FrozenParent<'_>,
-    )
-        -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
-    + 'call;
-
-/// Preparation with its evaluator call supplied: the installation, authority
-/// and basis checks, then one call of the program kind's evaluator.
+/// Preparation with its evaluation step supplied: the installation, authority
+/// and basis checks, then the evaluation step on the program kind's
+/// evaluator. `prepare_operation_v1` supplies `ProductionCall`; a test may
+/// wrap the evaluator it is handed and delegate to `ProductionCall`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the preparation inputs plus the evaluator call"
@@ -5768,7 +5760,7 @@ pub(crate) fn prepare_operation_through_v1(
     policy_id: u32,
     evaluation_authority: &EchoOperationEvaluationAuthorityV1,
     origin_corroborated: bool,
-    evaluate: &mut EvaluatorCall<'_>,
+    call: &mut impl admitted_evaluator::EvaluationCall,
 ) -> EchoOperationPreparationV1 {
     let package_id = admitted.invocation.package_id;
     let invocation_id = admitted.invocation_id;
@@ -5856,7 +5848,7 @@ pub(crate) fn prepare_operation_through_v1(
             return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
         }
     };
-    let verdict = evaluate(evaluator, &admitted, &parent);
+    let verdict = call.call(evaluator, &admitted, &parent);
     let prepared = match verdict {
         Ok(verdict) => match verdict.into_fixed_preparation() {
             Ok(prepared) => prepared,

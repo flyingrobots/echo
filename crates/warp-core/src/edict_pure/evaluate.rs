@@ -636,9 +636,10 @@ fn byte_slice(
 /// | `Field` over any other base | yes | not shown: retained |
 /// | `ByteSlice`, `ByteConcat` | yes | `Meter::charge_bytes` allocates `len` |
 /// | `Identity` | yes | `meter.copy_bytes`, as `ByteSlice` |
-/// | `If`, `Match`, `Call`, `Fold`, `ListAt`, `Option`, `Variant` | possibly | not shown: retained |
-/// | `List`, `ListAppend`, `ListConcat`, `Record`, `OrderedRecord` | no (array or map) | not applicable: retained |
-/// | `ListLength`, `Integer`, `UnsignedAdd`, `UnsignedSubtract`, `ByteUtf8`, `ByteAt`, `ByteLength`, `ByteCount` | no (integer or bool) | not applicable: retained |
+/// | `If`, `Match`, `Call`, `Fold`, `ListAt`, `Option` unwrap and default | possibly | not shown: retained |
+/// | `List`, `ListAppend`, `ListConcat`, `Record`, `OrderedRecord`, `Variant` | no (array or map) | not applicable: retained |
+/// | `Option` some and none | no (option container: one-item array or null) | not applicable: retained |
+/// | `Option` isSome, `ListLength`, `Integer`, `UnsignedAdd`, `UnsignedSubtract`, `ByteUtf8`, `ByteAt`, `ByteLength`, `ByteCount` | no (integer or bool) | not applicable: retained |
 /// | `Fail` | no value | not applicable: retained |
 pub(crate) fn allocates_operand_length(expr: &Expr) -> bool {
     match expr {

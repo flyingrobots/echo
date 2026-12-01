@@ -7,8 +7,9 @@
 //! one Action-batch authority commits with an empty patch (C003, C014 K5).
 //!
 //! K3's steps and where each one is implemented:
-//! 1. Admission: not on this stack (flyingrobots/echo#1081); admission
-//!    refuses the kind with `ExecutionUnavailable`.
+//! 1. Admission: public invocation admission (flyingrobots/echo#1081), in
+//!    the order of C009 "Admission" and C016 N10, before the Action is
+//!    ingested; recovery re-admits through the same function.
 //! 2. Stale: `prepare_operation_through_v1`'s exact-basis check refuses a
 //!    candidate whose basis is not the parent before its evaluator is called
 //!    (`BasisChanged`). A bounded read names no anchor, so the
@@ -17,8 +18,9 @@
 //!    declares an empty footprint, so the batch authority's footprint
 //!    comparison never defers or rejects it.
 //! 4. Evaluation: `BoundedReadEvaluator` on the frozen parent, then
-//!    [`dispose`]. The capability check of C009 belongs before it
-//!    (flyingrobots/echo#1082) and is not built.
+//!    [`dispose`]. The evaluator checks the C009 capability before any step
+//!    (flyingrobots/echo#1082); a missing one is the violation
+//!    `CapabilityNotGranted`, which reaches step 5.
 //! 5. Unit: the O10 abort is flyingrobots/echo#1087 and is not built. A
 //!    violation is reported as [`BoundedReadDisposition::Violated`].
 //! 6. Per candidate: [`dispose`] decides `Failed` with its coverage evidence,

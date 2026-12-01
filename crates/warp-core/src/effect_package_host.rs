@@ -19,7 +19,8 @@ use thiserror::Error;
 use crate::coordinator::resolve_echo_operation_evaluation_basis_v1;
 use crate::echo_operation::{
     admit_invocation_v1, admit_operation_package, decode_invocation_route_v1,
-    installed_from_admitted, invocation_runtime_error, EchoOperationEvaluationAuthorityV1,
+    installed_from_admitted, invocation_runtime_error, BoundedReadAdmissionAuthorityV1,
+    EchoBoundedReadGrantV1, EchoOperationEvaluationAuthorityV1,
 };
 use crate::edict_effects::{
     derive::derive, CompletedEffectEvaluation, DerivedEffectPatch, EffectDerivationError,
@@ -79,6 +80,8 @@ pub(crate) struct EffectPackageRoute<'a> {
     pub(crate) provenance: &'a ProvenanceService,
     pub(crate) engine: &'a Engine,
     pub(crate) authority: &'a EchoOperationEvaluationAuthorityV1,
+    /// The host's installed bounded-read grant, if any (C009).
+    pub(crate) bounded_read_grant: Option<&'a EchoBoundedReadGrantV1>,
 }
 
 impl<'a> EffectPackageRoute<'a> {
@@ -205,6 +208,12 @@ impl<'a> EffectPackageRoute<'a> {
             current_basis,
             current_state,
             self.authority.clone(),
+            Some(BoundedReadAdmissionAuthorityV1 {
+                grant: self
+                    .bounded_read_grant
+                    .filter(|grant| grant.identity() == policy.authority_grant_identity()),
+                worldline: claimed_basis.writer_head().worldline_id,
+            }),
         )
     }
 }
@@ -276,6 +285,7 @@ impl EffectPackageHost {
             provenance: &self.provenance,
             engine: &self.engine,
             authority: &self.authority,
+            bounded_read_grant: None,
         }
     }
 

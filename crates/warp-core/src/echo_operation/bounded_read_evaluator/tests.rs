@@ -140,9 +140,9 @@ pub(crate) fn basis(state: &WorldlineState) -> EchoOperationEvaluationBasisV1 {
 }
 
 /// A bounded-read invocation of the retained package with `input` and
-/// `aperture`, bound to an admitted context. Admission of the kind is not
-/// implemented (it refuses as `ExecutionUnavailable`), so the admitted
-/// record is built the way admission builds it.
+/// `aperture`, bound to an admitted context built the way admission builds
+/// it, under `whole_worldline_grant` (grant A′ of C009 Table 61) and the
+/// installed bound `U` as its semantic budget.
 pub(crate) fn admitted(
     installed: &InstalledEchoOperation,
     state: &WorldlineState,
@@ -159,20 +159,24 @@ pub(crate) fn admitted_on(
     input: Vec<u8>,
     aperture: Vec<NodeKey>,
 ) -> AdmittedEchoOperationInvocation {
+    let grant = whole_worldline_grant(evaluation_basis.writer_head().worldline_id);
     let invocation = EchoOperationInvocation {
         observation: None,
         package_id: installed.package_id(),
         operation_coordinate: COORDINATE.to_owned(),
         evaluation_basis,
-        authority_grant_identity: [12; 32],
+        authority_grant_identity: grant.identity(),
         delegated_budget: installed.budget_ceiling,
         node: None,
         kind: EchoOperationInvocationKind::BoundedRead,
         replacement_bytes: Vec::new(),
         application_input_bytes: Some(input),
         bounded_read: Some(bounded_read_invocation::BoundedReadInvocationFieldsV1 {
-            semantic_budget: EchoOperationSemanticBudgetV1::new("ambyte-tariff/2", 1_048_581)
-                .unwrap(),
+            semantic_budget: EchoOperationSemanticBudgetV1::new(
+                "ambyte-tariff/2",
+                program(installed).semantic_bound(),
+            )
+            .unwrap(),
             read_aperture: EchoOperationReadApertureV1::new(aperture).unwrap(),
         }),
     };
@@ -184,12 +188,33 @@ pub(crate) fn admitted_on(
         installed,
         EchoOperationInvocationAdmissionPolicy::new(
             installed.authority_profile_identity,
-            [12; 32],
+            grant.identity(),
             installed.budget_ceiling,
         ),
         &bytes,
         EchoOperationEvaluationAuthorityV1::new(),
+        Some(grant),
     )
+}
+
+/// Grant A′ of C009 Table 61: `["ReadAtoms"]`, authorizing the whole of
+/// `worldline_id`.
+pub(crate) fn whole_worldline_grant(worldline_id: crate::WorldlineId) -> EchoBoundedReadGrantV1 {
+    EchoBoundedReadGrantV1::new(
+        vec![super::super::EchoBoundedReadCapabilityV1::ReadAtoms],
+        vec![super::super::EchoBoundedReadAuthorizationV1::WholeWorldline { worldline_id }],
+    )
+    .expect("grant A′ is valid")
+}
+
+/// The capabilities of C009 Table 61's grant A: `["ReadAtoms"]`.
+pub(crate) fn grant_a() -> bounded_read::ReadCapabilities {
+    bounded_read::ReadCapabilities::none().with(bounded_read::ReadCapability::ReadAtoms)
+}
+
+/// The capabilities of C009 Table 61's grant B: `[]`.
+pub(crate) fn grant_b() -> bounded_read::ReadCapabilities {
+    bounded_read::ReadCapabilities::none()
 }
 
 fn evaluate_with(
@@ -1115,6 +1140,102 @@ fn authored_coordinate_does_not_change_the_encoding() {
         observation_of(&renamed).digest(),
         observation_of(&evaluation).digest()
     );
+}
+
+/// The retained package reading `first` on `state`, admitted under a grant
+/// holding `capabilities`, evaluated through `store` under `ceilings`.
+fn with_capabilities<S: AtomStore>(
+    capabilities: bounded_read::ReadCapabilities,
+    store: &S,
+    ceilings: Option<EchoOperationBoundedReadCeilingsV1>,
+) -> Result<EvaluationVerdict, InfrastructureFault> {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let installed = installed();
+    let program = program(&installed);
+    let admitted = admitted(
+        &installed,
+        &state,
+        input(first, document(), b"hello"),
+        vec![first],
+    )
+    .holding(capabilities);
+    evaluate_with(
+        &BoundedReadEvaluator::reading(
+            program,
+            ceilings.unwrap_or_else(|| program.ceilings()),
+            store,
+        ),
+        &admitted,
+        &state,
+    )
+}
+
+/// The retained package needs `ReadAtoms`: it has a typed atom read (C009
+/// Table 59).
+#[test]
+fn retained_plan_needs_read_atoms() {
+    let installed = installed();
+    assert_eq!(program(&installed).required_capabilities(), grant_a());
+}
+
+/// C009 "Evaluation" and Table 61 row B (C014 K3 step 4): the retained plan
+/// admitted under a grant whose `capabilities` is `[]` is the violation
+/// `CapabilityNotGranted(ReadAtoms)`. A violation carries no observation, so
+/// it has charge 0, no reads and no proposal; the port fails the test if the
+/// evaluator reads through it. Control, row A: `["ReadAtoms"]` reaches the
+/// read. This is agreement with the oracle under C006, not specification
+/// conformance, until flyingrobots/amblicit#382 adopts the rule.
+#[test]
+fn read_without_capability_is_a_violation() {
+    let verdict = with_capabilities(grant_b(), &NeverRead, None);
+    match verdict {
+        Ok(EvaluationVerdict::Violated(InvariantDiagnostic::BoundedRead(
+            BoundedReadViolation::CapabilityNotGranted { capability },
+        ))) => assert_eq!(capability, bounded_read::ReadCapability::ReadAtoms),
+        other => panic!("expected CapabilityNotGranted(ReadAtoms), got {other:?}"),
+    }
+
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let control = complete(with_capabilities(grant_a(), &state, None));
+    assert!(
+        matches!(control.outcome, BoundedReadOutcome::Value(_)),
+        "grant A reaches the read and delivers the value"
+    );
+    assert_eq!(control.reads, [present(first, 5)]);
+}
+
+/// C009 "Evaluation" (C014 K3 step 4): the check precedes every step. With a
+/// step ceiling of zero any step stops the run as a void attempt, so a check
+/// made after the first step would report `Steps`, not the violation. The
+/// same ceiling under grant A shows the first step is reached.
+#[test]
+fn capability_checked_before_any_step() {
+    let installed = installed();
+    let ceilings = program(&installed).ceilings();
+    let no_steps = EchoOperationBoundedReadCeilingsV1::new(
+        0,
+        ceilings.allocated_bytes(),
+        ceilings.output_bytes(),
+        ceilings.reads(),
+        ceilings.read_bytes(),
+    );
+    assert!(matches!(
+        with_capabilities(grant_b(), &NeverRead, Some(no_steps)),
+        Ok(EvaluationVerdict::Violated(
+            InvariantDiagnostic::BoundedRead(BoundedReadViolation::CapabilityNotGranted {
+                capability: bounded_read::ReadCapability::ReadAtoms
+            })
+        ))
+    ));
+    let state = state(atom(document(), b"hello"), None);
+    assert!(matches!(
+        with_capabilities(grant_a(), &state, Some(no_steps)),
+        Err(InfrastructureFault::OperationalLimit(
+            OperationalLimit::Steps
+        ))
+    ));
 }
 
 /// A charge row: label, stored type, payload (`None` for missing), the

@@ -268,9 +268,56 @@ impl EchoOperationBoundedReadHostPolicyV1 {
     }
 }
 
+/// A capability of the bounded-read grant's vocabulary (ruling C009,
+/// Table 59).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadCapability {
+    /// The label `ReadAtoms`, the oracle's `Capability::ReadAtoms`: needed by
+    /// a plan with a typed atom read.
+    ReadAtoms,
+}
+
+/// A set of read capabilities: the capabilities a plan needs, or those an
+/// admitted grant holds (ruling C009, "Evaluation").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReadCapabilities {
+    read_atoms: bool,
+}
+
+impl ReadCapabilities {
+    /// The empty set: a grant whose `capabilities` is `[]`.
+    pub(crate) const fn none() -> Self {
+        Self { read_atoms: false }
+    }
+
+    /// This set with `capability` added.
+    pub(crate) const fn with(mut self, capability: ReadCapability) -> Self {
+        match capability {
+            ReadCapability::ReadAtoms => self.read_atoms = true,
+        }
+        self
+    }
+
+    /// Whether the set holds `capability`.
+    pub(crate) const fn contains(self, capability: ReadCapability) -> bool {
+        match capability {
+            ReadCapability::ReadAtoms => self.read_atoms,
+        }
+    }
+
+    /// The first capability of this set, in Table 59's order, that `held`
+    /// lacks.
+    pub(crate) const fn first_missing_from(self, held: Self) -> Option<ReadCapability> {
+        if self.contains(ReadCapability::ReadAtoms) && !held.contains(ReadCapability::ReadAtoms) {
+            return Some(ReadCapability::ReadAtoms);
+        }
+        None
+    }
+}
+
 /// An installed bounded-read program: the exact embedded program bytes, the
-/// canonical package digest the read decoder is pinned to, and the five
-/// effective execution ceilings.
+/// canonical package digest the read decoder is pinned to, the five
+/// effective execution ceilings and the capabilities the plan needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationBoundedReadProgramV1 {
     package_bytes: Arc<[u8]>,
@@ -278,6 +325,7 @@ pub struct EchoOperationBoundedReadProgramV1 {
     package_digest: Hash,
     ceilings: EchoOperationBoundedReadCeilingsV1,
     semantic_bound: u64,
+    required_capabilities: ReadCapabilities,
 }
 
 impl EchoOperationBoundedReadProgramV1 {
@@ -286,6 +334,14 @@ impl EchoOperationBoundedReadProgramV1 {
     #[must_use]
     pub const fn package_digest(&self) -> Hash {
         self.package_digest
+    }
+
+    /// The tariff `T` of the installed bound. Installation refuses a bound
+    /// under any tariff Echo's Ambyte profile does not implement (ruling C015,
+    /// rule 5, step 3), and `ambyte-tariff/2` is the only one (ruling C005).
+    #[must_use]
+    pub const fn semantic_tariff(&self) -> &'static str {
+        echo_edict_semantic_bound::AMBYTE_TARIFF_2
     }
 
     /// The five ceilings: before admission the package's own, after admission
@@ -300,6 +356,12 @@ impl EchoOperationBoundedReadProgramV1 {
     #[must_use]
     pub const fn semantic_bound(&self) -> u64 {
         self.semantic_bound
+    }
+
+    /// The capabilities the plan needs, decided from the whole plan: a typed
+    /// atom read anywhere in it needs `ReadAtoms` (C009 Table 59).
+    pub(crate) const fn required_capabilities(&self) -> ReadCapabilities {
+        self.required_capabilities
     }
 
     pub(super) fn program_bytes(&self) -> &[u8] {
@@ -510,6 +572,11 @@ pub(super) fn decode_package(
             shape.max_read_bytes,
         ),
         semantic_bound,
+        required_capabilities: if shape.atom_reads {
+            ReadCapabilities::none().with(ReadCapability::ReadAtoms)
+        } else {
+            ReadCapabilities::none()
+        },
     }));
     Ok(ExecutableOperationPackage {
         operation_coordinate: take_text(&mut fields, "operation_coordinate")?,

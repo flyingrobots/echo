@@ -17,15 +17,17 @@ use echo_edict_canonical::{
     decode_canonical_cbor_v1, encode_canonical_cbor_v1, CanonicalValueV1 as Value,
 };
 use warp_core::{
-    echo_operation_action_envelope_v1, make_head_id, make_node_id, make_type_id, make_warp_id,
+    echo_operation_action_envelope_v1, echo_operation_read_aperture_digest_v1, make_head_id,
+    make_node_id, make_type_id, make_warp_id, EchoBoundedReadAdmissionPairMismatchV1,
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantV1,
     EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
     EchoOperationArtifactErrorKindV1, EchoOperationBoundedReadCeilingsV1,
     EchoOperationBoundedReadHostPolicyV1, EchoOperationBudgetV1, EchoOperationInvocation,
     EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
-    EffectPackageHost, EngineBuilder, ExecutableOperationPackage, GraphStore, InboxPolicy,
-    IngressTarget, NodeId, NodeKey, NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost,
-    WarpId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
-    MAX_READ_APERTURE_ENTRIES,
+    EchoOperationOperationalRequirementReasonV1, EchoOperationReadApertureV1, EffectPackageHost,
+    EngineBuilder, ExecutableOperationPackage, GraphStore, InboxPolicy, IngressTarget, NodeId,
+    NodeKey, NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost, WarpId, WorldlineId,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey, MAX_READ_APERTURE_ENTRIES,
 };
 
 const PACKAGE_HEX: &str =
@@ -133,11 +135,14 @@ fn fixture_package_id() -> [u8; 32] {
     domain_hash(b"echo:operation-package:v1\0", &fixture_bytes())
 }
 
-/// The package-admission policy for the retained fixture, under host
-/// ceilings `host`.
-fn package_policy(host: EchoOperationBoundedReadCeilingsV1) -> EchoOperationAdmissionPolicy {
+/// The package-admission policy pinning `package_id`, under host ceilings
+/// `host`.
+fn package_policy_for(
+    package_id: [u8; 32],
+    host: EchoOperationBoundedReadCeilingsV1,
+) -> EchoOperationAdmissionPolicy {
     EchoOperationAdmissionPolicy::exact(
-        fixture_package_id(),
+        package_id,
         COORDINATE,
         profile_digest("echo.operation.authority.explicit-read-view/v1"),
         EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
@@ -163,8 +168,49 @@ fn invocation_policy() -> EchoOperationInvocationAdmissionPolicy {
     )
 }
 
-/// A runtime-owner host with one writer head and the retained package
-/// installed under host ceilings `host`.
+/// The worldline of the test host's one writer head (`W` of C009, "Worked
+/// example").
+fn host_worldline() -> WorldlineId {
+    WorldlineId::from_bytes(*blake3::hash(b"bounded-read-worldline").as_bytes())
+}
+
+/// The grant the shared host installs: `ReadAtoms` and the whole of `W`
+/// (C009 Table 61, grant A′), so tests of the earlier checks never stop at
+/// the aperture.
+fn fixture_grant() -> EchoBoundedReadGrantV1 {
+    EchoBoundedReadGrantV1::new(
+        vec![EchoBoundedReadCapabilityV1::ReadAtoms],
+        vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: host_worldline(),
+        }],
+    )
+    .expect("a lawful grant")
+}
+
+/// The invocation policy for `grant_identity`, with the golden's authority
+/// profile and an open maximum.
+fn policy_for_grant(grant_identity: [u8; 32]) -> EchoOperationInvocationAdmissionPolicy {
+    EchoOperationInvocationAdmissionPolicy::new(
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        grant_identity,
+        EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    )
+}
+
+/// `invocation` naming `grant_identity` as its `authority_grant_identity`.
+fn naming_grant(invocation: &[u8], grant_identity: [u8; 32]) -> Vec<u8> {
+    let mut value = decode_canonical_cbor_v1(invocation).unwrap();
+    set(
+        &mut value,
+        "authority_grant_identity",
+        Value::Bytes(grant_identity.to_vec()),
+    );
+    encode_canonical_cbor_v1(&value).unwrap()
+}
+
+/// A runtime-owner host with one writer head, the retained package
+/// installed under host ceilings `host`, and [`fixture_grant`] installed
+/// with its policy through the paired installer (C009).
 fn runtime_host(host: EchoOperationBoundedReadCeilingsV1) -> (TrustedRuntimeHost, WriterHeadKey) {
     runtime_host_with(host, Wal::Off)
 }
@@ -186,6 +232,17 @@ fn runtime_host_with(
 /// As `runtime_host_with`, with `root_alpha` as the root node's alpha
 /// attachment.
 fn runtime_host_seeded(
+    host: EchoOperationBoundedReadCeilingsV1,
+    wal: Wal,
+    root_alpha: Option<warp_core::AttachmentValue>,
+) -> (TrustedRuntimeHost, WriterHeadKey) {
+    runtime_host_installing(fixture_bytes(), host, wal, root_alpha)
+}
+
+/// A runtime-owner host with one writer head and `package` installed under
+/// host ceilings `host`.
+fn runtime_host_installing(
+    package: Vec<u8>,
     host: EchoOperationBoundedReadCeilingsV1,
     wal: Wal,
     root_alpha: Option<warp_core::AttachmentValue>,
@@ -240,12 +297,18 @@ fn runtime_host_seeded(
             .expect("the in-memory WAL opens");
     }
     let admitted = owner
-        .admit_echo_operation_package(&package_policy(host), fixture_bytes())
-        .expect("the retained package is admitted");
+        .admit_echo_operation_package(
+            &package_policy_for(domain_hash(b"echo:operation-package:v1\0", &package), host),
+            package,
+        )
+        .expect("the package is admitted");
     owner
         .install_admitted_echo_operation_package(admitted)
         .expect("the retained package installs");
-    owner.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    let grant = fixture_grant();
+    owner
+        .install_bounded_read_admission_v1(policy_for_grant(grant.identity()), grant)
+        .expect("the policy names the grant");
     (owner, head_key)
 }
 
@@ -255,15 +318,43 @@ fn submit_as_action(
     host: EchoOperationBoundedReadCeilingsV1,
     invocation: Vec<u8>,
 ) -> Option<EchoOperationInvocationAdmissionErrorKind> {
-    let (mut owner, head_key) = runtime_host(host);
+    submit_installed(runtime_host(host), invocation)
+}
+
+/// Submits `invocation`, rebound to name the installed [`fixture_grant`]
+/// (C009, "Constructing a grant", step 3), as an Action to an installed host
+/// and runs one admission pass. Returns the typed admission refusal, if any.
+fn submit_installed(
+    (mut owner, head_key): (TrustedRuntimeHost, WriterHeadKey),
+    invocation: Vec<u8>,
+) -> Option<EchoOperationInvocationAdmissionErrorKind> {
+    let invocation = naming_grant(&invocation, fixture_grant().identity());
+    let submission_id = submit_only(&mut owner, head_key, invocation);
+    tick_admission(&mut owner, submission_id)
+}
+
+/// Submits `invocation` unchanged as an Action and returns its submission id.
+fn submit_only(
+    owner: &mut TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    invocation: Vec<u8>,
+) -> [u8; 32] {
     let envelope =
         echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head_key }, invocation)
             .expect("public invocation decoding accepts the invocation");
-    let submission_id = owner
+    owner
         .app()
         .submit_intent(envelope)
         .expect("the Action is submitted")
-        .submission_id;
+        .submission_id
+}
+
+/// Runs one admission pass, asserts nothing executed or settled, and
+/// returns `submission_id`'s typed admission refusal, if any.
+fn tick_admission(
+    owner: &mut TrustedRuntimeHost,
+    submission_id: [u8; 32],
+) -> Option<EchoOperationInvocationAdmissionErrorKind> {
     let steps = owner.tick_once().expect("the admission pass runs");
     assert!(steps.is_empty(), "no bounded-read Action may execute");
     assert!(
@@ -580,6 +671,15 @@ fn current_basis_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey)
 #[path = "bounded_read_invocation/decoding.rs"]
 mod decoding;
 
+#[path = "bounded_read_invocation/grant_decoding.rs"]
+mod grant_decoding;
+
+#[path = "bounded_read_invocation/grant_admission.rs"]
+mod grant_admission;
+
+#[path = "bounded_read_invocation/operational_admission.rs"]
+mod operational_admission;
+
 #[path = "bounded_read_invocation/refusing_paths.rs"]
 mod refusing_paths;
 
@@ -588,3 +688,6 @@ mod tick;
 
 #[path = "bounded_read_invocation/size_characterization.rs"]
 mod size_characterization;
+
+#[path = "bounded_read_invocation/semantic_admission.rs"]
+mod semantic_admission;

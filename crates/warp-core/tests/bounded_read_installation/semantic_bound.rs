@@ -489,3 +489,34 @@ fn envelope_kind_fault_precedes_a_malformed_bound_field() {
     );
     assert_eq!(refused(&bytes), K::UnsupportedProgram);
 }
+
+/// C015 rule 4 step 1 is the whole envelope: an unknown outer key, or an
+/// invalid embedded program `kind`, with a malformed top-level field, gives
+/// the same refusal as the envelope fault alone.
+#[test]
+fn whole_envelope_precedes_a_malformed_bound_field() {
+    for unknown in [true, false] {
+        let build = |top_level: Value| {
+            let change = move |package: &mut Value| {
+                set(package, "semantic_bound", Some(top_level.clone()));
+                if unknown {
+                    set(package, "unknown_field", Some(Value::Integer(0)));
+                } else {
+                    let mut program = embedded(package, "program");
+                    *entry(&mut program, "kind") =
+                        Value::Text("compiler-produced-bounded-pure/v1".to_owned());
+                    *entry(package, "program") = Value::Bytes(encode(&program).expect("program"));
+                }
+            };
+            repin(
+                &fixture_bytes(),
+                &Edit {
+                    package: Some(&change),
+                    ..NONE
+                },
+            )
+        };
+        let control = refused(&build(supported_bound(RETAINED_U)));
+        assert_eq!(refused(&build(Value::Null)), control, "{unknown}");
+    }
+}

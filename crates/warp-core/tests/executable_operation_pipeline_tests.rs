@@ -9087,6 +9087,37 @@ mod standalone_bound {
         );
         assert_eq!(at_each_entry(&with_kind(V::Null)), control);
     }
+
+    /// C015 rule 4 step 1 is the whole envelope: an unknown outer key, or an
+    /// invalid embedded program `kind`, with a malformed top-level field,
+    /// gives the same refusal as the envelope fault alone.
+    #[test]
+    fn whole_envelope_precedes_a_malformed_bound_field() {
+        let with = |top_level: V, unknown: bool| {
+            let (bytes, _) = inside(Variant {
+                embedded: Some(supported(RETAINED_U)),
+                top_level: Some(top_level),
+                ..Variant::default()
+            });
+            let mut package = decode_canonical_cbor_v1(&bytes).expect("package");
+            if unknown {
+                set(&mut package, "unknown_field", Some(V::Integer(0)));
+            } else {
+                let mut program = embedded(&mut package, "program");
+                *entry(&mut program, "kind") =
+                    V::Text("compiler-produced-bounded-pure/v1".to_owned());
+                *entry(&mut package, "program") =
+                    V::Bytes(encode_canonical_cbor_v1(&program).expect("program"));
+            }
+            let pin = digest("echo.operation-package/v1", &package).expect("pin");
+            (encode_canonical_cbor_v1(&package).expect("bytes"), pin)
+        };
+        for unknown in [true, false] {
+            let control = at_each_entry(&with(supported(RETAINED_U), unknown));
+            assert!(control.iter().all(Result::is_err));
+            assert_eq!(at_each_entry(&with(V::Null, unknown)), control, "{unknown}");
+        }
+    }
 }
 
 #[cfg(feature = "host_test")]

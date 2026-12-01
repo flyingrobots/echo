@@ -107,10 +107,9 @@ fn single_intent(target: &Value) -> Option<&Value> {
 
 /// Rule 4 steps 2 and 3, before the relation audit.
 pub(super) fn structure<'a>(e: &'a Evidence<'_>) -> Result<Fields<'a>, ProviderRefusalV1> {
-    // Step 1 first: a package whose envelope schema or kind is wrong gets
-    // the audit's `rejected` report, whatever its bound fields hold.
-    let envelope = |key: &str, expected: &str| matches!(map_field(&e.package, key), Some(Value::Text(text)) if text == expected);
-    if !envelope("schema", super::PACKAGE_DOMAIN) || !envelope("package_kind", super::KIND) {
+    // Step 1 first: a package whose envelope fails gets the audit's
+    // `rejected` report, whatever its bound fields hold.
+    if super::envelope(&e.package).is_err() {
         return Ok(Fields::Unread);
     }
     let Some(intent) = single_intent(&e.target) else {

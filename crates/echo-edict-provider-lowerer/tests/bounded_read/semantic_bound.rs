@@ -402,3 +402,32 @@ fn core_fault_precedes_a_malformed_embedded_field() {
         .iter()
         .any(|d| d.code.starts_with("echo.provider.semantic-bound")));
 }
+
+/// The lowerer's step 1 is the request envelope: a configuration with an
+/// unknown key, together with a malformed embedded field, gives the same
+/// refusal as the configuration fault alone.
+#[test]
+fn configuration_fault_precedes_a_malformed_embedded_field() {
+    let with_unknown_key = |bound: Option<Value>| {
+        let mut request = fixture();
+        set_bound(&mut request, bound);
+        let artifact = &mut request.semantic_inputs[4].artifact;
+        let mut configuration = decode(&artifact.artifact.bytes).expect("configuration");
+        let Value::Map(entries) = &mut configuration else {
+            panic!("configuration map")
+        };
+        entries.push((Value::Text("unknownField".to_owned()), Value::Integer(0)));
+        *artifact = super::bound(
+            &artifact.reference.coordinate,
+            &artifact.artifact.domain,
+            encode(&configuration).expect("configuration"),
+        );
+        refused(request)
+    };
+    let control = with_unknown_key(Some(supported(RETAINED_U)));
+    assert_eq!(with_unknown_key(Some(Value::Null)), control);
+    assert!(!control
+        .diagnostics
+        .iter()
+        .any(|d| d.code.starts_with("echo.provider.semantic-bound")));
+}

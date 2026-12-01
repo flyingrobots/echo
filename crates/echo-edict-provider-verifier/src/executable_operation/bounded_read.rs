@@ -173,14 +173,13 @@ pub(super) fn verify(
     })
 }
 
-fn package(
-    evidence: &Evidence<'_>,
-    name: &str,
-    intent: &Value,
-    coordinate: &str,
-    graph_reads: bool,
-) -> Check<()> {
-    let package = &evidence.package;
+/// Rule 4 step 1 of ruling C015 for the verifier: the package envelope and
+/// its discriminators. The exact outer key set (with `semantic_bound` as a
+/// known key), the outer `schema` and `package_kind`, and the embedded
+/// program's exact key set, `kind` and `schema`. It runs before the bound
+/// fields' steps 2 and 3 and again inside the relation audit; a failure is
+/// the audit's `rejected` report. Returns the decoded program.
+pub(super) fn envelope(package: &Value) -> Check<Value> {
     let mut fields = vec![
         "authority_profile_identity",
         "budget_ceiling",
@@ -198,10 +197,47 @@ fn package(
         fields.push("semantic_bound");
     }
     exact(package, &fields)?;
-    if text(package, "schema")? != PACKAGE_DOMAIN
-        || text(package, "package_kind")? != KIND
-        || text(package, "operation_coordinate")? != coordinate
+    if text(package, "schema")? != PACKAGE_DOMAIN || text(package, "package_kind")? != KIND {
+        return Err(());
+    }
+    let Value::Bytes(bytes) = get(package, "program")? else {
+        return Err(());
+    };
+    let program = echo_edict_canonical::decode_canonical_cbor_v1(bytes).map_err(|_| ())?;
+    exact(
+        &program,
+        &[
+            "kind",
+            "schema",
+            "intent",
+            "core_artifact",
+            "target_ir_artifact",
+            "lawpack_exports_artifact",
+            "lawpack_artifact",
+            "lawpack_adapter_artifact",
+            "target_configuration_artifact",
+            "result_projection_artifact",
+            "source_artifact",
+        ],
+    )?;
+    if text(&program, "kind")? != KIND
+        || text(&program, "schema")? != "echo.compiler-produced-read-program/v1"
     {
+        return Err(());
+    }
+    Ok(program)
+}
+
+fn package(
+    evidence: &Evidence<'_>,
+    name: &str,
+    intent: &Value,
+    coordinate: &str,
+    graph_reads: bool,
+) -> Check<()> {
+    let package = &evidence.package;
+    let program = envelope(package)?;
+    if text(package, "operation_coordinate")? != coordinate {
         return Err(());
     }
     for (field, profile) in [
@@ -282,30 +318,7 @@ fn package(
     {
         return Err(());
     }
-    let Value::Bytes(bytes) = get(package, "program")? else {
-        return Err(());
-    };
-    let program = echo_edict_canonical::decode_canonical_cbor_v1(bytes).map_err(|_| ())?;
-    exact(
-        &program,
-        &[
-            "kind",
-            "schema",
-            "intent",
-            "core_artifact",
-            "target_ir_artifact",
-            "lawpack_exports_artifact",
-            "lawpack_artifact",
-            "lawpack_adapter_artifact",
-            "target_configuration_artifact",
-            "result_projection_artifact",
-            "source_artifact",
-        ],
-    )?;
-    if text(&program, "kind")? != KIND
-        || text(&program, "schema")? != "echo.compiler-produced-read-program/v1"
-        || text(&program, "intent")? != name
-    {
+    if text(&program, "intent")? != name {
         return Err(());
     }
     for (field, artifact) in [

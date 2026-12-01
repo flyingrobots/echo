@@ -478,3 +478,37 @@ fn envelope_kind_fault_precedes_a_malformed_bound_field() {
     });
     assert_relation_rejected(verification);
 }
+
+/// Re-encodes the package's embedded `program` with `change` applied.
+fn change_program(request: &mut verifier::VerificationRequestV1, change: impl FnOnce(&mut Value)) {
+    change_package(request, |package| {
+        mutate(package, "program", |program| {
+            let Value::Bytes(bytes) = program else {
+                panic!("program bytes")
+            };
+            let mut body = decode(bytes).expect("program");
+            change(&mut body);
+            *program = Value::Bytes(encode(&body).expect("program"));
+        });
+    });
+}
+
+/// C015 rule 4 step 1 is the whole envelope, not only its discriminators:
+/// an unknown outer key or an invalid embedded program `kind`, each with a
+/// malformed top-level `semantic_bound`, gives the audit's `rejected` report.
+#[test]
+fn whole_envelope_precedes_a_malformed_bound_field() {
+    let mut unknown = inside(Some(supported(RETAINED_U)), Some(Value::Null));
+    change_package(&mut unknown, |package| {
+        set_field(package, "unknown_field", Some(Value::Integer(0)));
+    });
+    assert_relation_rejected(unknown);
+
+    let mut kind = inside(Some(supported(RETAINED_U)), Some(Value::Null));
+    change_program(&mut kind, |program| {
+        mutate(program, "kind", |value| {
+            *value = Value::Text("compiler-produced-bounded-pure/v1".to_owned());
+        });
+    });
+    assert_relation_rejected(kind);
+}

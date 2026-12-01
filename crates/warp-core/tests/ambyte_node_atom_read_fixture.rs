@@ -1077,7 +1077,8 @@ fn schema_check_refuses_every_removed_nulled_or_retyped_path() {
 }
 
 /// The design document that owns the bounded-read requirement `R` (ruling
-/// C006, "Internal limits").
+/// C006, "Internal limits"). The tests below read `R` and its derivation
+/// from it, so the published values are the ones checked.
 const DESIGN: &str = include_str!("../../../docs/architecture/one-admission-path.md");
 
 /// The cells of one Markdown table row, trimmed; `None` for any other line.
@@ -1086,50 +1087,152 @@ fn cells(line: &str) -> Option<Vec<&str>> {
     Some(row.split('|').map(str::trim).collect())
 }
 
-/// The lines of `text` from the line equal to `start` up to the next heading
-/// of the same or a higher level.
-fn section<'a>(text: &'a str, start: &str) -> Vec<&'a str> {
-    let mut lines = text.lines().skip_while(|line| *line != start);
-    let Some(heading) = lines.next() else {
-        return Vec::new();
-    };
-    let level = heading.bytes().take_while(|byte| *byte == b'#').count();
-    lines
-        .take_while(|line| {
-            let hashes = line.bytes().take_while(|byte| *byte == b'#').count();
-            hashes == 0 || hashes > level || !line[hashes..].starts_with(' ')
-        })
+/// The body rows of the design's table whose caption starts with `caption`
+/// (for example `_Table 31f.`): the table that ends just above it.
+fn design_table(caption: &str) -> Vec<Vec<&'static str>> {
+    let lines: Vec<&'static str> = DESIGN.lines().collect();
+    let end = lines
+        .iter()
+        .position(|line| line.starts_with(caption))
+        .unwrap_or_else(|| panic!("the design has no table captioned {caption}"));
+    let mut start = end;
+    while start > 0 && (lines[start - 1].starts_with('|') || lines[start - 1].is_empty()) {
+        start -= 1;
+    }
+    lines[start..end]
+        .iter()
+        .filter_map(|line| cells(line))
+        .skip(2)
         .collect()
 }
 
+/// A published integer, with thousands separators allowed.
+fn integer(cell: &str) -> u64 {
+    cell.replace(',', "")
+        .parse()
+        .unwrap_or_else(|_| panic!("{cell:?} is not an integer"))
+}
+
+/// Counters that are affine in the payload length `n` and the expected
+/// length `e`: steps, allocation `a + an * n + ae * e`, reads, read bytes
+/// `rb * n` (columns of Tables 31f and 31h).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Affine {
+    steps: u64,
+    allocation: u64,
+    allocation_per_n: u64,
+    allocation_per_e: u64,
+    reads: u64,
+    read_bytes_per_n: u64,
+}
+
+impl Affine {
+    fn parse(numbers: &[&str]) -> Self {
+        let [steps, allocation, per_n, per_e, reads, read_bytes] = numbers else {
+            panic!("six numeric columns expected: {numbers:?}");
+        };
+        Self {
+            steps: integer(steps),
+            allocation: integer(allocation),
+            allocation_per_n: integer(per_n),
+            allocation_per_e: integer(per_e),
+            reads: integer(reads),
+            read_bytes_per_n: integer(read_bytes),
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            steps: self.steps + other.steps,
+            allocation: self.allocation + other.allocation,
+            allocation_per_n: self.allocation_per_n + other.allocation_per_n,
+            allocation_per_e: self.allocation_per_e + other.allocation_per_e,
+            reads: self.reads + other.reads,
+            read_bytes_per_n: self.read_bytes_per_n + other.read_bytes_per_n,
+        }
+    }
+
+    fn allocated(self, n: u64, e: u64) -> u64 {
+        self.allocation + self.allocation_per_n * n + self.allocation_per_e * e
+    }
+}
+
+/// Table 31f: the numbered rows (the two excluded sites have no number).
+fn table_31f() -> Vec<(u64, Affine)> {
+    design_table("_Table 31f.")
+        .into_iter()
+        .filter(|row| row[0] != "—")
+        .map(|row| (integer(row[0]), Affine::parse(&row[4..10])))
+        .collect()
+}
+
+/// Table 31h: each outcome's last row of Table 31f and its published sums.
+fn table_31h() -> Vec<(&'static str, u64, Affine)> {
+    design_table("_Table 31h.")
+        .into_iter()
+        .map(|row| (row[0], integer(row[1]), Affine::parse(&row[2..8])))
+        .collect()
+}
+
+/// The published stop sums of the outcome named `outcome` in Table 31h.
+fn stop(outcome: &str) -> Affine {
+    table_31h()
+        .into_iter()
+        .find(|row| row.0 == outcome)
+        .unwrap_or_else(|| panic!("Table 31h has no outcome {outcome}"))
+        .2
+}
+
+/// Table 31g: the published `R` of the retained package, by ceiling.
+fn published_r(ceiling: &str) -> u64 {
+    let row = design_table("_Table 31g.")
+        .into_iter()
+        .find(|row| row[0] == ceiling)
+        .unwrap_or_else(|| panic!("Table 31g has no row for {ceiling}"));
+    integer(row[2])
+}
+
+/// The length of the canonical CBOR byte string of `n` bytes: its head (one
+/// byte below 24, then one, two, four or eight length bytes) and `n`
+/// (Table 31f caption, `h(n)`).
+fn encoded_bytes(n: u64) -> u64 {
+    let head = match n {
+        0..=23 => 1,
+        24..=0xff => 2,
+        0x100..=0xffff => 3,
+        0x1_0000..=0xffff_ffff => 5,
+        _ => 9,
+    };
+    head + n
+}
+
+/// `M`, the read binding's byte maximum, from the manifest; the input's
+/// `expected` has the same type, `jedit.text@1.FactBytes`, so `E = M`.
+fn declared_maximum() -> u64 {
+    match manifest().at("/declared_ceilings/read_max_bytes/value") {
+        Some(Json::Number(number)) => *number,
+        other => panic!("read_max_bytes is not a number: {other:?}"),
+    }
+}
+
 /// flyingrobots/echo#1080: the design states `R`, one row per execution
-/// ceiling, and cites every charge site of Table 31a and of C005's meter
-/// boundary in the derivation's site table (first column).
+/// ceiling, and its site table cites every locator of Table 31a and every
+/// C005 site in its "Ruling locator" column.
 #[test]
 fn r_derivation_covers_every_site() {
     assert!(
         !DESIGN.contains("**`R` is not yet derived.**"),
         "C006 rule 3 still says that `R` is not yet derived"
     );
-    let derivation = section(DESIGN, "#### The requirement `R` (flyingrobots/echo#1080)");
-    assert!(
-        !derivation.is_empty(),
-        "the design has no subsection \"The requirement `R`\" under Internal limits"
-    );
-    let rows: Vec<Vec<&str>> = derivation.iter().filter_map(|line| cells(line)).collect();
     for ceiling in ["Steps", "Allocation", "Output", "Read count", "Read bytes"] {
-        assert!(
-            rows.iter().any(|row| row[0] == ceiling),
-            "no `R` row for the ceiling {ceiling}"
-        );
+        published_r(ceiling);
     }
-    // Table 31a's locator column, read from the design itself.
-    let table_31a: Vec<&str> = DESIGN
-        .lines()
-        .skip_while(|line| !line.starts_with("| Byte-dependent charge site"))
-        .take_while(|line| !line.starts_with("_Table 31a."))
-        .filter_map(cells)
-        .skip(2)
+    let cited: Vec<&str> = design_table("_Table 31f.")
+        .into_iter()
+        .map(|row| row[1])
+        .collect();
+    let table_31a: Vec<&str> = design_table("_Table 31a.")
+        .into_iter()
         .map(|row| row[1])
         .collect();
     assert_eq!(table_31a.len(), 6, "Table 31a has six site rows");
@@ -1141,8 +1244,106 @@ fn r_derivation_covers_every_site() {
     ];
     for site in table_31a.into_iter().chain(c005) {
         assert!(
-            rows.iter().any(|row| row[0] == site),
-            "the derivation's site table does not cite {site}"
+            cited.contains(&site),
+            "Table 31f does not cite {site} in its ruling-locator column"
+        );
+    }
+}
+
+/// flyingrobots/echo#1080: each outcome's published sums in Table 31h are
+/// the sum of Table 31f's rows up to its last row, and `R` in Table 31g is
+/// the success row at `n = M`, `e = E`, dominating every other stop point.
+#[test]
+fn published_r_is_the_sum_of_its_rows() {
+    let rows = table_31f();
+    let numbers: Vec<u64> = rows.iter().map(|row| row.0).collect();
+    assert_eq!(
+        numbers,
+        (0..=20).collect::<Vec<_>>(),
+        "rows 0 to 20 in run order"
+    );
+    for (outcome, last, published) in table_31h() {
+        let sum = rows
+            .iter()
+            .filter(|row| row.0 <= last)
+            .fold(Affine::default(), |sum, row| sum.plus(row.1));
+        assert_eq!(sum, published, "Table 31h, {outcome}");
+    }
+    let m = declared_maximum();
+    let success = stop("Success");
+    assert_eq!(published_r("Steps"), success.steps);
+    assert_eq!(published_r("Allocation"), success.allocated(m, m));
+    assert_eq!(published_r("Output"), encoded_bytes(m));
+    assert_eq!(published_r("Read count"), success.reads);
+    assert_eq!(published_r("Read bytes"), success.read_bytes_per_n * m);
+    // The formula column states the same success row symbolically.
+    let formula = |ceiling: &str| {
+        design_table("_Table 31g.")
+            .into_iter()
+            .find(|row| row[0] == ceiling)
+            .map(|row| row[1])
+            .unwrap()
+    };
+    let with_commas = |value: u64| {
+        let digits = value.to_string();
+        let mut grouped = String::new();
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        grouped
+    };
+    assert_eq!(formula("Steps"), success.steps.to_string());
+    assert_eq!(
+        formula("Allocation"),
+        format!(
+            "`{} + {}M + {}E`",
+            with_commas(success.allocation),
+            success.allocation_per_n,
+            success.allocation_per_e
+        )
+    );
+    assert_eq!(formula("Output"), "`h(M) + M`");
+    assert_eq!(formula("Read count"), success.reads.to_string());
+    assert_eq!(success.read_bytes_per_n, 1);
+    assert_eq!(formula("Read bytes"), "`M`");
+    for (outcome, _, sums) in table_31h() {
+        assert!(sums.steps <= published_r("Steps"), "{outcome}: steps");
+        assert!(
+            sums.allocated(m, m) <= published_r("Allocation"),
+            "{outcome}: allocation"
+        );
+        assert!(sums.reads <= published_r("Read count"), "{outcome}: reads");
+        assert!(
+            sums.read_bytes_per_n * m <= published_r("Read bytes"),
+            "{outcome}: read bytes"
+        );
+    }
+}
+
+/// flyingrobots/echo#1080: the retained package's declared ceilings meet
+/// the published `R`.
+#[test]
+fn retained_ceilings_meet_r() {
+    let manifest = manifest();
+    let ceiling = |name: &str| match manifest.at(&format!("/declared_ceilings/{name}/value")) {
+        Some(Json::Number(number)) => *number,
+        other => panic!("{name} is not a number: {other:?}"),
+    };
+    for (component, declared) in [
+        ("Steps", "max_steps"),
+        ("Allocation", "max_allocated_bytes"),
+        ("Output", "max_output_bytes"),
+        ("Read count", "max_reads"),
+        ("Read bytes", "max_read_bytes"),
+    ] {
+        assert!(
+            published_r(component) <= ceiling(declared),
+            "{component}: R {} above {declared} {}",
+            published_r(component),
+            ceiling(declared)
         );
     }
 }
@@ -1373,177 +1574,275 @@ mod counters {
         }
     }
 
-    /// `VALUE_CELL_BYTES` (`edict_pure/evaluate.rs`): the fixed allocation of
-    /// every value cell, key and map entry.
-    const CELL: u64 = 64;
-
-    /// One component of `R` per execution ceiling.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct Counters {
-        steps: u64,
-        allocated_bytes: u64,
-        output_bytes: u64,
-        reads: u64,
-        read_bytes: u64,
+    /// The five counters of a successful run.
+    fn counters(result: &ReadResult) -> [u64; 5] {
+        [
+            result.steps,
+            result.allocated_bytes,
+            result.output.len() as u64,
+            result.reads,
+            result.read_bytes,
+        ]
     }
 
-    impl Counters {
-        fn within(self, bound: Self) -> bool {
-            self.steps <= bound.steps
-                && self.allocated_bytes <= bound.allocated_bytes
-                && self.output_bytes <= bound.output_bytes
-                && self.reads <= bound.reads
-                && self.read_bytes <= bound.read_bytes
-        }
-
-        fn of(result: &ReadResult) -> Self {
-            Self {
-                steps: result.steps,
-                allocated_bytes: result.allocated_bytes,
-                output_bytes: result.output.len() as u64,
-                reads: result.reads,
-                read_bytes: result.read_bytes,
-            }
-        }
+    /// The counters Table 31h publishes for a success at `n` with `e = n`.
+    fn published_success(n: u64) -> [u64; 5] {
+        let success = super::stop("Success");
+        [
+            success.steps,
+            success.allocated(n, n),
+            super::encoded_bytes(n),
+            success.reads,
+            success.read_bytes_per_n * n,
+        ]
     }
 
-    /// `Meter::charge` over the retained input record whose `expected` has
-    /// `e` bytes: (steps, allocation). One step and one cell per value, plus
-    /// the length of each byte string and text key: the record and its two
-    /// keys `address` (7) and `expected` (8); the address record with three
-    /// 6-byte keys and three 32-byte identifiers; the `e`-byte value.
-    fn input_copy(e: u64) -> (u64, u64) {
-        let address = (1 + 3 * 2, CELL + 3 * ((CELL + 6) + (CELL + 32)));
-        (
-            1 + 1 + address.0 + 1 + 1,
-            CELL + (CELL + 7) + address.1 + (CELL + 8) + (CELL + e),
-        )
+    /// Table 31g's `R`, in the order of [`counters`].
+    fn published_requirement() -> [u64; 5] {
+        ["Steps", "Allocation", "Output", "Read count", "Read bytes"].map(super::published_r)
     }
 
-    /// The length of the canonical CBOR byte string of `n` bytes: its head
-    /// (one byte below 24, then one, two or four length bytes) and `n`.
-    fn encoded_bytes(n: u64) -> u64 {
-        let head = match n {
-            0..=23 => 1,
-            24..=0xff => 2,
-            0x100..=0xffff => 3,
-            0x1_0000..=0xffff_ffff => 5,
-            _ => 9,
-        };
-        head + n
+    fn within(measured: [u64; 5], bound: [u64; 5]) -> bool {
+        measured
+            .iter()
+            .zip(bound)
+            .all(|(value, bound)| *value <= bound)
     }
 
-    /// The derivation of the design's "The requirement `R`"
-    /// (flyingrobots/echo#1080, Table 31f): the counters a run of the
-    /// retained program reaches with an `n`-byte payload and an `e`-byte
-    /// `expected`, as the sum of every charge site it passes, in run order.
-    /// Each charge is nonnegative and nondecreasing in `n` and `e`, and a run
-    /// that stops early passes a prefix of these sites, so `derived(M, E)` is
-    /// `R`. Under this kind's meter no site charges a step per byte (C011).
-    fn derived(n: u64, e: u64) -> Counters {
-        let (copy_steps, copy_bytes) = input_copy(e);
-        // `Meter::charge` of an `n`-byte value: one step, a cell and `n`.
-        let value = (1, CELL + n);
-        let sites: [(u64, u64); 14] = [
-            // validate input: the record, the address record and its three
-            // fields, and `expected`.
-            (1 + 1 + 3 + 1, 0),
-            // charge input.
-            (copy_steps, copy_bytes),
-            // basis `Field(Field(Local arg.0))`: three expression steps and
-            // the copy of the whole input.
-            (3 + copy_steps, copy_bytes),
-            // one step per instruction: the read and the guard.
-            (2, 0),
-            // read input `Field(Local arg.0)`.
-            (2 + copy_steps, copy_bytes),
-            // read delivery: no step per byte; a cell and `n` bytes.
-            (0, CELL + n),
-            // validate the read value.
-            (1, 0),
-            // the guard's predicate.
-            (1, 0),
-            // left operand `Local local.0`.
-            (1 + value.0, value.1),
-            // right operand `Field(Local arg.0)`.
-            (2 + copy_steps, copy_bytes),
-            // bytes equality: both operand forms allocate their length, so no
-            // step per byte (C011 rule 2).
-            (0, 0),
-            // result `Local local.0`.
-            (1 + value.0, value.1),
-            // validate the output.
-            (1, 0),
-            // charge the output before encoding.
-            value,
-        ];
-        Counters {
-            steps: sites.iter().map(|site| site.0).sum(),
-            allocated_bytes: sites.iter().map(|site| site.1).sum(),
-            output_bytes: encoded_bytes(n),
-            reads: 1,
-            read_bytes: n,
-        }
-    }
-
-    /// `M`, the read binding's byte maximum; the input's `expected` has the
-    /// same type, `jedit.text@1.FactBytes`, so its bound `E` equals `M`.
-    fn declared_maximum() -> u64 {
-        number(&manifest(), "/declared_ceilings/read_max_bytes/value")
-    }
-
-    /// flyingrobots/echo#1080: every run of the retained program reaches
-    /// exactly the derived counters, within `R`, at `n = 0`, small sizes and
-    /// `n = M`, where it completes.
+    /// flyingrobots/echo#1080: successful runs of the retained program reach
+    /// exactly Table 31h's success row, within Table 31g's `R`, at `n = 0`,
+    /// small sizes and `n = M`, where the run completes and reaches `R`.
     #[test]
     fn r_bound_holds_at_zero_and_m() {
-        let m = declared_maximum();
-        let requirement = derived(m, m);
+        let m = super::declared_maximum();
+        let requirement = published_requirement();
         for n in [0, 1, 5, 64, m] {
-            let measured = Counters::of(&retained_success(usize::try_from(n).unwrap()));
-            assert_eq!(measured, derived(n, n), "derived counters at n = {n}");
-            assert!(measured.within(requirement), "R holds at n = {n}");
+            let measured = counters(&retained_success(usize::try_from(n).unwrap()));
+            assert_eq!(
+                measured,
+                published_success(n),
+                "Table 31h success at n = {n}"
+            );
+            assert!(within(measured, requirement), "R holds at n = {n}");
         }
         assert_eq!(
+            counters(&retained_success(usize::try_from(m).unwrap())),
             requirement,
-            Counters::of(&retained_success(usize::try_from(m).unwrap())),
             "R is reached at n = M"
         );
     }
 
-    /// flyingrobots/echo#1080: the retained package's declared ceilings meet
-    /// `R`.
-    #[test]
-    fn retained_ceilings_meet_r() {
-        let manifest = manifest();
-        let ceiling = |name: &str| number(&manifest, &format!("/declared_ceilings/{name}/value"));
-        let m = declared_maximum();
-        let declared = Counters {
-            steps: ceiling("max_steps"),
-            allocated_bytes: ceiling("max_allocated_bytes"),
-            output_bytes: ceiling("max_output_bytes"),
-            reads: ceiling("max_reads"),
-            read_bytes: ceiling("max_read_bytes"),
-        };
-        assert!(
-            derived(m, m).within(declared),
-            "{:?} within {declared:?}",
-            derived(m, m)
-        );
+    /// One failing run: `payload` stored at the stored node, the address
+    /// `node` read as `read_type`, `expected` in the input, and the aperture
+    /// empty or holding the address.
+    struct Failure {
+        outcome: &'static str,
+        payload: usize,
+        node: &'static str,
+        read_type: &'static str,
+        expected: usize,
+        in_aperture: bool,
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
-        /// Every counter of a run with `n <= M` stays within its component
-        /// of `R` and equals the derivation.
-        #[test]
-        fn r_bound_holds_over_payload_lengths(seed in proptest::num::u64::ANY) {
-            let m = declared_maximum();
-            let n = seed % (m + 1);
-            let measured = Counters::of(&retained_success(usize::try_from(n).unwrap()));
-            proptest::prop_assert_eq!(measured, derived(n, n));
-            proptest::prop_assert!(measured.within(derived(m, m)));
+    impl Failure {
+        fn run(&self, limits: ReadLimits) -> Result<ReadResult, ReadError> {
+            let payload = vec![b'a'; self.payload];
+            let (frontier, stored, absent) = frontier(&payload);
+            let key = if self.node == "absent" {
+                absent
+            } else {
+                stored
+            };
+            let aperture: Vec<NodeKey> = if self.in_aperture {
+                vec![key]
+            } else {
+                Vec::new()
+            };
+            let view = ReadView::new(&frontier, ReadBasis::at(&frontier), &aperture).unwrap();
+            let input = encode(&record([
+                (
+                    "address",
+                    record([
+                        ("warpId", Value::Bytes(key.warp_id.0.to_vec())),
+                        ("nodeId", Value::Bytes(key.local_id.0.to_vec())),
+                        (
+                            "typeId",
+                            Value::Bytes(make_type_id(self.read_type).0.to_vec()),
+                        ),
+                    ]),
+                ),
+                ("expected", Value::Bytes(vec![b'b'; self.expected])),
+            ]))
+            .unwrap();
+            let manifest = manifest();
+            let package = hex::decode(PACKAGE_HEX.trim()).unwrap();
+            let pin = hex::decode(text(&manifest, "/package/operation_package_digest/digest"))
+                .unwrap()
+                .try_into()
+                .unwrap();
+            evaluate(&package, pin, &input, &view, limits)
         }
+
+        /// The payload length the published allocation counts: what was
+        /// delivered, so 0 for a failed lookup.
+        fn delivered(&self) -> u64 {
+            if self.outcome == "Guard false" {
+                self.payload as u64
+            } else {
+                0
+            }
+        }
+    }
+
+    /// flyingrobots/echo#1080: every failure outcome stops where Table 31h
+    /// says, observed as its least step and allocation ceilings. Unequal
+    /// lengths (`e != n`) separate the two allocation coefficients.
+    #[test]
+    fn failures_stop_where_table_31h_says() {
+        let m = usize::try_from(super::declared_maximum()).unwrap();
+        let lookup = "Missing, not an atom, wrong type, or longer than `M`";
+        let cases = [
+            Failure {
+                outcome: "Address outside the aperture",
+                payload: 5,
+                node: "stored",
+                read_type: "document",
+                expected: 5,
+                in_aperture: false,
+            },
+            Failure {
+                outcome: lookup,
+                payload: 5,
+                node: "absent",
+                read_type: "document",
+                expected: m,
+                in_aperture: true,
+            },
+            Failure {
+                outcome: lookup,
+                payload: 5,
+                node: "stored",
+                read_type: "other",
+                expected: 3,
+                in_aperture: true,
+            },
+            Failure {
+                outcome: lookup,
+                payload: m + 1,
+                node: "stored",
+                read_type: "document",
+                expected: 0,
+                in_aperture: true,
+            },
+            Failure {
+                outcome: "Guard false",
+                payload: 5,
+                node: "stored",
+                read_type: "document",
+                expected: 2,
+                in_aperture: true,
+            },
+            Failure {
+                outcome: "Guard false",
+                payload: 5,
+                node: "stored",
+                read_type: "document",
+                expected: 8,
+                in_aperture: true,
+            },
+            Failure {
+                outcome: "Guard false",
+                payload: m,
+                node: "stored",
+                read_type: "document",
+                expected: 0,
+                in_aperture: true,
+            },
+            Failure {
+                outcome: "Guard false",
+                payload: 0,
+                node: "stored",
+                read_type: "document",
+                expected: m,
+                in_aperture: true,
+            },
+        ];
+        let limits = limits(&manifest());
+        for case in &cases {
+            let ended = case.run(limits);
+            let expected_end = match case.outcome {
+                "Address outside the aperture" => {
+                    matches!(ended, Err(ReadError::OutsideAperture(_)))
+                }
+                "Guard false" => matches!(
+                    ended,
+                    Err(ReadError::Obstructed {
+                        cause: ReadObstruction::Guard,
+                        ..
+                    })
+                ),
+                _ => matches!(ended, Err(ReadError::Obstructed { .. })),
+            };
+            assert!(
+                expected_end,
+                "{} (n = {}, e = {}): {ended:?}",
+                case.outcome, case.payload, case.expected
+            );
+            let steps = least(limits.evaluation.max_steps, |max_steps| {
+                let mut limited = limits;
+                limited.evaluation.max_steps = max_steps;
+                case.run(limited) != Err(ReadError::Evaluation(EvaluationError::StepBudgetExceeded))
+            });
+            let allocated = least(limits.evaluation.max_allocated_bytes, |max_allocated| {
+                let mut limited = limits;
+                limited.evaluation.max_allocated_bytes = max_allocated;
+                case.run(limited)
+                    != Err(ReadError::Evaluation(
+                        EvaluationError::AllocationBudgetExceeded,
+                    ))
+            });
+            let published = super::stop(case.outcome);
+            assert_eq!(
+                [steps, allocated],
+                [
+                    published.steps,
+                    published.allocated(case.delivered(), case.expected as u64)
+                ],
+                "{} (n = {}, e = {})",
+                case.outcome,
+                case.payload,
+                case.expected
+            );
+        }
+    }
+
+    /// flyingrobots/echo#1080: successes at payload lengths drawn from
+    /// `0 ..= M` reach Table 31h's success row within `R`. Pinned seed and no
+    /// persistence file, as `bounded_read_installation_tests.rs` does; edit
+    /// `SEED` to exercise another corpus.
+    #[test]
+    fn r_bound_holds_over_payload_lengths() {
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+        const SEED: [u8; 32] = [0x80; 32];
+        let config = Config {
+            cases: 24,
+            failure_persistence: None,
+            fork: false,
+            timeout: 0,
+            ..Config::default()
+        };
+        let mut runner =
+            TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &SEED));
+        let m = super::declared_maximum();
+        let requirement = published_requirement();
+        runner
+            .run(&(0..=m), |n| {
+                let measured = counters(&retained_success(usize::try_from(n).unwrap()));
+                proptest::prop_assert_eq!(measured, published_success(n), "n = {}", n);
+                proptest::prop_assert!(within(measured, requirement), "R at n = {}", n);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

@@ -349,7 +349,8 @@ fn disposition(
         basis: admitted.invocation.evaluation_basis,
         policy_id: crate::POLICY_ID_NO_POLICY_V0,
     };
-    let verdict = bounded_read_evaluator::BoundedReadEvaluator::new(program, program.ceilings())
+    let ceilings = bounded_read_commit::effective_ceilings(program, admitted);
+    let verdict = bounded_read_evaluator::BoundedReadEvaluator::new(program, ceilings)
         .evaluate(admitted, &parent);
     bounded_read_commit::dispose(installed, admitted, &parent, verdict)
 }
@@ -605,4 +606,114 @@ fn synthetic_scope_is_not_dereferenced() {
     assert_eq!(*prepared.actual_footprint(), Footprint::default());
     let evaluation = prepared.bounded_read_evaluation().unwrap();
     assert!(evaluation.reads.iter().all(|read| read.address != scope));
+}
+
+/// The committed receipt of one fresh read of `first`, and its invocation
+/// bytes, as live settlement produces them.
+fn committed_read() -> (InstalledEchoOperation, EchoOperationReceiptV1, Vec<u8>) {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    // The application-basis schema admission requires: the installed one.
+    let fixture = basis(&state);
+    let on = EchoOperationEvaluationBasisV1::new(
+        fixture.writer_head(),
+        fixture.worldline_tick(),
+        None,
+        state.state_root(),
+        fixture.commit_id(),
+        EchoOperationApplicationBasisV1::new(installed.application_basis_schema_identity, [11; 32]),
+    );
+    let read = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &read, &state, on);
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let material = settle(&mut state, batch, 1);
+    let receipt = committed(&material.outcomes[0].1).clone();
+    (installed, receipt, read.canonical_invocation_bytes)
+}
+
+/// WAL log validation accepts the receipt a live bounded read commits: no
+/// projection, no application result, and the invocation's canonical input.
+#[test]
+fn log_validation_accepts_a_committed_read() {
+    let (installed, receipt, bytes) = committed_read();
+    validate_receipt_application_result_v1(&receipt, &installed, &bytes)
+        .expect("a committed bounded read's result shape is valid");
+    validate_receipt_installation_v1(&receipt, &installed)
+        .expect("a committed bounded read matches its installation");
+}
+
+/// The read runs under the effective operational limits: the minimum, on
+/// each axis, of the installed ceilings and the delegated budget (the rule
+/// effect programs use, `edict_effects/frame.rs`). The committed read's
+/// consumed budget fits its delegation.
+#[test]
+fn committed_read_consumes_within_its_delegation() {
+    let (_, receipt, _) = committed_read();
+    assert!(receipt
+        .consumed_budget
+        .fits_within(receipt.delegated_budget));
+}
+
+/// Under-delegation: a delegation of one step cannot complete the read. An
+/// operational limit reached mid-run is a void attempt (C005 Table 27 row 3;
+/// C007 M7; C014 K3 step 4), so nothing is prepared to commit.
+#[test]
+fn under_delegated_read_is_void() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let mut read = admitted_on(
+        &installed,
+        basis(&state),
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    read.invocation.delegated_budget = EchoOperationBudgetV1::new(1, 1, 0);
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Void(_) => {}
+        other => panic!("expected a void attempt, got {other:?}"),
+    }
+    let EchoOperationPreparationV1::Obstructed(_) =
+        prepare(&installed, &read, &state, basis(&state))
+    else {
+        panic!("an under-delegated read must not prepare a commit");
+    };
+}
+
+/// WAL log validation's scope predicate, on the entry live settlement
+/// recorded: accepted as recorded; refused for an altered invocation or an
+/// inconsistent scope hash; and, per C006's clarification, accepted for a
+/// scope on another warp with a matching hash, since only parent-state
+/// validation checks `R`.
+#[test]
+fn log_scope_predicate_attests_the_invocation_not_the_root() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let read = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &read, &state, on);
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let material = settle(&mut state, batch, 1);
+    let entry = material.tick_receipt.entries()[0];
+    let evidence = inspect_action_invocation_v1(&read.canonical_invocation_bytes).unwrap();
+    assert!(log_action_scope_attested_v1(&evidence, &entry));
+
+    let first = key(&state, "first");
+    let altered = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"other"),
+        vec![first],
+    );
+    let altered = inspect_action_invocation_v1(&altered.canonical_invocation_bytes).unwrap();
+    assert!(!log_action_scope_attested_v1(&altered, &entry));
+
+    let mut bad_hash = entry;
+    bad_hash.scope_hash = [0; 32];
+    assert!(!log_action_scope_attested_v1(&evidence, &bad_hash));
+
+    let mut other_root = entry;
+    other_root.scope.warp_id = crate::make_warp_id("other-root");
+    other_root.scope_hash = crate::scope_hash(&other_root.rule_id, &other_root.scope);
+    assert!(log_action_scope_attested_v1(&evidence, &other_root));
 }

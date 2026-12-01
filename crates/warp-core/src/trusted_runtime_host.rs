@@ -6114,10 +6114,7 @@ fn validate_recovered_echo_operation_action_outcomes(
             // derivation gives on the recorded warp, which binds `NodeId(I)`
             // to the retained invocation. Parent-state reconstruction checks
             // `R` against the deciding head's worldline (C006).
-            if invocation.scope(tick_entry.scope.warp_id) != Some(tick_entry.scope)
-                || tick_entry.scope_hash
-                    != crate::scope_hash(&tick_entry.rule_id, &tick_entry.scope)
-            {
+            if !crate::echo_operation::log_action_scope_attested_v1(&invocation, tick_entry) {
                 return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
             }
             match outcome {

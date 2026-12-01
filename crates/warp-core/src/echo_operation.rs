@@ -4993,6 +4993,19 @@ pub(crate) fn action_settlement_scope_v1(
     anchor
 }
 
+/// What WAL log validation attests about an Action's receipt entry: its
+/// scope is the shared derivation's for the retained invocation on the
+/// recorded warp, and its scope hash is internally consistent. It does not
+/// attest a bounded read's root warp `R`; parent-state validation checks
+/// that (C006, as clarified in the review of flyingrobots/echo#1194).
+pub(crate) fn log_action_scope_attested_v1(
+    invocation: &EchoOperationActionInvocationEvidenceV1,
+    entry: &crate::TickReceiptEntry,
+) -> bool {
+    invocation.scope(entry.scope.warp_id) == Some(entry.scope)
+        && entry.scope_hash == crate::scope_hash(&entry.rule_id, &entry.scope)
+}
+
 pub(crate) fn inspect_action_invocation_v1(
     canonical_invocation_bytes: &[u8],
 ) -> Result<EchoOperationActionInvocationEvidenceV1, EchoOperationInvocationAdmissionError> {
@@ -6060,10 +6073,12 @@ pub(crate) fn prepare_operation_through_v1(
             &create_if_absent
         }
         // C014 K3 step 4: the bounded read runs on the frozen parent under
-        // the installed operation's effective ceilings.
+        // the effective limits of its installed ceilings and its delegation.
         EchoOperationProgram::BoundedRead(program) => {
-            bounded_read =
-                bounded_read_evaluator::BoundedReadEvaluator::new(program, program.ceilings());
+            bounded_read = bounded_read_evaluator::BoundedReadEvaluator::new(
+                program,
+                bounded_read_commit::effective_ceilings(program, &admitted),
+            );
             &bounded_read
         }
         // An unsupported preparation route: this kind has no evaluator.
@@ -7056,16 +7071,29 @@ pub(crate) fn validate_receipt_application_result_v1(
     canonical_invocation_bytes: &[u8],
 ) -> Result<(), EchoOperationArtifactErrorV1> {
     let invocation = EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes)?;
-    let result_matches = match (
-        installed.application_result_projection.as_deref(),
-        receipt.prepared_application_result.as_ref(),
-        invocation.application_input_bytes.as_deref(),
-    ) {
-        (None, None, None) => true,
-        (Some(projection), Some(retained_result), Some(application_input_bytes)) => projection
-            .evaluate(application_input_bytes)
-            .is_ok_and(|expected_result| expected_result == *retained_result),
-        _ => false,
+    // A bounded read has canonical application input, no projection and no
+    // application result; its observation is reproduced by parent-state
+    // replay, not here (flyingrobots/echo#1047).
+    let result_matches = if matches!(installed.program, EchoOperationProgram::BoundedRead(_)) {
+        invocation.kind == EchoOperationInvocationKind::BoundedRead
+            && installed.application_result_projection.is_none()
+            && receipt.prepared_application_result.is_none()
+            && invocation
+                .application_input_bytes
+                .as_deref()
+                .is_some_and(|input| decode_canonical_cbor_v1(input).is_ok())
+    } else {
+        match (
+            installed.application_result_projection.as_deref(),
+            receipt.prepared_application_result.as_ref(),
+            invocation.application_input_bytes.as_deref(),
+        ) {
+            (None, None, None) => true,
+            (Some(projection), Some(retained_result), Some(application_input_bytes)) => projection
+                .evaluate(application_input_bytes)
+                .is_ok_and(|expected_result| expected_result == *retained_result),
+            _ => false,
+        }
     };
     if !result_matches {
         return Err(invalid_structure(

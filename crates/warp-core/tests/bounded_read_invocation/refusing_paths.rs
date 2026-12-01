@@ -164,6 +164,10 @@ fn hand_encoded_bounded_read_observation_wrapper_is_refused() {
 /// The Action route: the wrapper enters host intake as a raw Action envelope
 /// (the public envelope helper would refuse it first), and the host's routing
 /// decoder records `MalformedInvocation` with no step and no outcome.
+/// Inside that decoder three independent guards refuse this wrapper (the
+/// bounded-read check, the anchorless check, and the `null` observation),
+/// so the assertion is calibrated at the routing boundary: mapping the
+/// routing decoder's refusal to another kind fails it.
 #[test]
 fn hand_encoded_bounded_read_observation_wrapper_is_refused_as_an_action() {
     let (mut owner, head_key) = runtime_host(OPEN_HOST);

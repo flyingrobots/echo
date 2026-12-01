@@ -11,13 +11,26 @@
 //! extends privacy to a module's descendants, so both modules must stay
 //! leaves.
 //!
-//! This guard checks the two files at the token level: comments, strings
-//! and character literals are removed, and each remaining identifier is
-//! located by the function that encloses it. Every occurrence of the
-//! authority identifiers is pinned, by count, to its allowed enclosing
-//! item, and no `mod` item may appear. A call through a function value, an
-//! alias, a struct literal split across lines or an attributed `mod`
-//! changes those counts.
+//! The principle: this guard pins EVERY occurrence of each guarded name, in
+//! any syntactic position, to an allowed count per enclosing function, and
+//! forbids the constructs that can introduce a guarded name without
+//! spelling it. It works on tokens: comments, strings and character
+//! literals are removed and raw identifiers (`r#name`) are read as `name`.
+//! Unicode escapes are not valid in Rust identifiers, so a guarded name
+//! cannot be spelled another way.
+//!
+//! Spelled occurrences that the counts catch: calls through a function value
+//! (`(DirectSeamWitness::issue)()`), qualified paths
+//! (`<DirectSeamWitness>::issue()`), `Self::issue()` and `Self { _private }`
+//! inside the type's impl (the `issue` and `_private` tokens are counted),
+//! struct literals split across lines, and a type alias
+//! (`type W = DirectSeamWitness;` adds an occurrence). Method-call syntax
+//! does not apply: neither constructor takes `self`.
+//!
+//! Forbidden, because they can introduce a guarded name unspelled: a `use`
+//! or path renaming a guarded name (`as` after it), macro definitions
+//! (`macro_rules`), any macro invocation whose tokens contain a guarded name,
+//! `include!`-family macros, `#[path]` attributes, and `mod` items.
 #![allow(clippy::panic, reason = "test fixtures fail loudly")]
 
 use std::collections::BTreeMap;
@@ -75,7 +88,8 @@ fn strip(text: &str) -> String {
                     }
                     out.push_str(" \"\" ");
                 } else {
-                    out.push('r');
+                    // A raw identifier, `r#name`, is the identifier `name`.
+                    out.push(' ');
                 }
             }
             ('"', _) => {
@@ -237,5 +251,116 @@ fn direct_seam_witness_is_built_only_by_the_seam() {
         locations(SEAM, "commit_direct_seam_prepared_until_g6"),
         pinned(&[("commit_prepared_echo_operation_v1", 1), (ITEM, 1)]),
         "the seam-only function"
+    );
+}
+
+/// The guarded names.
+const GUARDED: [&str; 7] = [
+    "mint",
+    "CommitAuthorization",
+    "_private",
+    "issue",
+    "DirectSeamWitness",
+    "commit_direct_seam_prepared_until_g6",
+    "commit_prepared_to_state",
+];
+
+/// The constructs that could introduce a guarded name without spelling it.
+fn forbidden_constructs(text: &str) -> Vec<String> {
+    let tokens = tokens(text);
+    let mut found = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).map(String::as_str);
+        if token == "macro_rules" {
+            found.push("a macro definition".to_owned());
+        }
+        if token.starts_with("include") && next == Some("!") {
+            found.push(format!("{token}!"));
+        }
+        if token == "#"
+            && next == Some("[")
+            && tokens.get(index + 2).map(String::as_str) == Some("path")
+        {
+            found.push("a #[path] attribute".to_owned());
+        }
+        if GUARDED.contains(&token.as_str()) && next == Some("as") {
+            found.push(format!("a rename of {token}"));
+        }
+        if next == Some("!")
+            && matches!(
+                tokens.get(index + 2).map(String::as_str),
+                Some("(" | "[" | "{")
+            )
+        {
+            let mut depth = 0_usize;
+            for inner in tokens.iter().skip(index + 2) {
+                match inner.as_str() {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    name if GUARDED.contains(&name) => {
+                        found.push(format!("{token}! naming {name}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Neither file uses a construct that could hide a guarded name.
+#[test]
+fn no_construct_introduces_a_guarded_name_unspelled() {
+    assert_eq!(
+        forbidden_constructs(SETTLEMENT),
+        Vec::<String>::new(),
+        "settlement"
+    );
+    assert_eq!(
+        forbidden_constructs(SEAM),
+        Vec::<String>::new(),
+        "direct_seam"
+    );
+}
+
+/// The tokens directly before `fn name` or the field `name`: a visibility
+/// qualifier ends in `pub` or in the `)` of `pub(...)`.
+fn declaration_is_private(text: &str, introducer: &str, name: &str) -> bool {
+    let tokens = tokens(text);
+    tokens.windows(3).all(|window| match window {
+        [before, intro, found] if intro == introducer && found == name => {
+            before != "pub" && before != ")"
+        }
+        [before, found, colon] if introducer.is_empty() && found == name && colon == ":" => {
+            before != "pub" && before != ")"
+        }
+        _ => true,
+    })
+}
+
+/// Each constructor and each private field is declared without a visibility
+/// qualifier.
+#[test]
+fn constructors_and_fields_stay_private() {
+    assert!(
+        declaration_is_private(SETTLEMENT, "fn", "mint"),
+        "mint is widened"
+    );
+    assert!(
+        declaration_is_private(SEAM, "fn", "issue"),
+        "issue is widened"
+    );
+    assert!(
+        declaration_is_private(SETTLEMENT, "", "_private"),
+        "the commit authorization's field is widened"
+    );
+    assert!(
+        declaration_is_private(SEAM, "", "_private"),
+        "the witness's field is widened"
     );
 }

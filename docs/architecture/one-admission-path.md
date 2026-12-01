@@ -2810,6 +2810,8 @@ The work is not free: the grant structure, the paired installer, the worldline p
 
 Required behaviour: no implementation claims W9 conformance for a successful typed read before the specification's replacement of P7 is merged.
 
+**Scope of the stated outcomes.** Every outcome stated in a required behaviour or a table of this section is that of a completed Tick whose unit passes the checks of K3 steps 5 and 6 and whose outcomes are published under K3 step 7, for candidates otherwise eligible: admitted, fresh, holding `ReadAtoms` where they read, and with an authorized aperture.
+
 ### K1. The coverage relation for atom dependencies
 
 **Rule.** A dependency $\mathsf{atom}(w, n, t)$ or $\mathsf{atom\_absent}(w, n, t)$ is covered exactly when the pair $(w, n)$, warp and node together, is a member of the candidate's atom-read declarations; slot keys, the root key included, cover only slots.
@@ -2859,7 +2861,7 @@ The tree restates C004, C006, C007, C009, O10 and SPEC Table 8, with two changes
 Required behaviour:
 
 - A fresh invocation whose grant holds `ReadAtoms`, with an authorized aperture `[N′]` and input `N`, is `ReadOutsideAperture` and is not a commit; its stale equivalent is `RefusedStale` and is not evaluated.
-- A stale bounded read is `RefusedStale` and is not evaluated, and a fresh peer in the same Tick still commits.
+- A stale bounded read is `RefusedStale` and is not evaluated, and a fresh peer in the same Tick that is otherwise eligible to commit is `Committed`.
 - `NoProvedBound` together with an unauthorized aperture is `OperationalRequirementExceeded`.
 - A unit with a violating candidate, a complete failed peer with an uncovered atom dependency, and a void peer gives `RefusedViolation`, `Aborted` with the observation and coverage evidence retained, and `Void`, with the parent and the frontier position unchanged.
 - A tick-level invariant failure leaves a candidate with a complete successful observation pending, not `Committed`.
@@ -2902,7 +2904,7 @@ Decided under the owner's delegation of 2026-11-30. Before that delegation, K6 w
 | A bounded read and an effect program replacing the node                                                                                           | The read is selected; if it settles successfully it observes the parent | Overlap only if the effect program declares a key over the node; no ruling defines one                                                                                                                                                                                | The effect program's keys and coverage (G4, G5)                                               | C004, O12                             |
 | A bounded read, a fixed compare-and-set and an effect program, each writer observing the node's old value and replacing it with a different value | The read observes the parent and does not decide the writers            | Overlap with the read only if the effect program declares a key over the node, and then the outcome depends on selection order                                                                                                                                        | No writer order reproduces both writers' observations; their arbitration (C007, owner item 6) | C004, O10                             |
 
-Required behaviour: two otherwise successful bounded reads of the same node against one parent both commit in one Tick.
+Required behaviour: two otherwise successful bounded reads of the same node against one parent are both `Committed` in one Tick.
 
 **To revisit.** The ruling that first lets a kind under the Ambyte profile write an atom under declared keys, or that admits bounded reads under dependency-scoped validity, must decide whether atom-read declarations become D3 keys.
 
@@ -2917,7 +2919,7 @@ Required behaviour: two otherwise successful bounded reads of the same node agai
 7. K3's closing sentence, which makes no claim that the stale check precedes contention: with reservations, it can be shown with two overlapping reads.
 8. The K6 rule, its required behaviour, and the "Under this rule" column of the table, which takes the alternative's outcomes.
 9. The decisions record's K3 and K6 bullets.
-10. The specification replacement's statement that atom-read declarations are not reserved under D3.
+10. In the specification companion that replaces P7: its normative summary in Table 1b, its selection rule in P7 (atom-read declarations are not reserved under D3), and its evidence row for P7 in Table 10 (two reads of one atom both committing as the witness of no reservation).
 11. The `CHANGELOG.md` entry for this ruling ("the declarations reserve nothing under D3").
 
 ### Not ruled

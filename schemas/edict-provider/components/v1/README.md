@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 872,860 bytes
+`wit-component` version recorded above. Its checked component is 873,022 bytes
 with SHA-256
-`5b3f86e31a5f89690694967a3dc2ce1ab82f6179efae2d09626f5de56b918d3a`.
+`583f7bce4a1f722156ec05036853856764a37d6976e82703ffeb38e5e4927e22`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -60,14 +60,14 @@ The current component pair implements the bounded read's bound `U` by
 domain (flyingrobots/echo#1052, rulings C008 and C015) and links
 `echo-edict-semantic-bound`; the verifier also names the bound it recomputed in
 an accepted result (flyingrobots/echo#1056, W9 evidence). It was built from
-source commit `f1dbc1a68ebac67c99fed64d32501dfd36599bdd` by the two G4
+source commit `fd823b3abca2de62c9a7312330345acceb096cfd` by the two G4
 candidate jobs of
-[det-gates run 46752174563](https://github.com/flyingrobots/echo/actions/runs/46752174563);
+[det-gates run 46755580083](https://github.com/flyingrobots/echo/actions/runs/46755580083);
 both candidates were byte-identical for each component: lowerer
 `53994814def677ae3fb0616f57662c076f0035fe7c383208b1f9f2c637120b01`
 (824,880 bytes, unchanged), verifier
-`5b3f86e31a5f89690694967a3dc2ce1ab82f6179efae2d09626f5de56b918d3a`
-(872,860 bytes).
+`583f7bce4a1f722156ec05036853856764a37d6976e82703ffeb38e5e4927e22`
+(873,022 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

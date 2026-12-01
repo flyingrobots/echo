@@ -19,7 +19,9 @@
   bounded-read invocation is still not executable: every entry point refuses
   it, in the order C006's "Refusal order of a bounded-read invocation" in
   `docs/architecture/one-admission-path.md` states (the delegated budget is
-  checked against the installed, host-lowered budget). New public types
+  checked against the installed, host-lowered budget). Decoding does not bound
+  the byte length of these fields before the outer canonical decode; #1092
+  owns that bound for every artifact kind. New public types
   `EchoOperationSemanticBudgetV1` and `EchoOperationReadApertureV1`, and
   accessors on `EchoOperationInvocation` for the package id, coordinate,
   kind, semantic budget and aperture. Bytes, identities and errors of the

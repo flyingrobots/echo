@@ -50,6 +50,9 @@ mod bounded_read_tick_tests;
 mod fixed_characterization_tests;
 mod observed;
 pub(crate) mod settlement;
+pub(crate) mod violation_record;
+#[cfg(test)]
+mod violation_record_tests;
 #[cfg(feature = "trusted_runtime")]
 pub(crate) use action_record::{
     AttemptArmV1, AttemptRecordV1, SchedulerActionAttemptMemberV1, SchedulerActionAttemptV1,
@@ -58,6 +61,8 @@ pub(crate) use action_record::{
 pub use action_record::{
     EchoOperationActionAttemptCoordinateV1, EchoOperationActionCoordinateV1,
     EchoOperationBoundedReadArmV1, EchoOperationBoundedReadResultV1, EchoOperationCoverageEntryV1,
+    EchoOperationViolationCapabilityV1, EchoOperationViolationResultV1, EchoOperationViolationV1,
+    EchoOperationViolatorV1,
 };
 pub use bounded_read::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
@@ -5690,6 +5695,27 @@ pub(crate) fn rederive_bounded_read_v1(
     policy_id: u32,
     recorded: RecordedBoundedReadGrantsV1<'_>,
 ) -> Option<EchoOperationPreparationV1> {
+    let admitted = readmit_bounded_read_v1(installed, canonical_invocation_bytes, recorded)?;
+    let authority = admitted.evaluation_authority.clone();
+    Some(prepare_operation_v1(
+        Some(installed),
+        *admitted,
+        deciding_basis,
+        state,
+        policy_id,
+        &authority,
+        false,
+    ))
+}
+
+/// A recorded bounded read admitted again from its retained invocation under
+/// the grant resolved at its log position, failing closed without one (the
+/// admission [`rederive_bounded_read_v1`] makes).
+pub(crate) fn readmit_bounded_read_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    recorded: RecordedBoundedReadGrantsV1<'_>,
+) -> Option<Box<AdmittedEchoOperationInvocation>> {
     let invocation =
         EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes).ok()?;
     if invocation.kind != EchoOperationInvocationKind::BoundedRead {
@@ -5714,16 +5740,7 @@ pub(crate) fn rederive_bounded_read_v1(
     else {
         return None;
     };
-    let authority = admitted.evaluation_authority.clone();
-    Some(prepare_operation_v1(
-        Some(installed),
-        *admitted,
-        deciding_basis,
-        state,
-        policy_id,
-        &authority,
-        false,
-    ))
+    Some(admitted)
 }
 
 #[expect(
@@ -5754,7 +5771,7 @@ pub(crate) fn reconstruct_action_preparation_v1(
         EchoOperationPreparationV1::Obstructed(_)
         | EchoOperationPreparationV1::Violated(_)
         | EchoOperationPreparationV1::BoundedRead(_)
-        | EchoOperationPreparationV1::Void => None,
+        | EchoOperationPreparationV1::Void(_) => None,
     }
 }
 
@@ -6253,6 +6270,9 @@ pub enum EchoOperationActionOutcomeV1 {
     /// refusal, a language failure, an uncovered success or an aperture
     /// stop (ruling C016, Table 66 tags 5 to 8).
     BoundedRead(Box<EchoOperationBoundedReadResultV1>),
+    /// `RefusedViolation` (ruling C016 Table 66, tag 9): the Action violated
+    /// and its unit aborted (O10), with no commit.
+    Violated(Box<EchoOperationViolationResultV1>),
 }
 
 impl EchoOperationActionOutcomeV1 {
@@ -6283,7 +6303,7 @@ impl EchoOperationActionOutcomeV1 {
     #[cfg(any(test, feature = "host_test"))]
     pub(crate) fn replace_decision_member_index_for_test(&mut self, replacement: u32) {
         match self {
-            Self::Committed(_) | Self::BoundedRead(_) => {}
+            Self::Committed(_) | Self::BoundedRead(_) | Self::Violated(_) => {}
             Self::Obstructed(obstruction) => {
                 if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
                     obstruction.decision_coordinate.as_deref_mut()
@@ -6355,15 +6375,46 @@ pub enum EchoOperationPreparationV1 {
     /// operational limit or a candidate-local infrastructure interruption.
     /// It has no observation, is not settled and records nothing: the
     /// intent stays pending (C003 Table 22, "Void only"; K3 step 6).
-    Void,
+    Void(EchoOperationVoidCauseV1),
     /// A bounded read's terminal result that does not commit (ruling C016,
     /// Table 66 tags 5 to 8), with its Ambyte observation where it has one.
     BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
     /// A violator (O10): a fixed invariant cause or a bounded read's
-    /// violation. It is settled as its obstruction until the abort record of
-    /// flyingrobots/echo#1087 exists, and a unit holding one commits as
-    /// before.
-    Violated(EchoOperationObstructionV1),
+    /// violation. It aborts a unit that holds a bounded read (ruling C016
+    /// N6-b, Table 67); a fixed-only unit still settles it as its
+    /// obstruction in a commit (rule 5a).
+    Violated(Box<EchoOperationViolatorV1>),
+}
+
+/// Why an attempt is void, as an abort record's tag 0 records it (ruling
+/// C016 N2 rule 3): an operational limit the evaluation reached, or a
+/// candidate-local infrastructure interruption such as a transient host
+/// allocation failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationVoidCauseV1 {
+    /// Tag 0 cause 1: a delegated or installed ceiling was reached.
+    OperationalLimit,
+    /// Tag 0 cause 2: an infrastructure interruption.
+    Infrastructure,
+}
+
+impl EchoOperationVoidCauseV1 {
+    /// The cause the limit `limit` gives: a host allocation failure is an
+    /// infrastructure interruption; every other limit is operational.
+    pub(crate) const fn of(limit: bounded_read_evaluator::OperationalLimit) -> Self {
+        match limit {
+            bounded_read_evaluator::OperationalLimit::HostAllocation => Self::Infrastructure,
+            _ => Self::OperationalLimit,
+        }
+    }
+
+    /// The tag 0 cause byte.
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::OperationalLimit => action_record::NO_ARM_VOID_LIMIT,
+            Self::Infrastructure => action_record::NO_ARM_VOID_INFRASTRUCTURE,
+        }
+    }
 }
 
 /// A bounded read's terminal non-committing preparation: its arm and, for
@@ -6566,6 +6617,51 @@ pub(crate) fn prepare_operation_v1(
     )
 }
 
+/// An evaluation step whose evaluator reports the host allocation failure of
+/// the shared core, `HostAllocationFailed`, which classification maps to the
+/// operational limit `HostAllocation`. A real allocation failure cannot be
+/// provoked from outside; this stands where the evaluator would report it, so
+/// the rest of preparation, settlement and recording runs as in production.
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+struct HostAllocationFailureCall;
+
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+impl admitted_evaluator::EvaluationCall for HostAllocationFailureCall {
+    fn call(
+        &mut self,
+        _: &dyn admitted_evaluator::AdmittedEvaluator,
+        _: &AdmittedEchoOperationInvocation,
+        _: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        Err(admitted_evaluator::InfrastructureFault::OperationalLimit(
+            bounded_read_evaluator::OperationalLimit::HostAllocation,
+        ))
+    }
+}
+
+/// [`prepare_operation_v1`] with the evaluator reporting `HostAllocationFailed`.
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+pub(crate) fn prepare_operation_with_host_allocation_failure_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: AdmittedEchoOperationInvocation,
+    current_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    evaluation_authority: &EchoOperationEvaluationAuthorityV1,
+) -> EchoOperationPreparationV1 {
+    prepare_operation_through_v1(
+        installed,
+        admitted,
+        current_basis,
+        state,
+        policy_id,
+        evaluation_authority,
+        false,
+        &mut HostAllocationFailureCall,
+    )
+}
+
 /// Preparation with its evaluation step supplied: the installation, authority
 /// and basis checks, then the evaluation step on the program kind's
 /// evaluator. `prepare_operation_v1` supplies `ProductionCall`; a test may
@@ -6600,13 +6696,20 @@ pub(crate) fn prepare_operation_through_v1(
         evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
         decision_coordinate: None,
     };
+    // A fixed invariant cause: tag 9 class 4 with its fixed evidence, which
+    // aborts a unit with a bounded read (O10; C016 N2 rules 5a and 6).
+    let fixed_violator = |refused: EchoOperationObstructionV1| {
+        EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+            violation: EchoOperationViolationV1::FixedInvariant(Box::new(refused.clone())),
+            obstruction: refused,
+        }))
+    };
     // A refusal with no evaluator cause: rule 5a's cause 0 for code 1. Code
-    // 12 (`EvaluationAuthorityMismatch`) is an invariant cause, which aborts
-    // a unit with a bounded read (O10; flyingrobots/echo#1087).
+    // 12 (`EvaluationAuthorityMismatch`) is an invariant cause.
     let obstruction = |kind| {
         let refused = refusal(kind, action_record::ObstructionCauseV1::NONE);
         if kind == EchoOperationObstructionKindV1::EvaluationAuthorityMismatch {
-            return EchoOperationPreparationV1::Violated(refused);
+            return fixed_violator(refused);
         }
         EchoOperationPreparationV1::Obstructed(refused)
     };
@@ -6625,15 +6728,14 @@ pub(crate) fn prepare_operation_through_v1(
     {
         return obstruction(EchoOperationObstructionKindV1::EvaluationAuthorityMismatch);
     }
-    if admitted.invocation.evaluation_basis != current_basis
-        && !(origin_corroborated
-            && scoped_action_basis_holds_v1(
-                installed,
-                &admitted.invocation,
-                current_basis.writer_head,
-                current_basis.worldline_tick,
-                state,
-            ))
+    if action_record::action_basis_validity_v1(
+        installed,
+        &admitted.invocation,
+        current_basis,
+        state,
+        origin_corroborated,
+    )
+    .is_err()
     {
         // A bounded read never takes the dependency-scoped path: its stale
         // refusal is tag 5 of ruling C016 (C014 K3 step 2).
@@ -6713,25 +6815,40 @@ pub(crate) fn prepare_operation_through_v1(
             // C014 K3 steps 4 and 6: a void attempt has no observation, is
             // carried forward unsettled and records nothing (C003 Table 22,
             // "Void only"); the scheduler keeps it pending.
-            bounded_read_commit::BoundedReadDisposition::Void(_) => {
-                return EchoOperationPreparationV1::Void
+            bounded_read_commit::BoundedReadDisposition::Void(limit) => {
+                return EchoOperationPreparationV1::Void(EchoOperationVoidCauseV1::of(limit))
+            }
+            // A violation: tag 9, which aborts the unit (O10). Its
+            // obstruction is never settled: its unit holds a bounded read.
+            bounded_read_commit::BoundedReadDisposition::Violated(violation) => {
+                return EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+                    obstruction: refusal(
+                        EchoOperationObstructionKindV1::OperationUnavailable,
+                        action_record::ObstructionCauseV1::NONE,
+                    ),
+                    violation: bounded_read_commit::violation_record(violation),
+                }));
             }
             // Ruling C016 Table 66: a language failure (tag 6) and an
             // uncovered success (tag 7), each with its observation and
             // coverage evidence, and the aperture stop (tag 8).
             disposition @ (bounded_read_commit::BoundedReadDisposition::Failed { .. }
             | bounded_read_commit::BoundedReadDisposition::RefusedOutsideKeys { .. }
-            | bounded_read_commit::BoundedReadDisposition::Obstructed(_)
-            | bounded_read_commit::BoundedReadDisposition::Violated(_)) => {
+            | bounded_read_commit::BoundedReadDisposition::Obstructed(_)) => {
                 return match bounded_read_commit::terminal_arm(&admitted, disposition) {
                     Some(prepared) => EchoOperationPreparationV1::BoundedRead(Box::new(prepared)),
-                    // A violation, or a result Echo cannot observe: the O10
-                    // abort of flyingrobots/echo#1087. Until it exists the
-                    // unit settles it as today's refusal.
-                    None => EchoOperationPreparationV1::Violated(refusal(
-                        EchoOperationObstructionKindV1::OperationUnavailable,
-                        action_record::ObstructionCauseV1::NONE,
-                    )),
+                    // `dispose` decides an unobservable run as a violation,
+                    // so every evaluated arm has its observation.
+                    None => EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+                        obstruction: refusal(
+                            EchoOperationObstructionKindV1::OperationUnavailable,
+                            action_record::ObstructionCauseV1::NONE,
+                        ),
+                        violation: EchoOperationViolationV1::Program {
+                            error: 5,
+                            detail: None,
+                        },
+                    })),
                 };
             }
         }
@@ -6745,7 +6862,7 @@ pub(crate) fn prepare_operation_through_v1(
                         let refused =
                             refusal(cause.kind(), action_record::ObstructionCauseV1::of(cause));
                         return if cause.class() == admitted_evaluator::OutcomeClass::Invariant {
-                            EchoOperationPreparationV1::Violated(refused)
+                            fixed_violator(refused)
                         } else {
                             EchoOperationPreparationV1::Obstructed(refused)
                         };
@@ -7839,12 +7956,28 @@ impl EchoOperationActionBatchSettlementV1 {
     }
 }
 
-/// One member's terminal decision in a unit that made no commit.
+/// One member's decision in a unit that made no commit.
 pub(crate) enum EchoOperationNoCommitDecisionV1 {
     /// A fixed host refusal or language-class result (tags 2 and 4).
     Fixed(EchoOperationObstructionV1),
     /// A bounded read's terminal arm (tags 5 to 8).
     BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
+    /// A violator of an aborted unit (tag 9).
+    Violated(Box<EchoOperationViolatorV1>),
+    /// An evaluated peer of an aborted unit, pending with its evidence
+    /// (tags 128 and 129; ruling C016 N3).
+    Pending(action_record::PendingArmV1),
+    /// An aperture stop under an abort: pending, nothing recorded (tag 0,
+    /// cause 3).
+    ApertureStopAborted,
+}
+
+impl EchoOperationNoCommitDecisionV1 {
+    /// Whether the member stays pending: it is returned to the inbox and the
+    /// next eligible Tick evaluates it again (ruling C016 N3).
+    pub(crate) const fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending(_) | Self::ApertureStopAborted)
+    }
 }
 
 fn scheduler_composition_budget_obstruction_v1(

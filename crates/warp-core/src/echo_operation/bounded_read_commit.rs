@@ -21,8 +21,12 @@
 //!    [`dispose`]. The evaluator checks the C009 capability before any step
 //!    (flyingrobots/echo#1082); a missing one is the violation
 //!    `CapabilityNotGranted`, which reaches step 5.
-//! 5. Unit: the O10 abort is flyingrobots/echo#1087 and is not built. A
-//!    violation is reported as [`BoundedReadDisposition::Violated`].
+//! 5. Unit: a violation is reported as [`BoundedReadDisposition::Violated`]
+//!    and prepared as `EchoOperationPreparationV1::Violated`; the one
+//!    Action-batch authority aborts its unit (O10; ruling C016 Table 67).
+//!    [`dispose`] decides F5 here, on the completed run: a charge above the
+//!    admitted bound `U` is `ChargeExceedsBound`, and a charge that
+//!    overflows is `ChargeOverflow` (spec Section 4.3).
 //! 6. Per candidate: [`dispose`] decides `Failed` with its coverage evidence,
 //!    `RefusedOutsideKeys` (K1), or `Commit`; capacity always fits (O5). The
 //!    D8 check (charge against `B`) needs the charge of
@@ -37,8 +41,8 @@
 //! as their arms of ruling C016 Table 66 ([`terminal_arm`]), which a unit
 //! that commits records with a Commit coordinate and a unit that does not
 //! records in its attempt record (flyingrobots/echo#1065). `Violated` is
-//! prepared as `EchoOperationPreparationV1::Violated` and settled as the
-//! obstruction `OperationUnavailable` until the O10 abort exists
+//! prepared as `EchoOperationPreparationV1::Violated` with its violation of
+//! ruling C016 N2 rule 6 ([`violation_record`]), and its unit aborts
 //! (flyingrobots/echo#1087).
 
 use super::admitted_evaluator::{
@@ -47,7 +51,7 @@ use super::admitted_evaluator::{
 };
 use super::bounded_read_evaluator::{
     BoundedReadEvaluation, BoundedReadObstruction, BoundedReadOutcome, BoundedReadViolation,
-    OperationalLimit, RecordedRead,
+    ObservationUnavailable, OperationalLimit, RecordedRead,
 };
 use super::*;
 
@@ -114,10 +118,6 @@ fn uncovered(aperture: &[NodeKey], evaluation: &BoundedReadEvaluation) -> Vec<Re
 /// What preparation does with one bounded read's verdict (C014 K3, steps 4
 /// and 6).
 #[derive(Debug)]
-#[allow(
-    dead_code,
-    reason = "a violation's payload is recorded by flyingrobots/echo#1087"
-)]
 #[expect(
     clippy::large_enum_variant,
     reason = "moved once into preparation; boxing here would add an allocation"
@@ -147,7 +147,13 @@ pub(crate) enum BoundedReadDisposition {
     /// A violation: it replaces the observation and aborts the unit (O10).
     Violated(BoundedReadViolation),
     /// A candidate-local infrastructure interruption: `Void`, pending.
-    Void(OperationalLimit),
+    Void(
+        #[allow(
+            dead_code,
+            reason = "the limit is diagnostic; a void attempt records nothing"
+        )]
+        OperationalLimit,
+    ),
 }
 
 /// Decides one bounded read's verdict (C014 K3, step 4's classes and step
@@ -185,6 +191,11 @@ pub(crate) fn dispose(
             ))
         }
     };
+    // F5 and the charge's representability, on the completed run (spec
+    // Section 4.3; C005): before coverage, which settlement decides.
+    if let Some(violation) = completed_run_violation(installed, &evaluation) {
+        return BoundedReadDisposition::Violated(violation);
+    }
     let aperture = admitted
         .invocation
         .read_aperture()
@@ -209,6 +220,100 @@ pub(crate) fn dispose(
     BoundedReadDisposition::Commit {
         preparation,
         evaluation,
+    }
+}
+
+/// The violation of a completed run, if it has one: the charge overflows
+/// (`ChargeOverflow`), or it exceeds the admitted bound `U` (F5,
+/// `ChargeExceedsBound`, with the completed charge and `U`; the oracle's
+/// `if self.charge > bound`). A run whose observation Echo cannot build for
+/// another reason is outside the profile (C015; C016 Table 68,
+/// `NotInProfile`): `Program` code 5, `UnsupportedProgram`.
+fn completed_run_violation(
+    installed: &InstalledEchoOperation,
+    evaluation: &BoundedReadEvaluation,
+) -> Option<BoundedReadViolation> {
+    let EchoOperationProgram::BoundedRead(program) = &installed.program else {
+        return Some(BoundedReadViolation::Program(
+            crate::edict_pure::EvaluationError::InvalidArtifact,
+        ));
+    };
+    let charge = match evaluation.observation_charge() {
+        Ok(charge) => charge,
+        Err(ObservationUnavailable::ChargeUnavailable) => {
+            return Some(BoundedReadViolation::ChargeOverflow)
+        }
+        Err(
+            ObservationUnavailable::OutputNotBytes
+            | ObservationUnavailable::RequirementNotOneComparison
+            | ObservationUnavailable::NoFailingEvent,
+        ) => {
+            return Some(BoundedReadViolation::Program(
+                crate::edict_pure::EvaluationError::UnsupportedProgram,
+            ))
+        }
+    };
+    let bound = program.semantic_bound();
+    (charge > bound).then_some(BoundedReadViolation::ChargeExceedsBound { charge, bound })
+}
+
+/// A bounded read's violation as ruling C016 N2 rule 6 records it.
+pub(crate) fn violation_record(violation: BoundedReadViolation) -> EchoOperationViolationV1 {
+    use crate::edict_pure::EvaluationError as E;
+    match violation {
+        BoundedReadViolation::CapabilityNotGranted { capability } => {
+            EchoOperationViolationV1::CapabilityNotGranted {
+                capability: match capability {
+                    super::bounded_read::ReadCapability::ReadAtoms => {
+                        EchoOperationViolationCapabilityV1::ReadAtoms
+                    }
+                },
+            }
+        }
+        BoundedReadViolation::AdapterExceededBound {
+            site,
+            address,
+            delivered,
+            maximum,
+            breach_hash,
+        } => EchoOperationViolationV1::AdapterExceededBound {
+            site,
+            maximum,
+            address,
+            delivered,
+            breach_hash,
+        },
+        BoundedReadViolation::ChargeExceedsBound { charge, bound } => {
+            EchoOperationViolationV1::ChargeExceedsBound { charge, bound }
+        }
+        BoundedReadViolation::ChargeOverflow => EchoOperationViolationV1::ChargeOverflow,
+        BoundedReadViolation::BasisMismatch => EchoOperationViolationV1::BasisMismatch,
+        BoundedReadViolation::Program(error) => {
+            let (error, detail) = match error {
+                E::PackageTooLarge => (1, None),
+                E::InputTooLarge => (2, None),
+                E::PackageIdentityMismatch => (3, None),
+                E::UnsupportedProgram => (5, None),
+                E::DuplicateOutgoingEdge => (6, None),
+                E::UnmappedFailure(text) => (7, Some(text)),
+                E::InvalidInput => (
+                    8,
+                    Some("the input does not fit the program's input type".to_owned()),
+                ),
+                E::InputConstraintFailed(text) => (9, Some(text)),
+                // Operational limits are void and never reach here (rule
+                // 6); one that does is Echo's own construction failing.
+                E::InvalidArtifact
+                | E::StepBudgetExceeded
+                | E::AllocationBudgetExceeded
+                | E::HostAllocationFailed
+                | E::OutputBudgetExceeded => (4, None),
+            };
+            EchoOperationViolationV1::Program {
+                error,
+                detail: detail.map(|text| action_record::truncated_detail(&text).to_owned()),
+            }
+        }
     }
 }
 
@@ -354,8 +459,7 @@ pub(crate) fn terminal_arm(
                 observation: None,
             })
         }
-        BoundedReadDisposition::Obstructed(BoundedReadObstruction::InputRefused(_))
-        | BoundedReadDisposition::Violated(_)
+        BoundedReadDisposition::Violated(_)
         | BoundedReadDisposition::Commit { .. }
         | BoundedReadDisposition::Void(_) => None,
     }

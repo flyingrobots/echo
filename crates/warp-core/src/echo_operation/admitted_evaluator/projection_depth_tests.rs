@@ -288,7 +288,7 @@ fn projected_result_too_deep_to_encode_is_invariant_class() {
         panic!("a result that cannot be encoded prepares nothing");
     };
     assert_eq!(
-        obstruction.kind(),
+        obstruction.obstruction.kind(),
         EchoOperationObstructionKindV1::ResultProjectionInvalid
     );
 }

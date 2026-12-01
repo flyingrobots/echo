@@ -21,6 +21,7 @@ use super::super::admitted_evaluator::{
     InfrastructureFault, InvariantDiagnostic, ProgramResult,
 };
 use super::super::*;
+use super::ObservationUnavailable;
 use super::{
     AtomStore, BoundedReadEvaluation, BoundedReadEvaluator, BoundedReadObstruction,
     BoundedReadOutcome, BoundedReadViolation, InternalCounters, OperationalLimit, ReadDependency,
@@ -448,11 +449,19 @@ fn adapter_over_m_is_a_violation() {
         &admitted,
         &state,
     );
+    // C016 N2 rule 6: the read's site (Appendix A.1: the read is site 1)
+    // and BLAKE3 over the domain, the delivered length and the bytes.
+    let mut breach = blake3::Hasher::new();
+    breach.update(b"echo:adapter-breach:v1\0");
+    breach.update(&(M + 1).to_le_bytes());
+    breach.update(&port.0);
+    let expected_breach: [u8; 32] = breach.finalize().into();
     assert!(matches!(
         verdict,
         Ok(EvaluationVerdict::Violated(InvariantDiagnostic::BoundedRead(
-            BoundedReadViolation::AdapterExceededBound { address, delivered, maximum }
-        ))) if address == first && delivered == M + 1 && maximum == M
+            BoundedReadViolation::AdapterExceededBound { site, address, delivered, maximum, breach_hash }
+        ))) if site == 1 && address == first && delivered == M + 1 && maximum == M
+            && breach_hash == expected_breach
     ));
 }
 
@@ -1368,5 +1377,100 @@ fn requirement_shape_is_refused_before_pricing() {
     assert_eq!(
         evaluation.observation(),
         Err(super::ObservationUnavailable::RequirementNotOneComparison)
+    );
+}
+
+/// The shared core's `HostAllocationFailed` is classified as the operational
+/// limit `HostAllocation`, which preparation records as an infrastructure
+/// void (tag 0 cause 2), and no other evaluation error is.
+#[test]
+fn host_allocation_failure_classifies_as_its_own_limit() {
+    use crate::edict_pure::EvaluationError;
+    use crate::edict_read::ReadError;
+    let class = |error| super::classify(ReadError::Evaluation(error));
+    assert!(matches!(
+        class(EvaluationError::HostAllocationFailed),
+        Err(InfrastructureFault::OperationalLimit(
+            OperationalLimit::HostAllocation
+        ))
+    ));
+    assert!(matches!(
+        class(EvaluationError::StepBudgetExceeded),
+        Err(InfrastructureFault::OperationalLimit(
+            OperationalLimit::Steps
+        ))
+    ));
+}
+
+/// The production preparation of a read whose evaluator reports
+/// `HostAllocationFailed` is a void attempt with the infrastructure cause.
+#[cfg(feature = "trusted_runtime")]
+#[test]
+fn host_allocation_failure_prepares_an_infrastructure_void() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let installed = installed();
+    let read = admitted(
+        &installed,
+        &state,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let preparation = crate::echo_operation::prepare_operation_with_host_allocation_failure_v1(
+        Some(&installed),
+        read.clone(),
+        basis(&state),
+        &state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &read.evaluation_authority,
+    );
+    assert!(matches!(
+        preparation,
+        EchoOperationPreparationV1::Void(EchoOperationVoidCauseV1::Infrastructure)
+    ));
+}
+
+/// The charge the disposition compares with `U` is the observation's, with
+/// the same precedence among the shape, the charge and the outcome, without
+/// building the observation.
+#[test]
+fn observation_charge_agrees_with_the_observation() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let runs = [
+        complete(read(&state, first, document(), b"hello", None)),
+        complete(read(&state, first, document(), b"world", None)),
+        complete(read(
+            &state,
+            first,
+            crate::make_type_id("other"),
+            b"hello",
+            None,
+        )),
+        complete(read(
+            &state,
+            key(&state, "absent"),
+            document(),
+            b"hello",
+            None,
+        )),
+    ];
+    for run in &runs {
+        assert_eq!(
+            run.observation().map(|observation| observation.charge()),
+            run.observation_charge()
+        );
+    }
+    let mut unobservable = runs[0].clone();
+    unobservable.outcome = BoundedReadOutcome::Value(vec![0x01]);
+    assert_eq!(
+        unobservable.observation_charge(),
+        Err(ObservationUnavailable::OutputNotBytes)
+    );
+    assert_eq!(
+        unobservable
+            .observation()
+            .map(|observation| observation.charge()),
+        Err(ObservationUnavailable::OutputNotBytes)
     );
 }

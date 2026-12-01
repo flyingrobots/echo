@@ -23,12 +23,12 @@ const PACKAGE_HEX: &str =
 const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
 const FIXTURE_TARGET: &str = "2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04";
 
-fn unhex(text: &str) -> Vec<u8> {
+pub(super) fn unhex(text: &str) -> Vec<u8> {
     hex::decode(text.trim()).expect("fixture hex")
 }
 
 /// Echo's domain hash: domain, length as 8 little-endian bytes, bytes.
-fn domain_hash(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
+pub(super) fn domain_hash(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(domain);
     hasher.update(&(bytes.len() as u64).to_le_bytes());
@@ -36,23 +36,23 @@ fn domain_hash(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-fn profile_digest(label: &str) -> [u8; 32] {
+pub(super) fn profile_digest(label: &str) -> [u8; 32] {
     domain_hash(b"echo:operation-profile:v1\0", label.as_bytes())
 }
 
-fn text(value: &str) -> Value {
+pub(super) fn text(value: &str) -> Value {
     Value::Text(value.to_owned())
 }
 
-fn bytes32(value: [u8; 32]) -> Value {
+pub(super) fn bytes32(value: [u8; 32]) -> Value {
     Value::Bytes(value.to_vec())
 }
 
-fn document() -> warp_core::TypeId {
+pub(super) fn document() -> warp_core::TypeId {
     make_type_id("document")
 }
 
-fn root() -> NodeKey {
+pub(super) fn root() -> NodeKey {
     NodeKey {
         warp_id: make_warp_id("bounded-read-reopen"),
         local_id: make_node_id("bounded-read-reopen-root"),
@@ -61,7 +61,7 @@ fn root() -> NodeKey {
 
 /// A runtime-owner host with an in-memory WAL, one writer head, the root's
 /// `document` atom `hello`, and the retained package installed.
-fn runtime_host() -> (TrustedRuntimeHost, WriterHeadKey) {
+pub(super) fn runtime_host() -> (TrustedRuntimeHost, WriterHeadKey) {
     let (mut owner, head_key) = bare_host(b"hello");
     owner
         .enable_in_memory_runtime_wal()
@@ -72,7 +72,7 @@ fn runtime_host() -> (TrustedRuntimeHost, WriterHeadKey) {
 
 /// A host with one writer head and the root's `document` atom `stored`,
 /// with no WAL and no package installed.
-fn bare_host(stored: &'static [u8]) -> (TrustedRuntimeHost, WriterHeadKey) {
+pub(super) fn bare_host(stored: &'static [u8]) -> (TrustedRuntimeHost, WriterHeadKey) {
     let root = root();
     let mut store = GraphStore::new(root.warp_id);
     store.insert_node(
@@ -127,8 +127,12 @@ fn bare_host(stored: &'static [u8]) -> (TrustedRuntimeHost, WriterHeadKey) {
 }
 
 /// Installs the retained package and the Action admission policy.
-fn install_package(owner: &mut TrustedRuntimeHost) {
-    let package = unhex(PACKAGE_HEX);
+pub(super) fn install_package(owner: &mut TrustedRuntimeHost) {
+    install_package_bytes(owner, unhex(PACKAGE_HEX));
+}
+
+/// Installs `package` and the Action admission policy.
+pub(super) fn install_package_bytes(owner: &mut TrustedRuntimeHost, package: Vec<u8>) {
     let open =
         EchoOperationBoundedReadCeilingsV1::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
     let policy = EchoOperationAdmissionPolicy::exact(
@@ -165,7 +169,7 @@ fn install_package(owner: &mut TrustedRuntimeHost) {
 
 /// Grant A′ of ruling C009 Table 61: `["ReadAtoms"]` over the whole
 /// worldline of the writer head.
-fn grant() -> EchoBoundedReadGrantV1 {
+pub(super) fn grant() -> EchoBoundedReadGrantV1 {
     EchoBoundedReadGrantV1::new(
         vec![EchoBoundedReadCapabilityV1::ReadAtoms],
         vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
@@ -175,15 +179,25 @@ fn grant() -> EchoBoundedReadGrantV1 {
     .expect("grant A′ is valid")
 }
 
-fn worldline() -> WorldlineId {
+pub(super) fn worldline() -> WorldlineId {
     WorldlineId::from_bytes(*blake3::hash(b"bounded-read-reopen").as_bytes())
 }
 
 /// The ten-field bounded-read invocation on the host's current basis,
 /// reading the root's `document` atom and expecting `hello`.
-fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> Vec<u8> {
+pub(super) fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> Vec<u8> {
+    read_root_invocation_under(owner, head_key, 1_048_584, &unhex(PACKAGE_HEX))
+}
+
+/// As [`read_root_invocation`], naming `package` and declaring the semantic
+/// budget `units`.
+pub(super) fn read_root_invocation_under(
+    owner: &TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    units: u64,
+    package: &[u8],
+) -> Vec<u8> {
     let root = root();
-    let package = unhex(PACKAGE_HEX);
     let input = encode_canonical_cbor_v1(&Value::Map(vec![
         (
             text("address"),
@@ -214,7 +228,7 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
         (text("schema"), text("echo.operation-invocation/v1")),
         (
             text("package_id"),
-            bytes32(domain_hash(b"echo:operation-package:v1\0", &package)),
+            bytes32(domain_hash(b"echo:operation-package:v1\0", package)),
         ),
         (
             text("read_aperture"),
@@ -226,7 +240,7 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
         (
             text("semantic_budget"),
             Value::Map(vec![
-                (text("units"), Value::Integer(1_048_584.into())),
+                (text("units"), Value::Integer(units.into())),
                 (text("tariff"), text("ambyte-tariff/2")),
             ]),
         ),
@@ -332,7 +346,7 @@ fn committed_read_reopens() {
         .is_err());
 }
 
-fn application_basis() -> EchoOperationApplicationBasisV1 {
+pub(super) fn application_basis() -> EchoOperationApplicationBasisV1 {
     EchoOperationApplicationBasisV1::new(
         profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1"),
         root().local_id.0,
@@ -474,7 +488,7 @@ fn root_grant() -> EchoBoundedReadGrantV1 {
 }
 
 /// `invocation` naming `identity` as its `authority_grant_identity`.
-fn naming(invocation: &[u8], identity: [u8; 32]) -> Vec<u8> {
+pub(super) fn naming(invocation: &[u8], identity: [u8; 32]) -> Vec<u8> {
     let Value::Map(mut fields) =
         echo_edict_canonical::decode_canonical_cbor_v1(invocation).expect("canonical invocation")
     else {
@@ -488,7 +502,7 @@ fn naming(invocation: &[u8], identity: [u8; 32]) -> Vec<u8> {
     encode_canonical_cbor_v1(&Value::Map(fields)).expect("the invocation encodes")
 }
 
-fn submit(
+pub(super) fn submit(
     owner: &mut TrustedRuntimeHost,
     head_key: WriterHeadKey,
     invocation: Vec<u8>,
@@ -578,7 +592,9 @@ fn stale_read_without_a_prior_grant_is_refused() {
 
 /// A fixed compare-and-set on the root's `document` atom (`hello` to
 /// `world`), under the read's authority profile, installed on `owner`.
-fn install_fixed_on_root(owner: &mut TrustedRuntimeHost) -> warp_core::InstalledEchoOperation {
+pub(super) fn install_fixed_on_root(
+    owner: &mut TrustedRuntimeHost,
+) -> warp_core::InstalledEchoOperation {
     let profile = profile_digest("echo.operation.authority.explicit-read-view/v1");
     let budget = EchoOperationBudgetV1::new(16, 4_096, 4_096);
     let package = warp_core::ExecutableOperationPackage::new(

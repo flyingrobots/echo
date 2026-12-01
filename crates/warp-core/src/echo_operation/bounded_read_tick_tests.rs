@@ -730,7 +730,7 @@ fn delegated_read(
     // C014 K3 steps 4 and 6: a void attempt is carried forward unsettled,
     // with no observation and no record; it is not the interim refusal.
     let void = match prepare(&installed, &read, &state, basis(&state)) {
-        EchoOperationPreparationV1::Void => true,
+        EchoOperationPreparationV1::Void(_) => true,
         EchoOperationPreparationV1::Prepared(_) => false,
         other => panic!("a delegated read prepares or is void, got {other:?}"),
     };
@@ -1084,7 +1084,11 @@ fn void_candidate_beside_a_committing_peer_stays_pending() {
         candidate(1, &state, &read, prepare(&installed, &read, &state, on)),
     ];
     let (settled, carried) = settlement::carry_void_forward_v1(batch);
-    assert_eq!(carried, vec![[110; 32]], "the void attempt is carried");
+    assert_eq!(
+        carried,
+        vec![([110; 32], EchoOperationVoidCauseV1::OperationalLimit)],
+        "the void attempt is carried with its cause"
+    );
     assert_eq!(settled.len(), 1);
     let material = settle(&mut state, settled, 1);
     assert_eq!(material.outcomes.len(), 1);
@@ -1110,7 +1114,10 @@ fn void_only_unit_settles_nothing() {
     let (settled, carried) =
         settlement::carry_void_forward_v1(vec![candidate(0, &state, &void, preparation.clone())]);
     assert!(settled.is_empty(), "nothing is settled");
-    assert_eq!(carried, vec![[110; 32]]);
+    assert_eq!(
+        carried,
+        vec![([110; 32], EchoOperationVoidCauseV1::OperationalLimit)]
+    );
 
     let writer_head = head(&state);
     let state_root_before = state.state_root();
@@ -1185,4 +1192,308 @@ fn stale_refusal_predicate_compares_the_whole_basis() {
         claimed.application_basis(),
     );
     assert_eq!(check(other_root), Ok(None));
+}
+
+/// A port that delivers more than `M` bytes (Table 14).
+struct OverDelivering(Vec<u8>);
+
+impl bounded_read_evaluator::AtomStore for OverDelivering {
+    fn atom(
+        &self,
+        _: NodeKey,
+        _: TypeId,
+        _: u64,
+    ) -> Result<&[u8], crate::edict_read::ReadObstruction> {
+        Ok(&self.0)
+    }
+}
+
+/// An evaluation step that runs the production evaluator over `port` instead
+/// of the frozen parent: the public host cannot substitute the atom port, so
+/// a genuine over-delivering adapter is built at this boundary.
+struct OverDeliveringCall<'a> {
+    program: &'a EchoOperationBoundedReadProgramV1,
+    port: &'a OverDelivering,
+}
+
+impl admitted_evaluator::EvaluationCall for OverDeliveringCall<'_> {
+    fn call(
+        &mut self,
+        _: &dyn admitted_evaluator::AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        use admitted_evaluator::AdmittedEvaluator as _;
+        bounded_read_evaluator::BoundedReadEvaluator::reading(
+            self.program,
+            bounded_read_commit::effective_ceilings(self.program, admitted),
+            self.port,
+        )
+        .evaluate(admitted, parent)
+    }
+}
+
+/// The observation of a read that would have committed: `Prepared`, and
+/// nothing else.
+fn prepared_observation(preparation: &EchoOperationPreparationV1) -> Vec<u8> {
+    let EchoOperationPreparationV1::Prepared(prepared) = preparation else {
+        panic!("the peer would have committed: {preparation:?}");
+    };
+    prepared
+        .bounded_read_evaluation()
+        .and_then(|evaluation| evaluation.observation().ok())
+        .expect("an evaluated read")
+        .encode()
+}
+
+/// The observation of a language-failed read: `BoundedRead` with `Failed`,
+/// and nothing else.
+fn failed_observation(preparation: &EchoOperationPreparationV1) -> Vec<u8> {
+    let EchoOperationPreparationV1::BoundedRead(prepared) = preparation else {
+        panic!("the peer failed: {preparation:?}");
+    };
+    let EchoOperationBoundedReadArmV1::Failed { observation, .. } = &prepared.arm else {
+        panic!("the peer failed its read: {:?}", prepared.arm);
+    };
+    observation.clone()
+}
+
+/// C016 N9 (O10 witness) and Table 67, at settlement: a genuine
+/// over-delivering adapter makes the read `Violated(AdapterExceededBound)`
+/// with no reads, so no observation and no charge exist; its unit aborts. A
+/// would-be success and a language-failed peer stay pending with their
+/// observations, whatever order the unit is decided in (the violator first,
+/// in the middle, last); nothing commits, and the parent state is unchanged.
+#[test]
+fn over_delivering_adapter_aborts_the_unit() {
+    for violator_at in 0..3_u8 {
+        let installed = installed();
+        let program = installed.program.as_bounded_read().expect("a bounded read");
+        let mut state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+        let on = basis(&state);
+        let first = key(&state, "first");
+        let second = key(&state, "second");
+        let port = OverDelivering(vec![b'a'; usize::try_from(M + 1).unwrap()]);
+
+        let violator = hello_read(&installed, &state, on);
+        let violated = prepare_operation_through_v1(
+            Some(&installed),
+            violator.clone(),
+            on,
+            &state,
+            crate::POLICY_ID_NO_POLICY_V0,
+            &violator.evaluation_authority,
+            false,
+            &mut OverDeliveringCall {
+                program,
+                port: &port,
+            },
+        );
+        // C016 N2 rule 6: the read's site (Appendix A.1: site 1) and BLAKE3
+        // over the domain, the delivered length and the bytes.
+        let mut breach = blake3::Hasher::new();
+        breach.update(b"echo:adapter-breach:v1\0");
+        breach.update(&(M + 1).to_le_bytes());
+        breach.update(&port.0);
+        let expected_violation = EchoOperationViolationV1::AdapterExceededBound {
+            site: 1,
+            maximum: M,
+            address: first,
+            delivered: M + 1,
+            breach_hash: breach.finalize().into(),
+        };
+        let EchoOperationPreparationV1::Violated(violator_preparation) = &violated else {
+            panic!("an over-delivering adapter is a violation: {violated:?}");
+        };
+        assert_eq!(violator_preparation.violation(), &expected_violation);
+
+        let failing = admitted_on(
+            &installed,
+            on,
+            input(first, document(), b"world"),
+            vec![first],
+        );
+        let failed = prepare(&installed, &failing, &state, on);
+        let succeeding = admitted_on(
+            &installed,
+            on,
+            input(second, document(), b"hello"),
+            vec![second],
+        );
+        let succeeds = prepare(&installed, &succeeding, &state, on);
+        let expected_failed = failed_observation(&failed);
+        let expected_succeeds = prepared_observation(&succeeds);
+
+        let mut members = vec![
+            (failing, failed, "failed"),
+            (succeeding, succeeds, "succeeds"),
+        ];
+        members.insert(usize::from(violator_at), (violator, violated, "violator"));
+        let candidates = members
+            .iter()
+            .zip(0_u8..)
+            .map(|((admitted, preparation, _), ordinal)| {
+                candidate(ordinal, &state, admitted, preparation.clone())
+            })
+            .collect::<Vec<_>>();
+        let root_before = state.state_root();
+        let settled = settlement::settle_action_batch_v1(
+            candidates,
+            head(&state),
+            &mut state,
+            &mut crate::tick_patch::StateJournal::default(),
+            root_before,
+            GlobalTick::from_raw(1),
+            crate::POLICY_ID_NO_POLICY_V0,
+            true,
+        )
+        .expect("the batch settles");
+        let EchoOperationActionBatchSettlementV1::NoCommit(decisions) = settled else {
+            panic!("a unit with a violator makes no commit");
+        };
+        assert_eq!(state.state_root(), root_before, "no patch");
+        assert_eq!(
+            state.current_tick(),
+            WorldlineTick::ZERO,
+            "no frontier advance"
+        );
+        assert_eq!(decisions.len(), 3);
+        for ((_, _, label), (_, _, decision)) in members.iter().zip(&decisions) {
+            match (*label, decision) {
+                ("violator", EchoOperationNoCommitDecisionV1::Violated(violation)) => {
+                    assert_eq!(violation.violation(), &expected_violation);
+                    assert!(!decision.is_pending(), "a violator is terminal");
+                }
+                (
+                    "failed",
+                    EchoOperationNoCommitDecisionV1::Pending(
+                        action_record::PendingArmV1::AbortedAmbyte {
+                            observation,
+                            coverage,
+                            ..
+                        },
+                    ),
+                ) => {
+                    assert_eq!(observation, &expected_failed);
+                    assert!(coverage.is_empty());
+                    assert!(decision.is_pending());
+                }
+                (
+                    "succeeds",
+                    EchoOperationNoCommitDecisionV1::Pending(
+                        action_record::PendingArmV1::AbortedAmbyte {
+                            observation,
+                            coverage,
+                            ..
+                        },
+                    ),
+                ) => {
+                    assert_eq!(observation, &expected_succeeds);
+                    assert!(coverage.is_empty());
+                    assert!(decision.is_pending());
+                }
+                (label, _) => panic!("{label} has the wrong arm (violator at {violator_at})"),
+            }
+        }
+    }
+}
+
+/// C016 N3 and C004 S4 (`OAP:709`): every violator of an aborted unit is
+/// terminal `RefusedViolation`, not only the first. Two reads under a grant
+/// without `ReadAtoms` and one read that would have committed: both
+/// violators are refused with `CapabilityNotGranted(ReadAtoms)`, and the
+/// third stays pending with its observation.
+#[test]
+fn every_violator_is_refused() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+    let on = basis(&state);
+    let first = key(&state, "first");
+    let second = key(&state, "second");
+    let lacking = |node: NodeKey| {
+        admitted_on(
+            &installed,
+            on,
+            input(node, document(), b"hello"),
+            vec![node],
+        )
+        .holding(bounded_read_evaluator::tests::grant_b())
+    };
+    let reads = [lacking(first), lacking(second)];
+    let peer = hello_read(&installed, &state, on);
+    let peer_preparation = prepare(&installed, &peer, &state, on);
+    let expected_observation = prepared_observation(&peer_preparation);
+    let mut candidates = reads
+        .iter()
+        .zip(0_u8..)
+        .map(|(read, ordinal)| {
+            candidate(ordinal, &state, read, prepare(&installed, read, &state, on))
+        })
+        .collect::<Vec<_>>();
+    candidates.push(candidate(2, &state, &peer, peer_preparation));
+    let root_before = state.state_root();
+    let settled = settlement::settle_action_batch_v1(
+        candidates,
+        head(&state),
+        &mut state,
+        &mut crate::tick_patch::StateJournal::default(),
+        root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+        true,
+    )
+    .expect("the batch settles");
+    let EchoOperationActionBatchSettlementV1::NoCommit(decisions) = settled else {
+        panic!("a unit with violators makes no commit");
+    };
+    assert_eq!(state.state_root(), root_before);
+    assert_eq!(state.current_tick(), WorldlineTick::ZERO);
+    let capability = EchoOperationViolationV1::CapabilityNotGranted {
+        capability: EchoOperationViolationCapabilityV1::ReadAtoms,
+    };
+    for (_, _, decision) in &decisions[..2] {
+        let EchoOperationNoCommitDecisionV1::Violated(violation) = decision else {
+            panic!("every violator is refused");
+        };
+        assert_eq!(violation.violation(), &capability);
+        assert!(!decision.is_pending());
+    }
+    let (_, _, peer_decision) = &decisions[2];
+    let EchoOperationNoCommitDecisionV1::Pending(action_record::PendingArmV1::AbortedAmbyte {
+        observation,
+        ..
+    }) = peer_decision
+    else {
+        panic!("the would-be success stays pending");
+    };
+    assert_eq!(observation, &expected_observation);
+}
+
+/// C016 N2 rule 3: an under-delegated read is void for an operational limit
+/// (tag 0 cause 1); a transient host allocation failure is an infrastructure
+/// interruption (cause 2). The byte each writes is the record's cause.
+#[test]
+fn void_cause_follows_the_limit_reached() {
+    use bounded_read_evaluator::OperationalLimit as Limit;
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let void = void_read(&installed, &state);
+    assert!(matches!(
+        prepare(&installed, &void, &state, basis(&state)),
+        EchoOperationPreparationV1::Void(EchoOperationVoidCauseV1::OperationalLimit)
+    ));
+    for limit in [
+        Limit::Steps,
+        Limit::AllocatedBytes,
+        Limit::OutputBytes,
+        Limit::Reads,
+        Limit::ReadBytes,
+    ] {
+        assert_eq!(EchoOperationVoidCauseV1::of(limit).code(), 1, "{limit:?}");
+    }
+    assert_eq!(
+        EchoOperationVoidCauseV1::of(Limit::HostAllocation).code(),
+        2
+    );
 }

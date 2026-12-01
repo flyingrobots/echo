@@ -1495,6 +1495,10 @@ prepare_warp_core_scope() {
         append_unique "edict_byte_slice_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "edict_byte_slice_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
+      crates/warp-core/tests/bounded_read_invocation/*.rs)
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        ;;
       crates/warp-core/tests/*.rs)
         local test_name
         test_name="$(basename "$file" .rs)"

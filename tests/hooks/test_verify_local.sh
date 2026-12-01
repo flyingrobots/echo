@@ -1644,7 +1644,7 @@ done
 
 # Bounded-read invocation decoding: the same sources, the decoder's own
 # module and the test file select it.
-for changed in crates/warp-core/src/echo_operation.rs crates/warp-core/src/echo_operation/bounded_read.rs crates/warp-core/src/echo_operation/bounded_read_invocation.rs crates/warp-core/src/effect_package_host.rs crates/warp-core/src/trusted_runtime_host.rs crates/warp-core/src/engine_impl.rs crates/warp-core/src/lib.rs crates/warp-core/src/edict_read.rs crates/warp-core/src/edict_read/decode.rs crates/warp-core/src/edict_pure/model.rs crates/warp-core/tests/fixtures/ambyte-node-atom-read/MANIFEST.json crates/warp-core/tests/bounded_read_invocation_tests.rs; do
+for changed in crates/warp-core/src/echo_operation.rs crates/warp-core/src/echo_operation/bounded_read.rs crates/warp-core/src/echo_operation/bounded_read_invocation.rs crates/warp-core/src/effect_package_host.rs crates/warp-core/src/trusted_runtime_host.rs crates/warp-core/src/engine_impl.rs crates/warp-core/src/lib.rs crates/warp-core/src/edict_read.rs crates/warp-core/src/edict_read/decode.rs crates/warp-core/src/edict_pure/model.rs crates/warp-core/tests/fixtures/ambyte-node-atom-read/MANIFEST.json crates/warp-core/tests/bounded_read_invocation_tests.rs crates/warp-core/tests/bounded_read_invocation/decoding.rs crates/warp-core/tests/bounded_read_invocation/refusing_paths.rs; do
   invocation_output="$(VERIFY_LOCAL_FULL_TESTS=1 run_fake_verify full "$changed")"
   if printf '%s\n' "$invocation_output" | grep -q -- 'test -p warp-core --features trusted_runtime --test bounded_read_invocation_tests'; then
     pass "full verification selects bounded-read invocation tests for $changed"

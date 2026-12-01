@@ -63,6 +63,20 @@ type SchedulerOperationOutcomesV1 = Vec<SchedulerOperationOutcomeV1>;
 type SchedulerOperationOutcomeV1 = ();
 #[cfg(not(feature = "trusted_runtime"))]
 type SchedulerOperationOutcomesV1 = Vec<SchedulerOperationOutcomeV1>;
+/// The units of a pass that made no application commit (ruling C016 N1).
+#[cfg(feature = "trusted_runtime")]
+pub(crate) type SchedulerActionAttemptsV1 = Vec<crate::echo_operation::SchedulerActionAttemptV1>;
+#[cfg(not(feature = "trusted_runtime"))]
+pub(crate) type SchedulerActionAttemptsV1 = Vec<()>;
+/// One scheduler pass's results: its steps, its settled Action outcomes, its
+/// receipt correlations, its undo handle and its no-commit units.
+type SuperTickResultV1 = (
+    Vec<StepRecord>,
+    SchedulerOperationOutcomesV1,
+    Vec<ReceiptCorrelationRecord>,
+    SuperTickUndo,
+    SchedulerActionAttemptsV1,
+);
 
 #[cfg(feature = "trusted_runtime")]
 pub(crate) fn resolve_echo_operation_evaluation_basis_v1(
@@ -98,6 +112,17 @@ impl EchoOperationFrontierBasisV1 {
     #[cfg(feature = "trusted_runtime")]
     pub(crate) fn state_root(self) -> Hash {
         self.state_root
+    }
+
+    /// Returns the frontier's commit: the provenance tip's, or the genesis
+    /// commit id of a head with no tip (ruling C016 N1 rule 4).
+    pub(crate) fn commit_id(self) -> Hash {
+        self.commit_id
+    }
+
+    /// Returns the frontier tick.
+    pub(crate) fn worldline_tick(self) -> WorldlineTick {
+        self.worldline_tick
     }
 
     /// Binds this frontier to one invocation's application basis.
@@ -4316,6 +4341,18 @@ impl WorldlineRuntime {
         }
     }
 
+    /// The ticketed ingress of `ingress_id` on `head_key`, if staged.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn ticketed_runtime_ingress_for_target(
+        &self,
+        head_key: WriterHeadKey,
+        ingress_id: Hash,
+    ) -> Option<&TicketedRuntimeIngressRecord> {
+        self.ticketed_runtime_ingress_by_target
+            .get(&(head_key, ingress_id))
+            .and_then(|id| self.ticketed_runtime_ingress.get(id))
+    }
+
     fn record_receipt_correlations(
         &mut self,
         admitted: &[IngressEnvelope],
@@ -5630,7 +5667,7 @@ impl SchedulerCoordinator {
         engine: &mut Engine,
     ) -> Result<Vec<StepRecord>, RuntimeError> {
         Self::super_tick_inner(runtime, provenance, engine, None)
-            .map(|(records, _operation_outcomes, _correlations, _undo)| records)
+            .map(|(records, _operation_outcomes, _correlations, _undo, _attempts)| records)
     }
 
     /// Restores the runtime and provenance to their state before a completed
@@ -5656,15 +5693,7 @@ impl SchedulerCoordinator {
         engine: &mut Engine,
         operation_actions: &BTreeMap<Hash, AdmittedEchoOperationInvocation>,
         evaluation_authority: &EchoOperationEvaluationAuthorityV1,
-    ) -> Result<
-        (
-            Vec<StepRecord>,
-            SchedulerOperationOutcomesV1,
-            Vec<ReceiptCorrelationRecord>,
-            SuperTickUndo,
-        ),
-        RuntimeError,
-    > {
+    ) -> Result<SuperTickResultV1, RuntimeError> {
         Self::super_tick_inner(
             runtime,
             provenance,
@@ -5682,15 +5711,7 @@ impl SchedulerCoordinator {
             &EchoOperationEvaluationAuthorityV1,
         )>,
         #[cfg(not(feature = "trusted_runtime"))] _operation_actions: Option<()>,
-    ) -> Result<
-        (
-            Vec<StepRecord>,
-            SchedulerOperationOutcomesV1,
-            Vec<ReceiptCorrelationRecord>,
-            SuperTickUndo,
-        ),
-        RuntimeError,
-    > {
+    ) -> Result<SuperTickResultV1, RuntimeError> {
         if let Some(fault_id) = runtime.runtime_fault {
             return Err(RuntimeError::SchedulerRuntimeFaultActive(fault_id));
         }
@@ -5701,6 +5722,10 @@ impl SchedulerCoordinator {
         let mut operation_outcomes = Vec::new();
         #[cfg(not(feature = "trusted_runtime"))]
         let operation_outcomes = Vec::new();
+        #[cfg(feature = "trusted_runtime")]
+        let mut action_attempts = Vec::new();
+        #[cfg(not(feature = "trusted_runtime"))]
+        let action_attempts = Vec::new();
         let mut committed_correlations = Vec::new();
         let keys: Vec<WriterHeadKey> = runtime.runnable.iter().copied().collect();
         let next_global_tick = if let Some(next) = runtime.global_tick.checked_increment() {
@@ -5808,6 +5833,11 @@ impl SchedulerCoordinator {
                         // Slots written since each stale origin, computed once per
                         // origin in this Tick and shared by its Actions (#837).
                         let mut written_since = BTreeMap::new();
+                        // C016 N6-b: whether the frozen admitted unit holds a
+                        // bounded read, decided before evaluation; and each
+                        // member's binding fields for an attempt record (N1).
+                        let mut unit_holds_bounded_read = false;
+                        let mut unit_members = BTreeMap::new();
                         for envelope in &admitted {
                             let ingress_id = envelope.ingress_id();
                             let submission_id = runtime
@@ -5818,6 +5848,16 @@ impl SchedulerCoordinator {
                             let admitted_action = admitted_actions.get(&submission_id).ok_or(
                                 RuntimeError::EchoOperationActionAdmissionMissing(ingress_id),
                             )?;
+                            unit_holds_bounded_read |= admitted_action.is_bounded_read();
+                            unit_members.insert(
+                                ingress_id,
+                                crate::echo_operation::SchedulerActionAttemptMemberV1::bind(
+                                    submission_id,
+                                    ingress_id,
+                                    admitted_action,
+                                    runtime.ticketed_runtime_ingress_for_target(*key, ingress_id),
+                                ),
+                            );
                             let frontier_basis = match frontier_basis {
                                 Some(frontier_basis) => frontier_basis,
                                 None => *frontier_basis.insert(
@@ -5878,7 +5918,8 @@ impl SchedulerCoordinator {
                         void_ingress = carried;
                         // C003: a unit in which nothing is settled is not a commit:
                         // no patch, and neither the parent nor the frontier
-                        // position advances. Its void attempts stay pending.
+                        // position advances. Its void attempts stay pending, and
+                        // an all-void unit records nothing (C016 N6-b).
                         if candidates.is_empty() {
                             let inbox = runtime
                                 .heads
@@ -5889,7 +5930,7 @@ impl SchedulerCoordinator {
                             }
                             return Ok(None);
                         }
-                        let material = {
+                        let settlement = {
                             let frontier = runtime
                                 .worldlines
                                 .frontier_mut(&key.worldline_id)
@@ -5908,7 +5949,47 @@ impl SchedulerCoordinator {
                                 state_root_before,
                                 next_global_tick,
                                 engine.echo_operation_policy_id(),
+                                unit_holds_bounded_read,
                             )?
+                        };
+                        let material = match settlement {
+                            crate::echo_operation::EchoOperationActionBatchSettlementV1::Commit(
+                                material,
+                            ) => material,
+                            // C016 N6-b and N1: no commit. The parent and the
+                            // frontier stay; the unit's members are recorded
+                            // in one attempt record, which the host sequences,
+                            // writes and publishes. Void members stay pending.
+                            crate::echo_operation::EchoOperationActionBatchSettlementV1::NoCommit(
+                                decided,
+                            ) => {
+                                let parent = frontier_basis.ok_or(RuntimeError::Strand(
+                                    StrandError::InvariantViolation(
+                                        "a decided Action unit resolved its frontier basis",
+                                    ),
+                                ))?;
+                                action_attempts.push(
+                                    crate::echo_operation::SchedulerActionAttemptV1::assemble(
+                                        *key,
+                                        parent.commit_id(),
+                                        parent.worldline_tick(),
+                                        next_global_tick,
+                                        unit_members,
+                                        decided,
+                                    )
+                                    .map_err(RuntimeError::EchoOperationCommit)?,
+                                );
+                                let inbox = runtime
+                                    .heads
+                                    .inbox_mut(key)
+                                    .ok_or(RuntimeError::UnknownHead(*key))?;
+                                for envelope in &admitted {
+                                    if void_ingress.contains(&envelope.ingress_id()) {
+                                        inbox.ingest(envelope.clone());
+                                    }
+                                }
+                                return Ok(None);
+                            }
                         };
                         let mut observations = material.observations;
                         operation_outcomes.extend(material.outcomes.into_iter().map(
@@ -6151,6 +6232,7 @@ impl SchedulerCoordinator {
                 receipt_correlations: receipt_correlation_rollback,
                 attempted_ingress,
             },
+            action_attempts,
         ))
     }
 

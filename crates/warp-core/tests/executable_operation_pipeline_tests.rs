@@ -908,7 +908,11 @@ fn a_prepared_operation_cannot_commit_after_its_parent_basis_changes() {
             EchoOperationPreparationV1::Obstructed(obstruction) => {
                 panic!("lawful invocation obstructed: {obstruction:?}")
             }
-            EchoOperationPreparationV1::Void => panic!("a fixed operation is never void"),
+            other @ (EchoOperationPreparationV1::Void
+            | EchoOperationPreparationV1::Violated(_)
+            | EchoOperationPreparationV1::BoundedRead(_)) => {
+                panic!("a lawful fixed operation prepares: {other:?}")
+            }
         }
     };
 
@@ -2335,7 +2339,11 @@ fn create_from_absence_cannot_commit_after_its_parent_basis_changes() {
             EchoOperationPreparationV1::Obstructed(obstruction) => {
                 panic!("lawful create-from-absence invocation obstructed: {obstruction:?}")
             }
-            EchoOperationPreparationV1::Void => panic!("a fixed operation is never void"),
+            other @ (EchoOperationPreparationV1::Void
+            | EchoOperationPreparationV1::Violated(_)
+            | EchoOperationPreparationV1::BoundedRead(_)) => {
+                panic!("a lawful fixed operation prepares: {other:?}")
+            }
         }
     };
 
@@ -7774,7 +7782,10 @@ fn current_invocation_admits_effect_grants_without_an_invented_anchor() {
             obstruction.kind(),
             EchoOperationObstructionKindV1::OperationUnavailable
         ),
-        other @ (EchoOperationPreparationV1::Prepared(_) | EchoOperationPreparationV1::Void) => {
+        other @ (EchoOperationPreparationV1::Prepared(_)
+        | EchoOperationPreparationV1::Void
+        | EchoOperationPreparationV1::Violated(_)
+        | EchoOperationPreparationV1::BoundedRead(_)) => {
             panic!("grant admission must not manufacture an effect execution: {other:?}")
         }
     }

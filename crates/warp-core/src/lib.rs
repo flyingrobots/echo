@@ -281,13 +281,16 @@ pub use echo_operation::{
     echo_operation_read_aperture_digest_v1, echo_operation_target_profile_identity_v1,
     AdmittedEchoOperationInvocation, AdmittedExecutableOperationPackage,
     EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantErrorV1,
-    EchoBoundedReadGrantV1, EchoOperationActionDecisionCoordinateV1, EchoOperationActionOutcomeV1,
-    EchoOperationAdmissionError, EchoOperationAdmissionErrorKind, EchoOperationAdmissionPolicy,
-    EchoOperationAnchoredNodeOccupancyV1, EchoOperationApplicationBasisV1,
-    EchoOperationApplicationResultV1, EchoOperationArtifactErrorKindV1,
-    EchoOperationArtifactErrorV1, EchoOperationBoundedReadCeilingsV1,
-    EchoOperationBoundedReadHostPolicyV1, EchoOperationBoundedReadProgramV1, EchoOperationBudgetV1,
-    EchoOperationCommitErrorV1, EchoOperationEvaluationBasisIdV1, EchoOperationEvaluationBasisV1,
+    EchoBoundedReadGrantV1, EchoOperationActionAttemptCoordinateV1,
+    EchoOperationActionCoordinateV1, EchoOperationActionDecisionCoordinateV1,
+    EchoOperationActionOutcomeV1, EchoOperationAdmissionError, EchoOperationAdmissionErrorKind,
+    EchoOperationAdmissionPolicy, EchoOperationAnchoredNodeOccupancyV1,
+    EchoOperationApplicationBasisV1, EchoOperationApplicationResultV1,
+    EchoOperationArtifactErrorKindV1, EchoOperationArtifactErrorV1, EchoOperationBoundedReadArmV1,
+    EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
+    EchoOperationBoundedReadPreparationV1, EchoOperationBoundedReadProgramV1,
+    EchoOperationBoundedReadResultV1, EchoOperationBudgetV1, EchoOperationCommitErrorV1,
+    EchoOperationCoverageEntryV1, EchoOperationEvaluationBasisIdV1, EchoOperationEvaluationBasisV1,
     EchoOperationExecutionEvidenceV1, EchoOperationFootprintConflictV1,
     EchoOperationFootprintContractV1, EchoOperationInstallationErrorKindV1,
     EchoOperationInstallationErrorV1, EchoOperationInvocation,
@@ -535,6 +538,8 @@ pub use trusted_runtime_host::EchoOperationParentStateWorkForTest;
 
 #[cfg(feature = "trusted_runtime")]
 pub use effect_package_host::{EffectPackageHost, EffectPackageHostError};
+#[cfg(all(feature = "trusted_runtime", feature = "host_test"))]
+pub use trusted_runtime_host::ActionAttemptTamperForTest;
 #[cfg(feature = "trusted_runtime")]
 pub use trusted_runtime_host::{
     EchoBoundedReadAdmissionPairMismatchV1, EchoOperationContextErrorV1, EvidenceCatalogPosture,

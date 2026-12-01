@@ -7,6 +7,32 @@
 
 ### Added
 
+- The non-commit record of ruling C016 for the bounded-read kind
+  (#1065, the W9 subset). A unit that holds a bounded read and in which no
+  candidate commits makes no commit: the parent and the frontier stay, and
+  the unit is one `SchedulerTick` transaction whose only frame is the new
+  record kind `ActionAttemptRecorded` (`EATT0001`, Table 65), advancing the
+  new `ActionAttemptIndex` frontier under a host-held attempt sequence
+  (N1, N6-b). `EOACT004` replaces `EOACT003` in place (N2): the committed arm
+  gains its Commit coordinate, the conflict arm moves its coordinate to the
+  end with a `u32` blocker count, the fixed obstruction splits into tag 2
+  (host) and tag 4 (language class) with rule 5a's cause byte, and the
+  bounded read's `RefusedStale` (5), `Failed` (6), `RefusedOutsideKeys` (7)
+  and `ReadOutsideAperture` (8) arms are written with a Commit or an Attempt
+  coordinate. A missing-slot or wrong-type read through `tick_once` now
+  publishes `EchoOperationActionOutcomeV1::BoundedRead` with `Failed`, its
+  Ambyte observation (the specification's vectors T3 and T4, charge 5) and
+  an Attempt coordinate, where it was the interim `OperationUnavailable`;
+  `echo_operation_bounded_read_observation_v1` serves that observation.
+  Recovery re-derives `Failed`, `RefusedOutsideKeys` and a fixed language
+  result at the frozen parent, attests the rest with its bindings and the
+  predicates of Table 70 (V1, V2's basis comparison, V4 to V7, V9, V11, V12,
+  V15, V16, V18 to V21, and the grant digest of V8), and reopens with the
+  identical outcomes. The reader also reads tags 9, 10, 128 and 129, whose
+  writers are flyingrobots/echo#1087 and #1073; recovery refuses an abort
+  record until #1087. A fixed-only unit in which nothing commits keeps its
+  empty commit (N6-b; #1205). A violation or fixed invariant cause beside a
+  bounded read still settles as its obstruction in a commit until #1087.
 - A committed bounded read's Ambyte observation is public (#1047, read by
   #1048). `TrustedRuntimeHost::echo_operation_bounded_read_observation_v1`
   (by submission) and `echo_operation_bounded_read_observation_by_receipt_v1`

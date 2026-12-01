@@ -125,8 +125,11 @@ fn settle(
         state_root_before,
         GlobalTick::from_raw(global_tick),
         crate::POLICY_ID_NO_POLICY_V0,
+        true,
     )
     .expect("the batch settles")
+    .into_commit()
+    .expect("a candidate commits")
 }
 
 fn committed(outcome: &EchoOperationActionOutcomeV1) -> &EchoOperationReceiptV1 {
@@ -314,18 +317,20 @@ fn stale_candidate_does_not_reach_evaluation() {
     let current = basis_after(&state, &material.snapshot, 1);
     let (preparation, calls) = prepare_counting(&installed, &stale, &state, current);
     assert_eq!(calls, 0, "a stale read never reaches its evaluator");
+    // Ruling C016 Table 66 tag 5: a stale refusal, before evaluation, with
+    // no coordinate: the batch authority has assigned it no member slot.
     match preparation {
-        EchoOperationPreparationV1::Obstructed(obstruction) => {
+        EchoOperationPreparationV1::BoundedRead(prepared) => {
             assert_eq!(
-                obstruction.kind,
-                EchoOperationObstructionKindV1::BasisChanged
+                *prepared.arm(),
+                EchoOperationBoundedReadArmV1::RefusedStale {
+                    invocation_id: stale.invocation_id,
+                    evaluation_basis_id: origin.identity(),
+                }
             );
-            assert!(
-                obstruction.decision_coordinate.is_none(),
-                "refused before settlement capacity: no member slot or reservation"
-            );
+            assert!(prepared.observation().is_none());
         }
-        other => panic!("a stale read is refused BasisChanged, got {other:?}"),
+        other => panic!("a stale read is refused stale (tag 5), got {other:?}"),
     }
 }
 
@@ -406,11 +411,38 @@ fn aperture_miss_stops_before_the_read() {
         ) => assert_eq!(address, first),
         other => panic!("expected the aperture stop, got {other:?}"),
     }
-    let EchoOperationPreparationV1::Obstructed(_) =
+    // Ruling C016 Table 66 tag 8: the stop, with its input and aperture
+    // digests and the address the read was about to take.
+    let EchoOperationPreparationV1::BoundedRead(prepared) =
         prepare(&installed, &read, &state, basis(&state))
     else {
         panic!("an aperture stop must not prepare a commit");
     };
+    let EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+        invocation_id,
+        input_digest,
+        aperture_digest,
+        address,
+        ..
+    } = prepared.arm()
+    else {
+        panic!("the aperture stop is tag 8: {:?}", prepared.arm());
+    };
+    assert_eq!(*invocation_id, read.invocation_id);
+    assert_eq!(*address, first);
+    assert_eq!(
+        *input_digest,
+        action_record::operation_input_digest(
+            read.invocation
+                .application_input_bytes()
+                .unwrap_or_default()
+        )
+    );
+    assert_eq!(*aperture_digest, action_record::aperture_digest(&[second]));
+    assert!(
+        prepared.observation().is_none(),
+        "an aperture stop has no observation"
+    );
 }
 
 fn recorded(address: NodeKey) -> bounded_read_evaluator::RecordedRead {
@@ -1090,10 +1122,67 @@ fn void_only_unit_settles_nothing() {
         state_root_before,
         GlobalTick::from_raw(1),
         crate::POLICY_ID_NO_POLICY_V0,
+        true,
     );
     assert!(matches!(
         refused,
         Err(EchoOperationCommitErrorV1::VoidCandidateSettled)
     ));
     assert_eq!(state.state_root(), state_root_before);
+}
+
+/// V4's rejection vector (ruling C016 Table 70): a recorded stale refusal
+/// whose claimed basis holds at its deciding parent is refused; one whose
+/// basis differs only in the frontier tick, or only in the state root, is
+/// valid (C016 "Required outcomes").
+#[test]
+fn stale_refusal_predicate_compares_the_whole_basis() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let claimed = basis(&state);
+    let read = hello_read(&installed, &state, claimed);
+    let recorded = EchoOperationBoundedReadArmV1::RefusedStale {
+        invocation_id: read.invocation_id,
+        evaluation_basis_id: claimed.identity(),
+    };
+    let grants = BTreeMap::new();
+    let check = |deciding: EchoOperationEvaluationBasisV1| {
+        action_record::validate_bounded_read_arm(
+            &recorded,
+            &installed,
+            &read.canonical_invocation_bytes,
+            deciding,
+            &state,
+            crate::POLICY_ID_NO_POLICY_V0,
+            RecordedBoundedReadGrantsV1 {
+                grants: &grants,
+                attempt_position: 0,
+                worldline: claimed.writer_head().worldline_id,
+            },
+        )
+    };
+    assert_eq!(
+        check(claimed),
+        Err(action_record::RecordError(
+            "V4: a stale refusal's basis holds at its parent"
+        ))
+    );
+    let later_tick = EchoOperationEvaluationBasisV1::new(
+        claimed.writer_head(),
+        WorldlineTick::from_raw(claimed.worldline_tick().as_u64() + 1),
+        claimed.commit_global_tick(),
+        claimed.state_root(),
+        claimed.commit_id(),
+        claimed.application_basis(),
+    );
+    assert_eq!(check(later_tick), Ok(None));
+    let other_root = EchoOperationEvaluationBasisV1::new(
+        claimed.writer_head(),
+        claimed.worldline_tick(),
+        claimed.commit_global_tick(),
+        [0x5a; 32],
+        claimed.commit_id(),
+        claimed.application_basis(),
+    );
+    assert_eq!(check(other_root), Ok(None));
 }

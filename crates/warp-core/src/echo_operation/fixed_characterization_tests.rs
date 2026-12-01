@@ -277,6 +277,12 @@ fn render_preparation(label: &str, preparation: &EchoOperationPreparationV1) -> 
             format!("{label}: obstructed {:?}\n", obstruction.kind())
         }
         EchoOperationPreparationV1::Void => format!("{label}: void\n"),
+        EchoOperationPreparationV1::Violated(obstruction) => {
+            format!("{label}: violated {:?}\n", obstruction.kind())
+        }
+        EchoOperationPreparationV1::BoundedRead(prepared) => {
+            format!("{label}: bounded read {:?}\n", prepared.arm())
+        }
     }
 }
 
@@ -387,8 +393,11 @@ pub(super) fn render_batch() -> String {
         state_root_before,
         GlobalTick::from_raw(1),
         crate::POLICY_ID_NO_POLICY_V0,
+        false,
     )
-    .expect("mixed batch commits");
+    .expect("mixed batch commits")
+    .into_commit()
+    .expect("a fixed-only unit commits");
     let mut out = format!(
         "batch: commit={} state_root={} tick_receipt={} patch={}\n",
         hex(&material.snapshot.hash),
@@ -411,6 +420,7 @@ pub(super) fn render_batch() -> String {
                 obstruction.decision_coordinate()
             ),
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => "conflict".to_owned(),
+            EchoOperationActionOutcomeV1::BoundedRead(_) => "bounded read".to_owned(),
         };
         let _ = writeln!(out, "  {}: {line}", hex(&submission[..1]));
     }
@@ -528,8 +538,11 @@ fn settle_batch(
         state_root_before,
         GlobalTick::from_raw(1),
         crate::POLICY_ID_NO_POLICY_V0,
+        false,
     )
     .expect("the batch commits")
+    .into_commit()
+    .expect("a fixed-only unit commits")
 }
 
 fn committed_count(material: &EchoOperationActionBatchCommitMaterialV1) -> usize {
@@ -631,4 +644,112 @@ const PINNED_DIRECT_COMMIT: &str = "direct: commit=f946fc6f5e5312087be0cd16d0827
 #[test]
 fn direct_seam_commit_is_unchanged() {
     assert_eq!(render_direct_commit(), PINNED_DIRECT_COMMIT);
+}
+
+/// One refused compare-and-set (`PreconditionMismatch`) as a candidate.
+fn refused_candidate(state: &WorldlineState) -> SchedulerEchoOperationCandidateV1 {
+    let cas = compare_and_set_installation();
+    let present = node("present");
+    let mismatch =
+        compare_and_set_invocation(&cas, state, present, b"other", b"after", package_budget());
+    let preparation = prepare(&cas, &mismatch, state, state);
+    assert!(matches!(
+        preparation,
+        EchoOperationPreparationV1::Obstructed(ref obstruction)
+            if obstruction.kind() == EchoOperationObstructionKindV1::PreconditionMismatch
+    ));
+    SchedulerEchoOperationCandidateV1 {
+        submission_id: digest(120),
+        ingress_id: digest(121),
+        scope: present,
+        rule_id: cas.installed_operation_id().as_hash(),
+        preparation,
+    }
+}
+
+fn settle_unit(
+    candidates: Vec<SchedulerEchoOperationCandidateV1>,
+    state: &mut WorldlineState,
+    unit_holds_bounded_read: bool,
+) -> EchoOperationActionBatchSettlementV1 {
+    let state_root_before = state.state_root();
+    settlement::settle_action_batch_v1(
+        candidates,
+        writer_head(),
+        state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+        unit_holds_bounded_read,
+    )
+    .expect("the unit settles")
+}
+
+/// Characterization pin of ruling C016 N6-b: a fixed-only unit in which no
+/// candidate commits keeps today's empty commit: a new commit identity, the
+/// frontier tick advanced by one, the refusal's receipt entry bound into the
+/// commit, and a Commit coordinate. flyingrobots/echo#1205 changes this.
+#[test]
+fn fixed_only_refused_unit_keeps_its_empty_commit() {
+    let mut state = state_with(&[node("present")]);
+    let tick_before = state.current_tick();
+    let root_before = state.state_root();
+    let candidate = refused_candidate(&state);
+    let EchoOperationActionBatchSettlementV1::Commit(material) =
+        settle_unit(vec![candidate], &mut state, false)
+    else {
+        panic!("a fixed-only unit keeps its empty commit");
+    };
+    assert_eq!(state.current_tick().as_u64(), tick_before.as_u64() + 1);
+    assert_eq!(state.state_root(), root_before, "the commit is empty");
+    assert!(material.patch.ops().is_empty());
+    assert_eq!(
+        material.tick_receipt.entries()[0].disposition,
+        TickReceiptDisposition::Rejected(TickReceiptRejection::ExecutableOperationObstruction)
+    );
+    let [(_, EchoOperationActionOutcomeV1::Obstructed(obstruction))] = &material.outcomes[..]
+    else {
+        panic!("one refused outcome: {:?}", material.outcomes);
+    };
+    let coordinate = obstruction
+        .decision_coordinate()
+        .expect("a Commit coordinate");
+    assert_eq!(coordinate.commit_id(), material.snapshot.hash);
+    assert_eq!(
+        coordinate.worldline_tick_after().as_u64(),
+        tick_before.as_u64() + 1
+    );
+    assert_eq!(coordinate.member_index(), 0);
+}
+
+/// The N6-b comparison: the same fixed refusal in a unit that holds a
+/// bounded read, with no candidate committing, makes no commit: its state
+/// and frontier tick are unchanged and the refusal is a no-commit decision.
+#[test]
+fn the_same_refusal_beside_a_bounded_read_makes_no_commit() {
+    let mut state = state_with(&[node("present")]);
+    let tick_before = state.current_tick();
+    let root_before = state.state_root();
+    let candidate = refused_candidate(&state);
+    let EchoOperationActionBatchSettlementV1::NoCommit(decided) =
+        settle_unit(vec![candidate], &mut state, true)
+    else {
+        panic!("a unit with a bounded read and no commit makes no commit");
+    };
+    assert_eq!(state.current_tick(), tick_before);
+    assert_eq!(state.state_root(), root_before);
+    let [(submission, ingress, EchoOperationNoCommitDecisionV1::Fixed(obstruction))] = &decided[..]
+    else {
+        panic!("one fixed decision: {decided:?}");
+    };
+    assert_eq!((*submission, *ingress), (digest(120), digest(121)));
+    assert_eq!(
+        obstruction.kind(),
+        EchoOperationObstructionKindV1::PreconditionMismatch
+    );
+    assert!(
+        obstruction.coordinate().is_none(),
+        "the host gives the coordinate"
+    );
 }

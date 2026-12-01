@@ -504,8 +504,10 @@ fn submit(
 }
 
 /// A log holding a committed read under [`grant`], then a stale read
-/// (`BasisChanged`) admitted under [`root_grant`] on the parent the first
-/// read replaced. Returns the host and the stale read's submission.
+/// admitted under [`root_grant`] on the parent the first read replaced: a
+/// `RefusedStale` member of an attempt record (ruling C016 Table 66 tag 5;
+/// N6-b: its unit makes no commit). Returns the host and the stale read's
+/// submission.
 fn stale_read_log() -> (TrustedRuntimeHost, [u8; 32]) {
     let (mut owner, head_key) = runtime_host();
     let old = read_root_invocation(&owner, head_key);
@@ -528,22 +530,27 @@ fn stale_read_log() -> (TrustedRuntimeHost, [u8; 32]) {
         .expect("the policy and grant agree");
     let stale = submit(&mut owner, head_key, naming(&old, b.identity()));
     owner.tick_once().expect("the second pass runs");
-    let Some(warp_core::EchoOperationActionOutcomeV1::Obstructed(obstruction)) =
+    let Some(warp_core::EchoOperationActionOutcomeV1::BoundedRead(result)) =
         owner.echo_operation_action_outcome_v1(&stale)
     else {
         panic!("the read on the replaced parent is stale");
     };
-    assert_eq!(
-        obstruction.kind(),
-        warp_core::EchoOperationObstructionKindV1::BasisChanged
-    );
+    assert!(matches!(
+        result.arm(),
+        warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
+    ));
+    assert!(matches!(
+        result.coordinate(),
+        Some(warp_core::EchoOperationActionCoordinateV1::Attempt(_))
+    ));
     (owner, stale)
 }
 
-/// C016 V8 on the stale branch: a recorded stale read is re-admitted like
-/// every other branch. With its grant record absent, or placed after its
-/// attempt, both the log-only check and parent-state validation refuse it;
-/// in place, both accept it.
+/// C016 V8 on the stale branch: a recorded stale read's grant digest
+/// resolves to a grant record that precedes its attempt record, failing
+/// closed. With its grant record absent, or placed after its attempt, the
+/// attempt-record check refuses it; in place, it and parent-state
+/// validation accept it.
 #[test]
 fn stale_read_without_a_prior_grant_is_refused() {
     let (owner, stale) = stale_read_log();
@@ -554,26 +561,19 @@ fn stale_read_without_a_prior_grant_is_refused() {
         .expect("the log scan accepts both reads");
     recovered
         .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
+        .expect("the committed read validates");
+    recovered
+        .validate_action_attempts_for_test(&owner)
         .expect("in place, the stale read's grant resolves");
     let identity = root_grant().identity();
 
     let mut missing = recovered.clone();
     missing.remove_bounded_read_grant_for_test(identity);
-    assert!(missing
-        .validate_echo_operation_action_outcomes_for_test()
-        .is_err());
-    assert!(missing
-        .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
-        .is_err());
+    assert!(missing.validate_action_attempts_for_test(&owner).is_err());
 
     let mut late = recovered;
     late.place_bounded_read_grant_for_test(identity, stale);
-    assert!(late
-        .validate_echo_operation_action_outcomes_for_test()
-        .is_err());
-    assert!(late
-        .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
-        .is_err());
+    assert!(late.validate_action_attempts_for_test(&owner).is_err());
 }
 
 /// A fixed compare-and-set on the root's `document` atom (`hello` to

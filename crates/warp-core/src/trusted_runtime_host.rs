@@ -124,6 +124,11 @@ pub enum TrustedRuntimeHostError {
     /// Scheduler/runtime work failed.
     #[error("trusted runtime host runtime error: {0}")]
     Runtime(Box<RuntimeError>),
+    /// The host's attempt sequence is exhausted: the next no-commit unit is
+    /// refused as a scheduler fault with nothing changed (ruling C016 N1
+    /// rule 5).
+    #[error("trusted runtime host action attempt sequence is exhausted")]
+    ActionAttemptSequenceExhausted,
     /// The app used the WAL-backed ACK path before a runtime WAL was configured.
     #[error("trusted runtime host runtime WAL is unavailable")]
     RuntimeWalUnavailable,
@@ -555,6 +560,72 @@ pub struct TrustedRuntimeWalRecovery {
     /// The ordinal of the scheduler Tick transaction that records each
     /// Action submission's attempt.
     echo_operation_action_positions: BTreeMap<Hash, usize>,
+    /// Recorded units that made no application commit (ruling C016 N1), in
+    /// log order: each one's transaction ordinal, payload and record.
+    action_attempts: Vec<RecoveredActionAttemptV1>,
+    /// The ordinal and coordinate of every scheduler commit, in log order,
+    /// so an attempt's parent is resolved at its position (C016 N1 rule 7).
+    scheduler_commit_positions: Vec<(
+        usize,
+        crate::WorldlineId,
+        crate::WorldlineTick,
+        Hash,
+        crate::GlobalTick,
+    )>,
+}
+
+/// One recovered attempt transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecoveredActionAttemptV1 {
+    position: usize,
+    payload: Vec<u8>,
+    record: crate::echo_operation::AttemptRecordV1,
+}
+
+/// The attempt records and the scheduler commits of a log, in order.
+#[allow(clippy::type_complexity)]
+fn recover_action_attempts(
+    report: &RecoveryScanReport,
+) -> Result<
+    (
+        Vec<RecoveredActionAttemptV1>,
+        Vec<(
+            usize,
+            crate::WorldlineId,
+            crate::WorldlineTick,
+            Hash,
+            crate::GlobalTick,
+        )>,
+    ),
+    TrustedRuntimeWalError,
+> {
+    let mut attempts = Vec::new();
+    let mut commits = Vec::new();
+    for (position, transaction) in report.transactions.iter().enumerate() {
+        if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
+            continue;
+        }
+        if let Some(record) = action_attempt_from_transaction(transaction)? {
+            attempts.push(RecoveredActionAttemptV1 {
+                position,
+                payload: transaction.frames[0].payload.canonical_bytes.clone(),
+                record,
+            });
+            continue;
+        }
+        let (records, _, _) = tick_record_batch_from_transaction(transaction)?;
+        if let Some((_, correlation, _)) = records.first() {
+            let receipt_ref = correlation.receipt_ref;
+            commits.push((
+                position,
+                receipt_ref.worldline_id,
+                receipt_ref.worldline_tick_after,
+                receipt_ref.commit_hash,
+                receipt_ref.commit_global_tick,
+            ));
+        }
+    }
+    Ok((attempts, commits))
 }
 
 impl TrustedRuntimeWalRecovery {
@@ -988,6 +1059,9 @@ pub struct TrustedRuntimeHost {
     /// the identity of the policy under which Step A passed. A wait holds
     /// only under that policy.
     echo_operation_actions_awaiting_bounded_read_grant: BTreeMap<Hash, Hash>,
+    /// The next attempt sequence: host-held, outside `RuntimeCheckpoint`, and
+    /// never restored by undoing a pass (ruling C016 N1 rule 5).
+    next_action_attempt_sequence: u64,
 }
 
 /// The paired installer refused a bounded-read grant whose identity differs
@@ -1021,6 +1095,9 @@ pub struct TrustedRuntimeHostParts {
     /// the identity of the policy under which Step A passed. A wait holds
     /// only under that policy.
     echo_operation_actions_awaiting_bounded_read_grant: BTreeMap<Hash, Hash>,
+    /// The next attempt sequence: host-held, outside `RuntimeCheckpoint`, and
+    /// never restored by undoing a pass (ruling C016 N1 rule 5).
+    next_action_attempt_sequence: u64,
 }
 
 impl TrustedRuntimeHostParts {
@@ -1103,6 +1180,7 @@ impl TrustedRuntimeHost {
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
             echo_operation_actions_awaiting_bounded_read_grant: BTreeMap::new(),
+            next_action_attempt_sequence: 0,
         })
     }
 
@@ -1124,6 +1202,7 @@ impl TrustedRuntimeHost {
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
             echo_operation_actions_awaiting_bounded_read_grant,
+            next_action_attempt_sequence,
         } = parts;
         Self {
             runtime,
@@ -1140,6 +1219,7 @@ impl TrustedRuntimeHost {
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
             echo_operation_actions_awaiting_bounded_read_grant,
+            next_action_attempt_sequence,
         }
     }
 
@@ -1163,6 +1243,7 @@ impl TrustedRuntimeHost {
                 .echo_operation_action_admission_obstructions,
             echo_operation_actions_awaiting_bounded_read_grant: self
                 .echo_operation_actions_awaiting_bounded_read_grant,
+            next_action_attempt_sequence: self.next_action_attempt_sequence,
         }
     }
 
@@ -1290,10 +1371,12 @@ impl TrustedRuntimeHost {
         self.echo_operation_action_outcomes.get(submission_id)
     }
 
-    /// Returns the Ambyte observation of a committed bounded read, by its
-    /// submission: the one its committed run produced, which the host
-    /// retains, or which recovery re-derived from the read's frozen parent
-    /// and checked against the recorded receipt (ruling C016 N4). Its
+    /// Returns the Ambyte observation of an evaluated bounded read, by its
+    /// submission: a committed read's, or a `Failed` or `RefusedOutsideKeys`
+    /// read's whether or not its unit committed (ruling C016 Table 66 tags 6
+    /// and 7). It is the one the run produced, which the host retains, or
+    /// which recovery re-derived from the read's frozen parent and checked
+    /// against the recorded receipt or arm (ruling C016 N4). Its
     /// [`crate::AmbyteObservationV1::encode`] is the canonical observation
     /// bytes, [`crate::AmbyteObservationV1::digest`] their SHA-256 digest and
     /// [`crate::AmbyteObservationV1::charge`] the semantic charge. `None` for
@@ -1553,7 +1636,7 @@ impl TrustedRuntimeHost {
             &runtime_wal,
             &mut recovery,
         )?;
-        let recovered_observations = ensure_runtime_authority_is_durable(
+        let (mut recovered_observations, recovered_attempts) = ensure_runtime_authority_is_durable(
             &forked_runtime,
             &forked_provenance,
             &self.engine,
@@ -1586,12 +1669,17 @@ impl TrustedRuntimeHost {
 
         self.engine
             .restore_recovered_echo_operation_packages(&recovery.installed_echo_operations)?;
+        // A submission is terminal in one place only (C016 N4 rule 4): a
+        // receipt-bearing outcome, or a validated member of an attempt.
         self.echo_operation_action_outcomes = recovery
             .echo_operation_action_outcomes
             .iter()
+            .chain(recovered_attempts.outcomes.iter())
             .map(|(submission_id, _, outcome)| (*submission_id, outcome.clone()))
             .collect();
+        recovered_observations.extend(recovered_attempts.observations);
         self.echo_operation_bounded_read_observations = recovered_observations;
+        self.next_action_attempt_sequence = recovered_attempts.next_sequence;
         self.runtime = restored_runtime;
         self.provenance = restored_provenance;
         self.pending_echo_operation_actions = pending_echo_operation_action_ids_v1(
@@ -2282,7 +2370,7 @@ impl TrustedRuntimeHost {
                     return Err(error);
                 }
             };
-        let (records, action_outcomes, new_correlations, tick_undo) =
+        let (records, action_outcomes, new_correlations, tick_undo, action_attempts) =
             SchedulerCoordinator::super_tick_with_echo_operation_actions_v1(
                 &mut self.runtime,
                 &mut self.provenance,
@@ -2290,6 +2378,38 @@ impl TrustedRuntimeHost {
                 &admitted_actions,
                 &self.echo_operation_evaluation_authority,
             )?;
+        // Ruling C016 N1: each unit that made no commit becomes one attempt
+        // record under the host's next sequence, which advances before the
+        // WAL write in every host mode and is never undone (rule 5).
+        let mut attempt_writes = Vec::with_capacity(action_attempts.len());
+        let mut next_sequence = self.next_action_attempt_sequence;
+        for attempt in action_attempts {
+            let written = if next_sequence == u64::MAX {
+                Err(TrustedRuntimeHostError::ActionAttemptSequenceExhausted)
+            } else {
+                attempt
+                    .into_record(next_sequence)
+                    .and_then(|(record, outcomes)| Ok((record.encode()?, outcomes)))
+                    .map_err(|error| {
+                        TrustedRuntimeHostError::from(TrustedRuntimeWalError::from(error))
+                    })
+            };
+            match written {
+                Ok(written) => attempt_writes.push(written),
+                Err(error) => {
+                    undo_host_tick_v1(
+                        &mut self.runtime,
+                        &mut self.provenance,
+                        tick_undo,
+                        action_staging,
+                    );
+                    self.admitted_echo_operation_actions = admitted_actions_before;
+                    return Err(error);
+                }
+            }
+            next_sequence += 1;
+        }
+        self.next_action_attempt_sequence = next_sequence;
         let mut tick_wal_records = Vec::new();
         // Every correlation of one commit retains the same state delta. Build
         // and digest it once per commit, not once per admitted Action.
@@ -2367,7 +2487,11 @@ impl TrustedRuntimeHost {
             ));
         }
         if let Some(runtime_wal) = self.runtime_wal.as_mut() {
-            if runtime_wal.uses_filesystem_store() && tick_wal_groups.len() > 1 {
+            // A commit plus an attempt counts as two transactions (C016 N1
+            // rule 9).
+            if runtime_wal.uses_filesystem_store()
+                && tick_wal_groups.len() + attempt_writes.len() > 1
+            {
                 undo_host_tick_v1(
                     &mut self.runtime,
                     &mut self.provenance,
@@ -2377,7 +2501,7 @@ impl TrustedRuntimeHost {
                 self.admitted_echo_operation_actions = admitted_actions_before;
                 return Err(TrustedRuntimeWalError::FilesystemAtomicBatchUnsupported {
                     transaction_kind: WalTransactionKind::SchedulerTick,
-                    transaction_count: tick_wal_groups.len(),
+                    transaction_count: tick_wal_groups.len() + attempt_writes.len(),
                 }
                 .into());
             }
@@ -2439,8 +2563,41 @@ impl TrustedRuntimeHost {
                     return Err(error.into());
                 }
             }
+            for (payload, _) in &attempt_writes {
+                if let Err(error) = runtime_wal.record_action_attempt(payload) {
+                    if runtime_wal.recover_filesystem_attempt_after_error(payload) {
+                        continue;
+                    }
+                    let rollback_error = if runtime_wal.uses_filesystem_store() {
+                        None
+                    } else if let Some(mark) = runtime_wal_mark {
+                        runtime_wal
+                            .rewind_in_memory_to(mark)
+                            .err()
+                            .map(|_| TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable)
+                    } else {
+                        Some(TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable)
+                    };
+                    undo_host_tick_v1(
+                        &mut self.runtime,
+                        &mut self.provenance,
+                        tick_undo,
+                        action_staging,
+                    );
+                    self.admitted_echo_operation_actions = admitted_actions_before;
+                    if let Some(rollback_error) = rollback_error {
+                        return Err(rollback_error.into());
+                    }
+                    return Err(error.into());
+                }
+            }
         }
-        for (submission_id, outcome, observation) in action_outcomes {
+        let attempt_outcomes = attempt_writes
+            .into_iter()
+            .flat_map(|(_, outcomes)| outcomes);
+        for (submission_id, outcome, observation) in
+            action_outcomes.into_iter().chain(attempt_outcomes)
+        {
             if let Some(observation) = observation {
                 self.echo_operation_bounded_read_observations
                     .insert(submission_id, observation);
@@ -2536,7 +2693,13 @@ fn ensure_runtime_authority_is_durable(
     provenance: &ProvenanceService,
     engine: &Engine,
     recovery: &TrustedRuntimeWalRecovery,
-) -> Result<BTreeMap<Hash, crate::AmbyteObservationV1>, TrustedRuntimeWalError> {
+) -> Result<
+    (
+        BTreeMap<Hash, crate::AmbyteObservationV1>,
+        RecoveredActionAttemptOutcomesV1,
+    ),
+    TrustedRuntimeWalError,
+> {
     let recovered_operations = recovery
         .installed_echo_operations
         .iter()
@@ -2561,6 +2724,12 @@ fn ensure_runtime_authority_is_durable(
     let observations =
         validate_recovered_echo_operation_parent_states(runtime, &recovered_provenance, recovery)?
             .observations;
+    let attempts = validate_recovered_action_attempts(
+        runtime,
+        &recovered_provenance,
+        recovery,
+        engine.echo_operation_policy_id(),
+    )?;
 
     let recovered_submissions = recovery
         .witnessed_submissions
@@ -2673,6 +2842,13 @@ fn ensure_runtime_authority_is_durable(
                 .iter()
                 .map(|correlation| correlation.commit_global_tick),
         )
+        // C016 N1 rule 6: the maximum over commits and attempts.
+        .chain(
+            recovery
+                .action_attempts
+                .iter()
+                .map(|attempt| attempt.record.pass_global_tick),
+        )
         .max()
         .unwrap_or_default();
     if runtime.global_tick() > recovered_global_tick {
@@ -2681,7 +2857,7 @@ fn ensure_runtime_authority_is_durable(
         });
     }
 
-    Ok(observations)
+    Ok((observations, attempts))
 }
 
 /// Represents the live cache posture of the derived evidence catalog.
@@ -2755,6 +2931,7 @@ struct InMemoryCursorMark {
     runtime_state_frontier_digest: Hash,
     executable_operation_catalog_frontier_digest: Hash,
     executable_operation_receipt_frontier_digest: Hash,
+    action_attempt_frontier_digest: Hash,
     causal_anchor_frontier_digest: Hash,
     causal_history_frontier_digest: Hash,
 }
@@ -2812,6 +2989,7 @@ pub struct TrustedRuntimeWal {
     runtime_state_frontier_digest: Hash,
     executable_operation_catalog_frontier_digest: Hash,
     executable_operation_receipt_frontier_digest: Hash,
+    action_attempt_frontier_digest: Hash,
     causal_anchor_frontier_digest: Hash,
     causal_history_frontier_digest: Hash,
     causal_anchor_claim_projection: CausalAnchorClaimProjection,
@@ -2903,6 +3081,7 @@ impl TrustedRuntimeWal {
                 .executable_operation_catalog_frontier_digest,
             executable_operation_receipt_frontier_digest: recovered_cursor
                 .executable_operation_receipt_frontier_digest,
+            action_attempt_frontier_digest: recovered_cursor.action_attempt_frontier_digest,
             causal_anchor_frontier_digest: recovered_cursor.causal_anchor_frontier_digest,
             causal_history_frontier_digest: recovered_cursor.causal_history_frontier_digest,
             causal_anchor_claim_projection: recovered_cursor.causal_anchor_claim_projection,
@@ -2972,6 +3151,7 @@ impl TrustedRuntimeWal {
                     .executable_operation_catalog_frontier_digest,
                 executable_operation_receipt_frontier_digest: self
                     .executable_operation_receipt_frontier_digest,
+                action_attempt_frontier_digest: self.action_attempt_frontier_digest,
                 causal_anchor_frontier_digest: self.causal_anchor_frontier_digest,
                 causal_history_frontier_digest: self.causal_history_frontier_digest,
             },
@@ -3019,6 +3199,7 @@ impl TrustedRuntimeWal {
             cursor.executable_operation_catalog_frontier_digest;
         self.executable_operation_receipt_frontier_digest =
             cursor.executable_operation_receipt_frontier_digest;
+        self.action_attempt_frontier_digest = cursor.action_attempt_frontier_digest;
         self.causal_anchor_frontier_digest = cursor.causal_anchor_frontier_digest;
         self.causal_history_frontier_digest = cursor.causal_history_frontier_digest;
 
@@ -3100,6 +3281,10 @@ impl TrustedRuntimeWal {
                 format!("{:?}", self.executable_operation_receipt_frontier_digest),
             ),
             (
+                "action_attempt_frontier_digest",
+                format!("{:?}", self.action_attempt_frontier_digest),
+            ),
+            (
                 "causal_anchor_frontier_digest",
                 format!("{:?}", self.causal_anchor_frontier_digest),
             ),
@@ -3160,6 +3345,7 @@ impl TrustedRuntimeWal {
                 .executable_operation_catalog_frontier_digest,
             executable_operation_receipt_frontier_digest: self
                 .executable_operation_receipt_frontier_digest,
+            action_attempt_frontier_digest: self.action_attempt_frontier_digest,
             causal_anchor_frontier_digest: self.causal_anchor_frontier_digest,
             causal_history_frontier_digest: self.causal_history_frontier_digest,
             causal_anchor_claim_projection: self.causal_anchor_claim_projection.clone(),
@@ -3212,6 +3398,7 @@ impl TrustedRuntimeWal {
         let bounded_read_grants =
             observed_context::Contexts::from_recovery(&report)?.bounded_read_grants();
         let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
+        let (action_attempts, scheduler_commit_positions) = recover_action_attempts(&report)?;
         let submissions = recover_submission_index(&report).map_err(WalRecoveryError::from)?;
         let receipts = recover_receipt_index(&report).map_err(WalRecoveryError::from)?;
         let (causal_anchor_history, causal_history_frontiers) =
@@ -3277,6 +3464,8 @@ impl TrustedRuntimeWal {
             causal_history_frontiers,
             bounded_read_grants,
             echo_operation_action_positions,
+            action_attempts,
+            scheduler_commit_positions,
         })
     }
 
@@ -3523,6 +3712,7 @@ impl TrustedRuntimeWal {
             cursor.executable_operation_catalog_frontier_digest;
         self.executable_operation_receipt_frontier_digest =
             cursor.executable_operation_receipt_frontier_digest;
+        self.action_attempt_frontier_digest = cursor.action_attempt_frontier_digest;
         self.causal_anchor_frontier_digest = cursor.causal_anchor_frontier_digest;
         self.causal_history_frontier_digest = cursor.causal_history_frontier_digest;
         self.causal_anchor_claim_projection = cursor.causal_anchor_claim_projection;
@@ -3568,6 +3758,52 @@ impl TrustedRuntimeWal {
             .receipt_by_submission
             .get(&correlation.submission_id)
             == Some(&correlation.causal_receipt_ref)
+    }
+
+    /// Writes one attempt transaction (ruling C016 N1 rule 1).
+    fn record_action_attempt(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<WalTransactionCommit, TrustedRuntimeWalError> {
+        let after = action_attempt_frontier_digest(self.action_attempt_frontier_digest, payload);
+        let transaction = crate::causal_wal::build_action_attempt_transaction(
+            self.builder(
+                WalTransactionKind::SchedulerTick,
+                WalAppendAuthority::TrustedScheduler,
+                WalTransactionId::from_hash(action_attempt_transaction_digest(
+                    self.action_attempt_frontier_digest,
+                    payload,
+                )),
+            ),
+            payload.to_vec(),
+            AffectedFrontier {
+                kind: AffectedFrontierKind::ActionAttemptIndex,
+                before_digest: self.action_attempt_frontier_digest,
+                after_digest: after,
+            },
+        )?;
+        let commit = self.append_transaction(transaction)?;
+        self.action_attempt_frontier_digest = after;
+        Ok(commit)
+    }
+
+    /// After an uncertain write, whether the attempt payload the live writer
+    /// tried to append is durable: the recovered payload must equal it byte
+    /// for byte (ruling C016 N1 rule 8).
+    fn recover_filesystem_attempt_after_error(&mut self, payload: &[u8]) -> bool {
+        if !self.uses_filesystem_store() {
+            return false;
+        }
+        if self.refresh_cursor_from_store_for_writer().is_err() {
+            return false;
+        }
+        let Ok(recovery) = self.recover_read_only() else {
+            return false;
+        };
+        recovery
+            .action_attempts
+            .iter()
+            .any(|attempt| attempt.payload == payload)
     }
 
     fn recover_filesystem_causal_anchor_after_error(
@@ -3758,7 +3994,7 @@ impl TrustedRuntimeWal {
 
         let mut next_receipt_frontier = self.receipt_frontier_digest;
         let mut records = Vec::with_capacity(correlations.len());
-        for (correlation, decision) in &correlations {
+        for (member_index, (correlation, decision)) in correlations.iter().enumerate() {
             let receipt = TickReceiptRecord {
                 receipt_ref: correlation.causal_receipt_ref,
                 decision: *decision,
@@ -3775,10 +4011,13 @@ impl TrustedRuntimeWal {
                     if wal_tick_decision_for_action_outcome(outcome) != *decision {
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                     }
+                    // The members are in canonical ingress order, the order
+                    // settlement decided them in (C016 N2 rule 3).
                     retain_action_outcome_v1(
                         correlation.submission_id,
                         correlation.ingress_id,
                         outcome,
+                        u32::try_from(member_index).ok(),
                     )
                     .map_err(TrustedRuntimeWalError::from)
                 })
@@ -4388,6 +4627,7 @@ struct TrustedRuntimeWalCursor {
     runtime_state_frontier_digest: Hash,
     executable_operation_catalog_frontier_digest: Hash,
     executable_operation_receipt_frontier_digest: Hash,
+    action_attempt_frontier_digest: Hash,
     causal_anchor_frontier_digest: Hash,
     causal_history_frontier_digest: Hash,
     causal_anchor_claim_projection: CausalAnchorClaimProjection,
@@ -4417,6 +4657,9 @@ impl TrustedRuntimeWalCursor {
             executable_operation_receipt_frontier_digest: trusted_runtime_wal_digest(
                 "executable-operation-receipt-frontier:genesis",
             ),
+            action_attempt_frontier_digest: trusted_runtime_wal_digest(
+                "action-attempt-frontier:genesis",
+            ),
             causal_anchor_frontier_digest: causal_anchor_genesis_frontier_digest(),
             causal_history_frontier_digest: causal_history_genesis_frontier_digest(),
             causal_anchor_claim_projection: CausalAnchorClaimProjection::default(),
@@ -4444,6 +4687,22 @@ impl TrustedRuntimeWalCursor {
                     let record = submission_acceptance_record_from_transaction(transaction)?;
                     cursor.submission_frontier_digest =
                         submission_frontier_digest(cursor.submission_frontier_digest, record);
+                }
+                WalTransactionKind::SchedulerTick if is_action_attempt_transaction(transaction) => {
+                    let payload = &transaction.frames[0].payload.canonical_bytes;
+                    let after = action_attempt_frontier_digest(
+                        cursor.action_attempt_frontier_digest,
+                        payload,
+                    );
+                    validate_echo_operation_frontier_root(
+                        transaction,
+                        &[AffectedFrontier {
+                            kind: AffectedFrontierKind::ActionAttemptIndex,
+                            before_digest: cursor.action_attempt_frontier_digest,
+                            after_digest: after,
+                        }],
+                    )?;
+                    cursor.action_attempt_frontier_digest = after;
                 }
                 WalTransactionKind::SchedulerTick => {
                     let (records, state_delta_digest, provenance_entry) =
@@ -5154,6 +5413,7 @@ fn validate_recovered_echo_operation_parent_states(
         .collect::<BTreeMap<_, _>>();
     let mut reconstructed_preparations = BTreeMap::new();
     let mut reconstructed_evaluations = BTreeMap::new();
+    let mut bounded_read_rule_ids = BTreeMap::new();
     let mut action_scopes = BTreeMap::new();
     let mut action_tick_members = BTreeMap::<
         (
@@ -5410,6 +5670,10 @@ fn validate_recovered_echo_operation_parent_states(
                     outcome,
                     EchoOperationActionOutcomeV1::Obstructed(obstruction)
                         if obstruction.kind() == crate::EchoOperationObstructionKindV1::BasisChanged
+                ) || matches!(
+                    outcome,
+                    EchoOperationActionOutcomeV1::BoundedRead(result)
+                        if matches!(result.arm(), crate::EchoOperationBoundedReadArmV1::RefusedStale { .. })
                 );
                 // An Action decided after its origin tick commits only under
                 // dependency-scoped validity (#837). Recovery recomputes that
@@ -5465,6 +5729,52 @@ fn validate_recovered_echo_operation_parent_states(
                         detail: "Action outcome scheduler transition has no retained patch",
                     })?;
                 let reconstructed = match outcome {
+                    // C016 N4 rule 1: re-derived at the commit's parent by
+                    // the function the writer calls; a record that differs
+                    // is refused.
+                    EchoOperationActionOutcomeV1::BoundedRead(result) => {
+                        let deciding_basis = if basis_is_current {
+                            basis
+                        } else {
+                            parent_evaluation_basis_v1(
+                                correlation.head_key,
+                                tick_before,
+                                parent_state.state_root(),
+                                &entries,
+                                basis.application_basis(),
+                            )
+                        };
+                        let evaluation = crate::echo_operation::rederive_bounded_read_v1(
+                            installed,
+                            invocation_bytes,
+                            deciding_basis,
+                            parent_state,
+                            policy_id,
+                            RecordedGrantIndex {
+                                grants: &recovery.bounded_read_grants,
+                                positions: &recovery.echo_operation_action_positions,
+                            }
+                            .at(submission_id, correlation.head_key.worldline_id),
+                        )
+                        .ok_or(
+                            TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "bounded read cannot be re-derived at its parent",
+                            },
+                        )?;
+                        if !matches!(
+                            &evaluation,
+                            EchoOperationPreparationV1::BoundedRead(prepared)
+                                if prepared.arm() == result.arm()
+                        ) {
+                            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "bounded-read record differs from its re-derivation",
+                            });
+                        }
+                        bounded_read_rule_ids
+                            .insert(*submission_id, installed.installed_operation_id().as_hash());
+                        reconstructed_evaluations.insert(*submission_id, evaluation);
+                        None
+                    }
                     EchoOperationActionOutcomeV1::Committed(receipt) => {
                         let prepared = reconstruct_action_preparation_v1(
                             installed,
@@ -5617,6 +5927,8 @@ fn validate_recovered_echo_operation_parent_states(
                                     Some(prepared.clone())
                                 }
                                 EchoOperationPreparationV1::Obstructed(_)
+                                | EchoOperationPreparationV1::Violated(_)
+                                | EchoOperationPreparationV1::BoundedRead(_)
                                 | EchoOperationPreparationV1::Void => None,
                             };
                             reconstructed_evaluations.insert(*submission_id, evaluation);
@@ -5703,6 +6015,11 @@ fn validate_recovered_echo_operation_parent_states(
                         EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                             conflict.installed_operation_id.as_hash()
                         }
+                        EchoOperationActionOutcomeV1::BoundedRead(_) => *bounded_read_rule_ids
+                            .get(submission_id)
+                            .ok_or(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "Action Tick member has no reconstructed evaluation",
+                            })?,
                     };
                     Ok(SchedulerEchoOperationCandidateV1 {
                         submission_id: *submission_id,
@@ -5724,7 +6041,11 @@ fn validate_recovered_echo_operation_parent_states(
             )
             .collect::<Result<Vec<_>, _>>()?;
         let state_root_before = reconstructed_state.state_root();
-        let reconstructed_batch = settle_action_batch_v1(
+        // A recorded commit is replayed as a commit: whether its unit holds
+        // a bounded read does not change a unit that committed.
+        let crate::echo_operation::EchoOperationActionBatchSettlementV1::Commit(
+            reconstructed_batch,
+        ) = settle_action_batch_v1(
             candidates,
             head_key,
             &mut reconstructed_state,
@@ -5732,10 +6053,16 @@ fn validate_recovered_echo_operation_parent_states(
             state_root_before,
             commit_global_tick,
             policy_id,
+            false,
         )
         .map_err(|_| TrustedRuntimeWalError::EchoOperationExecutionMismatch {
             detail: "Action Tick composition cannot be reconstructed",
-        })?;
+        })?
+        else {
+            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                detail: "Action Tick composition cannot be reconstructed",
+            });
+        };
         #[cfg(any(test, feature = "host_test"))]
         work.note_states(
             recovered_states
@@ -5767,6 +6094,12 @@ fn validate_recovered_echo_operation_parent_states(
                 Some(EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict)) => {
                     Ok(conflict.installed_operation_id.as_hash())
                 }
+                Some(EchoOperationActionOutcomeV1::BoundedRead(_)) => bounded_read_rule_ids
+                    .get(submission_id)
+                    .copied()
+                    .ok_or(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                        detail: "Action Tick member has no reconstructed evaluation",
+                    }),
                 None => Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
                     detail: "Action Tick member has no recovered outcome",
                 }),
@@ -6030,7 +6363,9 @@ fn recover_runtime_state_delta_material(
             entries_by_coordinate.insert(coordinate, entry);
             continue;
         }
-        if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
+        if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick
+            || is_action_attempt_transaction(transaction)
+        {
             continue;
         }
         let (records, _, _) = tick_record_batch_from_transaction(transaction)?;
@@ -6335,6 +6670,9 @@ fn validate_recovered_echo_operation_action_outcomes(
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                 Some(conflict.invocation_admission_id)
             }
+            // A bounded read's non-committing arm carries no admission
+            // evidence (C016 Table 66); its ticket is the correlation's.
+            EchoOperationActionOutcomeV1::BoundedRead(_) => None,
         };
         if correlation.ticket_digest != correlation.causal_receipt_ref.ticket_digest
             || invocation_admission_id.is_some_and(|admission_id| {
@@ -6411,6 +6749,21 @@ fn validate_recovered_echo_operation_action_outcomes(
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                 }
             }
+            // C016 Table 69: the arm's invocation and basis are the retained
+            // invocation's, and it was decided in this commit. Its result is
+            // re-derived at the commit's parent (parent-state validation).
+            EchoOperationActionOutcomeV1::BoundedRead(result) => {
+                if invocation.kind
+                    != crate::echo_operation::EchoOperationInvocationKind::BoundedRead
+                    || !bounded_read_arm_binds_invocation_v1(result.arm(), &invocation)
+                    || !matches!(
+                        result.coordinate(),
+                        Some(crate::EchoOperationActionCoordinateV1::Commit(_))
+                    )
+                {
+                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
+                }
+            }
         }
         // The log alone attests that a bounded read was lawfully admitted:
         // it is re-admitted against the grant recorded before its attempt
@@ -6432,6 +6785,20 @@ fn validate_recovered_echo_operation_action_outcomes(
                     conflict.invocation_admission_policy_id,
                     conflict.invocation_admission_id,
                 ),
+                // Re-derived at the parent under the grant resolved at its
+                // position, which fails closed (parent-state validation).
+                EchoOperationActionOutcomeV1::BoundedRead(_) => {
+                    outcomes_by_tick
+                        .entry((
+                            correlation.head_key,
+                            correlation.worldline_tick_after,
+                            correlation.commit_global_tick,
+                            correlation.commit_hash,
+                        ))
+                        .or_default()
+                        .push((*ingress_id, outcome, correlation, invocation));
+                    continue;
+                }
             };
             if crate::echo_operation::readmit_recorded_action_v1(
                 installed,
@@ -6473,6 +6840,7 @@ fn validate_recovered_echo_operation_action_outcomes(
             .filter_map(|(_, outcome, _, _)| match outcome {
                 EchoOperationActionOutcomeV1::Committed(receipt) => Some(receipt.as_ref()),
                 EchoOperationActionOutcomeV1::Obstructed(_)
+                | EchoOperationActionOutcomeV1::BoundedRead(_)
                 | EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => None,
             })
             .collect::<Vec<_>>();
@@ -6558,10 +6926,349 @@ fn validate_recovered_echo_operation_action_outcomes(
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                     }
                 }
+                EchoOperationActionOutcomeV1::BoundedRead(result) => {
+                    let decision_coordinate_matches = match result.coordinate() {
+                        Some(crate::EchoOperationActionCoordinateV1::Commit(coordinate)) => {
+                            action_decision_coordinate_matches_correlation_v1(
+                                coordinate,
+                                correlation,
+                                index,
+                            )
+                        }
+                        _ => false,
+                    };
+                    if tick_entry.disposition
+                        != TickReceiptDisposition::Rejected(
+                            TickReceiptRejection::ExecutableOperationObstruction,
+                        )
+                        || !blockers.is_empty()
+                        || !decision_coordinate_matches
+                    {
+                        return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
+                    }
+                }
             }
         }
     }
     Ok(metrics)
+}
+
+/// C016 Table 69: a bounded-read arm's invocation (tags 5 to 8) and basis
+/// (tags 5 and 8) are those of the member's retained invocation.
+fn bounded_read_arm_binds_invocation_v1(
+    arm: &crate::EchoOperationBoundedReadArmV1,
+    invocation: &crate::echo_operation::EchoOperationActionInvocationEvidenceV1,
+) -> bool {
+    arm.invocation_id() == invocation.invocation_id
+        && match arm {
+            crate::EchoOperationBoundedReadArmV1::RefusedStale {
+                evaluation_basis_id,
+                ..
+            }
+            | crate::EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+                evaluation_basis_id,
+                ..
+            } => *evaluation_basis_id == invocation.evaluation_basis.identity(),
+            crate::EchoOperationBoundedReadArmV1::Failed { .. }
+            | crate::EchoOperationBoundedReadArmV1::RefusedOutsideKeys { .. } => true,
+        }
+}
+
+/// What recovery publishes for the attempt records it accepts: each
+/// terminal member's outcome, the observation of each evaluated arm, and
+/// the next attempt sequence (ruling C016 N1 rule 5).
+#[derive(Default)]
+struct RecoveredActionAttemptOutcomesV1 {
+    outcomes: Vec<(Hash, Hash, EchoOperationActionOutcomeV1)>,
+    observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
+    next_sequence: u64,
+}
+
+/// Validates every attempt record at its log position and returns what it
+/// publishes (ruling C016 N1 rule 7 and N4).
+///
+/// Re-derived (N4 rule 1): a bounded read's `Failed` and
+/// `RefusedOutsideKeys` arms with their observation and coverage evidence,
+/// the address of an aperture stop, and a fixed language-class result, each
+/// by the function the writer calls, at the frozen parent. Attested by the
+/// log, with its bindings and predicates validated (Table 70): stale refusals
+/// (V4), aperture stops (V5, V7), fixed host refusals (V1, V2's basis
+/// comparison), the void members, and each member's admission, grant and
+/// ticket. An abort record has no writer until flyingrobots/echo#1087, so no
+/// production writer emits one and recovery refuses it (N4 rule 6, general
+/// rule).
+#[allow(clippy::too_many_lines)]
+fn validate_recovered_action_attempts(
+    runtime: &WorldlineRuntime,
+    recovered_provenance: &ProvenanceService,
+    recovery: &TrustedRuntimeWalRecovery,
+    engine_policy_id: u32,
+) -> Result<RecoveredActionAttemptOutcomesV1, TrustedRuntimeWalError> {
+    use crate::echo_operation::action_record as arm;
+    let policy_id = engine_policy_id;
+    let refuse =
+        |detail: &'static str| TrustedRuntimeWalError::EchoOperationExecutionMismatch { detail };
+    let mut published = RecoveredActionAttemptOutcomesV1::default();
+    if recovery.action_attempts.is_empty() {
+        return Ok(published);
+    }
+    let submissions = recovery
+        .witnessed_submissions
+        .records()
+        .iter()
+        .map(|record| (record.submission.submission_id, record))
+        .collect::<BTreeMap<_, _>>();
+    let installations = recovery
+        .installed_echo_operations
+        .iter()
+        .map(|installed| (installed.package_id(), installed))
+        .collect::<BTreeMap<_, _>>();
+    let entries = recovery
+        .provenance_entries
+        .iter()
+        .map(|entry| ((entry.worldline_id, entry.worldline_tick), entry))
+        .collect::<BTreeMap<_, _>>();
+    // N1 rule 6: the pass global tick never decreases across commits and
+    // attempts, in log order.
+    let mut global_ticks = recovery
+        .scheduler_commit_positions
+        .iter()
+        .map(|(position, _, _, _, tick)| (*position, *tick))
+        .chain(
+            recovery
+                .action_attempts
+                .iter()
+                .map(|attempt| (attempt.position, attempt.record.pass_global_tick)),
+        )
+        .collect::<Vec<_>>();
+    global_ticks.sort_by_key(|(position, _)| *position);
+    if global_ticks.windows(2).any(|pair| pair[1].1 < pair[0].1) {
+        return Err(refuse("an attempt's pass global tick decreases"));
+    }
+    let mut last_sequence: Option<u64> = None;
+    for attempt in &recovery.action_attempts {
+        let record = &attempt.record;
+        // N1 rule 5: strictly increasing within one log.
+        if last_sequence.is_some_and(|last| record.attempt_sequence <= last) {
+            return Err(refuse("attempt sequences strictly increase"));
+        }
+        last_sequence = Some(record.attempt_sequence);
+        if record.aborts()
+            || record
+                .members
+                .iter()
+                .any(|member| matches!(member.arm, crate::echo_operation::AttemptArmV1::Pending(_)))
+        {
+            return Err(refuse(
+                "an abort record has no writer before flyingrobots/echo#1087",
+            ));
+        }
+        // N1 rules 4 and 7: the parent is what the frontier resolver gives
+        // at the record's position, genesis included.
+        let head = record.writer_head;
+        if runtime.heads().get(&head).is_none() {
+            return Err(refuse("an attempt names an unregistered head"));
+        }
+        let frontier = runtime
+            .worldlines()
+            .get(&head.worldline_id)
+            .ok_or_else(|| refuse("an attempt names an unknown worldline"))?;
+        let resolved_tick = recovery
+            .scheduler_commit_positions
+            .iter()
+            .filter(|(position, worldline, _, _, _)| {
+                *position < attempt.position && *worldline == head.worldline_id
+            })
+            .map(|(_, _, tick_after, commit, _)| (*tick_after, *commit))
+            .max_by_key(|(tick_after, _)| *tick_after);
+        let (parent_state, _) = crate::provenance_store::replay_worldline_state_at_with_work(
+            recovered_provenance,
+            head.worldline_id,
+            frontier.state(),
+            record.parent_frontier_tick,
+        )
+        .map_err(|_| refuse("an attempt's parent state cannot be reconstructed"))?;
+        let expected_parent = match resolved_tick {
+            Some((tick_after, commit)) => (tick_after, commit),
+            None => (
+                crate::WorldlineTick::from_raw(0),
+                crate::echo_operation::genesis_commit_id(head, parent_state.state_root()),
+            ),
+        };
+        if (record.parent_frontier_tick, record.parent_commit_id) != expected_parent {
+            return Err(refuse(
+                "an attempt's parent is not the frontier at its position",
+            ));
+        }
+        for (index, member) in record.members.iter().enumerate() {
+            let retained = submissions
+                .get(&member.submission_id)
+                .ok_or_else(|| refuse("an attempt member has no durable acceptance"))?;
+            if retained.envelope.ingress_id() != member.ingress_id {
+                return Err(refuse(
+                    "an attempt member's ingress is not its acceptance's",
+                ));
+            }
+            let invocation_bytes = echo_operation_action_invocation_bytes_v1(&retained.envelope)
+                .ok_or_else(|| refuse("an attempt member is not an Action"))?;
+            let invocation = inspect_action_invocation_v1(invocation_bytes)
+                .map_err(|_| refuse("an attempt member's invocation cannot be inspected"))?;
+            let installed = installations
+                .get(&invocation.package_id)
+                .ok_or_else(|| refuse("an attempt member names no installation"))?;
+            if member.evaluation_basis_id != invocation.evaluation_basis.identity().as_hash() {
+                return Err(refuse("an attempt member's basis is not its invocation's"));
+            }
+            let is_bounded_read =
+                invocation.kind == crate::echo_operation::EchoOperationInvocationKind::BoundedRead;
+            let grants = RecordedGrantIndex {
+                grants: &recovery.bounded_read_grants,
+                positions: &recovery.echo_operation_action_positions,
+            }
+            .at(&member.submission_id, head.worldline_id);
+            // Table 69: the all-zero grant digest exactly for a kind that
+            // takes no grant; a bounded read's resolves to a grant record
+            // before the attempt, failing closed (V8's resolution).
+            if is_bounded_read {
+                if member.grant_digest == [0; 32] || grants.resolve(&member.grant_digest).is_none()
+                {
+                    return Err(refuse(
+                        "a bounded read's grant does not resolve at its attempt",
+                    ));
+                }
+            } else if member.grant_digest != [0; 32] {
+                return Err(refuse("a fixed member names a grant"));
+            }
+            let crate::echo_operation::AttemptArmV1::Terminal {
+                arm: terminal,
+                ticket_digest,
+                ..
+            } = &member.arm
+            else {
+                // A void member (tag 0, causes 1 and 2) stays pending.
+                continue;
+            };
+            // N4 rule 2: ticket custody of a terminal member.
+            if *ticket_digest
+                != echo_operation_action_admission_digest_from_parts(
+                    &retained.submission,
+                    invocation.package_id,
+                    installed.installed_operation_id(),
+                    crate::echo_operation::EchoOperationInvocationAdmissionIdV1::from_recorded(
+                        member.admission_id,
+                    ),
+                )
+            {
+                return Err(refuse("an attempt member's ticket is not its admission's"));
+            }
+            let index = u32::try_from(index).map_err(|_| refuse("attempt index overflows"))?;
+            let coordinate =
+                crate::EchoOperationActionCoordinateV1::Attempt(record.coordinate(index));
+            let deciding_basis = parent_evaluation_basis_v1(
+                head,
+                record.parent_frontier_tick,
+                parent_state.state_root(),
+                &entries,
+                invocation.evaluation_basis.application_basis(),
+            );
+            let outcome = match terminal {
+                crate::echo_operation::TerminalArmV1::BoundedRead(recorded) => {
+                    if !is_bounded_read
+                        || !bounded_read_arm_binds_invocation_v1(recorded, &invocation)
+                    {
+                        return Err(refuse("a bounded-read arm is not bound to its invocation"));
+                    }
+                    if let Some(observation) = arm::validate_bounded_read_arm(
+                        recorded,
+                        installed,
+                        invocation_bytes,
+                        deciding_basis,
+                        &parent_state,
+                        policy_id,
+                        grants,
+                    )
+                    .map_err(|error| refuse(error.0))?
+                    {
+                        published
+                            .observations
+                            .insert(member.submission_id, observation);
+                    }
+                    EchoOperationActionOutcomeV1::BoundedRead(Box::new(
+                        crate::EchoOperationBoundedReadResultV1::new(recorded.clone(), coordinate),
+                    ))
+                }
+                crate::echo_operation::TerminalArmV1::Fixed(obstruction) => {
+                    if is_bounded_read
+                        || obstruction.invocation_id() != invocation.invocation_id
+                        || obstruction.evaluation_basis_id()
+                            != invocation.evaluation_basis.identity()
+                        || obstruction.package_id() != invocation.package_id
+                        || obstruction.installed_operation_id()
+                            != installed.installed_operation_id()
+                        || obstruction.invocation_admission_id().as_hash() != member.admission_id
+                    {
+                        return Err(refuse("a fixed arm's evidence is not bound to its member"));
+                    }
+                    arm::validate_fixed_arm(
+                        obstruction,
+                        installed,
+                        invocation_bytes,
+                        deciding_basis,
+                        &parent_state,
+                        policy_id,
+                        grants,
+                    )
+                    .map_err(|error| refuse(error.0))?;
+                    let mut obstruction = obstruction.clone();
+                    obstruction.decision_coordinate = Some(Box::new(coordinate));
+                    EchoOperationActionOutcomeV1::Obstructed(obstruction)
+                }
+                crate::echo_operation::TerminalArmV1::Violation { .. } => {
+                    return Err(refuse(
+                        "an abort record has no writer before flyingrobots/echo#1087",
+                    ))
+                }
+            };
+            published
+                .outcomes
+                .push((member.submission_id, member.ingress_id, outcome));
+        }
+    }
+    published.next_sequence = last_sequence.map_or(0, |last| last.saturating_add(1));
+    Ok(published)
+}
+
+/// The evaluation basis of the parent at `tick` on `head`'s worldline, with
+/// `application_basis`: the commit the frontier resolver gives there, or
+/// the genesis commit at tick 0 (ruling C016 N1 rule 4).
+fn parent_evaluation_basis_v1(
+    head: crate::WriterHeadKey,
+    tick: crate::WorldlineTick,
+    state_root: Hash,
+    entries: &BTreeMap<(crate::WorldlineId, crate::WorldlineTick), &ProvenanceEntry>,
+    application_basis: crate::EchoOperationApplicationBasisV1,
+) -> crate::EchoOperationEvaluationBasisV1 {
+    let tip = tick
+        .as_u64()
+        .checked_sub(1)
+        .and_then(|raw| entries.get(&(head.worldline_id, crate::WorldlineTick::from_raw(raw))));
+    let (commit_id, commit_global_tick) = tip.map_or_else(
+        || {
+            (
+                crate::echo_operation::genesis_commit_id(head, state_root),
+                None,
+            )
+        },
+        |entry| (entry.expected.commit_hash, Some(entry.commit_global_tick)),
+    );
+    crate::EchoOperationEvaluationBasisV1::new(
+        head,
+        tick,
+        commit_global_tick,
+        state_root,
+        commit_id,
+        application_basis,
+    )
 }
 
 fn action_decision_coordinate_matches_correlation_v1(
@@ -6582,7 +7289,8 @@ fn action_decision_coordinate_matches_correlation_v1(
 fn wal_tick_decision_for_action_outcome(outcome: &EchoOperationActionOutcomeV1) -> WalTickDecision {
     match outcome {
         EchoOperationActionOutcomeV1::Committed(_) => WalTickDecision::Applied,
-        EchoOperationActionOutcomeV1::Obstructed(_) => WalTickDecision::Obstructed,
+        EchoOperationActionOutcomeV1::Obstructed(_)
+        | EchoOperationActionOutcomeV1::BoundedRead(_) => WalTickDecision::Obstructed,
         EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => {
             WalTickDecision::RejectedFootprintConflict
         }
@@ -6684,6 +7392,12 @@ fn recover_echo_operation_action_positions(
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
             continue;
         }
+        if let Some(record) = action_attempt_from_transaction(transaction)? {
+            for member in &record.members {
+                positions.entry(member.submission_id).or_insert(position);
+            }
+            continue;
+        }
         let (records, _, _) = tick_record_batch_from_transaction(transaction)?;
         for (receipt, _, outcome) in &records {
             if outcome.is_some() {
@@ -6696,8 +7410,147 @@ fn recover_echo_operation_action_positions(
     Ok(positions)
 }
 
+/// One change to a recovered attempt record, for the rejection vectors of
+/// ruling C016 (Required outcomes): each violates one condition alone.
+#[cfg(any(test, feature = "host_test"))]
+#[derive(Clone, Copy, Debug)]
+pub enum ActionAttemptTamperForTest {
+    /// Replaces the first terminal arm's invocation identity.
+    InvocationId,
+    /// Flips one byte of a re-derived observation (tags 6 and 7).
+    Observation,
+    /// Replaces the parent commit.
+    ParentCommit,
+    /// Advances the parent frontier tick.
+    ParentFrontierTick,
+    /// Lowers the pass global tick below an earlier record's.
+    PassGlobalTick(u64),
+    /// Sets the attempt sequence.
+    Sequence(u64),
+    /// Zeroes the first member's grant digest.
+    GrantDigestZero,
+    /// Replaces a tag 8 input digest (V7).
+    InputDigest,
+    /// Moves a tag 8 address to this node of its warp, one the retained
+    /// aperture holds (V5).
+    AddressInsideAperture([u8; 32]),
+    /// Moves a tag 8 address to this node of its warp, outside the aperture
+    /// and off the plan's read (V6).
+    AddressUnrelatedToRead([u8; 32]),
+    /// Replaces a terminal member's ticket digest.
+    TicketDigest,
+}
+
 #[cfg(any(test, feature = "host_test"))]
 impl TrustedRuntimeWalRecovery {
+    /// The number of recovered attempt records.
+    #[must_use]
+    pub fn action_attempt_count_for_test(&self) -> usize {
+        self.action_attempts.len()
+    }
+
+    /// Applies `tamper` to the recovered attempt record `index`, keeping its
+    /// grammar and digest valid, so that only the condition the change
+    /// names is false.
+    pub fn tamper_action_attempt_for_test(
+        &mut self,
+        index: usize,
+        tamper: ActionAttemptTamperForTest,
+    ) {
+        use crate::echo_operation::{AttemptArmV1, TerminalArmV1};
+        use crate::EchoOperationBoundedReadArmV1 as Arm;
+        let record = &mut self.action_attempts[index].record;
+        let first_terminal = record
+            .members
+            .iter_mut()
+            .find(|member| matches!(member.arm, AttemptArmV1::Terminal { .. }));
+        match tamper {
+            ActionAttemptTamperForTest::ParentCommit => record.parent_commit_id[0] ^= 1,
+            ActionAttemptTamperForTest::ParentFrontierTick => {
+                record.parent_frontier_tick =
+                    crate::WorldlineTick::from_raw(record.parent_frontier_tick.as_u64() + 1);
+            }
+            ActionAttemptTamperForTest::PassGlobalTick(tick) => {
+                record.pass_global_tick = crate::GlobalTick::from_raw(tick);
+            }
+            ActionAttemptTamperForTest::Sequence(sequence) => record.attempt_sequence = sequence,
+            ActionAttemptTamperForTest::GrantDigestZero => record.members[0].grant_digest = [0; 32],
+            other => {
+                let Some(member) = first_terminal else {
+                    return;
+                };
+                let AttemptArmV1::Terminal {
+                    arm, ticket_digest, ..
+                } = &mut member.arm
+                else {
+                    return;
+                };
+                match (other, arm) {
+                    (ActionAttemptTamperForTest::TicketDigest, _) => ticket_digest[0] ^= 1,
+                    (
+                        ActionAttemptTamperForTest::InvocationId,
+                        TerminalArmV1::BoundedRead(
+                            Arm::RefusedStale { invocation_id, .. }
+                            | Arm::Failed { invocation_id, .. }
+                            | Arm::RefusedOutsideKeys { invocation_id, .. }
+                            | Arm::ReadOutsideAperture { invocation_id, .. },
+                        ),
+                    ) => {
+                        let mut bytes = invocation_id.as_hash();
+                        bytes[0] ^= 1;
+                        *invocation_id = crate::EchoOperationInvocationIdV1::from_recorded(bytes);
+                    }
+                    (
+                        ActionAttemptTamperForTest::Observation,
+                        TerminalArmV1::BoundedRead(
+                            Arm::Failed { observation, .. }
+                            | Arm::RefusedOutsideKeys { observation, .. },
+                        ),
+                    ) => {
+                        if let Some(last) = observation.last_mut() {
+                            *last ^= 1;
+                        }
+                    }
+                    (
+                        ActionAttemptTamperForTest::InputDigest,
+                        TerminalArmV1::BoundedRead(Arm::ReadOutsideAperture {
+                            input_digest, ..
+                        }),
+                    ) => input_digest[0] ^= 1,
+                    (
+                        ActionAttemptTamperForTest::AddressInsideAperture(node)
+                        | ActionAttemptTamperForTest::AddressUnrelatedToRead(node),
+                        TerminalArmV1::BoundedRead(Arm::ReadOutsideAperture { address, .. }),
+                    ) => {
+                        address.local_id = crate::NodeId(node);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Re-runs activation's attempt-record checks against `owner`'s runtime
+    /// and the recovered provenance.
+    pub fn validate_action_attempts_for_test(
+        &self,
+        owner: &TrustedRuntimeHost,
+    ) -> Result<(), TrustedRuntimeWalError> {
+        let mut provenance = owner.provenance.clone();
+        restore_provenance_entries(&mut provenance, &self.provenance_entries).map_err(|_| {
+            TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
+                gap: RuntimeWalActivationGap::Provenance,
+            }
+        })?;
+        validate_recovered_action_attempts(
+            &owner.runtime,
+            &provenance,
+            self,
+            owner.engine.echo_operation_policy_id(),
+        )
+        .map(|_| ())
+    }
+
     /// Removes the recovered grant record `identity`, so a test can show that
     /// recovery refuses a bounded read whose grant the log does not hold.
     pub fn remove_bounded_read_grant_for_test(&mut self, identity: Hash) {
@@ -6765,7 +7618,17 @@ fn tick_record_batch_from_transaction(
                 &correlation_frame.payload.canonical_bytes,
             )
             .map_err(decode_trusted_runtime_wal_payload)?;
-            let action_outcome = recover_action_outcome_v1(&outcome_frame.payload.canonical_bytes)?;
+            let (submission_id, ingress_id, outcome, committed_member_index) =
+                recover_action_outcome_v1(&outcome_frame.payload.canonical_bytes)?;
+            // A committed outcome's Commit coordinate names its position.
+            if committed_member_index
+                .is_some_and(|member_index| member_index as usize != records.len())
+            {
+                return Err(decode_trusted_runtime_wal_payload(
+                    WalDecodeError::InvalidEmbeddedFrame,
+                ));
+            }
+            let action_outcome = (submission_id, ingress_id, outcome);
             if correlation.receipt_ref != receipt.receipt_ref
                 || action_outcome.0 != receipt.receipt_ref.submission_id
             {
@@ -9208,6 +10071,55 @@ fn executable_operation_catalog_frontier_digest(
     hasher.finalize().into()
 }
 
+/// The `ActionAttemptIndex` frontier after one attempt record (ruling C016
+/// N1 rule 1).
+fn action_attempt_frontier_digest(previous: Hash, payload: &[u8]) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(TRUSTED_RUNTIME_WAL_DOMAIN);
+    hasher.update(b"action-attempt-frontier");
+    hasher.update(&previous);
+    hasher.update(&(payload.len() as u64).to_le_bytes());
+    hasher.update(payload);
+    hasher.finalize().into()
+}
+
+/// The identity of one attempt transaction.
+fn action_attempt_transaction_digest(frontier: Hash, payload: &[u8]) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(TRUSTED_RUNTIME_WAL_DOMAIN);
+    hasher.update(b"action-attempt-transaction");
+    hasher.update(&frontier);
+    hasher.update(&(payload.len() as u64).to_le_bytes());
+    hasher.update(payload);
+    hasher.finalize().into()
+}
+
+/// Whether a `SchedulerTick` transaction records an attempt: the recovery
+/// reader dispatches on its first frame's kind (C016 N1 rule 1).
+fn is_action_attempt_transaction(transaction: &crate::causal_wal::WalRecoveredTransaction) -> bool {
+    transaction
+        .frames
+        .first()
+        .is_some_and(|frame| frame.header.record_kind == WalRecordKind::ActionAttemptRecorded)
+}
+
+/// The attempt record of an attempt transaction, whose only frame it is.
+fn action_attempt_from_transaction(
+    transaction: &crate::causal_wal::WalRecoveredTransaction,
+) -> Result<Option<crate::echo_operation::AttemptRecordV1>, TrustedRuntimeWalError> {
+    if !is_action_attempt_transaction(transaction) {
+        return Ok(None);
+    }
+    if transaction.frames.len() != 1 {
+        return Err(decode_trusted_runtime_wal_payload(
+            WalDecodeError::InvalidEmbeddedFrame,
+        ));
+    }
+    crate::echo_operation::AttemptRecordV1::decode(&transaction.frames[0].payload.canonical_bytes)
+        .map(Some)
+        .map_err(|error| TrustedRuntimeWalError::EchoOperationExecutionMismatch { detail: error.0 })
+}
+
 fn executable_operation_receipt_frontier_digest(previous: Hash, receipt_digest: Hash) -> Hash {
     let mut hasher = blake3::Hasher::new();
     hasher.update(TRUSTED_RUNTIME_WAL_DOMAIN);
@@ -9378,8 +10290,33 @@ fn recovered_echo_operation_index_root(
         hasher.update(&bytes);
     }
     hasher.update(&(action_outcomes.len() as u64).to_le_bytes());
+    // Recovered outcomes are in log order, each Tick's members in canonical
+    // ingress order, so a committed outcome's member index is its position
+    // among the outcomes its commit decided.
+    let mut members_by_commit = BTreeMap::<Hash, u32>::new();
     for (submission_id, ingress_id, outcome) in action_outcomes {
-        let bytes = retain_action_outcome_v1(*submission_id, *ingress_id, outcome)?;
+        let commit_id = match outcome {
+            EchoOperationActionOutcomeV1::Committed(receipt) => Some(receipt.commit_id()),
+            EchoOperationActionOutcomeV1::Obstructed(obstruction) => obstruction
+                .decision_coordinate()
+                .map(crate::EchoOperationActionDecisionCoordinateV1::commit_id),
+            EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => conflict
+                .decision_coordinate()
+                .map(crate::EchoOperationActionDecisionCoordinateV1::commit_id),
+            EchoOperationActionOutcomeV1::BoundedRead(result) => match result.coordinate() {
+                Some(crate::EchoOperationActionCoordinateV1::Commit(coordinate)) => {
+                    Some(coordinate.commit_id())
+                }
+                _ => None,
+            },
+        };
+        let member_index = commit_id.map(|commit_id| {
+            let next = members_by_commit.entry(commit_id).or_insert(0);
+            let index = *next;
+            *next += 1;
+            index
+        });
+        let bytes = retain_action_outcome_v1(*submission_id, *ingress_id, outcome, member_index)?;
         hasher.update(&(bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
     }

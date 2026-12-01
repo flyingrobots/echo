@@ -54,8 +54,7 @@ use crate::{
         action_admission_evidence_matches_v1, action_application_basis_matches_state_v1,
         action_batch_composition_digest_from_receipts_v1, action_batch_patch_from_preparations_v1,
         action_preparation_identity_matches_v1, admit_action_invocation_v1,
-        admit_operation_package, commit_prepared_to_state,
-        commit_scheduler_action_batch_to_state_v1, decode_invocation_route_v1,
+        admit_operation_package, decode_invocation_route_v1,
         echo_operation_action_invocation_bytes_v1, inspect_action_invocation_v1,
         installed_from_admitted, not_committed_basis_changed,
         not_committed_evaluation_authority_mismatch, not_committed_installation_unavailable,
@@ -63,9 +62,10 @@ use crate::{
         reconstruct_action_preparation_v1, recover_action_outcome_v1,
         recover_committed_execution_receipt_v1, recover_operation_installation,
         restore_operation_catalog_entry, retain_action_outcome_v1, retain_committed_execution_v1,
-        retain_operation_installation, validate_receipt_application_result_v1,
-        validate_receipt_installation_v1, EchoOperationEvaluationAuthorityV1,
-        SchedulerEchoOperationCandidateV1,
+        retain_operation_installation,
+        settlement::{commit_direct_seam_prepared_until_g6, settle_action_batch_v1},
+        validate_receipt_application_result_v1, validate_receipt_installation_v1,
+        EchoOperationEvaluationAuthorityV1, SchedulerEchoOperationCandidateV1,
     },
     AdmittedEchoOperationInvocation, AdmittedExecutableOperationPackage,
     CausalAnchorAdmissionRequest, CausalAnchorClaim, CausalAnchorError, CausalAnchorId,
@@ -1364,8 +1364,11 @@ impl TrustedRuntimeHost {
         let worldline_tick = current_basis.worldline_tick();
         let (material, provenance_entry) = {
             let frontier = next_runtime.frontier_mut(&worldline_id)?;
-            let material =
-                commit_prepared_to_state(&prepared, frontier.state_mut(), commit_global_tick)?;
+            let material = commit_direct_seam_prepared_until_g6(
+                &prepared,
+                frontier.state_mut(),
+                commit_global_tick,
+            )?;
             let worldline_patch = crate::WorldlineTickPatchV1 {
                 header: crate::WorldlineTickHeaderV1 {
                     commit_global_tick,
@@ -5521,7 +5524,7 @@ fn validate_recovered_echo_operation_parent_states(
             )
             .collect::<Result<Vec<_>, _>>()?;
         let state_root_before = reconstructed_state.state_root();
-        let reconstructed_batch = commit_scheduler_action_batch_to_state_v1(
+        let reconstructed_batch = settle_action_batch_v1(
             candidates,
             head_key,
             &mut reconstructed_state,

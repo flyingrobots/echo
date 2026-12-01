@@ -4386,6 +4386,125 @@ fn dormant_head_actions_do_not_consume_runnable_head_admission_capacity() {
     ));
 }
 
+/// Two runnable heads on one worldline, each with an Action, in one pass.
+fn two_head_actions(wal: Option<&TempWalDir>) -> (TrustedRuntimeHost, [warp_core::Hash; 2]) {
+    let attachment_type = make_type_id("operation-fixture-atom");
+    let (mut host, first_head, first_node, second_node) = fixture_host_with_bare_node(
+        make_node_id("operation-fixture-sibling-node"),
+        make_type_id("operation-fixture-node"),
+        Some((attachment_type, b"sibling-before")),
+    );
+    let second_head = WriterHeadKey {
+        worldline_id: first_head.worldline_id,
+        head_id: make_head_id("operation-fixture-sibling-writer"),
+    };
+    let mut parts = host.into_parts();
+    parts
+        .runtime_mut()
+        .register_writer_head(WriterHead::with_routing(
+            second_head,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            false,
+        ))
+        .expect("the sibling head registers");
+    host = TrustedRuntimeHost::from_parts(parts);
+    if let Some(wal) = wal {
+        host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal.path()))
+            .expect("the filesystem WAL opens");
+    }
+    let installed = install_fixture_operation(&mut host);
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    let mut submissions = [[0; 32]; 2];
+    for (slot, (head, node, current, replacement)) in [
+        (first_head, first_node, &b"before"[..], &b"first-after"[..]),
+        (
+            second_head,
+            second_node,
+            &b"sibling-before"[..],
+            &b"second-after"[..],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let invocation = action_invocation(&host, &installed, head, node, current, replacement);
+        let envelope = warp_core::echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head },
+            invocation,
+        )
+        .expect("the invocation is one canonical Action");
+        let mut app = host.app();
+        submissions[slot] = if wal.is_some() {
+            app.submit_intent_with_runtime_wal_ack(envelope)
+                .expect("the Action acceptance is durable")
+                .submission_id
+        } else {
+            app.submit_intent(envelope)
+                .expect("the Action is accepted")
+                .submission_id
+        };
+    }
+    (host, submissions)
+}
+
+/// Ruling C004, S1 and Table 17b: heads that share a worldline settle in
+/// sequence in one pass; the second unit is built on the first unit's
+/// successor. A filesystem WAL refuses a pass that would write two Tick
+/// transactions, and the log then holds none.
+#[test]
+fn two_heads_on_one_worldline_settle_in_sequence() {
+    let (mut host, submissions) = two_head_actions(None);
+    host.tick_once().expect("both heads settle in one pass");
+    let receipts = submissions.map(|id| match host.echo_operation_action_outcome_v1(&id) {
+        Some(EchoOperationActionOutcomeV1::Committed(receipt)) => receipt,
+        other => panic!("each Action commits, got {other:?}"),
+    });
+    let (earlier, later) =
+        if receipts[0].worldline_tick_after() < receipts[1].worldline_tick_after() {
+            (&receipts[0], &receipts[1])
+        } else {
+            (&receipts[1], &receipts[0])
+        };
+    assert_eq!(
+        later.worldline_tick_after().as_u64(),
+        earlier.worldline_tick_after().as_u64() + 1,
+        "the second unit is the next Tick of the worldline"
+    );
+    assert_eq!(
+        later.state_root_before(),
+        earlier.state_root_after(),
+        "the second unit's basis is the first unit's successor"
+    );
+    assert_eq!(earlier.commit_global_tick(), later.commit_global_tick());
+
+    let wal_dir = TempWalDir::new();
+    let (mut host, _) = two_head_actions(Some(&wal_dir));
+    let error = host
+        .tick_once()
+        .expect_err("a filesystem WAL refuses a pass with two Tick transactions");
+    assert!(
+        matches!(
+            error,
+            TrustedRuntimeHostError::Wal(
+                TrustedRuntimeWalError::FilesystemAtomicBatchUnsupported {
+                    transaction_count: 2,
+                    ..
+                }
+            )
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        host.runtime_wal()
+            .expect("the WAL stays configured")
+            .scheduler_tick_count(),
+        0,
+        "the log holds no Tick transaction"
+    );
+}
+
 #[cfg(feature = "host_test")]
 #[test]
 fn scheduler_wal_failure_rolls_back_and_requeues_action() {

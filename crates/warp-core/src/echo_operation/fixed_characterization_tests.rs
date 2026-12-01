@@ -377,7 +377,7 @@ pub(super) fn render_batch() -> String {
     })
     .collect();
     let state_root_before = state.state_root();
-    let material = commit_scheduler_action_batch_to_state_v1(
+    let material = settlement::settle_action_batch_v1(
         preparations,
         writer_head(),
         &mut state,
@@ -494,8 +494,9 @@ fn render_direct_commit() -> String {
     else {
         panic!("fixture prepares");
     };
-    let material = commit_prepared_to_state(&prepared, &mut state, GlobalTick::from_raw(1))
-        .expect("prepared consequence commits");
+    let material =
+        settlement::commit_prepared_for_test(&prepared, &mut state, GlobalTick::from_raw(1))
+            .expect("prepared consequence commits");
     format!(
         "direct: commit={} state_root={} tick_receipt={} patch={} receipt_bytes={}\n",
         hex(&material.snapshot.hash),

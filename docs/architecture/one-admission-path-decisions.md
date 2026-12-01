@@ -711,7 +711,7 @@ The design's "In the target IR" line and the record's U3 were already kept verba
 
 - C010, "The order", opening paragraph, as at this branch's `fd2248b7`. Reversed 2026-12-01 under delegation after counsel (council-decouple, round 1):
 
-    > The ruled order is a sequence of conditions on commits and artifacts: merged compiler `E`, then one Echo merge adopting the pack, the implementation, the fixtures and the final promoted components, then the compiler's adoption from that Echo merge. `E` names the merge commit of the compiler pull request that carries the domain-sensitive emission of `semanticBound` and the new contract pack ([C015](#bounded-reads-outside-the-domain-ruling-c015) rules 9 and 10); `P` names the merge commit of the one Echo publication. _Amended by C015 (2026-11-30); the decision record quotes the earlier text._
+    > The ruled order is a sequence of conditions on commits and artifacts: merged compiler `E`, then one Echo merge adopting the pack, the implementation, the fixtures and the final promoted components, then the compiler's adoption from that Echo merge. `E` names the merge commit of the compiler pull request that carries the domain-sensitive emission of `semanticBound` and the new contract pack ([C015](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) rules 9 and 10); `P` names the merge commit of the one Echo publication. _Amended by C015 (2026-11-30); the decision record quotes the earlier text._
 
 - C010, "The order", step 1, as at this branch's `fd2248b7`. Reversed 2026-12-01 under delegation after counsel (council-decouple, round 1):
 
@@ -727,7 +727,7 @@ The design's "In the target IR" line and the record's U3 were already kept verba
 
 - C010, requirement 8, pack item, as at this branch's `fd2248b7`. Reversed 2026-12-01 under delegation after counsel (council-decouple, round 1):
 
-    > - publish the new contract pack of [C015](#bounded-reads-outside-the-domain-ruling-c015) rule 10 and its manifest, and restore `effect-cost-catalog-v1` to the pack and manifest bytes at compiler `aa8c7cbf` (compiler `xtask/src/provider_contract_pack.rs:19-22` is the generator at `f04228df`); _Amended by C015 (2026-11-30); the decision record quotes the earlier text._
+    > - publish the new contract pack of [C015](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) rule 10 and its manifest, and restore `effect-cost-catalog-v1` to the pack and manifest bytes at compiler `aa8c7cbf` (compiler `xtask/src/provider_contract_pack.rs:19-22` is the generator at `f04228df`); _Amended by C015 (2026-11-30); the decision record quotes the earlier text._
 
 - Record, C010, F1, as at this branch's `fd2248b7`. Reversed 2026-12-01 under delegation after counsel (council-decouple, round 1):
 

@@ -4278,7 +4278,7 @@ impl EchoOperationInvocationAdmissionPolicy {
         self.authority_grant_identity
     }
 
-    fn identity(self) -> Hash {
+    pub(crate) fn identity(self) -> Hash {
         let mut hasher = Hasher::new();
         hasher.update(b"echo:operation-invocation-admission-policy:v1\0");
         hasher.update(&self.authority_profile_identity);

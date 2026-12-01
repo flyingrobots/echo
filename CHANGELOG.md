@@ -108,8 +108,12 @@
   `bounded_read_input_admission_v1`, which admission and recovery both
   call: installed input type, basis selection, comparison with the claimed
   application basis (`BasisMismatch`) and the authored input predicates
-  (`ApplicationInputMismatch`). An admitted read is evaluated and committed
-  by the same pass. The host-test seam that admitted a read as a durable
+  (`ApplicationInputMismatch`). The scheduler evaluates an admitted read
+  and commits it when it succeeds and its reads are covered; a read whose
+  basis has changed first is refused stale (`BasisChanged`), and other
+  verdicts keep their obstruction until #1065 and #1087. A read waits for a
+  grant only under the policy it passed Step A under: installing a policy
+  clears every wait. The host-test seam that admitted a read as a durable
   record is removed.
 - The bounded-read grant document `EchoBoundedReadGrantV1` of ruling C009
   (Tables 57 to 59), with its strict decoder, canonical encoding and

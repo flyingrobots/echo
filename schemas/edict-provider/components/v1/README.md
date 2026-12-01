@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 802,832 bytes with SHA-256
-`165b41a85d70cfe9f2578cc920ff40e41e2e48d3e1f31410b6b28bea4603e528`.
+The checked component is 824,880 bytes with SHA-256
+`53994814def677ae3fb0616f57662c076f0035fe7c383208b1f9f2c637120b01`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 851,403 bytes
+`wit-component` version recorded above. Its checked component is 871,923 bytes
 with SHA-256
-`6872448b7913b3bc65396fa8ef6f3f92aed6f0dd06bddd33164814f8adfb6f86`.
+`25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -56,7 +56,19 @@ building. A nested source archive without its own Git metadata can resolve to
 an ancestor checkout and build different sources. Retain the root, commit and
 clean-tree checks with the component evidence.
 
-The current component pair, built from echo#1009's source (effect programs
+The current component pair implements the bounded read's bound `U` by
+domain (flyingrobots/echo#1052, rulings C008 and C015) and links
+`echo-edict-semantic-bound`. It was built from source commit
+`d4c009b96dceaee1cbdc70b4938d913740253597` by the two G4 candidate jobs of
+[det-gates run 46628295172](https://github.com/flyingrobots/echo/actions/runs/46628295172);
+both candidates were byte-identical for each component and equal the
+candidate digests that CI run 46628295291 printed: lowerer
+`53994814def677ae3fb0616f57662c076f0035fe7c383208b1f9f2c637120b01`
+(824,880 bytes), verifier
+`25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8`
+(871,923 bytes).
+
+Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at
 `dc9dcbbf`: echo#1018's refusal reason codes, echo#1002's shared-read cost
 schedule and echo#1008), was independently reproduced by the two G4 candidate

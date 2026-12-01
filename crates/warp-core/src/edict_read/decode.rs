@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+use super::bound::{CarriedPair, FieldFault};
 use super::{
     instructions,
     model::{GraphReads, Program, MAX_ARTIFACT_BYTES},
@@ -15,17 +16,98 @@ use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
     CanonicalValueV1 as Value,
 };
+use echo_edict_semantic_bound::{bounded_read_domain, AMBYTE_TARIFF_2};
 
 const KIND: &str = "compiler-produced-bounded-read/v1";
 const PACKAGE_DOMAIN: &str = "echo.operation-package/v1";
 
+/// A refusal of the shared decoding pass: the read decoder's own error, or a
+/// bound-field fault of ruling C015 rule 4 steps 2 and 3, which each boundary
+/// maps to its own refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PackageRefusal {
+    /// The read decoder's error (rule 4 step 1, or step 4 validity).
+    Evaluation(Error),
+    /// A fault of the bound fields (steps 2 and 3).
+    Bound(FieldFault),
+}
+
+impl From<Error> for PackageRefusal {
+    fn from(error: Error) -> Self {
+        Self::Evaluation(error)
+    }
+}
+
+/// What the shared pass leaves for the later bound steps (5 to 9): the
+/// paired fields, if any, and the embedded intent, configuration and Core
+/// the domain predicate and the calculation read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Checked {
+    /// Both fields, well formed, or `None` when neither is present.
+    pub carried: Option<CarriedPair>,
+    /// The embedded target IR intent.
+    pub intent: Value,
+    /// The embedded lowering configuration.
+    pub configuration: Value,
+    /// The embedded Core artifact.
+    pub core: Value,
+}
+
+/// The standalone decoder: the shared pass, then C015 rule 4 steps 5 to 7.
+/// Every bound refusal is `InvalidArtifact`. It decides membership with the
+/// shared domain predicate, before evaluation and without pricing (rule 7),
+/// and neither prices nor compares a carried bound.
 pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Program, Error> {
+    let (program, checked) = decode_inner(raw, pin, host).map_err(|refusal| match refusal {
+        PackageRefusal::Evaluation(error) => error,
+        PackageRefusal::Bound(_) => Error::InvalidArtifact,
+    })?;
+    // A graph read takes A1's path at step 2 and runs no membership check.
+    if program.graph.is_some() {
+        return Ok(program);
+    }
+    // Step 5: tariff support.
+    if checked.carried.as_ref().is_some_and(|carried| {
+        carried.embedded.tariff != AMBYTE_TARIFF_2 || carried.package.tariff != AMBYTE_TARIFF_2
+    }) {
+        return Err(Error::InvalidArtifact);
+    }
+    // Step 6: membership. Outside the domain, a carried field is refused and
+    // a package without either field is accepted (rule 6).
+    if bounded_read_domain(&checked.intent, &checked.configuration, &checked.core).is_err() {
+        return match checked.carried {
+            Some(_) => Err(Error::InvalidArtifact),
+            None => Ok(program),
+        };
+    }
+    // Step 7: inside the domain the package must carry its bound.
+    if checked.carried.is_none() {
+        return Err(Error::InvalidArtifact);
+    }
+    Ok(program)
+}
+
+/// The shared pass for installation, which runs C015 rule 4 steps 5 to 9
+/// itself and maps every refusal to its own error.
+pub(super) fn package_for_installation(
+    raw: &[u8],
+    pin: [u8; 32],
+    host: ReadLimits,
+) -> Result<(Program, Checked), PackageRefusal> {
+    decode_inner(raw, pin, host)
+}
+
+fn decode_inner(
+    raw: &[u8],
+    pin: [u8; 32],
+    host: ReadLimits,
+) -> Result<(Program, Checked), PackageRefusal> {
     if raw.len() > host.evaluation.max_package_bytes.min(MAX_ARTIFACT_BYTES) {
-        return Err(Error::PackageTooLarge);
+        return Err(Error::PackageTooLarge.into());
     }
     let package = decode(raw).map_err(|_| Error::InvalidArtifact)?;
     if digest(PACKAGE_DOMAIN, &package).map_err(|_| Error::InvalidArtifact)? != pin {
-        return Err(Error::PackageIdentityMismatch);
+        return Err(Error::PackageIdentityMismatch.into());
     }
     let program = embedded(&package, "program")?;
     exact_fields(
@@ -67,14 +149,22 @@ pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Pro
         "echo.operation-lowering-configuration/v1",
     )?;
     require_text(&configuration, "programKind", KIND)?;
+    // Ruling C015 rule 4, steps 2 and 3, after the envelope and kind (step 1) and before the program's validity
+    // (step 4). Without a single named intent there is no field to check;
+    // validity refuses such a program below.
+    let carried = match field(field(&target, "intents")?, text_field(&program, "intent")?) {
+        Ok(intent) => super::bound::structure(&package, intent, graph.is_some())
+            .map_err(PackageRefusal::Bound)?,
+        Err(_) => None,
+    };
     let reads = number(field(&configuration, "maxReads")?)?;
     let read_bytes = number(field(&configuration, "maxReadBytes")?)?;
     if !(1..=65_536).contains(&reads) || !(1..=67_108_864).contains(&read_bytes) {
-        return Err(Error::InvalidArtifact);
+        return Err(Error::InvalidArtifact.into());
     }
     let name = text_field(&program, "intent")?;
     if map(field(&core, "intents")?)?.len() != 1 || map(field(&target, "intents")?)?.len() != 1 {
-        return Err(Error::UnsupportedProgram);
+        return Err(Error::UnsupportedProgram.into());
     }
     let intent = field(field(&core, "intents")?, name)?;
     let target_intent = field(field(&target, "intents")?, name)?;
@@ -89,7 +179,7 @@ pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Pro
         "continuum.profile.read-only/v1",
     )?;
     if field(target_intent, "externalActionRequests").is_ok() {
-        return Err(Error::UnsupportedProgram);
+        return Err(Error::UnsupportedProgram.into());
     }
     let coordinate = format!("{}.{}", text_field(&core, "coordinate")?, name);
     require_text(&package, "operation_coordinate", &coordinate)?;
@@ -102,7 +192,7 @@ pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Pro
         .ok_or(Error::InvalidArtifact)?;
     let input_id = text_field(input_local, "id")?.to_owned();
     if text_field(input_local, "type")? != text_field(intent, "input")? {
-        return Err(Error::InvalidArtifact);
+        return Err(Error::InvalidArtifact.into());
     }
     let mut parser = Parser {
         types: field(&core, "types")?,
@@ -113,7 +203,7 @@ pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Pro
     let output_type = parser.ty(text_field(intent, "output")?, 0)?;
     let ordered = instructions::parse(target_intent, &mut parser, &input_id, graph.is_some())?;
     if ordered.read_producers.len() as u64 > reads {
-        return Err(Error::InvalidArtifact);
+        return Err(Error::InvalidArtifact.into());
     }
     let result = parser.expr(field(target_intent, "result")?, 0)?;
     if result != parser.expr(field(body, "result")?, 0)?
@@ -126,12 +216,12 @@ pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Pro
                 0,
             )?
     {
-        return Err(Error::InvalidArtifact);
+        return Err(Error::InvalidArtifact.into());
     }
     if field(target_intent, "basis")? != field(intent, "basis")?
         || field(target_intent, "inputConstraints")? != field(intent, "inputConstraints")?
     {
-        return Err(Error::InvalidArtifact);
+        return Err(Error::InvalidArtifact.into());
     }
     let basis = parser.expr(field(intent, "basis")?, 0)?;
     let mut constraints = Vec::new();
@@ -174,7 +264,13 @@ pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Pro
             super::graph::selector_conforms(selector, shape)?;
         }
     }
-    Ok(Program {
+    let checked = Checked {
+        carried,
+        intent: target_intent.clone(),
+        configuration,
+        core: core.clone(),
+    };
+    let program = Program {
         input_id,
         input_type,
         output_type,
@@ -189,7 +285,8 @@ pub(super) fn package(raw: &[u8], pin: [u8; 32], host: ReadLimits) -> Result<Pro
             max_read_bytes: host.max_read_bytes.min(read_bytes),
         },
         graph,
-    })
+    };
+    Ok((program, checked))
 }
 
 /// The optional graph-read declaration of the lowering configuration.
@@ -252,21 +349,24 @@ pub(crate) fn graph_declaration(declared: &Value, coordinate: &str) -> Result<Gr
 }
 
 fn envelope(package: &Value, graph_reads: bool) -> Result<(), Error> {
-    exact_fields(
-        package,
-        &[
-            "schema",
-            "program",
-            "package_kind",
-            "budget_ceiling",
-            "semantic_closure",
-            "operation_coordinate",
-            "target_profile_identity",
-            "authority_profile_identity",
-            "footprint_contract_identity",
-            "interpreter_profile_identity",
-        ],
-    )?;
+    // `semantic_bound` is a known key (C015 rule 4 step 1); its presence and
+    // value are decided by the bound steps, never by this key set.
+    let mut fields = vec![
+        "schema",
+        "program",
+        "package_kind",
+        "budget_ceiling",
+        "semantic_closure",
+        "operation_coordinate",
+        "target_profile_identity",
+        "authority_profile_identity",
+        "footprint_contract_identity",
+        "interpreter_profile_identity",
+    ];
+    if field(package, super::bound::PACKAGE).is_ok() {
+        fields.push(super::bound::PACKAGE);
+    }
+    exact_fields(package, &fields)?;
     require_text(package, "schema", PACKAGE_DOMAIN)?;
     require_text(package, "package_kind", KIND)?;
     for (key, profile) in [

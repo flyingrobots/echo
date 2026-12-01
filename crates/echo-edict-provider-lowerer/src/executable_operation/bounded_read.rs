@@ -126,6 +126,15 @@ pub(super) fn lower(
     if target_name != name {
         return Err(invalid());
     }
+    // Ruling C015 rule 4, steps 2 and 3, before the relation's validity
+    // checks (step 4): a graph read refuses the field whatever its value; any
+    // other read refuses a malformed one.
+    let carried = if graph.is_some() {
+        super::semantic_bound::refuse_in_intent(target_intent)?;
+        None
+    } else {
+        super::semantic_bound::structure(target_intent)?
+    };
     let context = relation::ReadRelation {
         core: &core,
         exports: &exports,
@@ -137,6 +146,13 @@ pub(super) fn lower(
         graph,
     };
     context.validate(intent, target_intent, &projection, &coordinate)?;
+    // Steps 5 to 9. A graph read is outside the domain by D8 and takes no
+    // membership, pricing or comparison (step 2).
+    let semantic_bound = if graph.is_some() {
+        None
+    } else {
+        super::semantic_bound::decide(carried, target_intent, &configuration, &core)?
+    };
     let program = canonical_map([
         (
             "schema",
@@ -170,6 +186,7 @@ pub(super) fn lower(
         &coordinate,
         program,
         CompilerPackageProfile {
+            semantic_bound,
             kind: KIND,
             authority: "echo.operation.authority.explicit-read-view/v1",
             footprint: if graph.is_some() {

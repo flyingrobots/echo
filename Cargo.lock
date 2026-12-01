@@ -634,6 +634,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "echo-edict-canonical",
+ "echo-edict-semantic-bound",
  "hex",
  "sha2",
  "warp-core",
@@ -647,6 +648,7 @@ dependencies = [
  "blake3",
  "echo-edict-canonical",
  "echo-edict-provider-lowerer",
+ "echo-edict-semantic-bound",
  "hex",
  "sha2",
  "warp-core",

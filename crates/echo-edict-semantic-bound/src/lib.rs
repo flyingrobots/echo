@@ -11,11 +11,9 @@
 //!
 //! This crate depends only on `echo-edict-canonical`, which the lowerer, the
 //! verifier and `warp-core` already depend on, so each can depend on this
-//! crate without a cycle; one implementation can serve all three. None of
-//! them calls it yet, and no provider component links it. When the lowerer
-//! and verifier components link it (flyingrobots/echo#1052), its sources must
-//! join the provider package's source closure and the components need a
-//! promotion round.
+//! crate without a cycle; one implementation serves all three. The lowerer
+//! and verifier components link it (flyingrobots/echo#1052), so a change to
+//! it changes their component bytes and needs a promotion round.
 //!
 //! # Input contract
 //!
@@ -332,6 +330,28 @@ pub fn bounded_read_semantic_bound(
         tariff: AMBYTE_TARIFF_2,
         units,
     })
+}
+
+/// Decides membership in C008's domain D1 to D8, without a tariff and
+/// without pricing (ruling C015, rules 2 and 7).
+///
+/// This is the one domain predicate: [`bounded_read_semantic_bound`] applies
+/// the same check after its tariff check. The lowerer, the verifier, the
+/// standalone decoder and installation call this to decide whether a valid
+/// program without `graphReads` is inside the domain, and so whether it must
+/// carry the bound (C015 rule 1). The arguments are those of
+/// [`bounded_read_semantic_bound`].
+///
+/// # Errors
+///
+/// The [`BoundDomainRule`] of a condition the input fails. Which condition is
+/// named when several fail is diagnostic only (ruling C013, V3).
+pub fn bounded_read_domain(
+    intent: &Value,
+    configuration: &Value,
+    core: &Value,
+) -> Result<(), BoundDomainRule> {
+    domain(intent, configuration, core).map(|_| ())
 }
 
 /// Checks D1 to D8 and returns the read's `M`.

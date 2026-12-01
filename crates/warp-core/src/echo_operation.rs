@@ -39,7 +39,6 @@ pub use bounded_read::{
 use bounded_read_invocation::{BoundedReadInvocationFieldsV1, BOUNDED_READ_INVOCATION_FIELDS};
 pub use bounded_read_invocation::{
     EchoOperationReadApertureV1, EchoOperationSemanticBudgetV1, MAX_READ_APERTURE_ENTRIES,
-    MAX_TARIFF_IDENTIFIER_BYTES,
 };
 pub use observed::EchoOperationObservationV1;
 
@@ -3996,7 +3995,6 @@ impl EchoOperationInvocation {
 
     /// Decodes the sole current invocation format and rejects extra fields.
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, EchoOperationArtifactErrorV1> {
-        bounded_read_invocation::refuse_oversized_fields(bytes)?;
         let value = decode_canonical_cbor_v1(bytes).map_err(canonical_error)?;
         let schema = match &value {
             CanonicalValueV1::Map(entries) => entries

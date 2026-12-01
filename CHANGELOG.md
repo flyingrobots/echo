@@ -297,9 +297,8 @@
   the catalog under `target.pureIntrinsics`; the effect frame's ceilings are
   code constants; copying-schedule `let` validations are charged by Echo and not by Amblicit
   (unmeasured); the shared runtime validates neither `let` nor `attempt`
-  bindings, so the `let` validations charged are safe but not tight;
-  record-valued failure payload fields are measured on the runtime only in
-  a `require` loop; an `attempt` inside a loop is refused by the failure-set
+  bindings, so the `let` validations charged are safe but not tight; an
+  `attempt` inside a loop is refused by the failure-set
   check. Every `echo.dpo@2` witness is recompiled by Amblicit `2b09e4ab`;
   the `echo.dpo@1` witnesses are byte-identical under it, so
   `scripts/verify-edict-provider-host-v1.sh` uses that one compiler. The

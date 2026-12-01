@@ -17,6 +17,21 @@ pub(crate) struct Meter {
     steps: u64,
     allocated: u64,
     atomic_charges: bool,
+    /// Test-only record of the order of result admissions and allocations.
+    #[cfg(test)]
+    pub(crate) order: AdmissionOrder,
+}
+
+/// Test-only: how many result admissions the shared evaluator had made when
+/// it last created an allocated result, so a test can see whether a result
+/// was admitted before its storage existed.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AdmissionOrder {
+    /// Result admissions so far.
+    pub(crate) admitted: u64,
+    /// `admitted` at the most recent allocated-result construction.
+    pub(crate) admitted_at_last_allocation: Option<u64>,
 }
 
 impl Meter {
@@ -26,6 +41,8 @@ impl Meter {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            #[cfg(test)]
+            order: AdmissionOrder::default(),
         }
     }
 
@@ -822,6 +839,7 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            order: AdmissionOrder::default(),
         };
         assert_eq!(
             meter.copy_bytes(&[0, 128, 255])?,
@@ -836,6 +854,7 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            order: AdmissionOrder::default(),
         };
         assert_eq!(
             work.copy_bytes(&[0, 128, 255]),
@@ -850,6 +869,7 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            order: AdmissionOrder::default(),
         };
         assert_eq!(
             storage.copy_bytes(&[0, 128, 255]),
@@ -871,6 +891,7 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            order: AdmissionOrder::default(),
         };
         let length = Expr::ByteLength {
             min: 0,
@@ -900,6 +921,7 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            order: AdmissionOrder::default(),
         };
         let subtract = Expr::UnsignedSubtract {
             max: u64::MAX,
@@ -929,6 +951,7 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            order: AdmissionOrder::default(),
         };
         let value = Value::Map(vec![(
             Value::Text("id".into()),

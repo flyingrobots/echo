@@ -246,7 +246,7 @@ fn below_minimum_refusal(
             && built
                 .diagnostics
                 .iter()
-                .all(|diagnostic| diagnostic.to_string().contains("\"InvalidBound\"")),
+                .all(|diagnostic| diagnostic["kind"] == "InvalidBound"),
         "the refusal is not InvalidBound alone: {}",
         summary(built)
     );
@@ -265,20 +265,29 @@ fn below_minimum_refusal(
     Ok(())
 }
 
-/// The (steps, bytes) the compiler reports it needs, from a refused build.
+/// The message of the compiler's shared-read budget refusal
+/// (`shared_read_budgets_fit` at the pinned compiler).
+const BUDGET_MESSAGE: (&str, &str, &str) = (
+    "shared-read Core work steps=",
+    ", allocatedBytes=",
+    " exceeds operation budget",
+);
+
+/// The (steps, bytes) the compiler reports it needs: read only from the
+/// message of an `InvalidBound` diagnostic in exactly the budget refusal's
+/// form.
 fn reported_minimum(built: &Build) -> Option<(u64, u64)> {
     built.diagnostics.iter().find_map(|diagnostic| {
-        let message = diagnostic.to_string();
-        let number_after = |key: &str| -> Option<u64> {
-            let at = message.find(key)? + key.len();
-            let digits: String = message[at..]
-                .chars()
-                .skip_while(|c| !c.is_ascii_digit())
-                .take_while(char::is_ascii_digit)
-                .collect();
-            digits.parse().ok()
-        };
-        Some((number_after("steps=")?, number_after("allocatedBytes=")?))
+        if diagnostic["kind"] != "InvalidBound" {
+            return None;
+        }
+        let message = diagnostic["message"].as_str()?;
+        let (prefix, separator, suffix) = BUDGET_MESSAGE;
+        let (steps, bytes) = message
+            .strip_prefix(prefix)?
+            .strip_suffix(suffix)?
+            .split_once(separator)?;
+        Some((steps.parse().ok()?, bytes.parse().ok()?))
     })
 }
 
@@ -394,5 +403,23 @@ mod tests {
         assert!(below_minimum_refusal(&refused(bound(10, 20)), (10, 20), (9, 20), true).is_err());
         assert!(below_minimum_refusal(&refused(bound(11, 20)), (10, 20), (9, 20), false).is_err());
         assert!(below_minimum_refusal(&refused(bound(10, 20)), (10, 20), (9, 19), false).is_err());
+        // A diagnostic of another kind whose context names `InvalidBound`
+        // and carries the figures is not the budget refusal.
+        let mentions = refused(serde_json::json!({
+            "type": "diagnostic",
+            "kind": "Other",
+            "context": "InvalidBound",
+            "message": "shared-read Core work steps=10, allocatedBytes=20 exceeds operation budget",
+        }));
+        assert!(below_minimum_refusal(&mentions, (10, 20), (9, 20), false).is_err());
+        // The figures come from the budget diagnostic's message, not from
+        // anywhere else in the record.
+        let elsewhere = refused(serde_json::json!({
+            "type": "diagnostic",
+            "kind": "InvalidBound",
+            "context": "steps=10, allocatedBytes=20",
+            "message": "effect cost templates are unestablished or exceed the operation budget",
+        }));
+        assert!(below_minimum_refusal(&elsewhere, (10, 20), (9, 20), false).is_err());
     }
 }

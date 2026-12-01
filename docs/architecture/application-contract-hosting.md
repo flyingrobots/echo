@@ -811,8 +811,6 @@ Known gaps:
 - Under the shared schedule the runtime validates neither `let` nor `attempt`
   bindings, so the `let` validations both sides charge are safe but not
   tight.
-- Record-valued failure payload fields are measured on the runtime only in
-  the `require` loop, not on an `attempt` arm.
 - An `attempt` inside a loop is refused by all three judges' failure-set
   check, which accepts `attempt` only as a top-level intent node; the
   compiler gives (342, 3392) for one. Whether to accept it is open.

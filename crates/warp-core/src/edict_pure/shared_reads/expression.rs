@@ -33,7 +33,27 @@ impl<'p> Evaluator<'p, '_> {
     /// Admits a value's shell, in cells as steps and in bytes.
     pub(super) fn build(&mut self, size: Size) -> Result<(), Error> {
         self.meter.charge_steps(size.cells)?;
-        self.meter.allocate(size.bytes)
+        self.meter.allocate(size.bytes)?;
+        #[cfg(test)]
+        {
+            self.meter.order.admitted += 1;
+        }
+        Ok(())
+    }
+
+    /// A present Option holding `item`: its shell's storage is created here,
+    /// after the caller has admitted it.
+    #[allow(
+        clippy::unused_self,
+        clippy::needless_pass_by_ref_mut,
+        reason = "the receiver records the order only under test"
+    )]
+    fn present(&mut self, item: Shared<'p>) -> Shared<'p> {
+        #[cfg(test)]
+        {
+            self.meter.order.admitted_at_last_allocation = Some(self.meter.order.admitted);
+        }
+        Shared::Present(Rc::new(item))
     }
 
     pub(crate) fn expression(
@@ -185,14 +205,23 @@ impl<'p> Evaluator<'p, '_> {
                         .filter(|value| value <= max)
                         .ok_or(Error::InvalidArtifact)
                 };
-                let result = integer_operations::apply(*operation, *max, word(left)?, word(right)?)
+                let value = integer_operations::apply(*operation, *max, word(left)?, word(right)?)
                     .map(|value| Shared::Integer(i128::from(value)));
-                let result = if matches!(operation, IntegerOperation::Min | IntegerOperation::Max) {
-                    result.ok_or(Error::InvalidArtifact)?
+                // The result's size is known before its storage exists: one
+                // cell for a word or an absent result, two for a present
+                // checked result. It is admitted, and only then built.
+                if matches!(operation, IntegerOperation::Min | IntegerOperation::Max) {
+                    let result = value.ok_or(Error::InvalidArtifact)?;
+                    self.build(CELL)?;
+                    return Ok(result);
+                }
+                let result = if let Some(value) = value {
+                    self.build(CELL.plus(CELL)?)?;
+                    self.present(value)
                 } else {
-                    result.map_or(Shared::Absent, |value| Shared::Present(Rc::new(value)))
+                    self.build(CELL)?;
+                    Shared::Absent
                 };
-                self.build(result.full_size()?)?;
                 Ok(result)
             }
             Expr::Option {
@@ -450,7 +479,7 @@ impl<'p> Evaluator<'p, '_> {
                     .ok_or(Error::StepBudgetExceeded)?,
             )?;
             self.build(size)?;
-            return Ok(Shared::Present(Rc::new(item.clone())));
+            return Ok(self.present(item.clone()));
         }
         let result = match (operation, values.as_slice()) {
             (OptionOperation::None, []) => Shared::Absent,
@@ -903,6 +932,49 @@ mod tests {
             "one byte short"
         );
         assert_eq!(run(138), (None, (217, 138)), "exact");
+        let mut meter = Meter::new(EvaluationLimits {
+            max_allocated_bytes: 1_000,
+            ..limits()
+        });
+        let mut evaluator = Evaluator {
+            helpers: &helpers,
+            meter: &mut meter,
+        };
+        let mut locals = Locals::from([("x", Shared::Bytes(Rc::from(vec![0x61_u8; 10])))]);
+        assert!(evaluator.expression(&expr, &mut locals, 0).is_ok());
+        // `x` is a local (no admission); the shell is the one admission.
+        assert_eq!(meter.order.admitted_at_last_allocation, Some(1), "order");
+    }
+
+    /// A present checked result is admitted before its shell exists: when
+    /// the shell is created, three results have been admitted (the two
+    /// constant operands, one cell each, and the result itself).
+    #[test]
+    fn a_checked_result_is_admitted_before_its_shell_is_created() {
+        let helpers = BTreeMap::new();
+        let mut meter = Meter::new(EvaluationLimits {
+            max_allocated_bytes: 1_000,
+            ..limits()
+        });
+        let mut evaluator = Evaluator {
+            helpers: &helpers,
+            meter: &mut meter,
+        };
+        let checked = Expr::Integer {
+            operation: IntegerOperation::CheckedAdd,
+            max: u64::MAX,
+            left: Box::new(integer(4)),
+            right: Box::new(integer(5)),
+        };
+        assert!(evaluator
+            .expression(&checked, &mut Locals::new(), 0)
+            .is_ok());
+        assert_eq!(meter.order.admitted, 3, "admissions");
+        assert_eq!(
+            meter.order.admitted_at_last_allocation,
+            Some(3),
+            "the shell was created before its admission"
+        );
     }
 
     /// Reads hand back the stored value itself, never a copy: the property

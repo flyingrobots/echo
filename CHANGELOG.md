@@ -7,6 +7,17 @@
 
 ### Added
 
+- W9 evidence that rested on an inference or an internal-only test now
+  asserts through the public API (#1056). A stale read that would stop at the
+  aperture if evaluated is published as `RefusedStale`, with no observation
+  and the old basis it was built on, so the stale check is shown to precede
+  evaluation. A new part, `read_outside_aperture`, submits through `tick_once`
+  a read of a node outside the grant's authorized aperture and asserts the
+  published `ReadOutsideAperture` record (invocation, stopped address, and the
+  input and aperture digests recomputed from the submitted bytes), with no
+  observation and no commit. The oracle does not model the aperture stop
+  (C007: a host obstruction, not an observation), so nothing is compared with
+  it. Test only.
 - The bounded-read verifier names the bound it recomputed. An accepted result
   inside the bound's domain carries one Info diagnostic,
   `echo.verifier.bounded-read-bound` (`tariff=<tariff> units=<units>`), so a

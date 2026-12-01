@@ -33,13 +33,6 @@ mod admitted_evaluator;
 #[cfg(test)]
 mod authority_scan_tests;
 mod bounded_read;
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "preparation dispatches the bounded-read kind in flyingrobots/echo#1047"
-    )
-)]
 mod bounded_read_evaluator;
 mod bounded_read_invocation;
 #[cfg(test)]

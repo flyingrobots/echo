@@ -20,7 +20,7 @@ pub(super) fn run(
     view: &ReadView<'_>,
 ) -> Result<ReadResult, ReadError> {
     let mut access = view;
-    run_body(
+    run_component(
         program,
         input,
         &mut access,
@@ -35,11 +35,23 @@ pub(super) fn run_with_meter<A: NodeAtomAccess>(
     meter: &mut Meter,
 ) -> Result<ReadResult, A::Error> {
     meter.with_component(program.limits.evaluation, |meter| {
-        run_body(program, input, access, meter)
+        run_component(program, input, access, meter)
     })
 }
 
-fn run_body<A: NodeAtomAccess>(
+/// The one read core of `compiler-produced-bounded-read/v1`: every package
+/// the read decoder accepts is of that kind, so every entry point runs it under
+/// that kind's meter, restored to the caller's selection afterwards (C011).
+pub(super) fn run_component<A: NodeAtomAccess>(
+    program: &Program,
+    input: Value,
+    access: &mut A,
+    meter: &mut Meter,
+) -> Result<ReadResult, A::Error> {
+    meter.with_bounded_read(|meter| run_body(program, input, access, meter))
+}
+
+pub(super) fn run_body<A: NodeAtomAccess>(
     program: &Program,
     input: Value,
     view: &mut A,
@@ -198,7 +210,7 @@ fn node_atom<A: NodeAtomAccess>(
     let count = bytes.len() as u64;
     usage.deliver(count, &program.limits)?;
     // Charge deterministic I/O work and storage BEFORE copying atom bytes.
-    meter.charge_steps(count)?;
+    meter.charge_delivered_bytes(count)?;
     meter.allocate(
         VALUE_CELL_BYTES
             .checked_add(count)

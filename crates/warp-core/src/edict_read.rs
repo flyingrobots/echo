@@ -12,6 +12,8 @@ mod decode;
 mod evaluate;
 mod graph;
 mod instructions;
+#[cfg(test)]
+mod meter_tests;
 mod model;
 mod view;
 

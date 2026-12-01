@@ -1747,6 +1747,17 @@ else
   fail "pre-push omitted manifest features for causal_anchor_external_consumer_tests"
 fi
 
+for module in decoding refusing_paths; do
+  module_output="$(run_fake_verify pre-push "crates/warp-core/tests/bounded_read_invocation/${module}.rs")"
+  module_cargo_log="$(extract_log_section cargo-log "$module_output")"
+  if printf '%s\n' "$module_cargo_log" | grep -qE -- "--test bounded_read_invocation_tests\$"; then
+    pass "pre-push selects bounded_read_invocation_tests for its ${module} module"
+  else
+    fail "pre-push should select bounded_read_invocation_tests for its ${module} module"
+    printf '%s\n' "$module_output"
+  fi
+done
+
 optic_output="$(run_fake_verify pre-push crates/warp-core/tests/optic_invocation_admission_tests.rs)"
 optic_cargo_log="$(extract_log_section cargo-log "$optic_output")"
 if printf '%s\n' "$optic_cargo_log" | grep -qE -- "test -p warp-core --features manifest_only_feature,host_test --test optic_invocation_admission_tests\$"; then

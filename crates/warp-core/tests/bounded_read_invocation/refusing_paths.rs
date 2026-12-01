@@ -121,3 +121,37 @@ fn direct_route_refuses_a_well_formed_invocation_as_execution_unavailable() {
         EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable
     );
 }
+
+/// A hand-encoded observation wrapper around the golden: the decoder refuses
+/// it with its own bounded-read diagnostic, before reading the observation
+/// (here `null`), and both admission routes report `MalformedInvocation`.
+#[test]
+fn hand_encoded_bounded_read_observation_wrapper_is_refused() {
+    let wrapper = encode_canonical_cbor_v1(&Value::Map(vec![
+        (
+            text("schema"),
+            text("echo.operation-invocation.observed/v1"),
+        ),
+        (text("invocation"), Value::Bytes(golden())),
+        (text("observation"), Value::Null),
+    ]))
+    .unwrap();
+    let error = EchoOperationInvocation::from_canonical_bytes(&wrapper).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        EchoOperationArtifactErrorKindV1::InvalidStructure
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("a bounded-read invocation carries no observation"),
+        "{error}"
+    );
+    let admission = host()
+        .admit_echo_operation_invocation(&invocation_policy(), &wrapper)
+        .unwrap_err();
+    assert_eq!(
+        admission.kind(),
+        EchoOperationInvocationAdmissionErrorKind::MalformedInvocation
+    );
+}

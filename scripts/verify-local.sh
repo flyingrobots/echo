@@ -1279,9 +1279,19 @@ collect_pre_push_rust_slices() {
         [[ -z "$crate" ]] && continue
         relative_test="${file#crates/${crate}/tests/}"
         if [[ "$relative_test" == */* ]]; then
-          continue
+          # A module file of a directory-module test target selects that
+          # target; any other file below a subdirectory selects nothing.
+          case "${crate}:${relative_test}" in
+            warp-core:bounded_read_invocation/*.rs)
+              target="bounded_read_invocation_tests"
+              ;;
+            *)
+              continue
+              ;;
+          esac
+        else
+          target="$(basename "$file" .rs)"
         fi
-        target="$(basename "$file" .rs)"
         features="$(pre_push_feature_string_for_test_target "$crate" "$target")"
         append_pre_push_rust_slice "${crate}|test|${target}|${features}|" slices
         while IFS= read -r extra_features; do

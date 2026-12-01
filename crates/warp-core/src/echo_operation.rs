@@ -4019,6 +4019,11 @@ impl EchoOperationInvocation {
                 }
             }
             let mut invocation = Self::from_canonical_bytes(&inner_bytes)?;
+            if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+                return Err(invalid_structure(
+                    "a bounded-read invocation carries no observation",
+                ));
+            }
             if invocation.node.is_none() {
                 return Err(invalid_structure(
                     "effect observation wrappers are not executable",

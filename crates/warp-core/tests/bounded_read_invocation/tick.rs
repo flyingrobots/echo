@@ -87,7 +87,7 @@ fn bounded_read_commits_read_only_action() {
         .submit_intent_with_runtime_wal_ack(envelope)
         .expect("the read is durably submitted")
         .submission_id;
-    owner.tick_once().expect("the pass runs");
+    let steps = owner.tick_once().expect("the pass runs");
 
     match (
         owner.echo_operation_action_admission_obstruction_v1(&submission_id),
@@ -95,6 +95,20 @@ fn bounded_read_commits_read_only_action() {
     ) {
         (Some(refusal), Some((stage, expected, task))) => {
             assert_eq!(refusal, expected, "the read stopped elsewhere than {stage}");
+            // Nothing past the frontier happened: no step, no outcome and
+            // no frontier advance. The refusal's detail, which is not
+            // public, is pinned to the bounded-read guard (and not the
+            // anchorless-Action fallback that shares its kind) by
+            // `echo_operation::bounded_read_tick_tests::action_admission_frontier_is_the_bounded_read_refusal`.
+            assert!(steps.is_empty(), "no step may run past {stage}");
+            assert!(
+                owner.echo_operation_action_outcome_v1(&submission_id).is_none(),
+                "no outcome may settle past {stage}"
+            );
+            let unchanged = owner
+                .echo_operation_evaluation_basis_v1(head_key, application_basis)
+                .expect("Echo resolves the basis");
+            assert_eq!(unchanged, before, "the frontier must not advance past {stage}");
             eprintln!("W9-FRONTIER bounded_read_commits_read_only_action: {stage} refuses {refusal:?}; unblocked by {task}");
             return;
         }

@@ -3533,7 +3533,7 @@ impl EchoOperationEvaluationBasisV1 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EchoOperationInvocationKind {
+pub(crate) enum EchoOperationInvocationKind {
     #[cfg(feature = "trusted_runtime")]
     EdictEffect,
     AnchoredNodeAttachmentCompareAndSet {
@@ -4289,13 +4289,12 @@ impl AdmittedEchoOperationInvocation {
     /// warp is `root_warp`: the anchor of a fixed operation, and the
     /// synthetic `NodeKey { R, NodeId(I) }` of a bounded read (C006).
     pub(crate) fn settlement_scope(&self, root_warp: crate::WarpId) -> Option<NodeKey> {
-        if self.invocation.kind == EchoOperationInvocationKind::BoundedRead {
-            return Some(bounded_read_commit::synthetic_scope(
-                root_warp,
-                self.invocation_id,
-            ));
-        }
-        self.invocation.node
+        action_settlement_scope_v1(
+            self.invocation.kind,
+            self.invocation.node,
+            self.invocation_id,
+            root_warp,
+        )
     }
 
     pub(crate) const fn installed_operation_id(&self) -> InstalledEchoOperationIdV1 {
@@ -4936,10 +4935,39 @@ pub(crate) fn decode_invocation_route_v1(
 
 pub(crate) struct EchoOperationActionInvocationEvidenceV1 {
     pub package_id: EchoOperationPackageIdV1,
-    pub scope: NodeKey,
+    /// The anchor of a fixed operation; `None` for a bounded read.
+    pub anchor: Option<NodeKey>,
+    pub kind: EchoOperationInvocationKind,
     pub evaluation_basis: EchoOperationEvaluationBasisV1,
     pub invocation_id: EchoOperationInvocationIdV1,
     pub invocation_bytes_digest: Hash,
+}
+
+impl EchoOperationActionInvocationEvidenceV1 {
+    /// The receipt scope of this Action on a worldline whose root warp is
+    /// `root_warp`, by the same derivation live settlement uses.
+    pub(crate) fn scope(&self, root_warp: crate::WarpId) -> Option<NodeKey> {
+        action_settlement_scope_v1(self.kind, self.anchor, self.invocation_id, root_warp)
+    }
+}
+
+/// The one scope derivation for an Action's receipt entry, shared by live
+/// settlement and both WAL recovery paths: a fixed operation's anchor, and a
+/// bounded read's synthetic `NodeKey { R, NodeId(I) }` (C006), with `R` the
+/// root warp of the writer head's worldline and `I` the invocation identity.
+pub(crate) fn action_settlement_scope_v1(
+    kind: EchoOperationInvocationKind,
+    anchor: Option<NodeKey>,
+    invocation_id: EchoOperationInvocationIdV1,
+    root_warp: crate::WarpId,
+) -> Option<NodeKey> {
+    if kind == EchoOperationInvocationKind::BoundedRead {
+        return Some(bounded_read_commit::synthetic_scope(
+            root_warp,
+            invocation_id,
+        ));
+    }
+    anchor
 }
 
 pub(crate) fn inspect_action_invocation_v1(
@@ -4954,12 +4982,17 @@ pub(crate) fn inspect_action_invocation_v1(
         })?;
     Ok(EchoOperationActionInvocationEvidenceV1 {
         package_id: invocation.package_id,
-        scope: invocation.node.ok_or_else(|| {
-            invocation_admission_error(
-                EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
-                "authored-effect Action execution is not implemented",
-            )
-        })?,
+        anchor: if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+            None
+        } else {
+            Some(invocation.node.ok_or_else(|| {
+                invocation_admission_error(
+                    EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+                    "authored-effect Action execution is not implemented",
+                )
+            })?)
+        },
+        kind: invocation.kind,
         evaluation_basis: invocation.evaluation_basis,
         invocation_id: EchoOperationInvocationIdV1(domain_hash(
             INVOCATION_ID_DOMAIN,

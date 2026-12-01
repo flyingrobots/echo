@@ -691,6 +691,10 @@ Kept verbatim, non-graph clause superseded by a note that follows each:
 
     > **K7:** what the compiler's tests and Echo's replacement must show is stated as behaviour, not as a plan: field presence and absence alongside acceptance, the negative lowering cases, and refusals asserted by diagnostic and by the absence of output.
 
+- C008, "Changes to the text of C005, C006 and C007", item 5, the sentence on C006's paragraph, line 2427 at `66307c28`:
+
+    > C006's paragraph "The bound `U` replaces this layout" names the eleventh field.
+
 - C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and the lowerer, the verifier, the standalone decoder and installation each decide membership themselves, in the order of C015 rule 4.
 
 ## What changed in the Ambyte oracle

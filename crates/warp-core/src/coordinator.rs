@@ -49,8 +49,14 @@ use crate::CausalTickReceiptRef;
 
 #[cfg(feature = "native_rule_bootstrap")]
 const INSTALLED_CONTRACT_EINT_INTENT_KIND_LABEL: &str = "echo.intent/eint-v1";
+/// A settled Action: its submission, its outcome and, for a committed
+/// bounded read, the Ambyte observation of the run that committed.
 #[cfg(feature = "trusted_runtime")]
-type SchedulerOperationOutcomeV1 = (Hash, EchoOperationActionOutcomeV1);
+type SchedulerOperationOutcomeV1 = (
+    Hash,
+    EchoOperationActionOutcomeV1,
+    Option<crate::AmbyteObservationV1>,
+);
 #[cfg(feature = "trusted_runtime")]
 type SchedulerOperationOutcomesV1 = Vec<SchedulerOperationOutcomeV1>;
 #[cfg(not(feature = "trusted_runtime"))]
@@ -5879,7 +5885,13 @@ impl SchedulerCoordinator {
                             engine.echo_operation_policy_id(),
                         )?
                     };
-                    operation_outcomes.extend(material.outcomes);
+                    let mut observations = material.observations;
+                    operation_outcomes.extend(material.outcomes.into_iter().map(
+                        |(submission_id, outcome)| {
+                            let observation = observations.remove(&submission_id);
+                            (submission_id, outcome, observation)
+                        },
+                    ));
                     (material.snapshot, material.patch, material.tick_receipt)
                 } else {
                     let CommitOutcome {

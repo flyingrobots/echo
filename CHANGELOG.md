@@ -7,6 +7,26 @@
 
 ### Added
 
+- A committed bounded read's Ambyte observation is public (#1047, read by
+  #1048). `TrustedRuntimeHost::echo_operation_bounded_read_observation_v1`
+  (by submission) and `echo_operation_bounded_read_observation_by_receipt_v1`
+  return the `AmbyteObservationV1` of the run that committed: `encode()` is
+  the canonical observation bytes, `digest()` their SHA-256 and `charge()`
+  the semantic charge. Settlement takes it from the committing evaluation;
+  activation over a WAL takes it from the replay that parent-state
+  validation already runs from the read's reconstructed parent (C016 N4).
+  The host keeps the digest, charge and outcome kind of every committed
+  read whose observation is available (#1210 makes that every committed
+  read; 41 bytes each, less than the receipt it already keeps), and the full
+  bytes only in a least-recently-used cache under a byte ceiling
+  (`set_echo_operation_bounded_read_observation_cache_ceiling_v1`, default
+  16 MiB); reopening rebuilds the most recent within it. A miss returns
+  `ObservationBytesNotRetained` with the digest and charge; on-demand
+  re-derivation is #1215. No persisted byte changes: the writer still emits
+  `EOACT003` with the committed receipt body unchanged; C016 Table 66's
+  `EOACT004` record is planned (#1065). The retained program's five-byte
+  success is the specification's vector T1 (charge 13) and its empty success
+  T2 (charge 8).
 - The bounded-read evaluator computes the `ambyte-tariff/2` semantic charge
   (#1053), counted at the semantic events that fired: each read `5 + n`
   (`n` delivered payload bytes, 0 for `missing`, `wrong_type` or

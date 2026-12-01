@@ -288,6 +288,7 @@ fn commit_scheduler_action_batch_to_state_v1(
     };
 
     debug_assert_action_member_alignment_v1(decisions.len(), tick_receipt.entries().len());
+    let mut observations = BTreeMap::new();
     let outcomes = decisions
         .into_iter()
         .zip(member_indexes)
@@ -302,6 +303,14 @@ fn commit_scheduler_action_batch_to_state_v1(
             };
             let outcome = match decision {
                 SchedulerEchoOperationDecisionV1::Applied(prepared) => {
+                    // The observation of the run that commits, retained from
+                    // its own evaluation, never recomputed (flyingrobots/echo#1047).
+                    if let Some(observation) = prepared
+                        .bounded_read_evaluation()
+                        .and_then(|evaluation| evaluation.observation().ok())
+                    {
+                        observations.insert(submission_id, observation);
+                    }
                     let mut receipt = build_receipt(
                         &prepared,
                         EchoOperationTerminalMaterialV1 {
@@ -344,6 +353,7 @@ fn commit_scheduler_action_batch_to_state_v1(
         tick_receipt,
         patch,
         outcomes,
+        observations,
     })
 }
 

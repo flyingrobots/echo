@@ -6588,7 +6588,6 @@ pub struct PreparedEchoOperationV1 {
 impl PreparedEchoOperationV1 {
     /// A committed bounded read's retained evaluation, from which
     /// flyingrobots/echo#1054 builds the observation and its digest.
-    #[cfg(test)]
     pub(crate) fn bounded_read_evaluation(
         &self,
     ) -> Option<&bounded_read_evaluator::BoundedReadEvaluation> {
@@ -7915,6 +7914,9 @@ pub(crate) struct EchoOperationActionBatchCommitMaterialV1 {
     pub tick_receipt: TickReceipt,
     pub patch: WarpTickPatchV1,
     pub outcomes: Vec<(Hash, EchoOperationActionOutcomeV1)>,
+    /// The Ambyte observation of each committed bounded read, by submission,
+    /// from the evaluation that committed (flyingrobots/echo#1047).
+    pub observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
 }
 
 enum SchedulerEchoOperationDecisionV1 {

@@ -771,17 +771,17 @@ Recommend adaptation only for native operations with a concrete continuing produ
 
 The primary risks are contract changes, incomplete evidence, and overclaiming compatibility. The proposal should expose them as work with completion criteria rather than bury them in a final implementation step.
 
-| Risk or limit                            | Consequence and treatment                                                                                                                                                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Changing terminal conflict into deferral | Alters intent lifecycle, outcomes, replay, and liveness; version it and retain old behavior for old records. See the [version policy section](#how-this-design-reads-under-echos-version-policy).                                                |
-| Unsound or overbroad keys                | Runtime coverage must refuse uncovered accesses; overbroad keys can serialize work without being unsound                                                                                                                                         |
-| Semantic versus physical budgets         | Passing the tariff does not guarantee environmental completion; classify resource failures without changing semantic prices                                                                                                                      |
-| Missing compiler `U`                     | A ceiling or reference calculation cannot complete the compiler/runtime conformance chain. The carriage of `U` is settled by [ruling C008](#the-bound-u-computation-and-carriage) but not implemented; until it is implemented, this risk stands |
-| Missing dependency evidence              | Correct output and read counts do not establish the actual read identity                                                                                                                                                                         |
-| Proposal/patch divergence                | A validated semantic result is unsafe to settle unless lowering preserves its effects exactly                                                                                                                                                    |
-| Unpinned newer sources                   | The survey and named tests are not reproducible until their commits, artifacts, and command results are retained                                                                                                                                 |
-| Profile proliferation                    | A common pipeline may support legacy profiles, but each needs explicit admission, receipt, and replay behavior. See the [version policy section](#how-this-design-reads-under-echos-version-policy).                                             |
-| Incomplete host witnesses                | Successful in-memory tests do not establish crash durability, multi-head atomicity, or receipt-only identity                                                                                                                                     |
+| Risk or limit                            | Consequence and treatment                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Changing terminal conflict into deferral | Alters intent lifecycle, outcomes, replay, and liveness; version it and retain old behavior for old records. See the [version policy section](#how-this-design-reads-under-echos-version-policy).                                                                                                                                             |
+| Unsound or overbroad keys                | Runtime coverage must refuse uncovered accesses; overbroad keys can serialize work without being unsound                                                                                                                                                                                                                                      |
+| Semantic versus physical budgets         | Passing the tariff does not guarantee environmental completion; classify resource failures without changing semantic prices                                                                                                                                                                                                                   |
+| Missing compiler `U`                     | A ceiling or reference calculation cannot complete the compiler/runtime conformance chain. The carriage of `U` is settled by [ruling C008](#the-bound-u-computation-and-carriage) but not implemented. Echo's calculation of `U` exists (`echo_edict_semantic_bound`) and has no callers; until the carriage is implemented, this risk stands |
+| Missing dependency evidence              | Correct output and read counts do not establish the actual read identity                                                                                                                                                                                                                                                                      |
+| Proposal/patch divergence                | A validated semantic result is unsafe to settle unless lowering preserves its effects exactly                                                                                                                                                                                                                                                 |
+| Unpinned newer sources                   | The survey and named tests are not reproducible until their commits, artifacts, and command results are retained                                                                                                                                                                                                                              |
+| Profile proliferation                    | A common pipeline may support legacy profiles, but each needs explicit admission, receipt, and replay behavior. See the [version policy section](#how-this-design-reads-under-echos-version-policy).                                                                                                                                          |
+| Incomplete host witnesses                | Successful in-memory tests do not establish crash durability, multi-head atomicity, or receipt-only identity                                                                                                                                                                                                                                  |
 
 _Table 13. Material risks. Each limits a particular claim rather than invalidating the usefulness of the staged work._
 
@@ -1137,7 +1137,7 @@ Decoding must refuse as malformed input, before any bound is computed:
 
 ### The tariff that `B` is counted in
 
-The admitted context of an Ambyte-profile invocation pins exactly one tariff `T` (spec Section 2.5, line 159). `T` comes from the package: it is the tariff of the installed bound, `semantic_bound.tariff` under [ruling C008](#the-bound-u-computation-and-carriage), and until the package carries that field `ambyte-tariff/2`. This contract selects `ambyte-tariff/2` as the sole supported tariff for Echo's Ambyte profile; nothing implements it in Echo yet. The invocation's `tariff` never selects a pricing implementation and never overrides the package.
+The admitted context of an Ambyte-profile invocation pins exactly one tariff `T` (spec Section 2.5, line 159). `T` comes from the package: it is the tariff of the installed bound, `semantic_bound.tariff` under [ruling C008](#the-bound-u-computation-and-carriage), and until the package carries that field `ambyte-tariff/2`. This contract selects `ambyte-tariff/2` as the sole supported tariff for Echo's Ambyte profile. Echo's only prices under it are those of the calculation of `U` (`echo_edict_semantic_bound`), which has no callers; no Echo meter charges under it. The invocation's `tariff` never selects a pricing implementation and never overrides the package.
 
 Two separate checks apply:
 
@@ -2059,7 +2059,7 @@ Section B4 says "Old records continue to replay under their recorded versions." 
 
 ## The bound `U`: computation and carriage
 
-**Ruled 2026-11-30.** This section is ruling C008 of 2026-11-30, made for flyingrobots/echo#1051. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#bound-u). It builds on rulings C005 ([the scalar semantic budget](#the-scalar-semantic-budget-o7)), C006 ([the bounded-read variant](#bounded-read-program-variant)) and C007 ([the validation outcome matrix](#validation-outcome-matrix)). [Changes to the text of C005, C006 and C007](#changes-to-the-text-of-c005-c006-and-c007) lists where their wording changed. Nothing here is implemented, the enumeration and the tests it names are implementation obligations, not completed validation, and no number in it comes from running Echo or the compiler.
+**Ruled 2026-11-30.** This section is ruling C008 of 2026-11-30, made for flyingrobots/echo#1051. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#bound-u). It builds on rulings C005 ([the scalar semantic budget](#the-scalar-semantic-budget-o7)), C006 ([the bounded-read variant](#bounded-read-program-variant)) and C007 ([the validation outcome matrix](#validation-outcome-matrix)). [Changes to the text of C005, C006 and C007](#changes-to-the-text-of-c005-c006-and-c007) lists where their wording changed. Of this section, only the calculation of `U` is implemented in Echo: `bounded_read_semantic_bound` in the crate `echo-edict-semantic-bound`, which depends only on `echo-edict-canonical`, so the lowerer, the verifier and `warp-core` can each depend on it without a cycle. It has no callers; the lowerer, the verifier and installation do not compute `U`, and nothing carries it. The rest, and the tests it names for those parties, are implementation obligations, not completed validation, and no number in it comes from running Echo or the compiler.
 
 **Not ruled, or reported for the owner:**
 
@@ -2132,6 +2132,8 @@ Every Echo party, and the compiler for its own representation, must check the wh
 - **D8. No graph reads.** The lowering configuration has no `graphReads`; C006 installation rule 4 already refuses one.
 
 D5, D6 and the inherited limit on `M` are narrower than the oracle's translator: see the cross-check below.
+
+**How the calculation reads D1 and reports a failure.** This paragraph restates what this section already requires; it adds no rule. The calculation recomputes, so it works on an intent with or without a carried `semanticBound` and never reads one: the compiler computes before it writes the field (Table 51), and a missing or malformed field is refused at the structure stage, before the computation (Table 56), by the components that decode the package and the intent, which also compare the carried value with the result (Table 51). Implementations agree on the result class (the same tagged value, `UnsupportedTariff`, or the same subreason `Overflow`, `MissingPrice` or `UnsupportedConstruct`), and not on which of D1 to D8 is named when several fail: this section fixes tariff rejection before the domain, the whole domain before arithmetic, and the read, comparison, guard order of summation, but no order among the domain conditions D1 to D8, and every refusal it defines carries the subreason, never the condition (Table 56, and the closed `reason` enum of `SemanticBoundUnavailable` under "Decoding at installation").
 
 **Every executable form, accounted for.** Table 52a lists each form that Echo's bounded-read decoder accepts and its evaluator can run, and what the domain does with it.
 
@@ -2506,6 +2508,41 @@ The existing graph-read publication check and its predecessor control stay in fo
 2. **Late adoption.** If the owner decides after `E` merges, C010's pins on `E` must be reconciled (rule 6). So must any amendment of C010 that would make the owner's decision a precondition of the emission's merge.
 
 Under C008 as ruled, a bounded-read program outside D1 to D8 cannot be lowered once the field is required. That follows from C008, not from this ruling.
+
+### Clarifications of C008 on the read type, the failure list and agreement (ruling C013)
+
+**Ruling C013 of 2026-11-30, for flyingrobots/echo#1100 and flyingrobots/amblicit#394: clarifications of C008, not amendments.** Claude made it under the owner's delegation, after three rounds of independent counsel (codex), the first blind. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#bound-u-clarifications). It changes no other ruling.
+
+1. **V1. The bound calculation does not validate the read step's `obstructionFailures` list.** With the read type and the obstruction arms fixed, the list's contents change neither the charged events nor the maximum read size. A calculation checks C008's domain and that each obstruction arm is coordinate-only: a call with no arguments and no type arguments. A reordered, duplicated or unmatched list has the same result in every implementation. Structural validation of the list belongs to the validators that decode the intent. A successful bound is not structural acceptance of the intent. The compiler's calculation removes its requirement that the list be strictly sorted and equal to the arm keys.
+2. **V2. A bound is carried for a read only when the compiler, Echo's lowerer, Echo's runtime decoder and the reference oracle's package translator each, under its own current rule, resolve the read binding's type text to the same `Bytes` definition and accept it.** This is an interim, fail-closed restriction of the bound's domain at the target boundary. It does not say which definition a disputed spelling designates, and it changes no party's general type lookup. Let `C` be the consuming Core's coordinate and `X` the binding's type text. Exactly these two disjoint cases are priced, each also subject to D3's range, which the decoding consumers enforce (D3: the limit is inherited from Echo's read decoder "and it is not an additional check"; Table 53's rows are calculator-level vectors):
+    1. `X` is an unqualified name `T`; the table defines `T` and does not define `C.T`; the definition is a map with exactly the fields `kind` (the text `Bytes`) and `max`.
+    2. `X` is a canonical, qualified named reference external to `C`, with the same record condition. That is an exact table key qualified by a coordinate other than `C`, such as `jedit.text@1.FactBytes` under the Core coordinate `jedit.text.replace_range@1`. Unqualified names are governed only by case 1.
+
+    Every other form is refused as `UnsupportedConstruct`:
+    - `X` qualified with the consuming coordinate (`C.T`), whatever keys are defined. This covers every `X` that begins with `C.`, including `C.` with an empty suffix, and it is tested before any imported qualifier, as Echo's decoders strip `C.` first;
+    - both `T` and `C.T` defined, whatever `X` is;
+    - an inline structural spelling such as `Bytes<max=7>`;
+    - a `Bytes` record with an explicit `min` (even 0) or any other field;
+    - a form on which Echo's two decoders differ from each other (flyingrobots/echo#1101);
+    - a reserved scalar name. That includes every intrinsic spelling and every reserved bare constructor name that the grammar excludes from `named-ref`, such as `Bytes` or `ExternalActionRequest`.
+
+    Both calculations must implement the same two cases. Parity is not established until a differential test compares the compiler's calculation with Echo's over the V2 lookup matrix. That matrix includes the retained external key `jedit.text@1.FactBytes` with `C.X` also defined, which must give 1,048,584 in both. The restriction widens only by a later ruling, as the oracle translator gains forms under the language specification's grammar and the tariff, independently of Echo's behaviour.
+
+3. **V2, how "qualified" is decided.** The Core type-reference grammar (Edict language specification, "Core Type Reference Identity") lets a `named-ref` contain any scalar but whitespace, `<`, `>`, `,`, `:` and `=`, and gives no rule for splitting a name into coordinate and name. It requires imported named definitions to sit below the owning lawpack's coordinate. `X` is therefore qualified by `D` exactly when it begins with `D.` followed by a nonempty name, where `D` is `C` or the `ref.id` of an entry in the Core's `imports`. A case this cannot decide is refused:
+    - a dotted `X` with no such qualifier;
+    - an `X` that more than one such coordinate could qualify.
+    - an `X` whose one qualifying coordinate is imported at two different digests.
+
+    - an `X` with a qualifying import whose `ref.digest` is not a valid `sha256-digest`, even when it is the only one.
+
+    Imports are compared by `ref.id`. Several aliased imports of one coordinate at one digest count as one coordinate. The digest of every qualifying import is validated before any comparison.
+
+    The rule refusing both `T` and `C.T` concerns only case 1, the disputed local pair. Under case 2 every party looks `X` up verbatim, and Echo's decoders strip `C.` only when it prefixes `X`, so a key `C.X` does not change the result.
+
+4. **What V2 narrows.** In v0 a read may carry a bound only through cases 1 and 2. There are no inline structural read types and no explicit minimum.
+5. **V3. Implementations agree when they return the same complete tagged success `(tariff, units)`, or `UnsupportedTariff`, or `InvalidBound` with the same subreason.** The domain rule named, any event locator and any diagnostic text are excluded from that comparison. C008 fixes three orders: tariff rejection before the domain; the whole domain before arithmetic; and the read, comparison, guard order of summation. It fixes no order among the domain conditions D1 to D8.
+
+**Not decided, for the owner:** the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
 
 ## The bounded-read grant: read capability and authorized aperture
 

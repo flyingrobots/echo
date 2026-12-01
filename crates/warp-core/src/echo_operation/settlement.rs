@@ -4,96 +4,32 @@
 //! This module owns commit authority for executable-operation Actions
 //! (design B1; ruling C004's settlement unit).
 //!
-//! [`settle_action_batch_v1`] is the one function that commits an Action
-//! batch: one head's accepted Actions in one scheduler pass. Every
-//! Action-batch commit route calls it: the scheduler's Action branch of
-//! `super_tick_inner` (reached from `tick_once` and the Action ingest routes)
-//! and recovery's reconstruction of a recorded batch. It alone, with the
-//! direct-seam exception below, mints the [`CommitAuthorization`] the commit
-//! functions require; the authorization's constructor is private to this
-//! module and the commit functions are private to it.
-//!
-//! [`commit_direct_seam_prepared_until_g6`] is the one documented exception:
-//! the hidden direct seam `TrustedRuntimeHost::commit_prepared_echo_operation_v1`
-//! (census C11, route R3) is not an Action-batch route and keeps its own
-//! single-commit receipts until gate G6 removes it (O9;
-//! flyingrobots/echo#1044, decision of 2026-11-30). It requires a witness
-//! only the host module can construct, and `authority_scan_tests` pins its
-//! construction to the seam's body.
+//! The two commit functions below require a `CommitAuthorization`, which
+//! only the leaf module `authority` can construct. Its public surface is the
+//! two authorized entry points, re-exported here: [`settle_action_batch_v1`],
+//! the one function that settles an Action batch, called by the scheduler's
+//! Action branch of `super_tick_inner` and by recovery; and
+//! [`commit_direct_seam_prepared_until_g6`], the documented exception for the
+//! hidden direct seam `TrustedRuntimeHost::commit_prepared_echo_operation_v1`
+//! (census C11, route R3) until gate G6 removes it (O9; flyingrobots/echo#1044,
+//! decision of 2026-11-30). This file holds no constructor of the
+//! authorization, so no function in it can commit without one of those entry
+//! points.
 
 use super::*;
 
-/// Permission to commit, minted only inside this module and consumed by the
-/// commit it authorizes.
-struct CommitAuthorization {
-    _private: (),
-}
+mod authority;
 
-impl CommitAuthorization {
-    fn mint() -> Self {
-        Self { _private: () }
-    }
-}
-
-/// Settles one head's Action batch in one scheduler pass: decides each
-/// candidate in ingress order and commits the accepted subset's patch to
-/// `state`. This is the only commit authority for Action batches.
-pub(crate) fn settle_action_batch_v1(
-    candidates: Vec<SchedulerEchoOperationCandidateV1>,
-    writer_head: WriterHeadKey,
-    state: &mut WorldlineState,
-    journal: &mut crate::tick_patch::StateJournal,
-    state_root_before: Hash,
-    commit_global_tick: GlobalTick,
-    policy_id: u32,
-) -> Result<EchoOperationActionBatchCommitMaterialV1, EchoOperationCommitErrorV1> {
-    commit_scheduler_action_batch_to_state_v1(
-        CommitAuthorization::mint(),
-        candidates,
-        writer_head,
-        state,
-        journal,
-        state_root_before,
-        commit_global_tick,
-        policy_id,
-    )
-}
-
-/// Commits one prepared consequence for the hidden direct seam
-/// `TrustedRuntimeHost::commit_prepared_echo_operation_v1` only. Not an
-/// Action-batch authority: it exists until gate G6 removes that seam (O9).
-/// It requires a `DirectSeamWitness`, which only the trusted runtime host
-/// module can construct, so privacy confines its callers to that module;
-/// `authority_scan_tests` confines the witness to the seam itself.
 #[cfg(feature = "trusted_runtime")]
-pub(crate) fn commit_direct_seam_prepared_until_g6(
-    _witness: crate::trusted_runtime_host::direct_seam::DirectSeamWitness,
-    prepared: &PreparedEchoOperationV1,
-    state: &mut WorldlineState,
-    commit_global_tick: GlobalTick,
-) -> Result<EchoOperationCommitMaterialV1, EchoOperationCommitErrorV1> {
-    commit_prepared_to_state(
-        CommitAuthorization::mint(),
-        prepared,
-        state,
-        commit_global_tick,
-    )
-}
-
-/// Test adapter for unit tests that commit one prepared consequence.
+pub(crate) use authority::commit_direct_seam_prepared_until_g6;
 #[cfg(test)]
-pub(crate) fn commit_prepared_for_test(
-    prepared: &PreparedEchoOperationV1,
-    state: &mut WorldlineState,
-    commit_global_tick: GlobalTick,
-) -> Result<EchoOperationCommitMaterialV1, EchoOperationCommitErrorV1> {
-    commit_prepared_to_state(
-        CommitAuthorization::mint(),
-        prepared,
-        state,
-        commit_global_tick,
-    )
-}
+pub(crate) use authority::commit_prepared_for_test;
+#[cfg_attr(
+    not(feature = "trusted_runtime"),
+    allow(unused_imports, reason = "its production callers need trusted_runtime")
+)]
+pub(crate) use authority::settle_action_batch_v1;
+use authority::CommitAuthorization;
 
 /// Decides one scheduler Action batch and commits its patch to `state`.
 ///

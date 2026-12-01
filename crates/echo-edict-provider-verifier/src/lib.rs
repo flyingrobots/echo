@@ -310,20 +310,22 @@ pub struct RecomputedBoundV1 {
 /// [`verify`], and the bound it recomputed. This is the one verification
 /// path: [`verify`] is this function without the second value, so the number
 /// returned here is the number `verify` compared with the carried fields. It
-/// is `Some` only for an accepted bounded read inside the bound's domain; the
+/// is `Some` only for a successful, accepted bounded read inside the bound's domain; the
 /// component protocol is unchanged and carries no such value.
 pub fn verify_reporting_bound(
     request: VerificationRequestV1,
 ) -> (VerificationResultV1, Option<RecomputedBoundV1>) {
     let mut recomputed = None;
     let result = verify_judging(request, &mut recomputed);
-    (
-        result,
-        recomputed.map(|bound| RecomputedBoundV1 {
+    // Only a successful verification reports a bound: a refusal made after
+    // the bound was recomputed (a response limit) reports none.
+    let bound = recomputed
+        .filter(|_| result.is_ok())
+        .map(|bound| RecomputedBoundV1 {
             tariff: bound.tariff,
             units: bound.units,
-        }),
-    )
+        });
+    (result, bound)
 }
 
 fn verify_judging(

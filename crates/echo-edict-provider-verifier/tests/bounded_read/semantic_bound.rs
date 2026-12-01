@@ -142,6 +142,21 @@ fn reporting_bound_is_the_bound_verify_recomputed() {
     assert_eq!(bound, None, "a refused package reports no bound");
 }
 
+/// A refusal reports no bound, even when the bound was recomputed before a
+/// response-limit check refused the result.
+#[test]
+fn a_refused_result_reports_no_bound() {
+    let mut no_output = request(fixture());
+    no_output.limits.max_output_count = 0;
+    let mut no_bytes = request(fixture());
+    no_bytes.limits.max_total_response_bytes = 1;
+    for request in [no_output, no_bytes] {
+        let (result, bound) = verifier::verify_reporting_bound(request);
+        assert!(result.is_err());
+        assert_eq!(bound, None);
+    }
+}
+
 fn inside_wrong() -> verifier::VerificationRequestV1 {
     inside(
         Some(supported(RETAINED_U - 1)),

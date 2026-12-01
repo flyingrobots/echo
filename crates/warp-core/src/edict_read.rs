@@ -15,7 +15,6 @@ mod instructions;
 #[cfg(test)]
 mod meter_tests;
 mod model;
-mod observation_domain;
 mod requirement;
 mod view;
 
@@ -232,17 +231,6 @@ pub(crate) fn evaluate_with_access<A: NodeAtomAccess>(
 ) -> Result<ReadResult, A::Error> {
     let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
     evaluate::run(&program, input, access)
-}
-
-/// Whether every requirement of the package's program is one `==`
-/// comparison, the requirement shape of ruling C015's domain (rule D4).
-pub(crate) fn requirements_inside_d4(
-    package_bytes: &[u8],
-    verified_package_digest: [u8; 32],
-    limits: ReadLimits,
-) -> Result<bool, ReadError> {
-    let program = decode::package(package_bytes, verified_package_digest, limits)?;
-    Ok(observation_domain::requirements_inside_d4(&program))
 }
 
 /// The authored application basis a bounded-read invocation selects from

@@ -2916,7 +2916,7 @@ Required behaviour: in a completed Tick whose unit passes steps 5 and 6 and whos
 5. K3's opening ("selection without reservation").
 6. K3 step 3: a bounded read is deferred when its aperture overlaps a held reservation; a selected read keeps its reservation for the rest of the Tick, also after an aperture stop or a void evaluation; a deferred read acquires none.
 7. K3's closing sentence, which makes no claim that the stale check precedes contention: with reservations, it can be shown with two overlapping reads.
-8. The K6 rule, its required behaviour, and the "Under this rule" column of the table, which takes the alternative's outcomes.
+8. The K6 heading, the K6 rule, its required behaviour, the "Under this rule" column of the table, which takes the alternative's outcomes, and the "To revisit" paragraph, whose question of whether the declarations should become D3 keys is then answered.
 9. The decisions record's K3 and K6 bullets.
 10. In the specification companion that replaces P7: its normative summary in Table 1b, its selection rule in P7 (atom-read declarations are not reserved under D3), and its evidence row for P7 in Table 10 (two reads of one atom both committing as the witness of no reservation).
 11. The `CHANGELOG.md` entry for this ruling ("the declarations reserve nothing under D3").

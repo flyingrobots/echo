@@ -165,7 +165,7 @@ The section [Format transition: merge order and interim pins](one-admission-path
 - **F2:** no `main` pins a commit that has not merged. The compiler commit `E` that Echo pins is reachable from the compiler's `main` or, by the owner's amendment, from its `design/ambyte-language` branch, and is merged and immutable; the compiler adopts Echo's package from Echo's merge commit, with provenance. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._
 - **F3:** _Amended by C015 (2026-11-30): the one Echo publication promotes the components, once. The earlier entry follows, historical:_ #1052 promotes the components, with final-state G4 evidence and digests that match its manifest.
 - **F4:** #1052 regenerates the fixture with `E` and proves generation by a byte comparison in the public witness. The oracle reader (flyingrobots/amblicit#376) keeps its three checks.
-- **F5:** _Amended by C015 (2026-11-30): the structural refusal under its own pin applies to the retained in-domain fixture as a ten-field package; an outside-domain ten-field package is decided by C015 Table 56e. The earlier entry follows, historical:_ the fixture-dependent tests are found mechanically and re-derived at the merged commit; every hard-coded field-count encoding is updated; every assertion is kept; the ten-field package whose configuration does not declare `graphReads` is refused structurally under its own pin. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._
+- **F5:** _Amended by C015 (2026-11-30): the structural refusal under its own pin applies to the retained in-domain fixture as a ten-field package; an outside-domain ten-field package is decided by C015 Table 56e. The earlier entry follows, historical:_ the fixture-dependent tests are found mechanically and re-derived at the merged commit; every hard-coded field-count encoding is updated; every assertion is kept; the ten-field package whose configuration does not declare `graphReads` is refused structurally under its own pin.
 - **F6:** _Amended by C015 (2026-11-30): the contract pack is the new pack of C015 rule 10, with `effect-cost-catalog-v1` restored to its bytes at `aa8c7cbf`. The earlier entry follows, historical:_ #359 owns the compiler ABI fragment, contract pack, encoder, `TargetIrIntent` and a new typed-read golden. Emission may merge before an Echo-component witness passes; #1052 cannot merge without one.
 
 Not ruled, or for the owner:
@@ -198,7 +198,7 @@ The subsection [How the compiler knows the kind](one-admission-path.md#how-the-c
 - **K5:** the lowerer is the authority for a disagreement at lowering; this removes none of the verifier's or installation's checks.
 - **K6:** late adoption does not arise: the owner decided on 2026-11-30, before the compiler's emission merged, so C010's requirements on `E` apply unchanged; the reservation and the recommendation are spent. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._
 - **K7:** what the compiler's tests and Echo's replacement must show is stated as behaviour, not as a plan: field presence and absence alongside acceptance, the negative lowering cases, and refusals asserted by diagnostic and by the absence of output. The existing graph-read publication check and its predecessor control stay in force; the control needs the repair that C010 requirement 3 already demands. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._
-- _Ruling C015 (2026-11-30) supersedes the part of the entry beginning “what the compiler's tests and Echo's replacement must show” that concerns a configuration that does not declare `graphReads`: the carriage of the bound for such a configuration, and each boundary's checks and refusals, are stated by C015 rule 4 and Table 56e; each outcome is asserted by its Table 56e row's output contract. The part that concerns a configuration that declares `graphReads` is the owner's amendment A1 and is unchanged._
+- _Ruling C015 (2026-11-30) supersedes the part of the entry beginning “what the compiler's tests and Echo's replacement must show” that concerns a configuration that does not declare `graphReads`: the carriage of the bound for such a configuration, and each boundary's checks and refusals, are stated by C015 rule 4 and Table 56e; each outcome is asserted by its Table 56e row's output contract. The entry's refusals are bound-field refusals; a validity outcome, including a graph read's out-of-range maximum, which the verifier reports with a `rejected` report (Table 56e row 19), is asserted by its row's output contract, for every configuration. The part that concerns a configuration that declares `graphReads` is the owner's amendment A1 and is unchanged._
 
 Rejected: a declaration in a compiler-owned artifact (a second hand-kept fact and a new format surface); a kind-free compiler rule with the lowerer ignoring the field elsewhere (drops C008's presence check); the lowerer computing the bound (removes the independent per-package check, changes C008's producer); a selector declared by the target profile (reverses C010's order); a structural guess and omission on refusal (unsound). The owner decided the graph-read rule on 2026-11-30, before the compiler's emission merged, so the late-adoption question, which arose only if the emission merged first, did not arise; see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30).
 
@@ -381,7 +381,7 @@ Pull request #1103 has ten commits (`0d9d4558`, `d889a6ca`, `82b7159b`, `dba053e
 | 30  | design 2536              | N     | - a package whose configuration does not declare `graphReads` and that lacks its bounds stays refused;          | A1 "stays refused" item, amended to the domain qualification                                                | states only what holds for a configuration that does not declare `graphReads`                                                                  |
 | 31  | design 2976              | N     | Between steps 1 and 2 the integration is intentionally incomplete. A new compiler with the old provider does n… | C010 interval paragraph, amended: a valid program outside the domain gets no field                          | states only what holds for a configuration that does not declare `graphReads`                                                                  |
 | 32  | design 3036              | N     | 4. **Refuse the old package structurally.** The ten-field package whose embedded configuration does not declar… | C010 test-replacement rule 4, amended to the retained in-domain fixture (Table 56e row 2)                   | states only what holds for a configuration that does not declare `graphReads`                                                                  |
-| 33  | design 3049              | N     | 3. **The interval is intentionally incomplete.** Between the first and second merges, a new compiler with the … | C010 requirement 4, amended to the domain qualification                                                     | states only what holds for a configuration that does not declare `graphReads`                                                                  |
+| 33  | design 3049              | N     | 3. **The interval is intentionally incomplete.** Between the first and second merges, a new compiler with the … | C010 "Not ruled" item 3, amended to the domain qualification                                                | states only what holds for a configuration that does not declare `graphReads`                                                                  |
 | 34  | record 166               | N     | - **F5:** the fixture-dependent tests are found mechanically and re-derived at the merged commit; every hard-c… | F5, amended: the structural refusal applies to the retained in-domain fixture                               | states only what holds for a configuration that does not declare `graphReads`                                                                  |
 
 **Kept byte-identical, each followed by a C015 note (14).**
@@ -507,7 +507,7 @@ The design's "In the target IR" line and the record's U3 were already kept verba
 
     > | Compiler | Its own representation of the program (flyingrobots/amblicit#359) | Writes `semanticBound` into the target IR intent |
 
-- C010, test-replacement rule 4, line 2903:
+- C010, test-replacement rule 4, line 2903 (the owner's A1 marker belongs to this text, which A1 amended):
 
     > 4\. **Refuse the old package structurally.** The ten-field package whose embedded configuration does not declare `graphReads`, under its own correct pin, must be refused as `InvalidStructure`, not as `PackageIdentityMismatch`. _Amended by the owner on 2026-11-30 ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
@@ -533,7 +533,7 @@ The design's "In the target IR" line and the record's U3 were already kept verba
     >
     > 10\. **Order with flyingrobots/echo#1029.** The pack regenerated at `E` carries intrinsic catalog v3, which is the contract of flyingrobots/echo#1029. Echo's replacement (flyingrobots/echo#1052) must merge after flyingrobots/echo#1029, so that Echo never publishes a contract its lowerer and verifier do not implement. C010 requirement 8 is unchanged: the schema text comes from the pack regenerated at the final compiler merge commit `E`, never from a pack assembled from older fragments. The compiler change landing first does not change this order. If flyingrobots/echo#1029 stalls, a concrete alternative that delivers catalog v3's implementation with its contract, or a compiler revision that produces the intended pack under C010, returns to the council.
 
-- C010, the interval paragraph, line 2843:
+- C010, the interval paragraph, line 2843 (the owner's A1 marker belongs to this text, which A1 amended):
 
     > Between steps 1 and 2 the integration is intentionally incomplete. A new compiler with the old provider does not build a bounded read whose configuration does not declare `graphReads`, because the new compiler must give it the field and the old provider refuses an intent field it does not list (`crates/echo-edict-provider-lowerer/src/executable_operation/bounded_read/relation.rs:42-55` at Echo `089c849f`). Every witness that runs pins a compatible counterpart, and no compatibility reader may close this interval. _Amended by the owner on 2026-11-30 ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
@@ -545,7 +545,7 @@ The design's "In the target IR" line and the record's U3 were already kept verba
 
     > Echo's replacement must take its schema text from the pack regenerated at `E`.
 
-- C010, "Not ruled", item 3, line 2916:
+- C010, "Not ruled", item 3, line 2916 (the owner's A1 marker belongs to this text, which A1 amended):
 
     > 3\. **The interval is intentionally incomplete.** Between the first and second merges, a new compiler with the old provider does not build a bounded read whose configuration does not declare `graphReads`. _Amended by the owner on 2026-11-30 ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
@@ -696,6 +696,10 @@ The design's "In the target IR" line and the record's U3 were already kept verba
 - C008, "Changes to the text of C005, C006 and C007", item 5, the sentence on C006's paragraph, line 2427 at `66307c28`:
 
     > C006's paragraph "The bound `U` replaces this layout" names the eleventh field.
+
+- Record, C010, F5, record line 166 at `66307c28` (the owner's A1 marker belongs to this text, which A1 amended):
+
+    > **F5:** the fixture-dependent tests are found mechanically and re-derived at the merged commit; every hard-coded field-count encoding is updated; every assertion is kept; the ten-field package whose configuration does not declare `graphReads` is refused structurally under its own pin. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._
 
 - C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and the lowerer, the verifier, the standalone decoder and installation each decide membership themselves, in the order of C015 rule 4.
 

@@ -25,6 +25,17 @@
   accessors on `EchoOperationInvocation` for the package id, coordinate,
   kind, semantic budget and aperture. Bytes, identities and errors of the
   other kinds' invocations are unchanged.
+- Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
+  `docs/architecture/one-admission-path.md`: a bounded-read package whose
+  configuration declares `graphReads` must carry neither `semanticBound` nor
+  `semantic_bound`. The lowerer must refuse the intent field; the verifier,
+  the standalone decoder and installation must refuse the package field and
+  the embedded intent field. The published schema, which cannot see the
+  configuration, makes the package field optional. This amends rulings C006,
+  C008, C010 and the graph-read case of C012. Echo's required check may pin
+  a compiler commit reachable only from the compiler's
+  `design/ambyte-language` branch (amending C010). Documentation only; no
+  code changes.
 - Echo's one calculation of the bound `U` of ruling C008, in the new crate
   `echo-edict-semantic-bound`: `bounded_read_semantic_bound` takes a
   bounded-read target IR intent, the lowering configuration and the pinned

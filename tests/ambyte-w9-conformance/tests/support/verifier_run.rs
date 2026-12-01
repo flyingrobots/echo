@@ -70,8 +70,13 @@ fn embedded(program: &Value, key: &str) -> Vec<u8> {
 /// What the verifier's public entry point did, kept apart by kind.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// A report whose `outcome` is `accepted`.
-    Accepted,
+    /// A report whose `outcome` is `accepted`, with the bound the verifier
+    /// recomputed and reports in its public result (tariff and units), when
+    /// it reports one.
+    Accepted {
+        /// The verifier's recomputed `U`.
+        recomputed: Option<(String, u64)>,
+    },
     /// A report with another `outcome` text.
     Rejected(String),
     /// The component refused to adjudicate: its subject and diagnostic codes.
@@ -88,7 +93,8 @@ pub enum Verdict {
 /// Runs the verifier over `package` and the closure artifacts it embeds, plus
 /// the target profile its `target_profile_identity` pins. The verifier
 /// recomputes `U` itself and compares it with both carried fields; it reports
-/// accepted or rejected (or refuses) and exposes no recomputed number.
+/// accepted or rejected (or refuses). On acceptance its public result names
+/// the recomputed bound in an Info diagnostic, read here by its stable code.
 pub fn verify_package(package: Vec<u8>) -> Verdict {
     let root: Value = decode(&package).unwrap_or_else(|e| panic!("{e:?}"));
     let program: Value = decode(&embedded(&root, "program")).unwrap_or_else(|e| panic!("{e:?}"));
@@ -200,27 +206,47 @@ pub fn verify_package(package: Vec<u8>) -> Verdict {
         },
     };
     match verifier::verify(request) {
-        Ok(response) => response
-            .outputs
-            .iter()
-            .find_map(
-                |o| match entry_opt(&decode(&o.artifact.bytes).ok()?, "outcome")? {
-                    Value::Text(text) => Some(text),
-                    _ => None,
-                },
-            )
-            .map_or(Verdict::NoOutcome, |text| {
-                if text == "accepted" {
-                    Verdict::Accepted
-                } else {
-                    Verdict::Rejected(text)
-                }
-            }),
+        Ok(response) => {
+            let recomputed = recomputed_bound(&response.diagnostics);
+            response
+                .outputs
+                .iter()
+                .find_map(
+                    |o| match entry_opt(&decode(&o.artifact.bytes).ok()?, "outcome")? {
+                        Value::Text(text) => Some(text),
+                        _ => None,
+                    },
+                )
+                .map_or(Verdict::NoOutcome, |text| {
+                    if text == "accepted" {
+                        Verdict::Accepted { recomputed }
+                    } else {
+                        Verdict::Rejected(text)
+                    }
+                })
+        }
         Err(refusal) => Verdict::Refused {
             subject: refusal.subject,
             codes: refusal.diagnostics.into_iter().map(|d| d.code).collect(),
         },
     }
+}
+
+/// The verifier's recomputed bound from its result's diagnostics: the one
+/// Info diagnostic coded `echo.verifier.bounded-read-bound`, whose message is
+/// `tariff=<tariff> units=<units>`.
+fn recomputed_bound(diagnostics: &[verifier::Diagnostic]) -> Option<(String, u64)> {
+    let mut found = diagnostics
+        .iter()
+        .filter(|d| d.code == "echo.verifier.bounded-read-bound");
+    let diagnostic = found.next()?;
+    assert!(found.next().is_none(), "one recomputed bound");
+    assert_eq!(diagnostic.severity, verifier::DiagnosticSeverity::Info);
+    let (tariff, units) = diagnostic
+        .message
+        .strip_prefix("tariff=")?
+        .split_once(" units=")?;
+    Some((tariff.to_owned(), units.parse().ok()?))
 }
 
 fn entry_opt(value: &Value, key: &str) -> Option<Value> {

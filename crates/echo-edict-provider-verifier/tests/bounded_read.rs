@@ -323,10 +323,12 @@ fn assert_rejected(request: verifier::VerificationRequestV1) {
 
 #[test]
 fn independent_verifier_accepts_single_and_pair_and_binds_exact_report_subjects() {
-    for source in [fixture(), pair()] {
+    // Only the single read lies inside the bound's domain, so only its
+    // accepted result names a recomputed bound.
+    for (source, bound_diagnostics) in [(fixture(), 1), (pair(), 0)] {
         let request = request(source);
         let response = verifier::verify(request.clone()).expect("independent read verification");
-        assert!(response.diagnostics.is_empty());
+        assert_eq!(response.diagnostics.len(), bound_diagnostics);
         let report = decode(&response.outputs[0].artifact.bytes).expect("report");
         assert_eq!(
             field(&report, "outcome"),

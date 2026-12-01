@@ -146,6 +146,14 @@ checks the complete reviewed semantic crossing. Raw byte identities remain a
 separate pinned proposition, and workspace validation must still prove these
 package-local copies equal the CDDL-admitted checked corpus.
 
+For a compiler-produced bounded read inside the bound's domain, an accepted
+result also carries one Info diagnostic, `echo.verifier.bounded-read-bound`,
+whose message `tariff=<tariff> units=<units>` names the bound `U` the verifier
+recomputed and found equal to both carried fields. The report's bytes do not
+change (its schema is closed and shared); the diagnostic counts against the
+request's diagnostic and response-byte limits like any other. A graph read, or
+a program outside the domain that carries no bound, accepts with no diagnostic.
+
 A verifier report's proposition is deliberately narrow: the fixed verifier
 accepted or rejected the exact Target IR reference named by that report. The
 report alone does not identify the Core, target profile, or semantic closure.

@@ -1647,17 +1647,21 @@ fn u_agreement() -> Part {
     let verdict = verifier_run::verify_package(package());
     // Condition 5, the VERIFIER: Echo's verifier component logic
     // (`echo_edict_provider_verifier::verify`) recomputes `U` over the
-    // package's own closure and compares it with both carried fields. It
-    // exposes only the verdict, not the recomputed number: accepted on equal,
-    // refused as a mismatch when the package carries `U - 1` in both fields.
+    // package's own closure and compares it with both carried fields. Its
+    // public result names the number it recomputed, so the accepted package's
+    // `U` is read from the verifier itself, not inferred from its verdict.
     assert_eq!(
         verdict,
-        verifier_run::Verdict::Accepted,
-        "the verifier accepts the retained package"
+        verifier_run::Verdict::Accepted {
+            recomputed: Some((AMBYTE_TARIFF_2.to_owned(), U)),
+        },
+        "U_verifier: the verifier accepts the retained package and reports the \
+         bound it recomputed"
     );
     // Its specific refusal of the embedded field's mismatch (the bound
-    // comparison, after the relation audit passed): any other verdict, such
-    // as a broken identity or a missing report, fails here.
+    // comparison, after the relation audit passed) when the package carries
+    // `U - 1` in both fields: any other verdict, such as a broken identity or
+    // a missing report, fails here.
     assert_eq!(
         verifier_run::verify_package(package_with_bound(U_LOW)),
         verifier_run::Verdict::Refused {

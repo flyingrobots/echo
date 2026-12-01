@@ -120,12 +120,26 @@ pub(super) fn verify(
     // relation audit (step 4); steps 5 to 9 run on a package it accepted.
     let fields = semantic_bound::structure(&evidence)?;
     let accepted = audit::check(&evidence).is_ok();
-    if accepted {
-        semantic_bound::decide(&evidence, fields)?;
-    }
+    let recomputed = if accepted {
+        semantic_bound::decide(&evidence, fields)?
+    } else {
+        None
+    };
     let code = "echo.verifier.bounded-read-relation-mismatch";
     let (outcome, diagnostics, diagnostic_bytes) = if accepted {
-        ("accepted", Vec::new(), Vec::new())
+        // The bound this verifier recomputed and found equal to both carried
+        // fields, in the public result beside the report (the report's
+        // schema is closed and shared, so it carries none).
+        let diagnostics = recomputed
+            .map(|bound| Diagnostic {
+                code: "echo.verifier.bounded-read-bound".to_owned(),
+                severity: DiagnosticSeverity::Info,
+                message: format!("tariff={} units={}", bound.tariff, bound.units),
+                repair: None,
+            })
+            .into_iter()
+            .collect();
+        ("accepted", diagnostics, Vec::new())
     } else {
         ("rejected", vec![Diagnostic { code: code.to_owned(), severity: DiagnosticSeverity::Error,
             message: "Read package does not preserve the ordered Core, signature, scope, and artifact relation".to_owned(), repair: None }], code.as_bytes().to_vec())

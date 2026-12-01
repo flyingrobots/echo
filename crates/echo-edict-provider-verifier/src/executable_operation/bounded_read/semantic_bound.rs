@@ -12,7 +12,7 @@
 //! fields are examined, the embedded field comes first.
 
 use echo_edict_semantic_bound::{
-    bounded_read_domain, bounded_read_semantic_bound, SemanticBoundRefusal,
+    bounded_read_domain, bounded_read_semantic_bound, SemanticBound, SemanticBoundRefusal,
     SemanticBoundUnavailable, AMBYTE_TARIFF_2,
 };
 
@@ -139,10 +139,16 @@ pub(super) fn structure<'a>(e: &'a Evidence<'_>) -> Result<Fields<'a>, ProviderR
     Ok(Fields::Bounded { intent, carried })
 }
 
-/// Rule 4 steps 5 to 9, on a package the relation audit accepted.
-pub(super) fn decide(e: &Evidence<'_>, fields: Fields<'_>) -> Result<(), ProviderRefusalV1> {
+/// Rule 4 steps 5 to 9, on a package the relation audit accepted. It returns
+/// the bound it recomputed (step 8) when both carried fields equal it, and
+/// `None` when no bound was compared (a graph read, or a program outside the
+/// domain that carries no field).
+pub(super) fn decide(
+    e: &Evidence<'_>,
+    fields: Fields<'_>,
+) -> Result<Option<SemanticBound>, ProviderRefusalV1> {
     let Fields::Bounded { intent, carried } = fields else {
-        return Ok(());
+        return Ok(None);
     };
     // Step 5: tariff support, embedded first.
     if let Some((embedded, package)) = carried {
@@ -157,7 +163,7 @@ pub(super) fn decide(e: &Evidence<'_>, fields: Fields<'_>) -> Result<(), Provide
     if bounded_read_domain(intent, &e.configuration, &e.core).is_err() {
         return match carried {
             Some(_) => Err(unsupported(PROGRAM, "semantic-bound-unsupported-construct")),
-            None => Ok(()),
+            None => Ok(None),
         };
     }
     // Step 7: presence.
@@ -190,5 +196,5 @@ pub(super) fn decide(e: &Evidence<'_>, fields: Fields<'_>) -> Result<(), Provide
     if !equal(package) {
         return Err(invalid(PACKAGE, "semantic-bound-mismatch-package"));
     }
-    Ok(())
+    Ok(Some(computed))
 }

@@ -27,6 +27,10 @@
 - **Bounded-read meter entry points:** ruled 2026-11-30 (C011), a clarification of
   C006 rule 1. See
   [Which evaluators apply this kind's meter](#which-evaluators-apply-this-kinds-meter-ruling-c011).
+- **Compiler knowledge of the bounded-read kind:** ruled 2026-11-30 (C012), a
+  clarification of C008 that changes none of its rules; its graph-read case
+  depends on the owner. See
+  [How the compiler knows the kind](#how-the-compiler-knows-the-kind-ruling-c012).
 
 ## How this design reads under Echo's version policy
 
@@ -2069,7 +2073,7 @@ Section B4 says "Old records continue to replay under their recorded versions." 
 **Owed work:**
 
 1. The oracle-reader update of [What changes with the format](#what-changes-with-the-format): flyingrobots/amblicit#376 owns it. The W9 witness on the replacement package (flyingrobots/echo#1056) requires it.
-2. flyingrobots/amblicit#359 must emit the field without a new target profile version. The target IR must gain `semanticBound` in its one current schema, changed together with Echo's published schema, lowerer, verifier, decoders and fixture (flyingrobots/echo#1052).
+2. flyingrobots/amblicit#359 must emit the field, by the rules of [ruling C012](#how-the-compiler-knows-the-kind-ruling-c012), without a new target profile version. The target IR must gain `semanticBound` in its one current schema, changed together with Echo's published schema, lowerer, verifier, decoders and fixture (flyingrobots/echo#1052).
 
 Code locators name `crates/` at Echo `19e34593ed92be7fa07ba5ae9bfa1dda424e53ec`, as C005 and C006 do; `git diff --stat 19e34593 5e670cfe -- crates/` prints nothing. Ambyte locators name `flyingrobots/amblicit` at [`f04228dfa8c2e2bd352e45bfb62376c62ae94d48`](https://github.com/flyingrobots/amblicit/tree/f04228dfa8c2e2bd352e45bfb62376c62ae94d48), with these short names:
 
@@ -2410,6 +2414,102 @@ Made in the same change as this ruling, and changing no other ruling:
 5. **C006, Tables 29 and 32.** C006's paragraph "The bound `U` replaces this layout" names the eleventh field. Table 29 keeps describing the decoder at its pinned commit, and the vectors of Table 32 are regenerated from the replacement fixture by flyingrobots/echo#1052, not here.
 6. **C007, Table 37.** The row `SemanticBoundUnavailable` gains the subreason `UnsupportedConstruct` and says that, once the package carries `U`, it is raised at installation, not at admission.
 
+### How the compiler knows the kind (ruling C012)
+
+**Ruling C012 of 2026-11-30, for flyingrobots/echo#1097: a clarification of ruling C008 above.** Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a third round. The owner may overrule it. It changes no rule of C006, C008, C010 or C011. How C008 applies to graph-read configurations of the kind is not decided here: flyingrobots/echo#1097 reserves any change to C008's rule for the owner, and rule 2 applies C008 as ruled until the owner decides. Locators name Echo at `40a962a6` and the compiler's `design/ambyte-language` at [`8191ea9c`](https://github.com/flyingrobots/amblicit/tree/8191ea9c04389a75219f399d0f060c18f7b3e724); locators prefixed "compiler" are in the compiler repository. Statements with "must" are requirements.
+
+**Current behaviour.** The kind of a lowered intent is a value in the lowering configuration, not a property of the program. On its executable-operation route, Echo's lowerer binds the configuration (`crates/echo-edict-provider-lowerer/src/executable_operation.rs:216`) and, after it has bound and decoded the Core and target IR artifacts (`:209`, `:221-222`), selects the route from the configuration before any kind-specific interpretation of the intent (`:224-237`). Two kinds can contain an `echo.dpo@1.node-atom-read` step:
+
+| `programKind`                       | Predicate (lowerer)                              | Target profiles            | Contains the intrinsic                                                                                                                   |
+| ----------------------------------- | ------------------------------------------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `compiler-produced-bounded-read/v1` | `executable_operation/bounded_read.rs:27-30`     | `echo.dpo@1`               | Yes, with or without `graphReads`                                                                                                        |
+| `edict-effect-program/v1`           | `executable_operation/effect_resources.rs:14-17` | `echo.dpo@1`, `echo.dpo@2` | Under `echo.dpo@1`, yes: the effect judgment accepts `node-atom-read` (`executable_operation/source_functions/effect_intent.rs:269-270`) |
+
+_Table 56a. The kinds whose intents can contain `echo.dpo@1.node-atom-read`. The pure kind has no steps (`executable_operation.rs:600-611`); the fixed kinds have one step with their own intrinsic (`:1431`, `:1446-1451`)._
+
+The lawpack author writes the configuration as a local resource of the lawpack, and the lawpack's target adapter binds it by digest. The compiler's application build selects one configuration for the compiled Core, checks its binding, and only then emits target IR (compiler `crates/amblicit-cli/src/application_build.rs:389-392`). It later passes the same bytes to the lowerer. Emission itself receives no configuration.
+
+**Rules.**
+
+1. **The input.** The compiler must decide the kind from the configuration it selected and bound for the build, with the lowerer's predicate: the intent is of the kind exactly when the target profile is `echo.dpo@1`, the configuration's `apiVersion` is `echo.operation-lowering-configuration/v1` and its `programKind` is `compiler-produced-bounded-read/v1`.
+    - The decision is a fact of that one build and that one selected configuration. It reaches target IR emission as a lowering fact and is never taken from another build, a cache or a default.
+    - "No configuration" and "a configuration of another kind" are different facts. Both give no field, but neither certifies that the program is not a bounded read.
+    - Classification applies only to a build that proceeds to provider lowering. An external-action build never invokes a lowerer: at `8191ea9c` the application build returns at its external-action branch (`application_build.rs:422`). Such a build is not classified, carries no field, and is accepted or refused exactly as before this ruling. The build kind is known from the application manifest, which is validated (`:215`) before the configuration is selected, so the classification can be skipped for it.
+    - The classification applies to a configuration that reaches it. Every other check is unchanged by this ruling and stays where it is; a check that runs earlier can prevent classification from being reached, and a check that runs later remains in force for a build that passes it. This ruling states the position of no other check, except the one fact it depends on.
+    - Binding precedes classification (`application_build.rs:391`, then emission at `:392`, where classification belongs). When binding is reached, it rejects non-canonical bytes, because it digests the configuration with a canonical decoder (`:1350-1361`; `:2013-2019` maps that failure to `NonCanonicalApplicationArtifact`). A configuration that reaches classification is therefore canonical and digest-bound.
+    - For a configuration under `echo.dpo@1` that reaches classification in a build that proceeds to provider lowering, classification fails, and with it the build, when the configuration is not a map, has no text `apiVersion`, or has `apiVersion` `echo.operation-lowering-configuration/v1` and no text `programKind`. Any other text `apiVersion` gives another kind, with or without a `programKind`. Passing classification establishes the kind only. Host schema validation and the lowerer's checks are unchanged, and rule 5's authority over a disagreement at lowering is unchanged.
+    - Whether the configuration declares graph reads is the presence of the key `graphReads`, not its value. Presence does not make a malformed declaration acceptable; the lowerer still validates it.
+    - No adapter, target profile, schema or contract-pack change follows from this rule.
+2. **Intents required to carry the field** are the intents C008 requires it in: every intent the lowerer lowers to `compiler-produced-bounded-read/v1`. Under C008 as ruled, that includes an intent whose configuration declares `graphReads`. D8 places such an intent outside the domain, and the calculation sees only the intent, not the configuration. So the classifier succeeds on a graph-read configuration and reports that it declares graph reads. Target IR emission then refuses the intent with `InvalidBound`, before running the calculation, and the build produces no artifact. This applies C008 as ruled. It does not settle the graph-read question, which belongs to the owner.
+3. **Intents not required to carry it.** For every other intent, and on every path that has no configuration (the `project` command, the built-in lowerer entry and the configuration-free golden producers), the compiler must emit no field and must not run the bound calculation. The calculation's refusal therefore never fails compilation of such an intent. A target IR projection without a configuration is not evidence that the program belongs to another kind, and a successful projection is not a successful provider lowering.
+4. **Intents required to carry it, other than those of rule 2's graph-read case.** The compiler must compute `U`. When the calculation refuses, it must refuse lowering with `InvalidBound` and produce no artifact. It never omits the field and never emits zero units.
+5. **Disagreement.** The lowerer is the authority for a disagreement at lowering: a field present where C008 refuses it, or absent where C008 requires it, is refused as C008's [disagreement table](#disagreement-and-failure) states. This removes none of the verifier's or installation's checks, and it gives the lowerer no authority over the specification's semantics.
+6. **Late adoption of N2.** `E` is the merge commit of the compiler's emission. C010 requires `AMBLICIT_REVISION` and the fixture manifest to name `E` (requirement 1), the public witness to be built with `E` (step 2), the fixture to be regenerated with `E` (requirement 5) and Echo's schema text to come from the pack regenerated at `E` (requirement 8). If `E` merges with rule 2's graph-read behaviour and the owner later exempts graph-read configurations, `E` still refuses them. Pinning a later compiler revision instead would break those four requirements. This ruling authorizes no replacement pin; reconciling C010 with such an adoption is reserved for the owner. **Recommendation, not a requirement:** the compiler's emission should not merge before the owner decides. C010 permits that merge once the compiler's output contract and applicable checks pass, and making the owner's decision a precondition would amend C010.
+
+**The classification and Echo's routing.** Compiler cells state what rule 1 requires. Echo cells cite `crates/echo-edict-provider-lowerer/src/` at `40a962a6`. The table states each side's outcome for a configuration that reaches the stage named. It states no order among the checks that run before that stage, which can prevent it from being reached on either side.
+
+| Case                                                                               | Compiler                                                                          | Echo's lowerer                                                                                                                                                       |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Configuration not canonical CBOR, or not matching its digest                       | When binding is reached: refused there, so classification is not reached (rule 1) | For a request that reaches executable-operation binding: refused there (`artifact_binding.rs:116-133`, called from `executable_operation.rs:216`)                    |
+| Target profile neither `echo.dpo@1` nor `echo.dpo@2`                               | Another kind; no field                                                            | Refused before any route (`lib.rs:305`, `:358-375`)                                                                                                                  |
+| `echo.dpo@2`                                                                       | Another kind; no field                                                            | An effect configuration goes to effect lowering (`executable_operation.rs:224-226`); any other is refused (`:228-230`). Never the bounded read                       |
+| `echo.dpo@1`; not a map                                                            | Classification fails                                                              | Passes the binding, which does not require a map; no route's predicate holds (`lib.rs:2094-2102`); refused on the fixed route by whichever of its checks fails first |
+| `echo.dpo@1`; `apiVersion` absent or not text                                      | Classification fails                                                              | No route's predicate holds; refused on the fixed route, at the latest by its API version check (`executable_operation.rs:1462-1468`)                                 |
+| `echo.dpo@1`; another text `apiVersion`                                            | Another kind; no field                                                            | Not the bounded read; the fixed route accepts only `…/v2` with the create kind (`:1462-1485`), subject to its further validation                                     |
+| `echo.dpo@1`; Echo's `apiVersion`; `programKind` absent or not text                | Classification fails                                                              | Refused on the fixed route, at the latest by its program-kind check (`:1470-1478`)                                                                                   |
+| `echo.dpo@1`; Echo's `apiVersion`; another text `programKind`                      | Another kind; no field                                                            | Routed by that text to effect, pure or fixed lowering (`:224`, `:237`, `:1470-1472`), subject to that route's validation, or refused                                 |
+| `echo.dpo@1`; Echo's `apiVersion`; the bounded-read `programKind`; no `graphReads` | The bounded read; the field is computed (rule 4)                                  | The bounded read (`executable_operation.rs:233`)                                                                                                                     |
+| The same with the key `graphReads`                                                 | The bounded read with graph reads; emission refuses with `InvalidBound` (rule 2)  | The bounded read (`:233`); the declaration is validated                                                                                                              |
+| An external-action build that passes the existing checks                           | Not classified; no field; as before this ruling                                   | Not invoked                                                                                                                                                          |
+
+_Table 56b. The compiler's classification and Echo's lowerer's routing. Both decoders refuse duplicate map keys, so a duplicated key reaches neither._
+
+The two agree on which configurations are the bounded-read kind in every row. Where classification fails, Echo's lowerer would also refuse that configuration, so a classification failure rejects no build that Echo would have accepted. That does not hold for every refusal: under C008 as ruled, emission refuses a graph-read build that Echo's lowerer accepts today (rule 2).
+
+**What the compiler's tests must show.** Evidence that production selection and binding are exercised must come from a test through the application build; a test at emission alone does not show it.
+
+- The same source with one atom read and one equality requirement, under a correctly bound bounded-read configuration and under a correctly bound effect configuration, carries the field only under the first, with the bytes of [The two fields](#the-two-fields).
+- With a fixture that passes the checks before binding (cost admission among them), configuration bytes that do not match the adapter's digest are refused by the binding check, with its diagnostic.
+- With such a fixture, non-canonical configuration bytes are refused by the binding check with `NonCanonicalApplicationArtifact`, and classification is not reached.
+- In a build under `echo.dpo@1` that proceeds to provider lowering, a canonical, correctly bound configuration that reaches classification and is not a map, lacks a text `apiVersion`, or has Echo's `apiVersion` without a text `programKind` is refused by classification, with no artifact.
+- `echo.dpo@1` effect programs that read an atom then write, that read two atoms, or that read an atom and a graph, and the mapped-read effect control, compile without the field.
+- A program outside the domain under a bounded-read configuration without `graphReads` fails with `InvalidBound` and no artifact.
+- A configuration-free projection carries no field.
+- A bounded-read configuration that declares `graphReads` fails with `InvalidBound` and no artifact, as rule 2 states for C008 as ruled.
+- An external-action build is unchanged by this ruling: under `echo.dpo@1`, the profile for which the classification reads the configuration, one that passes the existing checks and whose canonical, digest-bound configuration has no `apiVersion` succeeds as before, with no field.
+
+**What Echo's replacement must show.** flyingrobots/echo#1052 must show, with the compiler and provider it pins:
+
+- the field's presence or absence in the emitted target IR and package, alongside acceptance, for each build that produces them;
+- the lowerer's negative cases: the field missing from a selected non-graph bounded-read intent, and the field present in an effect intent, a graph-read intent of the kind and an `echo.dpo@2` intent;
+- each refusal asserted by its diagnostic and by the absence of output.
+
+The existing graph-read publication check and its predecessor control stay in force. The predecessor control requires the repair that C010 requirement 3 already demands. That check builds its graph-read programs with the pinned compiler and requires them to be accepted before it reaches the predecessor control, so with a compiler that follows rule 2 it fails at those builds whether or not the control is repaired: C010 step 2 cannot pass, and Echo's replacement stays blocked, until the owner decides the graph-read question.
+
+**Limits.**
+
+- A compiler that implements rule 1 copies two strings of Echo's configuration contract into its own code, with no machine-readable declaration by the provider. A change to Echo's predicate can break agreement while each repository's own tests pass. An end-to-end check detects that only for the compiler and provider pair it runs, and only on the cases it runs.
+- Classification can also differ through how the fact reaches emission, a stale fact, a difference in decoding the configuration, or applying the fact to the wrong intent, not only through a wrongly copied predicate.
+- Absence of the field shows the observable contract, not that the calculation was never called.
+- The restriction of classification to builds that proceed to provider lowering was added after the council's three rounds, on an independent review. That review found that the counselled text would have refused external-action builds the compiler accepted before. A clarification of C008 about the bounded-read kind adds no validation to a build that never reaches a lowerer.
+- Nothing here discharges the translation obligation (specification rule C5) or the W9 comparison of the whole observation. Where Echo's internal counters differ from the specified charge, the specification's tariff governs, and the oracle is not changed.
+
+**What this changes elsewhere.** No rule changes. C008's owed work and C010 requirement 8 refer to these rules for the compiler's emission and tests. C008's D8 needs no correction: it is a condition on the configuration, which the compiler applies through rule 2.
+
+**For the owner.** The owner has two decisions; the proposal is recorded on flyingrobots/echo#1097.
+
+1. **How C008 applies to graph-read configurations of the kind.** Exempting them from both bound fields would also need amendments to:
+    - C006's decoder rule that no decoder keeps both layouts;
+    - C008's target IR field rule, its package field and the schema's read arm, its decoding at installation, and its verification and installation refusals of an absent field;
+    - rule 5 of this ruling, as to which checks remain;
+    - Echo's standalone decoder envelope.
+
+    Installation would still refuse graph-read packages (C006 installation rule 4). Until the owner decides, a compiler that follows rule 2 builds no graph-read package of the kind. That stops the fresh builds the graph-read publication check requires (C010). This ruling makes no statement about C011's graph-read meter witness.
+
+2. **Late adoption.** If the owner decides after `E` merges, C010's pins on `E` must be reconciled (rule 6). So must any amendment of C010 that would make the owner's decision a precondition of the emission's merge.
+
+Under C008 as ruled, a bounded-read program outside D1 to D8 cannot be lowered once the field is required. That follows from C008, not from this ruling.
+
 ## The bounded-read grant: read capability and authorized aperture
 
 **Ruled 2026-11-30.** This section is ruling C009 of 2026-11-30, made for flyingrobots/echo#1077. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#bounded-read-grant). It fixes a representation and the host behaviour that representation needs. The semantics it represents are ruled: the read capability is checked during evaluation and its absence is the violation `CapabilityNotGranted` ([ruling C006](#invocation-addressing-authority-and-receipt-scope), layer 1 and the admission policy below it); the declared `read_aperture` is authorized at admission, as a complete set, before selection, and never intersected (C006, layer 2); an unauthorized aperture is refused as `ReadApertureUnauthorized` after the C005 checks (ruling C007, the list after Table 37). Nothing here changes those rules.
@@ -2665,7 +2765,8 @@ Between steps 1 and 2 the integration is intentionally incomplete. A new compile
     #359's tests must assert:
     - the complete emitted value (`tariff` = `"ambyte-tariff/2"`, unsigned `units` = 1,048,584);
     - refusal through `InvalidBound`;
-    - the absence of the field in other intent kinds.
+    - the absence of the field in other intent kinds;
+    - what [ruling C012](#how-the-compiler-knows-the-kind-ruling-c012) says the compiler's tests must show, which chooses the intents by their configuration. What C012 says Echo's replacement must show belongs to flyingrobots/echo#1052 and its gates, not to #359.
 
     Echo's replacement must take its schema text from the pack regenerated at `E`.
 

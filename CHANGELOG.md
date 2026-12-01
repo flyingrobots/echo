@@ -7,6 +7,12 @@
 
 ### Added
 
+- Ruling C014 (#1102) in `docs/architecture/one-admission-path.md`: an atom
+  dependency is covered when its warp and node pair is in the candidate's
+  atom-read declarations, which for `compiler-produced-bounded-read/v1` are
+  the admitted `read_aperture`; the declarations reserve nothing under D3. It
+  amends rulings C006 and C007 where marked. Documentation only; no code
+  changes.
 - The step meter of `compiler-produced-bounded-read/v1` (#1079; rulings C006
   and C011). Both existing entry points that run the kind, the standalone
   read evaluator `edict_read::evaluate` and the effect-frame read, now charge

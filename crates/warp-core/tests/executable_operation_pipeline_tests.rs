@@ -3049,6 +3049,27 @@ fn scheduler_commits_two_independent_executable_actions_in_one_durable_tick() {
                 retroactive_installation.validate_echo_operation_action_outcomes_for_test(),
                 Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             ));
+            // A coherent record whose entry scope does not derive from the
+            // retained invocation: its scope hash and every digest naming
+            // the tick receipt are recomputed, so only the scope check of
+            // `validate_recovered_echo_operation_action_outcomes` can refuse
+            // it (flyingrobots/echo#1047).
+            let mut rebound = adversarial.clone();
+            rebound.forge_echo_operation_action_scope_for_test(first_submission_id, |scope| scope);
+            rebound
+                .validate_echo_operation_action_outcomes_for_test()
+                .expect("re-forging with the recorded scope keeps the record valid");
+            let mut forged_scope = adversarial.clone();
+            forged_scope.forge_echo_operation_action_scope_for_test(first_submission_id, |scope| {
+                warp_core::NodeKey {
+                    warp_id: scope.warp_id,
+                    local_id: warp_core::make_node_id("not-the-invocation"),
+                }
+            });
+            assert!(matches!(
+                forged_scope.validate_echo_operation_action_outcomes_for_test(),
+                Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+            ));
             let mut forged_composition = adversarial.clone();
             let Some((_, _, EchoOperationActionOutcomeV1::Committed(receipt))) = forged_composition
                 .echo_operation_action_outcomes

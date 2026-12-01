@@ -7450,6 +7450,19 @@ fn build_receipt(
     receipt
 }
 
+/// Rebinds a committed receipt to another tick receipt digest and
+/// recomputes its own digests, for adversarial recovery tests that forge a
+/// coherent record.
+#[cfg(any(test, feature = "host_test"))]
+pub(crate) fn rebind_receipt_tick_receipt_digest_for_test(
+    receipt: &mut EchoOperationReceiptV1,
+    tick_receipt_digest: Hash,
+) {
+    receipt.tick_receipt_digest = tick_receipt_digest;
+    receipt.terminal_outcome_digest = terminal_outcome_digest(receipt);
+    receipt.receipt_digest = receipt_digest(receipt);
+}
+
 fn receipt_digest(receipt: &EchoOperationReceiptV1) -> Hash {
     let mut hasher = Hasher::new();
     hasher.update(RECEIPT_DIGEST_DOMAIN);

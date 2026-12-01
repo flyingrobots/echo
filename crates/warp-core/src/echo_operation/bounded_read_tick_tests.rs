@@ -25,7 +25,7 @@
 )]
 
 use super::bounded_read_evaluator::tests::{
-    admitted_on, atom, basis, document, input, installed, key, state,
+    admitted_on, atom, basis, document, input, installed, key, state, M,
 };
 use super::*;
 use crate::NodeId;
@@ -583,11 +583,12 @@ fn committed_read_consumes_within_its_delegation() {
         .fits_within(receipt.delegated_budget));
 }
 
-/// Under-delegation: a delegation of one step cannot complete the read. An
-/// operational limit reached mid-run is a void attempt (C005 Table 27 row 3;
-/// C007 M7; C014 K3 step 4), so nothing is prepared to commit.
-#[test]
-fn under_delegated_read_is_void() {
+/// The disposition of the read of `first` under the delegation
+/// (`steps`, `read_bytes`), and whether preparation refuses to commit it.
+fn delegated_read(
+    steps: u64,
+    read_bytes: u64,
+) -> (bounded_read_commit::BoundedReadDisposition, bool) {
     let installed = installed();
     let state = state(atom(document(), b"hello"), None);
     let first = key(&state, "first");
@@ -597,16 +598,59 @@ fn under_delegated_read_is_void() {
         input(first, document(), b"hello"),
         vec![first],
     );
-    read.invocation.delegated_budget = EchoOperationBudgetV1::new(1, 1, 0);
-    match disposition(&installed, &read, &state) {
-        bounded_read_commit::BoundedReadDisposition::Void(_) => {}
-        other => panic!("expected a void attempt, got {other:?}"),
-    }
-    let EchoOperationPreparationV1::Obstructed(_) =
-        prepare(&installed, &read, &state, basis(&state))
-    else {
-        panic!("an under-delegated read must not prepare a commit");
-    };
+    read.invocation.delegated_budget = EchoOperationBudgetV1::new(steps, read_bytes, 0);
+    let refused = matches!(
+        prepare(&installed, &read, &state, basis(&state)),
+        EchoOperationPreparationV1::Obstructed(_)
+    );
+    (disposition(&installed, &read, &state), refused)
+}
+
+/// The retained read of `hello` takes 67 steps and delivers 5 bytes
+/// (`admitted_success_consumes_the_derived_figures`). Exactly that
+/// delegation completes it.
+#[test]
+fn exact_delegation_completes_the_read() {
+    let (disposition, refused) = delegated_read(67, 5);
+    assert!(matches!(
+        disposition,
+        bounded_read_commit::BoundedReadDisposition::Commit { .. }
+    ));
+    assert!(!refused);
+}
+
+/// Under-delegated steps, ample bytes: a void attempt at the step limit
+/// (C005 Table 27 row 3; C007 M7), not committed.
+#[test]
+fn under_delegated_steps_are_void() {
+    let (disposition, refused) = delegated_read(66, M);
+    assert!(
+        matches!(
+            disposition,
+            bounded_read_commit::BoundedReadDisposition::Void(
+                bounded_read_evaluator::OperationalLimit::Steps
+            )
+        ),
+        "{disposition:?}"
+    );
+    assert!(refused);
+}
+
+/// Ample steps, under-delegated read bytes: a void attempt at the read-byte
+/// limit, not committed.
+#[test]
+fn under_delegated_read_bytes_are_void() {
+    let (disposition, refused) = delegated_read(67, 4);
+    assert!(
+        matches!(
+            disposition,
+            bounded_read_commit::BoundedReadDisposition::Void(
+                bounded_read_evaluator::OperationalLimit::ReadBytes
+            )
+        ),
+        "{disposition:?}"
+    );
+    assert!(refused);
 }
 
 /// WAL log validation's scope predicate, on the entry live settlement

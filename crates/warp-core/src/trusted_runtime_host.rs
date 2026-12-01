@@ -603,6 +603,80 @@ impl TrustedRuntimeWalRecovery {
             .insert(submission_id, decision);
     }
 
+    /// Rewrites one Action's tick receipt entry scope by `forge`, with its
+    /// scope hash recomputed, and rebinds every digest that names that tick
+    /// receipt (the provenance entry, the Tick's correlations and committed
+    /// receipts), so that only the scope's correspondence to the retained
+    /// invocation is wrong.
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn forge_echo_operation_action_scope_for_test(
+        &mut self,
+        submission_id: Hash,
+        forge: impl FnOnce(crate::NodeKey) -> crate::NodeKey,
+    ) {
+        let Some(old_digest) = self
+            .receipt_correlations
+            .iter()
+            .find(|correlation| correlation.submission_id == submission_id)
+            .map(|correlation| correlation.tick_receipt_digest)
+        else {
+            return;
+        };
+        let Some(entry) = self.provenance_entries.iter_mut().find(|entry| {
+            entry
+                .tick_receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.digest() == old_digest)
+        }) else {
+            return;
+        };
+        let Some(old) = entry.tick_receipt.take() else {
+            return;
+        };
+        let position = old
+            .attribution()
+            .and_then(|records| {
+                records.iter().find_map(|record| match &record.decision {
+                    crate::TickSubmissionDecision::ReceiptEntries(entries)
+                        if record.submission_id == submission_id =>
+                    {
+                        entries.first().copied()
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or(0) as usize;
+        let mut entries = old.entries().to_vec();
+        let scope = forge(entries[position].scope);
+        entries[position].scope = scope;
+        entries[position].scope_hash = crate::scope_hash(&entries[position].rule_id, &scope);
+        let blocked_by = (0..entries.len())
+            .map(|index| old.blocked_by(index).to_vec())
+            .collect();
+        let Ok(forged) = crate::TickReceipt::new(old.tx(), entries, blocked_by)
+            .with_bound_attribution(old.attribution().unwrap_or_default().to_vec())
+        else {
+            entry.tick_receipt = Some(old);
+            return;
+        };
+        let new_digest = forged.digest();
+        entry.tick_receipt = Some(forged);
+        for correlation in &mut self.receipt_correlations {
+            if correlation.tick_receipt_digest == old_digest {
+                correlation.tick_receipt_digest = new_digest;
+            }
+        }
+        for (_, _, outcome) in &mut self.echo_operation_action_outcomes {
+            if let EchoOperationActionOutcomeV1::Committed(receipt) = outcome {
+                if receipt.tick_receipt_digest() == old_digest {
+                    crate::echo_operation::rebind_receipt_tick_receipt_digest_for_test(
+                        receipt, new_digest,
+                    );
+                }
+            }
+        }
+    }
+
     /// Removes the installation-order witness for one Action in adversarial tests.
     #[cfg(any(test, feature = "host_test"))]
     pub fn clear_echo_operation_action_installations_before_tick_for_test(

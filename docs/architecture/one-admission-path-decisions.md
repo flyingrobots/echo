@@ -292,6 +292,41 @@ The subsection [Clarifications of C008 on the read type, the failure list and ag
 
 Not decided, for the owner: the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
 
+## Bounded reads outside the domain
+
+**Proposed; not ruled.** The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) of the design is the draft of ruling C015, for flyingrobots/echo#1106. The owner delegated the decision on 2026-11-30; it is ruled under the council process. It amends C006, C008 and C012, and restates two sentences of A1 without changing the owner's decision on graph reads.
+
+- **P1:** a bounded-read package carries the bound exactly when its program is inside C008's domain (D1 to D8, with C013 V2); a graph-read package is outside it by D8.
+- **P2:** membership is the domain check's result alone; `Overflow`, `MissingPrice` and an unsupported tariff refuse a program inside the domain.
+- **P3:** the compiler emits the field inside the domain, none outside it, and refuses with `InvalidBound` only inside it.
+- **P4:** the lowerer, the verifier, the standalone decoder and installation each decide membership on their own and refuse any disagreement with the fields; graph-read configurations keep A1's refusals.
+- **P6:** installation refuses every package without a bound; admission reads only the installed `U`.
+- **P7:** outside installation, a program outside the domain behaves as before the format change.
+- **P9, P10:** `E` is the merge commit of the compiler change that implements P3; Echo's replacement merges after flyingrobots/echo#1029.
+
+Rejected: a declared exemption in the lowering configuration (a second hand-kept fact that every consumer would still have to check against the program); withdrawing the programs (removes supported behaviour and its tests); widening the domain first (pricing folds, lists and several reads is out of scope and would hold the format change).
+
+**Earlier text of the passages C015 amends.**
+
+- C006, "The bound `U` replaces this layout": unchanged in wording; C015 adds a sentence that limits "such a package" to a program inside the domain.
+- C008, "In the target IR": "The lowerer must require the key in an intent it lowers to `compiler-produced-bounded-read/v1` from a configuration that does not declare `graphReads`, and refuse it in every other intent. That includes an intent of the kind whose configuration declares `graphReads`,"
+- C008, "In the package": "**In the package.** A bounded-read package whose embedded configuration does not declare `graphReads` must carry the top-level key `semantic_bound`, as C006 anticipated; Table 29 then has eleven fields. A package whose embedded configuration declares `graphReads` carries no `semantic_bound` and keeps ten fields."
+- C008, "In the package", map header: "For a package whose embedded configuration does not declare `graphReads`, the map header becomes `ab` (eleven pairs); a graph-read package keeps ten pairs and the header `aa`."
+- C008, "Decoding at installation", first two cases: "- whose embedded configuration does not declare `graphReads`, and that is without `semantic_bound` or has a malformed one: a missing, extra or mistyped key, an empty `tariff`, or `units` not major type 0; - whose embedded configuration does not declare `graphReads`, and whose embedded target IR intent lacks `semanticBound` or has a malformed one;" (the fourth case and the sentence after the list are new).
+- C008, "No decoder keeps the ten-field layout": "No decoder keeps the ten-field layout for a package whose embedded configuration does not declare `graphReads`."
+- C008, owed witness for the schema change, first item: "- a bounded-read target IR and package whose configuration does not declare `graphReads`, with the field, must be accepted;"
+- C008, Table 56, compile-time row: "| Compile time | The compiler's computation fails | Compiler `InvalidBound` (`compiler.rs:74`) | Message names `Overflow`, `MissingPrice` or `UnsupportedConstruct` | The intent |"
+- C008, Table 56 caption: a sentence added; earlier text otherwise unchanged.
+- C012, rule 2: a sentence added.
+- C012, rule 4: "The compiler must compute `U`. When the calculation refuses, it must refuse lowering with `InvalidBound` and produce no artifact. It never omits the field and never emits zero units."
+- C012, rule 6: a sentence added on `E`.
+- C012, "What the compiler's tests must show": "- A program outside the domain under a bounded-read configuration without `graphReads` fails with `InvalidBound` and no artifact."
+- C012, last paragraph: "Under C008, a bounded-read program whose configuration does not declare `graphReads` and that lies outside D1 to D7 cannot be lowered once the field is required. That follows from C008, not from this ruling."
+- A1, "The rule", first item: "- A configuration that does **not** declare `graphReads` requires both bound fields, as C008 states."
+- A1, "The rule", first sub-item: "- a package whose configuration does not declare `graphReads` and that lacks its bounds stays refused;"
+- A1, Table 56c caption: a sentence added; no cell changed.
+- C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and every acceptance boundary recomputes membership.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

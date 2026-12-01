@@ -7,6 +7,16 @@
 
 ### Added
 
+- Proposed ruling C015 (#1106), not yet ruled, in
+  `docs/architecture/one-admission-path.md`: a bounded-read package carries
+  the bound `U` exactly when its program is inside the domain of ruling
+  C008. A program outside it (source functions, folds, lists, several reads)
+  carries no bound, keeps the ten-field envelope, and still builds, lowers,
+  verifies and runs in the standalone evaluator and the effect-frame read;
+  installation refuses it. Every acceptance boundary decides membership on
+  its own and refuses a package inside the domain without its bound. Amends
+  C006, C008 and C012; restates two sentences of the owner's amendment A1
+  without changing its decision. Documentation only; no code changes.
 - Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
   `docs/architecture/one-admission-path.md`: a bounded-read package whose
   configuration declares `graphReads` must carry neither `semanticBound` nor

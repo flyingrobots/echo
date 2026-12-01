@@ -7,6 +7,37 @@
 
 ### Added
 
+- Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
+  `docs/architecture/one-admission-path.md`: a bounded-read package whose
+  configuration declares `graphReads` must carry neither `semanticBound` nor
+  `semantic_bound`. The lowerer must refuse the intent field; the verifier,
+  the standalone decoder and installation must refuse the package field and
+  the embedded intent field. The published schema, which cannot see the
+  configuration, makes the package field optional. This amends rulings C006,
+  C008, C010 and the graph-read case of C012. Echo's required check may pin
+  a compiler commit reachable only from the compiler's
+  `design/ambyte-language` branch (amending C010). Documentation only; no
+  code changes.
+- Echo's one calculation of the bound `U` of ruling C008, in the new crate
+  `echo-edict-semantic-bound`: `bounded_read_semantic_bound` takes a
+  bounded-read target IR intent, the lowering configuration and the pinned
+  Core artifact. Under ruling C013 (V2, a clarification of C008 recorded
+  with it), it prices a read only for an unqualified type name defined once,
+  or a qualified name external to the Core, whose record is exactly
+  `{ kind: "Bytes", max }`; inline structural read types and an explicit
+  minimum are refused. It returns `U` under `ambyte-tariff/2` or a
+  typed refusal:
+  `UnsupportedTariff` before the domain check, then `UnsupportedConstruct` for
+  an input outside D1 to D8 (including a map it reads with keys equal in
+  canonical bytes; values it does not read, the carried bound included, are
+  opaque), then `Overflow` where the checked `u64` sum fails. `BoundAgreement`
+  gives the result class two implementations must agree on. The intent may
+  carry `semanticBound` or not; it is never read (#1075). The crate depends
+  only on `echo-edict-canonical`; nothing calls it and no provider component
+  links it yet. Adding the crate changes the workspace `Cargo.toml` and
+  `Cargo.lock`, which the provider package's source bundle binds, so the
+  package assets need the documented source-bound provider publication
+  refresh before this merges.
 - Ruling C011 (#1094), a clarification of C006 rule 1 in
   `docs/architecture/one-admission-path.md`: it requires every entry point
   that runs a `compiler-produced-bounded-read/v1` program, the standalone

@@ -55,11 +55,15 @@ fn submit(invocation: Vec<u8>) -> Option<EchoOperationInvocationAdmissionErrorKi
     )
 }
 
+/// The operational check that follows the semantic ones (C005 step 4). The
+/// golden delegates 1 step, below `R`'s 67 (Table 31g), so since
+/// flyingrobots/echo#1081 compares `R` the refusal is a step shortfall, not
+/// `NoProvedBound`.
 #[allow(clippy::unnecessary_wraps)] // compared with `Option` refusals
-pub(super) fn no_proved_bound() -> Option<EchoOperationInvocationAdmissionErrorKind> {
+pub(super) fn operational_refusal() -> Option<EchoOperationInvocationAdmissionErrorKind> {
     Some(
         EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
-            reason: EchoOperationOperationalRequirementReasonV1::NoProvedBound,
+            reason: EchoOperationOperationalRequirementReasonV1::StepsShortfall,
         },
     )
 }
@@ -88,11 +92,11 @@ fn budgets_below_u_are_refused() {
 /// C005 Table 26: `B = U` and `B = 2^64 - 1` pass the semantic checks and
 /// reach the operational check, which has no proved bound to compare yet.
 #[test]
-fn budgets_at_or_above_u_reach_no_proved_bound() {
+fn budgets_at_or_above_u_reach_operational_refusal() {
     for units in [U, u64::MAX] {
         assert_eq!(
             submit(invocation(with_units(units))),
-            no_proved_bound(),
+            operational_refusal(),
             "B = {units}"
         );
     }

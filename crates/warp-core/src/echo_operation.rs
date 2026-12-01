@@ -4322,6 +4322,18 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
 pub enum EchoOperationOperationalRequirementReasonV1 {
     /// No requirement is proved for the program (C005, "The meter boundary").
     NoProvedBound,
+    /// `R`'s steps exceed the minimum of the delegated budget, the installed
+    /// ceiling and the policy maximum (C006 rule 4).
+    StepsShortfall,
+    /// `R`'s allocation exceeds the installed ceiling (package and host).
+    AllocatedBytesShortfall,
+    /// `R`'s output exceeds the installed three-way output minimum.
+    OutputBytesShortfall,
+    /// `R`'s read count exceeds the installed ceiling (package and host).
+    ReadsShortfall,
+    /// `R`'s read bytes exceed the minimum of the delegated budget, the
+    /// installed ceiling and the policy maximum.
+    ReadBytesShortfall,
 }
 
 /// One structured invocation-admission refusal.
@@ -4620,7 +4632,7 @@ fn admit_invocation_static_v1<'a>(
             else {
                 return Ok(StaticAdmissionV1::AwaitingGrant);
             };
-            admit_bounded_read_v1(&invocation, program)?;
+            admit_bounded_read_v1(&invocation, program, policy)?;
             let aperture = invocation.read_aperture().ok_or_else(|| {
                 invocation_admission_error(
                     EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
@@ -4648,6 +4660,7 @@ fn admit_invocation_static_v1<'a>(
 fn admit_bounded_read_v1(
     invocation: &EchoOperationInvocation,
     program: &EchoOperationBoundedReadProgramV1,
+    policy: EchoOperationInvocationAdmissionPolicy,
 ) -> Result<(), EchoOperationInvocationAdmissionError> {
     let budget = invocation.semantic_budget().ok_or_else(|| {
         invocation_admission_error(
@@ -4662,18 +4675,152 @@ fn admit_bounded_read_v1(
         program.semantic_bound(),
     )
     .map_err(|kind| invocation_admission_error(kind, "semantic budget refused"))?;
-    operational_admission_v1()
+    // `R` is proved only for a program of the retained shape (the
+    // derivation of flyingrobots/echo#1080); a package the read decoder
+    // refuses here has no proved requirement either.
+    let requirement =
+        crate::edict_read::retained_read_shape(program.package_bytes(), program.package_digest())
+            .ok()
+            .flatten()
+            .and_then(operational_requirement_v1);
+    let allowances = effective_allowances_v1(
+        invocation.delegated_budget,
+        program.ceilings(),
+        policy.maximum_delegated_budget,
+    );
+    operational_admission_v1(requirement, allowances).map_err(|reason| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded { reason },
+            "the operational requirement does not fit, or none is proved",
+        )
+    })
 }
 
-/// C005 step 4. No operational requirement is compared with the allowances
-/// yet (flyingrobots/echo#1081), so none is proved.
-fn operational_admission_v1() -> Result<(), EchoOperationInvocationAdmissionError> {
-    Err(invocation_admission_error(
-        EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
-            reason: EchoOperationOperationalRequirementReasonV1::NoProvedBound,
-        },
-        "no operational requirement is proved for this bounded read",
+/// `R` of the standalone evaluator for the retained shape with read maximum
+/// `M` and `expected` maximum `E` (Table 31g): steps 67, allocation
+/// `3,588 + 4M + 4E`, output `h(M) + M`, one read and `M` read bytes. `None`
+/// when a component overflows, which leaves no proved requirement.
+fn operational_requirement_v1(
+    shape: crate::edict_read::RetainedReadShape,
+) -> Option<EchoOperationBoundedReadCeilingsV1> {
+    let m = shape.read_max_bytes;
+    let e = shape.expected_max_bytes;
+    let allocated = m
+        .checked_mul(4)?
+        .checked_add(e.checked_mul(4)?)?
+        .checked_add(3_588)?;
+    let output = canonical_bytes_head_len_v1(m).checked_add(m)?;
+    Some(EchoOperationBoundedReadCeilingsV1::new(
+        67, allocated, output, 1, m,
     ))
+}
+
+/// `h(n)`: the length of a canonical CBOR byte-string head (Table 31f).
+const fn canonical_bytes_head_len_v1(n: u64) -> u64 {
+    if n < 24 {
+        1
+    } else if n <= 0xff {
+        2
+    } else if n <= 0xffff {
+        3
+    } else if n <= 0xffff_ffff {
+        5
+    } else {
+        9
+    }
+}
+
+/// The effective allowances of C006 rule 4. The installed ceilings are
+/// already the minimum of the package's and the host's (installation), and
+/// the installed output ceiling is already the three-way output minimum;
+/// steps and read bytes also take the delegated budget and policy maximum.
+fn effective_allowances_v1(
+    delegated: EchoOperationBudgetV1,
+    installed: EchoOperationBoundedReadCeilingsV1,
+    maximum: EchoOperationBudgetV1,
+) -> EchoOperationBoundedReadCeilingsV1 {
+    EchoOperationBoundedReadCeilingsV1::new(
+        delegated
+            .steps()
+            .min(installed.steps())
+            .min(maximum.steps()),
+        installed.allocated_bytes(),
+        installed.output_bytes(),
+        installed.reads(),
+        delegated
+            .read_bytes()
+            .min(installed.read_bytes())
+            .min(maximum.read_bytes()),
+    )
+}
+
+/// C005 step 4: with no proved requirement, `NoProvedBound`; otherwise the
+/// first component of `R`, in rule 6's ceiling order, that exceeds its
+/// allowance. `R` is never compared with `U` or `B` (C008).
+fn operational_admission_v1(
+    requirement: Option<EchoOperationBoundedReadCeilingsV1>,
+    allowances: EchoOperationBoundedReadCeilingsV1,
+) -> Result<(), EchoOperationOperationalRequirementReasonV1> {
+    use EchoOperationOperationalRequirementReasonV1 as Reason;
+    let Some(requirement) = requirement else {
+        return Err(Reason::NoProvedBound);
+    };
+    let checks = [
+        (
+            requirement.steps(),
+            allowances.steps(),
+            Reason::StepsShortfall,
+        ),
+        (
+            requirement.allocated_bytes(),
+            allowances.allocated_bytes(),
+            Reason::AllocatedBytesShortfall,
+        ),
+        (
+            requirement.output_bytes(),
+            allowances.output_bytes(),
+            Reason::OutputBytesShortfall,
+        ),
+        (
+            requirement.reads(),
+            allowances.reads(),
+            Reason::ReadsShortfall,
+        ),
+        (
+            requirement.read_bytes(),
+            allowances.read_bytes(),
+            Reason::ReadBytesShortfall,
+        ),
+    ];
+    for (required, allowed, reason) in checks {
+        if required > allowed {
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod operational_admission_tests {
+    use super::{
+        operational_admission_v1, EchoOperationBoundedReadCeilingsV1 as Ceilings,
+        EchoOperationOperationalRequirementReasonV1 as Reason,
+    };
+
+    const OPEN: Ceilings = Ceilings::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+
+    /// flyingrobots/echo#1081 `out_of_domain_program_is_refused_no_proved_bound`
+    /// at the internal boundary: a program whose shape the derivation does
+    /// not cover (for example one extra input field,
+    /// `edict_read::requirement_tests::an_extra_input_field_leaves_the_shape`)
+    /// has no requirement and is refused even with unbounded allowances.
+    #[test]
+    fn out_of_domain_program_is_refused_no_proved_bound() {
+        assert_eq!(
+            operational_admission_v1(None, OPEN),
+            Err(Reason::NoProvedBound)
+        );
+    }
 }
 
 const READ_APERTURE_DIGEST_DOMAIN: &[u8] = b"echo:bounded-read-aperture:v1\0";

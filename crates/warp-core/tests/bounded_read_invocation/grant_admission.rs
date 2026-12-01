@@ -7,12 +7,12 @@
 //! CANDIDATE STACK: the installed package is the provisional eleven-field
 //! package of `semantic_admission`; re-run on the final format (#1052).
 //!
-//! While no operational requirement is proved, `NoProvedBound` precedes the
-//! aperture check (C007), so no public path here observes
-//! `ReadApertureUnauthorized` or an admitted bounded read; those forms are
-//! owed by flyingrobots/echo#1081.
+//! The golden delegates 1 step, below `R`, so every case here stops at the
+//! operational check, which precedes the aperture check (C007). The public
+//! aperture and admission forms are in `operational_admission`
+//! (flyingrobots/echo#1081).
 
-use super::semantic_admission::{candidate_bytes, invocation, no_proved_bound, with_units, U};
+use super::semantic_admission::{candidate_bytes, invocation, operational_refusal, with_units, U};
 use super::*;
 
 /// `N'`: a key outside the golden's aperture `[(0x31, 0x41), (0x31, 0x42)]`.
@@ -71,26 +71,26 @@ fn semantic_refusal_precedes_aperture_refusal() {
 }
 
 /// Acceptance: an unauthorized aperture (grant C) with `B = U` reports
-/// `OperationalRequirementExceeded` (`NoProvedBound`) (C009 Table 60, row 3).
+/// `OperationalRequirementExceeded` (a step shortfall since #1081; `NoProvedBound` before it) (C009 Table 60, row 3).
 #[test]
-fn no_proved_bound_precedes_aperture_refusal() {
+fn operational_refusal_precedes_aperture_refusal() {
     assert_eq!(
         submit_naming(host_with(grant_c()), &grant_c(), invocation(with_units(U))),
-        no_proved_bound()
+        operational_refusal()
     );
 }
 
 /// Acceptance, public half: a whole-worldline grant (A′) at public
-/// admission still reports `NoProvedBound`, which precedes the aperture.
+/// admission still stops at the operational check, which precedes the aperture.
 #[test]
-fn whole_worldline_grant_reports_no_proved_bound_at_public_admission() {
+fn whole_worldline_grant_reaches_the_operational_check() {
     assert_eq!(
         submit_naming(
             host_with(fixture_grant()),
             &fixture_grant(),
             invocation(with_units(U))
         ),
-        no_proved_bound()
+        operational_refusal()
     );
 }
 
@@ -113,7 +113,7 @@ fn mismatched_pair_is_refused_and_leaves_the_host_unchanged() {
         head_key,
         naming_grant(&invocation(with_units(U)), fixture_grant().identity()),
     );
-    assert_eq!(tick_admission(&mut owner, still_a), no_proved_bound());
+    assert_eq!(tick_admission(&mut owner, still_a), operational_refusal());
     let refused_c = submit_only(
         &mut owner,
         head_key,
@@ -129,7 +129,7 @@ fn mismatched_pair_is_refused_and_leaves_the_host_unchanged() {
 /// and no grant, a bounded read is skipped, pending without a code, with no
 /// outcome, and the diagnostic says it awaits a grant; installing grant A
 /// lets the same submission pass the skip on a later pass without
-/// resubmission. It then stops at `NoProvedBound`; its admission is owed by
+/// resubmission. It then stops at the operational check; admission is shown by
 /// flyingrobots/echo#1081.
 #[test]
 fn policy_without_grant_skips_until_the_grant_is_installed() {
@@ -149,7 +149,10 @@ fn policy_without_grant_skips_until_the_grant_is_installed() {
     owner
         .install_bounded_read_admission_v1(policy_for_grant(grant.identity()), grant)
         .expect("the policy names the grant");
-    assert_eq!(tick_admission(&mut owner, submission), no_proved_bound());
+    assert_eq!(
+        tick_admission(&mut owner, submission),
+        operational_refusal()
+    );
     assert!(!owner.echo_operation_action_awaits_bounded_read_grant_v1(&submission));
 }
 

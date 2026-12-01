@@ -7,6 +7,16 @@
 
 ### Added
 
+- Bounded-read admission compares the operational requirement `R` with the
+  effective allowances (#1081; ruling C006 rule 4; candidate stack). `R` is
+  taken from Table 31g only when `edict_read::retained_read_shape` says the
+  derivation applies to the installed package; otherwise the refusal stays
+  `OperationalRequirementExceeded { NoProvedBound }`. A shortfall reports
+  the first failing ceiling as a new reason: `StepsShortfall`,
+  `AllocatedBytesShortfall`, `OutputBytesShortfall`, `ReadsShortfall` or
+  `ReadBytesShortfall`. `U <= B` is still checked first. A bounded read that
+  passes every check, including the aperture check, now reaches the Action
+  route's execution frontier, `ExecutionUnavailable`, until #1047.
 - Bounded-read admission authorizes the declared aperture against the
   installed grant (#1078; ruling C009, "Admission"; candidate stack). The
   paired installer `TrustedRuntimeHost::install_bounded_read_admission_v1`

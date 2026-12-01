@@ -665,6 +665,9 @@ mod grant_decoding;
 #[path = "bounded_read_invocation/grant_admission.rs"]
 mod grant_admission;
 
+#[path = "bounded_read_invocation/operational_admission.rs"]
+mod operational_admission;
+
 #[path = "bounded_read_invocation/refusing_paths.rs"]
 mod refusing_paths;
 

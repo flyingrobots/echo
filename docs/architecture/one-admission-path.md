@@ -5,8 +5,9 @@
 
 - **Status:** Accepted design. **Not implemented**, except the installation of the
   bounded-read program kind (flyingrobots/echo#1045) and that kind's step meter
-  at its two existing entry points (flyingrobots/echo#1079); no other Echo code
-  follows this design yet. Sections A1 to A4 report a survey of `main` at `d35b68a2`; they
+  at its two existing entry points (flyingrobots/echo#1079), and the calculation
+  of ruling C008's `U` in the crate `echo-edict-semantic-bound`, which has no
+  callers (flyingrobots/echo#1075); no other Echo code follows this design yet. Sections A1 to A4 report a survey of `main` at `d35b68a2`; they
   are not a fresh audit.
 - **Decision date:** 2026-11-29. The owner adopted the recommendation on each
   of the decisions O1 to O14; see the

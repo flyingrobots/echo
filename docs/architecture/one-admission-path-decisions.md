@@ -3,7 +3,7 @@
 
 # One Admission Path: Owner Decisions
 
-- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006) and that kind's step meter at its two existing entry points (flyingrobots/echo#1079, rulings C006 and C011); no other Echo code has changed.
+- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006) and that kind's step meter at its two existing entry points (flyingrobots/echo#1079, rulings C006 and C011), and the calculation of ruling C008's `U` in the crate `echo-edict-semantic-bound`, which has no callers (flyingrobots/echo#1075); no other Echo code has changed.
 - **Decision date:** 2026-11-29
 - **Decides:** the fourteen decisions O1 to O14 in section B10 of
   [Echo: one admission path into the tick](one-admission-path.md)

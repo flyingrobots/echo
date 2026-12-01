@@ -26,8 +26,12 @@ provider and copying-schedule packages that these files replace.
 - The verifier's `effect_program_judgment.rs` measures the same sixteen
   minimums by bisection on each axis, which also establishes refusal one
   unit below.
-- warp-core runs every package at its minimum (`v2_admission.rs`,
-  `shared_schedule.rs`).
+- warp-core runs each of the sixteen packages at its minimum and requires
+  the runtime's charge to stay within it: the node-atom read, the mutations,
+  the six loops on every path and the seven typed-failure, `attempt` and
+  `require` packages on both paths in `provider_corpus/v2_admission.rs`, and
+  the outgoing-edge package in
+  `executable_operation_pipeline/public_graph_read_effect.rs`.
 
 The compiler's own minimum and its refusal one unit below come from runs of
 `xtask --example effect_v2_admission` against the Amblicit revision named for

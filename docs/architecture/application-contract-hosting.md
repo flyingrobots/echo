@@ -789,7 +789,9 @@ What is pinned, all with the shared-read capability:
 - Runtime at the static bound. warp-core runs the closure witness, the
   node-atom read, the outgoing-edge read (five graph shapes) and the mutations
   at exactly the compiler's minimum, and the six loops with every item
-  passing and with the first, second or third failing, with the same result
+  passing and with the first, second or third failing, and the seven
+  typed-failure, `attempt` and `require` packages with an ordered and an
+  inverted range, with the same result
   as the copying
   executor and a charge at or below the bound on both axes; the byte,
   family-four and structured programs run at the lowerer's minimum.

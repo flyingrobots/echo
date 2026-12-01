@@ -395,3 +395,88 @@ fn re_emitting_a_shared_atom_is_bounded_by_the_write_allowance() {
     assert_eq!(high, emitted * per_emission, "write bytes per emission");
     assert_eq!(run(high - 1).result, Err(EffectFrameError::BudgetExceeded));
 }
+
+/// The seven typed-failure, `attempt` and `require` packages, with the
+/// compiler's shared-read minimums that
+/// `effect_programs_are_admitted_at_exactly_the_compiler_minimum` in
+/// `echo-edict-provider-lowerer` pins: (steps, bytes).
+const FAILURE_PACKAGES: [(&str, &str, (u64, u64)); 7] = [
+    (
+        "typed-failure",
+        include_str!("../../fixtures/edict-effect-v2-admission/typed-executable-operation-package.hex"),
+        (140, 2_095),
+    ),
+    (
+        "payload-attempt",
+        include_str!("../../fixtures/edict-effect-v2-admission/payload-attempt-executable-operation-package.hex"),
+        (145, 2_291),
+    ),
+    (
+        "payload-require",
+        include_str!("../../fixtures/edict-effect-v2-admission/payload-require-executable-operation-package.hex"),
+        (131, 2_227),
+    ),
+    (
+        "payload-attempt-two",
+        include_str!("../../fixtures/edict-effect-v2-admission/payload-attempt-two-executable-operation-package.hex"),
+        (150, 2_493),
+    ),
+    (
+        "payload-require-empty",
+        include_str!("../../fixtures/edict-effect-v2-admission/payload-require-empty-executable-operation-package.hex"),
+        (126, 2_031),
+    ),
+    (
+        "payload-attempt-record",
+        include_str!("../../fixtures/edict-effect-v2-admission/payload-attempt-record-executable-operation-package.hex"),
+        (151, 2_621),
+    ),
+    (
+        "payload-require-record",
+        include_str!("../../fixtures/edict-effect-v2-admission/payload-require-record-executable-operation-package.hex"),
+        (137, 2_557),
+    ),
+];
+
+/// The shared input of the seven: `start..end` and one node write whose
+/// atom is the 64 bytes `NodeWrite` admits at most.
+fn range_input(start: u64, end: u64) -> Vec<u8> {
+    let int = |value: u64| V::Integer(i128::from(value));
+    encoded(&map([
+        ("anchor", V::Bytes(vec![0x40; 32])),
+        ("start", int(start)),
+        ("end", int(end)),
+        (
+            "node",
+            map([
+                ("warpId", V::Bytes(ROOT.warp_id.0.to_vec())),
+                ("nodeId", V::Bytes(vec![0x41; 32])),
+                ("nodeType", V::Bytes(NODE_TYPE.0.to_vec())),
+                ("atomType", V::Bytes(ATOM_TYPE.0.to_vec())),
+                ("atomBytes", V::Bytes(FACT.to_vec())),
+            ]),
+        ),
+    ]))
+}
+
+/// Each typed-failure, `attempt` and `require` package runs at exactly the
+/// compiler's minimum on both paths: an ordered range ensures the node, and
+/// an inverted one obstructs with `RangeInverted` before any mutation.
+#[test]
+fn the_failure_programs_run_within_the_compiler_minimum_on_both_paths() {
+    for (name, hex_text, minimum) in FAILURE_PACKAGES {
+        let package = package(hex_text);
+        let ordered = assert_runs_within(name, &package, minimum, &range_input(2, 9), &[]);
+        assert!(ordered.result.is_ok(), "{name}: {:?}", ordered.result);
+        assert_eq!(ordered.mutations.len(), 1, "{name}: the ensured node");
+        let inverted = assert_runs_within(name, &package, minimum, &range_input(9, 2), &[]);
+        assert!(
+            matches!(&inverted.result,
+                Err(EffectFrameError::AuthoredObstruction { reason_kind, .. })
+                    if reason_kind == "fx.RangeInverted"),
+            "{name}: {:?}",
+            inverted.result
+        );
+        assert!(inverted.mutations.is_empty(), "{name}: no mutation");
+    }
+}

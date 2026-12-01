@@ -482,3 +482,43 @@ fn recovery_reconstructs_the_pinned_preparation() {
         "reconstructed preparation differs from the pinned one: {line}"
     );
 }
+
+/// The direct seam's single commit of one prepared compare-and-set.
+fn render_direct_commit() -> String {
+    let cas = compare_and_set_installation();
+    let present = node("present");
+    let mut state = state_with(&[present]);
+    let invocation =
+        compare_and_set_invocation(&cas, &state, present, b"before", b"after", package_budget());
+    let EchoOperationPreparationV1::Prepared(prepared) = prepare(&cas, &invocation, &state, &state)
+    else {
+        panic!("fixture prepares");
+    };
+    let material = commit_prepared_to_state(&prepared, &mut state, GlobalTick::from_raw(1))
+        .expect("prepared consequence commits");
+    format!(
+        "direct: commit={} state_root={} tick_receipt={} patch={} receipt_bytes={}\n",
+        hex(&material.snapshot.hash),
+        hex(&material.snapshot.state_root),
+        hex(&material.tick_receipt.digest()),
+        hex(&material.patch.digest()),
+        hex(blake3::hash(
+            &material
+                .evidence
+                .receipt()
+                .to_canonical_bytes()
+                .expect("receipt encodes")
+        )
+        .as_bytes()),
+    )
+}
+
+const PINNED_DIRECT_COMMIT: &str = "direct: commit=f946fc6f5e5312087be0cd16d0827bd721e9384bd0bc092b1f3b1b368a1f528a state_root=98f36e538036c5590f1b05eba5eb01891a28edba7e1f785de31d2ef1e695bed7 tick_receipt=f161740135864431ff0945aef96cfb0a79e2e1d289642fcba2308dec5ba09d58 patch=308f1e277ef36544f2c00aaa4664661ba25590eed4f8f4d166f58f174ad5ac48 receipt_bytes=0adaafef9303cab9f94860033ab404e375bce89424956599fa716324ec69e445\n";
+
+/// Characterization (change detection): the direct seam's single-commit
+/// receipt is byte-identical to the one captured before settlement moved
+/// (flyingrobots/echo#1044).
+#[test]
+fn direct_seam_commit_is_unchanged() {
+    assert_eq!(render_direct_commit(), PINNED_DIRECT_COMMIT);
+}

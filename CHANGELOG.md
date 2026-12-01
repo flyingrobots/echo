@@ -20,7 +20,7 @@
   The compiler's emission at `75f78f51` on `design/ambyte-language` refuses
   an outside-domain build under a bounded-read configuration; the compiler
   that Echo CI and Jim pin (`7dbcbc23`) has no emission of the bound. The
-  replacement pins the compiler commit that omits the bound. Amends C006, C008 and C012; restates two sentences of the
+  compiler change that omits the bound and publishes a new contract pack (catalog `/v3` only, with the bound) merges as one pull request, whose merge commit Echo pins; Echo adopts that pack, #1029 and #1052 in one publication with one component promotion. Amends C006, C008 and C012; restates two sentences of the
   owner's amendment A1 without changing its decision. Documentation only;
   no code changes.
 - Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in

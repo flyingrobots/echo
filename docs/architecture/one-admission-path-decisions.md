@@ -440,6 +440,10 @@ Rejected: a declared exemption in the lowering configuration (a second hand-kept
 
     > 3\. **The interval is intentionally incomplete.** Between the first and second merges, a new compiler with the old provider does not build a bounded read whose configuration does not declare `graphReads`. _Amended by the owner on 2026-11-30 ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
 
+- C008, Table 51, verifier row, line 2111:
+
+    > | Verifier | The package alone: the target IR embedded in `program` (verifier `bounded_read.rs:287-304` already reads it) | Must recompute, and refuse unless both the embedded `semanticBound` and the top-level `semantic_bound` equal its result |
+
 - C008, Table 56 bound-field rows: lines 2381 to 2408 at `66307c28`, now one reference row per stage to Table 56e; their mapping to Table 56e's rows is recorded with flyingrobots/echo#1111.
 
 - C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and every acceptance boundary recomputes membership.

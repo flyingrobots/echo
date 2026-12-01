@@ -49,10 +49,10 @@ use warp_core::{
     echo_operation_package_id_v1, make_head_id, make_node_id, make_type_id, make_warp_id,
     AtomPayload, AttachmentValue, EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy,
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
-    EchoOperationBudgetV1, EchoOperationInvocation, EngineBuilder, GraphStore, InboxPolicy,
-    IngressTarget, InstalledEchoOperation, NodeKey, NodeRecord, PlaybackMode, SchedulerKind,
-    TrustedRuntimeHost, TrustedRuntimeWalConfig, WorldlineId, WorldlineRuntime, WorldlineState,
-    WriterHead, WriterHeadKey,
+    EchoOperationBudgetV1, EchoOperationInvocation, EchoOperationInvocationAdmissionPolicy,
+    EngineBuilder, GraphStore, InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey,
+    NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig,
+    WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
 };
 
 // ---------------------------------------------------------------------------
@@ -131,6 +131,7 @@ enum Step {
     EchoEnvelope,
     EchoSubmission,
     EchoTick,
+    EchoAdmission,
     EchoOutcome,
     EchoObservation,
     EchoReopen,
@@ -180,54 +181,55 @@ struct Frontier {
     task: &'static str,
 }
 
-/// The envelope refusal every Echo case reaches today, recorded at Echo
-/// `origin/main` 98323847: the invocation decoder does not know the kind.
-const ENVELOPE_REFUSAL: &str = "EchoOperationArtifactErrorV1 { kind: InvalidStructure, detail: \"unsupported invocation kind\", reason: None }";
+/// The public invocation admission refusal every Echo case reaches today,
+/// recorded at Echo `origin/main` 11128f3a: decoding (#1104) and tick
+/// dispatch (#1194) exist, but admission refuses the kind until #1081.
+const ADMISSION_REFUSAL: &str = "ExecutionUnavailable";
 
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
 const FRONTIERS: &[Frontier] = &[
     Frontier {
         part: "five_byte_success",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104 (decode); then #1055, #1046, #1047, #1053, #1054",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081 (public admission); then #1047's receipt with #1053, #1054",
     },
     Frontier {
         part: "empty_success",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1055, #1046, #1047, #1053, #1054",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1047's receipt with #1053, #1054",
     },
     Frontier {
         part: "missing_slot",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104 (decode); then #1055, #1046, #1065, #1053, #1054",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1065 (non-commit record), #1053, #1054",
     },
     Frontier {
         part: "wrong_type_atom",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1055, #1046, #1065, #1053, #1054",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1065, #1053, #1054",
     },
     Frontier {
         part: "wrong_type_non_atom",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1055, #1046, #1065, #1053, #1054",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1065, #1053, #1054",
     },
     Frontier {
         part: "too_large",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1055, #1046, #1065, #1053, #1054",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1065, #1053, #1054",
     },
     Frontier {
         part: "capability_violation",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1077 (grant), #1055, #1046, #1054",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; grant document #1135, capability check #1082, settlement #1087",
     },
     Frontier {
         part: "low_u_violation",
@@ -237,21 +239,21 @@ const FRONTIERS: &[Frontier] = &[
     },
     Frontier {
         part: "stale_basis_refused",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1047 (stale refusal through the tick)",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1047 (stale refusal through the tick)",
     },
     Frontier {
         part: "admits_at_b_equal_u",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1055, #1081",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1055 (U against B), #1081",
     },
     Frontier {
         part: "refuses_at_b_below_u",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1055, #1081",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1055 (SemanticBudgetExceeded), #1081",
     },
     Frontier {
         part: "u_agreement",
@@ -261,9 +263,9 @@ const FRONTIERS: &[Frontier] = &[
     },
     Frontier {
         part: "commit_and_reopen",
-        at: Step::EchoEnvelope,
-        error: ENVELOPE_REFUSAL,
-        task: "echo#1104; then #1055, #1046, #1047, #1048",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1047, #1048",
     },
 ];
 
@@ -764,11 +766,10 @@ fn echo_invocation(
         ("expected", Cbor::Bytes(input.expected.clone())),
     ]))
     .unwrap_or_else(|e| panic!("{e:?}"));
-    let grant = if input.capability {
-        "w9-grant"
-    } else {
-        "w9-grant-without-read"
-    };
+    // Main has no grant document (flyingrobots/echo#1193, #1135), so a grant
+    // without `ReadAtoms` cannot be expressed: the invocation names the one
+    // installed grant, and `input.capability` reaches only the oracle.
+    let grant = "w9-grant";
     encode_canonical_cbor_v1(&record([
         ("schema", text("echo.operation-invocation/v1")),
         ("kind", text("compiler-produced-bounded-read/v1")),
@@ -832,6 +833,15 @@ fn echo_drive(
         Step::EchoInstallation,
         echo.host.install_admitted_echo_operation_package(admitted),
     )?;
+    // The runtime owner's public invocation admission policy: the package's
+    // authority profile and the grant identity the invocation names.
+    echo.host.install_echo_operation_action_admission_policy_v1(
+        EchoOperationInvocationAdmissionPolicy::new(
+            profile_digest(AUTHORITY_PROFILE),
+            profile_digest("w9-grant"),
+            EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+        ),
+    );
     let invocation = echo_invocation(&echo, &installed, stored, input);
     let envelope = at(
         Step::EchoEnvelope,
@@ -848,6 +858,14 @@ fn echo_drive(
         .echo_operation_action_outcome_v1(&submission)
         .cloned()
     else {
+        // Public invocation admission: a typed pending posture when runtime
+        // admission cannot authorize the Action.
+        if let Some(kind) = echo
+            .host
+            .echo_operation_action_admission_obstruction_v1(&submission)
+        {
+            return Err(refused(Step::EchoAdmission)(&kind));
+        }
         // No Action outcome: record what the host says happened to the intent.
         let intent = echo.host.app().observe_intent_outcome(&submission);
         return Err(Stop {

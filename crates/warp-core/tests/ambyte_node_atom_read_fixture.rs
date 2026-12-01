@@ -1437,6 +1437,23 @@ mod counters {
         )
     }
 
+    /// The store of [`frontier`] with a `Descend` attachment, which is not
+    /// an atom, at node `first` in place of the atom.
+    fn non_atom_frontier() -> (WorldlineFrontier, NodeKey, NodeKey) {
+        let (frontier, stored, absent) = frontier(&[]);
+        let mut store = frontier.state().store(&stored.warp_id).unwrap().clone();
+        store.set_node_attachment(
+            stored.local_id,
+            Some(AttachmentValue::Descend(stored.warp_id)),
+        );
+        let state = WorldlineState::from_root_store(store, stored.local_id).unwrap();
+        (
+            WorldlineFrontier::new(WorldlineId::from_bytes([7; 32]), state),
+            stored,
+            absent,
+        )
+    }
+
     /// One row's run: the stored payload, the node read, the read type and the
     /// input's expected value.
     struct Case {
@@ -1637,6 +1654,12 @@ mod counters {
     /// empty or holding the address.
     struct Failure {
         outcome: &'static str,
+        /// The exact end of the run: `None` for an address outside the
+        /// aperture, otherwise the authored coordinate and the cause.
+        end: Option<(&'static str, ReadObstruction)>,
+        /// Whether the stored node's attachment is an atom; otherwise it is
+        /// a `Descend` attachment, which is not an atom.
+        atom: bool,
         payload: usize,
         node: &'static str,
         read_type: &'static str,
@@ -1647,7 +1670,11 @@ mod counters {
     impl Failure {
         fn run(&self, limits: ReadLimits) -> Result<ReadResult, ReadError> {
             let payload = vec![b'a'; self.payload];
-            let (frontier, stored, absent) = frontier(&payload);
+            let (frontier, stored, absent) = if self.atom {
+                frontier(&payload)
+            } else {
+                non_atom_frontier()
+            };
             let key = if self.node == "absent" {
                 absent
             } else {
@@ -1701,92 +1728,158 @@ mod counters {
     fn failures_stop_where_table_31h_says() {
         let m = usize::try_from(super::declared_maximum()).unwrap();
         let lookup = "Missing, not an atom, wrong type, or longer than `M`";
+        let (missing, malformed, guard) = (
+            "text.FactMissing",
+            "text.FactMalformed",
+            "text.BasisNotCanonical",
+        );
+        let case = |outcome, end, atom, payload, node, read_type, expected, in_aperture| Failure {
+            outcome,
+            end,
+            atom,
+            payload,
+            node,
+            read_type,
+            expected,
+            in_aperture,
+        };
         let cases = [
-            Failure {
-                outcome: "Address outside the aperture",
-                payload: 5,
-                node: "stored",
-                read_type: "document",
-                expected: 5,
-                in_aperture: false,
-            },
-            Failure {
-                outcome: lookup,
-                payload: 5,
-                node: "absent",
-                read_type: "document",
-                expected: m,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: lookup,
-                payload: 5,
-                node: "stored",
-                read_type: "other",
-                expected: 3,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: lookup,
-                payload: m + 1,
-                node: "stored",
-                read_type: "document",
-                expected: 0,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: "Guard false",
-                payload: 5,
-                node: "stored",
-                read_type: "document",
-                expected: 2,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: "Guard false",
-                payload: 5,
-                node: "stored",
-                read_type: "document",
-                expected: 8,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: "Guard false",
-                payload: m,
-                node: "stored",
-                read_type: "document",
-                expected: 0,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: "Guard false",
-                payload: 0,
-                node: "stored",
-                read_type: "document",
-                expected: m,
-                in_aperture: true,
-            },
+            case(
+                "Address outside the aperture",
+                None,
+                true,
+                5,
+                "stored",
+                "document",
+                5,
+                false,
+            ),
+            case(
+                lookup,
+                Some((missing, ReadObstruction::Missing)),
+                true,
+                5,
+                "absent",
+                "document",
+                m,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::AtomRequired)),
+                false,
+                0,
+                "stored",
+                "document",
+                4,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::TypeMismatch)),
+                true,
+                5,
+                "stored",
+                "other",
+                3,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::AtomTooLarge)),
+                true,
+                m + 1,
+                "stored",
+                "document",
+                0,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                5,
+                "stored",
+                "document",
+                2,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                5,
+                "stored",
+                "document",
+                8,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                m,
+                "stored",
+                "document",
+                0,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                0,
+                "stored",
+                "document",
+                m,
+                true,
+            ),
         ];
         let limits = limits(&manifest());
         for case in &cases {
-            let ended = case.run(limits);
-            let expected_end = match case.outcome {
-                "Address outside the aperture" => {
-                    matches!(ended, Err(ReadError::OutsideAperture(_)))
+            let label = format!(
+                "{} (end {:?}, n = {}, e = {})",
+                case.outcome, case.end, case.payload, case.expected
+            );
+            let ends_as_published = |ended: &Result<ReadResult, ReadError>| match case.end {
+                None => matches!(ended, Err(ReadError::OutsideAperture(_))),
+                Some((coordinate, cause)) => {
+                    *ended
+                        == Err(ReadError::Obstructed {
+                            coordinate: coordinate.to_owned(),
+                            cause,
+                        })
                 }
-                "Guard false" => matches!(
-                    ended,
-                    Err(ReadError::Obstructed {
-                        cause: ReadObstruction::Guard,
-                        ..
-                    })
-                ),
-                _ => matches!(ended, Err(ReadError::Obstructed { .. })),
             };
+            let ended = case.run(limits);
+            assert!(ends_as_published(&ended), "{label}: {ended:?}");
+            let published = super::stop(case.outcome);
+            // Reads: a read-count ceiling equal to the published count still
+            // reaches the end; one below it stops at the read attempt.
+            let mut reads = limits;
+            reads.max_reads = published.reads;
             assert!(
-                expected_end,
-                "{} (n = {}, e = {}): {ended:?}",
-                case.outcome, case.payload, case.expected
+                ends_as_published(&case.run(reads)),
+                "{label}: reads at the published count"
+            );
+            if published.reads > 0 {
+                reads.max_reads = published.reads - 1;
+                assert_eq!(
+                    case.run(reads),
+                    Err(ReadError::ReadCountExceeded),
+                    "{label}: one read below the published count"
+                );
+            }
+            // Read bytes: the least read-byte ceiling that reaches the end.
+            let read_bytes = least(limits.max_read_bytes, |max_read_bytes| {
+                let mut limited = limits;
+                limited.max_read_bytes = max_read_bytes;
+                case.run(limited) != Err(ReadError::ReadBytesExceeded)
+            });
+            assert_eq!(
+                read_bytes,
+                published.read_bytes_per_n * case.delivered(),
+                "{label}: read bytes"
             );
             let steps = least(limits.evaluation.max_steps, |max_steps| {
                 let mut limited = limits;
@@ -1801,48 +1894,37 @@ mod counters {
                         EvaluationError::AllocationBudgetExceeded,
                     ))
             });
-            let published = super::stop(case.outcome);
             assert_eq!(
                 [steps, allocated],
                 [
                     published.steps,
                     published.allocated(case.delivered(), case.expected as u64)
                 ],
-                "{} (n = {}, e = {})",
-                case.outcome,
-                case.payload,
-                case.expected
+                "{label}: steps and allocation"
             );
         }
     }
 
-    /// flyingrobots/echo#1080: successes at payload lengths drawn from
-    /// `0 ..= M` reach Table 31h's success row within `R`. Pinned seed and no
-    /// persistence file, as `bounded_read_installation_tests.rs` does; edit
-    /// `SEED` to exercise another corpus.
+    /// flyingrobots/echo#1080: successes at 24 payload lengths drawn from
+    /// `0 ..= M` reach Table 31h's success row within `R`. The lengths come
+    /// from a fixed SplitMix64 stream, so every run checks the same lengths
+    /// and nothing reads the environment; edit `SEED` to check others.
     #[test]
     fn r_bound_holds_over_payload_lengths() {
-        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
-        const SEED: [u8; 32] = [0x80; 32];
-        let config = Config {
-            cases: 24,
-            failure_persistence: None,
-            fork: false,
-            timeout: 0,
-            ..Config::default()
-        };
-        let mut runner =
-            TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &SEED));
+        const SEED: u64 = 0x8080_8080_8080_8080;
         let m = super::declared_maximum();
         let requirement = published_requirement();
-        runner
-            .run(&(0..=m), |n| {
-                let measured = counters(&retained_success(usize::try_from(n).unwrap()));
-                proptest::prop_assert_eq!(measured, published_success(n), "n = {}", n);
-                proptest::prop_assert!(within(measured, requirement), "R at n = {}", n);
-                Ok(())
-            })
-            .unwrap();
+        let mut state = SEED;
+        for _ in 0..24 {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut mixed = state;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            let n = (mixed ^ (mixed >> 31)) % (m + 1);
+            let measured = counters(&retained_success(usize::try_from(n).unwrap()));
+            assert_eq!(measured, published_success(n), "n = {n}");
+            assert!(within(measured, requirement), "R at n = {n}");
+        }
     }
 
     #[test]

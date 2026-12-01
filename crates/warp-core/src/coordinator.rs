@@ -5869,7 +5869,7 @@ impl SchedulerCoordinator {
                             || frontier.state().state_root(),
                             EchoOperationFrontierBasisV1::state_root,
                         );
-                        crate::echo_operation::commit_scheduler_action_batch_to_state_v1(
+                        crate::echo_operation::settlement::settle_action_batch_v1(
                             candidates,
                             *key,
                             frontier.state_mut(),

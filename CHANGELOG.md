@@ -651,6 +651,17 @@
 
 ### Changed
 
+- One settlement function is the only commit authority for executable-operation
+  Action batches (#1044, gate G2). The settlement module owns module-private
+  commit authorizations; `settle_action_batch_v1` alone authorizes Action
+  batches, and the scheduler and recovery call it. The hidden direct seam
+  `commit_prepared_echo_operation_v1` separately authorizes its single commit
+  until gate G6 removes it, and a unit-test adapter mints in test builds only.
+  Two distinct authorizations, `BatchCommitAuthorization` and
+  `DirectSeamCommitAuthorization`, each accepted only by its own commit, live
+  in the leaf module `settlement/authority.rs`, which, with the direct seam's
+  leaf module, a test pins whole. Receipts and
+  outcomes are unchanged.
 - Fixed operations run behind one common evaluator (#1043, gate G2 of
   `docs/architecture/one-admission-path.md`). Preparation dispatches
   compare-and-set and create-if-absent through the crate-private

@@ -123,9 +123,9 @@ route's fixed 64 KiB output ceiling.
 
 The `wasm32` guest adapter vendors Edict's exact frozen
 `edict:target-provider/verifier@1.0.0` WIT world and performs only exhaustive
-transport-to-model conversion. Its reproducibly built 873,022-byte checked
+transport-to-model conversion. Its reproducibly built 871,923-byte checked
 component has SHA-256
-`583f7bce4a1f722156ec05036853856764a37d6976e82703ffeb38e5e4927e22`.
+`25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8`.
 Component identity and admitted host replay remain separate propositions: the
 pinned Edict host preflights the request artifacts and declared output schema,
 invokes the checked component, then admits and manifests each returned accepted
@@ -146,15 +146,12 @@ checks the complete reviewed semantic crossing. Raw byte identities remain a
 separate pinned proposition, and workspace validation must still prove these
 package-local copies equal the CDDL-admitted checked corpus.
 
-For a compiler-produced bounded read inside the bound's domain, an accepted
-result also carries one Info diagnostic, `echo.verifier.bounded-read-bound`,
-whose message `tariff=<tariff> units=<units>` names the bound `U` the verifier
-recomputed and found equal to both carried fields. The report's bytes do not
-change (its schema is closed and shared). The diagnostic is advisory: it is
-emitted only when the response with it fits both the request's diagnostic
-count and response-byte limits, so an acceptance never becomes a refusal for
-want of room for it. A graph read, or
-a program outside the domain that carries no bound, accepts with no diagnostic.
+`verify_reporting_bound` is the crate's one verification path: `verify` is it
+without the second value. For an accepted bounded read inside the bound's
+domain it also returns the bound `U` it recomputed (tariff and units) and
+compared with both carried fields, and `None` otherwise. The component
+protocol, the report and the response carry no such value: any provider
+diagnostic, even an Info one, is a rejection to the public compiler.
 
 A verifier report's proposition is deliberately narrow: the fixed verifier
 accepted or rejected the exact Target IR reference named by that report. The

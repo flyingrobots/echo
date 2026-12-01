@@ -323,12 +323,10 @@ fn assert_rejected(request: verifier::VerificationRequestV1) {
 
 #[test]
 fn independent_verifier_accepts_single_and_pair_and_binds_exact_report_subjects() {
-    // Only the single read lies inside the bound's domain, so only its
-    // accepted result names a recomputed bound.
-    for (source, bound_diagnostics) in [(fixture(), 1), (pair(), 0)] {
+    for source in [fixture(), pair()] {
         let request = request(source);
         let response = verifier::verify(request.clone()).expect("independent read verification");
-        assert_eq!(response.diagnostics.len(), bound_diagnostics);
+        assert!(response.diagnostics.is_empty());
         let report = decode(&response.outputs[0].artifact.bytes).expect("report");
         assert_eq!(
             field(&report, "outcome"),
@@ -463,45 +461,6 @@ fn report_respects_host_output_budget() {
     assert!(verifier::verify(request).is_err());
 }
 
-/// The advisory bound diagnostic never turns an acceptance into a refusal:
-/// with no diagnostic allowed, or a byte budget sized exactly for the response
-/// without it, an in-domain read is still accepted, with no diagnostic.
-#[test]
-fn advisory_bound_never_turns_an_acceptance_into_a_refusal() {
-    let baseline = request(fixture());
-    let with_bound = verifier::verify(baseline.clone()).expect("baseline report");
-    assert_eq!(with_bound.diagnostics.len(), 1, "the advisory fits");
-    let advisory_bytes = with_bound
-        .diagnostics
-        .iter()
-        .map(|d| d.code.len() + d.message.len())
-        .sum::<usize>() as u64;
-    let total: u64 = with_bound
-        .outputs
-        .iter()
-        .map(|o| (o.role.len() + o.artifact.domain.len() + o.artifact.bytes.len()) as u64)
-        .sum::<u64>()
-        + advisory_bytes;
-    let accepted = |request: verifier::VerificationRequestV1| {
-        let response = verifier::verify(request).expect("still accepted");
-        let report = decode(&response.outputs[0].artifact.bytes).expect("report");
-        assert_eq!(
-            field(&report, "outcome"),
-            &Value::Text("accepted".to_owned())
-        );
-        response.diagnostics.len()
-    };
-    let mut no_diagnostics = baseline.clone();
-    no_diagnostics.limits.max_diagnostic_count = 0;
-    assert_eq!(accepted(no_diagnostics), 0);
-    let mut old_budget = baseline.clone();
-    old_budget.limits.max_total_response_bytes = total - advisory_bytes;
-    assert_eq!(accepted(old_budget), 0);
-    let mut exact = baseline;
-    exact.limits.max_total_response_bytes = total;
-    assert_eq!(accepted(exact), 1, "the advisory fits both limits");
-}
-
 #[test]
 fn exact_response_ceiling_counts_roles_domains_and_rejection_diagnostics() {
     let accepted = request(fixture());
@@ -519,19 +478,11 @@ fn exact_response_ceiling_counts_roles_domains_and_rejection_diagnostics() {
             .map(|output| {
                 output.role.len() + output.artifact.domain.len() + output.artifact.bytes.len()
             })
-            .chain(
-                response
-                    .diagnostics
-                    .iter()
-                    // The advisory bound is dropped, not refused, when it does
-                    // not fit: the ceiling counts the required response only.
-                    .filter(|diagnostic| diagnostic.code != "echo.verifier.bounded-read-bound")
-                    .map(|diagnostic| {
-                        diagnostic.code.len()
-                            + diagnostic.message.len()
-                            + diagnostic.repair.as_ref().map_or(0, String::len)
-                    }),
-            )
+            .chain(response.diagnostics.iter().map(|diagnostic| {
+                diagnostic.code.len()
+                    + diagnostic.message.len()
+                    + diagnostic.repair.as_ref().map_or(0, String::len)
+            }))
             .sum();
         request.limits.max_total_response_bytes = total as u64;
         assert!(verifier::verify(request.clone()).is_ok());

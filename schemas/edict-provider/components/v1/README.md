@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 873,022 bytes
+`wit-component` version recorded above. Its checked component is 871,923 bytes
 with SHA-256
-`583f7bce4a1f722156ec05036853856764a37d6976e82703ffeb38e5e4927e22`.
+`25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -58,16 +58,15 @@ clean-tree checks with the component evidence.
 
 The current component pair implements the bounded read's bound `U` by
 domain (flyingrobots/echo#1052, rulings C008 and C015) and links
-`echo-edict-semantic-bound`; the verifier also names the bound it recomputed in
-an accepted result (flyingrobots/echo#1056, W9 evidence). It was built from
-source commit `fd823b3abca2de62c9a7312330345acceb096cfd` by the two G4
-candidate jobs of
-[det-gates run 46755580083](https://github.com/flyingrobots/echo/actions/runs/46755580083);
-both candidates were byte-identical for each component: lowerer
+`echo-edict-semantic-bound`. It was built from source commit
+`d4c009b96dceaee1cbdc70b4938d913740253597` by the two G4 candidate jobs of
+[det-gates run 46628295172](https://github.com/flyingrobots/echo/actions/runs/46628295172);
+both candidates were byte-identical for each component and equal the
+candidate digests that CI run 46628295291 printed: lowerer
 `53994814def677ae3fb0616f57662c076f0035fe7c383208b1f9f2c637120b01`
-(824,880 bytes, unchanged), verifier
-`583f7bce4a1f722156ec05036853856764a37d6976e82703ffeb38e5e4927e22`
-(873,022 bytes).
+(824,880 bytes), verifier
+`25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8`
+(871,923 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

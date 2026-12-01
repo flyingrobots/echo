@@ -100,18 +100,6 @@ fn assert_accepted(request: verifier::VerificationRequestV1) {
     assert_eq!(outcome(request), ("accepted".to_owned(), Vec::new()));
 }
 
-/// Accepted inside the domain: the one Info diagnostic names the recomputed
-/// bound.
-fn assert_accepted_with_bound(request: verifier::VerificationRequestV1) {
-    assert_eq!(
-        outcome(request),
-        (
-            "accepted".to_owned(),
-            vec!["echo.verifier.bounded-read-bound".to_owned()]
-        )
-    );
-}
-
 fn assert_relation_rejected(request: verifier::VerificationRequestV1) {
     assert_eq!(
         outcome(request),
@@ -128,24 +116,37 @@ fn row_1_inside_with_both_fields_equal_is_accepted() {
     let request = request(fixture());
     let package = decode(&request.semantic_inputs[6].artifact.artifact.bytes).expect("package");
     assert_eq!(field(&package, "semantic_bound"), &supported(RETAINED_U));
-    assert_accepted_with_bound(request);
+    assert_accepted(request);
 }
 
-/// The accepted result's public diagnostics carry the verifier's own
-/// recomputed `U` (C008 Table 54), tagged with its tariff, so a caller reads
-/// the number the verifier computed rather than inferring it from a verdict.
+/// `verify_reporting_bound` is the one verification path: it returns the
+/// bound `verify` recomputed (C008 Table 54) next to the same result, and none
+/// for a read outside the bound's domain.
 #[test]
-fn accepted_result_carries_the_recomputed_bound() {
-    let response = verifier::verify(request(fixture())).expect("a verifier report");
+fn reporting_bound_is_the_bound_verify_recomputed() {
+    let inside = request(fixture());
+    let (result, bound) = verifier::verify_reporting_bound(inside.clone());
+    assert_eq!(result, verifier::verify(inside));
     assert_eq!(
-        response.diagnostics,
-        vec![verifier::Diagnostic {
-            code: "echo.verifier.bounded-read-bound".to_owned(),
-            severity: verifier::DiagnosticSeverity::Info,
-            message: format!("tariff=ambyte-tariff/2 units={RETAINED_U}"),
-            repair: None,
-        }]
+        bound,
+        Some(verifier::RecomputedBoundV1 {
+            tariff: "ambyte-tariff/2",
+            units: u64::try_from(RETAINED_U).expect("U fits"),
+        })
     );
+    let (result, bound) = verifier::verify_reporting_bound(request(pair()));
+    assert!(result.is_ok());
+    assert_eq!(bound, None, "outside the domain no bound is compared");
+    let (result, bound) = verifier::verify_reporting_bound(inside_wrong());
+    assert!(result.is_err());
+    assert_eq!(bound, None, "a refused package reports no bound");
+}
+
+fn inside_wrong() -> verifier::VerificationRequestV1 {
+    inside(
+        Some(supported(RETAINED_U - 1)),
+        Some(supported(RETAINED_U - 1)),
+    )
 }
 
 /// Row 2: inside without either field (step 7).
@@ -454,7 +455,7 @@ fn row_17_and_18_read_maximum_out_of_range_is_rejected() {
 fn row_17_control_in_range_maximum_is_accepted() {
     let mut verification = request(fixture());
     rebind_core(&mut verification, "jedit.text@1.FactBytes", 1_048_576);
-    assert_accepted_with_bound(verification);
+    assert_accepted(verification);
 }
 
 /// A malformed top-level field on a graph read is the unexpected refusal, not

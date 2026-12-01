@@ -7,6 +7,14 @@
 
 ### Added
 
+- The verifier crate's native API returns the bound it recomputed.
+  `verify_reporting_bound` is the one verification path (`verify` is it
+  without the second value) and returns, with the same result, the bound `U`
+  that an accepted bounded read inside the domain was compared on. W9's
+  `u_agreement` asserts it equals the specified `U`, so the verifier's number
+  is read from the verifier and not inferred from accept at `U` and refuse at
+  `U - 1`. The component protocol is unchanged: no diagnostic is added (the
+  public compiler treats any verifier diagnostic as a rejection).
 - W9 evidence that rested on an inference or an internal-only test now
   asserts through the public API (#1056). A stale read that would stop at the
   aperture if evaluated is published as `RefusedStale`, with no observation,
@@ -19,14 +27,6 @@
   observation and no commit. The oracle does not model the aperture stop
   (C007: a host obstruction, not an observation), so nothing is compared with
   it. Test only.
-- The bounded-read verifier names the bound it recomputed. An accepted result
-  inside the bound's domain carries one Info diagnostic,
-  `echo.verifier.bounded-read-bound` (`tariff=<tariff> units=<units>`), so a
-  caller reads the verifier's own `U` rather than inferring it from a verdict;
-  the report's bytes are unchanged. W9's `u_agreement` asserts it equals the
-  specified `U`. The verifier component is re-promoted (873,022 bytes, SHA-256
-  `583f7bce...`) from the byte-equal G4 candidates of det-gates run
-  46755580083; the lowerer is unchanged.
 - The Ambyte witness W9 package (#1056), `tests/ambyte-w9-conformance`,
   outside the workspace, with its CI job `ambyte-w9-conformance`
   (`scripts/verify-ambyte-w9-conformance.sh`). It gives the retained

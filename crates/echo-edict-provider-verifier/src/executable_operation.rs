@@ -211,6 +211,7 @@ pub(super) fn is_requested(request: &VerificationRequestV1) -> bool {
 
 pub(super) fn verify(
     request: &VerificationRequestV1,
+    recomputed: &mut Option<echo_edict_semantic_bound::SemanticBound>,
 ) -> Result<VerificationSuccessV1, ProviderRefusalV1> {
     let profile = validate_target_profile(&request.target_profile)?;
     validate_requested_output(request)?;
@@ -252,7 +253,7 @@ pub(super) fn verify(
     }
 
     if bounded_read::selected(&configuration) {
-        return bounded_read::verify(request, &closure);
+        return bounded_read::verify(request, &closure, recomputed);
     }
 
     if is_pure_configuration(&configuration) {

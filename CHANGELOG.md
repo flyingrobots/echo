@@ -547,10 +547,12 @@
   compare-and-set and create-if-absent through the crate-private
   `AdmittedEvaluator` trait, whose verdict (`Complete` with a tagged legacy
   result, `Obstructed` or `Violated`) is the class ruling C007 assigns each
-  cause. Outcomes, receipts, identities and their order are unchanged: every
+  cause (P2 and P6, which C007 leaves unclassed, take `Violated` as a defensive
+  fallback). Outcomes, receipts, identities and their order are unchanged: every
   verdict that prepares nothing settles as the same terminal obstruction.
   New characterization tests pin the preparation identities, a mixed batch's
-  Tick receipt and per-Action receipt bytes, and recovery's reconstruction.
+  Tick receipt and per-Action receipt bytes, and recovery's reconstruction; a
+  new test composes 64 create-if-absent Actions into 128 operations in one Tick.
 - Committing a tick builds its patch differently, with identical results.
   The patch digest's small fields are staged in batches of up to 16 KiB and
   large payloads go to the hasher directly, instead of every field going to

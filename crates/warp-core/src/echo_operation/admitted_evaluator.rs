@@ -37,6 +37,10 @@ pub(crate) trait AdmittedEvaluator {
 }
 
 /// The outcome of one evaluation, by the class of its cause (C007, Table 33).
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a completed verdict is moved once into the boxed prepared record"
+)]
 pub(crate) enum EvaluationVerdict {
     /// Class L: the admitted program, run on the frozen parent, defined this
     /// result.
@@ -62,8 +66,12 @@ pub(crate) enum ProgramResult {
 
 /// A fixed operation's tagged result: a prepared consequence, or one of its
 /// own refusals (C007 M3), which has no Ambyte analogue.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "moved once into the boxed prepared record; boxing here would add an allocation"
+)]
 pub(crate) enum LegacyEvaluation {
-    Prepared(Box<FixedPreparation>),
+    Prepared(FixedPreparation),
     Refused(FixedOperationCause),
 }
 
@@ -190,9 +198,13 @@ impl FixedOperationCause {
             | Self::ObservationUnavailable
             | Self::BudgetExhausted
             | Self::ObservedWarpMissing => OutcomeClass::Host,
-            // P2 and P6 have no class in Table 39 ("None"): package decoding
-            // bounds both, so reaching either breaks an admission guarantee,
-            // which is class V's definition.
+            // P2 and P6 have no class in Table 39 ("None"): they decide no
+            // Action on the surveyed path, because package decoding bounds the
+            // output to 64 KiB and `usize` lengths fit in `u64` on supported
+            // targets. `Invariant` is this implementation's defensive fallback
+            // for a broken invariant, not a class C007 assigns; it has no
+            // observable effect today, since every unsuccessful verdict
+            // settles as its old obstruction kind.
             Self::ProgramInvocationKindMismatch
             | Self::MissingAnchor
             | Self::AncestorWarpMissing
@@ -228,9 +240,7 @@ impl EvaluationVerdict {
     /// The obstruction cause a verdict that prepares nothing settles as, or
     /// the prepared consequence. Every class still settles as today's
     /// terminal obstruction.
-    pub(crate) fn into_fixed_preparation(
-        self,
-    ) -> Result<Box<FixedPreparation>, FixedOperationCause> {
+    pub(crate) fn into_fixed_preparation(self) -> Result<FixedPreparation, FixedOperationCause> {
         match self {
             Self::Complete(CompletedEvaluation {
                 result: ProgramResult::Legacy(LegacyEvaluation::Prepared(prepared)),
@@ -340,8 +350,6 @@ impl AdmittedEvaluator for CompareAndSetEvaluator<'_> {
         admitted: &AdmittedEchoOperationInvocation,
         parent: &FrozenParent<'_>,
     ) -> Result<EvaluationVerdict, InfrastructureFault> {
-        #[cfg(test)]
-        dispatch_count::record(0);
         let EchoOperationInvocationKind::AnchoredNodeAttachmentCompareAndSet {
             expected_value_digest,
         } = admitted.invocation.kind
@@ -361,8 +369,6 @@ impl AdmittedEvaluator for CreateIfAbsentEvaluator<'_> {
         admitted: &AdmittedEchoOperationInvocation,
         parent: &FrozenParent<'_>,
     ) -> Result<EvaluationVerdict, InfrastructureFault> {
-        #[cfg(test)]
-        dispatch_count::record(1);
         let EchoOperationInvocationKind::AnchoredNodeAttachmentCreateIfAbsent =
             admitted.invocation.kind
         else {
@@ -398,7 +404,7 @@ fn prepare_anchored(
     mode: AnchoredNodeOperationModeV1,
     admitted: &AdmittedEchoOperationInvocation,
     parent: &FrozenParent<'_>,
-) -> Result<Box<FixedPreparation>, FixedOperationCause> {
+) -> Result<FixedPreparation, FixedOperationCause> {
     use FixedOperationCause as Cause;
     let AnchoredProgram {
         installed,
@@ -601,7 +607,7 @@ fn prepare_anchored(
             .map(EchoOperationApplicationResultV1::identity),
     );
     let preparation_id = preparation_id(private_evaluation_id, patch.digest(), result_id);
-    Ok(Box::new(FixedPreparation {
+    Ok(FixedPreparation {
         scope: node,
         declared_footprint,
         actual_footprint,
@@ -613,38 +619,7 @@ fn prepare_anchored(
         result_id,
         private_evaluation_id,
         preparation_id,
-    }))
-}
-
-#[cfg(test)]
-pub(crate) mod dispatch_count {
-    use std::cell::Cell;
-
-    thread_local! {
-        static EVALUATIONS: Cell<[u32; 2]> = const { Cell::new([0; 2]) };
-    }
-
-    /// Counts one evaluation of a fixed kind: 0 is compare-and-set, 1 is
-    /// create-if-absent.
-    pub(crate) fn record(kind: usize) {
-        EVALUATIONS.with(|count| {
-            let mut counts = count.get();
-            if let Some(slot) = counts.get_mut(kind) {
-                *slot += 1;
-            }
-            count.set(counts);
-        });
-    }
-
-    /// Evaluations of each fixed kind on this thread: compare-and-set, then
-    /// create-if-absent.
-    pub(crate) fn read() -> [u32; 2] {
-        EVALUATIONS.with(Cell::get)
-    }
-
-    pub(crate) fn reset() {
-        EVALUATIONS.with(|count| count.set([0; 2]));
-    }
+    })
 }
 
 #[cfg(test)]

@@ -483,6 +483,104 @@ fn recovery_reconstructs_the_pinned_preparation() {
     );
 }
 
+/// 64 independent create-if-absent preparations, one per node, ready for one
+/// batch. The count is the literal fixture size, not the candidate limit.
+fn sixty_four_creates(
+    create: &InstalledEchoOperation,
+    state: &WorldlineState,
+) -> Vec<SchedulerEchoOperationCandidateV1> {
+    (0_u8..64)
+        .map(|ordinal| {
+            let target = node(&format!("composed-{ordinal}"));
+            let invocation = create_invocation(create, state, target, b"created", package_budget());
+            SchedulerEchoOperationCandidateV1 {
+                submission_id: [ordinal; 32],
+                ingress_id: [ordinal; 32],
+                scope: target,
+                rule_id: create.installed_operation_id().as_hash(),
+                preparation: prepare(create, &invocation, state, state),
+            }
+        })
+        .collect()
+}
+
+fn settle_batch(
+    candidates: Vec<SchedulerEchoOperationCandidateV1>,
+    state: &mut WorldlineState,
+) -> EchoOperationActionBatchCommitMaterialV1 {
+    let state_root_before = state.state_root();
+    settlement::settle_action_batch_v1(
+        candidates,
+        writer_head(),
+        state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+    )
+    .expect("the batch commits")
+}
+
+fn committed_count(material: &EchoOperationActionBatchCommitMaterialV1) -> usize {
+    material
+        .outcomes
+        .iter()
+        .filter(|(_, outcome)| matches!(outcome, EchoOperationActionOutcomeV1::Committed(_)))
+        .count()
+}
+
+/// 64 independent create-if-absent Actions, each writing a node and its
+/// attachment, settle in one Tick as 128 composed operations. Oracle: the
+/// specified candidate limit (64) and the create-if-absent patch shape (two
+/// writes), as literals. 129 is unreachable through the scheduler: a batch
+/// holds at most 64 candidates and a fixed operation writes at most two.
+#[test]
+fn sixty_four_creates_compose_one_hundred_twenty_eight_operations() {
+    let create = create_installation();
+    let mut state = state_with(&[]);
+    let candidates = sixty_four_creates(&create, &state);
+    let material = settle_batch(candidates, &mut state);
+    assert_eq!(committed_count(&material), 64);
+    assert_eq!(material.patch.ops().len(), 128);
+}
+
+/// The defensive operation limit: a synthetic preparation whose patch has
+/// three operations, last of 64, would make 129; it is obstructed with
+/// `BudgetExceeded` and the Tick composes the other 126.
+#[test]
+fn operation_one_hundred_twenty_nine_is_refused() {
+    let create = create_installation();
+    let mut state = state_with(&[]);
+    let mut candidates = sixty_four_creates(&create, &state);
+    let last = candidates.last_mut().expect("64 candidates");
+    let EchoOperationPreparationV1::Prepared(prepared) = &mut last.preparation else {
+        panic!("the fixture prepares");
+    };
+    let mut ops = prepared.patch.ops().to_vec();
+    ops.push(WarpOp::UpsertNode {
+        node: node("synthetic-third-operation"),
+        record: NodeRecord {
+            ty: crate::make_type_id(NODE_TYPE),
+        },
+    });
+    prepared.patch = WarpTickPatchV1::new(
+        prepared.patch.policy_id(),
+        prepared.patch.rule_pack_id(),
+        TickCommitStatus::Committed,
+        prepared.patch.in_slots().to_vec(),
+        prepared.patch.out_slots().to_vec(),
+        ops,
+    );
+    let material = settle_batch(candidates, &mut state);
+    assert_eq!(committed_count(&material), 63);
+    assert_eq!(material.patch.ops().len(), 126);
+    assert!(matches!(
+        material.outcomes.last(),
+        Some((_, EchoOperationActionOutcomeV1::Obstructed(obstruction)))
+            if obstruction.kind() == EchoOperationObstructionKindV1::BudgetExceeded
+    ));
+}
+
 /// The direct seam's single commit of one prepared compare-and-set.
 fn render_direct_commit() -> String {
     let cas = compare_and_set_installation();
@@ -522,51 +620,4 @@ const PINNED_DIRECT_COMMIT: &str = "direct: commit=f946fc6f5e5312087be0cd16d0827
 #[test]
 fn direct_seam_commit_is_unchanged() {
     assert_eq!(render_direct_commit(), PINNED_DIRECT_COMMIT);
-}
-
-/// The scheduler's composition reaches its operation limit exactly: 64
-/// independent create-if-absent Actions, the candidate limit, each writing a
-/// node and its attachment, settle in one Tick as 128 composed operations.
-/// Oracle: `ACTION_BATCH_CANDIDATE_LIMIT_V1` (64) times the two operations of
-/// a create-if-absent patch. 129 is unreachable through the scheduler: a
-/// batch holds at most 64 candidates and a fixed operation writes at most two
-/// operations (C007, "Precedence").
-#[test]
-fn sixty_four_creates_compose_one_hundred_twenty_eight_operations() {
-    let create = create_installation();
-    let mut state = state_with(&[]);
-    let candidates = (0..ACTION_BATCH_CANDIDATE_LIMIT_V1)
-        .map(|ordinal| {
-            let target = node(&format!("composed-{ordinal}"));
-            let invocation =
-                create_invocation(&create, &state, target, b"created", package_budget());
-            let ordinal = u8::try_from(ordinal).expect("64 candidates");
-            SchedulerEchoOperationCandidateV1 {
-                submission_id: [ordinal; 32],
-                ingress_id: [ordinal; 32],
-                scope: target,
-                rule_id: create.installed_operation_id().as_hash(),
-                preparation: prepare(&create, &invocation, &state, &state),
-            }
-        })
-        .collect();
-    let state_root_before = state.state_root();
-    let material = settlement::settle_action_batch_v1(
-        candidates,
-        writer_head(),
-        &mut state,
-        &mut crate::tick_patch::StateJournal::default(),
-        state_root_before,
-        GlobalTick::from_raw(1),
-        crate::POLICY_ID_NO_POLICY_V0,
-    )
-    .expect("the batch commits");
-    assert_eq!(
-        material.patch.ops().len(),
-        2 * ACTION_BATCH_CANDIDATE_LIMIT_V1
-    );
-    assert!(material
-        .outcomes
-        .iter()
-        .all(|(_, outcome)| matches!(outcome, EchoOperationActionOutcomeV1::Committed(_))));
 }

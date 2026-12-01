@@ -5852,7 +5852,9 @@ pub(crate) fn prepare_operation_through_v1(
             );
             &create_if_absent
         }
-        // No evaluator exists for these kinds: cause O2 of C007 Table 39.
+        // An unsupported preparation route: these kinds have no evaluator.
+        // A program and invocation disagreement (O2) is the fixed
+        // evaluators' own `ProgramInvocationKindMismatch`.
         EchoOperationProgram::EdictEffect(_) | EchoOperationProgram::BoundedRead(_) => {
             return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
         }

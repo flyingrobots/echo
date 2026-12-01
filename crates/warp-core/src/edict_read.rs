@@ -26,6 +26,7 @@ pub(crate) use graph::{
 };
 pub(crate) use model::GraphReads;
 pub use requirement::RetainedReadShape;
+pub(crate) use view::stored_atom;
 pub use view::{GraphReadAperture, ReadBasis, ReadView};
 
 use crate::edict_pure::{EvaluationError, EvaluationLimits};
@@ -208,8 +209,28 @@ pub fn evaluate(
     view: &ReadView<'_>,
     limits: ReadLimits,
 ) -> Result<ReadResult, ReadError> {
+    evaluate_with_access(
+        package_bytes,
+        verified_package_digest,
+        input_bytes,
+        limits,
+        &mut &*view,
+    )
+}
+
+/// The one read core of `compiler-produced-bounded-read/v1` over any access:
+/// the standalone evaluator above and the admitted evaluator
+/// (`echo_operation::bounded_read_evaluator`) both run it, under the kind's
+/// one meter (C011).
+pub(crate) fn evaluate_with_access<A: NodeAtomAccess>(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+    input_bytes: &[u8],
+    limits: ReadLimits,
+    access: &mut A,
+) -> Result<ReadResult, A::Error> {
     let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
-    evaluate::run(&program, input, view)
+    evaluate::run(&program, input, access)
 }
 
 fn prepare(

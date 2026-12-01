@@ -242,7 +242,7 @@ fn deep_cause(depth: usize) -> Option<FixedOperationCause> {
     )
     .evaluate(&admitted, &parent)
     {
-        Ok(EvaluationVerdict::Violated(InvariantDiagnostic { cause })) => Some(cause),
+        Ok(EvaluationVerdict::Violated(InvariantDiagnostic::Fixed(cause))) => Some(cause),
         Ok(EvaluationVerdict::Complete(CompletedEvaluation {
             result: ProgramResult::Legacy(LegacyEvaluation::Prepared(_)),
         })) => None,
@@ -250,7 +250,7 @@ fn deep_cause(depth: usize) -> Option<FixedOperationCause> {
             result: ProgramResult::Legacy(LegacyEvaluation::Refused(cause)),
         })) => panic!("the projection must prepare or violate, not refuse with {cause:?}"),
         Ok(EvaluationVerdict::Obstructed(_)) => panic!("no host obstruction is expected"),
-        Err(fault) => match fault {},
+        other => panic!("unexpected verdict {other:?}"),
     }
 }
 

@@ -7,6 +7,17 @@
 
 ### Added
 
+- The bounded-read kind has an evaluator behind the common evaluator protocol
+  (#1046). It runs the read core the standalone evaluator runs, under the
+  kind's one meter, over the frozen parent and the invocation's accepted read
+  aperture, and reports the outcome (a value, or `missing`, `wrong_type`,
+  `too_large` or a failed guard), the empty proposal and each logical read at
+  its typed address, present or absent. A read outside the aperture stops
+  before the read; an adapter delivering more than `M` bytes is a violation;
+  an operational limit reached mid-run voids the attempt. It reports no
+  semantic charge. It is reachable only through the `AdmittedEvaluator`
+  trait: admission of the kind and dispatch from preparation are not
+  implemented (#1055, #1047).
 - Ruling C015 (#1106), under the owner's delegation after two rounds of
   counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
   bounded-read format replacement (#1052) and the compiler's emission: a

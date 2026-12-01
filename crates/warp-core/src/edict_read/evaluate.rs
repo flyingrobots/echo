@@ -3,7 +3,7 @@
 use super::{
     graph::{self, Session, Usage},
     model::{Instruction, Program, ReadInstruction, ReadKind},
-    GraphReadObstruction, NodeAtomAccess, ReadError, ReadObstruction, ReadResult, ReadView,
+    GraphReadObstruction, NodeAtomAccess, ReadError, ReadObstruction, ReadResult,
 };
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
@@ -14,16 +14,15 @@ use crate::{NodeId, NodeKey, TypeId, WarpId};
 use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
 use std::collections::BTreeMap;
 
-pub(super) fn run(
+pub(super) fn run<A: NodeAtomAccess>(
     program: &Program,
     input: Value,
-    view: &ReadView<'_>,
-) -> Result<ReadResult, ReadError> {
-    let mut access = view;
+    access: &mut A,
+) -> Result<ReadResult, A::Error> {
     run_component(
         program,
         input,
-        &mut access,
+        access,
         &mut Meter::new(program.limits.evaluation),
     )
 }

@@ -33,6 +33,7 @@ mod admitted_evaluator;
 #[cfg(test)]
 mod authority_scan_tests;
 mod bounded_read;
+mod bounded_read_evaluator;
 mod bounded_read_invocation;
 #[cfg(test)]
 mod fixed_characterization_tests;
@@ -5969,7 +5970,10 @@ pub(crate) fn prepare_operation_through_v1(
             );
             &create_if_absent
         }
-        // An unsupported preparation route: these kinds have no evaluator.
+        // An unsupported preparation route. Effects have no evaluator; the
+        // bounded read's evaluator is implemented but reachable only through
+        // the `AdmittedEvaluator` trait: admission of the kind and dispatch
+        // from preparation are not implemented (flyingrobots/echo#1047).
         // A program and invocation disagreement (O2) is the fixed
         // evaluators' own `ProgramInvocationKindMismatch`.
         EchoOperationProgram::EdictEffect(_) | EchoOperationProgram::BoundedRead(_) => {
@@ -5980,9 +5984,14 @@ pub(crate) fn prepare_operation_through_v1(
     let prepared = match verdict {
         Ok(verdict) => match verdict.into_fixed_preparation() {
             Ok(prepared) => prepared,
-            Err(cause) => return obstruction(cause.kind()),
+            Err(kind) => return obstruction(kind),
         },
-        Err(fault) => match fault {},
+        // No fixed evaluator reports an infrastructure fault (C007, Tables 38
+        // and 39), and preparation dispatches no bounded read yet
+        // (flyingrobots/echo#1047).
+        Err(admitted_evaluator::InfrastructureFault::OperationalLimit(_)) => {
+            return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
+        }
     };
     let admitted_evaluator::FixedPreparation {
         scope,

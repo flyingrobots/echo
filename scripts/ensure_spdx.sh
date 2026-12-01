@@ -48,7 +48,12 @@ should_skip() {
         *.png|*.jpg|*.jpeg|*.gif|*.webp|*.svg|*.ico|*.pdf|*.woff|*.woff2|*.ttf|*.eot|*.map) return 0 ;;
         *.lock|package-lock.json|yarn.lock|Cargo.lock) return 0 ;;
         LICENSE*|NOTICE|COPYING|*.license|*/LICENSE*|*/NOTICE|*/COPYING|*/*.license) return 0 ;;
-        *.json) return 0 ;; 
+        *.json) return 0 ;;
+        # GitHub copies an issue template's body into every new issue, and
+        # Taskalisk reads the issue-dag/2 frontmatter only when nothing but
+        # whitespace precedes its yaml block. A license comment there would
+        # make every issue filed from the template unreadable to the planner.
+        .github/ISSUE_TEMPLATE/*.md|*/.github/ISSUE_TEMPLATE/*.md) return 0 ;;
       esac
       return 1
     }

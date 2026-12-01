@@ -12,12 +12,17 @@
 //! (ii) Both files are pinned whole, as the BLAKE3 digest of their exact
 //! source bytes, so no second caller, constructor, attribute, item or literal
 //! can be changed inside them unnoticed; an item listing, built by a small
-//! tokenizer, makes a failure readable.
+//! tokenizer, makes a failure readable; and the four ancestor files that
+//! select them are checked on raw bytes, with no parsing, deny by default: no
+//! `path` after `[`, `#`, `/` or any byte outside an allow-list, every
+//! `cfg_attr` line pinned, and each guarded `mod` declared once on its
+//! pinned line.
 //! (iii) A reviewer updating a pin checks that the diff of the pinned file
 //! adds no construction of either authorization or of `DirectSeamWitness`, no
 //! call of a minting function outside the authorized entry points, widens no
 //! visibility, adds no attribute, derive, trait impl, macro or child module,
-//! and keeps the test adapter under `#[cfg(test)]`.
+//! and keeps the test adapter under `#[cfg(test)]`; a reviewer of an ancestor
+//! diff checks for a macro invocation wrapping a pinned declaration.
 #![allow(clippy::panic, reason = "test fixtures fail loudly")]
 
 const AUTHORITY: &str = include_str!("settlement/authority.rs");
@@ -250,72 +255,179 @@ fn direct_seam_file_is_pinned_whole() {
 /// `src/echo_operation/authority_scan_tests.rs`, so these are the crate root
 /// `src/lib.rs` (the default library path; the manifest sets none),
 /// `src/echo_operation.rs`, `src/echo_operation/settlement.rs` and
-/// `src/trusted_runtime_host.rs`. With every declaration below pinned
-/// without a `path` attribute, Rust's default module paths make
+/// `src/trusted_runtime_host.rs`.
+///
+/// The rule, checked on raw bytes with no parsing of Rust or of comments:
+/// in no ancestor is the word `path` preceded, past whitespace, by any byte
+/// outside a small allow-list (identifier bytes and `" & ( , = { |`), so
+/// `[`, `#`, `/`, `*` and `!` before it fail; every line containing
+/// `cfg_attr` is pinned; and each module on the path to the leaves is
+/// declared by exactly one `mod <name>` on a line equal to a pinned line.
+/// With no `path` attribute, Rust's default module paths make
 /// `src/echo_operation/settlement/authority.rs` and
 /// `src/trusted_runtime_host/direct_seam.rs` the compiled leaves, which are
 /// the files the whole-file pins read.
+///
+/// Deny by default: `#[path` in a comment or string, even one that hides
+/// nothing, fails, because the guard prefers a false alarm to a parse. The
+/// byte check covers `#[path`, `#![path`, `# [ path`, a line break or a
+/// block comment between `#[` and `path`, and `r#path`; a `path` inside a
+/// `cfg_attr` follows `(` or `,`, which the allow-list admits for prose, so
+/// the `cfg_attr` pin covers it. Rust has no other spelling of the attribute
+/// (identifiers take no escapes). A `macro_rules!` body in an ancestor would
+/// contain the text literally.
+///
+/// Redirection without `path`: a `mod.rs` beside a `name.rs` is a compile
+/// error, and an `include!` at the declaration site is not a `mod` item, so
+/// the pinned declaration line would be missing or altered. A second
+/// declaration produced by a macro defined elsewhere is a duplicate-module
+/// error beside the pinned one.
+///
+/// Residual: a macro defined in another file, carrying a `path` attribute,
+/// invoked in an ancestor so that its input wraps the unchanged pinned
+/// declaration line (`m! {` above it, `}` below) would compile a different
+/// file without failing this guard. A reviewer of an ancestor diff checks
+/// for a macro invocation around these declarations.
 const CRATE_ROOT: &str = include_str!("../lib.rs");
 const ECHO_OPERATION: &str = include_str!("../echo_operation.rs");
 const SETTLEMENT: &str = include_str!("settlement.rs");
 const HOST: &str = include_str!("../trusted_runtime_host.rs");
 
-/// The full text of the one declaration of module `name` in `parent`, with
-/// every attribute and comment attached to it: from the end of the previous
-/// item (a line ending in `;`, `{` or `}`) to the declaration's `;`.
-fn declaration_item(parent: &str, name: &str) -> String {
-    let lines: Vec<&str> = parent.lines().collect();
-    let declares = |line: &str| {
-        let mut words = line.split(|c: char| c.is_whitespace() || c == ';' || c == '{');
-        let mut previous = "";
-        words.any(|word| {
-            let found = previous == "mod" && word == name;
-            if !word.is_empty() {
-                previous = word;
-            }
-            found
-        })
-    };
-    let at: Vec<usize> = (0..lines.len()).filter(|&i| declares(lines[i])).collect();
-    assert_eq!(at.len(), 1, "exactly one declaration of `{name}`");
-    let end = at[0];
-    let mut start = end;
-    while start > 0 {
-        let above = lines[start - 1].trim_end();
-        if above.ends_with(';') || above.ends_with('{') || above.ends_with('}') {
-            break;
-        }
-        start -= 1;
-    }
-    lines[start..=end].join("\n")
+const ANCESTORS: [(&str, &str); 4] = [
+    ("lib.rs", CRATE_ROOT),
+    ("echo_operation.rs", ECHO_OPERATION),
+    ("echo_operation/settlement.rs", SETTLEMENT),
+    ("trusted_runtime_host.rs", HOST),
+];
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// Every module declaration on the path from the crate root to the two
-/// pinned leaves is pinned as its exact text, attributes included, so no
-/// `#[path]` or `cfg_attr(…, path = …)` can compile another file in place of
-/// a pinned leaf or relocate an ancestor's subtree.
+/// Byte offsets where `word` occurs bounded by non-identifier bytes. Any
+/// non-ASCII byte counts as a boundary, so the check over-reports.
+fn word_offsets(text: &str, word: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let needle = word.as_bytes();
+    (0..=bytes.len().saturating_sub(needle.len()))
+        .filter(|&at| {
+            bytes[at..].starts_with(needle)
+                && (at == 0 || !is_identifier_byte(bytes[at - 1]))
+                && bytes
+                    .get(at + needle.len())
+                    .is_none_or(|&next| !is_identifier_byte(next))
+        })
+        .collect()
+}
+
+/// The full line containing byte offset `at`.
+fn line_at(text: &str, at: usize) -> &str {
+    let start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let end = text[at..]
+        .find('\n')
+        .map_or(text.len(), |newline| at + newline);
+    &text[start..end]
+}
+
+/// Bytes allowed, past whitespace, before the word `path`: those that
+/// precede it in ancestor prose and code today, none of which can open an
+/// attribute.
+fn may_precede_path(byte: u8) -> bool {
+    is_identifier_byte(byte) || b"\"&(,={|".contains(&byte)
+}
+
+/// No ancestor has the word `path` after `[`, `#`, `/`, `*`, `!` or any
+/// other byte outside the allow-list, so no direct `path` attribute, in any
+/// spacing or with a comment inside it, can select another file.
+#[test]
+fn ancestors_have_no_path_attribute() {
+    for (file, text) in ANCESTORS {
+        let bytes = text.as_bytes();
+        let lines: Vec<&str> = word_offsets(text, "path")
+            .into_iter()
+            .filter(|&at| {
+                let before = bytes[..at].iter().rev().find(|b| !b.is_ascii_whitespace());
+                !before.is_some_and(|&byte| may_precede_path(byte))
+            })
+            .map(|at| line_at(text, at))
+            .collect();
+        assert!(
+            lines.is_empty(),
+            "{file} may carry a path attribute: {lines:?}"
+        );
+    }
+}
+
+/// Every line containing `cfg_attr`, in count and content. On a deliberate
+/// change, update the list after checking the attribute selects no file.
+#[test]
+fn ancestor_cfg_attrs_are_pinned() {
+    for (file, text, expected) in [
+        (
+            "lib.rs",
+            CRATE_ROOT,
+            &[
+                "#[cfg_attr(not(feature = \"trusted_runtime\"), allow(dead_code))]",
+                "#[cfg_attr(docsrs, doc(cfg(feature = \"delta_validate\")))]",
+            ][..],
+        ),
+        ("echo_operation.rs", ECHO_OPERATION, &[][..]),
+        (
+            "echo_operation/settlement.rs",
+            SETTLEMENT,
+            &["#[cfg_attr("][..],
+        ),
+        ("trusted_runtime_host.rs", HOST, &[][..]),
+    ] {
+        let lines: Vec<&str> = text
+            .match_indices("cfg_attr")
+            .map(|(at, _)| line_at(text, at))
+            .collect();
+        assert_eq!(lines, expected, "`cfg_attr` lines in {file}");
+    }
+}
+
+/// Byte offsets of `mod`, whitespace, then `name`, then a non-identifier
+/// byte, with `mod` itself bounded on the left.
+fn declaration_offsets(text: &str, name: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    word_offsets(text, "mod")
+        .into_iter()
+        .filter(|&at| {
+            let mut next = at + 3;
+            while bytes.get(next).is_some_and(u8::is_ascii_whitespace) {
+                next += 1;
+            }
+            next > at + 3
+                && bytes[next..].starts_with(name.as_bytes())
+                && bytes
+                    .get(next + name.len())
+                    .is_none_or(|&after| !is_identifier_byte(after))
+        })
+        .collect()
+}
+
+/// Each module on the path from the crate root to the two leaves is
+/// declared once, on a line equal to its pinned line, so an inline
+/// `mod name { … }`, a second or split declaration, or a macro invocation in
+/// its place fails.
 #[test]
 fn declarations_selecting_the_leaves_are_pinned() {
     for (parent, name, expected) in [
-        (
-            CRATE_ROOT,
-            "echo_operation",
-            "#[cfg_attr(not(feature = \"trusted_runtime\"), allow(dead_code))]\nmod echo_operation;",
-        ),
+        (CRATE_ROOT, "echo_operation", "mod echo_operation;"),
         (
             CRATE_ROOT,
             "trusted_runtime_host",
-            "#[cfg(feature = \"trusted_runtime\")]\nmod trusted_runtime_host;",
+            "mod trusted_runtime_host;",
         ),
         (ECHO_OPERATION, "settlement", "pub(crate) mod settlement;"),
-        (SETTLEMENT, "authority", "\nmod authority;"),
-        (HOST, "direct_seam", "\npub(crate) mod direct_seam;"),
+        (SETTLEMENT, "authority", "mod authority;"),
+        (HOST, "direct_seam", "pub(crate) mod direct_seam;"),
     ] {
-        let item = declaration_item(parent, name);
-        assert_eq!(item, expected, "the declaration of `{name}`");
-        assert!(
-            !item.contains("path") && !item.contains("cfg_attr(not(feature = \"trusted_runtime\"), path"),
-            "`{name}` carries a path attribute"
-        );
+        let lines: Vec<&str> = declaration_offsets(parent, name)
+            .into_iter()
+            .map(|at| line_at(parent, at))
+            .collect();
+        assert_eq!(lines, [expected], "the declaration of `{name}`");
     }
 }

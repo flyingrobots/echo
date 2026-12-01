@@ -393,6 +393,9 @@ impl Session {
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => {
                 result["outcome"] = json!("FootprintConflict");
             }
+            EchoOperationActionOutcomeV1::BoundedRead(_) => {
+                result["outcome"] = json!("BoundedRead");
+            }
         }
         Ok(result)
     }

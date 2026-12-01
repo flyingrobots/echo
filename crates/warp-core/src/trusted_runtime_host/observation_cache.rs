@@ -122,6 +122,7 @@ impl ObservationStore {
     }
 
     /// The most bytes retained at once since this store was built.
+    #[cfg(any(test, feature = "host_test"))]
     pub(super) const fn peak_retained_bytes(&self) -> u64 {
         self.peak_retained_bytes
     }

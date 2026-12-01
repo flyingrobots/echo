@@ -30,7 +30,6 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 mod admitted_evaluator;
-use admitted_evaluator::AdmittedEvaluator as _;
 mod bounded_read;
 #[cfg(test)]
 mod fixed_characterization_tests;
@@ -5733,6 +5732,44 @@ pub(crate) fn prepare_operation_v1(
     evaluation_authority: &EchoOperationEvaluationAuthorityV1,
     origin_corroborated: bool,
 ) -> EchoOperationPreparationV1 {
+    prepare_operation_through_v1(
+        installed,
+        admitted,
+        current_basis,
+        state,
+        policy_id,
+        evaluation_authority,
+        origin_corroborated,
+        &mut |evaluator, admitted, parent| evaluator.evaluate(admitted, parent),
+    )
+}
+
+/// The evaluator call `prepare_operation_through_v1` makes. Production calls
+/// `AdmittedEvaluator::evaluate` directly; a test may observe the call.
+pub(crate) type EvaluatorCall<'call> = dyn FnMut(
+        &dyn admitted_evaluator::AdmittedEvaluator,
+        &AdmittedEchoOperationInvocation,
+        &admitted_evaluator::FrozenParent<'_>,
+    )
+        -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    + 'call;
+
+/// Preparation with its evaluator call supplied: the installation, authority
+/// and basis checks, then one call of the program kind's evaluator.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preparation inputs plus the evaluator call"
+)]
+pub(crate) fn prepare_operation_through_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: AdmittedEchoOperationInvocation,
+    current_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    evaluation_authority: &EchoOperationEvaluationAuthorityV1,
+    origin_corroborated: bool,
+    evaluate: &mut EvaluatorCall<'_>,
+) -> EchoOperationPreparationV1 {
     let package_id = admitted.invocation.package_id;
     let invocation_id = admitted.invocation_id;
     let obstruction = |kind| {
@@ -5783,34 +5820,41 @@ pub(crate) fn prepare_operation_v1(
         basis: current_basis,
         policy_id,
     };
-    let verdict = match &installed.program {
+    let compare_and_set;
+    let create_if_absent;
+    let evaluator: &dyn admitted_evaluator::AdmittedEvaluator = match &installed.program {
         EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet {
             required_node_type,
             required_attachment_type,
             max_replacement_bytes,
-        } => admitted_evaluator::CompareAndSetEvaluator::new(
-            installed,
-            *required_node_type,
-            *required_attachment_type,
-            *max_replacement_bytes,
-        )
-        .evaluate(&admitted, &parent),
+        } => {
+            compare_and_set = admitted_evaluator::CompareAndSetEvaluator::new(
+                installed,
+                *required_node_type,
+                *required_attachment_type,
+                *max_replacement_bytes,
+            );
+            &compare_and_set
+        }
         EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent {
             required_node_type,
             required_attachment_type,
             max_replacement_bytes,
-        } => admitted_evaluator::CreateIfAbsentEvaluator::new(
-            installed,
-            *required_node_type,
-            *required_attachment_type,
-            *max_replacement_bytes,
-        )
-        .evaluate(&admitted, &parent),
+        } => {
+            create_if_absent = admitted_evaluator::CreateIfAbsentEvaluator::new(
+                installed,
+                *required_node_type,
+                *required_attachment_type,
+                *max_replacement_bytes,
+            );
+            &create_if_absent
+        }
         // No evaluator exists for these kinds: cause O2 of C007 Table 39.
         EchoOperationProgram::EdictEffect(_) | EchoOperationProgram::BoundedRead(_) => {
             return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
         }
     };
+    let verdict = evaluate(evaluator, &admitted, &parent);
     let prepared = match verdict {
         Ok(verdict) => match verdict.into_fixed_preparation() {
             Ok(prepared) => prepared,
@@ -5830,7 +5874,7 @@ pub(crate) fn prepare_operation_v1(
         result_id,
         private_evaluation_id,
         preparation_id,
-    } = *prepared;
+    } = prepared;
     // The Action keeps its origin basis, even when dependency-scoped validity
     // (#837) lets it commit onto a later parent; it is never re-stamped. The
     // receipt records that parent in its Tick fields.

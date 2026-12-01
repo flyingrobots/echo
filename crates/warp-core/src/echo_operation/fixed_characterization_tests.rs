@@ -482,3 +482,50 @@ fn recovery_reconstructs_the_pinned_preparation() {
         "reconstructed preparation differs from the pinned one: {line}"
     );
 }
+
+/// The scheduler's composition reaches its operation limit exactly: 64
+/// independent create-if-absent Actions, the candidate limit, each writing a
+/// node and its attachment, settle in one Tick as 128 composed operations.
+/// Oracle: `ACTION_BATCH_CANDIDATE_LIMIT_V1` (64) times the two operations of
+/// a create-if-absent patch. 129 is unreachable through the scheduler: a
+/// batch holds at most 64 candidates and a fixed operation writes at most two
+/// operations (C007, "Precedence").
+#[test]
+fn sixty_four_creates_compose_one_hundred_twenty_eight_operations() {
+    let create = create_installation();
+    let mut state = state_with(&[]);
+    let candidates = (0..ACTION_BATCH_CANDIDATE_LIMIT_V1)
+        .map(|ordinal| {
+            let target = node(&format!("composed-{ordinal}"));
+            let invocation =
+                create_invocation(&create, &state, target, b"created", package_budget());
+            let ordinal = u8::try_from(ordinal).expect("64 candidates");
+            SchedulerEchoOperationCandidateV1 {
+                submission_id: [ordinal; 32],
+                ingress_id: [ordinal; 32],
+                scope: target,
+                rule_id: create.installed_operation_id().as_hash(),
+                preparation: prepare(&create, &invocation, &state, &state),
+            }
+        })
+        .collect();
+    let state_root_before = state.state_root();
+    let material = commit_scheduler_action_batch_to_state_v1(
+        candidates,
+        writer_head(),
+        &mut state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+    )
+    .expect("the batch commits");
+    assert_eq!(
+        material.patch.ops().len(),
+        2 * ACTION_BATCH_CANDIDATE_LIMIT_V1
+    );
+    assert!(material
+        .outcomes
+        .iter()
+        .all(|(_, outcome)| matches!(outcome, EchoOperationActionOutcomeV1::Committed(_))));
+}

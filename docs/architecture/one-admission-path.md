@@ -4,8 +4,9 @@
 # Echo: One Admission Path into the Tick
 
 - **Status:** Accepted design. **Not implemented**, except the installation of the
-  bounded-read program kind (flyingrobots/echo#1045); no other Echo code
-  follows this design yet. Sections A1 to A4 report a survey of `main` at `d35b68a2`; they
+  bounded-read program kind (flyingrobots/echo#1045) and the evaluation half of
+  gate G2, fixed operations behind the common evaluator (flyingrobots/echo#1043);
+  G2's settlement half and every later gate are not implemented. Sections A1 to A4 report a survey of `main` at `d35b68a2`; they
   are not a fresh audit.
 - **Decision date:** 2026-11-29. The owner adopted the recommendation on each
   of the decisions O1 to O14; see the
@@ -517,7 +518,7 @@ Keep approved W9 work moving while making the Echo proposal reviewable in indepe
 
 _Table 9. Proposed migration gates. G0 includes authorized Stage A; the Echo implementation stages remain a proposal for the owner._
 
-G2 status: its evaluator half is implemented (flyingrobots/echo#1043). `prepare_operation_v1` checks the installation, the evaluation authority and the basis, then dispatches each fixed operation to its `AdmittedEvaluator` (`echo_operation/admitted_evaluator.rs`), which returns `Complete(Legacy)`, `Obstructed` or `Violated` by the class C007 assigns the cause (Tables 38 and 39), keeping the cause, P1 against P3 included, where the obstruction record cannot show it. Every verdict that prepares nothing still settles as the same terminal obstruction, and receipts are unchanged byte for byte. No `InfrastructureFault` exists yet, because no fixed-operation cause is class I. The settlement half, one commit authority for Action batches, is flyingrobots/echo#1044 and is not implemented.
+G2 status: its evaluator half is implemented (flyingrobots/echo#1043). `prepare_operation_v1` checks the installation, the evaluation authority and the basis, then dispatches each fixed operation to its `AdmittedEvaluator` (`echo_operation/admitted_evaluator.rs`), which returns `Complete(Legacy)`, `Obstructed` or `Violated` by the class C007 assigns the cause (Tables 38 and 39); for P2 and P6, which C007 classes "None" because they decide no Action on the surveyed path, `Violated` is the implementation's defensive fallback, not a C007 class. It keeps the cause, P1 against P3 included, where the obstruction record cannot show it. Every verdict that prepares nothing still settles as the same terminal obstruction, and receipts are unchanged byte for byte. No `InfrastructureFault` exists yet, because no fixed-operation cause is class I. The settlement half, one commit authority for Action batches, is flyingrobots/echo#1044 and is not implemented.
 
 G3 status: its installation step is implemented (flyingrobots/echo#1045); the bounded-read kind installs without a flag, as ruling C006 overtakes the "experimental" wording above. Routing it through submission and the common batch is not implemented: every invocation of the kind is refused as `MalformedInvocation`.
 

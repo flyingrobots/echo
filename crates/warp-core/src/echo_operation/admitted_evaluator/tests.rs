@@ -12,13 +12,48 @@
 
 use super::super::fixed_characterization_tests::{
     compare_and_set_installation, compare_and_set_invocation, create_installation,
-    create_invocation, node, package_budget, prepare, state_with,
+    create_invocation, node, package_budget, state_with,
 };
-use super::super::EchoOperationPreparationV1;
-use super::dispatch_count;
+use super::super::{prepare_operation_through_v1, EchoOperationPreparationV1};
+
+/// Prepares `invocation` through the production preparation path, counting
+/// the evaluator calls it makes.
+fn prepare_counting(
+    installed: &InstalledEchoOperation,
+    invocation: &EchoOperationInvocation,
+    state: &WorldlineState,
+) -> (EchoOperationPreparationV1, u32) {
+    let authority = EchoOperationEvaluationAuthorityV1::new();
+    let admitted = admit_invocation_v1(
+        Some(installed),
+        super::super::fixed_characterization_tests::policy(installed),
+        &invocation.to_canonical_bytes().expect("invocation encodes"),
+        invocation.evaluation_basis,
+        state,
+        authority.clone(),
+    )
+    .expect("fixture invocation admits");
+    let mut calls = 0;
+    let preparation = prepare_operation_through_v1(
+        Some(installed),
+        admitted,
+        invocation.evaluation_basis,
+        state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &authority,
+        false,
+        &mut |evaluator, admitted, parent| {
+            calls += 1;
+            evaluator.evaluate(admitted, parent)
+        },
+    );
+    (preparation, calls)
+}
 
 /// Both fixed kinds are prepared by exactly one `AdmittedEvaluator::evaluate`
-/// call each (flyingrobots/echo#1043, first test).
+/// call each (flyingrobots/echo#1043, first test). The call is observed
+/// through the evaluator-call parameter of the preparation path, not through
+/// any global.
 #[test]
 fn fixed_ops_dispatch_through_admitted_evaluator() {
     let cas = compare_and_set_installation();
@@ -28,28 +63,21 @@ fn fixed_ops_dispatch_through_admitted_evaluator() {
     let state = state_with(&[present]);
     let budget = package_budget();
 
-    dispatch_count::reset();
     let commit = compare_and_set_invocation(&cas, &state, present, b"before", b"after", budget);
+    let (preparation, calls) = prepare_counting(&cas, &commit, &state);
     assert!(matches!(
-        prepare(&cas, &commit, &state, &state),
+        preparation,
         EchoOperationPreparationV1::Prepared(_)
     ));
-    assert_eq!(
-        dispatch_count::read(),
-        [1, 0],
-        "compare-and-set evaluations"
-    );
+    assert_eq!(calls, 1, "compare-and-set evaluations");
 
     let created = create_invocation(&create, &state, absent, b"created", budget);
+    let (preparation, calls) = prepare_counting(&create, &created, &state);
     assert!(matches!(
-        prepare(&create, &created, &state, &state),
+        preparation,
         EchoOperationPreparationV1::Prepared(_)
     ));
-    assert_eq!(
-        dispatch_count::read(),
-        [1, 1],
-        "create-if-absent evaluations"
-    );
+    assert_eq!(calls, 1, "create-if-absent evaluations");
 }
 
 use super::super::fixed_characterization_tests::{
@@ -179,8 +207,10 @@ fn atom(type_label: &str) -> AttachmentValue {
 
 /// Oracle: C007 Table 38 (each code's class) and Table 39 (each overloaded
 /// code's causes): L to `Complete(Legacy)`, H to `Obstructed`, V to
-/// `Violated`. P2 and P6 are "None" in Table 39; they are classed V here
-/// because package decoding bounds both (reported in the pull request).
+/// `Violated`. This checks the mapping table only; the tests below drive
+/// real fixtures through the evaluator for every reachable cause. P2 and P6
+/// are "None" in Table 39 (they decide no Action on the surveyed path); V is
+/// this implementation's defensive fallback for them, not a C007 class.
 #[test]
 fn every_fixed_cause_takes_its_matrix_class() {
     use FixedOperationCause as C;
@@ -402,5 +432,156 @@ fn invocation_warp_without_instance_is_language_class() {
     assert_eq!(
         verdict(&create, &admitted, &other),
         Verdict::Language(FixedOperationCause::InvocationWarpMissing)
+    );
+}
+
+/// P3: a projected result larger than its declared output bound is the
+/// operation's tagged language-class result.
+#[test]
+fn projected_result_over_its_bound_is_language_class() {
+    let (installed, state, basis, policy, invocation, _) =
+        super::super::tests::projected_create_fixture(1);
+    let admitted = admit_invocation_v1(
+        Some(&installed),
+        policy,
+        &invocation.to_canonical_bytes().expect("invocation encodes"),
+        basis,
+        &state,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect("bounded invocation admits before evaluation");
+    assert_eq!(
+        verdict(&installed, &admitted, &state),
+        Verdict::Language(FixedOperationCause::Projection(
+            ProjectionCause::OutputRefused
+        ))
+    );
+}
+
+/// A compare-and-set on `present` whose invocation carries an observation
+/// of `observed`, admitted against `state`.
+fn observing_admission(
+    state: &WorldlineState,
+    present: NodeKey,
+    observed: NodeKey,
+) -> (InstalledEchoOperation, AdmittedEchoOperationInvocation) {
+    let cas = compare_and_set_installation();
+    let invocation =
+        compare_and_set_invocation(&cas, state, present, b"before", b"after", package_budget());
+    let observation = super::super::EchoOperationObservationV1::capture(
+        state,
+        invocation.evaluation_basis,
+        &[observed],
+    )
+    .expect("the observation is captured");
+    let invocation = invocation.with_observation(observation);
+    let admitted = admit(&cas, &invocation, state);
+    (cas, admitted)
+}
+
+#[test]
+fn changed_observation_is_host_class() {
+    let present = node("present");
+    let watched = node("watched");
+    let state = state_with(&[present, watched]);
+    let (cas, admitted) = observing_admission(&state, present, watched);
+    let mut changed = state_with(&[present, watched]);
+    changed
+        .warp_state_mut()
+        .store_mut(&watched.warp_id)
+        .expect("fixture warp exists")
+        .set_node_attachment(watched.local_id, Some(atom("changed-atom")));
+    assert_eq!(
+        verdict(&cas, &admitted, &changed),
+        Verdict::Host(FixedOperationCause::ObservationChanged)
+    );
+}
+
+/// An observed slot that no longer holds an atom or nothing cannot be read.
+#[test]
+fn unreadable_observed_slot_is_host_class() {
+    let present = node("present");
+    let watched = node("watched");
+    let state = state_with(&[present, watched]);
+    let (cas, admitted) = observing_admission(&state, present, watched);
+    let mut unreadable = state_with(&[present, watched]);
+    unreadable
+        .warp_state_mut()
+        .store_mut(&watched.warp_id)
+        .expect("fixture warp exists")
+        .set_node_attachment(
+            watched.local_id,
+            Some(AttachmentValue::Descend(crate::make_warp_id("elsewhere"))),
+        );
+    assert_eq!(
+        verdict(&cas, &admitted, &unreadable),
+        Verdict::Host(FixedOperationCause::ObservationUnavailable)
+    );
+}
+
+/// The fixture state plus a child warp descended from the root node, holding
+/// `inner`. With `portal_holds` false the root node's alpha no longer
+/// descends to the child.
+fn state_with_child(present: NodeKey, inner: NodeKey, portal_holds: bool) -> WorldlineState {
+    let mut state = state_with(&[present]);
+    let root = *state.root();
+    let mut child = crate::GraphStore::new(inner.warp_id);
+    child.insert_node(inner.local_id, node_record(NODE_TYPE));
+    child.set_node_attachment(inner.local_id, Some(atom(ATOM_TYPE)));
+    let warp_state = state.warp_state_mut();
+    warp_state.upsert_instance(
+        crate::WarpInstance {
+            warp_id: inner.warp_id,
+            root_node: inner.local_id,
+            parent: Some(crate::AttachmentKey::node_alpha(root)),
+        },
+        child,
+    );
+    let portal = if portal_holds {
+        AttachmentValue::Descend(inner.warp_id)
+    } else {
+        atom(ATOM_TYPE)
+    };
+    warp_state
+        .store_mut(&root.warp_id)
+        .expect("root warp exists")
+        .set_node_attachment(root.local_id, Some(portal));
+    state
+}
+
+fn child_node() -> NodeKey {
+    NodeKey {
+        warp_id: crate::make_warp_id("characterization-child-warp"),
+        local_id: crate::make_node_id("inner"),
+    }
+}
+
+/// F2: the warp of an observed node has no instance in the evaluated state.
+#[test]
+fn observed_warp_without_instance_is_host_class() {
+    let present = node("present");
+    let inner = child_node();
+    let state = state_with_child(present, inner, true);
+    let (cas, admitted) = observing_admission(&state, present, inner);
+    assert_eq!(
+        verdict(&cas, &admitted, &state_with(&[present])),
+        Verdict::Host(FixedOperationCause::ObservedWarpMissing)
+    );
+}
+
+/// F4: the stored portal above the invocation's warp no longer descends to
+/// it.
+#[test]
+fn portal_that_does_not_descend_is_invariant_class() {
+    let present = node("present");
+    let inner = child_node();
+    let state = state_with_child(present, inner, true);
+    let cas = compare_and_set_installation();
+    let invocation =
+        compare_and_set_invocation(&cas, &state, inner, b"before", b"after", package_budget());
+    let admitted = admit(&cas, &invocation, &state);
+    assert_eq!(
+        verdict(&cas, &admitted, &state_with_child(present, inner, false)),
+        Verdict::Invariant(FixedOperationCause::MalformedDescent)
     );
 }

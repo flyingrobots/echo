@@ -1071,7 +1071,8 @@ The implementing tasks can start from these failing tests, each through `Trusted
 
 1. A Tick in which at least one candidate is actually `Committed` and whose committed proposals have no effects: the state root after equals the root before; the commit identity is new and names the previous one as parent; the frontier tick is one higher; the Tick carries its pass's global tick; the tick receipt is bound into the commit identity.
 2. An Action batch Tick whose only candidate is refused: the parent and frontier tick are unchanged; the refusal can be read back as terminal. Tick again: the refused submission stays terminal and is not reconsidered, and a fresh submission naming the unchanged parent is eligible and not refused stale.
-3. The same as 2 with a `FixedOperation` candidate: parent and frontier unchanged, the fixed result terminal (a host refusal or a tagged language-class result, per C007), and an exact-basis intent naming that parent then eligible. The existing witness of fixed terminal footprint conflict is kept separately.
+3. The same as 2 with a `FixedOperation` candidate refused beside a bounded read in the same unit, where no candidate commits: parent and frontier unchanged, the fixed result terminal (a host refusal or a tagged language-class result, per C007) with an Attempt coordinate, and an exact-basis intent naming that parent then eligible. The existing witness of fixed terminal footprint conflict is kept separately. _Amended on 2026-11-30 by ruling C016; the decision record quotes the earlier text._
+    - Control: the same fixed refusal in a fixed-only unit keeps today's empty commit (C016 N6-b): a new commit identity, the frontier tick advanced by one, the refusal's receipt bound into the commit, and a Commit coordinate. A characterization test pins it.
 4. After witness 1, an exact-basis intent naming the old parent is `RefusedStale`. A `FixedOperation` with valid retained origin evidence, untouched dependencies and every other admission prerequisite is eligible; the witness asserts eligibility, not that it eventually commits.
 5. A Tick whose only candidate fails with a language failure: the parent and frontier tick are unchanged; the intent is terminal `Failed`, distinct from any refusal; its complete observation (outcome, reads, charge) is retained; a later Tick does not reconsider it.
 6. Two successive all-refused attempts against the same parent, each with member zero but different submissions: both terminal results stay separately attributable, and neither submission is reconsidered.
@@ -3076,7 +3077,7 @@ Code is cited at Echo `cb0ec8d5` (flyingrobots/echo#1204); every statement witho
 | 2     | `e1098dea90a485ca48171eb189edb4e86c4dc443b277d50949c6a51d77613ee6` | `8e451323a8aba5a56c81c421e9713612039db002c1766268eee4d91348a788d4` |
 | 3     | `ccade47757bd94eef091d38d85ae962036444a71707c476f3e9e138ca2ac8ec1` | `b25f7c7d4953040fdb4e5b25b48b9220b71388d0330f9333c12f2c9f20afed3f` |
 
-_Table 61. The council's three rounds, archived with the council bundle of 2026-11-30._
+_Table 64. The council's three rounds, archived with the council bundle of 2026-11-30._
 
 ### N1. The attempt record
 
@@ -3097,7 +3098,7 @@ _Table 61. The council's three rounds, archived with the council bundle of 2026-
     | `n` members, in canonical ingress order | index `u32` (equals its position), submission id H32, ingress id H32, admission id H32 (the admission context that issued the member's ticket), evaluation basis id H32 (the invocation's origin basis), arm tag `u8` (0 = no arm), arm body (N2), then, only for a terminal arm, ticket digest H32 and contract evidence (N2, rule 4) |
     | member-binding digest                   | H32                                                                                                                                                                                                                                                                                                                                    |
 
-    _Table 62. `ActionAttemptRecorded`._
+    _Table 65. `ActionAttemptRecorded`._
 
 3. **Digest.** The digest is BLAKE3 over the following, in order. Its preimage repeats the stored list; reconciliation compares it.
     - `echo:action-attempt-members:v1\0`;
@@ -3128,12 +3129,18 @@ _Table 61. The council's three rounds, archived with the council bundle of 2026-
     - A filesystem WAL refuses, with `FilesystemAtomicBatchUnsupported` and before either write, a pass that would write more than one `SchedulerTick` transaction. A commit plus an attempt counts as two, even when the heads are independent.
     - An in-memory WAL writes them in head order and rewinds them all on a failure.
     - Delivery of terminal outcomes follows C004 for the host's mode. Pending arms are never delivered.
-10. **Idle detection.** `run_until_idle` is idle only when the pass made no step, changed no Action posture, and left no head with eligible work deferred by partition selection. This is implemented by flyingrobots/echo#1204.
+10. **Idle detection.** `run_until_idle` is idle only when the pass made no step, changed no Action posture, and left no head with work pending in both inbox partitions. At `cb0ec8d5` it returned on an empty step list and an unchanged Action posture alone, so a void-only Action pass could end the loop while non-Action work waited for the next pass. The fix this ruling depends on is flyingrobots/echo#1204, commit `c7744ad8`; its witness is an all-void Action pass followed by eligible non-Action work, which commits before the loop stops.
 
 ### N2. The outcome encoding `EOACT004`
 
 1. **Replacement.** `EOACT004` replaces `EOACT003` in place, for every kind. No decoder of `EOACT003` remains. The proposed bridge layout called `EOACT004` in [authored operation effects](authored-operation-effects.md) is superseded, together with its vectors, and its bridge Action becomes an arm of this encoding when that proposal is next revised.
-2. **Outer record.** Magic `EOACT004` (8), submission id H32, ingress id H32, arm tag `u8`, arm body, coordinate. The reader requires the input to end exactly there.
+2. **Outer record, by arm.** Magic `EOACT004` (8), submission id H32, ingress id H32, arm tag `u8`, arm body, then:
+    - for tags 1 to 9 and 11: a coordinate (rule 3), and the record ends there;
+    - for tag 10: nothing; the record ends after the arm body, and a trailing coordinate or any other byte is refused;
+    - tags 128 and 129 never appear in an outer record; they occur only inside an attempt record.
+
+    The reader requires the input to end exactly at that position.
+
 3. **Coordinate.** A tag `u8`, then:
     - `1` Commit: worldline id H32, head id H32, worldline tick after `u64`, commit global tick `u64`, commit id H32, tick receipt digest H32, member index `u64` (152 bytes, as today);
     - `2` Attempt: worldline id H32, head id H32, parent commit id H32, parent frontier tick `u64`, attempt sequence `u64`, member index `u64`.
@@ -3153,40 +3160,52 @@ _Table 61. The council's three rounds, archived with the council bundle of 2026-
     | Tag | Arm                    | Status   | Body, in order                                                                                                                                                                                                                                                                               | Coordinates                                  | Reader   |
     | --- | ---------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | -------- |
     | 1   | Committed              | terminal | receipt length `u64`, canonical CBOR receipt bytes, unchanged                                                                                                                                                                                                                                | Commit                                       | outcome  |
-    | 2   | FixedObstructed        | terminal | obstruction kind `u8` (codes 1 to 15 as today), FE                                                                                                                                                                                                                                           | Commit, Attempt                              | outcome  |
+    | 2   | FixedObstructed        | terminal | obstruction kind `u8` of a host refusal or, in a unit with a Commit coordinate, of an invariant cause (rule 5a), FE                                                                                                                                                                          | Commit, Attempt                              | outcome  |
     | 3   | FixedFootprintConflict | terminal | package id, installed operation id, admission policy id (H32), budget `u64` × 3, admission id, invocation id, evaluation basis id, private evaluation id, prepared patch digest, prepared result id, actual footprint digest, preparation id (H32), blocker count `u32`, blockers `u32` each | Commit, Attempt                              | outcome  |
-    | 4   | FixedLanguageResult    | terminal | obstruction kind `u8` of the C007 language class (4 to 9, 11, 13; for 10 and 13 only causes C007 classes L), FE                                                                                                                                                                              | Commit, Attempt                              | outcome  |
+    | 4   | FixedLanguageResult    | terminal | obstruction kind `u8` of a language-class cause (rule 5a), FE                                                                                                                                                                                                                                | Commit, Attempt                              | outcome  |
     | 5   | RefusedStale           | terminal | invocation id H32, evaluation basis id H32                                                                                                                                                                                                                                                   | Commit, Attempt                              | outcome  |
     | 6   | Failed                 | terminal | invocation id H32, OBS, CE                                                                                                                                                                                                                                                                   | Commit, Attempt                              | outcome  |
     | 7   | RefusedOutsideKeys     | terminal | invocation id H32, OBS, CE (count ≥ 1)                                                                                                                                                                                                                                                       | Commit, Attempt                              | outcome  |
     | 8   | ReadOutsideAperture    | terminal | invocation id H32, evaluation basis id H32, input digest H32, aperture digest H32 (C016 N8), attempted address: warp H32, node H32                                                                                                                                                           | Commit, Attempt, only when the unit proceeds | outcome  |
     | 9   | RefusedViolation       | terminal | invocation id H32, violation (rule 6)                                                                                                                                                                                                                                                        | Attempt, abort only                          | outcome  |
-    | 10  | AdmissionRefused       | terminal | error (rule 7), admission policy id H32, identity flag `u8` (1 invocation id H32; 2 raw-envelope digest H32)                                                                                                                                                                                 | none: a standalone record (rule 8)           | outcome  |
+    | 10  | AdmissionRefused       | terminal | error (rule 7), detail (rule 7), admission policy id H32, identity flag `u8` (1 invocation id H32; 2 raw-envelope digest H32); no coordinate                                                                                                                                                 | none: a standalone record (rule 8)           | outcome  |
+    | 11  | InputRefused           | terminal | invocation id H32, evaluation basis id H32, input refusal `u8` (1 `InvalidInput`; 2 `InputConstraintFailed`, then a string of at most 1024 bytes); no observation                                                                                                                            | Commit, Attempt                              | outcome  |
     | 128 | AbortedAmbyte          | pending  | invocation id H32, OBS, CE                                                                                                                                                                                                                                                                   | Attempt, abort only                          | evidence |
     | 129 | AbortedFixed           | pending  | sub-tag `u8` (rule 9) and its body                                                                                                                                                                                                                                                           | Attempt, abort only                          | evidence |
 
-    _Table 63. The arms of `EOACT004`: twelve arms, ten terminal and two pending. Tag 0 inside an attempt record is a member with no arm. That is a void attempt, an aperture stop under an abort, or a key-deferred member._
+    _Table 66. The arms of `EOACT004`: thirteen arms, eleven terminal and two pending. Tag 0 inside an attempt record is a member with no arm. That is a void attempt, an aperture stop under an abort, or a key-deferred member._
 
     **Changes from `EOACT003`:**
     - the committed arm gains a coordinate (C003, "Identity of results");
     - the conflict arm (tag 3) moves its coordinate from before the blocker tail to the outer record's end, and narrows the blocker count from `u64` to `u32`;
-    - tags 4 to 10, 128 and 129 are new.
+    - tags 2 and 4 split today's obstruction arm by rule 5a, and tags 4 to 11, 128 and 129 are new.
 
     Receipt bytes are unchanged and are compared on their own, independently of the outer record.
+
+    **Rule 5a. One encoding per fixed result.** The obstruction codes 1 to 15 are partitioned by the C007 class of the cause (Tables 38 and 39), re-derived on replay from the fixed evaluator's cause at the frozen parent:
+    - tag 4, language class: 4 `NodeMissing`, 5 `NodeTypeMismatch`, 6 `AttachmentMissing`, 7 `AttachmentNotAtom`, 8 `AttachmentTypeMismatch`, 9 `PreconditionMismatch`, 10 `FootprintViolation` for cause F1 only, 11 `ReplacementTooLarge`, 13 `ResultProjectionInvalid` for cause P3 only;
+    - tag 2, host refusal: 1 `OperationUnavailable` for causes O1 and O3, 2 `BasisChanged`, 3 `BudgetExceeded`, 10 `FootprintViolation` for cause F2 only, 14 `ObservationChanged`, 15 `ObservationUnavailable`;
+    - invariant causes (1 for O2 and O4, 12 `EvaluationAuthorityMismatch`, 10 for F3 to F5, 13 for P1, P4, P5, P7 and P8): in a unit with an Attempt coordinate, tag 9 class 4 (the unit aborts under O10); in a fixed-only unit with a Commit coordinate, tag 2 as today, until C007's owner item 2 moves them to O10.
+
+    A reader refuses any other pairing of tag, code and coordinate. Because the tag, the code and the coordinate together determine the cause, one fixed result has exactly one legal encoding.
 
 6. **Violation detail (tag 9).** A `u8` class, then:
     - `1` `CapabilityNotGranted`: capability `u8` (1 `ReadAtoms`);
     - `2` `AdapterExceededBound`: address (warp H32, node H32), delivered `u64`, maximum `u64`, then the breach evidence of N4 rule 4;
-    - `3` `Program`: an evaluation error `u8`:
-        - 1 to 11: the unit variants of `EvaluationError` in declaration order (`PackageTooLarge` … `OutputBudgetExceeded`);
-        - 12 `DuplicateOutgoingEdge`;
-        - 13 `InputConstraintFailed`, then a string;
-        - 14 `UnmappedFailure`, then a string;
-    - `4` a fixed invariant cause (N6-b: a fixed violator aborts the unit): cause `u8`, 1 `ProgramInvocationKindMismatch`, 2 `MissingAnchor`, 3 `AncestorWarpMissing`, 4 `MalformedDescent`, 5 `FootprintMismatch`, 6 `Projection`, then a projection cause `u8` (open item 2), then FE.
+    - `3` `Program`: an evaluation error `u8`, exactly these seven variants of `EvaluationError` (`edict_pure.rs`), the ones the bounded-read evaluator classes as violations (`bounded_read_evaluator.rs`, the `ReadError::Evaluation` arm):
+        - 1 `PackageTooLarge`, 2 `InputTooLarge`, 3 `PackageIdentityMismatch`, 4 `InvalidArtifact`, 5 `UnsupportedProgram`, 6 `DuplicateOutgoingEdge`;
+        - 7 `UnmappedFailure`, then a string of at most 1024 bytes.
+
+        No other variant is encoded. `StepBudgetExceeded`, `AllocationBudgetExceeded` and `OutputBudgetExceeded` are operational limits and make the attempt void. `HostAllocationFailed` is a host fault: it is an infrastructure interruption, a candidate-local void (or a tick-level void when it is not attributed to one candidate), never a persisted terminal and never an Action obstruction. `InvalidInput` and `InputConstraintFailed` are tag 11.
+
+    - `4` a fixed invariant cause (N6-b: a fixed violator aborts the unit): cause `u8`, 1 `ProgramInvocationKindMismatch`, 2 `MissingAnchor`, 3 `AncestorWarpMissing`, 4 `MalformedDescent`, 5 `FootprintMismatch`, 6 `Projection`, then, for `Projection` only, a projection cause `u8` in `ProjectionCause` declaration order: 1 `InputNotCanonical`, 2 `BoundUnrepresentable`, 4 `ExpressionFailed`, 5 `ResultNotCanonical`, 6 `LengthUnrepresentable`, 7 `ResultExceedsBound`, 8 `ResultInvalid` (3 `OutputRefused` is language class and is tag 4 code 13, never here); then FE.
+
 7. **Admission error (tag 10).** A `u8` code, in declaration order:
     - 1 `MalformedInvocation`, 2 `OperationUnavailable`, 3 `ExecutionUnavailable`, 4 `OperationCoordinateMismatch`, 5 `OperationProfileMismatch`, 6 `ApplicationInputMismatch`, 7 `AuthorityProfileMismatch`, 8 `AuthorityGrantMismatch`, 9 `BudgetExceeded`, 10 `BasisMismatch`, 11 `UnsupportedTariff`, 12 `TariffMismatch`, 13 `SemanticBudgetExceeded`;
     - 14 `OperationalRequirementExceeded`, then the reason `u8` of C016 N7;
     - 15 `ReadApertureUnauthorized`, then the aperture digest H32 of C016 N8.
+
+    **Detail.** After the code and its code-specific fields comes the error's detail, the text the production error carries and displays: a `u16` byte length, then that many bytes of UTF-8, at most 1024 bytes. A longer detail is refused at writing, and a reader refuses a length above 1024 or invalid UTF-8. This is the C007 record's "cause (the admission error kind, with its detail)"; C007 is not amended. Strongest objection: free text in a persisted record makes each detail string part of the format, so rewording a diagnostic changes the bytes written after that change. A closed detail code would avoid that, but no enumeration of the details exists and C007 asks for the detail itself.
 
     The raw-envelope digest is BLAKE3 over `echo:action-raw-envelope:v1\0`, the envelope byte length `u64` and the envelope bytes.
 
@@ -3209,7 +3228,7 @@ _Table 61. The council's three rounds, archived with the council bundle of 2026-
 | Void                                                 | 0, pending                   |
 | Key-deferred                                         | 0, pending                   |
 
-_Table 64. Abort legality (C014 K3 step 5; SPEC Table 8)._
+_Table 67. Abort legality (C014 K3 step 5; SPEC Table 8)._
 
 ### N3. Pending abort evidence (ruled after round 2)
 
@@ -3247,7 +3266,7 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
 
 - **N5.** C010 governs the cross-repository `semantic_bound` transition only. This record is Echo-local and does not affect it. The order is:
     1. flyingrobots/echo#1054 (observation) and flyingrobots/echo#1053 (charge);
-    2. flyingrobots/echo#1065, with every arm of Table 63 in one transition;
+    2. flyingrobots/echo#1065, with every arm of Table 66 in one transition;
     3. flyingrobots/echo#1087.
 
     Only the void attempt (flyingrobots/echo#1204) lands first.
@@ -3271,7 +3290,7 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
 ### N10. A bounded read's application basis
 
 1. The application-basis value of a `compiler-produced-bounded-read/v1` invocation is the authored application-basis selection that the [tariff decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md) specifies, evaluated over the invocation's input. For the retained fixture it is the projection `address.nodeId`.
-2. Its canonical representation is the selected field's canonical CBOR bytes, hashed as BLAKE3 over `echo:operation-bounded-read-basis:v1\0`, the byte length `u64` and those bytes. The schema identity is the installed `application_basis_schema_identity`.
+2. The application basis identity of a bounded read is the 32 bytes of the selected field as the invocation carries it. A selected field that is not a 32-byte identity is refused at admission as a malformed invocation record, before any step fires (tariff decision: "a malformed invocation record, or one that lacks a projected field, is refused at admission before any step fires"). The schema identity is the installed `application_basis_schema_identity`. Reason: a second representation of one value would need its own recipe and agreement, and the oracle compares the selected value itself. Pull request flyingrobots/echo#1194 implements this selection.
 3. One shared check computes it for admission (flyingrobots/echo#1081) and recovery. It compares the value with the frozen basis.
 4. A mismatch is the stale refusal, at its ruled boundary before selection.
 5. The exact causal basis (commit id and state root) stays a separate check.
@@ -3280,7 +3299,7 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
 ### Required outcomes, by boundary
 
 - **flyingrobots/echo#1065**, at the WAL reader and writer and the recovery boundary:
-    - independently authored byte vectors for every arm of Table 63 and for an attempt record with a terminal member and a member with no arm, decoded by the production reader;
+    - independently authored byte vectors for every arm of Table 66 and for an attempt record with a terminal member and a member with no arm, decoded by the production reader;
     - refusals of:
         - a substituted ingress id;
         - a repeated index;
@@ -3297,10 +3316,14 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
     - activation with a terminal member, an aborted peer, a carried void and an orphan ticket;
     - a terminal attempt before the first commit, reopened;
     - receipt bytes of a fixed commit equal before and after;
+    - for every obstruction code, a vector on each side of the tag 2 and tag 4 boundary of rule 5a, including codes 10 and 13 under each cause, and refusal of each illegal pairing;
+    - a valid coordinate-free tag 10 record, and refusal of one with a trailing coordinate;
+    - a tag 10 detail of 1024 bytes accepted and of 1025 refused;
+    - a vector showing that a host allocation failure is never encoded: the submission stays pending, with no arm;
     - the fixed-only characterization pin;
     - the N6-b comparison: the same fixed refusal alone, beside a failing bounded read, and beside a successful zero-effect bounded read.
 - **flyingrobots/echo#1087**, at settlement and recovery:
-    - Table 64 in one fixture with a violator;
+    - Table 67 in one fixture with a violator;
     - the N9 witnesses;
     - an over-delivery attempt reopened through a healthy adapter;
     - a carried pending peer reopened after a policy change;
@@ -3312,8 +3335,7 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
 ### Open items
 
 1. The bytes of OBS are flyingrobots/echo#1054's, and the charge inside them is flyingrobots/echo#1053's. This ruling fixes only where they sit.
-2. The `u8` codes of `ProjectionCause` under tag 9 class 4 follow that enum's declaration order. Its variants were not enumerated for this ruling, and flyingrobots/echo#1087 lists them in the decision record when it implements the class.
-3. The bridge proposal's arm for its Action is written when that proposal is revised.
+2. The bridge proposal's arm for its Action is written when that proposal is revised.
 
 ### If overruled
 
@@ -3321,7 +3343,7 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
 - **N2.** If the owner keeps `EOACT003`, the non-commit members need a separate record type, and committed outcomes keep no coordinate, contrary to C003 "Identity of results".
 - **N4.** If the owner keeps the correlation and inbox activation checks, a host holding a carried pending or attempt-terminal submission cannot activate a WAL.
 - **N6-b.** If the owner applies I6 as written (N6-a), the fixed-only empty commit is removed now: an all-refused fixed-only Tick then leaves the parent and frontier unchanged and records an Attempt coordinate, and C003's archived text below is restored.
-- **N10.** If the owner adopts the whole-input hash, rule 2 is replaced by it, the tariff decision's selection is not checked by Echo, and the decision record must say so.
+- **N10.** If the owner adopts the whole-input hash or another derived representation, rule 2 is replaced by it, the tariff decision's selection is not checked by Echo, and the decision record must say so.
 
 ### Narrowing of C003 by N6-b
 

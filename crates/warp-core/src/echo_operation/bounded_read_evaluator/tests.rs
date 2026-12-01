@@ -694,8 +694,9 @@ fn admitted_run_at_m_consumes_exactly_the_derived_figures() {
 /// atom, too large), and an atom longer than `M`
 /// is refused before delivery. The meter is the only counter the adapter
 /// receives: read count and read bytes live in the core's usage, which the
-/// `NodeAtomAccess` signature does not pass to it, and are charged after it
-/// returns (`edict_read/evaluate.rs`, `node_atom`).
+/// `NodeAtomAccess` signature does not pass to it. The core checks the
+/// aperture, charges the read attempt, calls the adapter, then charges the
+/// delivered bytes (`edict_read/evaluate.rs`, `node_atom`).
 #[test]
 fn adapter_charges_nothing_and_refuses_before_delivery() {
     let long = vec![b'a'; usize::try_from(M + 1).unwrap()];

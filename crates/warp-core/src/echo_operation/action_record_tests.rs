@@ -320,10 +320,13 @@ fn outcome_reader_refusals() {
     pending.extend_from_slice(&u64le(0));
     pending.extend_from_slice(&u32le(0));
     assert!(decode(&outer(128, &pending, &attempt_coordinate(1, 0))).is_err());
-    // An attempt-only arm (tag 9) in an outer record.
+    // A violation (tag 9) is attempt-only (C016 N2 rule 6, V1): an outer
+    // record with a Commit coordinate refuses it; an Attempt coordinate
+    // (the abort's) carries it.
     let mut violation = INVOCATION.to_vec();
     violation.extend_from_slice(&[0x05, 0x02]);
-    assert!(decode(&outer(9, &violation, &attempt_coordinate(1, 0))).is_err());
+    assert!(decode(&outer(9, &violation, &attempt_coordinate(1, 0))).is_ok());
+    assert!(decode(&outer(9, &violation, &commit_coordinate())).is_err());
     // A trailing byte after the coordinate.
     let mut trailing = outer(4, &fe_body, &attempt_coordinate(1, 0));
     assert!(decode(&trailing).is_ok());
@@ -684,7 +687,7 @@ fn violation_vectors_and_predicates() {
         &record.members[0].arm,
         AttemptArmV1::Terminal {
             arm: TerminalArmV1::Violation {
-                violation: ViolationV1::ChargeExceedsBound {
+                violation: EchoOperationViolationV1::ChargeExceedsBound {
                     charge: 11,
                     bound: 10
                 },

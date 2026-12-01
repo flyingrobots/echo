@@ -277,8 +277,8 @@ fn render_preparation(label: &str, preparation: &EchoOperationPreparationV1) -> 
             format!("{label}: obstructed {:?}\n", obstruction.kind())
         }
         EchoOperationPreparationV1::Void => format!("{label}: void\n"),
-        EchoOperationPreparationV1::Violated(obstruction) => {
-            format!("{label}: violated {:?}\n", obstruction.kind())
+        EchoOperationPreparationV1::Violated(violator) => {
+            format!("{label}: violated {:?}\n", violator.obstruction.kind())
         }
         EchoOperationPreparationV1::BoundedRead(prepared) => {
             format!("{label}: bounded read {:?}\n", prepared.arm())
@@ -421,6 +421,7 @@ pub(super) fn render_batch() -> String {
             ),
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => "conflict".to_owned(),
             EchoOperationActionOutcomeV1::BoundedRead(_) => "bounded read".to_owned(),
+            EchoOperationActionOutcomeV1::Violated(_) => "violated".to_owned(),
         };
         let _ = writeln!(out, "  {}: {line}", hex(&submission[..1]));
     }

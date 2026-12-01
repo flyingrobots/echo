@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! The O10 abort of a settlement unit through the public tick
+//! (flyingrobots/echo#1087; ruling C016 N3, Table 67), on the retained
+//! compiler-produced package. It runs in CI's `host_test` lane of this
+//! target, because the recovery checks it calls exist only under
+//! `host_test`.
+//!
+//! Every step is the production entry point: package admission and
+//! installation, the installed grant and policy, `submit_intent_with_runtime_wal_ack`,
+//! `tick_once`, `echo_operation_action_outcome_v1` and the WAL's recovery.
+//! The expected arms come from Table 67: the violator is `RefusedViolation`
+//! (tag 9) and terminal; an evaluated fixed peer stays pending (tag 129,
+//! sub-tag 1 for a candidate that would have committed, sub-tag 2 for a
+//! language-class result).
+
+#![allow(clippy::unwrap_used, reason = "test fixtures fail loudly")]
+
+use super::bounded_read_reopen::{
+    application_basis, bare_host, document, install_fixed_on_root, install_package, naming,
+    profile_digest, read_root_invocation, root, runtime_host, submit,
+};
+use warp_core::{
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadGrantV1, EchoOperationActionOutcomeV1,
+    EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy,
+    EchoOperationViolationCapabilityV1, EchoOperationViolationV1, TrustedRuntimeHost,
+    WriterHeadKey,
+};
+
+/// A lawful grant with no capability, over the whole worldline: a read under
+/// it needs `ReadAtoms` and lacks it (C009 Table 61, grant B).
+fn grant_without_capability() -> EchoBoundedReadGrantV1 {
+    EchoBoundedReadGrantV1::new(
+        vec![],
+        vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: super::bounded_read_reopen::worldline(),
+        }],
+    )
+    .expect("a grant with no capability is lawful")
+}
+
+fn install_grant(owner: &mut TrustedRuntimeHost, grant: &EchoBoundedReadGrantV1) {
+    owner
+        .install_bounded_read_admission_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest("echo.operation.authority.explicit-read-view/v1"),
+                grant.identity(),
+                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            grant.clone(),
+        )
+        .expect("the policy and grant agree");
+}
+
+/// A fixed compare-and-set on the root's `document` atom, expecting
+/// `expected` and writing `world`, naming `identity` as its authority.
+fn fixed_invocation(
+    owner: &TrustedRuntimeHost,
+    fixed: &warp_core::InstalledEchoOperation,
+    head_key: WriterHeadKey,
+    identity: [u8; 32],
+    expected: &[u8],
+) -> Vec<u8> {
+    // The application basis is the stored value, `hello`: the precondition
+    // is what differs.
+    let basis = owner
+        .echo_operation_evaluation_basis_v1(
+            head_key,
+            warp_core::echo_operation_anchored_node_application_basis_v1(
+                root(),
+                document(),
+                b"hello",
+            ),
+        )
+        .expect("Echo resolves the fixed operation's basis");
+    warp_core::EchoOperationInvocation::anchored_node_attachment_compare_and_set(
+        fixed.package_id(),
+        fixed.operation_coordinate(),
+        basis,
+        identity,
+        EchoOperationBudgetV1::new(16, 4_096, 4_096),
+        root(),
+        warp_core::echo_operation_atom_value_digest_v1(document(), expected),
+        b"world".to_vec(),
+    )
+    .to_canonical_bytes()
+    .expect("the fixed invocation encodes")
+}
+
+/// A host with the retained package and a fixed operation installed, under
+/// a grant without capability. Returns the violating read, a fixed
+/// operation that would commit and a fixed operation whose precondition
+/// fails (a language-class result).
+fn aborting_unit(
+    owner: &mut TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+) -> ([u8; 32], [u8; 32], [u8; 32]) {
+    let fixed = install_fixed_on_root(owner);
+    let grant = grant_without_capability();
+    install_grant(owner, &grant);
+    let identity = grant.identity();
+    let read = naming(&read_root_invocation(owner, head_key), identity);
+    let would_commit = fixed_invocation(owner, &fixed, head_key, identity, b"hello");
+    let precondition_fails = fixed_invocation(owner, &fixed, head_key, identity, b"nope");
+    (
+        submit(owner, head_key, read),
+        submit(owner, head_key, would_commit),
+        submit(owner, head_key, precondition_fails),
+    )
+}
+
+fn violation_of(owner: &TrustedRuntimeHost, submission: &[u8; 32]) -> EchoOperationViolationV1 {
+    let Some(EchoOperationActionOutcomeV1::Violated(result)) =
+        owner.echo_operation_action_outcome_v1(submission)
+    else {
+        panic!(
+            "a violation: {:?}",
+            owner.echo_operation_action_outcome_v1(submission)
+        );
+    };
+    result.violation().clone()
+}
+
+/// C016 Table 67 and N3, through the public tick: a read whose grant lacks
+/// `ReadAtoms` is `Violated(CapabilityNotGranted(ReadAtoms))`; its unit
+/// aborts, so nothing commits and the parent and frontier stay; a fixed
+/// peer that would have committed and a fixed peer whose precondition fails
+/// stay pending (tags 129/1 and 129/2) and are decided in a later unit.
+#[test]
+fn missing_read_capability_aborts_the_unit() {
+    let (mut owner, head_key) = runtime_host();
+    let (read, would_commit, precondition_fails) = aborting_unit(&mut owner, head_key);
+    let schema = application_basis();
+    let before = owner
+        .echo_operation_evaluation_basis_v1(head_key, schema)
+        .expect("the basis before the pass");
+
+    let steps = owner.tick_once().expect("the pass runs");
+
+    assert!(steps.is_empty(), "an aborted unit makes no commit");
+    let after = owner
+        .echo_operation_evaluation_basis_v1(head_key, schema)
+        .expect("the basis after the pass");
+    assert_eq!(after, before, "no parent or frontier advance (C004 S4)");
+    assert_eq!(
+        violation_of(&owner, &read),
+        EchoOperationViolationV1::CapabilityNotGranted {
+            capability: EchoOperationViolationCapabilityV1::ReadAtoms,
+        }
+    );
+    let Some(EchoOperationActionOutcomeV1::Violated(result)) =
+        owner.echo_operation_action_outcome_v1(&read)
+    else {
+        unreachable!("checked above");
+    };
+    assert_eq!(result.coordinate().parent_commit_id(), before.commit_id());
+    assert_eq!(
+        result.coordinate().parent_frontier_tick(),
+        before.worldline_tick()
+    );
+    for peer in [would_commit, precondition_fails] {
+        assert!(
+            owner.echo_operation_action_outcome_v1(&peer).is_none(),
+            "an evaluated peer of an aborted unit has no terminal outcome"
+        );
+        assert!(owner
+            .echo_operation_action_admission_obstruction_v1(&peer)
+            .is_none());
+    }
+    let recovered = owner
+        .runtime_wal()
+        .expect("the in-memory WAL is open")
+        .recover_read_only()
+        .expect("the log scan accepts the abort record");
+    assert_eq!(recovered.action_attempt_count_for_test(), 1);
+    let mut arms = recovered.action_attempt_member_arms_for_test(0);
+    arms.sort();
+    assert_eq!(arms, ["129/1", "129/2", "9"], "Table 67's arms");
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("recovery attests the abort record");
+
+    // The pending peers return to the inbox: the next unit holds no
+    // bounded read and no violator, so it commits the one and refuses the
+    // other.
+    let steps = owner.tick_once().expect("the next pass runs");
+    assert_eq!(steps.len(), 1, "the later unit commits");
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&would_commit),
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ));
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&precondition_fails),
+        Some(EchoOperationActionOutcomeV1::Obstructed(_))
+    ));
+    assert_eq!(
+        violation_of(&owner, &read),
+        EchoOperationViolationV1::CapabilityNotGranted {
+            capability: EchoOperationViolationCapabilityV1::ReadAtoms,
+        },
+        "the violator stays terminal"
+    );
+}
+
+/// A violator alone is a unit of one: it aborts, records one `RefusedViolation`
+/// and leaves the parent and the frontier where they were.
+#[test]
+fn a_lone_violator_is_refused_and_recorded() {
+    let (mut owner, head_key) = runtime_host();
+    let grant = grant_without_capability();
+    install_grant(&mut owner, &grant);
+    let read = naming(&read_root_invocation(&owner, head_key), grant.identity());
+    let read = submit(&mut owner, head_key, read);
+    let before = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .unwrap();
+    assert!(owner.tick_once().expect("the pass runs").is_empty());
+    assert_eq!(
+        owner
+            .echo_operation_evaluation_basis_v1(head_key, application_basis())
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        violation_of(&owner, &read),
+        EchoOperationViolationV1::CapabilityNotGranted {
+            capability: EchoOperationViolationCapabilityV1::ReadAtoms,
+        }
+    );
+    let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    assert_eq!(recovered.action_attempt_member_arms_for_test(0), ["9"]);
+}
+
+/// C016 N4: a host reopened from its log reports the same outcomes. The
+/// violator is `Violated` with the same violation and coordinate, and the
+/// pending peers have no outcome, as before.
+#[test]
+fn reopening_an_aborted_unit_gives_identical_outcomes() {
+    let wal_dir = super::TempWalDir::new();
+    let (read, would_commit, precondition_fails, before, violated) = {
+        let (mut owner, head_key) = bare_host(b"hello");
+        owner
+            .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+                wal_dir.path(),
+            ))
+            .expect("the filesystem WAL opens");
+        install_package(&mut owner);
+        let (read, would_commit, precondition_fails) = aborting_unit(&mut owner, head_key);
+        owner.tick_once().expect("the pass runs");
+        let before = owner
+            .echo_operation_evaluation_basis_v1(head_key, application_basis())
+            .unwrap();
+        let violated = owner.echo_operation_action_outcome_v1(&read).cloned();
+        assert!(matches!(
+            violated,
+            Some(EchoOperationActionOutcomeV1::Violated(_))
+        ));
+        (read, would_commit, precondition_fails, before, violated)
+    };
+
+    let (mut reopened, head_key) = bare_host(b"hello");
+    reopened
+        .enable_runtime_wal(warp_core::TrustedRuntimeWalConfig::filesystem(
+            wal_dir.path(),
+        ))
+        .expect("a fresh writer host activates against the abort record");
+    assert_eq!(
+        reopened.echo_operation_action_outcome_v1(&read).cloned(),
+        violated
+    );
+    for peer in [would_commit, precondition_fails] {
+        assert!(reopened.echo_operation_action_outcome_v1(&peer).is_none());
+    }
+    assert_eq!(
+        reopened
+            .echo_operation_evaluation_basis_v1(head_key, application_basis())
+            .unwrap(),
+        before
+    );
+}
+
+/// Recovers `owner`'s log, applies `tamper` to its one attempt record, and
+/// shows that recovery refuses it for the predicate `expected` names.
+fn refused(
+    owner: &TrustedRuntimeHost,
+    tamper: warp_core::ActionAttemptTamperForTest,
+    expected: &str,
+) {
+    let mut recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    recovered
+        .validate_action_attempts_for_test(owner)
+        .expect("the untampered record validates");
+    recovered.tamper_action_attempt_for_test(0, tamper);
+    let error = recovered
+        .validate_action_attempts_for_test(owner)
+        .expect_err("the tampered record is refused");
+    assert!(
+        error.to_string().contains(expected),
+        "{tamper:?} is refused for {expected:?}, got {error}"
+    );
+}
+
+/// Table 70, through recovery of a real abort record: each rejection vector
+/// changes one recorded field of the violation and violates one predicate
+/// alone. V8: a capability that is not the first the grant lacks. V10: an
+/// adapter breach that is not a read step of the plan in its aperture (the
+/// read is site 1 with maximum `M`; the record's own grant lacks the
+/// capability, so no breach of it is a step the plan takes). V13: a bound
+/// that is not the admitted bound. V14: a primitive the plan fires and the
+/// tariff prices.
+#[test]
+fn violation_rejection_vectors() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = runtime_host();
+    let grant = grant_without_capability();
+    install_grant(&mut owner, &grant);
+    let read = naming(&read_root_invocation(&owner, head_key), grant.identity());
+    submit(&mut owner, head_key, read);
+    owner.tick_once().expect("the pass runs");
+    for (tamper, expected) in [
+        (Tamper::ViolationCapability(1), "V8"),
+        (Tamper::ViolationCapability(2), "V8"),
+        (
+            Tamper::ViolationAdapterBreach {
+                site: 1,
+                maximum: 1_048_576,
+                warp: root().warp_id.0,
+                node: root().local_id.0,
+            },
+            "V10",
+        ),
+        (
+            Tamper::ViolationChargeExceedsBound {
+                charge: 1_048_586,
+                bound: 1_048_585,
+            },
+            "V13",
+        ),
+        (Tamper::ViolationUnpriced(12), "V14"),
+    ] {
+        refused(&owner, tamper, expected);
+    }
+}

@@ -6027,6 +6027,15 @@ impl SchedulerCoordinator {
                                         "a decided Action unit resolved its frontier basis",
                                     ),
                                 ))?;
+                                // An aborted unit's pending members return to
+                                // the inbox with its void ones; the next
+                                // eligible Tick evaluates them again (C016 N3).
+                                void_ingress.extend(
+                                    decided
+                                        .iter()
+                                        .filter(|(_, _, decision)| decision.is_pending())
+                                        .map(|(_, ingress_id, _)| *ingress_id),
+                                );
                                 action_attempts.push(
                                     crate::echo_operation::SchedulerActionAttemptV1::assemble(
                                         commits_before,

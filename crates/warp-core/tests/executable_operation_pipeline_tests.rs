@@ -9139,3 +9139,11 @@ mod bounded_read_reopen;
 
 #[path = "executable_operation_pipeline/bounded_read_observation.rs"]
 mod bounded_read_observation;
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_abort.rs"]
+mod bounded_read_abort;
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_low_bound.rs"]
+mod bounded_read_low_bound;

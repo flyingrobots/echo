@@ -6028,6 +6028,11 @@ fn validate_recovered_echo_operation_parent_states(
                         );
                         Some(prepared)
                     }
+                    EchoOperationActionOutcomeV1::Violated(_) => {
+                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "a violation never commits",
+                        })
+                    }
                     EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                         let prepared = reconstruct_action_preparation_v1(
                             installed,
@@ -6222,6 +6227,11 @@ fn validate_recovered_echo_operation_parent_states(
                         EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
                             obstruction.installed_operation_id().as_hash()
                         }
+                        EchoOperationActionOutcomeV1::Violated(_) => {
+                            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "a violation never commits",
+                            })
+                        }
                         EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                             conflict.installed_operation_id.as_hash()
                         }
@@ -6315,6 +6325,11 @@ fn validate_recovered_echo_operation_parent_states(
                 }
                 Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) => {
                     Ok(obstruction.installed_operation_id().as_hash())
+                }
+                Some(EchoOperationActionOutcomeV1::Violated(_)) => {
+                    Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                        detail: "a violation never commits",
+                    })
                 }
                 Some(EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict)) => {
                     Ok(conflict.installed_operation_id.as_hash())
@@ -6892,6 +6907,9 @@ fn validate_recovered_echo_operation_action_outcomes(
             EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
                 Some(obstruction.invocation_admission_id())
             }
+            EchoOperationActionOutcomeV1::Violated(_) => {
+                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+            }
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                 Some(conflict.invocation_admission_id)
             }
@@ -6946,6 +6964,9 @@ fn validate_recovered_echo_operation_action_outcomes(
                 {
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                 }
+            }
+            EchoOperationActionOutcomeV1::Violated(_) => {
+                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             }
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                 if conflict.package_id != invocation.package_id
@@ -7005,6 +7026,9 @@ fn validate_recovered_echo_operation_action_outcomes(
                     obstruction.invocation_admission_policy_id(),
                     obstruction.invocation_admission_id(),
                 ),
+                EchoOperationActionOutcomeV1::Violated(_) => {
+                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+                }
                 EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => (
                     conflict.invocation_admission_maximum_budget,
                     conflict.invocation_admission_policy_id,
@@ -7066,7 +7090,8 @@ fn validate_recovered_echo_operation_action_outcomes(
                 EchoOperationActionOutcomeV1::Committed(receipt) => Some(receipt.as_ref()),
                 EchoOperationActionOutcomeV1::Obstructed(_)
                 | EchoOperationActionOutcomeV1::BoundedRead(_)
-                | EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => None,
+                | EchoOperationActionOutcomeV1::RejectedFootprintConflict(_)
+                | EchoOperationActionOutcomeV1::Violated(_) => None,
             })
             .collect::<Vec<_>>();
         if !committed_receipts.is_empty() {
@@ -7132,6 +7157,9 @@ fn validate_recovered_echo_operation_action_outcomes(
                     {
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                     }
+                }
+                EchoOperationActionOutcomeV1::Violated(_) => {
+                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
                 }
                 EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                     let decision_coordinate_matches =
@@ -7283,16 +7311,6 @@ fn validate_recovered_action_attempts(
             return Err(refuse("attempt sequences strictly increase"));
         }
         last_sequence = Some(record.attempt_sequence);
-        if record.aborts()
-            || record
-                .members
-                .iter()
-                .any(|member| matches!(member.arm, crate::echo_operation::AttemptArmV1::Pending(_)))
-        {
-            return Err(refuse(
-                "an abort record has no writer before flyingrobots/echo#1087",
-            ));
-        }
         let head = record.writer_head;
         // N1 rule 7: each member's durable acceptance precedes the attempt
         // and was accepted for the record's writer head.
@@ -7388,13 +7406,41 @@ fn validate_recovered_action_attempts(
             } else if member.grant_digest != [0; 32] {
                 return Err(refuse("a fixed member names a grant"));
             }
+            let deciding_basis = parent_evaluation_basis_v1(
+                head,
+                record.parent_frontier_tick,
+                parent_state.state_root(),
+                &entries,
+                invocation.evaluation_basis.application_basis(),
+            );
+            let read_member = crate::echo_operation::violation_record::RecordedReadMember {
+                installed,
+                invocation_bytes,
+                grant_digest: member.grant_digest,
+                deciding_basis,
+                state: &parent_state,
+                policy_id,
+                grants,
+            };
             let crate::echo_operation::AttemptArmV1::Terminal {
                 arm: terminal,
                 ticket_digest,
                 contract,
             } = &member.arm
             else {
-                // A void member (tag 0, causes 1 and 2) stays pending.
+                // A member with no arm (tag 0) stays pending, and so does an
+                // evaluated peer of an aborted unit, whose evidence is
+                // history, never a current result (N3).
+                if let crate::echo_operation::AttemptArmV1::Pending(pending) = &member.arm {
+                    validate_pending_member_v1(
+                        pending,
+                        is_bounded_read,
+                        &invocation,
+                        member.admission_id,
+                        &read_member,
+                    )
+                    .map_err(|error| refuse(error.0))?;
+                }
                 continue;
             };
             // N4 rule 2: ticket custody of a terminal member.
@@ -7421,13 +7467,6 @@ fn validate_recovered_action_attempts(
             let index = u32::try_from(index).map_err(|_| refuse("attempt index overflows"))?;
             let coordinate =
                 crate::EchoOperationActionCoordinateV1::Attempt(record.coordinate(index));
-            let deciding_basis = parent_evaluation_basis_v1(
-                head,
-                record.parent_frontier_tick,
-                parent_state.state_root(),
-                &entries,
-                invocation.evaluation_basis.application_basis(),
-            );
             let outcome = match terminal {
                 crate::echo_operation::TerminalArmV1::BoundedRead(recorded) => {
                     if !is_bounded_read
@@ -7459,13 +7498,12 @@ fn validate_recovered_action_attempts(
                 }
                 crate::echo_operation::TerminalArmV1::Fixed(obstruction) => {
                     if is_bounded_read
-                        || obstruction.invocation_id() != invocation.invocation_id
-                        || obstruction.evaluation_basis_id()
-                            != invocation.evaluation_basis.identity()
-                        || obstruction.package_id() != invocation.package_id
-                        || obstruction.installed_operation_id()
-                            != installed.installed_operation_id()
-                        || obstruction.invocation_admission_id().as_hash() != member.admission_id
+                        || !fixed_evidence_binds_member_v1(
+                            obstruction,
+                            &invocation,
+                            installed,
+                            member.admission_id,
+                        )
                     {
                         return Err(refuse("a fixed arm's evidence is not bound to its member"));
                     }
@@ -7483,9 +7521,43 @@ fn validate_recovered_action_attempts(
                     obstruction.decision_coordinate = Some(Box::new(coordinate));
                     EchoOperationActionOutcomeV1::Obstructed(obstruction)
                 }
-                crate::echo_operation::TerminalArmV1::Violation { .. } => {
-                    return Err(refuse(
-                        "an abort record has no writer before flyingrobots/echo#1087",
+                crate::echo_operation::TerminalArmV1::Violation {
+                    invocation_id,
+                    violation,
+                } => {
+                    if *invocation_id != invocation.invocation_id.as_hash() {
+                        return Err(refuse("a violation is not bound to its invocation"));
+                    }
+                    match violation {
+                        crate::EchoOperationViolationV1::FixedInvariant(obstruction) => {
+                            if is_bounded_read
+                                || !fixed_evidence_binds_member_v1(
+                                    obstruction,
+                                    &invocation,
+                                    installed,
+                                    member.admission_id,
+                                )
+                            {
+                                return Err(refuse(
+                                    "a fixed violation's evidence is not bound to its member",
+                                ));
+                            }
+                        }
+                        _ if is_bounded_read => {
+                            crate::echo_operation::violation_record::validate_bounded_read_violation(
+                                violation,
+                                &read_member,
+                            )
+                            .map_err(|error| refuse(error.0))?;
+                        }
+                        _ => return Err(refuse("a fixed member records a read violation")),
+                    }
+                    EchoOperationActionOutcomeV1::Violated(Box::new(
+                        crate::EchoOperationViolationResultV1 {
+                            invocation_id: invocation.invocation_id,
+                            violation: violation.clone(),
+                            coordinate: record.coordinate(index),
+                        },
                     ))
                 }
             };
@@ -7496,6 +7568,99 @@ fn validate_recovered_action_attempts(
     }
     published.next_sequence = last_sequence.map_or(0, |last| last.saturating_add(1));
     Ok(published)
+}
+
+/// Whether a fixed arm's evidence (FE) is bound to its member: the
+/// invocation and basis of the retained invocation, the installation it
+/// names, and the member's admission (C016 Table 69).
+fn fixed_evidence_binds_member_v1(
+    obstruction: &crate::EchoOperationObstructionV1,
+    invocation: &crate::echo_operation::EchoOperationActionInvocationEvidenceV1,
+    installed: &InstalledEchoOperation,
+    admission_id: Hash,
+) -> bool {
+    obstruction.invocation_id() == invocation.invocation_id
+        && obstruction.evaluation_basis_id() == invocation.evaluation_basis.identity()
+        && obstruction.package_id() == invocation.package_id
+        && obstruction.installed_operation_id() == installed.installed_operation_id()
+        && obstruction.invocation_admission_id().as_hash() == admission_id
+}
+
+/// Validates a pending member of an abort record (C016 N3, N4 rule 1): an
+/// Ambyte observation (128) is bound to its invocation and re-derived at the
+/// parent; a fixed peer's evidence (129) is bound to its member, and its
+/// language-class result is re-derived as tag 4 is.
+fn validate_pending_member_v1(
+    pending: &crate::echo_operation::action_record::PendingArmV1,
+    is_bounded_read: bool,
+    invocation: &crate::echo_operation::EchoOperationActionInvocationEvidenceV1,
+    admission_id: Hash,
+    member: &crate::echo_operation::violation_record::RecordedReadMember<'_>,
+) -> Result<(), crate::echo_operation::action_record::RecordError> {
+    use crate::echo_operation::action_record::{PendingArmV1, RecordError};
+    let fixed_bound = |evidence: &crate::echo_operation::action_record::FixedEvidenceV1| {
+        let obstruction = evidence.into_obstruction(
+            crate::EchoOperationObstructionKindV1::OperationUnavailable,
+            crate::echo_operation::action_record::ObstructionCauseV1::NONE,
+            None,
+        );
+        !is_bounded_read
+            && fixed_evidence_binds_member_v1(
+                &obstruction,
+                invocation,
+                member.installed,
+                admission_id,
+            )
+    };
+    match pending {
+        PendingArmV1::AbortedAmbyte {
+            invocation_id,
+            observation,
+            coverage,
+        } => {
+            if !is_bounded_read || *invocation_id != invocation.invocation_id.as_hash() {
+                return Err(RecordError(
+                    "a pending observation is not bound to its invocation",
+                ));
+            }
+            crate::echo_operation::violation_record::validate_pending_observation(
+                observation,
+                coverage,
+                member,
+            )
+        }
+        PendingArmV1::AbortedWouldCommit { evidence, .. } => {
+            if fixed_bound(evidence) {
+                Ok(())
+            } else {
+                Err(RecordError(
+                    "a pending fixed peer is not bound to its member",
+                ))
+            }
+        }
+        PendingArmV1::AbortedFixedLanguage {
+            code,
+            cause,
+            evidence,
+        } => {
+            if !fixed_bound(evidence) {
+                return Err(RecordError(
+                    "a pending fixed peer is not bound to its member",
+                ));
+            }
+            let kind = crate::echo_operation::obstruction_kind_from_code(*code)
+                .map_err(|_| RecordError("unknown obstruction code"))?;
+            crate::echo_operation::action_record::validate_fixed_arm(
+                &evidence.into_obstruction(kind, *cause, None),
+                member.installed,
+                member.invocation_bytes,
+                member.deciding_basis,
+                member.state,
+                member.policy_id,
+                member.grants,
+            )
+        }
+    }
 }
 
 /// The evaluation basis of the parent at `tick` on `head`'s worldline, with
@@ -7550,7 +7715,8 @@ fn wal_tick_decision_for_action_outcome(outcome: &EchoOperationActionOutcomeV1) 
     match outcome {
         EchoOperationActionOutcomeV1::Committed(_) => WalTickDecision::Applied,
         EchoOperationActionOutcomeV1::Obstructed(_)
-        | EchoOperationActionOutcomeV1::BoundedRead(_) => WalTickDecision::Obstructed,
+        | EchoOperationActionOutcomeV1::BoundedRead(_)
+        | EchoOperationActionOutcomeV1::Violated(_) => WalTickDecision::Obstructed,
         EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => {
             WalTickDecision::RejectedFootprintConflict
         }
@@ -7708,10 +7874,134 @@ pub enum ActionAttemptTamperForTest {
     /// Appends a second attempt record, later in the log, that makes the
     /// same submission terminal again.
     DuplicateTerminal,
+    /// Replaces the first violation's capability with this code (1 to 3);
+    /// V8 refuses a capability that is not the first the grant lacks.
+    ViolationCapability(u8),
+    /// Replaces the first violation with an adapter breach at this plan
+    /// site, with this maximum, on this node; it
+    /// delivers one byte more than the maximum (V9). V10 accepts it only
+    /// for a read step of the retained plan inside the aperture.
+    ViolationAdapterBreach {
+        /// The Ambyte plan site.
+        site: u64,
+        /// The read's maximum.
+        maximum: u64,
+        /// The warp of the node the read took.
+        warp: [u8; 32],
+        /// The node the read took.
+        node: [u8; 32],
+    },
+    /// Replaces the first violation with `ChargeExceedsBound` (V12 needs
+    /// `charge > bound`); V13 accepts it only when `bound` is the admitted
+    /// bound.
+    ViolationChargeExceedsBound {
+        /// The completed charge.
+        charge: u64,
+        /// The bound.
+        bound: u64,
+    },
+    /// Replaces the first violation with `Unpriced` of this primitive (1 to
+    /// 12, not `Arith`); V14 needs a primitive the plan uses and the tariff
+    /// does not price.
+    ViolationUnpriced(u8),
+}
+
+/// The violation a violation tamper puts in place of the recorded one.
+#[cfg(any(test, feature = "host_test"))]
+fn violation_tamper_for_test(
+    tamper: ActionAttemptTamperForTest,
+) -> Option<crate::EchoOperationViolationV1> {
+    use crate::{EchoOperationViolationCapabilityV1 as Capability, EchoOperationViolationV1 as V};
+    match tamper {
+        ActionAttemptTamperForTest::ViolationCapability(code) => Some(V::CapabilityNotGranted {
+            capability: match code {
+                1 => Capability::ReadSlots,
+                2 => Capability::WriteSlots,
+                _ => Capability::ReadAtoms,
+            },
+        }),
+        ActionAttemptTamperForTest::ViolationAdapterBreach {
+            site,
+            maximum,
+            warp,
+            node,
+        } => Some(V::AdapterExceededBound {
+            site,
+            maximum,
+            address: crate::NodeKey {
+                warp_id: crate::WarpId(warp),
+                local_id: crate::NodeId(node),
+            },
+            delivered: maximum.saturating_add(1),
+            breach_hash: [0x77; 32],
+        }),
+        ActionAttemptTamperForTest::ViolationChargeExceedsBound { charge, bound } => {
+            Some(V::ChargeExceedsBound { charge, bound })
+        }
+        ActionAttemptTamperForTest::ViolationUnpriced(primitive) => Some(V::Unpriced {
+            primitive,
+            integer_type: 0,
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(any(test, feature = "host_test"))]
 impl TrustedRuntimeWalRecovery {
+    /// How each member of attempt record `index` is recorded, in order: its
+    /// tag (`"9"`, `"128"`, `"129/1"`, `"129/2"`, `"5"` to `"8"`, `"2"`,
+    /// `"4"`) or `"0/<cause>"` for a member with no arm.
+    #[must_use]
+    pub fn action_attempt_member_arms_for_test(&self, index: usize) -> Vec<String> {
+        use crate::echo_operation::action_record::PendingArmV1;
+        use crate::echo_operation::{AttemptArmV1, TerminalArmV1};
+        use crate::EchoOperationBoundedReadArmV1 as Arm;
+        self.action_attempts[index]
+            .record
+            .members
+            .iter()
+            .map(|member| match &member.arm {
+                AttemptArmV1::NoArm(cause) => format!("0/{cause}"),
+                AttemptArmV1::Pending(PendingArmV1::AbortedAmbyte { .. }) => "128".to_owned(),
+                AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit { .. }) => {
+                    "129/1".to_owned()
+                }
+                AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { .. }) => {
+                    "129/2".to_owned()
+                }
+                AttemptArmV1::Terminal { arm, .. } => match arm {
+                    TerminalArmV1::Violation { .. } => "9".to_owned(),
+                    TerminalArmV1::BoundedRead(Arm::RefusedStale { .. }) => "5".to_owned(),
+                    TerminalArmV1::BoundedRead(Arm::Failed { .. }) => "6".to_owned(),
+                    TerminalArmV1::BoundedRead(Arm::RefusedOutsideKeys { .. }) => "7".to_owned(),
+                    TerminalArmV1::BoundedRead(Arm::ReadOutsideAperture { .. }) => "8".to_owned(),
+                    TerminalArmV1::Fixed(obstruction) => {
+                        crate::echo_operation::action_record::fixed_terminal_tag(obstruction)
+                            .to_string()
+                    }
+                },
+            })
+            .collect()
+    }
+
+    /// The observation bytes of member `member` of attempt record `index`
+    /// when it is an evaluated peer held pending (tag 128).
+    #[must_use]
+    pub fn action_attempt_pending_observation_for_test(
+        &self,
+        index: usize,
+        member: usize,
+    ) -> Option<Vec<u8>> {
+        use crate::echo_operation::action_record::PendingArmV1;
+        use crate::echo_operation::AttemptArmV1;
+        match &self.action_attempts[index].record.members.get(member)?.arm {
+            AttemptArmV1::Pending(PendingArmV1::AbortedAmbyte { observation, .. }) => {
+                Some(observation.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// The number of recovered attempt records.
     #[must_use]
     pub fn action_attempt_count_for_test(&self) -> usize {
@@ -7752,6 +8042,19 @@ impl TrustedRuntimeWalRecovery {
             _ => {}
         }
         let record = &mut self.action_attempts[index].record;
+        if let Some(replacement) = violation_tamper_for_test(tamper) {
+            for member in &mut record.members {
+                if let AttemptArmV1::Terminal {
+                    arm: TerminalArmV1::Violation { violation, .. },
+                    ..
+                } = &mut member.arm
+                {
+                    *violation = replacement;
+                    return;
+                }
+            }
+            return;
+        }
         let first_terminal = record
             .members
             .iter_mut()
@@ -10642,6 +10945,7 @@ fn recovered_echo_operation_index_root(
             EchoOperationActionOutcomeV1::Obstructed(obstruction) => obstruction
                 .decision_coordinate()
                 .map(crate::EchoOperationActionDecisionCoordinateV1::commit_id),
+            EchoOperationActionOutcomeV1::Violated(_) => None,
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => conflict
                 .decision_coordinate()
                 .map(crate::EchoOperationActionDecisionCoordinateV1::commit_id),

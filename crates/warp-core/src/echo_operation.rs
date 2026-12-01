@@ -50,6 +50,9 @@ mod bounded_read_tick_tests;
 mod fixed_characterization_tests;
 mod observed;
 pub(crate) mod settlement;
+pub(crate) mod violation_record;
+#[cfg(test)]
+mod violation_record_tests;
 #[cfg(feature = "trusted_runtime")]
 pub(crate) use action_record::{
     AttemptArmV1, AttemptRecordV1, SchedulerActionAttemptMemberV1, SchedulerActionAttemptV1,
@@ -58,6 +61,8 @@ pub(crate) use action_record::{
 pub use action_record::{
     EchoOperationActionAttemptCoordinateV1, EchoOperationActionCoordinateV1,
     EchoOperationBoundedReadArmV1, EchoOperationBoundedReadResultV1, EchoOperationCoverageEntryV1,
+    EchoOperationViolationCapabilityV1, EchoOperationViolationResultV1, EchoOperationViolationV1,
+    EchoOperationViolatorV1,
 };
 pub use bounded_read::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
@@ -5690,6 +5695,27 @@ pub(crate) fn rederive_bounded_read_v1(
     policy_id: u32,
     recorded: RecordedBoundedReadGrantsV1<'_>,
 ) -> Option<EchoOperationPreparationV1> {
+    let admitted = readmit_bounded_read_v1(installed, canonical_invocation_bytes, recorded)?;
+    let authority = admitted.evaluation_authority.clone();
+    Some(prepare_operation_v1(
+        Some(installed),
+        *admitted,
+        deciding_basis,
+        state,
+        policy_id,
+        &authority,
+        false,
+    ))
+}
+
+/// A recorded bounded read admitted again from its retained invocation under
+/// the grant resolved at its log position, failing closed without one (the
+/// admission [`rederive_bounded_read_v1`] makes).
+pub(crate) fn readmit_bounded_read_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    recorded: RecordedBoundedReadGrantsV1<'_>,
+) -> Option<Box<AdmittedEchoOperationInvocation>> {
     let invocation =
         EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes).ok()?;
     if invocation.kind != EchoOperationInvocationKind::BoundedRead {
@@ -5714,16 +5740,7 @@ pub(crate) fn rederive_bounded_read_v1(
     else {
         return None;
     };
-    let authority = admitted.evaluation_authority.clone();
-    Some(prepare_operation_v1(
-        Some(installed),
-        *admitted,
-        deciding_basis,
-        state,
-        policy_id,
-        &authority,
-        false,
-    ))
+    Some(admitted)
 }
 
 #[expect(
@@ -6253,6 +6270,9 @@ pub enum EchoOperationActionOutcomeV1 {
     /// refusal, a language failure, an uncovered success or an aperture
     /// stop (ruling C016, Table 66 tags 5 to 8).
     BoundedRead(Box<EchoOperationBoundedReadResultV1>),
+    /// `RefusedViolation` (ruling C016 Table 66, tag 9): the Action violated
+    /// and its unit aborted (O10), with no commit.
+    Violated(Box<EchoOperationViolationResultV1>),
 }
 
 impl EchoOperationActionOutcomeV1 {
@@ -6283,7 +6303,7 @@ impl EchoOperationActionOutcomeV1 {
     #[cfg(any(test, feature = "host_test"))]
     pub(crate) fn replace_decision_member_index_for_test(&mut self, replacement: u32) {
         match self {
-            Self::Committed(_) | Self::BoundedRead(_) => {}
+            Self::Committed(_) | Self::BoundedRead(_) | Self::Violated(_) => {}
             Self::Obstructed(obstruction) => {
                 if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
                     obstruction.decision_coordinate.as_deref_mut()
@@ -6360,10 +6380,10 @@ pub enum EchoOperationPreparationV1 {
     /// Table 66 tags 5 to 8), with its Ambyte observation where it has one.
     BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
     /// A violator (O10): a fixed invariant cause or a bounded read's
-    /// violation. It is settled as its obstruction until the abort record of
-    /// flyingrobots/echo#1087 exists, and a unit holding one commits as
-    /// before.
-    Violated(EchoOperationObstructionV1),
+    /// violation. It aborts a unit that holds a bounded read (ruling C016
+    /// N6-b, Table 67); a fixed-only unit still settles it as its
+    /// obstruction in a commit (rule 5a).
+    Violated(Box<EchoOperationViolatorV1>),
 }
 
 /// A bounded read's terminal non-committing preparation: its arm and, for
@@ -6600,13 +6620,20 @@ pub(crate) fn prepare_operation_through_v1(
         evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
         decision_coordinate: None,
     };
+    // A fixed invariant cause: tag 9 class 4 with its fixed evidence, which
+    // aborts a unit with a bounded read (O10; C016 N2 rules 5a and 6).
+    let fixed_violator = |refused: EchoOperationObstructionV1| {
+        EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+            violation: EchoOperationViolationV1::FixedInvariant(Box::new(refused.clone())),
+            obstruction: refused,
+        }))
+    };
     // A refusal with no evaluator cause: rule 5a's cause 0 for code 1. Code
-    // 12 (`EvaluationAuthorityMismatch`) is an invariant cause, which aborts
-    // a unit with a bounded read (O10; flyingrobots/echo#1087).
+    // 12 (`EvaluationAuthorityMismatch`) is an invariant cause.
     let obstruction = |kind| {
         let refused = refusal(kind, action_record::ObstructionCauseV1::NONE);
         if kind == EchoOperationObstructionKindV1::EvaluationAuthorityMismatch {
-            return EchoOperationPreparationV1::Violated(refused);
+            return fixed_violator(refused);
         }
         EchoOperationPreparationV1::Obstructed(refused)
     };
@@ -6716,22 +6743,37 @@ pub(crate) fn prepare_operation_through_v1(
             bounded_read_commit::BoundedReadDisposition::Void(_) => {
                 return EchoOperationPreparationV1::Void
             }
+            // A violation: tag 9, which aborts the unit (O10). Its
+            // obstruction is never settled: its unit holds a bounded read.
+            bounded_read_commit::BoundedReadDisposition::Violated(violation) => {
+                return EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+                    obstruction: refusal(
+                        EchoOperationObstructionKindV1::OperationUnavailable,
+                        action_record::ObstructionCauseV1::NONE,
+                    ),
+                    violation: bounded_read_commit::violation_record(violation),
+                }));
+            }
             // Ruling C016 Table 66: a language failure (tag 6) and an
             // uncovered success (tag 7), each with its observation and
             // coverage evidence, and the aperture stop (tag 8).
             disposition @ (bounded_read_commit::BoundedReadDisposition::Failed { .. }
             | bounded_read_commit::BoundedReadDisposition::RefusedOutsideKeys { .. }
-            | bounded_read_commit::BoundedReadDisposition::Obstructed(_)
-            | bounded_read_commit::BoundedReadDisposition::Violated(_)) => {
+            | bounded_read_commit::BoundedReadDisposition::Obstructed(_)) => {
                 return match bounded_read_commit::terminal_arm(&admitted, disposition) {
                     Some(prepared) => EchoOperationPreparationV1::BoundedRead(Box::new(prepared)),
-                    // A violation, or a result Echo cannot observe: the O10
-                    // abort of flyingrobots/echo#1087. Until it exists the
-                    // unit settles it as today's refusal.
-                    None => EchoOperationPreparationV1::Violated(refusal(
-                        EchoOperationObstructionKindV1::OperationUnavailable,
-                        action_record::ObstructionCauseV1::NONE,
-                    )),
+                    // `dispose` decides an unobservable run as a violation,
+                    // so every evaluated arm has its observation.
+                    None => EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+                        obstruction: refusal(
+                            EchoOperationObstructionKindV1::OperationUnavailable,
+                            action_record::ObstructionCauseV1::NONE,
+                        ),
+                        violation: EchoOperationViolationV1::Program {
+                            error: 5,
+                            detail: None,
+                        },
+                    })),
                 };
             }
         }
@@ -6745,7 +6787,7 @@ pub(crate) fn prepare_operation_through_v1(
                         let refused =
                             refusal(cause.kind(), action_record::ObstructionCauseV1::of(cause));
                         return if cause.class() == admitted_evaluator::OutcomeClass::Invariant {
-                            EchoOperationPreparationV1::Violated(refused)
+                            fixed_violator(refused)
                         } else {
                             EchoOperationPreparationV1::Obstructed(refused)
                         };
@@ -7839,12 +7881,28 @@ impl EchoOperationActionBatchSettlementV1 {
     }
 }
 
-/// One member's terminal decision in a unit that made no commit.
+/// One member's decision in a unit that made no commit.
 pub(crate) enum EchoOperationNoCommitDecisionV1 {
     /// A fixed host refusal or language-class result (tags 2 and 4).
     Fixed(EchoOperationObstructionV1),
     /// A bounded read's terminal arm (tags 5 to 8).
     BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
+    /// A violator of an aborted unit (tag 9).
+    Violated(Box<EchoOperationViolatorV1>),
+    /// An evaluated peer of an aborted unit, pending with its evidence
+    /// (tags 128 and 129; ruling C016 N3).
+    Pending(action_record::PendingArmV1),
+    /// An aperture stop under an abort: pending, nothing recorded (tag 0,
+    /// cause 3).
+    ApertureStopAborted,
+}
+
+impl EchoOperationNoCommitDecisionV1 {
+    /// Whether the member stays pending: it is returned to the inbox and the
+    /// next eligible Tick evaluates it again (ruling C016 N3).
+    pub(crate) const fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending(_) | Self::ApertureStopAborted)
+    }
 }
 
 fn scheduler_composition_budget_obstruction_v1(

@@ -19,7 +19,12 @@
 //! - a read outside the accepted aperture stops before the read attempt
 //!   (`Obstructed`, `ReadOutsideAperture`), with no reads;
 //! - an adapter delivering more than `M` bytes is `Violated`
-//!   (`AdapterExceededBound`), with no reads;
+//!   (`AdapterExceededBound`, with the read's site and the breach hash of
+//!   ruling C016 N2 rule 6), with no reads;
+//! - a basis the shared core refuses is `Violated` (`BasisMismatch`, a host
+//!   fault: admission refuses a stale basis first), and an input refusal is
+//!   `Violated` as a program error (admission and evaluation disagree about
+//!   one shared check; C016 N2 rule 6);
 //! - an operational limit reached during evaluation is a void attempt
 //!   (`Err(InfrastructureFault)`), with no reads.
 //!
@@ -27,7 +32,9 @@
 //!   (`CapabilityNotGranted`) before any step, with no reads (C009,
 //!   "Evaluation"; flyingrobots/echo#1082).
 //!
-//! Not here: the charge-above-bound check, its own task.
+//! The charge-above-bound check (F5) and the charge overflow are decided on
+//! the completed run by `bounded_read_commit::dispose`, which holds the
+//! admitted bound `U`.
 #![cfg_attr(
     not(test),
     allow(
@@ -289,10 +296,6 @@ pub(crate) enum BoundedReadObstruction {
     /// A read of a node outside the accepted aperture, stopped before the
     /// read attempt (C007, "Aperture codes"; class H).
     ReadOutsideAperture { address: NodeKey },
-    /// The invocation's input does not fit the program's input type or
-    /// constraints. No ruling classes this cause yet; it is refused as the
-    /// caller's input, not as an Echo invariant.
-    InputRefused(EvaluationError),
 }
 
 /// A bounded read's invariant violation.
@@ -303,12 +306,23 @@ pub(crate) enum BoundedReadViolation {
     /// "Evaluation"; C006 layer 1; C014 K3 step 4).
     CapabilityNotGranted { capability: ReadCapability },
     /// The atom port delivered more than the read's maximum `M` (tariff
-    /// record, "Reads that deliver nothing"; C006).
+    /// record, "Reads that deliver nothing"; C006), at the read's plan site,
+    /// with the breach hash of the delivered bytes (C016 N2 rule 6).
     AdapterExceededBound {
+        site: u64,
         address: NodeKey,
         delivered: u64,
         maximum: u64,
+        breach_hash: crate::Hash,
     },
+    /// F5: the completed charge exceeds the admitted bound `U` (spec
+    /// Section 4.3; C005).
+    ChargeExceedsBound { charge: u64, bound: u64 },
+    /// The semantic charge overflows `u64` (spec Section 4.3).
+    ChargeOverflow,
+    /// The basis given to the evaluator is not the invocation's (spec
+    /// Section 4.3, `BasisMismatch`): a host fault after admission.
+    BasisMismatch,
     /// The installed program or the invocation failed a check that
     /// installation or admission should have made impossible.
     Program(EvaluationError),
@@ -330,9 +344,11 @@ pub(crate) enum OperationalLimit {
 enum Stop {
     Read(ReadError),
     AdapterExceededBound {
+        site: u64,
         address: NodeKey,
         delivered: u64,
         maximum: u64,
+        breach_hash: crate::Hash,
     },
 }
 
@@ -397,10 +413,13 @@ impl<S: AtomStore + ?Sized> NodeAtomAccess for RecordingAccess<'_, S> {
             Ok(bytes) => {
                 let delivered = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
                 if delivered > max_bytes {
+                    // The site the read would take (Appendix A.1 numbering).
                     return Err(Stop::AdapterExceededBound {
+                        site: self.next_site,
                         address: node,
                         delivered,
                         maximum: max_bytes,
+                        breach_hash: super::action_record::adapter_breach_hash(bytes),
                     });
                 }
                 ReadDependency::Present { delivered }
@@ -577,13 +596,17 @@ impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
                 }),
             )),
             Err(Stop::AdapterExceededBound {
+                site,
                 address,
                 delivered,
                 maximum,
+                breach_hash,
             }) => Ok(violated(BoundedReadViolation::AdapterExceededBound {
+                site,
                 address,
                 delivered,
                 maximum,
+                breach_hash,
             })),
             Err(Stop::Read(error)) => classify(error).map(|class| match class {
                 Class::Failed(failure) => complete(BoundedReadOutcome::Failed(failure), None),
@@ -656,15 +679,16 @@ fn classify(error: ReadError) -> Result<Class, InfrastructureFault> {
             EvaluationError::AllocationBudgetExceeded => limit(OperationalLimit::AllocatedBytes),
             EvaluationError::OutputBudgetExceeded => limit(OperationalLimit::OutputBytes),
             EvaluationError::HostAllocationFailed => limit(OperationalLimit::HostAllocation),
-            EvaluationError::InvalidInput | EvaluationError::InputConstraintFailed(_) => Ok(
-                Class::Obstructed(BoundedReadObstruction::InputRefused(error)),
-            ),
+            // Every other error, an input refusal included (admission runs
+            // the shared input check first), is a violation (C016 N2 rule 6).
             other => Ok(Class::Violated(BoundedReadViolation::Program(other))),
         },
+        // Admission refuses a stale basis, so the core meeting one is a host
+        // fault (C016 N2 rule 6, class 6 code 1).
+        ReadError::BasisMismatch => Ok(Class::Violated(BoundedReadViolation::BasisMismatch)),
         // Installation refuses graph reads, and admission validates the
-        // basis and the aperture's form.
-        ReadError::BasisMismatch
-        | ReadError::InvalidAperture
+        // aperture's form.
+        ReadError::InvalidAperture
         | ReadError::OutsideGraphAperture(_)
         | ReadError::GraphObstructed { .. } => Ok(Class::Violated(BoundedReadViolation::Program(
             EvaluationError::InvalidArtifact,

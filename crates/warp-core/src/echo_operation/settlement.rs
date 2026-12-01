@@ -19,6 +19,7 @@
 
 use super::*;
 
+mod abort;
 mod authority;
 
 #[cfg(feature = "trusted_runtime")]
@@ -94,6 +95,13 @@ fn commit_scheduler_action_batch_to_state_v1(
         state.recomputed_state_root(),
         "the caller's state root must be the root of the state being committed"
     );
+    // O10 (ruling C016 Table 67): a unit that holds a bounded read and a
+    // violator aborts. It settles nothing and changes no state.
+    if abort::aborts(unit_holds_bounded_read, &candidates) {
+        return Ok(EchoOperationActionBatchSettlementV1::NoCommit(
+            abort::abort_decisions(candidates)?,
+        ));
+    }
     let tx_raw = state
         .current_tick()
         .as_u64()
@@ -118,7 +126,6 @@ fn commit_scheduler_action_batch_to_state_v1(
         .iter()
         .map(|candidate| candidate.ingress_id)
         .collect::<Vec<_>>();
-    let mut holds_violator = false;
     let mut attribution = candidates
         .iter()
         .enumerate()
@@ -143,10 +150,11 @@ fn commit_scheduler_action_batch_to_state_v1(
             EchoOperationPreparationV1::Void => {
                 return Err(EchoOperationCommitErrorV1::VoidCandidateSettled);
             }
-            EchoOperationPreparationV1::Violated(obstruction) => {
-                // A violator: settled as its obstruction until the O10 abort
-                // of flyingrobots/echo#1087 exists, and its unit commits.
-                holds_violator = true;
+            EchoOperationPreparationV1::Violated(violator) => {
+                // A fixed-only unit settles a fixed invariant cause as its
+                // obstruction under a Commit coordinate (rule 5a); a unit
+                // with a bounded read aborted above.
+                let obstruction = violator.obstruction;
                 entries.push(TickReceiptEntry {
                     rule_id: candidate.rule_id,
                     scope_hash,
@@ -301,12 +309,10 @@ fn commit_scheduler_action_batch_to_state_v1(
     }
     // Ruling C016 N6-b: a unit that holds a bounded read and in which no
     // candidate commits makes no commit. Nothing above changed the state.
-    // A unit with a violator is the O10 abort of flyingrobots/echo#1087 and
-    // still commits as before.
     let commits = decisions
         .iter()
         .any(|(_, decision)| matches!(decision, SchedulerEchoOperationDecisionV1::Applied(_)));
-    if unit_holds_bounded_read && !commits && !holds_violator {
+    if unit_holds_bounded_read && !commits {
         return Ok(EchoOperationActionBatchSettlementV1::NoCommit(
             decisions
                 .into_iter()

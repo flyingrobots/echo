@@ -448,11 +448,19 @@ fn adapter_over_m_is_a_violation() {
         &admitted,
         &state,
     );
+    // C016 N2 rule 6: the read's site (Appendix A.1: the read is site 1)
+    // and BLAKE3 over the domain, the delivered length and the bytes.
+    let mut breach = blake3::Hasher::new();
+    breach.update(b"echo:adapter-breach:v1\0");
+    breach.update(&(M + 1).to_le_bytes());
+    breach.update(&port.0);
+    let expected_breach: [u8; 32] = breach.finalize().into();
     assert!(matches!(
         verdict,
         Ok(EvaluationVerdict::Violated(InvariantDiagnostic::BoundedRead(
-            BoundedReadViolation::AdapterExceededBound { address, delivered, maximum }
-        ))) if address == first && delivered == M + 1 && maximum == M
+            BoundedReadViolation::AdapterExceededBound { site, address, delivered, maximum, breach_hash }
+        ))) if site == 1 && address == first && delivered == M + 1 && maximum == M
+            && breach_hash == expected_breach
     ));
 }
 

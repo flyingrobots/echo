@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 871,923 bytes
+`wit-component` version recorded above. Its checked component is 872,061 bytes
 with SHA-256
-`25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8`.
+`562f7eac4b3e06032b0f7d83370af405eae5ae4b7270fa7b26207dd7867acae4`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -58,15 +58,16 @@ clean-tree checks with the component evidence.
 
 The current component pair implements the bounded read's bound `U` by
 domain (flyingrobots/echo#1052, rulings C008 and C015) and links
-`echo-edict-semantic-bound`. It was built from source commit
-`d4c009b96dceaee1cbdc70b4938d913740253597` by the two G4 candidate jobs of
-[det-gates run 46628295172](https://github.com/flyingrobots/echo/actions/runs/46628295172);
-both candidates were byte-identical for each component and equal the
-candidate digests that CI run 46628295291 printed: lowerer
+`echo-edict-semantic-bound`; the verifier's judgment also returns the bound it
+recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
+change to the component protocol. It was built from source commit
+`bfc1975ff01770f0d4d66b073700badd9c1f628c` by the two G4 candidate jobs of
+[det-gates run 46760796385](https://github.com/flyingrobots/echo/actions/runs/46760796385);
+both candidates were byte-identical for each component: lowerer
 `53994814def677ae3fb0616f57662c076f0035fe7c383208b1f9f2c637120b01`
-(824,880 bytes), verifier
-`25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8`
-(871,923 bytes).
+(824,880 bytes, unchanged), verifier
+`562f7eac4b3e06032b0f7d83370af405eae5ae4b7270fa7b26207dd7867acae4`
+(872,061 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

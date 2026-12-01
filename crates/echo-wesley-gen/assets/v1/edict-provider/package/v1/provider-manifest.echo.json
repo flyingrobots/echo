@@ -3,7 +3,7 @@
   "providerAbi": "edict:target-provider@1.0.0",
   "provider": {
     "coordinate": "echo.edict-provider@1",
-    "digest": "sha256:422514fd53eac6cbf0677c61e6239a3f447b04e9a8a17ef3032e12cfa30d1b98"
+    "digest": "sha256:b7758665e58f79a228a48ea39e553fa1b875d2d67d8785f468a0ec8d98ce43d2"
   },
   "artifacts": [
     {
@@ -197,13 +197,13 @@
       "artifactKind": "verifier",
       "resource": {
         "coordinate": "echo.dpo.verifier/component@1",
-        "digest": "sha256:25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8"
+        "digest": "sha256:562f7eac4b3e06032b0f7d83370af405eae5ae4b7270fa7b26207dd7867acae4"
       },
       "source": {
         "kind": "component",
         "component": {
           "coordinate": "echo.dpo.verifier/component@1",
-          "digest": "sha256:25bbbf8c0756e68fecdca5364051e4e7488ce6cf27a45f43576658c04eb531a8"
+          "digest": "sha256:562f7eac4b3e06032b0f7d83370af405eae5ae4b7270fa7b26207dd7867acae4"
         }
       }
     }

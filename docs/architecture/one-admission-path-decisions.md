@@ -132,9 +132,9 @@ Not ruled, or reported for the owner: the fourth class as a refinement of O2; th
 
 The section [The bound `U`: computation and carriage](one-admission-path.md#the-bound-u-computation-and-carriage) of the design is ruling C008 of 2026-11-30, for flyingrobots/echo#1051. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording over three rounds. The owner may overrule it. It refines O7 and C005 and changes no adopted decision:
 
-- **U1:** for a package whose configuration does not declare `graphReads`, the compiler computes `U`, the lowerer, the verifier and installation recompute it, and installation compares the complete tagged value of the embedded `semanticBound` and the top-level `semantic_bound` with its own result. A graph-read package carries neither field, and no party computes, recomputes or compares a bound for it. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._ It is a boundary check, not an independent calculator. Equal sums do not prove that the translation preserved the charged events (C5); W9 makes that connection.
+- **U1:** The carriage of the bound, and each boundary's checks and refusals, are stated by ruling C015: rule 4 and Table 56e. _Amended on 2026-11-30 by ruling C015; the decision record quotes the earlier text._ A graph-read package carries neither field, and no party computes, recomputes or compares a bound for it. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._ It is a boundary check, not an independent calculator. Equal sums do not prove that the translation preserved the charged events (C5); W9 makes that connection.
 - **U2:** domain checks D1 to D8, including empty `inputConstraints` and the read before the requirement, then an event-by-event checked `u64` sum under spec L2 and `ambyte-tariff/2`. The subreasons are `Overflow`, `MissingPrice` and `UnsupportedConstruct`. `U` = 1,048,584 for the retained program.
-- **U3:** the value `{tariff, units: u64}` carried as `semanticBound` in the target IR intent and `semantic_bound` at the top of the package, for a configuration that does not declare `graphReads`, replacing `U_reference` and the fixture; a graph-read package carries neither, and each consumer refuses either. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._ The oracle's reader must be updated before W9 runs on the replacement package; it never uses the supplied bound as calculation input.
+- **U3:** the value `{tariff, units: u64}`, written as `semanticBound` in the target IR intent and `semantic_bound` at the top of the package, replacing `U_reference` and the fixture; a graph-read package carries neither, and each consumer refuses either. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._ The carriage of the bound, and each boundary's checks and refusals, are stated by ruling C015: rule 4 and Table 56e. _Amended on 2026-11-30 by ruling C015; the decision record quotes the earlier text._ The oracle's reader must be updated before W9 runs on the replacement package; it never uses the supplied bound as calculation input.
 - **U4:** a named refusal for each isolated mutation at each stage, with typed installation variants over closed enums.
 - **U5:** `U`, `B`, the five execution ceilings and `R` are distinct. `M` is a type bound, not a ceiling.
 - **U6:** the frozen provider refusal kinds are kept, with `echo.provider.semantic-bound-*` codes and distinct subjects.
@@ -490,6 +490,78 @@ Rejected: a declared exemption in the lowering configuration (a second hand-kept
 - C008, "Disagreement and failure", opening paragraph, line 2377:
 
     > Each component must run its bound checks in the order of the table, and report the first that fails. The lowerer and the verifier refuse with the existing `ProviderRefusalKind` values, which the provider ABI freezes (lowerer `lib.rs:223-236`, verifier `lib.rs:234-247`). The refusal's name is the kind, the stable diagnostic `code` and the `subject`, all three of which the WIT record carries (`wit/edict-target-provider.wit:149-175`). The codes follow the existing `echo.provider.` prefix (lowerer `lib.rs:373`). This section does not order these checks against a component's unrelated checks, and it does not order admission refusals; C007 owns admission precedence.
+
+- C006, the re-emission bullet, design line 1434:
+
+    > **In any case the package is re-emitted** when it gains the bound `U` field (flyingrobots/echo#1051, flyingrobots/echo#1052), which [replaces the layout](one-admission-path.md#variant-and-package-layout) and the fixture. Admission of the package "unchanged" is therefore at most an interim statement.
+
+- C008, Table 51, oracle row, design line 2113:
+
+    > | Oracle (outside the path) | The translated plan (oracle `package/translate.rs`, `static_bound.rs:50-140`) | Reference for the W9 witness. It never uses the supplied bound as calculation input, and it is never changed to match Echo or the compiler |
+
+- C008, owed witness after Table 51, design line 2121:
+
+    > **Owed witness.** Through public package admission, bypassing the verifier, install a correctly pinned package whose top-level `semantic_bound` is right and whose embedded `semanticBound` is wrong. Installation must refuse it with `SemanticBoundMismatch { field: Embedded }`. The translation witnesses stay separate.
+
+- C008, "Decoding at installation", opening, design line 2316:
+
+    > **Decoding at installation.** Echo's decoder must refuse a bounded-read package in these cases:
+
+- C008, "Decoding at installation", graph case, design line 2320:
+
+    > whose embedded configuration declares `graphReads`, and that carries `semantic_bound` or whose embedded target IR intent carries `semanticBound`.
+
+- C008, owed witness for the schema change, item, design line 2345:
+
+    > a bounded-read target IR and package whose configuration does not declare `graphReads`, with the field, must be accepted;
+
+- C008, owed witness for the schema change, item, design line 2346:
+
+    > the lowerer must refuse such an intent without `semanticBound`;
+
+- C008, owed witness for the schema change, item, design line 2347:
+
+    > the verifier, the standalone decoder and installation must each refuse such a package that omits either field, each omission on its own;
+
+- C008, owed witness for the schema change, item, design line 2348:
+
+    > the published schema, in which both fields are optional, must pass a well-formed package or target IR with either field omitted;
+
+- C008, owed witness for the schema change, item, design line 2349:
+
+    > intents of other kinds under `echo.dpo@1`, intents under `echo.dpo@2`, and bounded-read intents whose configuration declares `graphReads` must lower as before without the field and must be refused with it. _Amended by the owner on 2026-11-30 ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
+
+- C008, owed witness for Table 56, installation, design line 2414:
+
+    > **Installation.** Each installation row is exercised as one isolated mutation through public package admission, except `SemanticBoundUnavailable { Overflow }` and `{ MissingPrice }`. Neither can be reached that way: `M` is limited as Table 53 says, and `ambyte-tariff/2` prices every event of the domain (tariff decision, Table 2). Those two are unit-level witnesses of the calculator. The test asserts the nested artifact kind and its payload, with the `field` or `reason` where the table gives one.
+
+- C008, change 6 to C007's Table 37, design line 2428:
+
+    > 6\. **C007, Table 37.** The row `SemanticBoundUnavailable` gains the subreason `UnsupportedConstruct` and says that, once the package carries `U`, it is raised at installation, not at admission.
+
+- C012, rule 3, design line 2457:
+
+    > 3\. **Intents not required to carry it.** For every other intent, and on every path that has no configuration (the `project` command, the built-in lowerer entry and the configuration-free golden producers), the compiler must emit no field and must not run the bound calculation. The calculation's refusal therefore never fails compilation of such an intent. A target IR projection without a configuration is not evidence that the program belongs to another kind, and a successful projection is not a successful provider lowering.
+
+- C012, compiler test, same source, design line 2484:
+
+    > The same source with one atom read and one equality requirement, under a correctly bound bounded-read configuration and under a correctly bound effect configuration, carries the field only under the first, with the bytes of [The two fields](one-admission-path.md#the-two-fields).
+
+- C012, Echo's replacement, presence item, design line 2495:
+
+    > the field's presence or absence in the emitted target IR and package, alongside acceptance, for each build that produces them;
+
+- C012, Echo's replacement, negative cases, design line 2496:
+
+    > the lowerer's negative cases: the field missing from a selected non-graph bounded-read intent, and the field present in an effect intent, a graph-read intent of the kind and an `echo.dpo@2` intent;
+
+- Record, U1, record line 135:
+
+    > **U1:** for a package whose configuration does not declare `graphReads`, the compiler computes `U`, the lowerer, the verifier and installation recompute it, and installation compares the complete tagged value of the embedded `semanticBound` and the top-level `semantic_bound` with its own result. A graph-read package carries neither field, and no party computes, recomputes or compares a bound for it. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](one-admission-path.md#owner-amendments-of-2026-11-30))._ It is a boundary check, not an independent calculator. Equal sums do not prove that the translation preserved the charged events (C5); W9 makes that connection.
+
+- Record, U3, record line 137:
+
+    > **U3:** the value `{tariff, units: u64}` carried as `semanticBound` in the target IR intent and `semantic_bound` at the top of the package, for a configuration that does not declare `graphReads`, replacing `U_reference` and the fixture; a graph-read package carries neither, and each consumer refuses either. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](one-admission-path.md#owner-amendments-of-2026-11-30))._ The oracle's reader must be updated before W9 runs on the replacement package; it never uses the supplied bound as calculation input.
 
 - C008, Table 56 bound-field rows, lines 2381 to 2403 at `66307c28` (header and delimiter at 2379 and 2380), now one reference row per stage to Table 56e:
 

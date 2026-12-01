@@ -1987,13 +1987,16 @@ mod counters {
             ),
         ];
         let limits = limits(&manifest());
+        // The node the out-of-aperture case addresses: the stored node, whose
+        // key does not depend on the payload.
+        let (_, stored, _) = frontier(&[]);
         for case in &cases {
             let label = format!(
                 "{} (end {:?}, n = {}, e = {})",
                 case.outcome, case.end, case.payload, case.expected
             );
             let ends_as_published = |ended: &Result<ReadResult, ReadError>| match case.end {
-                None => matches!(ended, Err(ReadError::OutsideAperture(_))),
+                None => *ended == Err(ReadError::OutsideAperture(stored)),
                 Some((coordinate, cause)) => {
                     *ended
                         == Err(ReadError::Obstructed {

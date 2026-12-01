@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! A bounded read dispatched by preparation and settled by the one Action
+//! batch authority (flyingrobots/echo#1047), on the retained
+//! compiler-produced package.
+//!
+//! The boundary is the scheduler's own prepare-settle-commit pair:
+//! `prepare_operation_v1`, with the production evaluation step, and
+//! `settle_action_batch_v1`, the only Action-batch commit authority. Nothing
+//! is mocked: the evaluator is `BoundedReadEvaluator` on the frozen parent.
+//! Admission of the kind is not on this stack yet, so the admitted record is
+//! built through `build_admitted_invocation_v1`, the constructor admission
+//! uses. The public tick is witnessed in `tests/bounded_read_tick_tests.rs`.
+//!
+//! Expected values come from the rulings, not from the code under test:
+//! C003 and C014 K5 (a commit without effects), C006 (the synthetic scope
+//! `NodeKey { R, NodeId(I) }`), C014 K1 (coverage by declared pair) and K6
+//! (no reservation).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test fixtures fail loudly"
+)]
+
+use super::bounded_read_evaluator::tests::{
+    admitted_on, atom, basis, document, input, installed, key, state,
+};
+use super::*;
+use crate::NodeId;
+
+/// The writer head of the evaluator fixture's basis.
+fn head(state: &WorldlineState) -> WriterHeadKey {
+    basis(state).writer_head()
+}
+
+/// The fixture's basis after `snapshot` committed at `tick`.
+fn basis_after(
+    state: &WorldlineState,
+    snapshot: &Snapshot,
+    tick: u64,
+) -> EchoOperationEvaluationBasisV1 {
+    let origin = basis(state);
+    EchoOperationEvaluationBasisV1::new(
+        origin.writer_head(),
+        WorldlineTick::from_raw(tick),
+        Some(GlobalTick::from_raw(tick)),
+        state.state_root(),
+        snapshot.hash,
+        origin.application_basis(),
+    )
+}
+
+/// C006: `NodeKey { R, NodeId(I) }`, `R` the root warp of the worldline and
+/// `I` the invocation identity.
+fn synthetic_scope(state: &WorldlineState, admitted: &AdmittedEchoOperationInvocation) -> NodeKey {
+    NodeKey {
+        warp_id: state.root().warp_id,
+        local_id: NodeId(admitted.invocation_id.as_hash()),
+    }
+}
+
+/// A read of node `first` expecting `hello`, admitted on `on`.
+fn hello_read(
+    installed: &InstalledEchoOperation,
+    state: &WorldlineState,
+    on: EchoOperationEvaluationBasisV1,
+) -> AdmittedEchoOperationInvocation {
+    let first = key(state, "first");
+    admitted_on(
+        installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    )
+}
+
+/// Production preparation on `state`, at the current basis `current`.
+fn prepare(
+    installed: &InstalledEchoOperation,
+    admitted: &AdmittedEchoOperationInvocation,
+    state: &WorldlineState,
+    current: EchoOperationEvaluationBasisV1,
+) -> EchoOperationPreparationV1 {
+    prepare_operation_v1(
+        Some(installed),
+        admitted.clone(),
+        current,
+        state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &admitted.evaluation_authority,
+        false,
+    )
+}
+
+fn candidate(
+    ordinal: u8,
+    state: &WorldlineState,
+    admitted: &AdmittedEchoOperationInvocation,
+    preparation: EchoOperationPreparationV1,
+) -> SchedulerEchoOperationCandidateV1 {
+    SchedulerEchoOperationCandidateV1 {
+        submission_id: [100 + ordinal; 32],
+        ingress_id: [110 + ordinal; 32],
+        scope: synthetic_scope(state, admitted),
+        rule_id: admitted.installed_operation_id.as_hash(),
+        preparation,
+    }
+}
+
+/// Settles `candidates` on `state` through the one Action-batch authority.
+fn settle(
+    state: &mut WorldlineState,
+    candidates: Vec<SchedulerEchoOperationCandidateV1>,
+    global_tick: u64,
+) -> EchoOperationActionBatchCommitMaterialV1 {
+    let writer_head = head(state);
+    let state_root_before = state.state_root();
+    settlement::settle_action_batch_v1(
+        candidates,
+        writer_head,
+        state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(global_tick),
+        crate::POLICY_ID_NO_POLICY_V0,
+    )
+    .expect("the batch settles")
+}
+
+fn committed(outcome: &EchoOperationActionOutcomeV1) -> &EchoOperationReceiptV1 {
+    match outcome {
+        EchoOperationActionOutcomeV1::Committed(receipt) => receipt,
+        other => panic!("expected a committed read, got {other:?}"),
+    }
+}
+
+/// C003 witness 1 and C014 K5, at the settlement boundary: a read alone in
+/// its Tick is a commit without effects.
+#[test]
+fn bounded_read_commits_read_only_action() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    // Tick 1 gives the frontier a parent commit to name.
+    let origin = basis(&state);
+    let first = hello_read(&installed, &state, origin);
+    let preparation = prepare(&installed, &first, &state, origin);
+    let batch = vec![candidate(0, &state, &first, preparation)];
+    let tick_one = settle(&mut state, batch, 1);
+    committed(&tick_one.outcomes[0].1);
+
+    let root_before = state.state_root();
+    let on = basis_after(&state, &tick_one.snapshot, 1);
+    let second = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &second, &state, on);
+    // The committed preparation retains the evaluation the observation is
+    // built from (flyingrobots/echo#1054): the value read from the parent.
+    let EchoOperationPreparationV1::Prepared(prepared) = &preparation else {
+        panic!("the read prepares: {preparation:?}");
+    };
+    let evaluation = prepared.bounded_read_evaluation().expect("retained");
+    assert_eq!(
+        evaluation.outcome,
+        bounded_read_evaluator::BoundedReadOutcome::Value(
+            encode_canonical_cbor_v1(&CanonicalValueV1::Bytes(b"hello".to_vec())).unwrap()
+        )
+    );
+    let batch = vec![candidate(1, &state, &second, preparation)];
+    let tick_two = settle(&mut state, batch, 2);
+    let receipt = committed(&tick_two.outcomes[0].1);
+
+    // The state root is unchanged and the patch is empty.
+    assert_eq!(tick_two.snapshot.state_root, root_before);
+    assert_eq!(state.state_root(), root_before);
+    assert!(tick_two.patch.ops().is_empty());
+    // A new commit identity naming the previous one as parent.
+    assert_ne!(tick_two.snapshot.hash, tick_one.snapshot.hash);
+    assert_eq!(tick_two.snapshot.parents, [tick_one.snapshot.hash]);
+    // The frontier tick is one higher, and the Tick carries its pass's
+    // global tick.
+    assert_eq!(state.current_tick(), WorldlineTick::from_raw(2));
+    assert_eq!(receipt.worldline_tick_after, WorldlineTick::from_raw(2));
+    assert_eq!(receipt.commit_global_tick, Some(GlobalTick::from_raw(2)));
+    assert_eq!(receipt.state_root_before, root_before);
+    assert_eq!(receipt.state_root_after, root_before);
+    assert_eq!(receipt.commit_id, tick_two.snapshot.hash);
+    // The tick receipt is bound into the commit identity.
+    let parents = [tick_one.snapshot.hash];
+    let bound = crate::snapshot::compute_commit_hash_for_receipt(
+        &root_before,
+        &parents,
+        &tick_two.patch.digest(),
+        tick_two.patch.policy_id(),
+        Some(&tick_two.tick_receipt),
+    );
+    let unbound = crate::snapshot::compute_commit_hash_for_receipt(
+        &root_before,
+        &parents,
+        &tick_two.patch.digest(),
+        tick_two.patch.policy_id(),
+        None,
+    );
+    assert_eq!(tick_two.snapshot.hash, bound);
+    assert_ne!(bound, unbound);
+    assert_eq!(receipt.tick_receipt_digest, tick_two.tick_receipt.digest());
+    // The receipt entry is applied under the synthetic scope (C006).
+    let entries = tick_two.tick_receipt.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].scope, synthetic_scope(&state, &second));
+    assert_eq!(entries[0].disposition, TickReceiptDisposition::Applied);
+    // Two identical reads in successive ticks have distinct receipts.
+    let first_receipt = committed(&tick_one.outcomes[0].1);
+    assert_ne!(first_receipt.receipt_digest, receipt.receipt_digest);
+}
+
+/// C014 K6: two successful reads of the same atom in one Tick both commit; a
+/// read reserves nothing.
+#[test]
+fn two_same_atom_reads_both_commit() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let root_before = state.state_root();
+    let on = basis(&state);
+    let first = key(&state, "first");
+    let reads = [
+        hello_read(&installed, &state, on),
+        admitted_on(
+            &installed,
+            on,
+            input(first, document(), b"hello"),
+            vec![first],
+        ),
+    ];
+    let batch = reads
+        .iter()
+        .zip(0_u8..)
+        .map(|(admitted, ordinal)| {
+            let preparation = prepare(&installed, admitted, &state, on);
+            candidate(ordinal, &state, admitted, preparation)
+        })
+        .collect();
+    let material = settle(&mut state, batch, 1);
+    assert_eq!(material.outcomes.len(), 2);
+    for (_, outcome) in &material.outcomes {
+        committed(outcome);
+    }
+    assert!(material
+        .tick_receipt
+        .entries()
+        .iter()
+        .all(|entry| entry.disposition == TickReceiptDisposition::Applied));
+    assert_eq!(material.snapshot.state_root, root_before);
+}
+
+/// Counts the evaluator calls preparation makes, delegating to the
+/// production step.
+struct CountingCall(usize);
+
+impl admitted_evaluator::EvaluationCall for CountingCall {
+    fn call(
+        &mut self,
+        evaluator: &dyn admitted_evaluator::AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        self.0 += 1;
+        admitted_evaluator::ProductionCall.call(evaluator, admitted, parent)
+    }
+}
+
+fn prepare_counting(
+    installed: &InstalledEchoOperation,
+    admitted: &AdmittedEchoOperationInvocation,
+    state: &WorldlineState,
+    current: EchoOperationEvaluationBasisV1,
+) -> (EchoOperationPreparationV1, usize) {
+    let mut call = CountingCall(0);
+    let preparation = prepare_operation_through_v1(
+        Some(installed),
+        admitted.clone(),
+        current,
+        state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &admitted.evaluation_authority,
+        false,
+        &mut call,
+    );
+    (preparation, call.0)
+}
+
+/// C014 K3 step 2 and C003 witness 4: after a read commits, an exact-basis
+/// read naming the old parent is refused stale without reaching its
+/// evaluator, so it has no observation and no charge.
+#[test]
+fn stale_candidate_does_not_reach_evaluation() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let origin = basis(&state);
+    let read = hello_read(&installed, &state, origin);
+    let (preparation, calls) = prepare_counting(&installed, &read, &state, origin);
+    assert_eq!(calls, 1, "a fresh read reaches its evaluator");
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let material = settle(&mut state, batch, 1);
+    committed(&material.outcomes[0].1);
+
+    let stale = hello_read(&installed, &state, origin);
+    let current = basis_after(&state, &material.snapshot, 1);
+    let (preparation, calls) = prepare_counting(&installed, &stale, &state, current);
+    assert_eq!(calls, 0, "a stale read never reaches its evaluator");
+    match preparation {
+        EchoOperationPreparationV1::Obstructed(obstruction) => {
+            assert_eq!(
+                obstruction.kind,
+                EchoOperationObstructionKindV1::BasisChanged
+            );
+        }
+        EchoOperationPreparationV1::Prepared(prepared) => {
+            panic!("a stale read must not prepare: {prepared:?}")
+        }
+    }
+}
+
+/// The scheduler's scope for a bounded-read Action is the synthetic scope of
+/// C006, not a node the invocation names.
+#[test]
+fn settlement_scope_is_synthetic() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    assert_eq!(read.invocation.node, None);
+    assert_eq!(
+        read.settlement_scope(state.root().warp_id),
+        Some(synthetic_scope(&state, &read))
+    );
+}
+
+/// The verdict of `admitted` against `state`, decided by C014 K3.
+fn disposition(
+    installed: &InstalledEchoOperation,
+    admitted: &AdmittedEchoOperationInvocation,
+    state: &WorldlineState,
+) -> bounded_read_commit::BoundedReadDisposition {
+    use admitted_evaluator::AdmittedEvaluator as _;
+    let program = installed.program.as_bounded_read().expect("a bounded read");
+    let parent = admitted_evaluator::FrozenParent {
+        state,
+        basis: admitted.invocation.evaluation_basis,
+        policy_id: crate::POLICY_ID_NO_POLICY_V0,
+    };
+    let verdict = bounded_read_evaluator::BoundedReadEvaluator::new(program, program.ceilings())
+        .evaluate(admitted, &parent);
+    bounded_read_commit::dispose(installed, admitted, &parent, verdict)
+}
+
+/// C014 K3 step 6 and C003: a missing atom is a complete failed observation
+/// with its `atom_absent` read, which the aperture covers (K1), so its
+/// coverage evidence is empty. It is not committed.
+#[test]
+fn missing_atom_read_is_failed_with_its_evidence() {
+    let installed = installed();
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let read = hello_read(&installed, &state, basis(&state));
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Failed {
+            evaluation,
+            uncovered,
+        } => {
+            assert_eq!(
+                evaluation.reads,
+                [bounded_read_evaluator::tests::absent(first)]
+            );
+            assert!(uncovered.is_empty());
+        }
+        other => panic!("expected a failed observation, got {other:?}"),
+    }
+}
+
+/// C014 K3 step 4 (C007, "Aperture codes"): a read outside the accepted
+/// aperture stops before the read, with no observation; it is not committed.
+#[test]
+fn aperture_miss_stops_before_the_read() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+    let first = key(&state, "first");
+    let second = key(&state, "second");
+    let read = admitted_on(
+        &installed,
+        basis(&state),
+        input(first, document(), b"hello"),
+        vec![second],
+    );
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Obstructed(
+            bounded_read_evaluator::BoundedReadObstruction::ReadOutsideAperture { address },
+        ) => assert_eq!(address, first),
+        other => panic!("expected the aperture stop, got {other:?}"),
+    }
+    let EchoOperationPreparationV1::Obstructed(_) =
+        prepare(&installed, &read, &state, basis(&state))
+    else {
+        panic!("an aperture stop must not prepare a commit");
+    };
+}
+
+fn recorded(address: NodeKey) -> bounded_read_evaluator::RecordedRead {
+    bounded_read_evaluator::tests::present(address, 5)
+}
+
+/// C014 K1 with K2: coverage is by declared `(warp, node)` pair.
+#[test]
+fn coverage_is_by_declared_warp_and_node() {
+    let node = crate::make_node_id("first");
+    let declared = NodeKey {
+        warp_id: crate::make_warp_id("declared"),
+        local_id: node,
+    };
+    let other_warp = NodeKey {
+        warp_id: crate::make_warp_id("other"),
+        local_id: node,
+    };
+    let aperture = [declared];
+    // A declared pair is covered.
+    assert!(bounded_read_commit::covers(&aperture, &recorded(declared)));
+    // The same node id under another warp is not.
+    assert!(!bounded_read_commit::covers(
+        &aperture,
+        &recorded(other_warp)
+    ));
+    // `atom_absent` is covered by the same rule.
+    assert!(bounded_read_commit::covers(
+        &aperture,
+        &bounded_read_evaluator::tests::absent(declared)
+    ));
+    assert!(!bounded_read_commit::covers(
+        &aperture,
+        &bounded_read_evaluator::tests::absent(other_warp)
+    ));
+    // Only the declaration covers: an empty one, which a root slot key does
+    // not extend, covers nothing.
+    assert!(!bounded_read_commit::covers(&[], &recorded(declared)));
+}

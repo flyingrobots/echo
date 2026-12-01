@@ -149,6 +149,10 @@ impl BoundedReadEvaluation {
     /// was delivered. Not a whole-plan charge and not a tariff: the caller
     /// supplies the coefficients (flyingrobots/echo#1053 supplies
     /// `ambyte-tariff/2`). `None` on overflow.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "flyingrobots/echo#1053 prices the reads with it")
+    )]
     pub(crate) fn read_contribution(&self, lookup_fee: u64, per_byte: u64) -> Option<u64> {
         self.reads.iter().try_fold(0_u64, |total, read| {
             let delivered = match read.dependency {
@@ -504,4 +508,4 @@ fn classify(error: ReadError) -> Result<Class, InfrastructureFault> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

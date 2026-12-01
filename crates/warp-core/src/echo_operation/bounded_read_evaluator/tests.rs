@@ -30,20 +30,20 @@ use crate::edict_read::ReadObstruction;
 
 const PACKAGE_HEX: &str =
     include_str!("../../../tests/fixtures/ambyte-node-atom-read/executable-operation-package.hex");
-const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
+pub(crate) const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
 const FIXTURE_TARGET: &str = "2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04";
 /// The retained package's declared read maximum `M` (MANIFEST.json).
-const M: u64 = 1_048_576;
+pub(crate) const M: u64 = 1_048_576;
 /// Design Table 14's test-only coefficients. Not a tariff.
 const A: u64 = 7;
 const B: u64 = 3;
 
-fn package_bytes() -> Vec<u8> {
+pub(crate) fn package_bytes() -> Vec<u8> {
     hex::decode(PACKAGE_HEX.trim()).unwrap()
 }
 
 /// The retained package installed under an open host policy.
-fn installed() -> InstalledEchoOperation {
+pub(crate) fn installed() -> InstalledEchoOperation {
     let bytes = package_bytes();
     let target: [u8; 32] = hex::decode(FIXTURE_TARGET).unwrap().try_into().unwrap();
     let open =
@@ -62,17 +62,20 @@ fn installed() -> InstalledEchoOperation {
     )
 }
 
-fn program(installed: &InstalledEchoOperation) -> &EchoOperationBoundedReadProgramV1 {
+pub(crate) fn program(installed: &InstalledEchoOperation) -> &EchoOperationBoundedReadProgramV1 {
     installed.program.as_bounded_read().expect("a bounded read")
 }
 
-fn document() -> TypeId {
+pub(crate) fn document() -> TypeId {
     crate::make_type_id("document")
 }
 
 /// One node `first` whose alpha attachment is `alpha`; node `absent` and its
 /// neighbour `second` are as given.
-fn state(alpha: Option<AttachmentValue>, second: Option<AttachmentValue>) -> WorldlineState {
+pub(crate) fn state(
+    alpha: Option<AttachmentValue>,
+    second: Option<AttachmentValue>,
+) -> WorldlineState {
     let mut store = crate::GraphStore::default();
     for (label, value) in [("first", alpha), ("second", second)] {
         let id = crate::make_node_id(label);
@@ -92,21 +95,21 @@ fn state(alpha: Option<AttachmentValue>, second: Option<AttachmentValue>) -> Wor
     clippy::unnecessary_wraps,
     reason = "the alpha attachment of `state` is optional"
 )]
-fn atom(ty: TypeId, bytes: &[u8]) -> Option<AttachmentValue> {
+pub(crate) fn atom(ty: TypeId, bytes: &[u8]) -> Option<AttachmentValue> {
     Some(AttachmentValue::Atom(AtomPayload::new(
         ty,
         Bytes::copy_from_slice(bytes),
     )))
 }
 
-fn key(state: &WorldlineState, label: &str) -> NodeKey {
+pub(crate) fn key(state: &WorldlineState, label: &str) -> NodeKey {
     NodeKey {
         warp_id: state.root().warp_id,
         local_id: crate::make_node_id(label),
     }
 }
 
-fn input(address: NodeKey, ty: TypeId, expected: &[u8]) -> Vec<u8> {
+pub(crate) fn input(address: NodeKey, ty: TypeId, expected: &[u8]) -> Vec<u8> {
     let address = map_value([
         (
             "nodeId",
@@ -125,7 +128,7 @@ fn input(address: NodeKey, ty: TypeId, expected: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
-fn basis(state: &WorldlineState) -> EchoOperationEvaluationBasisV1 {
+pub(crate) fn basis(state: &WorldlineState) -> EchoOperationEvaluationBasisV1 {
     EchoOperationEvaluationBasisV1::new(
         WriterHeadKey {
             worldline_id: crate::WorldlineId::from_bytes([7; 32]),
@@ -143,9 +146,19 @@ fn basis(state: &WorldlineState) -> EchoOperationEvaluationBasisV1 {
 /// `aperture`, bound to an admitted context. Admission of the kind is not
 /// implemented (it refuses as `ExecutionUnavailable`), so the admitted
 /// record is built the way admission builds it.
-fn admitted(
+pub(crate) fn admitted(
     installed: &InstalledEchoOperation,
     state: &WorldlineState,
+    input: Vec<u8>,
+    aperture: Vec<NodeKey>,
+) -> AdmittedEchoOperationInvocation {
+    admitted_on(installed, basis(state), input, aperture)
+}
+
+/// As `admitted`, on the evaluation basis `evaluation_basis`.
+pub(crate) fn admitted_on(
+    installed: &InstalledEchoOperation,
+    evaluation_basis: EchoOperationEvaluationBasisV1,
     input: Vec<u8>,
     aperture: Vec<NodeKey>,
 ) -> AdmittedEchoOperationInvocation {
@@ -153,7 +166,7 @@ fn admitted(
         observation: None,
         package_id: installed.package_id(),
         operation_coordinate: COORDINATE.to_owned(),
-        evaluation_basis: basis(state),
+        evaluation_basis,
         authority_grant_identity: [12; 32],
         delegated_budget: installed.budget_ceiling,
         node: None,
@@ -230,7 +243,7 @@ fn complete(verdict: Result<EvaluationVerdict, InfrastructureFault>) -> BoundedR
     }
 }
 
-fn present(address: NodeKey, delivered: u64) -> RecordedRead {
+pub(crate) fn present(address: NodeKey, delivered: u64) -> RecordedRead {
     RecordedRead {
         address,
         atom_type: document(),
@@ -258,7 +271,7 @@ fn bounded_read_returns_five_bytes_and_one_dependency() {
     assert_eq!(evaluation.reads, [present(first, 5)]);
 }
 
-fn absent(address: NodeKey) -> RecordedRead {
+pub(crate) fn absent(address: NodeKey) -> RecordedRead {
     RecordedRead {
         address,
         atom_type: document(),

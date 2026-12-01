@@ -33,15 +33,11 @@ mod admitted_evaluator;
 #[cfg(test)]
 mod authority_scan_tests;
 mod bounded_read;
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "preparation dispatches the bounded-read kind in flyingrobots/echo#1047"
-    )
-)]
+mod bounded_read_commit;
 mod bounded_read_evaluator;
 mod bounded_read_invocation;
+#[cfg(test)]
+mod bounded_read_tick_tests;
 #[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
@@ -4289,7 +4285,16 @@ impl AdmittedEchoOperationInvocation {
         self.invocation.evaluation_basis
     }
 
-    pub(crate) const fn scope(&self) -> Option<NodeKey> {
+    /// The scope of this Action's receipt entry on a worldline whose root
+    /// warp is `root_warp`: the anchor of a fixed operation, and the
+    /// synthetic `NodeKey { R, NodeId(I) }` of a bounded read (C006).
+    pub(crate) fn settlement_scope(&self, root_warp: crate::WarpId) -> Option<NodeKey> {
+        if self.invocation.kind == EchoOperationInvocationKind::BoundedRead {
+            return Some(bounded_read_commit::synthetic_scope(
+                root_warp,
+                self.invocation_id,
+            ));
+        }
         self.invocation.node
     }
 
@@ -5723,6 +5728,11 @@ pub enum EchoOperationPreparationV1 {
 #[derive(Clone, Debug)]
 pub struct PreparedEchoOperationV1 {
     scope: NodeKey,
+    /// A bounded read's complete evaluation: its outcome, empty proposal and
+    /// recorded reads. The receipt does not encode it yet: the observation,
+    /// its digest and the charge are built from it by flyingrobots/echo#1054
+    /// and flyingrobots/echo#1053.
+    bounded_read: Option<Box<bounded_read_evaluator::BoundedReadEvaluation>>,
     installed: InstalledEchoOperation,
     invocation: EchoOperationInvocation,
     invocation_id: EchoOperationInvocationIdV1,
@@ -5745,6 +5755,21 @@ pub struct PreparedEchoOperationV1 {
 }
 
 impl PreparedEchoOperationV1 {
+    /// A committed bounded read's retained evaluation, from which
+    /// flyingrobots/echo#1054 builds the observation and its digest.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "flyingrobots/echo#1054 encodes it into the receipt"
+        )
+    )]
+    pub(crate) fn bounded_read_evaluation(
+        &self,
+    ) -> Option<&bounded_read_evaluator::BoundedReadEvaluation> {
+        self.bounded_read.as_deref()
+    }
+
     /// Returns the installed operation this preparation evaluated. It shares
     /// the installed package's bytes and projection with the registry.
     #[must_use]
@@ -5950,6 +5975,7 @@ pub(crate) fn prepare_operation_through_v1(
     };
     let compare_and_set;
     let create_if_absent;
+    let bounded_read;
     let evaluator: &dyn admitted_evaluator::AdmittedEvaluator = match &installed.program {
         EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet {
             required_node_type,
@@ -5977,24 +6003,51 @@ pub(crate) fn prepare_operation_through_v1(
             );
             &create_if_absent
         }
-        // An unsupported preparation route: these kinds have no evaluator.
+        // C014 K3 step 4: the bounded read runs on the frozen parent under
+        // the installed operation's effective ceilings.
+        EchoOperationProgram::BoundedRead(program) => {
+            bounded_read =
+                bounded_read_evaluator::BoundedReadEvaluator::new(program, program.ceilings());
+            &bounded_read
+        }
+        // An unsupported preparation route: this kind has no evaluator.
         // A program and invocation disagreement (O2) is the fixed
         // evaluators' own `ProgramInvocationKindMismatch`.
-        EchoOperationProgram::EdictEffect(_) | EchoOperationProgram::BoundedRead(_) => {
+        EchoOperationProgram::EdictEffect(_) => {
             return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
         }
     };
     let verdict = call.call(evaluator, &admitted, &parent);
-    let prepared = match verdict {
-        Ok(verdict) => match verdict.into_fixed_preparation() {
-            Ok(prepared) => prepared,
-            Err(kind) => return obstruction(kind),
-        },
-        // No fixed evaluator reports an infrastructure fault (C007, Tables 38
-        // and 39), and preparation dispatches no bounded read yet
-        // (flyingrobots/echo#1047).
-        Err(admitted_evaluator::InfrastructureFault::OperationalLimit(_)) => {
-            return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
+    let (prepared, bounded_read) = if let EchoOperationProgram::BoundedRead(_) = &installed.program
+    {
+        match bounded_read_commit::dispose(installed, &admitted, &parent, verdict) {
+            bounded_read_commit::BoundedReadDisposition::Commit {
+                preparation,
+                evaluation,
+            } => (preparation, Some(Box::new(evaluation))),
+            // Seams, each settled as today's refusal until its record exists:
+            // flyingrobots/echo#1065 records `Failed` with its coverage
+            // evidence, `RefusedOutsideKeys`, the aperture stop and `Void`;
+            // flyingrobots/echo#1087 is the O10 abort of a violation.
+            bounded_read_commit::BoundedReadDisposition::Failed { .. }
+            | bounded_read_commit::BoundedReadDisposition::RefusedOutsideKeys { .. }
+            | bounded_read_commit::BoundedReadDisposition::Obstructed(_)
+            | bounded_read_commit::BoundedReadDisposition::Violated(_)
+            | bounded_read_commit::BoundedReadDisposition::Void(_) => {
+                return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
+            }
+        }
+    } else {
+        match verdict {
+            Ok(verdict) => match verdict.into_fixed_preparation() {
+                Ok(prepared) => (prepared, None),
+                Err(kind) => return obstruction(kind),
+            },
+            // No fixed evaluator reports an infrastructure fault (C007,
+            // Tables 38 and 39).
+            Err(admitted_evaluator::InfrastructureFault::OperationalLimit(_)) => {
+                return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
+            }
         }
     };
     let admitted_evaluator::FixedPreparation {
@@ -6016,6 +6069,7 @@ pub(crate) fn prepare_operation_through_v1(
     let origin_basis = admitted.invocation.evaluation_basis;
     EchoOperationPreparationV1::Prepared(Box::new(PreparedEchoOperationV1 {
         scope,
+        bounded_read,
         installed: installed.clone(),
         invocation: admitted.invocation,
         invocation_id,

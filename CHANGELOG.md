@@ -7,6 +7,8 @@
 
 ### Added
 
+- Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
+
 - The bounded-read kind has an evaluator behind the common evaluator protocol
   (#1046). It runs the read core the standalone evaluator runs, under the
   kind's one meter, over the frozen parent and the invocation's accepted read
@@ -15,9 +17,7 @@
   its typed address, present or absent. A read outside the aperture stops
   before the read; an adapter delivering more than `M` bytes is a violation;
   an operational limit reached mid-run voids the attempt. It reports no
-  semantic charge. It is reachable only through the `AdmittedEvaluator`
-  trait: admission of the kind and dispatch from preparation are not
-  implemented (#1055, #1047).
+  semantic charge.
 - Ruling C015 (#1106), under the owner's delegation after two rounds of
   counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
   bounded-read format replacement (#1052) and the compiler's emission: a

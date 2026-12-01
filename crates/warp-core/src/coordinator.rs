@@ -5849,11 +5849,11 @@ impl SchedulerCoordinator {
                         candidates.push(SchedulerEchoOperationCandidateV1 {
                             submission_id,
                             ingress_id,
-                            scope: admitted_action.scope().ok_or(RuntimeError::Strand(
-                                StrandError::InvariantViolation(
+                            scope: admitted_action
+                                .settlement_scope(state.root().warp_id)
+                                .ok_or(RuntimeError::Strand(StrandError::InvariantViolation(
                                     "admitted fixed Action lacks its anchor",
-                                ),
-                            ))?,
+                                )))?,
                             rule_id: admitted_action.installed_operation_id().as_hash(),
                             preparation,
                         });

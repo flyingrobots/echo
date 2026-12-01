@@ -98,10 +98,6 @@ pub(crate) enum ProgramResult {
     /// recorded reads (flyingrobots/echo#1046). The Ambyte observation, its
     /// encoding, digest and semantic charge are built from it elsewhere
     /// (flyingrobots/echo#1053, flyingrobots/echo#1054).
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "flyingrobots/echo#1047 reads it in production")
-    )]
     BoundedRead(super::bounded_read_evaluator::BoundedReadEvaluation),
 }
 
@@ -296,9 +292,9 @@ impl EvaluationVerdict {
     /// The prepared consequence of a fixed operation, or the obstruction kind
     /// a verdict that prepares nothing settles as. Every class of a fixed
     /// cause still settles as today's terminal obstruction. A bounded read's
-    /// verdict is not a fixed preparation: preparation does not dispatch the
-    /// kind yet (flyingrobots/echo#1047), and it keeps today's
-    /// `OperationUnavailable` for it.
+    /// verdict is not a fixed preparation: preparation decides it through
+    /// `bounded_read_commit::dispose` (flyingrobots/echo#1047), so this
+    /// returns `OperationUnavailable` for it.
     pub(crate) fn into_fixed_preparation(
         self,
     ) -> Result<FixedPreparation, EchoOperationObstructionKindV1> {

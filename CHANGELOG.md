@@ -267,6 +267,10 @@
   and the intent's input and output. Each charge matches Amblicit's
   `edict.core-cost/v2` rules with Echo's `/v3` effect cost templates; the
   effect-body formulas are in `docs/architecture/application-contract-hosting.md`.
+  The six byte operations keep their copying call work in the runtime too:
+  one step per operand cell plus the bytes of each operand and of the result.
+  The runtime's `Option` operations still charge only their operand cells,
+  short of the providers' copying charge; that is open.
   Every runtime test runs the same package under both schedules and requires
   the same result and mutations. The `echo.dpo@2` profile (revised in place,
   unreleased) pins the `/v3` intrinsics catalog that carries those templates,

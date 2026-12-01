@@ -284,7 +284,7 @@ When this entry was written, it printed 29 marked lines: 26 under A1, including 
 
 ## Bounded reads outside the domain
 
-**Proposed; not ruled.** The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) of the design is the draft of ruling C015, for flyingrobots/echo#1106. The owner delegated the decision on 2026-11-30; it is ruled under the council process. It amends C006, C008 and C012, and restates two sentences of A1 without changing the owner's decision on graph reads.
+The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) of the design is ruling C015 of 2026-11-30, for flyingrobots/echo#1106. Claude made it under the owner's delegation of 2026-11-30, after independent counsel (codex) over two rounds, the first blind: round 2 approved the merge order and withheld the carriage rule on three wording items, which the ruling applies. The owner may overrule it. It amends C006, C008 and C012, and restates two sentences of A1 without changing the owner's decision on graph reads.
 
 - **P1:** a bounded-read package carries the bound exactly when its program is inside C008's domain (D1 to D8, with C013 V2); a graph-read package is outside it by D8.
 - **P2:** membership is the domain check's result alone; `Overflow`, `MissingPrice` and an unsupported tariff refuse a program inside the domain.
@@ -298,6 +298,11 @@ Rejected: a declared exemption in the lowering configuration (a second hand-kept
 
 **Earlier text of the passages C015 amends.**
 
+- C008, D1: "- **D1. Exact intent fields.** The intent has exactly `basis`, `steps`, `result`, `requirements`, `executionOrder`, `inputConstraints`, `operationProfile`, `coreEvaluationBudget` and, under this contract, `semanticBound`. There are no `pureBindings` and no `externalActionRequests`. These are the oracle's eight fields plus the bound (oracle `package/translate.rs:39-48`, `:147`)."
+- C008, "How the calculation reads D1": "and a missing or malformed field is refused at the structure stage, before the computation (Table 56),"
+- C008, Table 51 caption: a sentence added.
+- C008, "Installation is a boundary check": "For a package whose embedded configuration does not declare `graphReads`, installation must therefore compare both fields with its own result, so that the package fails before the installation is usable;"
+- C008, refusals at installation: "At installation each of these must be `InvalidStructure`, and the read decoder must report each as its structural error, `EvaluationError::InvalidArtifact`."
 - C006, "The bound `U` replaces this layout": unchanged in wording; C015 adds a sentence that limits "such a package" to a program inside the domain.
 - C008, "In the target IR": "The lowerer must require the key in an intent it lowers to `compiler-produced-bounded-read/v1` from a configuration that does not declare `graphReads`, and refuse it in every other intent. That includes an intent of the kind whose configuration declares `graphReads`,"
 - C008, "In the package": "**In the package.** A bounded-read package whose embedded configuration does not declare `graphReads` must carry the top-level key `semantic_bound`, as C006 anticipated; Table 29 then has eleven fields. A package whose embedded configuration declares `graphReads` carries no `semantic_bound` and keeps ten fields."

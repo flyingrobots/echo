@@ -7,7 +7,7 @@
 
 ### Added
 
-- Proposed ruling C015 (#1106), not yet ruled, in
+- Ruling C015 (#1106), under the owner's delegation after two rounds of counsel, in
   `docs/architecture/one-admission-path.md`: a bounded-read package carries
   the bound `U` exactly when its program is inside the domain of ruling
   C008. A program outside it (source functions, folds, lists, several reads)

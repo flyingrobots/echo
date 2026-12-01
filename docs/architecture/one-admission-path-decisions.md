@@ -333,6 +333,8 @@ The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-
 - **P5:** installation installs only with a verified `U` and refuses every package without a bound, leaving no installed operation or admission evidence; admission reads only the installed `U`; recovery compares the retained bound; no boundless package of this kind gains commit authority.
 - **P6, P7:** outside installation, a program outside the domain behaves as before; that is not Ambyte conformance, which a surface claiming it owes in outcome, dependency and charge. The standalone check uses the shared domain predicate, without pricing, before evaluation.
 - **P9, P10:** `E` is the merge commit, on `design/ambyte-language`, of one compiler pull request carrying the domain-sensitive emission and a new contract pack (catalog `/v3` only, with the `semanticBound` arm); `effect-cost-catalog-v1` is frozen at the pack and manifest bytes at compiler `aa8c7cbf` (CDDL SHA-256 `ca33e999…53b8`, the bytes Echo's pull request #1029 pins), which `E` must restore; `66f28b74…` (`a21de8c2`, pinned only by the superseded Echo commit `d8ab48c2`), `d04403e7…` (`75f78f51`) and `d7745547…` (the #398 candidate `5066f21e`) are historical provenance. Echo adopts the pack published at `E`, #1029 and #1052 in one publication with one component promotion, #1052 reviewed stacked on #1029. If that publication stalls, a concrete alternative returns to the council. This part was decided after one blind round of counsel (codex), which approved P1 and P3 and enhanced P2 to option (c), one publication; option (c) is adopted as enhanced. It replaces the earlier rule that #1029 merges before #1052.
+- **P11:** the lowerer refuses a supplied `semanticBound` on other kinds under `echo.dpo@1` and on effect intents under `echo.dpo@2`, for requests that reach intent lowering.
+- **P12:** each row of Table 56e and each rule states a required outcome at the boundary it names; the tests, fixtures and controls belong to the implementing tasks.
 
 Rejected: a declared exemption in the lowering configuration (a second hand-kept fact that every consumer would still have to check against the program); withdrawing the programs (removes supported behaviour and its tests); widening the domain first (pricing folds, lists and several reads is out of scope and would hold the format change).
 
@@ -628,6 +630,10 @@ Kept verbatim, non-graph clause superseded by a note that follows each:
 - Record, U3, record line 137:
 
     > **U3:** the value `{tariff, units: u64}` carried as `semanticBound` in the target IR intent and `semantic_bound` at the top of the package, for a configuration that does not declare `graphReads`, replacing `U_reference` and the fixture; a graph-read package carries neither, and each consumer refuses either. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](one-admission-path.md#owner-amendments-of-2026-11-30))._ The oracle's reader must be updated before W9 runs on the replacement package; it never uses the supplied bound as calculation input.
+
+- C008, "The retained fixture's program shape is in the domain", line 2222:
+
+    > **The retained fixture's program shape is in the domain; its encoding is not.** The fixture has no `semanticBound`, so its encoding fails D1 and must be replaced (flyingrobots/echo#1052). Its semantic program satisfies the other restrictions. Both occurrences of `inputConstraints` in the retained package bytes (the Core intent and the target IR intent) are followed by `80`, the empty array. Found with `grep -o "70$(printf %s inputConstraints | xxd -p).."` over the fixture's hex, which prints two matches ending `80`. The fixture has no `pureBindings`: `grep -o` for that key's hex prints nothing.
 
 - C008, Table 56 bound-field rows, lines 2381 to 2403 at `66307c28` (header and delimiter at 2379 and 2380), now one reference row per stage to Table 56e:
 

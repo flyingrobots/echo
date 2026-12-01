@@ -685,3 +685,132 @@ fn reopened_host_recovers_identical_failed_outcomes() {
         assert_eq!(recovered.charge(), 5);
     }
 }
+
+/// C016 N1 rule 6: recovery sets the global tick to the maximum over
+/// commits and attempts. Failures at pass ticks 1 and 2 on a fresh
+/// worldline, a reopen, one more pass, and a second reopen succeed.
+#[test]
+fn reopen_restores_the_global_tick_of_durable_attempts() {
+    let wal_dir = super::TempWalDir::new();
+    let open = |stored_type| {
+        let (mut owner, head_key) = bare_host_typed(b"alpha", stored_type);
+        owner
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the filesystem WAL opens");
+        (owner, head_key)
+    };
+    let wrong = || make_type_id("not-the-read-type");
+    {
+        let (mut owner, head_key) = open(wrong());
+        install_package(&mut owner);
+        assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+        assert_failed_without_commit(&mut owner, head_key, NODE, "T4");
+        assert_eq!(owner.runtime().global_tick().as_u64(), 2);
+    }
+    {
+        let (mut owner, head_key) = open(wrong());
+        assert_eq!(
+            owner.runtime().global_tick().as_u64(),
+            2,
+            "the reopened global tick is the last durable attempt's"
+        );
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head_key },
+            read_invocation_of(&owner, head_key, [0x0a; 32], b"alpha"),
+        )
+        .expect("public invocation decoding accepts the read");
+        owner
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("the read is durably submitted");
+        owner.tick_once().expect("the third pass runs");
+        assert_eq!(owner.runtime().global_tick().as_u64(), 3);
+    }
+    let _reopened = open(wrong());
+}
+
+/// C016 N4 rule 2, pending custody: activation over a runtime that holds a
+/// durably accepted Action with its retained ticket and its envelope in the
+/// inbox, and no terminal outcome, succeeds; the Action is re-admitted from
+/// its durable acceptance and settles once its head runs. Public admission cannot make a bounded read void (it refuses an
+/// under-delegated read first), so the pending Action here is one admitted
+/// to a dormant head: it holds its ticket in that head's inbox.
+#[cfg(feature = "host_test")]
+#[test]
+fn activation_accepts_a_pending_ticketed_action() {
+    let wal_dir = super::TempWalDir::new();
+    let (owner, head_key) = bare_host(b"alpha");
+    let dormant = WriterHeadKey {
+        worldline_id: head_key.worldline_id,
+        head_id: make_head_id("bounded-read-observation-dormant"),
+    };
+    let mut parts = owner.into_parts();
+    parts
+        .runtime_mut()
+        .register_writer_head(WriterHead::with_routing(
+            dormant,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            false,
+        ))
+        .expect("the second head registers");
+    let mut owner = TrustedRuntimeHost::from_parts(parts);
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: dormant },
+        read_invocation_of(&owner, dormant, NODE, b"alpha"),
+    )
+    .expect("public invocation decoding accepts the read");
+    let read = owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id;
+    let set = |owner: TrustedRuntimeHost, eligibility| {
+        let mut parts = owner.into_parts();
+        parts
+            .runtime_mut()
+            .set_head_eligibility(dormant, eligibility)
+            .expect("the head's eligibility changes");
+        TrustedRuntimeHost::from_parts(parts)
+    };
+    let mut owner = set(owner, warp_core::HeadEligibility::Dormant);
+    // The same pass commits a read on the running head, so the pass is
+    // durable (an unrecorded pass's global tick predates C016, N1 rule 6).
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        read_invocation(&owner, head_key, b"alpha"),
+    )
+    .expect("public invocation decoding accepts the read");
+    owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted");
+    assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+    assert!(owner.echo_operation_action_outcome_v1(&read).is_none());
+    assert!(owner
+        .echo_operation_action_admission_obstruction_v1(&read)
+        .is_none());
+    drop(owner.detach_runtime_wal_for_test());
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("pending custody activates");
+    let mut owner = set(owner, warp_core::HeadEligibility::Admitted);
+    owner.run_until_idle(8).expect("the head drains");
+    // Re-admitted on the reopened runtime, it is decided against the parent
+    // the running head's commit made: its claimed basis no longer holds, so
+    // it is refused stale (C016 Table 66 tag 5) in an attempt record.
+    let Some(EchoOperationActionOutcomeV1::BoundedRead(result)) =
+        owner.echo_operation_action_outcome_v1(&read)
+    else {
+        panic!("the re-admitted Action settles");
+    };
+    assert!(matches!(
+        result.arm(),
+        warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
+    ));
+}

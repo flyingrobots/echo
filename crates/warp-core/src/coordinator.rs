@@ -4341,6 +4341,16 @@ impl WorldlineRuntime {
         }
     }
 
+    /// Raises the global tick to `tick` when it is lower: recovery restores
+    /// the maximum durable pass tick over commits and attempts (ruling C016
+    /// N1 rule 6).
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn restore_global_tick_at_least(&mut self, tick: GlobalTick) {
+        if tick > self.global_tick {
+            self.global_tick = tick;
+        }
+    }
+
     /// The ticketed ingress of `ingress_id` on `head_key`, if staged.
     #[cfg(feature = "trusted_runtime")]
     pub(crate) fn ticketed_runtime_ingress_for_target(
@@ -5788,6 +5798,10 @@ impl SchedulerCoordinator {
             if admitted.is_empty() {
                 continue;
             }
+            // The units this pass committed before this one: an attempt is
+            // written after them and before later ones (C016 N1 rule 9).
+            #[cfg(feature = "trusted_runtime")]
+            let commits_before = records.len();
 
             let outcome = catch_unwind(AssertUnwindSafe(
                 || -> Result<Option<StepRecord>, RuntimeError> {
@@ -5970,6 +5984,7 @@ impl SchedulerCoordinator {
                                 ))?;
                                 action_attempts.push(
                                     crate::echo_operation::SchedulerActionAttemptV1::assemble(
+                                        commits_before,
                                         *key,
                                         parent.commit_id(),
                                         parent.worldline_tick(),

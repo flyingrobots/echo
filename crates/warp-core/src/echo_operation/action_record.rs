@@ -1735,6 +1735,8 @@ impl SchedulerActionAttemptMemberV1 {
 /// sequence (C016 N1 rule 5).
 #[derive(Debug)]
 pub(crate) struct SchedulerActionAttemptV1 {
+    /// How many of the pass's commits precede this unit in scheduler order.
+    commits_before: usize,
     writer_head: WriterHeadKey,
     parent_commit_id: Hash,
     parent_frontier_tick: WorldlineTick,
@@ -1770,6 +1772,7 @@ impl SchedulerActionAttemptV1 {
     /// Assembles the unit's record from its bound members and the decided
     /// members; a bound member with no decision was void.
     pub(crate) fn assemble(
+        commits_before: usize,
         writer_head: WriterHeadKey,
         parent_commit_id: Hash,
         parent_frontier_tick: WorldlineTick,
@@ -1804,12 +1807,18 @@ impl SchedulerActionAttemptV1 {
             });
         }
         Ok(Self {
+            commits_before,
             writer_head,
             parent_commit_id,
             parent_frontier_tick,
             pass_global_tick,
             members,
         })
+    }
+
+    /// How many of the pass's commits precede this unit in scheduler order.
+    pub(crate) const fn commits_before(&self) -> usize {
+        self.commits_before
     }
 
     /// The record under `attempt_sequence`, and the terminal outcomes it

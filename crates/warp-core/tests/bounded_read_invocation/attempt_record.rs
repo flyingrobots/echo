@@ -319,3 +319,95 @@ fn aperture_stop_rejection_vectors() {
         refused(&owner, 0, tamper, expected);
     }
 }
+
+fn second_head(first: WriterHeadKey) -> WriterHeadKey {
+    WriterHeadKey {
+        worldline_id: first.worldline_id,
+        head_id: make_head_id("bounded-read-second-writer"),
+    }
+}
+
+/// `hello_host` with a second writer head on the same worldline.
+fn two_head_host() -> (TrustedRuntimeHost, WriterHeadKey, WriterHeadKey) {
+    let (owner, first) = hello_host();
+    let second = second_head(first);
+    let mut parts = owner.into_parts();
+    parts
+        .runtime_mut()
+        .register_writer_head(WriterHead::with_routing(
+            second,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            false,
+        ))
+        .expect("the second writer registers");
+    (TrustedRuntimeHost::from_parts(parts), first, second)
+}
+
+/// C016 N1 rule 9: one pass with a failing read on one head and a
+/// committing read on another head of the same worldline writes its units
+/// in scheduler order, so each attempt names the parent current at its log
+/// position. Both assignments of the two reads to the two heads validate.
+#[test]
+fn a_pass_writes_its_units_in_scheduler_order() {
+    for failing_first in [true, false] {
+        let (mut owner, first, second) = two_head_host();
+        let (failing, committing) = if failing_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let failed = submit(&mut owner, failing, |owner| {
+            reading_type(owner, failing, make_type_id("not-document").0)
+        });
+        let committed = submit(&mut owner, committing, |owner| {
+            read_root_invocation(owner, committing)
+        });
+        owner.tick_once().expect("the pass runs");
+        assert!(matches!(
+            owner.echo_operation_action_outcome_v1(&committed),
+            Some(warp_core::EchoOperationActionOutcomeV1::Committed(_))
+        ));
+        assert!(matches!(
+            owner.echo_operation_action_outcome_v1(&failed),
+            Some(warp_core::EchoOperationActionOutcomeV1::BoundedRead(_))
+        ));
+        owner
+            .runtime_wal()
+            .unwrap()
+            .recover_read_only()
+            .unwrap()
+            .validate_action_attempts_for_test(&owner)
+            .unwrap_or_else(|error| {
+                panic!("failing_first = {failing_first}: the pass's records validate: {error}")
+            });
+    }
+}
+
+/// C016 N1 rule 7 and N4 rule 2, custody: an acceptance after its attempt,
+/// an attempt on another head than the accepted one, a changed contract and
+/// a second terminal record for one submission are each refused.
+#[test]
+fn custody_rejection_vectors() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, first, second) = two_head_host();
+    let read = submit(&mut owner, first, |owner| {
+        reading_type(owner, first, make_type_id("not-document").0)
+    });
+    tick_without_commit(&mut owner, first, &read);
+    for (tamper, expected) in [
+        (
+            Tamper::AcceptanceAfterAttempt,
+            "acceptance does not precede its attempt",
+        ),
+        (
+            Tamper::WriterHead(*second.head_id.as_bytes()),
+            "accepted for another head",
+        ),
+        (Tamper::Contract, "contract is not its ticket's"),
+        (Tamper::DuplicateTerminal, "terminal more than once"),
+    ] {
+        refused(&owner, 0, tamper, expected);
+    }
+}

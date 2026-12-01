@@ -570,6 +570,8 @@ pub struct TrustedRuntimeWalRecovery {
     /// Recorded units that made no application commit (ruling C016 N1), in
     /// log order: each one's transaction ordinal, payload and record.
     action_attempts: Vec<RecoveredActionAttemptV1>,
+    /// The transaction ordinal of each submission's durable acceptance.
+    submission_positions: BTreeMap<Hash, usize>,
     /// The ordinal and coordinate of every scheduler commit, in log order,
     /// so an attempt's parent is resolved at its position (C016 N1 rule 7).
     scheduler_commit_positions: Vec<(
@@ -579,6 +581,20 @@ pub struct TrustedRuntimeWalRecovery {
         Hash,
         crate::GlobalTick,
     )>,
+}
+
+/// The transaction ordinal of each submission's durable acceptance.
+fn recover_submission_positions(
+    report: &RecoveryScanReport,
+) -> Result<BTreeMap<Hash, usize>, TrustedRuntimeWalError> {
+    let mut positions = BTreeMap::new();
+    for (position, transaction) in report.transactions.iter().enumerate() {
+        if transaction.commit.transaction_kind == WalTransactionKind::SubmissionIntake {
+            let record = submission_acceptance_record_from_transaction(transaction)?;
+            positions.entry(record.submission_id).or_insert(position);
+        }
+    }
+    Ok(positions)
 }
 
 /// One recovered attempt transaction.
@@ -1646,6 +1662,13 @@ impl TrustedRuntimeHost {
         )
     }
 
+    /// Detaches the runtime WAL adapter, so a test can activate a WAL over a
+    /// runtime that already holds state.
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn detach_runtime_wal_for_test(&mut self) -> Option<TrustedRuntimeWal> {
+        self.runtime_wal.take()
+    }
+
     /// Enables the in-memory WAL adapter used by the reference host tests.
     ///
     /// This adapter proves the ACK ordering contract and recovery indexes. It
@@ -1704,6 +1727,16 @@ impl TrustedRuntimeHost {
             &recovery.provenance_entries,
             &recovery.receipt_correlations,
         )?;
+        // C016 N1 rule 6: the recovered global tick is the maximum over
+        // commits and attempts.
+        if let Some(attempt_tick) = recovery
+            .action_attempts
+            .iter()
+            .map(|attempt| attempt.record.pass_global_tick)
+            .max()
+        {
+            restored_runtime.restore_global_tick_at_least(attempt_tick);
+        }
         // Recovery restored every acceptance the WAL holds, refused missing
         // envelope material, and restored a correlation for every decision the
         // WAL records, so the acceptance and decision logs are complete.
@@ -2442,6 +2475,7 @@ impl TrustedRuntimeHost {
         let mut attempt_writes = Vec::with_capacity(action_attempts.len());
         let mut next_sequence = self.next_action_attempt_sequence;
         for attempt in action_attempts {
+            let commits_before = attempt.commits_before();
             let written = if next_sequence == u64::MAX {
                 Err(TrustedRuntimeHostError::ActionAttemptSequenceExhausted)
             } else {
@@ -2453,7 +2487,7 @@ impl TrustedRuntimeHost {
                     })
             };
             match written {
-                Ok(written) => attempt_writes.push(written),
+                Ok((payload, outcomes)) => attempt_writes.push((commits_before, payload, outcomes)),
                 Err(error) => {
                     undo_host_tick_v1(
                         &mut self.runtime,
@@ -2567,92 +2601,115 @@ impl TrustedRuntimeHost {
             // mark costs nothing in proportion to the log; a full copy of the
             // log here made every tick slower as the log grew (#838).
             let runtime_wal_mark = runtime_wal.in_memory_tick_mark();
-            for group in tick_wal_groups.values() {
-                let Some((first_correlation, _, state_delta, state_delta_digest)) = group.first()
-                else {
-                    continue;
-                };
-                let group_has_action_outcomes = group.iter().any(|(correlation, _, _, _)| {
-                    action_outcomes_by_submission.contains_key(&correlation.submission_id)
-                });
-                let result = if group.len() == 1 && !group_has_action_outcomes {
-                    runtime_wal.record_tick_receipt(
-                        first_correlation,
-                        group[0].1,
-                        state_delta,
-                        *state_delta_digest,
-                    )
-                } else {
-                    let correlations = group
-                        .iter()
-                        .map(|(correlation, decision, _, _)| (correlation.clone(), *decision))
-                        .collect::<Vec<_>>();
-                    runtime_wal.record_tick_receipt_batch(
-                        &correlations,
-                        &action_outcomes_by_submission,
-                        state_delta,
-                        *state_delta_digest,
-                    )
-                };
-                if let Err(error) = result {
-                    if runtime_wal.recover_filesystem_tick_commit_after_error(first_correlation) {
+            // C016 N1 rule 9: the units are written in scheduler order, so
+            // each attempt names the parent current at its log position. An
+            // attempt follows the commits that preceded its unit.
+            let commit_rank = |hash: Hash| {
+                records
+                    .iter()
+                    .position(|record| record.commit_hash == hash)
+                    .unwrap_or(usize::MAX)
+            };
+            let mut units = tick_wal_groups
+                .values()
+                .map(|group| {
+                    let rank = group.first().map_or(usize::MAX, |(correlation, _, _, _)| {
+                        commit_rank(correlation.commit_hash)
+                    });
+                    (rank, 1_u8, Some(group), None)
+                })
+                .chain(attempt_writes.iter().map(|(commits_before, payload, _)| {
+                    (*commits_before, 0_u8, None, Some(payload))
+                }))
+                .collect::<Vec<_>>();
+            units.sort_by_key(|(rank, kind, _, _)| (*rank, *kind));
+            for (_, _, group, payload) in units {
+                if let Some(group) = group {
+                    let Some((first_correlation, _, state_delta, state_delta_digest)) =
+                        group.first()
+                    else {
                         continue;
-                    }
-                    let rollback_error = if runtime_wal.uses_filesystem_store() {
-                        None
-                    } else if let Some(mark) = runtime_wal_mark {
-                        runtime_wal
-                            .rewind_in_memory_to(mark)
-                            .err()
-                            .map(|_| TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable)
-                    } else {
-                        Some(TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable)
                     };
-                    undo_host_tick_v1(
-                        &mut self.runtime,
-                        &mut self.provenance,
-                        tick_undo,
-                        action_staging,
-                    );
-                    self.admitted_echo_operation_actions = admitted_actions_before;
-                    if let Some(rollback_error) = rollback_error {
-                        return Err(rollback_error.into());
-                    }
-                    return Err(error.into());
-                }
-            }
-            for (payload, _) in &attempt_writes {
-                if let Err(error) = runtime_wal.record_action_attempt(payload) {
-                    if runtime_wal.recover_filesystem_attempt_after_error(payload) {
-                        continue;
-                    }
-                    let rollback_error = if runtime_wal.uses_filesystem_store() {
-                        None
-                    } else if let Some(mark) = runtime_wal_mark {
-                        runtime_wal
-                            .rewind_in_memory_to(mark)
-                            .err()
-                            .map(|_| TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable)
+                    let group_has_action_outcomes = group.iter().any(|(correlation, _, _, _)| {
+                        action_outcomes_by_submission.contains_key(&correlation.submission_id)
+                    });
+                    let result = if group.len() == 1 && !group_has_action_outcomes {
+                        runtime_wal.record_tick_receipt(
+                            first_correlation,
+                            group[0].1,
+                            state_delta,
+                            *state_delta_digest,
+                        )
                     } else {
-                        Some(TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable)
+                        let correlations = group
+                            .iter()
+                            .map(|(correlation, decision, _, _)| (correlation.clone(), *decision))
+                            .collect::<Vec<_>>();
+                        runtime_wal.record_tick_receipt_batch(
+                            &correlations,
+                            &action_outcomes_by_submission,
+                            state_delta,
+                            *state_delta_digest,
+                        )
                     };
-                    undo_host_tick_v1(
-                        &mut self.runtime,
-                        &mut self.provenance,
-                        tick_undo,
-                        action_staging,
-                    );
-                    self.admitted_echo_operation_actions = admitted_actions_before;
-                    if let Some(rollback_error) = rollback_error {
-                        return Err(rollback_error.into());
+                    if let Err(error) = result {
+                        if runtime_wal.recover_filesystem_tick_commit_after_error(first_correlation)
+                        {
+                            continue;
+                        }
+                        let rollback_error = if runtime_wal.uses_filesystem_store() {
+                            None
+                        } else if let Some(mark) = runtime_wal_mark {
+                            runtime_wal.rewind_in_memory_to(mark).err().map(|_| {
+                                TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable
+                            })
+                        } else {
+                            Some(TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable)
+                        };
+                        undo_host_tick_v1(
+                            &mut self.runtime,
+                            &mut self.provenance,
+                            tick_undo,
+                            action_staging,
+                        );
+                        self.admitted_echo_operation_actions = admitted_actions_before;
+                        if let Some(rollback_error) = rollback_error {
+                            return Err(rollback_error.into());
+                        }
+                        return Err(error.into());
                     }
-                    return Err(error.into());
+                } else if let Some(payload) = payload {
+                    if let Err(error) = runtime_wal.record_action_attempt(payload) {
+                        if runtime_wal.recover_filesystem_attempt_after_error(payload) {
+                            continue;
+                        }
+                        let rollback_error = if runtime_wal.uses_filesystem_store() {
+                            None
+                        } else if let Some(mark) = runtime_wal_mark {
+                            runtime_wal.rewind_in_memory_to(mark).err().map(|_| {
+                                TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable
+                            })
+                        } else {
+                            Some(TrustedRuntimeWalError::InMemoryRollbackSnapshotUnavailable)
+                        };
+                        undo_host_tick_v1(
+                            &mut self.runtime,
+                            &mut self.provenance,
+                            tick_undo,
+                            action_staging,
+                        );
+                        self.admitted_echo_operation_actions = admitted_actions_before;
+                        if let Some(rollback_error) = rollback_error {
+                            return Err(rollback_error.into());
+                        }
+                        return Err(error.into());
+                    }
                 }
             }
         }
         let attempt_outcomes = attempt_writes
             .into_iter()
-            .flat_map(|(_, outcomes)| outcomes);
+            .flat_map(|(_, _, outcomes)| outcomes);
         for (submission_id, outcome, observation) in
             action_outcomes.into_iter().chain(attempt_outcomes)
         {
@@ -3457,6 +3514,7 @@ impl TrustedRuntimeWal {
             observed_context::Contexts::from_recovery(&report)?.bounded_read_grants();
         let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
         let (action_attempts, scheduler_commit_positions) = recover_action_attempts(&report)?;
+        let submission_positions = recover_submission_positions(&report)?;
         let submissions = recover_submission_index(&report).map_err(WalRecoveryError::from)?;
         let receipts = recover_receipt_index(&report).map_err(WalRecoveryError::from)?;
         let (causal_anchor_history, causal_history_frontiers) =
@@ -3523,6 +3581,7 @@ impl TrustedRuntimeWal {
             bounded_read_grants,
             echo_operation_action_positions,
             action_attempts,
+            submission_positions,
             scheduler_commit_positions,
         })
     }
@@ -7125,6 +7184,11 @@ fn validate_recovered_action_attempts(
         return Err(refuse("an attempt's pass global tick decreases"));
     }
     let mut last_sequence: Option<u64> = None;
+    let mut terminal_submissions = recovery
+        .echo_operation_action_outcomes
+        .iter()
+        .map(|(submission_id, _, _)| *submission_id)
+        .collect::<BTreeSet<_>>();
     for attempt in &recovery.action_attempts {
         let record = &attempt.record;
         // N1 rule 5: strictly increasing within one log.
@@ -7142,9 +7206,28 @@ fn validate_recovered_action_attempts(
                 "an abort record has no writer before flyingrobots/echo#1087",
             ));
         }
+        let head = record.writer_head;
+        // N1 rule 7: each member's durable acceptance precedes the attempt
+        // and was accepted for the record's writer head.
+        for member in &record.members {
+            let retained = submissions
+                .get(&member.submission_id)
+                .ok_or_else(|| refuse("an attempt member has no durable acceptance"))?;
+            if recovery
+                .submission_positions
+                .get(&member.submission_id)
+                .is_none_or(|accepted| *accepted >= attempt.position)
+            {
+                return Err(refuse(
+                    "an attempt member's acceptance does not precede its attempt",
+                ));
+            }
+            if retained.submission.head_key != head {
+                return Err(refuse("an attempt member was accepted for another head"));
+            }
+        }
         // N1 rules 4 and 7: the parent is what the frontier resolver gives
         // at the record's position, genesis included.
-        let head = record.writer_head;
         if runtime.heads().get(&head).is_none() {
             return Err(refuse("an attempt names an unregistered head"));
         }
@@ -7221,7 +7304,7 @@ fn validate_recovered_action_attempts(
             let crate::echo_operation::AttemptArmV1::Terminal {
                 arm: terminal,
                 ticket_digest,
-                ..
+                contract,
             } = &member.arm
             else {
                 // A void member (tag 0, causes 1 and 2) stays pending.
@@ -7239,6 +7322,14 @@ fn validate_recovered_action_attempts(
                 )
             {
                 return Err(refuse("an attempt member's ticket is not its admission's"));
+            }
+            // The Action route stages its ticket with no contract evidence.
+            if contract.is_some() {
+                return Err(refuse("an attempt member's contract is not its ticket's"));
+            }
+            // A submission is terminal in one place only (N4 rule 4).
+            if !terminal_submissions.insert(member.submission_id) {
+                return Err(refuse("a submission is terminal more than once"));
             }
             let index = u32::try_from(index).map_err(|_| refuse("attempt index overflows"))?;
             let coordinate =
@@ -7521,6 +7612,15 @@ pub enum ActionAttemptTamperForTest {
     AddressUnrelatedToRead([u8; 32]),
     /// Replaces a terminal member's ticket digest.
     TicketDigest,
+    /// Places the first member's acceptance after its attempt record.
+    AcceptanceAfterAttempt,
+    /// Names this head of the same worldline as the record's writer head.
+    WriterHead([u8; 32]),
+    /// Gives the first terminal member a contract its ticket does not have.
+    Contract,
+    /// Appends a second attempt record, later in the log, that makes the
+    /// same submission terminal again.
+    DuplicateTerminal,
 }
 
 #[cfg(any(test, feature = "host_test"))]
@@ -7541,6 +7641,29 @@ impl TrustedRuntimeWalRecovery {
     ) {
         use crate::echo_operation::{AttemptArmV1, TerminalArmV1};
         use crate::EchoOperationBoundedReadArmV1 as Arm;
+        match tamper {
+            ActionAttemptTamperForTest::AcceptanceAfterAttempt => {
+                let attempt = &self.action_attempts[index];
+                let submission = attempt.record.members[0].submission_id;
+                self.submission_positions
+                    .insert(submission, attempt.position + 1);
+                return;
+            }
+            ActionAttemptTamperForTest::DuplicateTerminal => {
+                let mut again = self.action_attempts[index].clone();
+                again.position = self
+                    .action_attempts
+                    .iter()
+                    .map(|attempt| attempt.position)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                again.record.attempt_sequence += 1;
+                self.action_attempts.push(again);
+                return;
+            }
+            _ => {}
+        }
         let record = &mut self.action_attempts[index].record;
         let first_terminal = record
             .members
@@ -7557,6 +7680,9 @@ impl TrustedRuntimeWalRecovery {
             }
             ActionAttemptTamperForTest::Sequence(sequence) => record.attempt_sequence = sequence,
             ActionAttemptTamperForTest::GrantDigestZero => record.members[0].grant_digest = [0; 32],
+            ActionAttemptTamperForTest::WriterHead(head) => {
+                record.writer_head.head_id = crate::HeadId::from_bytes(head);
+            }
             other => {
                 let Some(member) = first_terminal else {
                     return;
@@ -7569,6 +7695,28 @@ impl TrustedRuntimeWalRecovery {
                 };
                 match (other, arm) {
                     (ActionAttemptTamperForTest::TicketDigest, _) => ticket_digest[0] ^= 1,
+                    (ActionAttemptTamperForTest::Contract, _) => {
+                        if let AttemptArmV1::Terminal { contract, .. } = &mut member.arm {
+                            *contract = Some(crate::InstalledInvocationEvidence::LegacyContract(
+                                crate::ContractEvidenceIdentity {
+                                    package_id: crate::InstalledContractPackageId::from_bytes(
+                                        [0x5c; 32],
+                                    ),
+                                    echo_abi_version: 1,
+                                    package_name: "substituted".to_owned(),
+                                    package_version: "1".to_owned(),
+                                    artifact_hash_hex: String::new(),
+                                    codec_id: String::new(),
+                                    registry_version: 1,
+                                    wesley_generator_version: String::new(),
+                                    helper_api_version: 1,
+                                    schema_sha256_hex: String::new(),
+                                    op_id: 1,
+                                    op_kind: crate::ContractOperationKind::Mutation,
+                                },
+                            ));
+                        }
+                    }
                     (
                         ActionAttemptTamperForTest::InvocationId,
                         TerminalArmV1::BoundedRead(

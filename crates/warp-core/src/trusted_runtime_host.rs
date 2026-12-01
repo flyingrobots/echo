@@ -893,6 +893,10 @@ pub struct TrustedRuntimeHost {
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
         BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
+    /// Test seam: admit bounded reads, whose admission is not on this stack
+    /// (flyingrobots/echo#1081).
+    #[cfg(any(test, feature = "host_test"))]
+    admits_bounded_reads_for_test: bool,
 }
 
 /// Owned decomposition of a [`TrustedRuntimeHost`].
@@ -993,6 +997,8 @@ impl TrustedRuntimeHost {
             pending_echo_operation_actions,
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
+            #[cfg(any(test, feature = "host_test"))]
+            admits_bounded_reads_for_test: false,
         })
     }
 
@@ -1024,6 +1030,8 @@ impl TrustedRuntimeHost {
             pending_echo_operation_actions,
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
+            #[cfg(any(test, feature = "host_test"))]
+            admits_bounded_reads_for_test: false,
         }
     }
 
@@ -1440,6 +1448,14 @@ impl TrustedRuntimeHost {
             .ok_or(TrustedRuntimeHostError::RuntimeWalUnavailable)?;
         runtime_wal.replace_filesystem_fault_plan_for_test(fault_plan)?;
         Ok(())
+    }
+
+    /// Test seam standing in for bounded-read invocation admission, which is
+    /// not on this stack (flyingrobots/echo#1081): later Action admission
+    /// passes admit bounded reads holding `ReadAtoms`.
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    pub fn admit_bounded_read_actions_for_test(&mut self) {
+        self.admits_bounded_reads_for_test = true;
     }
 
     /// Injects one scheduler Action Tick construction failure for a targeted
@@ -1964,7 +1980,14 @@ impl TrustedRuntimeHost {
                     continue;
                 }
             };
-            let admitted = match admit_action_invocation_v1(
+            let admit = admit_action_invocation_v1;
+            #[cfg(any(test, feature = "host_test"))]
+            let admit = if self.admits_bounded_reads_for_test {
+                crate::echo_operation::admit_action_invocation_with_bounded_reads_for_test_v1
+            } else {
+                admit
+            };
+            let admitted = match admit(
                 self.engine.installed_echo_operation_package(package_id),
                 policy,
                 &invocation_bytes,
@@ -2213,7 +2236,16 @@ impl TrustedRuntimeHost {
             let action_admission_progressed =
                 self.echo_operation_action_scheduler_posture_v1() != action_posture_before;
             report.scheduler_passes += 1;
-            if steps.is_empty() && !action_admission_progressed {
+            // A pass admits one partition per head and defers the other
+            // (`HeadInbox::admit_partitioned`). A pass that made no step, for
+            // instance one whose Actions were all void and stay pending
+            // (C014 K3 step 6), is idle only if no head deferred work.
+            let partition_deferred = self.runtime.heads().iter().any(|(_, head)| {
+                head.inbox().defers_a_partition(
+                    crate::echo_operation::echo_operation_action_intent_kind_v1(),
+                )
+            });
+            if steps.is_empty() && !action_admission_progressed && !partition_deferred {
                 return Ok(report);
             }
             report.committed_steps += steps.len();

@@ -163,3 +163,123 @@ fn bounded_read_commits_read_only_action() {
         .any(|(submission, _, outcome)| *submission == submission_id
             && matches!(outcome, warp_core::EchoOperationActionOutcomeV1::Committed(recovered) if recovered == receipt)));
 }
+
+/// `read_root_invocation` delegated a single step: the read is void at its
+/// first operational limit (C005 Table 27 row 3; C014 K3 step 4).
+#[cfg(feature = "host_test")]
+fn void_read_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> Vec<u8> {
+    let mut value = decode_canonical_cbor_v1(&read_root_invocation(owner, head_key)).unwrap();
+    set(
+        &mut value,
+        "delegated_budget",
+        Value::Map(vec![
+            (text("steps"), Value::Integer(1.into())),
+            (text("read_bytes"), Value::Integer(1.into())),
+            (text("write_bytes"), Value::Integer(0.into())),
+        ]),
+    );
+    encode_canonical_cbor_v1(&value).unwrap()
+}
+
+/// A host holding one void bounded read. Bounded-read admission is not on
+/// this stack (flyingrobots/echo#1081), so the test seam admits the read;
+/// evaluation, preparation and the scheduler are production.
+#[cfg(feature = "host_test")]
+fn host_with_void_read() -> (TrustedRuntimeHost, WriterHeadKey, warp_core::Hash) {
+    let (mut owner, head_key) = runtime_host_seeded(
+        OPEN_HOST,
+        Wal::Off,
+        Some(warp_core::AttachmentValue::Atom(
+            warp_core::AtomPayload::new(document(), bytes::Bytes::from_static(b"hello")),
+        )),
+    );
+    owner.admit_bounded_read_actions_for_test();
+    let read = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        void_read_invocation(&owner, head_key),
+    )
+    .expect("public invocation decoding accepts the read");
+    let read = owner
+        .app()
+        .submit_intent(read)
+        .expect("the read is submitted")
+        .submission_id;
+    (owner, head_key, read)
+}
+
+/// Puts ordinary non-Action work in `head_key`'s inbox.
+#[cfg(feature = "host_test")]
+fn with_neighbour(owner: TrustedRuntimeHost, head_key: WriterHeadKey) -> TrustedRuntimeHost {
+    let mut parts = owner.into_parts();
+    parts
+        .runtime_mut()
+        .ingest(warp_core::IngressEnvelope::local_intent(
+            IngressTarget::ExactHead { key: head_key },
+            warp_core::make_intent_kind("bounded-read-neighbour"),
+            b"ordinary work".to_vec(),
+        ))
+        .expect("the neighbour enters the inbox");
+    let mut owner = TrustedRuntimeHost::from_parts(parts);
+    owner.admit_bounded_read_actions_for_test();
+    owner
+}
+
+#[cfg(feature = "host_test")]
+fn inbox_len(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> Option<usize> {
+    owner
+        .runtime()
+        .heads()
+        .iter()
+        .find(|(key, _)| **key == head_key)
+        .map(|(_, head)| head.inbox().pending_count())
+}
+
+/// C014 K3 step 6: a void-only pass makes no step and leaves the read
+/// pending. Once the read is admitted, such a pass changes no Action posture
+/// either. `run_until_idle` must not stop there while the head's other
+/// partition still holds eligible work.
+#[cfg(feature = "host_test")]
+#[test]
+fn void_only_pass_does_not_end_run_until_idle_early() {
+    let (owner, head_key, read) = host_with_void_read();
+    let mut owner = owner;
+    // Two void passes: the read is admitted, stays pending, and the next
+    // pass's parity selects the Action partition again.
+    for _ in 0..2 {
+        assert!(owner.tick_once().expect("a void pass runs").is_empty());
+    }
+    assert!(owner.echo_operation_action_outcome_v1(&read).is_none());
+    let mut owner = with_neighbour(owner, head_key);
+    assert_eq!(inbox_len(&owner, head_key), Some(2));
+    let report = owner
+        .run_until_idle(8)
+        .expect("the loop reaches idle within its pass limit");
+    assert!(
+        report.committed_steps >= 1,
+        "run_until_idle returned with the neighbour still in the inbox: {report:?}, inbox {:?}",
+        inbox_len(&owner, head_key)
+    );
+}
+
+/// Termination: a read that is void on every pass, alone, ends the loop on
+/// the first pass that makes no step, changes no Action posture and defers
+/// no partition. The pass limit is not reached.
+#[cfg(feature = "host_test")]
+#[test]
+fn a_read_that_stays_void_lets_run_until_idle_terminate() {
+    let (mut owner, head_key, read) = host_with_void_read();
+    let report = owner
+        .run_until_idle(8)
+        .expect("a permanently void read does not spin to the pass limit");
+    assert_eq!(report.committed_steps, 0);
+    assert_eq!(
+        report.scheduler_passes, 2,
+        "admit and void, then void and idle"
+    );
+    assert!(owner.echo_operation_action_outcome_v1(&read).is_none());
+    assert_eq!(
+        inbox_len(&owner, head_key),
+        Some(1),
+        "the read stays pending"
+    );
+}

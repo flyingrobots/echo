@@ -4279,7 +4279,7 @@ impl AdmittedEchoOperationInvocation {
     /// This evidence holding `capabilities`, as admission builds it from a
     /// grant's `capabilities` once the bounded-read grant is admitted
     /// (flyingrobots/echo#1078, flyingrobots/echo#1081).
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "trusted_runtime", feature = "host_test")))]
     pub(crate) fn holding(mut self, capabilities: bounded_read::ReadCapabilities) -> Self {
         self.read_capabilities = capabilities;
         self
@@ -4414,6 +4414,38 @@ pub(crate) fn admit_action_invocation_v1(
         canonical_invocation_bytes,
         evaluation_authority,
     ))
+}
+
+/// Test seam standing in for bounded-read invocation admission, which is not
+/// on this stack (flyingrobots/echo#1081): the static checks of
+/// [`admit_action_invocation_v1`], then the admitted evidence holding
+/// `ReadAtoms`, as admission will build it from an admitted grant. Every
+/// other kind is admitted by [`admit_action_invocation_v1`] unchanged.
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+pub(crate) fn admit_action_invocation_with_bounded_reads_for_test_v1(
+    installed: Option<&InstalledEchoOperation>,
+    policy: EchoOperationInvocationAdmissionPolicy,
+    canonical_invocation_bytes: &[u8],
+    evaluation_authority: EchoOperationEvaluationAuthorityV1,
+) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
+    let (invocation, statically_installed) =
+        admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
+    if invocation.kind != EchoOperationInvocationKind::BoundedRead {
+        return admit_action_invocation_v1(
+            installed,
+            policy,
+            canonical_invocation_bytes,
+            evaluation_authority,
+        );
+    }
+    Ok(build_admitted_invocation_v1(
+        invocation,
+        statically_installed,
+        policy,
+        canonical_invocation_bytes,
+        evaluation_authority,
+    )
+    .holding(bounded_read::ReadCapabilities::none().with(bounded_read::ReadCapability::ReadAtoms)))
 }
 
 fn admit_invocation_static_v1<'a>(

@@ -7,6 +7,25 @@
 
 ### Added
 
+- The invocation decoder accepts the ten-field
+  `compiler-produced-bounded-read/v1` invocation (#1074; rulings C005 and
+  C006): the seven common fields plus `application_input_bytes`,
+  `semantic_budget` (`{tariff, units}`, a nonempty tariff and a `u64` count;
+  `units = 0` is well formed) and `read_aperture` (at most 65,536
+  `{node_id, warp_id}` maps in strictly ascending warp-then-node order,
+  possibly empty). Any other field set, including `node_id`, `warp_id` or
+  `replacement_bytes`, is refused, and an invocation of any other kind that
+  carries `semantic_budget` or `read_aperture` stays malformed. A decoded
+  bounded-read invocation is still not executable: every entry point refuses
+  it, in the order C006's "Refusal order of a bounded-read invocation" in
+  `docs/architecture/one-admission-path.md` states (the delegated budget is
+  checked against the installed, host-lowered budget). Decoding does not bound
+  the byte length of these fields before the outer canonical decode; #1092
+  owns that bound for every artifact kind. New public types
+  `EchoOperationSemanticBudgetV1` and `EchoOperationReadApertureV1`, and
+  accessors on `EchoOperationInvocation` for the package id, coordinate,
+  kind, semantic budget and aperture. Bytes, identities and errors of the
+  other kinds' invocations are unchanged.
 - Ruling C014 (#1102) in `docs/architecture/one-admission-path.md`: an atom
   dependency is covered when its warp and node pair is in the candidate's
   atom-read declarations, which for `compiler-produced-bounded-read/v1` are
@@ -87,8 +106,8 @@
   `EchoOperationBoundedReadHostPolicyV1` on `EchoOperationAdmissionPolicy`
   names it. The installed program keeps five ceilings, each the minimum of the
   host's and the package's, with the output ceiling also capped by the result
-  projection. No invocation of the kind is decoded yet: it is refused as
-  `MalformedInvocation`, and nothing new commits. After the pin hash and the
+  projection. Installation alone decodes no invocation of the kind (#1074
+  adds that, above), and nothing new commits. After the pin hash and the
   shared outer canonical decode, which every package kind incurs, the read
   arm checks `package_kind` and then its 16 MiB package-byte ceiling before
   its additional digesting, decoding and copies. The installed delegated budget is projected from the effective

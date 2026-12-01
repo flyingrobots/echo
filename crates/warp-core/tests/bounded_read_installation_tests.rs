@@ -19,9 +19,8 @@ use warp_core::{
     echo_operation_package_id_v1, make_node_id, make_type_id, EchoOperationAdmissionErrorKind,
     EchoOperationAdmissionPolicy, EchoOperationArtifactErrorKindV1,
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
-    EchoOperationBudgetV1, EchoOperationInvocationAdmissionErrorKind,
-    EchoOperationInvocationAdmissionPolicy, EffectPackageHost, EngineBuilder, GraphStore,
-    InstalledEchoOperation, NodeRecord, SchedulerKind, TrustedRuntimeHost, WorldlineRuntime,
+    EchoOperationBudgetV1, EffectPackageHost, EngineBuilder, GraphStore, InstalledEchoOperation,
+    NodeRecord, SchedulerKind, TrustedRuntimeHost, WorldlineRuntime,
 };
 
 const PACKAGE_HEX: &str =
@@ -508,48 +507,6 @@ fn installed_bounded_read_survives_retention() {
         warp_core::InstalledEchoOperation::from_retained_bytes(&retained)
             .expect("the retained installation recovers"),
         installed
-    );
-}
-
-#[test]
-fn invocation_of_the_kind_is_still_malformed() {
-    let bytes = fixture_bytes();
-    let package_id = echo_operation_package_id_v1(&bytes).as_hash();
-    let admitted = host()
-        .admit_echo_operation_package(&supported(&bytes), bytes)
-        .expect("the package is admitted");
-    let mut host = host();
-    host.install_admitted_echo_operation_package(admitted)
-        .expect("the package installs");
-    // The ten fields of C006's bounded-read invocation; the decoder refuses
-    // on `kind` before it reads the others.
-    let text = |value: &str| Value::Text(value.to_owned());
-    let invocation = encode_canonical_cbor_v1(&Value::Map(vec![
-        (text("schema"), text("echo.operation-invocation/v1")),
-        (text("kind"), text("compiler-produced-bounded-read/v1")),
-        (text("authority_grant_identity"), Value::Bytes(vec![0; 32])),
-        (text("delegated_budget"), Value::Map(vec![])),
-        (text("evaluation_basis"), Value::Map(vec![])),
-        (text("operation_coordinate"), text(COORDINATE)),
-        (text("package_id"), Value::Bytes(package_id.to_vec())),
-        (text("application_input_bytes"), Value::Bytes(vec![0xa0])),
-        (text("semantic_budget"), Value::Integer(1)),
-        (text("read_aperture"), Value::Array(vec![])),
-    ]))
-    .unwrap();
-    let error = host
-        .admit_echo_operation_invocation(
-            &EchoOperationInvocationAdmissionPolicy::new(
-                profile_digest("echo.operation.authority.explicit-read-view/v1"),
-                [0; 32],
-                EchoOperationBudgetV1::new(1, 1, 1),
-            ),
-            &invocation,
-        )
-        .expect_err("no invocation of the kind is decoded");
-    assert_eq!(
-        error.kind(),
-        EchoOperationInvocationAdmissionErrorKind::MalformedInvocation
     );
 }
 

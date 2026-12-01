@@ -4,25 +4,30 @@
 # Current upstream provider contract pack
 
 This is the exact schema/manifest pair from Amblicit merge
-`0734b499adb7c79ddbf6b8290256c83d5240731e`, [PR #317](https://github.com/flyingrobots/amblicit/pull/317), published upstream as `typed-failures-v1`. The bytes are unchanged at
-Amblicit `da1574f169cda98206440e4d8f785b1ea9e01fcf`, whose own current-pack test
-asserts them.
+`fe87531df8dfc21d6301cb364401cc6189ea8c31` on `design/ambyte-language`
+([PR #401](https://github.com/flyingrobots/amblicit/pull/401)), published
+upstream as `typed-failures-bound-v1` (Echo ruling C015, rules 9 and 10). It is
+the `typed-failures-v1` pair plus one Target IR arm: the optional
+`? semanticBound: semantic-bound` member of `target-ir-intent-common` and the
+`semantic-bound` rule (Echo rulings C008, C012 and C015). Its catalog root is
+unchanged.
 The API and coordinate remain `edict.provider-contract-pack/v1` and
 `edict.provider-contract-pack.cddl@1`; exact bytes identify this publication.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `edict-provider-contracts.cddl` | `ed60e6ad6e0a80e23f915a8f791342b9e97cadd03034541865e754ef30352233` |
-| `manifest.json` | `ef57e32542bea8c07f4629e54174c1598fb1852378dc147ee2da505fdaf069fa` |
+| `edict-provider-contracts.cddl` | `3eec1bffc4bd1533d25e12cf0bdb1d3a3393c2d402ea66ff5f0ab0d6fa0bfb4d` |
+| `manifest.json` | `f81f529c4abaf20e383b7158b049cce918cb933543a4335917d9f6f4c94daaf2` |
 
 Both files are Apache-2.0 upstream inputs. Replace them together; do not edit
 one independently. The sole production admission API pins this pair, its
-92,284-byte manifest ceiling, twelve contracts, eight domains and five resources.
+93,976-byte manifest ceiling, twelve contracts, eight domains and five resources.
 Earlier pairs are rejected. Historical bytes survive only in Git and test-only
 rejection fixtures, without a production selector or historical decoder.
 
-Relative to `function-preconditions-v1` (Amblicit `1196396b`, PR #318, now a
-rejection fixture), this publication adds intrinsic catalog v2 and typed
+`typed-failures-v1` (Amblicit `0734b499`, PR #317) is now a rejection fixture.
+Relative to `function-preconditions-v1` (Amblicit `1196396b`, PR #318, also a
+rejection fixture), `typed-failures-v1` added intrinsic catalog v2 and typed
 failures. Catalog v2 (`intrinsics-document`) requires API
 `edict.target-profile.intrinsics/v2`, a complete monomorphic contract
 (`contractVersion`, `costRule`) for every pure intrinsic, and an optional

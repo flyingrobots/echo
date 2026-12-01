@@ -2810,8 +2810,6 @@ The work is not free: the grant structure, the paired installer, the worldline p
 
 Required behaviour: no implementation claims W9 conformance for a successful typed read before the specification's replacement of P7 is merged.
 
-**Scope of the stated outcomes.** Every outcome stated in a required behaviour or a table of this section is that of a completed Tick whose unit passes the checks of K3 steps 5 and 6 and whose outcomes are published under K3 step 7, for candidates otherwise eligible: admitted, fresh, holding `ReadAtoms` where they read, and with an authorized aperture.
-
 ### K1. The coverage relation for atom dependencies
 
 **Rule.** A dependency $\mathsf{atom}(w, n, t)$ or $\mathsf{atom\_absent}(w, n, t)$ is covered exactly when the pair $(w, n)$, warp and node together, is a member of the candidate's atom-read declarations; slot keys, the root key included, cover only slots.
@@ -2860,12 +2858,12 @@ The tree restates C004, C006, C007, C009, O10 and SPEC Table 8, with two changes
 
 Required behaviour:
 
-- A fresh invocation whose grant holds `ReadAtoms`, with an authorized aperture `[N′]` and input `N`, is `ReadOutsideAperture` and is not a commit; its stale equivalent is `RefusedStale` and is not evaluated.
-- A stale bounded read is `RefusedStale` and is not evaluated, and a fresh peer in the same Tick that is otherwise eligible to commit is `Committed`.
-- `NoProvedBound` together with an unauthorized aperture is `OperationalRequirementExceeded`.
-- A unit with a violating candidate, a complete failed peer with an uncovered atom dependency, and a void peer gives `RefusedViolation`, `Aborted` with the observation and coverage evidence retained, and `Void`, with the parent and the frontier position unchanged.
-- A tick-level invariant failure leaves a candidate with a complete successful observation pending, not `Committed`.
-- On a filesystem WAL, a failure before the commit marker is synced, after provisional per-candidate settlement, that reconciliation does not resolve as committed, publishes no outcome of the pass in the live host.
+- At step 4, a fresh invocation whose grant holds `ReadAtoms`, with an authorized aperture `[N′]` and input `N`, is stopped as `ReadOutsideAperture`, with no observation; at step 2, its stale equivalent is `RefusedStale` and is not evaluated.
+- At step 2, a stale bounded read is `RefusedStale` and is not evaluated; in a completed Tick whose unit passes steps 5 and 6 and whose outcomes are published under step 7, an otherwise eligible fresh peer in the same Tick commits.
+- At admission (step 1), `NoProvedBound` together with an unauthorized aperture is `OperationalRequirementExceeded`, and the candidate never reaches the Tick.
+- At step 5, a unit with a violating candidate, a complete failed peer with an uncovered atom dependency, and a void peer gives `RefusedViolation`, `Aborted` with the observation and coverage evidence retained, and `Void`, with the parent and the frontier position unchanged.
+- At step 5, a tick-level invariant failure leaves a candidate with a complete successful observation pending, not `Committed`.
+- At step 7, on a filesystem WAL, a failure before the commit marker is synced, after provisional per-candidate settlement, that reconciliation does not resolve as committed, withholds every provisional outcome of the pass in the live host. This differs from step 5's O10 abort, whose `RefusedViolation` outcomes are published from the abort record C004 requires.
 
 This ruling makes no claim that, for a bounded read, the stale check precedes contention or capacity: a bounded read reserves nothing and has no effect demand.
 
@@ -2877,15 +2875,15 @@ Limit, from merged source: in the standalone read path the aperture check preced
 
 **Where the evidence is recorded: open.** At Echo `66307c28`, a tick receipt entry holds a rule id, a scope hash, a scope and a disposition (`crates/warp-core/src/receipt.rs:400-411`); the disposition is `Applied` or `Rejected` with `FootprintConflict` or `ExecutableOperationObstruction` (`receipt.rs:416-444`); no field carries uncovered dependencies. A Tick with no committed candidate has no commit receipt (C003). C003's non-commit terminal record can carry a `Failed` candidate's evidence; C003 does not give that record to a pending `Aborted` candidate, whose evidence needs a record that keeps it pending. This ruling does not decide which record carries the evidence. If carrying it changes an existing encoding, that change is subject to C010's format transition, and a change to C010's gates is an amendment of C010 with the authority C010 had.
 
-Required behaviour: the same uncovered atom dependency gives `Failed` with the evidence in one settlement, and `Aborted`, pending, with the complete observation and the evidence when a peer in the unit violates.
+Required behaviour: the same uncovered atom dependency gives `Failed` with the evidence at step 6 in a unit that proceeds, and `Aborted`, pending, with the complete observation and the evidence at step 5 when a peer in the unit violates.
 
 ### K5. Commit
 
 This restates C003 and O11. The specification's L4 does not apply to the typed-atom profile (SPEC Table 1b), so for this profile the commit rule is Echo's.
 
-A bounded read that settles successfully in a completed Tick is `Committed`. A Tick whose only committed candidate is that read is a commit without effects: the state root is unchanged, the new commit identity names the previous one as parent, the frontier tick advances by one, and the tick receipt is bound into the commit identity. Whether a Tick with several committed candidates is a commit without effects depends on every committed proposal in it (C003, Terms).
+In a completed Tick whose unit passes steps 5 and 6 and whose outcomes are published under step 7, a bounded read that settles successfully commits (`Committed`). A Tick whose only committed candidate is that read is a commit without effects: the state root is unchanged, the new commit identity names the previous one as parent, the frontier tick advances by one, and the tick receipt is bound into the commit identity. Whether a Tick with several committed candidates is a commit without effects depends on every committed proposal in it (C003, Terms).
 
-Required behaviour: a read committed on a filesystem WAL is recovered by a host that reopens the log with its commit identity, its parent link, the unchanged state root, the frontier increment and the bound receipt; a new intent that names the old basis is then stale.
+Required behaviour: a read that commits on a filesystem WAL, in a completed Tick whose unit passes steps 5 and 6 and whose outcomes are published under step 7, is recovered by a host that reopens the log with its commit identity, its parent link, the unchanged state root, the frontier increment and the bound receipt; a new intent that names the old basis is then stale.
 
 ### K6. Atom-read declarations reserve nothing under D3
 
@@ -2897,6 +2895,8 @@ Decided under the owner's delegation of 2026-11-30. Before that delegation, K6 w
 
 **What the rule relies on, and its limit.** If the writers of a unit already have a valid serial order from the frozen parent $S$, placing a bounded read of $S$ before them preserves that order and every observation in it (C004: every candidate is evaluated against $S$; O4: exact basis; SPEC Table 8). This does not prove that the writers are consistent with one another, does not make ingress order a valid serial order, and leaves the arbitration between writers of different kinds open (C007, owner item 6).
 
+In this table, "commit" means: in a completed Tick whose unit passes steps 5 and 6 and whose outcomes are published under step 7, an otherwise eligible candidate commits.
+
 | Case, in one Tick against one basis                                                                                                               | Under this rule                                                         | Under the reservation alternative                                                                                                                                                                                                                                     | Open                                                                                          | Relied on                             |
 | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------- |
 | Two otherwise successful bounded reads of the same atom, after P7 is replaced                                                                     | Both commit                                                             | The first selected keeps its reservation for the rest of the Tick, also after an aperture stop or a void evaluation; the second is deferred and acquires none; the first commit advances the parent; the deferred exact-basis read is `RefusedStale` at the next Tick | Nothing                                                                                       | O11, C003, O4, SPEC Table 8 D2 and D3 |
@@ -2904,7 +2904,7 @@ Decided under the owner's delegation of 2026-11-30. Before that delegation, K6 w
 | A bounded read and an effect program replacing the node                                                                                           | The read is selected; if it settles successfully it observes the parent | Overlap only if the effect program declares a key over the node; no ruling defines one                                                                                                                                                                                | The effect program's keys and coverage (G4, G5)                                               | C004, O12                             |
 | A bounded read, a fixed compare-and-set and an effect program, each writer observing the node's old value and replacing it with a different value | The read observes the parent and does not decide the writers            | Overlap with the read only if the effect program declares a key over the node, and then the outcome depends on selection order                                                                                                                                        | No writer order reproduces both writers' observations; their arbitration (C007, owner item 6) | C004, O10                             |
 
-Required behaviour: two otherwise successful bounded reads of the same node against one parent are both `Committed` in one Tick.
+Required behaviour: in a completed Tick whose unit passes steps 5 and 6 and whose outcomes are published under step 7, two otherwise eligible, successful bounded reads of the same node against one parent both commit.
 
 **To revisit.** The ruling that first lets a kind under the Ambyte profile write an atom under declared keys, or that admits bounded reads under dependency-scoped validity, must decide whether atom-read declarations become D3 keys.
 

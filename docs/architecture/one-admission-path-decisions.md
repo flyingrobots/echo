@@ -292,6 +292,35 @@ The subsection [Clarifications of C008 on the read type, the failure list and ag
 
 Not decided, for the owner: the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
 
+## Coverage of atom dependencies
+
+The section [Coverage of a bounded read's atom dependencies](one-admission-path.md#coverage-of-a-bounded-reads-atom-dependencies-ruling-c014) of the design is ruling C014 of 2026-11-30, for flyingrobots/echo#1102. Claude made it under the owner's delegation of 2026-11-30, which covers this decision including K6, after independent counsel (codex) reviewed it in three rounds, the first blind; counsel approved K1, K2, K4 and K5, and its round-3 findings on K3 and K6 are applied as counsel directed. The owner may overrule it. It amends rulings C006 and C007 where marked; it changes no adopted decision O1 to O14 and no ruling the owner made. Neither Echo nor the oracle may claim conformance to K1 until the specification replaces P7 with the relation of K1. Where the ruling says a candidate commits, it means: in a completed Tick whose unit passes K3 steps 5 and 6 and whose outcomes are published under K3 step 7, an otherwise eligible candidate commits; each refusal and abort is stated with the step that produces it.
+
+- **K1:** A dependency $\mathsf{atom}(w, n, t)$ or $\mathsf{atom\_absent}(w, n, t)$ is covered exactly when the pair $(w, n)$, warp and node together, is a member of the candidate's atom-read declarations; slot keys, the root key included, cover only slots. This rule does not waive coverage, and it does not close the key-adapter work of O12.
+- **K2:** For this kind, the atom-read declarations are the `read_aperture` that admission accepted; no new field carries the declaration. This amends C006's statement that the aperture is not the coverage check.
+- **K3:** The decision tree restates C004, C006, C007, C009, O10 and SPEC Table 8, with two changes made by this ruling: the atom part of coverage (K1) and selection without reservation (K6). It applies to a candidate that admission accepted; it distinguishes a candidate-local void, a tick-level interruption that voids the unit, a tick-level invariant failure that aborts it, and a candidate's violation under O10; at per-candidate settlement it carries `RefusedStale` and `Void` forward unchanged, ends `ReadOutsideAperture` on its own branch, gives a complete failed observation `Failed` with its coverage evidence, and applies coverage, D8, capacity and the commit only to a complete successful observation; and publication follows C004 for the host's mode and overrides every provisional disposition. It makes no claim that, for a bounded read, the stale check precedes contention or capacity.
+- **K4:** For atom dependencies of the typed-atom profile, SPEC rule P7 keeps `Failed` as the primary disposition, requires the uncovered atom dependencies to be recorded beside it, and requires them retained when a peer's violation leaves the candidate `Aborted`. This corrects C007's two statements that the specification asks for no coverage of a failed observation. This ruling does not decide which record carries the evidence; if carrying it changes an existing encoding, that change is subject to C010.
+- **K5:** This restates C003 and O11. Whether a Tick with several committed candidates is a commit without effects depends on every committed proposal in it.
+- **K6:** A bounded read's atom-read declarations are checked by coverage only; they are not keys that D3 reserves, and a bounded read holds no D3 reservation. Decided under the owner's delegation of 2026-11-30; before that delegation, K6 was reserved for the owner. This amends C007's precedence paragraph, its mixed-kinds paragraph and its `ReadOutsideAperture` entry; those are rulings Claude made under delegation. O3 still governs actual D3 keys.
+
+Not ruled: the arbitration between writers of different kinds in one unit (C007, owner item 6); the record that holds coverage evidence for `Failed` and `Aborted` candidates; the replacement of P7, which belongs to the specification.
+
+**The earlier text of each amended passage**, as it stood at Echo `66307c28`. The marked lines of the design are counted by this command, run from the repository root:
+
+```sh
+grep -c "Amended on 2026-11-30 by ruling C014" docs/architecture/one-admission-path.md
+```
+
+When this entry was written, it printed 6.
+
+- C006, "Invocation addressing, authority and receipt scope", aperture paragraph: "The aperture is access authority. It is neither the coverage check (actual accesses within declared keys, B6) nor the scheduling keys of O12. Typed keys added at G4 do not replace this field or its authorization."
+- C007, "Precedence", the `BoundedRead` paragraph, D3 clause: "key deferral (D3, before evaluation);"
+- C007, "Precedence", the `BoundedRead` paragraph, coverage clause: "a read or write outside its keys;"
+- C007, "Precedence", mixed kinds, last sentence: "This section does not settle how D3 key reservations of `BoundedRead` or `EffectProgram` candidates interact with the actual-footprint conflict check of `FixedOperation` candidates in the same batch, because `FixedOperation` candidates declare no keys."
+- C007, `ReadOutsideAperture`, stage sentence: "Stage: evaluation, after selection, so the candidate holds its D3 keys for the rest of the tick."
+- C007, "Coverage on failed observations", opening, last sentence: "This is a host validation Echo adds; the specification does not require it for a failed observation, and does not forbid it."
+- C007, "Coverage on failed observations", "Primary disposition", last two sentences: "The oracle's short-circuit is consistent with that precedence; it performs no coverage check on a failed observation because the specification asks for none. It does not contradict O2, which binds Echo's host."
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

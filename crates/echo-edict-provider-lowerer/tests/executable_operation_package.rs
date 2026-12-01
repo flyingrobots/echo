@@ -1625,3 +1625,73 @@ fn source_artifact_forms_refuse_relabelling_and_ambiguous_inputs() {
         }
     }
 }
+
+/// Adds `semanticBound` (C008 Table 55's value for the retained read) to every
+/// intent of the request's target IR and re-identifies it, so a refusal is
+/// not a pin mismatch.
+fn with_semantic_bound(mut request: LoweringRequestV1) -> LoweringRequestV1 {
+    let input = request
+        .semantic_inputs
+        .iter_mut()
+        .find(|input| input.artifact.artifact.domain == "edict.target-ir.artifact/v1")
+        .expect("target IR input");
+    let mut target =
+        decode_canonical_cbor_v1(&input.artifact.artifact.bytes).expect("canonical target IR");
+    let CanonicalValueV1::Map(fields) = &mut target else {
+        panic!("target IR map")
+    };
+    let (_, CanonicalValueV1::Map(intents)) = fields
+        .iter_mut()
+        .find(|(key, _)| key == &text("intents"))
+        .expect("intents")
+    else {
+        panic!("intents map")
+    };
+    for (_, intent) in intents.iter_mut() {
+        let CanonicalValueV1::Map(entries) = intent else {
+            panic!("intent map")
+        };
+        entries.push((
+            text("semanticBound"),
+            owned_map([
+                ("tariff", text("ambyte-tariff/2")),
+                ("units", CanonicalValueV1::Integer(1_048_584)),
+            ]),
+        ));
+    }
+    input.artifact = bound(
+        &input.artifact.reference.coordinate,
+        "edict.target-ir.artifact/v1",
+        canonical_bytes(&target),
+    );
+    request.limits.max_diagnostic_count = 8;
+    request
+}
+
+/// Ruling C015 rule 11: a fixed or pure intent under `echo.dpo@1` carrying
+/// `semanticBound` is refused as `InvalidSemanticArtifact`,
+/// `echo.provider.semantic-bound-unexpected`, subject `semanticBound`. The
+/// controls without the field lower.
+#[test]
+fn semantic_bound_in_fixed_and_pure_intents_is_unexpected() {
+    for (kind, request) in [
+        ("fixed", fixture_request(ALPHA)),
+        ("pure", pure_fixture_request(ALPHA)),
+    ] {
+        lower(request.clone()).unwrap_or_else(|refusal| panic!("{kind} control: {refusal:?}"));
+        let refusal = lower(with_semantic_bound(request)).expect_err(kind);
+        assert_eq!(
+            refusal.kind,
+            echo_edict_provider_lowerer::ProviderRefusalKind::InvalidSemanticArtifact,
+            "{kind}: {refusal:?}"
+        );
+        assert_eq!(refusal.subject.as_deref(), Some("semanticBound"), "{kind}");
+        assert!(
+            refusal
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "echo.provider.semantic-bound-unexpected"),
+            "{kind}: {refusal:?}"
+        );
+    }
+}

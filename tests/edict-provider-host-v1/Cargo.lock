@@ -533,6 +533,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-edict-semantic-bound"
+version = "0.1.0"
+dependencies = [
+ "echo-edict-canonical",
+]
+
+[[package]]
 name = "echo-registry-api"
 version = "0.1.0"
 
@@ -1317,6 +1324,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "echo-edict-canonical",
+ "echo-edict-semantic-bound",
  "echo-registry-api",
  "echo-runtime-schema",
  "echo-wasm-abi",

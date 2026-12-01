@@ -4,16 +4,22 @@
 //! `compiler-produced-bounded-read/v1` (ruling C006 of
 //! `docs/architecture/one-admission-path.md`, "Variant and package layout").
 //!
-//! The package arm is decoded by the unchanged standalone read decoder.
-//! Installation adds the outer dispatch on `package_kind`, the error mapping of
-//! C006 Table 30, the refusal of `graphReads`, the installed identities and the
-//! five execution ceilings. It installs; it does not make the kind invocable:
+//! The package arm is decoded by the read decoder's shared pass. Installation
+//! adds the outer dispatch on `package_kind`, the error mapping of C006 Table
+//! 30, its own bound refusals of ruling C015 rule 4 (steps 2 and 3 classified
+//! by the shared pass, steps 5 to 9 here), the refusal of `graphReads`, the
+//! installed identities, the five execution ceilings and the verified bound
+//! `U`. It installs; it does not make the kind invocable:
 //! the invocation decoder still refuses every invocation of this kind.
 use super::*;
 
 /// The canonical kind string of the bounded-read program arm.
 pub(super) const BOUNDED_READ_KIND: &str = "compiler-produced-bounded-read/v1";
-const PACKAGE_FIELDS: [&str; 10] = [
+/// The installable envelope: C006 Table 29's ten fields and `semantic_bound`
+/// (rulings C008 and C015). Only a package inside the bound's domain installs,
+/// and it carries the bound; a graph read or a program outside the domain is
+/// refused before this field set is read.
+const PACKAGE_FIELDS: [&str; 11] = [
     "authority_profile_identity",
     "budget_ceiling",
     "footprint_contract_identity",
@@ -22,6 +28,7 @@ const PACKAGE_FIELDS: [&str; 10] = [
     "package_kind",
     "program",
     "schema",
+    "semantic_bound",
     "semantic_closure",
     "target_profile_identity",
 ];
@@ -261,15 +268,64 @@ impl EchoOperationBoundedReadHostPolicyV1 {
     }
 }
 
+/// A capability of the bounded-read grant's vocabulary (ruling C009,
+/// Table 59).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadCapability {
+    /// The label `ReadAtoms`, the oracle's `Capability::ReadAtoms`: needed by
+    /// a plan with a typed atom read.
+    ReadAtoms,
+}
+
+/// A set of read capabilities: the capabilities a plan needs, or those an
+/// admitted grant holds (ruling C009, "Evaluation").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReadCapabilities {
+    read_atoms: bool,
+}
+
+impl ReadCapabilities {
+    /// The empty set: a grant whose `capabilities` is `[]`.
+    pub(crate) const fn none() -> Self {
+        Self { read_atoms: false }
+    }
+
+    /// This set with `capability` added.
+    pub(crate) const fn with(mut self, capability: ReadCapability) -> Self {
+        match capability {
+            ReadCapability::ReadAtoms => self.read_atoms = true,
+        }
+        self
+    }
+
+    /// Whether the set holds `capability`.
+    pub(crate) const fn contains(self, capability: ReadCapability) -> bool {
+        match capability {
+            ReadCapability::ReadAtoms => self.read_atoms,
+        }
+    }
+
+    /// The first capability of this set, in Table 59's order, that `held`
+    /// lacks.
+    pub(crate) const fn first_missing_from(self, held: Self) -> Option<ReadCapability> {
+        if self.contains(ReadCapability::ReadAtoms) && !held.contains(ReadCapability::ReadAtoms) {
+            return Some(ReadCapability::ReadAtoms);
+        }
+        None
+    }
+}
+
 /// An installed bounded-read program: the exact embedded program bytes, the
-/// canonical package digest the read decoder is pinned to, and the five
-/// effective execution ceilings.
+/// canonical package digest the read decoder is pinned to, the five
+/// effective execution ceilings and the capabilities the plan needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationBoundedReadProgramV1 {
     package_bytes: Arc<[u8]>,
     program_bytes: Arc<[u8]>,
     package_digest: Hash,
     ceilings: EchoOperationBoundedReadCeilingsV1,
+    semantic_bound: u64,
+    required_capabilities: ReadCapabilities,
 }
 
 impl EchoOperationBoundedReadProgramV1 {
@@ -280,11 +336,32 @@ impl EchoOperationBoundedReadProgramV1 {
         self.package_digest
     }
 
+    /// The tariff `T` of the installed bound. Installation refuses a bound
+    /// under any tariff Echo's Ambyte profile does not implement (ruling C015,
+    /// rule 5, step 3), and `ambyte-tariff/2` is the only one (ruling C005).
+    #[must_use]
+    pub const fn semantic_tariff(&self) -> &'static str {
+        echo_edict_semantic_bound::AMBYTE_TARIFF_2
+    }
+
     /// The five ceilings: before admission the package's own, after admission
     /// each the minimum of the package's value and the host's.
     #[must_use]
     pub const fn ceilings(&self) -> EchoOperationBoundedReadCeilingsV1 {
         self.ceilings
+    }
+
+    /// The verified bound `U`, in units of `ambyte-tariff/2`: Echo's own
+    /// result, which both carried fields equal (rulings C008 and C015 rule 5).
+    #[must_use]
+    pub const fn semantic_bound(&self) -> u64 {
+        self.semantic_bound
+    }
+
+    /// The capabilities the plan needs, decided from the whole plan: a typed
+    /// atom read anywhere in it needs `ReadAtoms` (C009 Table 59).
+    pub(crate) const fn required_capabilities(&self) -> ReadCapabilities {
+        self.required_capabilities
     }
 
     pub(super) fn program_bytes(&self) -> &[u8] {
@@ -340,6 +417,93 @@ fn installation_error(error: crate::edict_pure::EvaluationError) -> EchoOperatio
     }
 }
 
+/// Installation's refusal of a bound-field fault of ruling C015 rule 4 steps
+/// 2 and 3: `InvalidStructure`, installation's own (C008 Table 56).
+fn bound_field_error(fault: crate::edict_read::bound::FieldFault) -> EchoOperationArtifactErrorV1 {
+    use crate::edict_read::bound::FieldFault as F;
+    invalid_structure(match fault {
+        F::Unexpected(_) => "a graph-read package carries no bound field",
+        F::Malformed(_) => "a bounded-read bound field is malformed",
+        F::Missing(_) => "a bounded-read package carries both bound fields or neither",
+    })
+}
+
+/// Installation's ruling C015 rule 4 steps 5 to 9 for a valid program whose
+/// configuration declares no `graphReads`: returns the verified `U`.
+fn verified_bound(
+    checked: &crate::edict_read::decode::Checked,
+) -> Result<u64, EchoOperationArtifactErrorV1> {
+    use echo_edict_semantic_bound::{
+        bounded_read_domain, bounded_read_semantic_bound, SemanticBoundRefusal,
+        SemanticBoundUnavailable, AMBYTE_TARIFF_2,
+    };
+    use EchoOperationArtifactErrorKindV1 as K;
+    use EchoOperationSemanticBoundFieldV1 as F;
+    use EchoOperationSemanticBoundUnavailableV1 as R;
+    let unavailable = |reason| {
+        artifact_error(
+            K::SemanticBoundUnavailable { reason },
+            "Echo has no bound U for this bounded read",
+        )
+    };
+    // Step 5: tariff support, embedded first.
+    if let Some(carried) = &checked.carried {
+        for (field, tariff) in [
+            (F::Embedded, &carried.embedded.tariff),
+            (F::Package, &carried.package.tariff),
+        ] {
+            if tariff != AMBYTE_TARIFF_2 {
+                return Err(artifact_error(
+                    K::UnsupportedTariff { field },
+                    "a bound field names an unsupported tariff",
+                ));
+            }
+        }
+    }
+    // Step 6: membership, with the one domain predicate.
+    if bounded_read_domain(&checked.intent, &checked.configuration, &checked.core).is_err() {
+        return Err(unavailable(R::UnsupportedConstruct));
+    }
+    // Step 7: presence.
+    let Some(carried) = &checked.carried else {
+        return Err(invalid_structure(
+            "a bounded read inside the bound's domain must carry both bound fields",
+        ));
+    };
+    // Step 8: the calculation.
+    let computed = bounded_read_semantic_bound(
+        AMBYTE_TARIFF_2,
+        &checked.intent,
+        &checked.configuration,
+        &checked.core,
+    )
+    .map_err(|refused| match refused {
+        SemanticBoundRefusal::Unavailable(SemanticBoundUnavailable::Overflow { .. }) => {
+            unavailable(R::Overflow)
+        }
+        SemanticBoundRefusal::Unavailable(SemanticBoundUnavailable::MissingPrice { .. }) => {
+            unavailable(R::MissingPrice)
+        }
+        SemanticBoundRefusal::UnsupportedTariff
+        | SemanticBoundRefusal::Unavailable(SemanticBoundUnavailable::UnsupportedConstruct {
+            ..
+        }) => unavailable(R::UnsupportedConstruct),
+    })?;
+    // Step 9: the comparisons of the complete tagged value, embedded first.
+    for (field, value) in [
+        (F::Embedded, &carried.embedded),
+        (F::Package, &carried.package),
+    ] {
+        if value.tariff != computed.tariff || value.units != computed.units {
+            return Err(artifact_error(
+                K::SemanticBoundMismatch { field },
+                "a carried bound differs from Echo's own result",
+            ));
+        }
+    }
+    Ok(computed.units)
+}
+
 /// Decodes the bounded-read arm of `echo.operation-package/v1`.
 ///
 /// `value` is the already decoded canonical package; a CBOR failure of the
@@ -375,14 +539,22 @@ pub(super) fn decode_package(
     }
     let package_digest =
         digest_canonical_value_bytes_v1(PACKAGE_SCHEMA, &value).map_err(canonical_error)?;
-    let shape =
-        crate::edict_read::installation_shape(bytes, package_digest).map_err(installation_error)?;
+    let (shape, checked) =
+        crate::edict_read::installation_shape(bytes, package_digest).map_err(|refusal| {
+            match refusal {
+                crate::edict_read::decode::PackageRefusal::Evaluation(error) => {
+                    installation_error(error)
+                }
+                crate::edict_read::decode::PackageRefusal::Bound(fault) => bound_field_error(fault),
+            }
+        })?;
     if shape.graph_reads {
         return Err(artifact_error(
             EchoOperationArtifactErrorKindV1::UnsupportedProgram,
             "graphReads is outside the installable node-atom read subset",
         ));
     }
+    let semantic_bound = verified_bound(&checked)?;
     let mut fields = exact_text_map(value, &PACKAGE_FIELDS)?;
     let program_bytes = take_bytes(&mut fields, "program")?;
     let semantic_closure =
@@ -399,6 +571,12 @@ pub(super) fn decode_package(
             shape.max_reads,
             shape.max_read_bytes,
         ),
+        semantic_bound,
+        required_capabilities: if shape.atom_reads {
+            ReadCapabilities::none().with(ReadCapability::ReadAtoms)
+        } else {
+            ReadCapabilities::none()
+        },
     }));
     Ok(ExecutableOperationPackage {
         operation_coordinate: take_text(&mut fields, "operation_coordinate")?,

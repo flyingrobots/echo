@@ -485,6 +485,10 @@ pub enum WalRecordKind {
     ExternalActionSettlementRecorded,
     /// Runtime retained an immutable operation observation or request binding.
     ExecutableOperationContextRetained,
+    /// Trusted scheduler recorded a settlement unit that made no application
+    /// commit (`ActionAttemptRecorded`, ruling C016 N1): the only frame of its
+    /// `SchedulerTick` transaction.
+    ActionAttemptRecorded,
 }
 
 impl WalRecordKind {
@@ -525,6 +529,7 @@ impl WalRecordKind {
             Self::ExternalActionClaimRecorded => "ExternalActionClaimRecorded",
             Self::ExternalActionSettlementRecorded => "ExternalActionSettlementRecorded",
             Self::ExecutableOperationContextRetained => "ExecutableOperationContextRetained",
+            Self::ActionAttemptRecorded => "ActionAttemptRecorded",
         }
     }
 
@@ -541,6 +546,7 @@ impl WalRecordKind {
             | Self::RuntimeStateDeltaRecorded
             | Self::ReceiptCorrelationRecorded
             | Self::ExecutableOperationActionOutcomeRecorded
+            | Self::ActionAttemptRecorded
             | Self::ReadingEnvelopeRetained
             | Self::RetainedMaterialRefRecorded
             | Self::MaterializationIntentRecorded
@@ -616,6 +622,7 @@ impl WalRecordKind {
             Self::ExternalActionClaimRecorded => 30,
             Self::ExternalActionSettlementRecorded => 31,
             Self::ExecutableOperationContextRetained => 32,
+            Self::ActionAttemptRecorded => 33,
         }
     }
 
@@ -653,6 +660,7 @@ impl WalRecordKind {
             30 => Ok(Self::ExternalActionClaimRecorded),
             31 => Ok(Self::ExternalActionSettlementRecorded),
             32 => Ok(Self::ExecutableOperationContextRetained),
+            33 => Ok(Self::ActionAttemptRecorded),
             _ => Err(WalDecodeError::UnknownEnumCode {
                 enum_name: "WalRecordKind",
                 code,
@@ -786,6 +794,8 @@ pub enum AffectedFrontierKind {
     ExecutableOperationReceiptIndex,
     /// Durable external-action lifecycle frontier.
     ExternalActionIndex,
+    /// Recorded no-commit settlement units (ruling C016 N1).
+    ActionAttemptIndex,
 }
 
 impl AffectedFrontierKind {
@@ -804,6 +814,7 @@ impl AffectedFrontierKind {
             Self::ExecutableOperationCatalog => 9,
             Self::ExecutableOperationReceiptIndex => 10,
             Self::ExternalActionIndex => 11,
+            Self::ActionAttemptIndex => 12,
         }
     }
 
@@ -2557,6 +2568,27 @@ fn push_retained_contract_evidence(
 fn push_retained_string(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(&(value.len() as u64).to_le_bytes());
     out.extend_from_slice(value.as_bytes());
+}
+
+/// Appends the retained contract evidence encoding (`0` none, `1` legacy
+/// contract, `2` provider), the encoding the Action outcome records reuse
+/// (ruling C016 N2 rule 4).
+pub(crate) fn retain_contract_evidence_v1(
+    out: &mut Vec<u8>,
+    contract: Option<&InstalledInvocationEvidence>,
+) {
+    push_retained_contract_evidence(out, contract);
+}
+
+/// Reads one retained contract evidence encoding at `offset`, advancing it.
+pub(crate) fn recover_contract_evidence_v1(
+    bytes: &[u8],
+    offset: &mut usize,
+) -> Result<Option<InstalledInvocationEvidence>, RetainedProvenanceError> {
+    let mut cursor = RetainedStateDeltaCursor::new(bytes, *offset);
+    let contract = cursor.read_contract_evidence()?;
+    *offset = cursor.offset;
+    Ok(contract)
 }
 
 struct RetainedStateDeltaCursor<'a> {
@@ -9306,6 +9338,19 @@ pub(crate) fn build_replayable_tick_batch_transaction(
     builder.commit(affected_frontiers)
 }
 
+/// Builds one attempt transaction (ruling C016 N1 rule 1): a `SchedulerTick`
+/// whose only frame is `ActionAttemptRecorded`, advancing only the
+/// `ActionAttemptIndex` frontier.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn build_action_attempt_transaction(
+    mut builder: WalTransactionBuilder,
+    attempt_payload: Vec<u8>,
+    affected_frontier: AffectedFrontier,
+) -> Result<WalCommittedTransaction, WalBuildError> {
+    builder.push_record(WalRecordKind::ActionAttemptRecorded, attempt_payload)?;
+    builder.commit(vec![affected_frontier])
+}
+
 /// Builds one runtime-owner installation transaction for exact executable meaning.
 #[cfg(feature = "trusted_runtime")]
 pub(crate) fn build_executable_operation_installation_transaction(
@@ -10999,6 +11044,7 @@ fn frontier_kind_allowed_for_transaction(
             AffectedFrontierKind::RuntimeState
                 | AffectedFrontierKind::ReceiptIndex
                 | AffectedFrontierKind::ReadingIndex
+                | AffectedFrontierKind::ActionAttemptIndex
         ),
         WalTransactionKind::RuntimePosture => {
             matches!(frontier_kind, AffectedFrontierKind::RuntimeControl)

@@ -16,12 +16,12 @@ use echo_edict_provider_lowerer::{
 };
 use echo_edict_provider_verifier as verifier;
 
-const EDGE_PACKAGE: &str = include_str!(
+pub(super) const EDGE_PACKAGE: &str = include_str!(
     "../../../warp-core/tests/fixtures/edict-graph-read/edge-executable-operation-package.hex"
 );
 const EDGE_REPORT: &str =
     include_str!("../../../warp-core/tests/fixtures/edict-graph-read/edge-verification-report.hex");
-const CLOSURE_PACKAGE: &str = include_str!(
+pub(super) const CLOSURE_PACKAGE: &str = include_str!(
     "../../../warp-core/tests/fixtures/edict-graph-read/closure-executable-operation-package.hex"
 );
 const CLOSURE_REPORT: &str = include_str!(
@@ -44,7 +44,7 @@ fn embedded(program: &Value, name: &str) -> Vec<u8> {
 }
 
 /// The lowering request a public compiler sent, rebuilt from its package.
-fn lowering_request(package_hex: &str) -> LoweringRequestV1 {
+pub(super) fn lowering_request(package_hex: &str) -> LoweringRequestV1 {
     let package = decode(&hex::decode(package_hex.trim()).expect("hex")).expect("package");
     let Value::Bytes(program) = field(&package, "program") else {
         panic!("program bytes")

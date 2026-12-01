@@ -316,6 +316,7 @@ mod tests {
             basis,
             &state,
             authority.clone(),
+            None,
         )
         .expect("current submission basis admits");
         (

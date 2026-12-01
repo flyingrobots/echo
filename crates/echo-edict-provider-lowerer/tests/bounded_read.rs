@@ -15,6 +15,9 @@ use echo_edict_provider_lowerer::{
 
 const PACKAGE: &str = "echo.operation-package/v1";
 
+#[path = "bounded_read/semantic_bound.rs"]
+mod semantic_bound;
+
 fn bound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> BoundArtifact {
     let value = decode(&bytes).expect("compiler artifact is canonical");
     BoundArtifact {
@@ -308,8 +311,9 @@ fn exact_response_ceiling_includes_the_output_role_and_artifact_domain() {
     );
 }
 
-#[test]
-fn compiler_authored_pair_keeps_independent_read_producers_and_ordered_guards() {
+/// The compiler-authored two-read program: outside the bound's domain (D3,
+/// D4), so its target IR carries no `semanticBound` (ruling C015 rule 1).
+fn pair() -> LoweringRequestV1 {
     let mut request = fixture();
     macro_rules! pair {
         ($name:literal) => {
@@ -336,6 +340,12 @@ fn compiler_authored_pair_keeps_independent_read_producers_and_ordered_guards() 
             bytes,
         );
     }
+    request
+}
+
+#[test]
+fn compiler_authored_pair_keeps_independent_read_producers_and_ordered_guards() {
+    let mut request = pair();
     let output = lower(request.clone()).expect("both authored reads lower");
     let package = decode(&output.outputs[0].artifact.bytes).expect("canonical package");
     let Value::Bytes(program) = field(&package, "program") else {
@@ -363,8 +373,17 @@ fn compiler_authored_pair_keeps_independent_read_producers_and_ordered_guards() 
 
 // These tests alter only the configuration of the retained compiler request.
 // They witness refusal boundaries, not a successful public effect compilation.
+//
+// An effect build carries no `semanticBound` (ruling C015 rule 4, compiler
+// step 1), so the request drops the field the read's target IR carries.
 fn effect_catalog_request(catalog: Option<Vec<u8>>) -> LoweringRequestV1 {
     let mut request = fixture();
+    change_target(&mut request, |intent| {
+        let Value::Map(entries) = intent else {
+            panic!("intent")
+        };
+        entries.retain(|(key, _)| key != &Value::Text("semanticBound".to_owned()));
+    });
     let mut fields = vec![
         (
             "apiVersion",

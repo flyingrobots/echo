@@ -8,7 +8,8 @@
 //! are available to the interpreted program.
 
 mod access;
-mod decode;
+pub(crate) mod bound;
+pub(crate) mod decode;
 mod evaluate;
 mod graph;
 mod instructions;
@@ -20,6 +21,7 @@ mod view;
 
 pub(crate) use access::{Material, NodeAtomAccess, Outgoing};
 pub(crate) use decode::graph_declaration;
+pub(crate) use evaluate::InputAdmission;
 pub(crate) use graph::{
     closure as closure_read, closure_shape, edge_shape, edges as edge_read, selector_conforms,
     ClosureShape, Session as GraphReadSession, Usage as GraphReadUsage,
@@ -246,6 +248,21 @@ pub(crate) fn select_application_basis(
     Ok(evaluate::selected_basis(&program, input)?)
 }
 
+/// The shared input check of ruling C016 N10 rule 4, steps 2 to 5, for a
+/// bounded read: admission and recovery both call it, so they reach one
+/// verdict. A malformed input (wrong type, or a selection that is not a
+/// 32-byte identity) is an error; so is an interruption.
+pub(crate) fn admit_input(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+    input_bytes: &[u8],
+    claimed_basis: &[u8; 32],
+    limits: ReadLimits,
+) -> Result<InputAdmission, ReadError> {
+    let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
+    Ok(evaluate::admit_input(&program, input, claimed_basis)?)
+}
+
 fn prepare(
     package_bytes: &[u8],
     verified_package_digest: [u8; 32],
@@ -283,16 +300,21 @@ pub(crate) struct InstallationShape {
     pub max_read_bytes: u64,
     /// The configuration declares `graphReads`.
     pub graph_reads: bool,
+    /// The program contains a typed atom read (`echo.dpo@1.node-atom-read`)
+    /// anywhere, which needs the read capability `ReadAtoms` (C009 Table 59).
+    pub atom_reads: bool,
 }
 
-/// Runs the unchanged standalone read decoder for package installation.
+/// Runs the read decoder's shared pass for package installation.
 ///
 /// Host limits are left open here, so the returned ceilings are the
-/// package's own; installation intersects them with host policy.
+/// package's own; installation intersects them with host policy. The bound
+/// steps after validity (ruling C015 rule 4, steps 5 to 9) are installation's
+/// own and use the returned [`decode::Checked`].
 pub(crate) fn installation_shape(
     package: &[u8],
     pin: [u8; 32],
-) -> Result<InstallationShape, EvaluationError> {
+) -> Result<(InstallationShape, decode::Checked), decode::PackageRefusal> {
     let open = ReadLimits {
         evaluation: EvaluationLimits {
             max_package_bytes: usize::MAX,
@@ -304,15 +326,27 @@ pub(crate) fn installation_shape(
         max_reads: u64::MAX,
         max_read_bytes: u64::MAX,
     };
-    let program = decode::package(package, pin, open)?;
-    Ok(InstallationShape {
-        max_steps: program.limits.evaluation.max_steps,
-        max_allocated_bytes: program.limits.evaluation.max_allocated_bytes,
-        max_output_bytes: program.limits.evaluation.max_output_bytes,
-        max_reads: program.limits.max_reads,
-        max_read_bytes: program.limits.max_read_bytes,
-        graph_reads: program.graph.is_some(),
-    })
+    let (program, checked) = decode::package_for_installation(package, pin, open)?;
+    Ok((
+        InstallationShape {
+            max_steps: program.limits.evaluation.max_steps,
+            max_allocated_bytes: program.limits.evaluation.max_allocated_bytes,
+            max_output_bytes: program.limits.evaluation.max_output_bytes,
+            max_reads: program.limits.max_reads,
+            max_read_bytes: program.limits.max_read_bytes,
+            graph_reads: program.graph.is_some(),
+            atom_reads: program.instructions.iter().any(|instruction| {
+                matches!(
+                    instruction,
+                    model::Instruction::Read(model::ReadInstruction {
+                        kind: model::ReadKind::NodeAtom { .. },
+                        ..
+                    })
+                )
+            }),
+        },
+        checked,
+    ))
 }
 
 pub(crate) fn evaluate_recorded(

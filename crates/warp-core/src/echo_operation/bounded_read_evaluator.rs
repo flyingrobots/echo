@@ -8,11 +8,10 @@
 //! shared with the standalone evaluator, under the kind's one meter, ruling
 //! C011) over the frozen parent, and records each logical read at the
 //! accessor: its typed address and whether the atom was present or absent.
-//! It reports what the W9 comparison needs: the outcome, the empty proposal
-//! and the recorded reads. It reports no semantic charge: that, the Ambyte
-//! observation, its encoding and digest belong to flyingrobots/echo#1053 and
-//! flyingrobots/echo#1054. `read_contribution` is the seam they use; it
-//! prices the recorded reads with coefficients its caller supplies.
+//! It reports what the W9 comparison needs: the outcome, the empty proposal,
+//! the recorded reads, the semantic charge under `ambyte-tariff/2`
+//! (flyingrobots/echo#1053) and the Ambyte observation with its encoding and
+//! digest (flyingrobots/echo#1054).
 //!
 //! Classes (C006 Table 31; C007 "Aperture codes" and M7; C005 B4):
 //! - a delivered value, and a missing, wrong-type or too-large read or a
@@ -24,9 +23,11 @@
 //! - an operational limit reached during evaluation is a void attempt
 //!   (`Err(InfrastructureFault)`), with no reads.
 //!
-//! Not here: the capability check (C009) and the charge-above-bound check,
-//! which are their own tasks, and dispatch from preparation and commit
-//! (flyingrobots/echo#1047).
+//! - a plan that needs a capability the admitted grant lacks is `Violated`
+//!   (`CapabilityNotGranted`) before any step, with no reads (C009,
+//!   "Evaluation"; flyingrobots/echo#1082).
+//!
+//! Not here: the charge-above-bound check, its own task.
 #![cfg_attr(
     not(test),
     allow(
@@ -39,16 +40,27 @@ use super::admitted_evaluator::{
     AdmittedEvaluator, CompletedEvaluation, EvaluationVerdict, FrozenParent, HostObstruction,
     InfrastructureFault, InvariantDiagnostic, ProgramResult,
 };
+use super::bounded_read::ReadCapability;
 use super::{
     AdmittedEchoOperationInvocation, EchoOperationBoundedReadCeilingsV1,
     EchoOperationBoundedReadProgramV1,
 };
 use crate::edict_pure::evaluate::Meter;
+use crate::edict_pure::model::Predicate;
+
+// `ambyte-tariff/2`'s prices: the one copy in Echo, the table the bound
+// calculation uses too, so charge and bound cannot disagree on a price.
 use crate::edict_pure::{EvaluationError, EvaluationLimits};
 use crate::edict_read::{
     self, Material, NodeAtomAccess, Outgoing, ReadBasis, ReadError, ReadLimits, ReadObstruction,
 };
+use crate::{
+    AmbyteFailureCode, AmbyteFailureOccurrence, AmbyteInstanceIdentity, AmbyteObservationV1,
+    AmbyteOutcome, AmbyteReadDependency, AmbyteTypedAddress, AmbyteValue,
+};
 use crate::{NodeKey, OutgoingEdgeRange, TypeId, WorldlineState};
+use echo_edict_canonical::{decode_canonical_cbor_v1, CanonicalValueV1};
+use echo_edict_semantic_bound::tariff_2;
 
 /// Where an admitted evaluation reads atoms. Production reads the frozen
 /// parent; a test can substitute a port that misbehaves.
@@ -100,6 +112,37 @@ pub(crate) struct RecordedRead {
     pub(crate) maximum: u64,
     /// What the read found.
     pub(crate) dependency: ReadDependency,
+    /// The read's Ambyte plan site (see [`RecordingAccess::next_site`]).
+    pub(crate) site: u64,
+}
+
+/// One requirement that fired, recorded at the accessor in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedRequirement {
+    /// The Ambyte plan site of the guard; its comparison is the site before.
+    pub(crate) guard_site: u64,
+    /// Whether the predicate is one comparison, the only requirement shape
+    /// with an Ambyte translation (one `cmp`, then one `require`).
+    pub(crate) one_comparison: bool,
+    /// Whether the requirement held.
+    pub(crate) held: bool,
+}
+
+/// Why a complete evaluation has no Ambyte observation. Never a language
+/// result. Ruling C015 puts a program that reaches one of these outside the
+/// domain, to be refused at installation; installation does not check that
+/// yet (flyingrobots/echo#1210), so a caller must classify this refusal
+/// before settlement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObservationUnavailable {
+    /// The program's output is not a canonical `Bytes` value.
+    OutputNotBytes,
+    /// A requirement's predicate is not one comparison.
+    RequirementNotOneComparison,
+    /// A failure with no recorded event that failed.
+    NoFailingEvent,
+    /// The charge overflows `u64` (the meter violation of spec Section 4.3).
+    ChargeUnavailable,
 }
 
 /// A language failure of a bounded read (C006 Table 31), with the authored
@@ -134,6 +177,8 @@ pub(crate) struct BoundedReadEvaluation {
     pub(crate) proposal: Vec<()>,
     /// Every logical read, in order, at its actual typed address.
     pub(crate) reads: Vec<RecordedRead>,
+    /// Every requirement that fired, in order.
+    pub(crate) requirements: Vec<RecordedRequirement>,
     /// Echo's internal counters after a delivered value; `None` after a
     /// language failure, whose run stops with an error. Operational, never
     /// the semantic charge.
@@ -151,23 +196,90 @@ pub(crate) struct InternalCounters {
 }
 
 impl BoundedReadEvaluation {
-    /// The read contribution to a charge, priced by the caller's lookup fee
-    /// `a` and per-byte price `b`: `a + b*n` per read, `n = 0` when nothing
-    /// was delivered. Not a whole-plan charge and not a tariff: the caller
-    /// supplies the coefficients (flyingrobots/echo#1053 supplies
-    /// `ambyte-tariff/2`). `None` on overflow.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "flyingrobots/echo#1053 prices the reads with it")
-    )]
-    pub(crate) fn read_contribution(&self, lookup_fee: u64, per_byte: u64) -> Option<u64> {
-        self.reads.iter().try_fold(0_u64, |total, read| {
+    /// The semantic charge `C` of this run under `ambyte-tariff/2` (spec
+    /// Section 3.6, Table 6b; E-ReadAtom), counted at the semantic events
+    /// that fired: each read `a + b*n` (`n = 0` when it delivered nothing),
+    /// each requirement one comparison and one guard. Events after a failure
+    /// never fired, so they are not charged. Echo's step, read-byte and
+    /// allocation meters are internal limits and never enter it. `None` on
+    /// overflow, or for a requirement that is not one comparison, which has
+    /// no price.
+    pub(crate) fn semantic_charge(&self) -> Option<u64> {
+        let reads = self.reads.iter().try_fold(0_u64, |total, read| {
             let delivered = match read.dependency {
                 ReadDependency::Absent => 0,
                 ReadDependency::Present { delivered } => delivered,
             };
-            total.checked_add(lookup_fee.checked_add(per_byte.checked_mul(delivered)?)?)
-        })
+            let price = tariff_2::READ_LOOKUP
+                .checked_add(tariff_2::READ_PER_BYTE.checked_mul(delivered)?)?;
+            total.checked_add(price)
+        })?;
+        self.requirements
+            .iter()
+            .try_fold(reads, |total, requirement| {
+                requirement.one_comparison.then_some(())?;
+                total.checked_add(tariff_2::CMP.checked_add(tariff_2::REQUIRE)?)
+            })
+    }
+
+    /// The tariff [`Self::semantic_charge`] is counted in.
+    pub(crate) const fn tariff() -> &'static str {
+        tariff_2::IDENTIFIER
+    }
+
+    /// The Ambyte observation of this complete run with semantic charge
+    /// [`Self::semantic_charge`] (spec Section 4.1 with TA-Obs). The authored coordinate and
+    /// Echo's runtime failure tag are host evidence and do not enter it.
+    pub(crate) fn observation(&self) -> Result<AmbyteObservationV1, ObservationUnavailable> {
+        // The shape first: an unpriced requirement is not a charge overflow.
+        if self.requirements.iter().any(|r| !r.one_comparison) {
+            return Err(ObservationUnavailable::RequirementNotOneComparison);
+        }
+        let charge = self
+            .semantic_charge()
+            .ok_or(ObservationUnavailable::ChargeUnavailable)?;
+        let outcome = match &self.outcome {
+            BoundedReadOutcome::Value(output) => match decode_canonical_cbor_v1(output) {
+                Ok(CanonicalValueV1::Bytes(bytes)) => {
+                    AmbyteOutcome::Value(AmbyteValue::Bytes(bytes))
+                }
+                _ => return Err(ObservationUnavailable::OutputNotBytes),
+            },
+            BoundedReadOutcome::Failed(failure) => {
+                // The run stops at its first failure, so the failing event is
+                // the last one of its kind that was recorded.
+                let read_site = self.reads.last().map(|read| read.site);
+                let (site, code) = match failure {
+                    ReadFailure::Missing { .. } => (read_site, AmbyteFailureCode::Missing),
+                    ReadFailure::WrongType { .. } => (read_site, AmbyteFailureCode::WrongType),
+                    ReadFailure::TooLarge { .. } => (read_site, AmbyteFailureCode::TooLarge),
+                    ReadFailure::Guard { .. } => (
+                        self.requirements
+                            .last()
+                            .filter(|r| !r.held)
+                            .map(|r| r.guard_site),
+                        AmbyteFailureCode::Require,
+                    ),
+                };
+                let site = site.ok_or(ObservationUnavailable::NoFailingEvent)?;
+                AmbyteOutcome::Failure(AmbyteFailureOccurrence::new(
+                    AmbyteInstanceIdentity::top_level(site),
+                    code,
+                ))
+            }
+        };
+        let reads = self.reads.iter().map(|read| {
+            let address = AmbyteTypedAddress::new(
+                read.address.warp_id.0,
+                read.address.local_id.0,
+                read.atom_type.0,
+            );
+            match read.dependency {
+                ReadDependency::Absent => AmbyteReadDependency::AtomAbsent(address),
+                ReadDependency::Present { .. } => AmbyteReadDependency::Atom(address),
+            }
+        });
+        Ok(AmbyteObservationV1::new(outcome, reads, charge))
     }
 }
 
@@ -186,6 +298,10 @@ pub(crate) enum BoundedReadObstruction {
 /// A bounded read's invariant violation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BoundedReadViolation {
+    /// The plan needs a capability the admitted grant lacks: reported before
+    /// any step, with charge 0, no reads and no proposal (C009,
+    /// "Evaluation"; C006 layer 1; C014 K3 step 4).
+    CapabilityNotGranted { capability: ReadCapability },
     /// The atom port delivered more than the read's maximum `M` (tariff
     /// record, "Reads that deliver nothing"; C006).
     AdapterExceededBound {
@@ -239,6 +355,21 @@ struct RecordingAccess<'a, S: AtomStore + ?Sized> {
     aperture: &'a [NodeKey],
     basis: ReadBasis,
     reads: Vec<RecordedRead>,
+    requirements: Vec<RecordedRequirement>,
+    /// The next Ambyte plan site. Sites are numbered in execution order, as
+    /// the specification numbers the retained program (Appendix A.1, Table
+    /// 15: read 1, comparison 2, guard 3): a read takes one site, a
+    /// requirement two. The program is straight-line, so firing order is
+    /// execution order. Starts at 1.
+    next_site: u64,
+}
+
+impl<S: AtomStore + ?Sized> RecordingAccess<'_, S> {
+    fn take_sites(&mut self, count: u64) -> u64 {
+        let first = self.next_site;
+        self.next_site = first.saturating_add(count);
+        first
+    }
 }
 
 impl<S: AtomStore + ?Sized> NodeAtomAccess for RecordingAccess<'_, S> {
@@ -275,17 +406,28 @@ impl<S: AtomStore + ?Sized> NodeAtomAccess for RecordingAccess<'_, S> {
                 ReadDependency::Present { delivered }
             }
         };
+        let site = self.take_sites(1);
         self.reads.push(RecordedRead {
             address: node,
             atom_type: expected,
             maximum: max_bytes,
             dependency,
+            site,
         });
         Ok(found)
     }
 
     fn scan_ceiling(&self) -> u64 {
         0
+    }
+
+    fn requirement(&mut self, predicate: &Predicate, held: bool) {
+        let comparison_site = self.take_sites(2);
+        self.requirements.push(RecordedRequirement {
+            guard_site: comparison_site.saturating_add(1),
+            one_comparison: matches!(predicate, Predicate::Compare { .. }),
+            held,
+        });
     }
 
     // Installation refuses a package that declares graph reads (C006), so an
@@ -370,6 +512,18 @@ impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
         admitted: &AdmittedEchoOperationInvocation,
         parent: &FrozenParent<'_>,
     ) -> Result<EvaluationVerdict, InfrastructureFault> {
+        // C014 K3 step 4; C009 "Evaluation"; C006 layer 1: before any step,
+        // a plan that needs a capability the admitted grant lacks is the
+        // violation `CapabilityNotGranted`, with no reads and no proposal.
+        if let Some(capability) = self
+            .program
+            .required_capabilities()
+            .first_missing_from(admitted.read_capabilities())
+        {
+            return Ok(violated(BoundedReadViolation::CapabilityNotGranted {
+                capability,
+            }));
+        }
         let invocation = &admitted.invocation;
         let (Some(aperture), Some(input)) = (
             invocation.read_aperture(),
@@ -389,6 +543,8 @@ impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
                 basis.state_root(),
             ),
             reads: Vec::new(),
+            requirements: Vec::new(),
+            next_site: 1,
         };
         let result = edict_read::evaluate_with_access(
             self.program.package_bytes(),
@@ -398,12 +554,14 @@ impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
             &mut access,
         );
         let reads = access.reads;
+        let requirements = access.requirements;
         let complete = |outcome, internal| {
             EvaluationVerdict::Complete(CompletedEvaluation {
                 result: ProgramResult::BoundedRead(BoundedReadEvaluation {
                     outcome,
                     proposal: Vec::new(),
                     reads,
+                    requirements,
                     internal,
                 }),
             })

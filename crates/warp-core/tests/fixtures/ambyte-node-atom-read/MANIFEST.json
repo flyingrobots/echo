@@ -1,26 +1,27 @@
 {
   "schema": "echo.ambyte-node-atom-read-manifest/v1",
-  "about": "Evidence manifest for the retained Ambyte bounded-read package (G0 of docs/architecture/one-admission-path.md). Every evidence number is the value of an object labelled actual counter, actual dependency, declared ceiling, U_reference or compiler bound. The only bare numbers are structural: the package byte length, site identifiers, the oracle test coefficients, and the inputs of the standalone runs (host limits and payload lengths). Standalone evidence only: nothing here was installed or run in a tick.",
+  "about": "Evidence manifest for the retained Ambyte bounded-read package (G0 of docs/architecture/one-admission-path.md). Every evidence number is the value of an object labelled actual counter, actual dependency, declared ceiling or compiler bound. The only bare numbers are structural: the package byte length, site identifiers, and the inputs of the standalone runs (host limits and payload lengths). Standalone evidence only: nothing here was installed or run in a tick.",
   "package": {
     "file": "executable-operation-package.hex",
     "encoding": "lowercase hexadecimal of the package bytes, one trailing newline",
-    "byte_length": 10473,
-    "sha256": "afd931700018312d6c0d1e249871313d2c21c0ece1ae41d1f17f2be7af9e5284",
+    "byte_length": 10572,
+    "sha256": "a38f1b6694a577d71ce7ff89903a8a014fd8670ab2367bc1f75b93a4d72c0e84",
     "sha256_file": "executable-operation-package.sha256",
     "operation_package_digest": {
       "domain": "echo.operation-package/v1",
-      "digest": "a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109"
+      "digest": "8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed"
     },
     "hex_file": {
-      "sha256": "9887939fea829a9188b36759f114eec4dfe089d9bf8c085988a7ef29770f6d1c"
+      "sha256": "48bbbb2b8b5336e806866b64fbac6e3cf237fe1343844bca1e7c33786544529a"
     },
     "copied_from": "crates/warp-core/tests/fixtures/edict-node-read/single-executable-operation-package.hex, byte for byte"
   },
   "provenance": {
     "compiler": {
       "repository": "flyingrobots/amblicit",
-      "commit": "2405a550e93e1e97fff640caa44bbd0f65ffff3c",
-      "role": "Ambyte compiler commit that produced the package"
+      "commit": "fe87531df8dfc21d6301cb364401cc6189ea8c31",
+      "role": "Ambyte compiler merge commit E (flyingrobots/amblicit#401, ruling C015 rule 9) whose target IR, carrying semanticBound, the package embeds",
+      "package_generation": "Echo's lowerer source (crates/echo-edict-provider-lowerer, the source of the lowerer component) lowered the captured node-atom-read request with E's target IR golden fixtures/target-ir/canonical/echo-bounded-read.target-ir.cbor; the other embedded artifacts are the capture's, which E's target IR binds unchanged. The public compiler witness's generation path, through E and the promoted components, is the byte-for-byte evidence of C010 requirement 5."
     },
     "echo_publication": {
       "repository": "flyingrobots/echo",
@@ -101,21 +102,10 @@
     "max_read_bytes": { "value": 1048576, "label": "declared ceiling", "source": "target configuration maxReadBytes" }
   },
   "compiler_bound": {
+    "value": 1048584,
     "label": "compiler bound",
-    "status": "absent",
-    "reason": "The package contains no computed bound; compiler-emitted U is not yet produced."
-  },
-  "reference": {
-    "U_reference": {
-      "value": 3145738,
-      "label": "U_reference",
-      "derivation": "read (a + b*M) = 7 + 3*1048576, plus comparison 2, plus guard 1",
-      "coefficients": {
-        "a": 7,
-        "b": 3,
-        "status": "labelled test coefficients from the oracle tests; not a tariff"
-      }
-    }
+    "tariff": "ambyte-tariff/2",
+    "source": "the package's semantic_bound and its embedded target IR's semanticBound, which the compiler at E emits and Echo's lowerer, verifier and installation recompute: read (5 + 1*1048576), plus comparison 2, plus guard 1 (ruling C008 Table 54)"
   },
   "raw_outputs": {
     "echo_standalone_evaluator": {

@@ -66,6 +66,11 @@ fn edit_core(core: &mut Value, case: &str) {
     *field_mut(&mut nodes[1], "predicate") = guarded(old, case);
 }
 fn edit_target(intent: &mut Value, case: &str) {
+    // A count guard is not the domain's one `==` requirement (C008 D4), so
+    // the target IR carries no `semanticBound` (ruling C015 rule 1).
+    if let Value::Map(entries) = intent {
+        entries.retain(|(key, _)| key != &text("semanticBound"));
+    }
     let Value::Array(requirements) = field_mut(intent, "requirements") else {
         panic!("requirements")
     };
@@ -112,6 +117,12 @@ fn verification_with(case: &str, budget: u64, helper: bool) -> verifier::Verific
     let mut request = request(read_with_budget(budget, helper));
     changed_core(&mut request, |core| edit_core(core, case));
     changed_target(&mut request, |intent| edit_target(intent, case));
+    // The guarded program is outside the bound's domain: neither field.
+    change_package(&mut request, |package| {
+        if let Value::Map(entries) = package {
+            entries.retain(|(key, _)| key != &text("semantic_bound"));
+        }
+    });
     request
 }
 #[test]

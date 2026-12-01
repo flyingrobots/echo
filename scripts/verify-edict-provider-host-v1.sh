@@ -103,7 +103,9 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # separate verifier; the predecessor package must refuse the same source.
 # Building the compiler is heavy, so a local run must opt in explicitly.
 if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
-  readonly AMBLICIT_REVISION=7dbcbc23d72705c5e224fc994a6c767881958912
+  # The merge commit E of flyingrobots/amblicit#401 on design/ambyte-language
+  # (Echo rulings C010 and C015 rule 9; owner amendment A2).
+  readonly AMBLICIT_REVISION=fe87531df8dfc21d6301cb364401cc6189ea8c31
   readonly OLD_PROVIDER_REVISION=089c849f766d5331835e7d10148a378cdb1237d5
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"

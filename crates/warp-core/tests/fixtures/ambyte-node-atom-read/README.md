@@ -9,7 +9,7 @@ Acceptance tests that depend on the package read it from here.
 
 | File                                  | Contents                                                                                                                                   |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `executable-operation-package.hex`    | The 10,473 package bytes as hexadecimal, a byte-for-byte copy of `../edict-node-read/single-executable-operation-package.hex`              |
+| `executable-operation-package.hex`    | The 10,572 eleven-field package bytes as hexadecimal, a byte-for-byte copy of `../edict-node-read/single-executable-operation-package.hex` |
 | `executable-operation-package.sha256` | The SHA-256 of the package bytes                                                                                                           |
 | `MANIFEST.json`                       | Full compiler, Echo and oracle commits, the translator, the package digest, the event inventory and the raw outputs of the standalone runs |
 
@@ -24,11 +24,21 @@ field, and checks that each mutation is refused. It does not try empty values,
 which separate tests cover for the required sections, and it does not remove
 array rows, because the number of recorded rows is evidence, not schema. Every evidence number must be the `value`
 of an object labelled actual counter, actual dependency, declared ceiling,
-`U_reference` or compiler bound. The only bare numbers allowed are structural,
-at the paths the test lists: the package byte length, site identifiers, the
-oracle test coefficients, and the inputs of the standalone runs (host limits
-and payload lengths). The compiler bound is recorded as absent, without a
-value, because the compiler does not yet emit one.
+or compiler bound. The only bare numbers allowed are structural, at the paths
+the test lists: the package byte length, site identifiers, and the inputs of
+the standalone runs (host limits and payload lengths). The compiler bound is
+recorded with its value, 1,048,584 in `ambyte-tariff/2`, which the test checks
+against the package's own `semantic_bound`; the manifest records no
+`U_reference` (flyingrobots/echo#1052).
+
+The package is the eleven-field package of rulings C008 and C015. Echo's
+lowerer source lowered the captured `node-atom-read` request with the target IR
+of the compiler commit `E`
+(`fe87531df8dfc21d6301cb364401cc6189ea8c31`, flyingrobots/amblicit#401); the
+same lowering reproduces the retained `pair` package byte for byte. The public
+compiler witness (`xtask/examples/graph_read_publication.rs`, the generation
+path) compiles the source with `E` through the current provider and compares
+the package with this file.
 
 With feature `trusted_runtime`, the same test reruns the standalone read
 evaluator over every success and failure row under the recorded host limits.
@@ -37,6 +47,6 @@ allocation ceilings that still reach the authored failure. CI runs it in the
 compiler-produced pure evaluation step. The oracle's translated-plan outputs
 are recorded from the oracle repository and are not reproduced here.
 
-`U_reference` and the oracle charges use the oracle's labelled test
-coefficients, `a = 7` and `b = 3`. They are not a tariff. The Echo counters
+The oracle charges use the oracle's labelled test coefficients, `a = 7` and
+`b = 3`. They are not a tariff. The Echo counters
 come from the standalone read evaluator, not from an admitted tick.

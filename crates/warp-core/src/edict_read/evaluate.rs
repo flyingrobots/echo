@@ -79,6 +79,46 @@ pub(super) fn selected_basis(program: &Program, input: Value) -> Result<[u8; 32]
     select_basis(program, &locals, &mut meter)
 }
 
+/// Steps 2 to 5 of ruling C016 N10 rule 4 over a decoded program: validate
+/// the installed input type, select the basis, compare it with `claimed`,
+/// then evaluate the authored input predicates, in that order.
+pub(super) fn admit_input(
+    program: &Program,
+    input: Value,
+    claimed: &[u8; 32],
+) -> Result<InputAdmission, Error> {
+    let mut meter = Meter::new(program.limits.evaluation);
+    validate(&input, &program.input_type, &mut meter, 0).map_err(|error| {
+        if error == Error::InvalidArtifact {
+            Error::InvalidInput
+        } else {
+            error
+        }
+    })?;
+    let locals = BTreeMap::from([(program.input_id.as_str(), input)]);
+    if select_basis(program, &locals, &mut meter)? != *claimed {
+        return Ok(InputAdmission::Stale);
+    }
+    for (coordinate, constraint) in &program.constraints {
+        if !predicate(constraint, &locals, &program.helpers, &mut meter, 0)? {
+            return Ok(InputAdmission::PredicateFalse(coordinate.clone()));
+        }
+    }
+    Ok(InputAdmission::Admitted)
+}
+
+/// The verdict of the shared input check when no step refuses the input as
+/// malformed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InputAdmission {
+    /// The selection equals the claimed basis and every predicate holds.
+    Admitted,
+    /// A valid selection unequal to the claimed basis.
+    Stale,
+    /// The authored input predicate at this coordinate is false.
+    PredicateFalse(String),
+}
+
 pub(super) fn run_body<A: NodeAtomAccess>(
     program: &Program,
     input: Value,
@@ -142,7 +182,9 @@ pub(super) fn run_body<A: NodeAtomAccess>(
                 predicate: condition,
                 obstruction,
             } => {
-                if !predicate(condition, &locals, helpers, meter, 0)? {
+                let held = predicate(condition, &locals, helpers, meter, 0)?;
+                view.requirement(condition, held);
+                if !held {
                     return Err(ReadError::Obstructed {
                         coordinate: obstruction.clone(),
                         cause: ReadObstruction::Guard,

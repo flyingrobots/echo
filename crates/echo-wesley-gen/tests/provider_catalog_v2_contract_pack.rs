@@ -3,7 +3,7 @@
 #![allow(clippy::expect_used)]
 //! The current upstream publication owns intrinsic catalog v2.
 //!
-//! Oracle: Amblicit `typed-failures-v1` CDDL, rule `intrinsics-document`
+//! Oracle: Amblicit `typed-failures-bound-v1` CDDL, rule `intrinsics-document`
 //! (catalog v2, EDICT-TARGET-PURE-INTRINSIC-001), and Amblicit's
 //! `intrinsic_catalog_publication.rs` pure entry for `contentAddress`.
 //! Structural conformance only; not admission or execution evidence.

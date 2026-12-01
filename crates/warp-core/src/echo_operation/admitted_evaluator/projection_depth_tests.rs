@@ -212,6 +212,7 @@ fn deep_projection(
         basis,
         &state,
         EchoOperationEvaluationAuthorityV1::new(),
+        None,
     )
     .expect("the deep input admits");
     (installed, state, admitted)

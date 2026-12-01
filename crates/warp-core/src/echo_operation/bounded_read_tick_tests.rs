@@ -444,29 +444,118 @@ fn coverage_is_by_declared_warp_and_node() {
     assert!(!bounded_read_commit::covers(&[], &recorded(declared)));
 }
 
-/// The public frontier test's refusal is the bounded-read admission guard,
-/// not the anchorless-Action fallback, which refuses with the same kind.
-/// The detail is the discriminator; the public host keeps only the kind.
+/// Records how often preparation called the production evaluator and the
+/// bounded-read violation it last reported, if any.
+#[derive(Default)]
+struct CapturingCall {
+    calls: usize,
+    violation: Option<bounded_read_evaluator::BoundedReadViolation>,
+}
+
+impl admitted_evaluator::EvaluationCall for CapturingCall {
+    fn call(
+        &mut self,
+        evaluator: &dyn admitted_evaluator::AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        let verdict = admitted_evaluator::ProductionCall.call(evaluator, admitted, parent);
+        self.calls += 1;
+        self.violation = match &verdict {
+            Ok(admitted_evaluator::EvaluationVerdict::Violated(
+                admitted_evaluator::InvariantDiagnostic::BoundedRead(violation),
+            )) => Some(violation.clone()),
+            _ => None,
+        };
+        verdict
+    }
+}
+
+/// C009 "Evaluation" and Table 61 row B, at production preparation (C014 K3
+/// step 4): a fresh read admitted under a grant whose `capabilities` is `[]`
+/// reaches the production evaluator, which reports
+/// `CapabilityNotGranted(ReadAtoms)`; preparation classifies it as a
+/// violation and prepares no commit. Its settlement, the O10 abort with
+/// `RefusedViolation`, is flyingrobots/echo#1087.
 #[test]
-fn action_admission_frontier_is_the_bounded_read_refusal() {
+fn read_without_capability_is_a_violation_at_preparation() {
     let installed = installed();
     let state = state(atom(document(), b"hello"), None);
-    let read = hello_read(&installed, &state, basis(&state));
-    let error = admit_action_invocation_v1(
+    let read = hello_read(&installed, &state, basis(&state))
+        .holding(bounded_read_evaluator::tests::grant_b());
+    let mut call = CapturingCall::default();
+    let preparation = prepare_operation_through_v1(
         Some(&installed),
+        read.clone(),
+        basis(&state),
+        &state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &read.evaluation_authority,
+        false,
+        &mut call,
+    );
+    let capability_violation = bounded_read_evaluator::BoundedReadViolation::CapabilityNotGranted {
+        capability: bounded_read::ReadCapability::ReadAtoms,
+    };
+    assert_eq!(call.calls, 1, "the fresh read reaches its evaluator");
+    assert_eq!(
+        call.violation,
+        Some(capability_violation.clone()),
+        "the production evaluator reports CapabilityNotGranted(ReadAtoms)"
+    );
+    if let EchoOperationPreparationV1::Prepared(prepared) = preparation {
+        panic!("a read without the capability must not prepare a commit: {prepared:?}");
+    }
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Violated(violation) => {
+            assert_eq!(violation, capability_violation);
+        }
+        other => panic!("expected a violation, got {other:?}"),
+    }
+}
+
+/// Admits `read`'s recorded bytes through the Action route's one admission
+/// function, under the grant its context was built with, on the writer
+/// head's worldline.
+fn admit_read(
+    installed: &InstalledEchoOperation,
+    read: &AdmittedEchoOperationInvocation,
+) -> Result<EchoOperationActionAdmissionV1, EchoOperationInvocationAdmissionError> {
+    admit_action_invocation_v1(
+        Some(installed),
         read.admission_policy,
         &read.canonical_invocation_bytes,
         EchoOperationEvaluationAuthorityV1::new(),
+        Some(BoundedReadAdmissionAuthorityV1 {
+            grant: read.bounded_read_grant(),
+            worldline: read.evaluation_basis().writer_head().worldline_id,
+        }),
     )
-    .expect_err("admission refuses the kind");
+}
+
+/// flyingrobots/echo#1081: the Action route admits the retained read, and
+/// its evidence is the record the test context builds: the same admission
+/// id, the grant's canonical bytes and the grant digest (C009 "Admission";
+/// C016 Table 65).
+#[test]
+fn action_admission_admits_the_bounded_read() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    // The frozen application basis is the authored selection (C016 N10).
+    let on = basis_with_value(&installed, &state, key(&state, "first").local_id.0);
+    let read = hello_read(&installed, &state, on);
+    let Ok(EchoOperationActionAdmissionV1::Admitted(admitted)) = admit_read(&installed, &read)
+    else {
+        panic!("the read is admitted");
+    };
+    assert_eq!(admitted.admission_id(), read.admission_id());
+    let grant = read.bounded_read_grant().expect("a grant").clone();
     assert_eq!(
-        error.kind(),
-        EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable
+        admitted.bounded_read_grant_bytes(),
+        Some(grant.to_canonical_bytes())
     );
-    assert_eq!(
-        error.detail,
-        "bounded-read invocation admission is not implemented"
-    );
+    assert_eq!(admitted.bounded_read_grant_digest(), Some(grant.identity()));
 }
 
 /// C006, with the evidence WAL recovery inspects: the shared derivation
@@ -693,44 +782,20 @@ fn log_scope_predicate_attests_the_invocation_not_the_root() {
 
 const HOST_SOURCE: &str = include_str!("../trusted_runtime_host.rs");
 
-/// The bounded-read admission seam exists only in test and `host_test`
-/// builds: its setter, its flag and the one place that reads the flag each
-/// sit under `cfg(any(test, feature = "host_test"))`, and the build without
-/// the feature names `PublicRoute` alone. A build without the feature keeps
-/// the public refusal, witnessed by the public frontier test, which CI runs
-/// with `trusted_runtime` and without `host_test`.
+/// Public admission admits the bounded-read kind (flyingrobots/echo#1081),
+/// so no build carries a seam that admits a read another way: the host has
+/// one admission call for every Action, and recovery re-admits through the
+/// same function with the durably recorded grant.
 #[test]
-fn bounded_read_admission_seam_exists_only_under_host_test() {
-    const GATE: &str = "#[cfg(any(test, feature = \"host_test\"))]";
-    for item in [
-        "pub fn open_bounded_read_admission_for_test(",
-        "bounded_read_admission_open_for_test: bool,",
-        "let admission_use = if self.bounded_read_admission_open_for_test {",
+fn bounded_read_admission_has_no_seam() {
+    for seam in [
+        "open_bounded_read_admission_for_test",
+        "bounded_read_admission_open_for_test",
+        "ActionAdmissionUse",
+        "admit_action_invocation_for_v1",
     ] {
-        let at = HOST_SOURCE
-            .find(item)
-            .unwrap_or_else(|| panic!("{item} exists"));
-        let before = HOST_SOURCE[..at].trim_end();
-        let gate = before
-            .rfind(GATE)
-            .unwrap_or_else(|| panic!("{item} is gated"));
-        // Only doc comments may sit between the gate and the item.
-        assert!(
-            before[gate + GATE.len()..]
-                .lines()
-                .all(|line| line.trim().is_empty() || line.trim().starts_with("///")),
-            "{item} must directly follow its gate"
-        );
+        assert!(!HOST_SOURCE.contains(seam), "{seam} must not exist");
     }
-    assert_eq!(
-        HOST_SOURCE
-            .matches("bounded_read_admission_open_for_test")
-            .count(),
-        5
-    );
-    assert!(HOST_SOURCE.contains(
-        "#[cfg(not(any(test, feature = \"host_test\")))]\n            let admission_use = crate::echo_operation::ActionAdmissionUse::PublicRoute;"
-    ));
 }
 
 /// The fixture's basis carrying the application basis `value` under the
@@ -796,14 +861,8 @@ fn changed_projected_field_is_refused_stale() {
         input(second, document(), b"hello"),
         vec![second],
     );
-    let error = admit_action_invocation_for_v1(
-        ActionAdmissionUse::DurableRecord,
-        Some(&installed),
-        read.admission_policy,
-        &read.canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-    )
-    .expect_err("the selected basis differs from the frozen one");
+    let error =
+        admit_read(&installed, &read).expect_err("the selected basis differs from the frozen one");
     assert_eq!(
         error.kind(),
         EchoOperationInvocationAdmissionErrorKind::BasisMismatch
@@ -846,14 +905,7 @@ fn short_projected_field_is_a_malformed_record() {
     // The decoder accepts the record.
     EchoOperationInvocation::from_canonical_bytes(&read.canonical_invocation_bytes)
         .expect("the invocation decoder does not check the input's type");
-    let error = admit_action_invocation_for_v1(
-        ActionAdmissionUse::DurableRecord,
-        Some(&installed),
-        read.admission_policy,
-        &read.canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-    )
-    .expect_err("a 31-byte node id selects no basis");
+    let error = admit_read(&installed, &read).expect_err("a 31-byte node id selects no basis");
     // Ruling C016: malformed application input, the kind admission gives it
     // today, and not `BasisMismatch`.
     assert_eq!(
@@ -896,7 +948,10 @@ fn installed_with_steps(steps: u64) -> InstalledEchoOperation {
 }
 
 /// Ruling C016: a selection interrupted by an operational limit is void,
-/// never a refusal, at admission and in recovery.
+/// never a refusal, in recovery. At admission the operational check of
+/// static admission runs first (N10 "Checks before the recorded one"): a
+/// host ceiling of one step is below `R`'s 67 steps, so admission refuses
+/// it as `StepsShortfall` (N7 code 2) before the selection could start.
 #[test]
 fn interrupted_basis_selection_is_void() {
     let installed = installed_with_steps(1);
@@ -909,15 +964,13 @@ fn interrupted_basis_selection_is_void() {
         input(first, document(), b"hello"),
         vec![first],
     );
-    let error = admit_action_invocation_for_v1(
-        ActionAdmissionUse::DurableRecord,
-        Some(&installed),
-        read.admission_policy,
-        &read.canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-    )
-    .expect_err("one step cannot select the basis");
-    assert!(error.is_void(), "{error:?}");
+    let error = admit_read(&installed, &read).expect_err("one step is below R");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
+            reason: EchoOperationOperationalRequirementReasonV1::StepsShortfall,
+        }
+    );
     let recovered = action_application_basis_matches_state_v1(
         &installed,
         &read.canonical_invocation_bytes,
@@ -945,14 +998,8 @@ fn unequal_selection_is_basis_mismatch() {
         input(first, document(), b"hello"),
         vec![first],
     );
-    let error = admit_action_invocation_for_v1(
-        ActionAdmissionUse::DurableRecord,
-        Some(&installed),
-        read.admission_policy,
-        &read.canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-    )
-    .expect_err("the selection differs from the frozen basis");
+    let error =
+        admit_read(&installed, &read).expect_err("the selection differs from the frozen basis");
     assert_eq!(
         error.kind(),
         EchoOperationInvocationAdmissionErrorKind::BasisMismatch

@@ -8,32 +8,24 @@
 //! installation, `echo_operation_action_envelope_v1`,
 //! `submit_intent_with_runtime_wal_ack`, `tick_once`,
 //! `echo_operation_action_outcome_v1` and the WAL's `recover_read_only`.
-//! Invocation admission of the kind is not on this stack: it refuses a
-//! well-formed bounded read with `ExecutionUnavailable` before evaluation.
-//! `FRONTIER` names that stop and the task that removes it. The test passes
-//! only while the pass stops exactly there; it fails if it stops anywhere
-//! else, and it fails once admission accepts the read while `FRONTIER` still
-//! names the stop, so that the commit assertions below it are then enabled.
-//! The commit path behind admission is witnessed at the scheduler's
-//! prepare-settle boundary by `echo_operation::bounded_read_tick_tests`.
+//! Public invocation admission admits the read (flyingrobots/echo#1081)
+//! under the grant installed with its policy (C009), so `FRONTIER` is
+//! `None` and the commit assertions run. The test fails if the pass stops
+//! at any admission refusal.
 
 use super::*;
 
-/// Where the public route stops today: (stage, exact refusal, unblocking
-/// task). `None` once admission accepts the kind.
-const FRONTIER: Option<(&str, EchoOperationInvocationAdmissionErrorKind, &str)> = Some((
-    "invocation admission",
-    EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
-    "flyingrobots/echo#1081",
-));
+/// Where the public route stops: (stage, exact refusal, unblocking task).
+/// `None`: admission accepts the kind and the read commits.
+const FRONTIER: Option<(&str, EchoOperationInvocationAdmissionErrorKind, &str)> = None;
 
-fn document() -> warp_core::TypeId {
+pub(super) fn document() -> warp_core::TypeId {
     make_type_id("document")
 }
 
 /// The golden invocation on the host's current basis, reading the root's
 /// `document` atom and expecting `hello`, with the root as its aperture.
-fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> Vec<u8> {
+pub(super) fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> Vec<u8> {
     let root = fixture_root();
     let input = encode_canonical_cbor_v1(&Value::Map(vec![
         (
@@ -60,6 +52,13 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
         }
     }
     set(&mut value, "application_input_bytes", Value::Bytes(input));
+    // The grant installed with the host's policy (C009: for a bounded read
+    // the field is the grant document's identity).
+    set(
+        &mut value,
+        "authority_grant_identity",
+        Value::Bytes(fixture_grant().identity().to_vec()),
+    );
     // Enough operational delegation to complete the read: the read runs
     // under the minimum of the installed ceilings and this budget.
     set(
@@ -118,10 +117,7 @@ fn bounded_read_commits_read_only_action() {
         (Some(refusal), Some((stage, expected, task))) => {
             assert_eq!(refusal, expected, "the read stopped elsewhere than {stage}");
             // Nothing past the frontier happened: no step, no outcome and
-            // no frontier advance. The refusal's detail, which is not
-            // public, is pinned to the bounded-read guard (and not the
-            // anchorless-Action fallback that shares its kind) by
-            // `echo_operation::bounded_read_tick_tests::action_admission_frontier_is_the_bounded_read_refusal`.
+            // no frontier advance.
             assert!(steps.is_empty(), "no step may run past {stage}");
             assert!(
                 owner.echo_operation_action_outcome_v1(&submission_id).is_none(),
@@ -149,6 +145,14 @@ fn bounded_read_commits_read_only_action() {
     else {
         panic!("the read commits");
     };
+    // The parent: the read was evaluated on, and committed over, the basis
+    // the host held before the pass.
+    assert_eq!(receipt.evaluation_basis().commit_id(), before.commit_id());
+    assert_eq!(receipt.evaluation_basis().state_root(), before.state_root());
+    assert_eq!(
+        receipt.evaluation_basis().worldline_tick(),
+        before.worldline_tick()
+    );
     // The state root is unchanged.
     assert_eq!(after.state_root(), before.state_root());
     assert_eq!(receipt.state_root_before(), before.state_root());

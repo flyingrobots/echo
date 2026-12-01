@@ -6,14 +6,17 @@
 use super::*;
 
 /// Boundary: public invocation decoding through submission. The golden is
-/// decoded, and the next stage refuses it with `ExecutionUnavailable`
-/// (`admit_action_invocation_v1`), as it refuses every anchorless Action
-/// until flyingrobots/echo#1055 admits the kind.
+/// decoded, and static admission refuses it at the operational check: it
+/// delegates one step, below `R`'s 67 (C016 N7 code 2, `StepsShortfall`).
 #[test]
 fn bounded_read_invocation_golden_decodes() {
     assert_eq!(
         submit_as_action(OPEN_HOST, golden()),
-        Some(EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable)
+        Some(
+            EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
+                reason: EchoOperationOperationalRequirementReasonV1::StepsShortfall,
+            }
+        )
     );
 }
 
@@ -27,11 +30,18 @@ fn budget_above_the_lowered_host_ceiling_is_refused() {
     );
 }
 
+/// At the lowered host ceiling the budget check passes and the operational
+/// check decides: 100 steps cover `R`'s 67, and the golden's one delegated
+/// read byte is below `M` (C016 N7 code 6, `ReadBytesShortfall`).
 #[test]
-fn budget_at_the_lowered_host_ceiling_stops_at_execution_unavailable() {
+fn budget_at_the_lowered_host_ceiling_reaches_the_operational_check() {
     assert_eq!(
         submit_as_action(LOWERED_HOST, with_steps(100)),
-        Some(EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable)
+        Some(
+            EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
+                reason: EchoOperationOperationalRequirementReasonV1::ReadBytesShortfall,
+            }
+        )
     );
 }
 
@@ -107,15 +117,37 @@ fn every_constructible_bounded_read_value_round_trips_or_refuses() {
     }
 }
 
-/// The public direct route: every earlier check passes on a real basis,
-/// and the bounded-read refusal of `current_application_basis` answers.
+/// The public direct route admits a well-formed read under the installed
+/// grant (flyingrobots/echo#1081), with the grant's canonical bytes and
+/// digest in its evidence (C009 "Admission"; C016 Table 65). With no
+/// installed grant matching the policy it cannot leave the read pending,
+/// so it refuses it as `ExecutionUnavailable`.
 #[test]
-fn direct_route_refuses_a_well_formed_invocation_as_execution_unavailable() {
-    let (owner, head_key) = runtime_host(OPEN_HOST);
-    let bytes = current_basis_invocation(&owner, head_key);
+fn direct_route_admits_a_well_formed_read_under_the_grant() {
+    let (owner, head_key) = runtime_host_seeded(
+        OPEN_HOST,
+        Wal::Off,
+        Some(warp_core::AttachmentValue::Atom(
+            warp_core::AtomPayload::new(
+                super::tick::document(),
+                bytes::Bytes::from_static(b"hello"),
+            ),
+        )),
+    );
+    let bytes = super::tick::read_root_invocation(&owner, head_key);
+    let grant = fixture_grant();
+    let admitted = owner
+        .admit_echo_operation_invocation(&policy_for_grant(grant.identity()), &bytes)
+        .expect("the direct route admits the read");
+    assert_eq!(
+        admitted.bounded_read_grant_bytes(),
+        Some(grant.to_canonical_bytes())
+    );
+    assert_eq!(admitted.bounded_read_grant_digest(), Some(grant.identity()));
+
     let error = owner
-        .admit_echo_operation_invocation(&invocation_policy(), &bytes)
-        .expect_err("no bounded-read invocation is admitted");
+        .admit_echo_operation_invocation(&invocation_policy(), &naming_grant(&bytes, [0x11; 32]))
+        .expect_err("no installed grant matches this policy");
     assert_eq!(
         error.kind(),
         EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable

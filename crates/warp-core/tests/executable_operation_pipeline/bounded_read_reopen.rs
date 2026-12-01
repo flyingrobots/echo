@@ -2,13 +2,15 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 
 //! A host that commits a bounded read reopens it (flyingrobots/echo#1047),
-//! on the retained compiler-produced package. This module runs in CI's
-//! `host_test` lane of this target, because the seam it uses exists only
-//! under `host_test`.
+//! on the retained compiler-produced package, admitted through public
+//! admission under a durably recorded grant (flyingrobots/echo#1081,
+//! flyingrobots/echo#1135). It runs in CI's `host_test` lane of this target,
+//! because the recovery checks it calls exist only under `host_test`.
 
 use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
 use warp_core::{
     echo_operation_action_envelope_v1, make_head_id, make_node_id, make_type_id, make_warp_id,
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantV1,
     EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy, EngineBuilder, GraphStore,
@@ -85,7 +87,7 @@ fn bare_host(stored: &'static [u8]) -> (TrustedRuntimeHost, WriterHeadKey) {
             warp_core::AtomPayload::new(document(), bytes::Bytes::from_static(stored)),
         )),
     );
-    let worldline_id = WorldlineId::from_bytes(*blake3::hash(b"bounded-read-reopen").as_bytes());
+    let worldline_id = worldline();
     let head_key = WriterHeadKey {
         worldline_id,
         head_id: make_head_id("bounded-read-reopen-writer"),
@@ -148,13 +150,33 @@ fn install_package(owner: &mut TrustedRuntimeHost) {
     owner
         .install_admitted_echo_operation_package(admitted)
         .expect("the retained package installs");
-    owner.install_echo_operation_action_admission_policy_v1(
-        EchoOperationInvocationAdmissionPolicy::new(
-            profile_digest("echo.operation.authority.explicit-read-view/v1"),
-            [0x11; 32],
-            EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
-        ),
-    );
+    let grant = grant();
+    owner
+        .install_bounded_read_admission_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest("echo.operation.authority.explicit-read-view/v1"),
+                grant.identity(),
+                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            grant,
+        )
+        .expect("the policy and grant agree");
+}
+
+/// Grant A′ of ruling C009 Table 61: `["ReadAtoms"]` over the whole
+/// worldline of the writer head.
+fn grant() -> EchoBoundedReadGrantV1 {
+    EchoBoundedReadGrantV1::new(
+        vec![EchoBoundedReadCapabilityV1::ReadAtoms],
+        vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: worldline(),
+        }],
+    )
+    .expect("grant A′ is valid")
+}
+
+fn worldline() -> WorldlineId {
+    WorldlineId::from_bytes(*blake3::hash(b"bounded-read-reopen").as_bytes())
 }
 
 /// The ten-field bounded-read invocation on the host's current basis,
@@ -240,14 +262,17 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
         ),
         (text("operation_coordinate"), text(COORDINATE)),
         (text("application_input_bytes"), Value::Bytes(input)),
-        (text("authority_grant_identity"), bytes32([0x11; 32])),
+        (
+            text("authority_grant_identity"),
+            bytes32(grant().identity()),
+        ),
     ]))
     .expect("the invocation encodes")
 }
 
 /// A host that commits a bounded read reopens it (flyingrobots/echo#1047).
-/// The host-test seam admits the read as a durably admitted record; every
-/// other step is production: `tick_once` settles it through
+/// Public admission admits the read under the installed grant, which the
+/// host records durably; `tick_once` settles it through
 /// `settle_action_batch_v1` and its WAL writers record the Tick; the log
 /// scan (`recover_read_only`) and the writer's parent-state validation,
 /// which replays the Tick from the reconstructed parent, both accept it and
@@ -255,7 +280,6 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
 #[test]
 fn committed_read_reopens() {
     let (mut owner, head_key) = runtime_host();
-    owner.open_bounded_read_admission_for_test();
     let envelope = echo_operation_action_envelope_v1(
         IngressTarget::ExactHead { key: head_key },
         read_root_invocation(&owner, head_key),
@@ -330,7 +354,6 @@ fn committed_read_reopens_from_a_filesystem_wal() {
             ))
             .expect("the filesystem WAL opens");
         install_package(&mut owner);
-        owner.open_bounded_read_admission_for_test();
         let envelope = echo_operation_action_envelope_v1(
             IngressTarget::ExactHead { key: head_key },
             read_root_invocation(&owner, head_key),

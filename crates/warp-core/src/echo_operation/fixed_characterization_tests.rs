@@ -247,6 +247,7 @@ pub(super) fn prepare(
         invocation.evaluation_basis,
         admission_state,
         authority.clone(),
+        None,
     )
     .expect("fixture invocation admits");
     prepare_operation_v1(
@@ -459,8 +460,12 @@ fn recovery_reconstructs_the_pinned_preparation() {
         policy(&cas),
         &invocation_bytes,
         EchoOperationEvaluationAuthorityV1::new(),
+        None,
     )
     .expect("recorded invocation admits");
+    let EchoOperationActionAdmissionV1::Admitted(admitted) = admitted else {
+        panic!("a fixed operation takes no grant");
+    };
     let reconstructed = reconstruct_action_preparation_v1(
         &cas,
         &invocation_bytes,
@@ -469,6 +474,10 @@ fn recovery_reconstructs_the_pinned_preparation() {
         admitted.admission_id(),
         &state,
         crate::POLICY_ID_NO_POLICY_V0,
+        RecordedBoundedReadGrantsV1 {
+            grants: &BTreeMap::new(),
+            worldline: invocation.evaluation_basis.writer_head().worldline_id,
+        },
     )
     .expect("recorded batch member reconstructs");
     let line = render_preparation(

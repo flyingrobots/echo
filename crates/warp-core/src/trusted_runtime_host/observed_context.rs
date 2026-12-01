@@ -65,6 +65,9 @@ pub(super) struct Contexts {
     /// Durable link from a logical request to the submission that carries it
     /// (#854, R1).
     submissions: BTreeMap<String, Hash>,
+    /// Durable bounded-read grant records, by grant identity (C009
+    /// "Recovery"; C016 V8).
+    grants: BTreeMap<Hash, crate::EchoBoundedReadGrantV1>,
 }
 
 impl Contexts {
@@ -128,6 +131,18 @@ impl Contexts {
                         return Err(error("duplicate request identity"));
                     }
                 }
+                "bounded-read-grant" if fields.len() == 4 => {
+                    let grant = crate::EchoBoundedReadGrantV1::from_canonical_bytes(field_bytes(
+                        &fields[3],
+                    )?)
+                    .map_err(error)?;
+                    if id != hex::encode(grant.identity()) {
+                        return Err(error("grant record identity mismatch"));
+                    }
+                    if self.grants.insert(grant.identity(), grant).is_some() {
+                        return Err(error("duplicate grant record"));
+                    }
+                }
                 "submission" if fields.len() == 4 => {
                     if !self.requests.contains_key(&id) {
                         return Err(error("submission link names an unbound request"));
@@ -144,7 +159,39 @@ impl Contexts {
     }
 }
 
+impl Contexts {
+    /// The durable grant records, by grant identity.
+    pub(super) fn bounded_read_grants(self) -> BTreeMap<Hash, crate::EchoBoundedReadGrantV1> {
+        self.grants
+    }
+}
+
 impl TrustedRuntimeWal {
+    /// Records `grant`'s canonical bytes durably, once per identity, so that
+    /// recovery resolves an admitted read's grant from the log (C009
+    /// "Recovery"; C016 V8). A grant the log already holds is not written
+    /// again.
+    pub(super) fn retain_bounded_read_grant(
+        &mut self,
+        grant: &crate::EchoBoundedReadGrantV1,
+    ) -> Result<()> {
+        self.reconcile_operation_context_prefix()?;
+        if self
+            .operation_contexts()?
+            .grants
+            .contains_key(&grant.identity())
+        {
+            return Ok(());
+        }
+        self.retain_operation_context(vec![
+            V::Text(SCHEMA.to_owned()),
+            V::Text("bounded-read-grant".to_owned()),
+            V::Text(hex::encode(grant.identity())),
+            V::Bytes(grant.to_canonical_bytes()),
+        ])?;
+        Ok(())
+    }
+
     fn operation_contexts(&self) -> Result<std::borrow::Cow<'_, Contexts>> {
         if let Some((prefix, contexts)) = &self.operation_context_index {
             if *prefix == self.previous_committed_transaction_digest {

@@ -24,9 +24,11 @@
 //! - an operational limit reached during evaluation is a void attempt
 //!   (`Err(InfrastructureFault)`), with no reads.
 //!
-//! Not here: the capability check (C009) and the charge-above-bound check,
-//! which are their own tasks, and dispatch from preparation and commit
-//! (flyingrobots/echo#1047).
+//! - a plan that needs a capability the admitted grant lacks is `Violated`
+//!   (`CapabilityNotGranted`) before any step, with no reads (C009,
+//!   "Evaluation"; flyingrobots/echo#1082).
+//!
+//! Not here: the charge-above-bound check, its own task.
 #![cfg_attr(
     not(test),
     allow(
@@ -39,6 +41,7 @@ use super::admitted_evaluator::{
     AdmittedEvaluator, CompletedEvaluation, EvaluationVerdict, FrozenParent, HostObstruction,
     InfrastructureFault, InvariantDiagnostic, ProgramResult,
 };
+use super::bounded_read::ReadCapability;
 use super::{
     AdmittedEchoOperationInvocation, EchoOperationBoundedReadCeilingsV1,
     EchoOperationBoundedReadProgramV1,
@@ -277,6 +280,10 @@ pub(crate) enum BoundedReadObstruction {
 /// A bounded read's invariant violation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BoundedReadViolation {
+    /// The plan needs a capability the admitted grant lacks: reported before
+    /// any step, with charge 0, no reads and no proposal (C009,
+    /// "Evaluation"; C006 layer 1; C014 K3 step 4).
+    CapabilityNotGranted { capability: ReadCapability },
     /// The atom port delivered more than the read's maximum `M` (tariff
     /// record, "Reads that deliver nothing"; C006).
     AdapterExceededBound {
@@ -487,6 +494,18 @@ impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
         admitted: &AdmittedEchoOperationInvocation,
         parent: &FrozenParent<'_>,
     ) -> Result<EvaluationVerdict, InfrastructureFault> {
+        // C014 K3 step 4; C009 "Evaluation"; C006 layer 1: before any step,
+        // a plan that needs a capability the admitted grant lacks is the
+        // violation `CapabilityNotGranted`, with no reads and no proposal.
+        if let Some(capability) = self
+            .program
+            .required_capabilities()
+            .first_missing_from(admitted.read_capabilities())
+        {
+            return Ok(violated(BoundedReadViolation::CapabilityNotGranted {
+                capability,
+            }));
+        }
         let invocation = &admitted.invocation;
         let (Some(aperture), Some(input)) = (
             invocation.read_aperture(),

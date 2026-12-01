@@ -45,6 +45,8 @@
   `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
   host evidence outside the encoding. The charge is still supplied by the
   caller (#1053).
+- The bounded-read evaluator checks the read capability before any step (#1082; ruling C009, "Evaluation"; C014 K3 step 4). A plan with a typed atom read needs `ReadAtoms`; when the admitted evidence lacks it, the result is the violation `CapabilityNotGranted(ReadAtoms)`, with charge 0, no reads and no proposal. Admitted evidence carries the grant's capabilities; until admission of the kind carries the grant (#1081, #1135) it holds none, so a bounded read fails closed. The violation's settlement, the O10 abort, is #1087.
+
 - Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
 
 - The bounded-read kind has an evaluator behind the common evaluator protocol
@@ -75,6 +77,40 @@
   compiler change flyingrobots/amblicit#401 omits the bound outside the domain and publishes the contract pack `typed-failures-bound-v1`; its merge commit is what Echo pins, and #1052 adopts that pack alone, with one component promotion. The `/v3`-only catalog root and #1029 land after #1052, conditional on a stage-two pack that carries both that root and the bound arm. Amends C006, C008, C010 and C012; restates two sentences of the
   owner's amendment A1 without changing its decision. Documentation only;
   no code changes.
+- Public invocation admission admits `compiler-produced-bounded-read/v1`
+  on the Action route (`TrustedRuntimeHost::tick_once`) and on the direct
+  route (`admit_echo_operation_invocation`) (#1081, #1135, #1196; rulings
+  C005, C006, C009, C014, C015 and C016). The order is: step A; the grant
+  lookup, which leaves a read pending without a code when no installed
+  grant matches the policy on the Action route
+  (`echo_operation_action_awaits_bounded_read_grant_v1`) and refuses it as
+  `ExecutionUnavailable` on the direct route; C005's tariff checks and
+  `U <= B` (`UnsupportedTariff`, `TariffMismatch`,
+  `SemanticBudgetExceeded`); the operational requirement `R` of Table 31g
+  against the effective allowances, with C016 N7's reasons
+  (`NoProvedBound`, `StepsShortfall`, `AllocatedBytesShortfall`,
+  `OutputBytesShortfall`, `ReadsShortfall`, `ReadBytesShortfall`, the first
+  shortfall reported); the aperture check against the writer head's
+  worldline (`ReadApertureUnauthorized { aperture_digest }`, digest of C016
+  N8); then the shared input check of C016 N10 rule 4,
+  `bounded_read_input_admission_v1`, which admission and recovery both
+  call: installed input type, basis selection, comparison with the claimed
+  application basis (`BasisMismatch`) and the authored input predicates
+  (`ApplicationInputMismatch`). An admitted read is evaluated and committed
+  by the same pass. The host-test seam that admitted a read as a durable
+  record is removed.
+- The bounded-read grant document `EchoBoundedReadGrantV1` of ruling C009
+  (Tables 57 to 59), with its strict decoder, canonical encoding and
+  identity, and the paired installer
+  `TrustedRuntimeHost::install_bounded_read_admission_v1`
+  (`EchoBoundedReadAdmissionPairMismatchV1`). Admitted evidence carries the
+  grant (`bounded_read_grant_bytes`, `bounded_read_grant_digest`), and
+  evaluation takes its capabilities from it. The host records each grant
+  it admits a read under in the WAL, once, as a `bounded-read-grant`
+  operation-context record, before the read's admission; recovery resolves
+  a recorded read's grant by its identity from those records and re-admits
+  the read through the same admission function, failing closed when the
+  log holds no such grant. Fixed-operation formats are unchanged.
 - The operational requirement `R` of `compiler-produced-bounded-read/v1`
   for the standalone read evaluator (#1080; ruling C006 rule 3) is derived
   in the one-admission-path design, under "Internal limits": every charge

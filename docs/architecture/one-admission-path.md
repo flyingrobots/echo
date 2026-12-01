@@ -1859,7 +1859,7 @@ Evidence and replay codes:
 Under the adopted design a static admission refusal is terminal, but only once it is durable:
 
 1. **Boundary.** The refusal becomes terminal when its record is durable in the WAL. Until then the live host reports the submission as pending, never as refused.
-2. **Record.** The record names the submission (its submission and ingress identities), the cause (the admission error kind, with its detail), and the admission policy identity. For `MalformedInvocation` no invocation identity exists, so the record carries the digest of the raw envelope bytes in its place. The record is a variant of the one current encoding of its structure (C002 R4); where it lives, in the `SchedulerTick` transaction or beside it, belongs to the task that records refusals without a commit (flyingrobots/echo#1065) and to G7, as C003 states.
+2. **Record.** The record names the submission (its submission and ingress identities), the cause (the admission error kind, with its detail), and the admission policy identity. For `MalformedInvocation` raised before or during decoding no invocation identity exists, so the record carries the digest of the raw envelope bytes in its place; a `MalformedInvocation` cause raised after the invocation decoded carries its invocation identity. _Amended on 2026-11-30 by ruling C016; the decision record quotes the earlier text._ The record is a variant of the one current encoding of its structure (C002 R4); where it lives, in the `SchedulerTick` transaction or beside it, belongs to the task that records refusals without a commit (flyingrobots/echo#1065) and to G7, as C003 states.
 3. **Recovery.** If the process stops before the record is durable, recovery finds the submission undecided and admits it again, against the installation and policy then current. If it stops after, recovery reads the refusal and never admits the submission again. If writing the record fails, the refusal is not published: when the store can show the record durable after all, it is published; otherwise the submission stays pending and the pass returns the error.
 4. **Consequence.** Installing the package later does not revive a refused submission; the caller submits a new one.
 5. **Without a WAL.** In the host mode without a WAL nothing is durable, so the boundary of item 1 is never crossed. This ruling does not settle whether a refusal can become terminal in that mode, or whether it stays pending with today's quarantine and requeue; that is listed as not ruled.
@@ -3066,6 +3066,7 @@ Required behaviour: in a completed Tick whose unit passes steps 5 and 6 and whos
 The decider did not return them. The owner had delegated these technical choices for this goal, and none of counsel's MUSTs disputes a direction; each is a completeness requirement. Every MUST of every round is adopted below as a binding part of the ruling. The owner may overrule any decision; "If overruled" says what changes. This ruling:
 
 - narrows ruling C003's I2, I5 and I6 by N6-b, where marked;
+- amends C007's admission-record identity sentence, where marked;
 - conforms one sentence of C004;
 - changes no adopted decision O1 to O14 and no ruling the owner made.
 
@@ -3469,7 +3470,7 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
 
     _Table 72. Tag 10 codes with more than one emitting cause._
 
-    Today one production check emits code 9 for causes 1 to 3 together ("delegated budget is below the program minimum or exceeds an admitted ceiling"); the writer must split it to record the cause. C007's sentence "For `MalformedInvocation` no invocation identity exists" holds for cause 1 only; causes 2 and 3 are raised after decoding, where an identity exists, so they carry flag 1 (open item 4).
+    Today one production check emits code 9 for causes 1 to 3 together ("delegated budget is below the program minimum or exceeds an admitted ceiling"); the writer must split it to record the cause. The flag follows the fact: cause 1 fires before or during decoding and carries flag 2; causes 2 and 3 fire after the invocation decoded, so a canonical invocation exists and they carry flag 1. This ruling amends C007's record sentence to say so, where it stands.
 
 5. The exact causal basis (commit id and state root) stays a separate check.
 6. The whole-input hash implemented provisionally on flyingrobots/echo#1194 is replaced. No fallback decoder is kept.
@@ -3516,6 +3517,7 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
     - tag 10 code 6 recorded for an input whose pure steps of N10 rule 4 all pass, refused;
     - tag 10 code 9 cause 3 for a delegation below the program minimum, accepted on reopen; and code 9 cause 1 for a delegation that fits the package ceiling, refused;
     - a tag 129 sub-tag 2 body for an F1 peer, `02 0a 07` then FE, decoded by the production reader;
+    - tag 10 code 1 cause 2 (post-decode) with flag 1 and its invocation identity, accepted; the same with flag 2, refused;
     - a tag 2 code 10 arm with cause F2 in an abort attempt record, accepted and terminal; one with cause F3, refused there;
 - **flyingrobots/echo#1087**, at settlement and recovery. The arms only an aborting unit writes (tag 9, tags 128 and 129, tag 0 with cause 3, and Table 67's abort combinations) are defined and read by flyingrobots/echo#1065, which tests its reader on independently authored vectors; they become active only when this task's writer lands, and every vector below that needs that writer is owed here:
     - tag 9 vectors for every row of Table 68 that can reach settlement without a host fault, including F5 (charge 11 against bound 10), each a terminal violator under an abort, with fields compared to the oracle's; `BasisMismatch` by a fault-injection test that passes the wrong basis to evaluation;
@@ -3539,7 +3541,6 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
 1. The bytes of OBS are flyingrobots/echo#1054's, and the charge inside them is flyingrobots/echo#1053's. This ruling fixes only where they sit.
 2. The Ambyte specification defines no outcome for an authored input predicate checked outside the plan: its only predicate failure is the in-plan guard (E-Req, "failed(ι, require) if ⟦a⟧ = false"). Echo refuses such input at admission (N2, rule 7) until the specification rules on it.
 3. The bridge proposal's arm for its Action is written when that proposal is revised.
-4. C007 says `MalformedInvocation` has no invocation identity. Two defensive causes of that code (Table 72, causes 2 and 3) are raised after decoding, where an identity exists; this ruling records them with it. Whether those checks move into decoding, or C007 is clarified, is open.
 
 ### If overruled
 

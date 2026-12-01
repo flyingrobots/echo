@@ -30,7 +30,7 @@ use ambyte_oracle::atom::{AtomTypeId, NodeId as ONode, TypedAddress, WarpId as O
 use ambyte_oracle::context::{AdmittedContext, Capability, Invocation};
 use ambyte_oracle::harness::{
     run_tick, CompletionOrder, Decision, InfrastructureFault, Intent, MemoryBasis,
-    MemoryIntrinsics, MemoryStore, Operation, Status,
+    MemoryIntrinsics, MemoryStore, Operation, Status, TickReport,
 };
 use ambyte_oracle::ir::Value as OValue;
 use ambyte_oracle::observation::{FailureCode, Observation, Outcome, ReadDep, Violation};
@@ -183,25 +183,21 @@ struct Frontier {
 /// The envelope refusal every Echo case reaches today, recorded at Echo
 /// `origin/main` 98323847: the invocation decoder does not know the kind.
 const ENVELOPE_REFUSAL: &str = "EchoOperationArtifactErrorV1 { kind: InvalidStructure, detail: \"unsupported invocation kind\", reason: None }";
-/// The oracle's settlement of a typed read at the pin: rule P7 as written
-/// refuses an atom dependency as outside the keys.
-const P7_REFUSAL: &str =
-    "the oracle tick decided RefusedOutsideKeys(\"Atom(TypedAddress { warp: WarpId([";
 
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
 const FRONTIERS: &[Frontier] = &[
     Frontier {
         part: "five_byte_success",
-        at: Step::OracleTick,
-        error: P7_REFUSAL,
-        task: "flyingrobots/amblicit#396 (oracle P7 coverage); then echo#1104, #1055, #1046, #1047, #1053, #1054",
+        at: Step::EchoEnvelope,
+        error: ENVELOPE_REFUSAL,
+        task: "echo#1104 (decode); then #1055, #1046, #1047, #1053, #1054",
     },
     Frontier {
         part: "empty_success",
-        at: Step::OracleTick,
-        error: P7_REFUSAL,
-        task: "flyingrobots/amblicit#396; then echo#1104, #1055, #1046, #1047, #1053, #1054",
+        at: Step::EchoEnvelope,
+        error: ENVELOPE_REFUSAL,
+        task: "echo#1104; then #1055, #1046, #1047, #1053, #1054",
     },
     Frontier {
         part: "missing_slot",
@@ -241,9 +237,9 @@ const FRONTIERS: &[Frontier] = &[
     },
     Frontier {
         part: "stale_basis_refused",
-        at: Step::OracleTick,
-        error: P7_REFUSAL,
-        task: "flyingrobots/amblicit#396 (the fresh peer commits); then echo#1104, #1047",
+        at: Step::EchoEnvelope,
+        error: ENVELOPE_REFUSAL,
+        task: "echo#1104; then #1047 (stale refusal through the tick)",
     },
     Frontier {
         part: "admits_at_b_equal_u",
@@ -506,17 +502,32 @@ fn oracle_observe(
     first
 }
 
+/// The operation's atom-read declarations (rule P7): the (warp, node) of the
+/// typed address it is invoked with. The package carries no declaration the
+/// oracle reads, so the host model's declaration is formed here from the
+/// invocation's own address argument, as its key function is.
+fn declared_atom_reads(args: &BTreeMap<String, OValue>) -> BTreeSet<(OWarp, ONode)> {
+    args.values()
+        .filter_map(|value| match value {
+            OValue::Address(a) => Some((a.warp, a.node)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// One oracle tick over `intents` (each `(invocation, stored)`), at parent 0,
-/// capacity `U`, no slot keys.
+/// capacity `U`, no slot keys, the read address declared (rule P7). A tick the
+/// oracle refuses before evaluating stops the part at the oracle tick.
 fn oracle_tick(
     t: &Translation,
     ctx: &AdmittedContext,
     intents: &[(Invocation, Stored)],
-) -> BTreeMap<u64, Decision> {
+) -> Result<TickReport, Stop> {
     let op = Operation {
         plan: t.plan.clone(),
         context: ctx.clone(),
         keys: |_| BTreeSet::new(),
+        atom_reads: declared_atom_reads,
     };
     let ingress: Vec<Intent<'_>> = intents
         .iter()
@@ -545,15 +556,22 @@ fn oracle_tick(
             &mut Standard::Source,
         ))
     };
-    run_tick(
+    let report = run_tick(
         &mut store,
         &ingress,
         &mut status,
         U,
         CompletionOrder::Ingress,
         &mut evaluator,
-    )
-    .decisions
+    );
+    let report = at(Step::OracleTick, report)?;
+    // Every atom dependency is declared, so no coverage evidence remains.
+    assert_eq!(
+        report.uncovered,
+        BTreeMap::new(),
+        "uncovered atom dependencies"
+    );
+    Ok(report)
 }
 
 fn require_decision(decision: Option<&Decision>, want: &Decision) -> Result<(), Stop> {
@@ -901,7 +919,9 @@ fn value_or_failure(
     assert_eq!(obs.reads(), reads, "oracle reads");
     assert_eq!(obs.charge(), specified, "C_oracle = C_specified");
     require_decision(
-        oracle_tick(&t, &ctx, &[(inv, stored.clone())]).get(&0),
+        oracle_tick(&t, &ctx, &[(inv, stored.clone())])?
+            .decisions
+            .get(&0),
         decision,
     )?;
     let reached = echo_drive(stored, input, &memory_wal())?;
@@ -1034,7 +1054,9 @@ fn capability_violation() -> Part {
         "oracle capability violation"
     );
     require_decision(
-        oracle_tick(&t, &ctx, &[(inv, stored.clone())]).get(&0),
+        oracle_tick(&t, &ctx, &[(inv, stored.clone())])?
+            .decisions
+            .get(&0),
         &Decision::RefusedViolation,
     )?;
     let reached = echo_drive(&stored, &input, &memory_wal())?;
@@ -1094,7 +1116,8 @@ fn stale_basis_refused() -> Part {
         &t,
         &ctx,
         &[(stale, stored.clone()), (fresh, stored.clone())],
-    );
+    )?
+    .decisions;
     require_decision(decisions.get(&0), &Decision::RefusedStale)?;
     require_decision(decisions.get(&1), &Decision::Committed)?;
     let reached = echo_drive(&stored, &input, &memory_wal())?;

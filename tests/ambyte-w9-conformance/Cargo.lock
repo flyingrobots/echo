@@ -11,7 +11,7 @@ checksum = "e9d4ee0d472d1cd2e28c97dfa124b3d8d992e10eb0a035f33f5d12e3a177ba3b"
 [[package]]
 name = "ambyte-oracle"
 version = "0.0.0"
-source = "git+https://github.com/flyingrobots/amblicit?rev=75f78f51e96df1db1af90fcb28c907e1462ea78d#75f78f51e96df1db1af90fcb28c907e1462ea78d"
+source = "git+https://github.com/flyingrobots/amblicit?rev=431d4cea7886ad16d44fa1294a8cd727a991ced0#431d4cea7886ad16d44fa1294a8cd727a991ced0"
 dependencies = [
  "sha2",
 ]

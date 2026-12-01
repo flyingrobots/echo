@@ -749,7 +749,7 @@ The design's "In the target IR" line and the record's U3 were already kept verba
 
     > It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source.
 
-- C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and the lowerer, the verifier, the standalone decoder and installation each decide membership themselves, in the order of C015 rule 4.
+- C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and, for a configuration without `graphReads`, the lowerer, the verifier, the standalone decoder and installation each decide membership themselves, in the order of C015 rule 4; a graph-read configuration takes A1's path at step 2 instead.
 
 ## What changed in the Ambyte oracle
 

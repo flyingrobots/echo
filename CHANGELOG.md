@@ -16,7 +16,8 @@
   envelope, and still build, lower, verify and run in the standalone
   evaluator and the effect-frame read; installation must refuse it. The
   lowerer, the verifier, the standalone decoder and installation must each
-  decide membership themselves, in one stated order (rule 4; Table 56e, 19
+  decide membership themselves for a configuration without `graphReads` (a
+  graph-read configuration takes A1's path), in one stated order (rule 4; Table 56e, 19
   rows, three of them without a fault). A
   read maximum outside `1..=67,108,864` is invalid, not outside the domain.
   The compiler's emission at `75f78f51` on `design/ambyte-language` refuses

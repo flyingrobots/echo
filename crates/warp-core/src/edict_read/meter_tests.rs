@@ -16,7 +16,7 @@ use echo_edict_canonical::CanonicalValueV1 as Value;
 const PACKAGE_HEX: &str =
     include_str!("../../tests/fixtures/ambyte-node-atom-read/executable-operation-package.hex");
 /// The retained package's domain-framed digest (`MANIFEST.json`).
-const PIN: &str = "a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109";
+const PIN: &str = "8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed";
 
 pub(super) fn limits() -> ReadLimits {
     ReadLimits {

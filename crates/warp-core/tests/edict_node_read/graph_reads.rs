@@ -843,7 +843,7 @@ fn the_retained_public_node_read_package_is_unchanged_by_graph_reads() {
     let view = ReadView::at(&frontier, &aperture).unwrap();
     let package = hex::decode(SINGLE.trim()).unwrap();
     let pin: [u8; 32] =
-        hex::decode("a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109")
+        hex::decode("8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed")
             .unwrap()
             .try_into()
             .unwrap();

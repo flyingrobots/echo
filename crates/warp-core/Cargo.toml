@@ -153,10 +153,6 @@ name = "bounded_read_installation_tests"
 required-features = ["trusted_runtime"]
 
 [[test]]
-name = "w9_typed_read_conformance"
-required-features = ["trusted_runtime"]
-
-[[test]]
 name = "edict_pure_evaluation_tests"
 required-features = ["trusted_runtime"]
 

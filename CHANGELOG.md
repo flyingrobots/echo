@@ -7,14 +7,18 @@
 
 ### Added
 
-- An early integration harness for Ambyte witness W9 (#1056),
-  `crates/warp-core/tests/w9_typed_read_conformance.rs`. It drives the
-  retained bounded-read package through the public host path and states the
-  final assertions of every W9 case, each ignored with the issue that blocks
-  it. One test runs: it asserts that every case stops today at the Action
-  envelope, where the invocation decoder refuses the
-  `compiler-produced-bounded-read/v1` kind as `InvalidStructure` (#1074 owns
-  the next step). Test only; no runtime change.
+- The Ambyte witness W9 package (#1056), `tests/ambyte-w9-conformance`,
+  outside the workspace, with its CI job `ambyte-w9-conformance`
+  (`scripts/verify-ambyte-w9-conformance.sh`). It gives the retained
+  compiler-produced bounded-read package, one invocation and one stored state
+  to the Ambyte reference oracle (pinned at a merged commit of the compiler's
+  design branch, through its own package translator) and to Echo's public
+  trusted-host path (`tick_once`), and asserts the final W9 behaviour. Parts
+  that cannot finish yet stop at a recorded frontier with the exact current
+  error; the job fails if a part stops anywhere else or moves past its
+  frontier, and reports the remaining frontier count. The top-level test
+  `w9_typed_read_conformance` fails until no frontier remains. It replaces
+  the earlier in-workspace harness. Test only; no runtime change.
 - The step meter of `compiler-produced-bounded-read/v1` (#1079; rulings C006
   and C011). Both existing entry points that run the kind, the standalone
   read evaluator `edict_read::evaluate` and the effect-frame read, now charge

@@ -7,6 +7,25 @@
 
 ### Added
 
+- Ruling C015 (#1106), under the owner's delegation after two rounds of
+  counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
+  bounded-read format replacement (#1052) and the compiler's emission: a
+  bounded-read package must carry the bound `U` exactly when its program is
+  inside ruling C008's domain; a program outside it (source functions,
+  folds, lists, several reads) must carry no bound, keep the ten-field
+  envelope, and still build, lower, verify and run in the standalone
+  evaluator and the effect-frame read; installation must refuse it. The
+  lowerer, the verifier, the standalone decoder and installation must each
+  decide membership themselves for a configuration without `graphReads` (a
+  graph-read configuration takes A1's path), in one stated order (rule 4; Table 56e, 19
+  rows, three of them without a fault). A
+  read maximum outside `1..=67,108,864` is invalid, not outside the domain.
+  The compiler's emission at `75f78f51` on `design/ambyte-language` refuses
+  an outside-domain build under a bounded-read configuration without `graphReads`; the compiler
+  that Echo CI and Jim pin (`7dbcbc23`) has no emission of the bound. The
+  compiler change flyingrobots/amblicit#401 omits the bound outside the domain and publishes the contract pack `typed-failures-bound-v1`; its merge commit is what Echo pins, and #1052 adopts that pack alone, with one component promotion. The `/v3`-only catalog root and #1029 land after #1052, conditional on a stage-two pack that carries both that root and the bound arm. Amends C006, C008, C010 and C012; restates two sentences of the
+  owner's amendment A1 without changing its decision. Documentation only;
+  no code changes.
 - The operational requirement `R` of `compiler-produced-bounded-read/v1`
   for the standalone read evaluator (#1080; ruling C006 rule 3) is derived
   in the one-admission-path design, under "Internal limits": every charge

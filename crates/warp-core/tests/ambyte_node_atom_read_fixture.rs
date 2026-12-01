@@ -1192,18 +1192,58 @@ fn published_r(ceiling: &str) -> u64 {
     integer(row[2])
 }
 
-/// The length of the canonical CBOR byte string of `n` bytes: its head (one
-/// byte below 24, then one, two, four or eight length bytes) and `n`
-/// (Table 31f caption, `h(n)`).
+/// Table 31i: `(largest length, head bytes)`, in ascending order.
+fn table_31i() -> Vec<(u64, u64)> {
+    design_table("_Table 31i.")
+        .into_iter()
+        .map(|row| (integer(row[0]), integer(row[1])))
+        .collect()
+}
+
+/// The length of the canonical CBOR byte string of `n` bytes: its head
+/// from Table 31i, and `n` (Table 31f caption, `h(n)`).
 fn encoded_bytes(n: u64) -> u64 {
-    let head = match n {
-        0..=23 => 1,
-        24..=0xff => 2,
-        0x100..=0xffff => 3,
-        0x1_0000..=0xffff_ffff => 5,
-        _ => 9,
-    };
-    head + n
+    head_bytes(n) + n
+}
+
+/// `h(n)` from Table 31i: the head bytes of the first row whose largest
+/// length is at least `n`.
+fn head_bytes(n: u64) -> u64 {
+    table_31i()
+        .into_iter()
+        .find(|row| n <= row.0)
+        .map_or_else(|| panic!("Table 31i has no row for {n}"), |row| row.1)
+}
+
+/// flyingrobots/echo#1080: Table 31i's head widths agree with the encoder
+/// at each largest length and the next length. An unsigned integer's head
+/// has the byte string's width; byte strings are also encoded up to the
+/// three-byte boundary.
+#[test]
+fn published_head_widths_match_the_encoder() {
+    use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
+    let rows = table_31i();
+    assert_eq!(
+        rows.last().map(|row| row.0),
+        Some(u64::MAX),
+        "the last row covers u64"
+    );
+    for (index, (largest, head)) in rows.iter().copied().enumerate() {
+        let mut lengths = vec![(largest, head)];
+        if let Some(next) = rows.get(index + 1) {
+            lengths.push((largest + 1, next.1));
+        }
+        for (length, head) in lengths {
+            let integer = encode(&Value::Integer(i128::from(length))).unwrap();
+            assert_eq!(integer.len() as u64, head, "head of {length}");
+            assert_eq!(head_bytes(length), head, "h({length})");
+            if length <= 65_536 {
+                let bytes =
+                    encode(&Value::Bytes(vec![0; usize::try_from(length).unwrap()])).unwrap();
+                assert_eq!(bytes.len() as u64, head + length, "byte string of {length}");
+            }
+        }
+    }
 }
 
 /// `M`, the read binding's byte maximum, from the manifest; the input's
@@ -1437,6 +1477,23 @@ mod counters {
         )
     }
 
+    /// The store of [`frontier`] with a `Descend` attachment, which is not
+    /// an atom, at node `first` in place of the atom.
+    fn non_atom_frontier() -> (WorldlineFrontier, NodeKey, NodeKey) {
+        let (frontier, stored, absent) = frontier(&[]);
+        let mut store = frontier.state().store(&stored.warp_id).unwrap().clone();
+        store.set_node_attachment(
+            stored.local_id,
+            Some(AttachmentValue::Descend(stored.warp_id)),
+        );
+        let state = WorldlineState::from_root_store(store, stored.local_id).unwrap();
+        (
+            WorldlineFrontier::new(WorldlineId::from_bytes([7; 32]), state),
+            stored,
+            absent,
+        )
+    }
+
     /// One row's run: the stored payload, the node read, the read type and the
     /// input's expected value.
     struct Case {
@@ -1609,6 +1666,26 @@ mod counters {
             .all(|(value, bound)| *value <= bound)
     }
 
+    /// The derivation of `R` covers the retained package: it has the
+    /// retained shape, with `M = E` the declared read maximum.
+    #[test]
+    fn retained_package_has_the_retained_shape() {
+        let manifest = manifest();
+        let package = hex::decode(PACKAGE_HEX.trim()).unwrap();
+        let pin = hex::decode(text(&manifest, "/package/operation_package_digest/digest"))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let m = super::declared_maximum();
+        assert_eq!(
+            warp_core::edict_read::retained_read_shape(&package, pin).unwrap(),
+            Some(warp_core::edict_read::RetainedReadShape {
+                read_max_bytes: m,
+                expected_max_bytes: m,
+            })
+        );
+    }
+
     /// flyingrobots/echo#1080: successful runs of the retained program reach
     /// exactly Table 31h's success row, within Table 31g's `R`, at `n = 0`,
     /// small sizes and `n = M`, where the run completes and reaches `R`.
@@ -1630,6 +1707,97 @@ mod counters {
             requirement,
             "R is reached at n = M"
         );
+        for n in [0, 1, 5, 64, m] {
+            replay_success(n);
+        }
+    }
+
+    /// `limits` with its five execution ceilings set to `[steps, allocation,
+    /// output, reads, read_bytes]`, all together.
+    fn exact_limits(
+        limits: ReadLimits,
+        [steps, allocation, output, reads, read_bytes]: [u64; 5],
+    ) -> ReadLimits {
+        let mut exact = limits;
+        exact.evaluation.max_steps = steps;
+        exact.evaluation.max_allocated_bytes = allocation;
+        exact.evaluation.max_output_bytes = output;
+        exact.max_reads = reads;
+        exact.max_read_bytes = read_bytes;
+        exact
+    }
+
+    /// For each ceiling of `exact` above zero, `exact` with that one ceiling
+    /// lowered by one unit, and the specific error the run must then end in.
+    fn one_below(exact: ReadLimits) -> Vec<(&'static str, ReadLimits, ReadError)> {
+        let mut out = Vec::new();
+        let evaluation = |error| ReadError::Evaluation(error);
+        if exact.evaluation.max_steps > 0 {
+            let mut below = exact;
+            below.evaluation.max_steps -= 1;
+            out.push((
+                "step",
+                below,
+                evaluation(EvaluationError::StepBudgetExceeded),
+            ));
+        }
+        if exact.evaluation.max_allocated_bytes > 0 {
+            let mut below = exact;
+            below.evaluation.max_allocated_bytes -= 1;
+            out.push((
+                "allocation byte",
+                below,
+                evaluation(EvaluationError::AllocationBudgetExceeded),
+            ));
+        }
+        if exact.max_reads > 0 {
+            let mut below = exact;
+            below.max_reads -= 1;
+            out.push(("read", below, ReadError::ReadCountExceeded));
+        }
+        if exact.max_read_bytes > 0 {
+            let mut below = exact;
+            below.max_read_bytes -= 1;
+            out.push(("read byte", below, ReadError::ReadBytesExceeded));
+        }
+        out
+    }
+
+    /// A success at `n` with `e = n`, replayed with every ceiling at exactly
+    /// Table 31h's figures (output `h(n) + n`): it returns its value. One
+    /// unit below each nonzero ceiling it ends in that ceiling's error.
+    fn replay_success(n: u64) {
+        let payload = vec![b'a'; usize::try_from(n).unwrap()];
+        let (frontier, key, _) = frontier(&payload);
+        let case = Case {
+            frontier,
+            key,
+            read_type: "document".to_owned(),
+            expected: payload.clone(),
+        };
+        let exact = exact_limits(limits(&manifest()), published_success(n));
+        let result = case
+            .run(exact)
+            .unwrap_or_else(|error| panic!("n = {n} at its published limits: {error:?}"));
+        assert_eq!(
+            result.output,
+            encode(&Value::Bytes(payload)).unwrap(),
+            "the value at n = {n}"
+        );
+        for (axis, below, error) in one_below(exact) {
+            assert_eq!(
+                case.run(below).err(),
+                Some(error),
+                "n = {n}: one {axis} below"
+            );
+        }
+        let mut below = exact;
+        below.evaluation.max_output_bytes -= 1;
+        assert_eq!(
+            case.run(below).err(),
+            Some(ReadError::Evaluation(EvaluationError::OutputBudgetExceeded)),
+            "n = {n}: one output byte below"
+        );
     }
 
     /// One failing run: `payload` stored at the stored node, the address
@@ -1637,6 +1805,12 @@ mod counters {
     /// empty or holding the address.
     struct Failure {
         outcome: &'static str,
+        /// The exact end of the run: `None` for an address outside the
+        /// aperture, otherwise the authored coordinate and the cause.
+        end: Option<(&'static str, ReadObstruction)>,
+        /// Whether the stored node's attachment is an atom; otherwise it is
+        /// a `Descend` attachment, which is not an atom.
+        atom: bool,
         payload: usize,
         node: &'static str,
         read_type: &'static str,
@@ -1647,7 +1821,11 @@ mod counters {
     impl Failure {
         fn run(&self, limits: ReadLimits) -> Result<ReadResult, ReadError> {
             let payload = vec![b'a'; self.payload];
-            let (frontier, stored, absent) = frontier(&payload);
+            let (frontier, stored, absent) = if self.atom {
+                frontier(&payload)
+            } else {
+                non_atom_frontier()
+            };
             let key = if self.node == "absent" {
                 absent
             } else {
@@ -1701,148 +1879,182 @@ mod counters {
     fn failures_stop_where_table_31h_says() {
         let m = usize::try_from(super::declared_maximum()).unwrap();
         let lookup = "Missing, not an atom, wrong type, or longer than `M`";
+        let (missing, malformed, guard) = (
+            "text.FactMissing",
+            "text.FactMalformed",
+            "text.BasisNotCanonical",
+        );
+        let case = |outcome, end, atom, payload, node, read_type, expected, in_aperture| Failure {
+            outcome,
+            end,
+            atom,
+            payload,
+            node,
+            read_type,
+            expected,
+            in_aperture,
+        };
         let cases = [
-            Failure {
-                outcome: "Address outside the aperture",
-                payload: 5,
-                node: "stored",
-                read_type: "document",
-                expected: 5,
-                in_aperture: false,
-            },
-            Failure {
-                outcome: lookup,
-                payload: 5,
-                node: "absent",
-                read_type: "document",
-                expected: m,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: lookup,
-                payload: 5,
-                node: "stored",
-                read_type: "other",
-                expected: 3,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: lookup,
-                payload: m + 1,
-                node: "stored",
-                read_type: "document",
-                expected: 0,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: "Guard false",
-                payload: 5,
-                node: "stored",
-                read_type: "document",
-                expected: 2,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: "Guard false",
-                payload: 5,
-                node: "stored",
-                read_type: "document",
-                expected: 8,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: "Guard false",
-                payload: m,
-                node: "stored",
-                read_type: "document",
-                expected: 0,
-                in_aperture: true,
-            },
-            Failure {
-                outcome: "Guard false",
-                payload: 0,
-                node: "stored",
-                read_type: "document",
-                expected: m,
-                in_aperture: true,
-            },
+            case(
+                "Address outside the aperture",
+                None,
+                true,
+                5,
+                "stored",
+                "document",
+                5,
+                false,
+            ),
+            case(
+                lookup,
+                Some((missing, ReadObstruction::Missing)),
+                true,
+                5,
+                "absent",
+                "document",
+                m,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::AtomRequired)),
+                false,
+                0,
+                "stored",
+                "document",
+                4,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::TypeMismatch)),
+                true,
+                5,
+                "stored",
+                "other",
+                3,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::AtomTooLarge)),
+                true,
+                m + 1,
+                "stored",
+                "document",
+                0,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                5,
+                "stored",
+                "document",
+                2,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                5,
+                "stored",
+                "document",
+                8,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                m,
+                "stored",
+                "document",
+                0,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                0,
+                "stored",
+                "document",
+                m,
+                true,
+            ),
         ];
         let limits = limits(&manifest());
+        // The node the out-of-aperture case addresses: the stored node, whose
+        // key does not depend on the payload.
+        let (_, stored, _) = frontier(&[]);
         for case in &cases {
-            let ended = case.run(limits);
-            let expected_end = match case.outcome {
-                "Address outside the aperture" => {
-                    matches!(ended, Err(ReadError::OutsideAperture(_)))
-                }
-                "Guard false" => matches!(
-                    ended,
-                    Err(ReadError::Obstructed {
-                        cause: ReadObstruction::Guard,
-                        ..
-                    })
-                ),
-                _ => matches!(ended, Err(ReadError::Obstructed { .. })),
-            };
-            assert!(
-                expected_end,
-                "{} (n = {}, e = {}): {ended:?}",
-                case.outcome, case.payload, case.expected
+            let label = format!(
+                "{} (end {:?}, n = {}, e = {})",
+                case.outcome, case.end, case.payload, case.expected
             );
-            let steps = least(limits.evaluation.max_steps, |max_steps| {
-                let mut limited = limits;
-                limited.evaluation.max_steps = max_steps;
-                case.run(limited) != Err(ReadError::Evaluation(EvaluationError::StepBudgetExceeded))
-            });
-            let allocated = least(limits.evaluation.max_allocated_bytes, |max_allocated| {
-                let mut limited = limits;
-                limited.evaluation.max_allocated_bytes = max_allocated;
-                case.run(limited)
-                    != Err(ReadError::Evaluation(
-                        EvaluationError::AllocationBudgetExceeded,
-                    ))
-            });
+            let ends_as_published = |ended: &Result<ReadResult, ReadError>| match case.end {
+                None => *ended == Err(ReadError::OutsideAperture(stored)),
+                Some((coordinate, cause)) => {
+                    *ended
+                        == Err(ReadError::Obstructed {
+                            coordinate: coordinate.to_owned(),
+                            cause,
+                        })
+                }
+            };
+            let ended = case.run(limits);
+            assert!(ends_as_published(&ended), "{label}: {ended:?}");
             let published = super::stop(case.outcome);
-            assert_eq!(
-                [steps, allocated],
+            let exact = exact_limits(
+                limits,
                 [
                     published.steps,
-                    published.allocated(case.delivered(), case.expected as u64)
+                    published.allocated(case.delivered(), case.expected as u64),
+                    // Every failure stops before result encoding.
+                    0,
+                    published.reads,
+                    published.read_bytes_per_n * case.delivered(),
                 ],
-                "{} (n = {}, e = {})",
-                case.outcome,
-                case.payload,
-                case.expected
             );
+            let ended = case.run(exact);
+            assert!(
+                ends_as_published(&ended),
+                "{label}: at the published limits: {ended:?}"
+            );
+            for (axis, below, error) in one_below(exact) {
+                assert_eq!(
+                    case.run(below),
+                    Err(error),
+                    "{label}: one {axis} below the published limit"
+                );
+            }
         }
     }
 
-    /// flyingrobots/echo#1080: successes at payload lengths drawn from
-    /// `0 ..= M` reach Table 31h's success row within `R`. Pinned seed and no
-    /// persistence file, as `bounded_read_installation_tests.rs` does; edit
-    /// `SEED` to exercise another corpus.
+    /// flyingrobots/echo#1080: successes at 24 payload lengths drawn from
+    /// `0 ..= M` reach Table 31h's success row within `R`. The lengths come
+    /// from a fixed SplitMix64 stream, so every run checks the same lengths
+    /// and nothing reads the environment; edit `SEED` to check others.
     #[test]
     fn r_bound_holds_over_payload_lengths() {
-        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
-        const SEED: [u8; 32] = [0x80; 32];
-        let config = Config {
-            cases: 24,
-            failure_persistence: None,
-            fork: false,
-            timeout: 0,
-            ..Config::default()
-        };
-        let mut runner =
-            TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &SEED));
+        const SEED: u64 = 0x8080_8080_8080_8080;
         let m = super::declared_maximum();
         let requirement = published_requirement();
-        runner
-            .run(&(0..=m), |n| {
-                let measured = counters(&retained_success(usize::try_from(n).unwrap()));
-                proptest::prop_assert_eq!(measured, published_success(n), "n = {}", n);
-                proptest::prop_assert!(within(measured, requirement), "R at n = {}", n);
-                Ok(())
-            })
-            .unwrap();
+        let mut state = SEED;
+        for _ in 0..24 {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut mixed = state;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            let n = (mixed ^ (mixed >> 31)) % (m + 1);
+            let measured = counters(&retained_success(usize::try_from(n).unwrap()));
+            assert_eq!(measured, published_success(n), "n = {n}");
+            assert!(within(measured, requirement), "R at n = {n}");
+            replay_success(n);
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod instructions;
 #[cfg(test)]
 mod meter_tests;
 mod model;
+mod requirement;
 mod view;
 
 pub(crate) use access::{Material, NodeAtomAccess, Outgoing};
@@ -24,6 +25,7 @@ pub(crate) use graph::{
     ClosureShape, Session as GraphReadSession, Usage as GraphReadUsage,
 };
 pub(crate) use model::GraphReads;
+pub use requirement::RetainedReadShape;
 pub use view::{GraphReadAperture, ReadBasis, ReadView};
 
 use crate::edict_pure::{EvaluationError, EvaluationLimits};
@@ -164,6 +166,33 @@ impl From<EvaluationError> for ReadError {
     fn from(value: EvaluationError) -> Self {
         Self::Evaluation(value)
     }
+}
+
+/// The parameters `M` and `E` of a package whose program has the retained
+/// bounded-read shape that the derivation of `R` covers, or `None` for any
+/// other program (design `docs/architecture/one-admission-path.md`, "The
+/// requirement `R`"). For `None` no operational requirement is proved.
+///
+/// # Errors
+///
+/// Refuses a package the read decoder refuses, as [`evaluate`] does.
+pub fn retained_read_shape(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+) -> Result<Option<RetainedReadShape>, ReadError> {
+    let open = ReadLimits {
+        evaluation: EvaluationLimits {
+            max_package_bytes: usize::MAX,
+            max_input_bytes: usize::MAX,
+            max_steps: u64::MAX,
+            max_allocated_bytes: u64::MAX,
+            max_output_bytes: u64::MAX,
+        },
+        max_reads: u64::MAX,
+        max_read_bytes: u64::MAX,
+    };
+    let program = decode::package(package_bytes, verified_package_digest, open)?;
+    Ok(requirement::retained_shape(&program))
 }
 
 /// Evaluates an unchanged compiler package against an explicit immutable view.

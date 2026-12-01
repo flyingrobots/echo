@@ -5176,7 +5176,7 @@ fn recorded_read_package() -> (Vec<u8>, [u8; 32]) {
         include_str!("fixtures/edict-node-read/single-executable-operation-package.hex").trim(),
     )
     .expect("retained compiler package");
-    let pin = hex::decode("a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109")
+    let pin = hex::decode("8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed")
         .expect("pin")
         .try_into()
         .expect("digest");
@@ -8507,3 +8507,372 @@ fn fixed_operation_action_receipt_bytes_match_the_base_commit() {
 
 const RECEIPT_LEN: usize = 2_470;
 const RECEIPT_SHA256: &str = "cf2911fa686efe2a176bc5cf63fd5a84ee7bbad39052cb368c5b080254ac4bb5";
+
+/// Ruling C015 Table 56e, the standalone-decoder column, at its three public
+/// entry points: `edict_read::evaluate`, the effect frame's `evaluate_read`
+/// and its `evaluate_typed_read`. One fault per row, each named by its row
+/// number. Every refusal is the read decoder's `InvalidArtifact` (or, for a
+/// read maximum out of range, its existing `UnsupportedProgram`), returned as
+/// `ReadError::Evaluation` and wrapped by the frame as
+/// `EffectFrameError::BoundedRead`. Each variant is re-pinned (closure
+/// identities and the package digest), so no refusal is a pin mismatch.
+mod standalone_bound {
+    use super::*;
+    use echo_edict_canonical::digest_canonical_value_bytes_v1 as digest;
+    use warp_core::edict_effects::{EffectFrameError, TypedNodeRead};
+    use warp_core::edict_pure::EvaluationError;
+    use warp_core::edict_read::ReadError;
+
+    /// C008 Table 54: `(5 + 1 × 1,048,576) + 2 + 1`.
+    const RETAINED_U: i128 = 1_048_584;
+    const PAIR_HEX: &str =
+        include_str!("fixtures/edict-node-read/pair-executable-operation-package.hex");
+
+    type V = CanonicalValueV1;
+
+    fn entry<'a>(value: &'a mut V, key: &str) -> &'a mut V {
+        let V::Map(entries) = value else {
+            panic!("map around {key}")
+        };
+        &mut entries
+            .iter_mut()
+            .find(|(name, _)| name == &V::Text(key.to_owned()))
+            .unwrap_or_else(|| panic!("field {key}"))
+            .1
+    }
+
+    fn set(value: &mut V, key: &str, to: Option<V>) {
+        let V::Map(entries) = value else {
+            panic!("map")
+        };
+        entries.retain(|(name, _)| name != &V::Text(key.to_owned()));
+        if let Some(to) = to {
+            entries.push((V::Text(key.to_owned()), to));
+        }
+    }
+
+    fn bound(tariff: &str, units: i128) -> V {
+        V::Map(vec![
+            (V::Text("units".to_owned()), V::Integer(units)),
+            (V::Text("tariff".to_owned()), V::Text(tariff.to_owned())),
+        ])
+    }
+
+    fn supported(units: i128) -> V {
+        bound("ambyte-tariff/2", units)
+    }
+
+    fn embedded(parent: &mut V, key: &str) -> V {
+        let V::Bytes(bytes) = entry(parent, key).clone() else {
+            panic!("{key} bytes")
+        };
+        decode_canonical_cbor_v1(&bytes).expect("embedded artifact")
+    }
+
+    #[derive(Clone, Default)]
+    struct Variant {
+        embedded: Option<V>,
+        top_level: Option<V>,
+        read_max: Option<i128>,
+        graph: bool,
+    }
+
+    /// Rebuilds `base` with the fields, read maximum and configuration of
+    /// `variant`, and returns the bytes and their pin.
+    fn build(base: &[u8], variant: &Variant) -> (Vec<u8>, [u8; 32]) {
+        let mut package = decode_canonical_cbor_v1(base).expect("package");
+        let mut program = embedded(&mut package, "program");
+        let mut core = embedded(&mut program, "core_artifact");
+        let mut target = embedded(&mut program, "target_ir_artifact");
+        let mut configuration = embedded(&mut program, "target_configuration_artifact");
+        if let Some(max) = variant.read_max {
+            let types = entry(&mut core, "types");
+            *entry(entry(types, "jedit.text@1.FactBytes"), "max") = V::Integer(max);
+        }
+        let V::Map(intents) = entry(&mut target, "intents") else {
+            panic!("intents")
+        };
+        for (_, intent) in intents.iter_mut() {
+            set(intent, "semanticBound", variant.embedded.clone());
+        }
+        if variant.graph {
+            set(
+                &mut configuration,
+                "graphReads",
+                Some(V::Map(vec![
+                    (V::Text("maxEdgeScans".to_owned()), V::Integer(1)),
+                    (V::Text("maxClosureNodes".to_owned()), V::Integer(0)),
+                    (V::Text("maxClosureDepth".to_owned()), V::Integer(0)),
+                ])),
+            );
+            let label = b"echo.operation.footprint.typed-graph-read-aperture/v1";
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"echo:operation-profile:v1\0");
+            hash.update(&(label.len() as u64).to_le_bytes());
+            hash.update(label);
+            *entry(&mut package, "footprint_contract_identity") =
+                V::Bytes(hash.finalize().as_bytes().to_vec());
+        }
+        let core_identity = digest("edict.core.module/v1", &core).expect("Core identity");
+        let target_identity = digest("edict.target-ir.artifact/v1", &target).expect("target");
+        for (key, value) in [
+            ("core_artifact", &core),
+            ("target_ir_artifact", &target),
+            ("target_configuration_artifact", &configuration),
+        ] {
+            *entry(&mut program, key) = V::Bytes(encode_canonical_cbor_v1(value).expect("bytes"));
+        }
+        *entry(&mut package, "program") =
+            V::Bytes(encode_canonical_cbor_v1(&program).expect("program"));
+        let closure = entry(&mut package, "semantic_closure");
+        *entry(closure, "core_identity") = V::Bytes(core_identity.to_vec());
+        *entry(closure, "target_ir_identity") = V::Bytes(target_identity.to_vec());
+        set(&mut package, "semantic_bound", variant.top_level.clone());
+        let pin = digest("echo.operation-package/v1", &package).expect("pin");
+        (encode_canonical_cbor_v1(&package).expect("package"), pin)
+    }
+
+    fn inside(variant: Variant) -> (Vec<u8>, [u8; 32]) {
+        build(&recorded_read_package().0, &variant)
+    }
+
+    fn both(units: i128) -> Variant {
+        Variant {
+            embedded: Some(supported(units)),
+            top_level: Some(supported(units)),
+            ..Variant::default()
+        }
+    }
+
+    /// The result at each of the three entry points, over the fixture host's
+    /// root node, which stores the atom `before`.
+    fn at_each_entry(package: &(Vec<u8>, [u8; 32])) -> [Result<Vec<u8>, EffectFrameError>; 3] {
+        let (host, head, root) = fixture_host();
+        let frontier = host
+            .runtime()
+            .worldlines()
+            .get(&head.worldline_id)
+            .expect("frontier");
+        let input = recorded_read_input(root, b"before");
+        let aperture = [root];
+        let view = warp_core::edict_read::ReadView::at(frontier, &aperture).expect("view");
+        let standalone = warp_core::edict_read::evaluate(
+            &package.0,
+            package.1,
+            &input,
+            &view,
+            recorded_read_limits(),
+        )
+        .map(|result| result.output)
+        .map_err(EffectFrameError::BoundedRead);
+        let basis = host
+            .echo_operation_evaluation_basis_v1(head, application_basis())
+            .expect("parent");
+        let mut frame = host
+            .effect_evaluation_frame_v1(
+                basis,
+                &[],
+                0,
+                EchoOperationBudgetV1::new(10000, 4096, 0),
+                effect_frame_limits(),
+            )
+            .expect("bound frame");
+        let untyped = frame.evaluate_read(
+            &package.0,
+            package.1,
+            &input,
+            &aperture,
+            recorded_read_limits(),
+        );
+        let mut typed_frame = typed_effect_frame(
+            &host,
+            head,
+            effect_law_value(
+                &[make_type_id("operation-fixture-node")],
+                &[make_type_id("operation-fixture-atom")],
+                &[],
+                2,
+            ),
+        );
+        let typed = typed_frame.evaluate_typed_read(
+            &package.0,
+            package.1,
+            &input,
+            &[TypedNodeRead {
+                node: root,
+                absent_node_type: make_type_id("irrelevant-when-present"),
+            }],
+            recorded_read_limits(),
+        );
+        [standalone, untyped, typed]
+    }
+
+    fn refused_as(package: &(Vec<u8>, [u8; 32]), error: EvaluationError) {
+        for (entry_point, result) in at_each_entry(package).into_iter().enumerate() {
+            assert_eq!(
+                result,
+                Err(EffectFrameError::BoundedRead(ReadError::Evaluation(
+                    error.clone()
+                ))),
+                "entry point {entry_point}"
+            );
+        }
+    }
+
+    fn accepted(package: &(Vec<u8>, [u8; 32])) {
+        let before = encode_canonical_cbor_v1(&CanonicalValueV1::Bytes(b"before".to_vec()))
+            .expect("expected output");
+        for (entry_point, result) in at_each_entry(package).into_iter().enumerate() {
+            assert_eq!(result.as_ref(), Ok(&before), "entry point {entry_point}");
+        }
+    }
+
+    /// Rows 1, 9 and 10: both fields present and well formed; the decoder
+    /// neither prices nor compares (step 7), so wrong `units` is accepted.
+    #[test]
+    fn row_1_9_and_10_are_accepted_without_pricing() {
+        accepted(&recorded_read_package());
+        for units in [RETAINED_U - 1, RETAINED_U + 1] {
+            accepted(&inside(Variant {
+                embedded: Some(supported(units)),
+                top_level: Some(supported(RETAINED_U)),
+                ..Variant::default()
+            }));
+            accepted(&inside(Variant {
+                embedded: Some(supported(RETAINED_U)),
+                top_level: Some(supported(units)),
+                ..Variant::default()
+            }));
+        }
+    }
+
+    /// Row 2 and rule 8: inside the domain without either field (step 7).
+    #[test]
+    fn row_2_inside_without_either_field_is_invalid() {
+        refused_as(
+            &inside(Variant::default()),
+            EvaluationError::InvalidArtifact,
+        );
+    }
+
+    /// Rows 3 and 4: a malformed field (step 3).
+    #[test]
+    fn row_3_and_4_malformed_fields_are_invalid() {
+        for malformed in [V::Null, bound("", RETAINED_U), bound("ambyte-tariff/2", -1)] {
+            refused_as(
+                &inside(Variant {
+                    embedded: Some(malformed.clone()),
+                    top_level: Some(supported(RETAINED_U)),
+                    ..Variant::default()
+                }),
+                EvaluationError::InvalidArtifact,
+            );
+            refused_as(
+                &inside(Variant {
+                    embedded: Some(supported(RETAINED_U)),
+                    top_level: Some(malformed),
+                    ..Variant::default()
+                }),
+                EvaluationError::InvalidArtifact,
+            );
+        }
+    }
+
+    /// Rows 5 and 6: exactly one field (step 3).
+    #[test]
+    fn row_5_and_6_one_field_absent_is_invalid() {
+        for variant in [
+            Variant {
+                embedded: Some(supported(RETAINED_U)),
+                ..Variant::default()
+            },
+            Variant {
+                top_level: Some(supported(RETAINED_U)),
+                ..Variant::default()
+            },
+        ] {
+            refused_as(&inside(variant), EvaluationError::InvalidArtifact);
+        }
+    }
+
+    /// Rows 7 and 8: a field naming another tariff (step 5).
+    #[test]
+    fn row_7_and_8_unsupported_tariffs_are_invalid() {
+        let other = || bound("ambyte-oracle-tariff/1", RETAINED_U);
+        for variant in [
+            Variant {
+                embedded: Some(other()),
+                top_level: Some(supported(RETAINED_U)),
+                ..Variant::default()
+            },
+            Variant {
+                embedded: Some(supported(RETAINED_U)),
+                top_level: Some(other()),
+                ..Variant::default()
+            },
+        ] {
+            refused_as(&inside(variant), EvaluationError::InvalidArtifact);
+        }
+    }
+
+    fn pair(variant: &Variant) -> (Vec<u8>, [u8; 32]) {
+        build(&hex::decode(PAIR_HEX.trim()).expect("pair"), variant)
+    }
+
+    /// Rows 12 and 13 (rules 6 and 7): the two-read program outside the domain
+    /// decodes with neither field and is refused with both (step 6). The
+    /// standalone shape query runs the same decoder.
+    #[test]
+    fn row_12_and_13_outside_the_domain() {
+        let retained = pair(&Variant::default());
+        assert!(warp_core::edict_read::retained_read_shape(&retained.0, retained.1).is_ok());
+        refused_as(&pair(&both(RETAINED_U)), EvaluationError::InvalidArtifact);
+    }
+
+    /// Rows 14 to 16: a graph read decodes without either field and is
+    /// refused with either, whatever its value (step 2).
+    #[test]
+    fn row_14_to_16_graph_reads() {
+        let graph = inside(Variant {
+            graph: true,
+            ..Variant::default()
+        });
+        assert!(warp_core::edict_read::retained_read_shape(&graph.0, graph.1).is_ok());
+        for value in [supported(RETAINED_U), V::Null] {
+            for variant in [
+                Variant {
+                    embedded: Some(value.clone()),
+                    graph: true,
+                    ..Variant::default()
+                },
+                Variant {
+                    top_level: Some(value.clone()),
+                    graph: true,
+                    ..Variant::default()
+                },
+            ] {
+                refused_as(&inside(variant), EvaluationError::InvalidArtifact);
+            }
+        }
+    }
+
+    /// Rows 17 and 18: a read maximum of 0 or 67,108,865 is the decoder's
+    /// existing validity refusal, `UnsupportedProgram` (step 4), with neither
+    /// field or both.
+    #[test]
+    fn row_17_and_18_read_maximum_out_of_range() {
+        for max in [0, 67_108_865] {
+            for fields in [Variant::default(), both(RETAINED_U)] {
+                let variant = Variant {
+                    read_max: Some(max),
+                    ..fields
+                };
+                refused_as(
+                    &inside(variant.clone()),
+                    EvaluationError::UnsupportedProgram,
+                );
+                refused_as(&pair(&variant), EvaluationError::UnsupportedProgram);
+            }
+        }
+    }
+}

@@ -8,7 +8,8 @@
 //! are available to the interpreted program.
 
 mod access;
-mod decode;
+pub(crate) mod bound;
+pub(crate) mod decode;
 mod evaluate;
 mod graph;
 mod instructions;
@@ -251,14 +252,16 @@ pub(crate) struct InstallationShape {
     pub graph_reads: bool,
 }
 
-/// Runs the unchanged standalone read decoder for package installation.
+/// Runs the read decoder's shared pass for package installation.
 ///
 /// Host limits are left open here, so the returned ceilings are the
-/// package's own; installation intersects them with host policy.
+/// package's own; installation intersects them with host policy. The bound
+/// steps after validity (ruling C015 rule 4, steps 5 to 9) are installation's
+/// own and use the returned [`decode::Checked`].
 pub(crate) fn installation_shape(
     package: &[u8],
     pin: [u8; 32],
-) -> Result<InstallationShape, EvaluationError> {
+) -> Result<(InstallationShape, decode::Checked), decode::PackageRefusal> {
     let open = ReadLimits {
         evaluation: EvaluationLimits {
             max_package_bytes: usize::MAX,
@@ -270,15 +273,18 @@ pub(crate) fn installation_shape(
         max_reads: u64::MAX,
         max_read_bytes: u64::MAX,
     };
-    let program = decode::package(package, pin, open)?;
-    Ok(InstallationShape {
-        max_steps: program.limits.evaluation.max_steps,
-        max_allocated_bytes: program.limits.evaluation.max_allocated_bytes,
-        max_output_bytes: program.limits.evaluation.max_output_bytes,
-        max_reads: program.limits.max_reads,
-        max_read_bytes: program.limits.max_read_bytes,
-        graph_reads: program.graph.is_some(),
-    })
+    let (program, checked) = decode::package_for_installation(package, pin, open)?;
+    Ok((
+        InstallationShape {
+            max_steps: program.limits.evaluation.max_steps,
+            max_allocated_bytes: program.limits.evaluation.max_allocated_bytes,
+            max_output_bytes: program.limits.evaluation.max_output_bytes,
+            max_reads: program.limits.max_reads,
+            max_read_bytes: program.limits.max_read_bytes,
+            graph_reads: program.graph.is_some(),
+        },
+        checked,
+    ))
 }
 
 pub(crate) fn evaluate_recorded(

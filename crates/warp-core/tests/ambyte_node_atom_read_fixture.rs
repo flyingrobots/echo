@@ -21,11 +21,10 @@ const SPECIFICATION: &str =
 const PRICING_DECISION: &str = "https://github.com/flyingrobots/amblicit/blob/3ea0f74d/docs/design/ambyte-w9-read-pricing-decision.md";
 
 /// The labels of the one-admission-path design's G0 exit criterion.
-const LABELS: [&str; 5] = [
+const LABELS: [&str; 4] = [
     "actual counter",
     "actual dependency",
     "declared ceiling",
-    "U_reference",
     "compiler bound",
 ];
 
@@ -292,12 +291,11 @@ fn is_hex(value: &str, length: usize) -> bool {
 
 /// The paths of the only numbers that are not evidence, so carry no label:
 /// the package byte length (an identity, checked against the bytes), site
-/// identifiers, the oracle's test coefficients, and the inputs of the
-/// standalone runs. A `*` matches one array index or object key.
-const STRUCTURAL_NUMBERS: [&str; 6] = [
+/// identifiers, and the inputs of the standalone runs. A `*` matches one
+/// array index or object key.
+const STRUCTURAL_NUMBERS: [&str; 5] = [
     "/package/byte_length",
     "/event_inventory/charged_sites/*/site",
-    "/reference/U_reference/coefficients/*",
     "/provenance/echo_measurement/host_limits/*",
     "/raw_outputs/echo_standalone_evaluator/success/*/payload_bytes",
     "/raw_outputs/echo_standalone_evaluator/failures/*/payload_bytes",
@@ -334,7 +332,7 @@ const SCHEMA: &str = "echo.ambyte-node-atom-read-manifest/v1";
 /// must have the fields that follow it. The one field not listed is a failure
 /// row's payload, which is either `payload` (text) or `payload_bytes` (a
 /// number); `check` requires exactly one.
-const REQUIRED: [(&str, Shape); 166] = [
+const REQUIRED: [(&str, Shape); 159] = [
     ("/schema", Shape::Text),
     ("/about", Shape::Text),
     ("/package", Shape::Object),
@@ -354,6 +352,7 @@ const REQUIRED: [(&str, Shape); 166] = [
     ("/provenance/compiler/repository", Shape::Text),
     ("/provenance/compiler/commit", Shape::Text),
     ("/provenance/compiler/role", Shape::Text),
+    ("/provenance/compiler/package_generation", Shape::Text),
     ("/provenance/echo_publication", Shape::Object),
     ("/provenance/echo_publication/repository", Shape::Text),
     ("/provenance/echo_publication/commit", Shape::Text),
@@ -473,18 +472,10 @@ const REQUIRED: [(&str, Shape); 166] = [
     ("/declared_ceilings/max_read_bytes/label", Shape::Text),
     ("/declared_ceilings/max_read_bytes/source", Shape::Text),
     ("/compiler_bound", Shape::Object),
+    ("/compiler_bound/value", Shape::Number),
     ("/compiler_bound/label", Shape::Text),
-    ("/compiler_bound/status", Shape::Text),
-    ("/compiler_bound/reason", Shape::Text),
-    ("/reference", Shape::Object),
-    ("/reference/U_reference", Shape::Object),
-    ("/reference/U_reference/value", Shape::Number),
-    ("/reference/U_reference/label", Shape::Text),
-    ("/reference/U_reference/derivation", Shape::Text),
-    ("/reference/U_reference/coefficients", Shape::Object),
-    ("/reference/U_reference/coefficients/a", Shape::Number),
-    ("/reference/U_reference/coefficients/b", Shape::Number),
-    ("/reference/U_reference/coefficients/status", Shape::Text),
+    ("/compiler_bound/tariff", Shape::Text),
+    ("/compiler_bound/source", Shape::Text),
     ("/raw_outputs", Shape::Object),
     ("/raw_outputs/echo_standalone_evaluator", Shape::Object),
     ("/raw_outputs/echo_standalone_evaluator/note", Shape::Text),
@@ -712,8 +703,9 @@ fn expand<'a>(
 /// named `commit` must hold 40 lowercase hexadecimal characters; `sha256` and
 /// `digest` must hold 64. Every object carrying a `value` must carry one of
 /// the five labels, and every other number must sit at a path in
-/// [`STRUCTURAL_NUMBERS`]. The compiler bound must be recorded, as absent and
-/// without a value.
+/// [`STRUCTURAL_NUMBERS`]. The compiler bound must be recorded with its value
+/// and tariff, and no `U_reference` may appear (issue #1052: the package
+/// carries `U`).
 fn check(manifest: &Json) -> Result<(), String> {
     fn walk(path: &str, value: &Json) -> Result<(), String> {
         match value {
@@ -799,13 +791,18 @@ fn check(manifest: &Json) -> Result<(), String> {
             }
         }
     }
-    let absent = manifest.at("/compiler_bound/status") == Some(&Json::Text("absent".into()))
-        && manifest.at("/compiler_bound/label") == Some(&Json::Text("compiler bound".into()))
-        && manifest.at("/compiler_bound/value").is_none();
-    if !absent {
+    let recorded = manifest.at("/compiler_bound/label")
+        == Some(&Json::Text("compiler bound".into()))
+        && matches!(manifest.at("/compiler_bound/value"), Some(Json::Number(_)))
+        && manifest.at("/compiler_bound/tariff") == Some(&Json::Text("ambyte-tariff/2".into()));
+    if !recorded {
         return Err(
-            "/compiler_bound must be labelled compiler bound and absent, with no value".to_owned(),
+            "/compiler_bound must be labelled compiler bound, with a value in ambyte-tariff/2"
+                .to_owned(),
         );
+    }
+    if manifest.at("/reference").is_some() {
+        return Err("/reference: the manifest records no U_reference".to_owned());
     }
     Ok(())
 }
@@ -860,6 +857,36 @@ fn package_bytes_hash_to_the_manifest_pins() {
         text(&manifest, "/package/operation_package_digest/digest"),
         "domain-framed package digest"
     );
+    // The compiler bound is the package's `semantic_bound` (C008 "In the
+    // package"); C008 Table 54 gives U = (5 + 1 * 1,048,576) + 2 + 1.
+    let echo_edict_canonical::CanonicalValueV1::Map(fields) = &value else {
+        panic!("package map")
+    };
+    let bound = &fields
+        .iter()
+        .find(|(key, _)| {
+            key == &echo_edict_canonical::CanonicalValueV1::Text("semantic_bound".into())
+        })
+        .expect("the package carries semantic_bound")
+        .1;
+    assert_eq!(
+        bound,
+        &echo_edict_canonical::CanonicalValueV1::Map(vec![
+            (
+                echo_edict_canonical::CanonicalValueV1::Text("units".into()),
+                echo_edict_canonical::CanonicalValueV1::Integer(1_048_584)
+            ),
+            (
+                echo_edict_canonical::CanonicalValueV1::Text("tariff".into()),
+                echo_edict_canonical::CanonicalValueV1::Text("ambyte-tariff/2".into())
+            ),
+        ])
+    );
+    assert_eq!(
+        manifest.at("/compiler_bound/value"),
+        Some(&Json::Number(1_048_584)),
+        "compiler bound"
+    );
 }
 
 #[test]
@@ -880,10 +907,10 @@ fn schema_check_refuses_an_abbreviated_commit() {
 #[test]
 fn schema_check_refuses_an_unlabelled_number() {
     let mut unlabelled = manifest();
-    *unlabelled.at_mut("/reference/U_reference/label") = Json::Text("tariff".into());
+    *unlabelled.at_mut("/compiler_bound/label") = Json::Text("tariff".into());
     assert_eq!(
         check(&unlabelled),
-        Err("/reference/U_reference has value but label Some(\"tariff\")".to_owned())
+        Err("/compiler_bound has value but label Some(\"tariff\")".to_owned())
     );
 }
 
@@ -905,10 +932,10 @@ fn schema_check_refuses_a_bare_measurement() {
 #[test]
 fn schema_check_refuses_a_value_without_a_label() {
     let mut unlabelled = manifest();
-    unlabelled.remove("/reference/U_reference/label");
+    unlabelled.remove("/compiler_bound/label");
     assert_eq!(
         check(&unlabelled),
-        Err("/reference/U_reference has value but label None".to_owned())
+        Err("/compiler_bound has value but label None".to_owned())
     );
 }
 
@@ -961,15 +988,27 @@ fn schema_check_refuses_null_empty_or_missing_evidence_sections() {
 }
 
 #[test]
-fn schema_check_refuses_a_compiler_bound_with_a_value() {
-    let mut valued = manifest();
-    let Json::Object(fields) = valued.at_mut("/compiler_bound") else {
-        panic!("/compiler_bound is not an object");
-    };
-    fields.push(("value".to_owned(), Json::Number(12_345)));
+fn schema_check_refuses_a_compiler_bound_in_another_tariff_or_a_u_reference() {
+    let mut other = manifest();
+    *other.at_mut("/compiler_bound/tariff") = Json::Text("ambyte-oracle-tariff/1".into());
     assert_eq!(
-        check(&valued),
-        Err("/compiler_bound must be labelled compiler bound and absent, with no value".to_owned())
+        check(&other),
+        Err(
+            "/compiler_bound must be labelled compiler bound, with a value in ambyte-tariff/2"
+                .to_owned()
+        )
+    );
+    let mut referenced = manifest();
+    let Json::Object(fields) = &mut referenced else {
+        panic!("manifest object")
+    };
+    fields.push((
+        "reference".to_owned(),
+        Json::Object(vec![("note".to_owned(), Json::Text("U_reference".into()))]),
+    ));
+    assert_eq!(
+        check(&referenced),
+        Err("/reference: the manifest records no U_reference".to_owned())
     );
 }
 
@@ -1067,7 +1106,7 @@ fn schema_check_refuses_every_removed_nulled_or_retyped_path() {
             }
         }
     }
-    assert_eq!(all.len(), 303, "paths swept");
+    assert_eq!(all.len(), 296, "paths swept");
     assert!(
         accepted.is_empty(),
         "{} mutations accepted:\n{}",

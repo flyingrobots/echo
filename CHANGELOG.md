@@ -110,7 +110,12 @@
   operation-context record, before the read's admission; recovery resolves
   a recorded read's grant by its identity from those records and re-admits
   the read through the same admission function, failing closed when the
-  log holds no such grant. Fixed-operation formats are unchanged.
+  log holds no such grant, or holds it only after the read's attempt
+  record (C016 V8). Fixed-operation formats are unchanged. The input
+  predicate step is witnessed at the shared check's own boundary with a
+  compiler-produced constrained package
+  (`ambyte-node-atom-read-constrained`); the public path cannot reach it
+  until `R` covers input constraints (#1212).
 - The operational requirement `R` of `compiler-produced-bounded-read/v1`
   for the standalone read evaluator (#1080; ruling C006 rule 3) is derived
   in the one-admission-path design, under "Internal limits": every charge

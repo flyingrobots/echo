@@ -550,8 +550,11 @@ pub struct TrustedRuntimeWalRecovery {
     echo_operation_action_installation_order: RecoveredEchoOperationActionInstallationOrder,
     causal_history_frontiers: Vec<CausalFrontierRef>,
     /// Bounded-read grants from the log's durable grant records, by grant
-    /// identity (C009 "Recovery"; C016 V8).
-    bounded_read_grants: BTreeMap<Hash, EchoBoundedReadGrantV1>,
+    /// identity, with their transaction ordinals (C009 "Recovery"; C016 V8).
+    bounded_read_grants: BTreeMap<Hash, (usize, EchoBoundedReadGrantV1)>,
+    /// The ordinal of the scheduler Tick transaction that records each
+    /// Action submission's attempt.
+    echo_operation_action_positions: BTreeMap<Hash, usize>,
 }
 
 impl TrustedRuntimeWalRecovery {
@@ -3099,6 +3102,7 @@ impl TrustedRuntimeWal {
         let report = self.store.recover_read_only()?;
         let bounded_read_grants =
             observed_context::Contexts::from_recovery(&report)?.bounded_read_grants();
+        let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
         let submissions = recover_submission_index(&report).map_err(WalRecoveryError::from)?;
         let receipts = recover_receipt_index(&report).map_err(WalRecoveryError::from)?;
         let (causal_anchor_history, causal_history_frontiers) =
@@ -3159,6 +3163,7 @@ impl TrustedRuntimeWal {
             echo_operation_action_installation_order,
             causal_history_frontiers,
             bounded_read_grants,
+            echo_operation_action_positions,
         })
     }
 
@@ -5355,6 +5360,11 @@ fn validate_recovered_echo_operation_parent_states(
                             policy_id,
                             crate::echo_operation::RecordedBoundedReadGrantsV1 {
                                 grants: &recovery.bounded_read_grants,
+                                attempt_position: recovery
+                                    .echo_operation_action_positions
+                                    .get(submission_id)
+                                    .copied()
+                                    .unwrap_or(0),
                                 worldline: correlation.head_key.worldline_id,
                             },
                         )
@@ -5397,6 +5407,11 @@ fn validate_recovered_echo_operation_parent_states(
                             policy_id,
                             crate::echo_operation::RecordedBoundedReadGrantsV1 {
                                 grants: &recovery.bounded_read_grants,
+                                attempt_position: recovery
+                                    .echo_operation_action_positions
+                                    .get(submission_id)
+                                    .copied()
+                                    .unwrap_or(0),
                                 worldline: correlation.head_key.worldline_id,
                             },
                         )
@@ -5457,6 +5472,11 @@ fn validate_recovered_echo_operation_parent_states(
                                 policy_id,
                                 crate::echo_operation::RecordedBoundedReadGrantsV1 {
                                     grants: &recovery.bounded_read_grants,
+                                    attempt_position: recovery
+                                        .echo_operation_action_positions
+                                        .get(submission_id)
+                                        .copied()
+                                        .unwrap_or(0),
                                     worldline: correlation.head_key.worldline_id,
                                 },
                             )
@@ -6475,6 +6495,45 @@ type RecoveredSchedulerTickBatch = (
     Hash,
     Option<ProvenanceEntry>,
 );
+
+/// The ordinal of the scheduler Tick transaction recording each Action
+/// submission's attempt, in log order.
+fn recover_echo_operation_action_positions(
+    report: &RecoveryScanReport,
+) -> Result<BTreeMap<Hash, usize>, TrustedRuntimeWalError> {
+    let mut positions = BTreeMap::new();
+    for (position, transaction) in report.transactions.iter().enumerate() {
+        if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
+            continue;
+        }
+        let (records, _, _) = tick_record_batch_from_transaction(transaction)?;
+        for (receipt, _, outcome) in &records {
+            if outcome.is_some() {
+                positions
+                    .entry(receipt.receipt_ref.submission_id)
+                    .or_insert(position);
+            }
+        }
+    }
+    Ok(positions)
+}
+
+#[cfg(any(test, feature = "host_test"))]
+impl TrustedRuntimeWalRecovery {
+    /// Places the recovered grant record `identity` just after the Tick
+    /// transaction that records `after_submission`'s attempt, so a test can
+    /// show that recovery resolves a grant only as of the attempt's position.
+    pub fn place_bounded_read_grant_for_test(&mut self, identity: Hash, after_submission: Hash) {
+        let attempt = self
+            .echo_operation_action_positions
+            .get(&after_submission)
+            .copied()
+            .unwrap_or(0);
+        if let Some((position, _)) = self.bounded_read_grants.get_mut(&identity) {
+            *position = attempt + 1;
+        }
+    }
+}
 
 fn tick_record_batch_from_transaction(
     transaction: &crate::causal_wal::WalRecoveredTransaction,

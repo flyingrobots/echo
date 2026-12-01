@@ -476,6 +476,7 @@ fn recovery_reconstructs_the_pinned_preparation() {
         crate::POLICY_ID_NO_POLICY_V0,
         RecordedBoundedReadGrantsV1 {
             grants: &BTreeMap::new(),
+            attempt_position: 0,
             worldline: invocation.evaluation_basis.writer_head().worldline_id,
         },
     )

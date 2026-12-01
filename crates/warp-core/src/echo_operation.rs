@@ -39,6 +39,9 @@ mod bounded_read_aperture_tests;
 mod bounded_read_commit;
 mod bounded_read_evaluator;
 mod bounded_read_grant;
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod bounded_read_input_tests;
 mod bounded_read_invocation;
 #[cfg(test)]
 mod bounded_read_tick_tests;
@@ -5129,8 +5132,36 @@ pub(crate) fn bounded_read_input_admission_v1(
     program: &EchoOperationBoundedReadProgramV1,
     invocation: &EchoOperationInvocation,
 ) -> Result<(), EchoOperationInvocationAdmissionError> {
+    bounded_read_input_check_v1(
+        BoundedReadInputPackageV1 {
+            package_bytes: program.package_bytes(),
+            package_digest: program.package_digest(),
+            limits: bounded_read_selection_limits_v1(program),
+            schema_identity: installed.application_basis_schema_identity,
+        },
+        invocation,
+    )
+}
+
+/// What the shared input check reads from the installation the record
+/// names: the package bytes and digest the read decoder is pinned to, the
+/// limits selection runs under and the installed basis schema.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BoundedReadInputPackageV1<'a> {
+    pub(crate) package_bytes: &'a [u8],
+    pub(crate) package_digest: Hash,
+    pub(crate) limits: crate::edict_read::ReadLimits,
+    pub(crate) schema_identity: Hash,
+}
+
+/// The body of the shared input check (`bounded_read_input_admission_v1`):
+/// N10 rule 4 steps 2 to 5 over one package and the retained invocation.
+pub(crate) fn bounded_read_input_check_v1(
+    package: BoundedReadInputPackageV1<'_>,
+    invocation: &EchoOperationInvocation,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
     let claimed = invocation.evaluation_basis.application_basis;
-    if claimed.schema_identity != installed.application_basis_schema_identity {
+    if claimed.schema_identity != package.schema_identity {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
             "invocation application-basis schema differs from installed package",
@@ -5146,11 +5177,11 @@ pub(crate) fn bounded_read_input_admission_v1(
             )
         })?;
     let verdict = crate::edict_read::admit_input(
-        program.package_bytes(),
-        program.package_digest(),
+        package.package_bytes,
+        package.package_digest,
         input,
         &claimed.value_identity,
-        bounded_read_selection_limits_v1(program),
+        package.limits,
     )
     .map_err(bounded_read_input_error_v1)?;
     match verdict {
@@ -5511,12 +5542,25 @@ pub(crate) fn action_preparation_identity_matches_v1(
 }
 
 /// What recovery re-admits a recorded Action under: the log's durable
-/// bounded-read grant records by identity, and the worldline of the
-/// record's writer head (C009 "Recovery").
+/// bounded-read grant records by identity, each with the ordinal of its
+/// transaction; the ordinal of the transaction that records the Action's
+/// attempt; and the worldline of the record's writer head (C009
+/// "Recovery"). Only a grant recorded before the attempt resolves (C016
+/// V8: the grant as of the record's log position).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RecordedBoundedReadGrantsV1<'a> {
-    pub(crate) grants: &'a BTreeMap<Hash, EchoBoundedReadGrantV1>,
+    pub(crate) grants: &'a BTreeMap<Hash, (usize, EchoBoundedReadGrantV1)>,
+    pub(crate) attempt_position: usize,
     pub(crate) worldline: crate::WorldlineId,
+}
+
+impl RecordedBoundedReadGrantsV1<'_> {
+    fn resolve(&self, identity: &Hash) -> Option<&EchoBoundedReadGrantV1> {
+        self.grants
+            .get(identity)
+            .filter(|(position, _)| *position < self.attempt_position)
+            .map(|(_, grant)| grant)
+    }
 }
 
 #[expect(
@@ -5562,7 +5606,7 @@ pub(crate) fn reconstruct_action_evaluation_v1(
         canonical_invocation_bytes,
         authority.clone(),
         Some(BoundedReadAdmissionAuthorityV1 {
-            grant: recorded.grants.get(&invocation.authority_grant_identity),
+            grant: recorded.resolve(&invocation.authority_grant_identity),
             worldline: recorded.worldline,
         }),
     )

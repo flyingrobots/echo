@@ -415,3 +415,47 @@ fn committed_read_reopens_from_a_filesystem_wal() {
         "Wal(EchoOperationExecutionMismatch { detail: \"Action basis disagrees with reconstructed causal state\" })"
     );
 }
+
+/// Ruling C016 V8: recovery resolves the grant a read was admitted under
+/// from the log's grant records as of the attempt's position. The same
+/// committed read whose grant record is placed after its attempt record is
+/// refused at parent-state validation; in place, it is accepted.
+#[test]
+fn grant_recorded_after_the_attempt_is_refused() {
+    let (mut owner, head_key) = runtime_host();
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        read_root_invocation(&owner, head_key),
+    )
+    .expect("public invocation decoding accepts the read");
+    let submission_id = owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id;
+    owner.tick_once().expect("the pass runs");
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&submission_id),
+        Some(warp_core::EchoOperationActionOutcomeV1::Committed(_))
+    ));
+    let recovered = owner
+        .runtime_wal()
+        .expect("the in-memory WAL is open")
+        .recover_read_only()
+        .expect("the log scan accepts the committed read");
+    recovered
+        .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
+        .expect("the grant recorded before the attempt resolves");
+    let mut late = recovered;
+    late.place_bounded_read_grant_for_test(grant().identity(), submission_id);
+    assert_eq!(
+        format!(
+            "{:?}",
+            late.validate_echo_operation_parent_states_for_test(
+                owner.runtime(),
+                owner.provenance()
+            )
+        ),
+        "Err(EchoOperationExecutionMismatch { detail: \"committed Action preparation cannot be reconstructed\" })"
+    );
+}

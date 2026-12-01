@@ -292,7 +292,12 @@ fn prepare_counting(
 
 /// C014 K3 step 2 and C003 witness 4: after a read commits, an exact-basis
 /// read naming the old parent is refused stale without reaching its
-/// evaluator, so it has no observation and no charge.
+/// evaluator, so it has no observation and no charge. W9's "a stale basis is
+/// refused before keys or capacity": the refusal precedes the key function
+/// (coverage of the recorded reads, computed only in `dispose` from an
+/// evaluation, so `calls == 0` shows it never ran) and settlement capacity
+/// (the obstruction carries no decision coordinate, so the batch authority
+/// has assigned it no member slot or reservation).
 #[test]
 fn stale_candidate_does_not_reach_evaluation() {
     let installed = installed();
@@ -314,6 +319,10 @@ fn stale_candidate_does_not_reach_evaluation() {
             assert_eq!(
                 obstruction.kind,
                 EchoOperationObstructionKindV1::BasisChanged
+            );
+            assert!(
+                obstruction.decision_coordinate.is_none(),
+                "refused before settlement capacity: no member slot or reservation"
             );
         }
         EchoOperationPreparationV1::Prepared(prepared) => {

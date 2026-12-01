@@ -65,9 +65,12 @@ pub(super) struct Contexts {
     /// Durable link from a logical request to the submission that carries it
     /// (#854, R1).
     submissions: BTreeMap<String, Hash>,
-    /// Durable bounded-read grant records, by grant identity (C009
-    /// "Recovery"; C016 V8).
-    grants: BTreeMap<Hash, crate::EchoBoundedReadGrantV1>,
+    /// Durable bounded-read grant records, by grant identity, with the
+    /// ordinal of the transaction that holds each (C009 "Recovery"; C016
+    /// V8).
+    grants: BTreeMap<Hash, (usize, crate::EchoBoundedReadGrantV1)>,
+    /// Committed transactions applied so far: the next one's ordinal.
+    applied: usize,
 }
 
 impl Contexts {
@@ -80,6 +83,8 @@ impl Contexts {
     }
 
     pub(super) fn apply_frames(&mut self, frames: &[crate::causal_wal::WalFrame]) -> Result<()> {
+        let position = self.applied;
+        self.applied += 1;
         for frame in frames {
             if frame.header.record_kind
                 != crate::causal_wal::WalRecordKind::ExecutableOperationContextRetained
@@ -139,7 +144,11 @@ impl Contexts {
                     if id != hex::encode(grant.identity()) {
                         return Err(error("grant record identity mismatch"));
                     }
-                    if self.grants.insert(grant.identity(), grant).is_some() {
+                    if self
+                        .grants
+                        .insert(grant.identity(), (position, grant))
+                        .is_some()
+                    {
                         return Err(error("duplicate grant record"));
                     }
                 }
@@ -160,8 +169,11 @@ impl Contexts {
 }
 
 impl Contexts {
-    /// The durable grant records, by grant identity.
-    pub(super) fn bounded_read_grants(self) -> BTreeMap<Hash, crate::EchoBoundedReadGrantV1> {
+    /// The durable grant records, by grant identity, each with the ordinal
+    /// of the transaction that holds it.
+    pub(super) fn bounded_read_grants(
+        self,
+    ) -> BTreeMap<Hash, (usize, crate::EchoBoundedReadGrantV1)> {
         self.grants
     }
 }

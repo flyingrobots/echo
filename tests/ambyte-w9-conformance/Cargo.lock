@@ -604,6 +604,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "echo-edict-canonical",
+ "echo-edict-semantic-bound",
  "echo-registry-api",
  "echo-runtime-schema",
  "echo-wasm-abi",

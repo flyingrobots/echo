@@ -37,12 +37,19 @@ top_log="$(mktemp)"
 trap 'rm -f "$parts_log" "$top_log"' EXIT
 
 cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
-  --skip "$TEST" --nocapture --test-threads=1 2>&1 | tee "$parts_log"
+  --skip "$TEST" --skip echo_probe --nocapture --test-threads=1 2>&1 | tee "$parts_log"
 passed="$(sed -n 's/^test result: ok\. \([0-9]*\) passed; 0 failed.*/\1/p' "$parts_log")"
 if [[ "${passed:-0}" -ne "$listed" ]]; then
   echo "expected $listed W9 part tests to pass, $passed did" >&2
   exit 1
 fi
+
+# Echo-only probes (not counted toward W9): each must stop where recorded.
+probes_log="$(mktemp)"
+cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
+  echo_probe --nocapture --test-threads=1 2>&1 | tee "$probes_log"
+grep -q '^test result: ok\.' "$probes_log"
+rm -f "$probes_log"
 
 frontiers="$(grep -c '^W9-FRONTIER ' "$parts_log" || true)"
 {

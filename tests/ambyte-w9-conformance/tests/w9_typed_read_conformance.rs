@@ -59,18 +59,18 @@ use warp_core::{
 // The one plan: the retained compiler-produced package.
 // ---------------------------------------------------------------------------
 
-/// The retained package, produced by the public compiler at `2405a550`
-/// (the fixture's `MANIFEST.json`). flyingrobots/echo#1052 replaces it with a
-/// package that carries `semantic_bound`; the oracle reads that one only after
-/// flyingrobots/amblicit#376.
+/// The eleven-field package carrying `semantic_bound` (flyingrobots/echo#1052,
+/// merged as #1208): Echo's lowerer over the target IR of compiler merge
+/// `fe87531d` (flyingrobots/amblicit#401), per the fixture's `MANIFEST.json`.
+/// The oracle reads it only after flyingrobots/amblicit#376.
 const PACKAGE_HEX: &str = include_str!(
     "../../../crates/warp-core/tests/fixtures/ambyte-node-atom-read/executable-operation-package.hex"
 );
-/// `MANIFEST.json`, `/package/sha256`: SHA-256 of the 10,473 package bytes.
-const PACKAGE_SHA256: &str = "afd931700018312d6c0d1e249871313d2c21c0ece1ae41d1f17f2be7af9e5284";
+/// `MANIFEST.json`, `/package/sha256`: SHA-256 of the 10,572 package bytes.
+const PACKAGE_SHA256: &str = "a38f1b6694a577d71ce7ff89903a8a014fd8670ab2367bc1f75b93a4d72c0e84";
 /// Echo's pin for the package, its `echo.operation-package/v1` domain-framed
 /// digest, as Echo records it (the oracle's fixture test quotes the same).
-const PACKAGE_PIN: &str = "a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109";
+const PACKAGE_PIN: &str = "8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed";
 /// The package's `operation_coordinate`.
 const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
 /// The package's `target_profile_identity` (C006 rule 5).
@@ -185,63 +185,66 @@ struct Frontier {
 /// recorded at Echo `origin/main` 11128f3a: decoding (#1104) and tick
 /// dispatch (#1194) exist, but admission refuses the kind until #1081.
 const ADMISSION_REFUSAL: &str = "ExecutionUnavailable";
+/// The oracle's translator at the pin refuses the eleven-field package: its
+/// exact field list has no `semantic_bound` (flyingrobots/amblicit#376).
+const ORACLE_PACKAGE_REFUSAL: &str = "Unsupported(\"package has fields [";
 
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
 const FRONTIERS: &[Frontier] = &[
     Frontier {
         part: "five_byte_success",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081 (public admission); then #1047's receipt with #1053, #1054",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "empty_success",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1047's receipt with #1053, #1054",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "missing_slot",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1065 (non-commit record), #1053, #1054",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "wrong_type_atom",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1065, #1053, #1054",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "wrong_type_non_atom",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1065, #1053, #1054",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "too_large",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1065, #1053, #1054",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "capability_violation",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; grant document #1135, capability check #1082, settlement #1087",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "low_u_violation",
-        at: Step::PackageBound,
-        error: "no public entry point: the retained package carries no semantic_bound, so no package with a falsified U can be built (echo#1052, #1055, #1085)",
-        task: "echo#1052, #1055, #1085; oracle amblicit#376",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "stale_basis_refused",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1047 (stale refusal through the tick)",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "admits_at_b_equal_u",
@@ -257,9 +260,9 @@ const FRONTIERS: &[Frontier] = &[
     },
     Frontier {
         part: "u_agreement",
-        at: Step::PackageBound,
-        error: "no public entry point: the retained package has no semantic_bound field and its intent no semanticBound (echo#1052; oracle reader amblicit#376)",
-        task: "echo#1052, flyingrobots/amblicit#376",
+        at: Step::OraclePackage,
+        error: ORACLE_PACKAGE_REFUSAL,
+        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "commit_and_reopen",
@@ -885,7 +888,7 @@ fn echo_drive(
 fn echo_observation(_reached: &Reached) -> Result<([u8; 32], u64), Stop> {
     Err(missing(
         Step::EchoObservation,
-        "Echo produces no Ambyte observation, encoding, digest or charge (echo#1054, #1053)",
+        "no public accessor returns a committed or failed read's AmbyteObservationV1 or its charge: BoundedReadEvaluation::observation and semantic_charge are pub(crate), and EchoOperationReceiptV1 does not carry them (echo#1047, #1065)",
     ))
 }
 
@@ -1284,6 +1287,97 @@ mod part {
         refuses_at_b_below_u,
         u_agreement,
         commit_and_reopen,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Echo-only probes. NOT counted toward W9: they show how far Echo's public
+// path goes for each case while the oracle side is stopped. Same rules as the
+// parts: each passes only if it reaches the end or stops exactly where
+// ECHO_PROBES records.
+// ---------------------------------------------------------------------------
+
+/// The Echo path of one case: public admission, `tick_once`, the Action
+/// outcome, then the observation and charge.
+fn echo_probe_case(stored: &Stored, input: &Input) -> Part {
+    let reached = echo_drive(stored, input, &memory_wal())?;
+    echo_observation(&reached).map(drop)
+}
+
+const ECHO_PROBE_CASES: &[NamedPart] = &[
+    ("five_byte", || {
+        echo_probe_case(&Stored::Document(b"alpha".to_vec()), &Input::new(b"alpha"))
+    }),
+    ("empty", || {
+        echo_probe_case(&Stored::Document(Vec::new()), &Input::new(b""))
+    }),
+    ("missing", || {
+        echo_probe_case(&Stored::Absent, &Input::new(b"alpha"))
+    }),
+    ("wrong_type_atom", || {
+        echo_probe_case(&Stored::OtherAtom(b"alpha".to_vec()), &Input::new(b"alpha"))
+    }),
+    ("wrong_type_non_atom", || {
+        echo_probe_case(&Stored::NonAtom, &Input::new(b"alpha"))
+    }),
+    ("too_large", || {
+        let over = usize::try_from(M + 1).unwrap_or(0);
+        echo_probe_case(&Stored::Document(vec![b'a'; over]), &Input::new(b"alpha"))
+    }),
+];
+
+/// Where each Echo probe stops today.
+type ProbeStop = (&'static str, Step, &'static str);
+const ECHO_PROBES: &[ProbeStop] = &[
+    ("five_byte", Step::EchoAdmission, ADMISSION_REFUSAL),
+    ("empty", Step::EchoAdmission, ADMISSION_REFUSAL),
+    ("missing", Step::EchoAdmission, ADMISSION_REFUSAL),
+    ("wrong_type_atom", Step::EchoAdmission, ADMISSION_REFUSAL),
+    (
+        "wrong_type_non_atom",
+        Step::EchoAdmission,
+        ADMISSION_REFUSAL,
+    ),
+    ("too_large", Step::EchoAdmission, ADMISSION_REFUSAL),
+];
+
+fn check_echo_probe(case: &str) {
+    let (_, run) = ECHO_PROBE_CASES
+        .iter()
+        .find(|(name, _)| *name == case)
+        .unwrap_or_else(|| panic!("no probe {case}"));
+    let recorded = ECHO_PROBES.iter().find(|(name, _, _)| *name == case);
+    match (run(), recorded) {
+        (Ok(()), None) => {}
+        (Ok(()), Some((_, at, _))) => {
+            panic!("echo probe {case} advanced past {at:?}: update ECHO_PROBES")
+        }
+        (Err(stop), Some((_, at, error))) if stop.at == *at && stop.error == *error => {
+            println!("\nW9-ECHO-PROBE {case} {:?} {}", stop.at, stop.error);
+        }
+        (Err(stop), _) => panic!("echo probe {case} stopped at {stop}, not where recorded"),
+    }
+}
+
+mod echo_probe {
+    use super::check_echo_probe;
+    macro_rules! probes {
+        ($($name:ident),* $(,)?) => {
+            $(
+                #[test]
+                fn $name() {
+                    check_echo_probe(stringify!($name));
+                }
+            )*
+        };
+    }
+    probes!(
+        five_byte,
+        empty,
+        missing,
+        wrong_type_atom,
+        wrong_type_non_atom,
+        too_large
     );
 }
 

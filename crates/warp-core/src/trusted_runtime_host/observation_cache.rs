@@ -83,6 +83,8 @@ type Rank = (u64, u64);
 pub(super) struct ObservationStore {
     ceiling: u64,
     retained_bytes: u64,
+    /// The most bytes retained at once, after each insertion's eviction.
+    peak_retained_bytes: u64,
     facts: BTreeMap<Hash, EchoBoundedReadObservationFactsV1>,
     cached: BTreeMap<Hash, (Rank, AmbyteObservationV1)>,
     by_rank: BTreeMap<Rank, Hash>,
@@ -104,6 +106,7 @@ impl ObservationStore {
         Self {
             ceiling,
             retained_bytes: 0,
+            peak_retained_bytes: 0,
             facts: BTreeMap::new(),
             cached: BTreeMap::new(),
             by_rank: BTreeMap::new(),
@@ -117,6 +120,11 @@ impl ObservationStore {
 
     pub(super) const fn retained_bytes(&self) -> u64 {
         self.retained_bytes
+    }
+
+    /// The most bytes retained at once since this store was built.
+    pub(super) const fn peak_retained_bytes(&self) -> u64 {
+        self.peak_retained_bytes
     }
 
     pub(super) fn set_ceiling(&mut self, ceiling: u64) {
@@ -159,6 +167,7 @@ impl ObservationStore {
         self.by_rank.insert(rank, submission_id);
         self.cached.insert(submission_id, (rank, observation));
         self.evict();
+        self.peak_retained_bytes = self.peak_retained_bytes.max(self.retained_bytes);
     }
 
     fn evict(&mut self) {

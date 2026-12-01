@@ -1276,6 +1276,18 @@ impl HeadInbox {
             .collect()
     }
 
+    /// The ingress ids of the pending envelopes.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn pending_ingress_ids(&self) -> impl Iterator<Item = &Hash> {
+        self.pending.keys()
+    }
+
+    /// Removes the pending envelope `ingress_id`, if present.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn remove_pending(&mut self, ingress_id: &Hash) -> Option<IngressEnvelope> {
+        self.pending.remove(ingress_id)
+    }
+
     /// Returns `true` if calling [`HeadInbox::admit`] would yield at least one envelope.
     #[must_use]
     pub fn can_admit(&self) -> bool {

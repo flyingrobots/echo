@@ -1564,6 +1564,10 @@ pub struct WorldlineRuntime {
     strands: StrandRegistry,
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     fail_next_echo_operation_action_tick_construction: bool,
+    /// Fault injection: the next bounded read's preparation meets a
+    /// candidate-local infrastructure interruption and is void (C007 M7).
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    void_next_bounded_read: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1899,6 +1903,16 @@ impl WorldlineRuntime {
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     pub(crate) fn inject_echo_operation_action_tick_construction_failure_for_test(&mut self) {
         self.fail_next_echo_operation_action_tick_construction = true;
+    }
+
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    pub(crate) fn inject_bounded_read_void_for_test(&mut self) {
+        self.void_next_bounded_read = true;
+    }
+
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    fn take_bounded_read_void_for_test(&mut self) -> bool {
+        std::mem::take(&mut self.void_next_bounded_read)
     }
 
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
@@ -4341,6 +4355,27 @@ impl WorldlineRuntime {
         }
     }
 
+    /// Withdraws a pending submission's ticket and its inbox envelope, so
+    /// that admission stages it again under the current context: a pending
+    /// ticket is re-anchored by re-admission (ruling C016 N4 rule 2).
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn withdraw_pending_ticketed_ingress(&mut self, submission_id: &Hash) {
+        let Some(ticketed_ingress_id) = self
+            .ticketed_runtime_ingress_by_submission
+            .remove(submission_id)
+        else {
+            return;
+        };
+        if let Some(record) = self.ticketed_runtime_ingress.remove(&ticketed_ingress_id) {
+            self.ticketed_runtime_ingress_by_target
+                .remove(&(record.head_key, record.ingress_id));
+            if let Some(inbox) = self.heads.inbox_mut(&record.head_key) {
+                inbox.remove_pending(&record.ingress_id);
+            }
+        }
+        self.refresh_runnable();
+    }
+
     /// Raises the global tick to `tick` when it is lower: recovery restores
     /// the maximum durable pass tick over commits and attempts (ruling C016
     /// N1 rule 6).
@@ -5863,6 +5898,9 @@ impl SchedulerCoordinator {
                                 RuntimeError::EchoOperationActionAdmissionMissing(ingress_id),
                             )?;
                             unit_holds_bounded_read |= admitted_action.is_bounded_read();
+                            #[cfg(any(test, feature = "host_test"))]
+                            let injected_void = admitted_action.is_bounded_read()
+                                && runtime.take_bounded_read_void_for_test();
                             unit_members.insert(
                                 ingress_id,
                                 crate::echo_operation::SchedulerActionAttemptMemberV1::bind(
@@ -5913,6 +5951,13 @@ impl SchedulerCoordinator {
                                         .as_ref(),
                                 ),
                         );
+                            #[cfg(any(test, feature = "host_test"))]
+                            let preparation = if injected_void {
+                                crate::echo_operation::EchoOperationPreparationV1::Void
+                            } else {
+                                preparation
+                            };
+
                             candidates.push(SchedulerEchoOperationCandidateV1 {
                                 submission_id,
                                 ingress_id,

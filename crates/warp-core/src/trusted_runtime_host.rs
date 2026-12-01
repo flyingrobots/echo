@@ -1759,20 +1759,32 @@ impl TrustedRuntimeHost {
             .chain(recovered_attempts.outcomes.iter())
             .map(|(submission_id, _, outcome)| (*submission_id, outcome.clone()))
             .collect();
-        let mut recovered_observations = recovered_observations;
-        for (submission_id, observation, global_tick, member) in recovered_attempts.observations {
-            recovered_observations.insert_recovered(
-                submission_id,
-                observation,
-                global_tick,
-                member,
-            );
-        }
         self.echo_operation_bounded_read_observations =
             std::cell::RefCell::new(recovered_observations);
         self.next_action_attempt_sequence = recovered_attempts.next_sequence;
         self.runtime = restored_runtime;
         self.provenance = restored_provenance;
+        // A pending ticket is re-anchored by re-admission (C016 N4 rule 2):
+        // its ticket and envelope are withdrawn, and admission stages it
+        // again under the context current now.
+        let pending_tickets = self
+            .runtime
+            .ticketed_runtime_ingress_records()
+            .map(|ticketed| ticketed.submission_id)
+            .filter(|submission_id| {
+                !self
+                    .echo_operation_action_outcomes
+                    .contains_key(submission_id)
+                    && self
+                        .runtime
+                        .receipt_correlations()
+                        .all(|correlation| correlation.submission_id != *submission_id)
+            })
+            .collect::<Vec<_>>();
+        for submission_id in &pending_tickets {
+            self.runtime
+                .withdraw_pending_ticketed_ingress(submission_id);
+        }
         self.pending_echo_operation_actions = pending_echo_operation_action_ids_v1(
             &self.runtime,
             &self.echo_operation_action_outcomes,
@@ -1832,6 +1844,13 @@ impl TrustedRuntimeHost {
             .ok_or(TrustedRuntimeHostError::RuntimeWalUnavailable)?;
         runtime_wal.replace_filesystem_fault_plan_for_test(fault_plan)?;
         Ok(())
+    }
+
+    /// Injects one candidate-local infrastructure interruption: the next
+    /// bounded read prepared is void and stays pending (C007 M7; C014 K3).
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    pub fn inject_bounded_read_void_for_test(&mut self) {
+        self.runtime.inject_bounded_read_void_for_test();
     }
 
     /// Injects one scheduler Action Tick construction failure for a targeted
@@ -2832,7 +2851,10 @@ fn ensure_runtime_authority_is_durable(
             gap: RuntimeWalActivationGap::Provenance,
         },
     )?;
-    let observations = validate_recovered_echo_operation_parent_states(
+    // Attempt replay streams its re-derived observations into the same
+    // bounded store as receipt-bearing replay; the store stays local until
+    // every check below has passed.
+    let mut observations = validate_recovered_echo_operation_parent_states(
         runtime,
         &recovered_provenance,
         recovery,
@@ -2844,6 +2866,7 @@ fn ensure_runtime_authority_is_durable(
         &recovered_provenance,
         recovery,
         engine.echo_operation_policy_id(),
+        &mut observations,
     )?;
 
     let recovered_submissions = recovery
@@ -2878,28 +2901,93 @@ fn ensure_runtime_authority_is_durable(
         });
     }
 
-    if runtime.ticketed_runtime_ingress_records().any(|ticketed| {
-        let Some(correlation) = recovered_correlations.get(&ticketed.submission_id) else {
-            return true;
-        };
+    // C016 N4 rule 2: every ticketed or inboxed submission shows exactly one
+    // custody: receipt-bearing (a correlation, compared as before),
+    // terminal by attempt (a validated attempt member whose ticket and head
+    // match), or pending (a durable acceptance with that ingress, no
+    // terminal outcome, its envelope in its head's inbox).
+    let attempt_terminal = recovery
+        .action_attempts
+        .iter()
+        .flat_map(|attempt| {
+            attempt
+                .record
+                .members
+                .iter()
+                .filter_map(move |member| match &member.arm {
+                    crate::echo_operation::AttemptArmV1::Terminal { ticket_digest, .. } => Some((
+                        member.submission_id,
+                        (*ticket_digest, attempt.record.writer_head),
+                    )),
+                    _ => None,
+                })
+        })
+        .filter(|(submission_id, _)| {
+            attempts
+                .outcomes
+                .iter()
+                .any(|(validated, _, _)| validated == submission_id)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let terminal = |submission_id: &Hash| {
+        recovered_correlations.contains_key(submission_id)
+            || attempt_terminal.contains_key(submission_id)
+            || recovery
+                .echo_operation_action_outcomes
+                .iter()
+                .any(|(recorded, _, _)| recorded == submission_id)
+    };
+    let in_inbox = |head_key: &crate::WriterHeadKey, ingress_id: &Hash| {
+        runtime.heads().iter().any(|(key, head)| {
+            key == head_key
+                && head
+                    .inbox()
+                    .pending_ingress_ids()
+                    .any(|id| id == ingress_id)
+        })
+    };
+    let ticketed_ingress_held = runtime.ticketed_runtime_ingress_records().all(|ticketed| {
         let Some(submission) = recovered_submissions.get(&ticketed.submission_id) else {
-            return true;
+            return false;
         };
-        correlation.ticket_digest != ticketed.ticket_digest
-            || correlation.head_key != ticketed.head_key
-            || correlation.contract != ticketed.contract
-            || submission.submission.ingress_id != ticketed.ingress_id
-    }) {
+        if submission.submission.ingress_id != ticketed.ingress_id {
+            return false;
+        }
+        if let Some(correlation) = recovered_correlations.get(&ticketed.submission_id) {
+            return correlation.ticket_digest == ticketed.ticket_digest
+                && correlation.head_key == ticketed.head_key
+                && correlation.contract == ticketed.contract;
+        }
+        if let Some((ticket_digest, head_key)) = attempt_terminal.get(&ticketed.submission_id) {
+            return *ticket_digest == ticketed.ticket_digest
+                && *head_key == ticketed.head_key
+                && ticketed.contract.is_none();
+        }
+        submission.submission.head_key == ticketed.head_key
+            && in_inbox(&ticketed.head_key, &ticketed.ingress_id)
+    });
+    if !ticketed_ingress_held {
         return Err(TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
             gap: RuntimeWalActivationGap::TicketedIngress,
         });
     }
-
-    if runtime
-        .heads()
-        .iter()
-        .any(|(_, head)| !head.inbox().is_empty())
-    {
+    let accepted_by_ingress = recovered_submissions
+        .values()
+        .map(|record| {
+            (
+                (record.submission.head_key, record.submission.ingress_id),
+                record.submission.submission_id,
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let pending_held = runtime.heads().iter().all(|(head_key, head)| {
+        head.inbox().pending_ingress_ids().all(|ingress_id| {
+            accepted_by_ingress
+                .get(&(*head_key, *ingress_id))
+                .is_some_and(|submission_id| !terminal(submission_id))
+        })
+    });
+    if !pending_held {
         return Err(TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
             gap: RuntimeWalActivationGap::PendingIngress,
         });
@@ -7117,8 +7205,6 @@ fn bounded_read_arm_binds_invocation_v1(
 #[derive(Default)]
 struct RecoveredActionAttemptOutcomesV1 {
     outcomes: Vec<(Hash, Hash, EchoOperationActionOutcomeV1)>,
-    /// (submission, observation, pass global tick, member index).
-    observations: Vec<(Hash, crate::AmbyteObservationV1, u64, u64)>,
     next_sequence: u64,
 }
 
@@ -7141,6 +7227,7 @@ fn validate_recovered_action_attempts(
     recovered_provenance: &ProvenanceService,
     recovery: &TrustedRuntimeWalRecovery,
     engine_policy_id: u32,
+    observations: &mut ObservationStore,
 ) -> Result<RecoveredActionAttemptOutcomesV1, TrustedRuntimeWalError> {
     use crate::echo_operation::action_record as arm;
     let policy_id = engine_policy_id;
@@ -7359,12 +7446,12 @@ fn validate_recovered_action_attempts(
                     )
                     .map_err(|error| refuse(error.0))?
                     {
-                        published.observations.push((
+                        observations.insert_recovered(
                             member.submission_id,
                             observation,
                             record.pass_global_tick.as_u64(),
                             u64::from(index),
-                        ));
+                        );
                     }
                     EchoOperationActionOutcomeV1::BoundedRead(Box::new(
                         crate::EchoOperationBoundedReadResultV1::new(recorded.clone(), coordinate),
@@ -7760,6 +7847,30 @@ impl TrustedRuntimeWalRecovery {
         }
     }
 
+    /// Replays the attempt records against `owner`'s runtime into a bounded
+    /// recovery store with a ceiling of zero and returns the store's peak
+    /// retained observation bytes.
+    pub fn action_attempt_observation_peak_for_test(
+        &self,
+        owner: &TrustedRuntimeHost,
+    ) -> Result<usize, TrustedRuntimeWalError> {
+        let mut provenance = owner.provenance.clone();
+        restore_provenance_entries(&mut provenance, &self.provenance_entries).map_err(|_| {
+            TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
+                gap: RuntimeWalActivationGap::Provenance,
+            }
+        })?;
+        let mut store = ObservationStore::with_ceiling(0);
+        validate_recovered_action_attempts(
+            &owner.runtime,
+            &provenance,
+            self,
+            owner.engine.echo_operation_policy_id(),
+            &mut store,
+        )?;
+        Ok(usize::try_from(store.peak_retained_bytes()).unwrap_or(usize::MAX))
+    }
+
     /// Re-runs activation's attempt-record checks against `owner`'s runtime
     /// and the recovered provenance.
     pub fn validate_action_attempts_for_test(
@@ -7777,6 +7888,7 @@ impl TrustedRuntimeWalRecovery {
             &provenance,
             self,
             owner.engine.echo_operation_policy_id(),
+            &mut ObservationStore::default(),
         )
         .map(|_| ())
     }

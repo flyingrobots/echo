@@ -814,3 +814,85 @@ fn activation_accepts_a_pending_ticketed_action() {
         warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
     ));
 }
+
+/// Activates a WAL over `owner`'s runtime as it stands: the runtime keeps
+/// its tickets and inbox, and activation must find custody for each.
+#[cfg(feature = "host_test")]
+fn reactivate(owner: &mut TrustedRuntimeHost, wal_dir: &super::TempWalDir) {
+    drop(owner.detach_runtime_wal_for_test());
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("activation finds custody for every ticket and inbox envelope");
+}
+
+/// C016 N4 rule 2, pending custody on the real path: a durably accepted
+/// read whose pass was void (an injected infrastructure interruption) keeps
+/// its ticket and its inbox envelope; activation accepts them and the read
+/// settles on a later pass.
+#[cfg(feature = "host_test")]
+#[test]
+fn activation_accepts_a_void_read_with_its_ticket() {
+    let wal_dir = super::TempWalDir::new();
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    // Two reads in one unit: the injected interruption voids one, and the
+    // other commits, so the pass is durable (an unrecorded pass's global
+    // tick predates C016, N1 rule 6).
+    let reads = [b"alpha".as_slice(), b"omega".as_slice()].map(|expected| {
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head_key },
+            read_invocation(&owner, head_key, expected),
+        )
+        .expect("public invocation decoding accepts the read");
+        owner
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("the read is durably submitted")
+            .submission_id
+    });
+    owner.inject_bounded_read_void_for_test();
+    assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+    let pending = reads
+        .into_iter()
+        .filter(|read| owner.echo_operation_action_outcome_v1(read).is_none())
+        .collect::<Vec<_>>();
+    let [void] = pending[..] else {
+        panic!("exactly one read is void: {pending:?}");
+    };
+    assert_eq!(
+        owner.runtime().ticketed_runtime_ingress_count(),
+        2,
+        "the void read keeps its ticket beside the committed read's"
+    );
+    reactivate(&mut owner, &wal_dir);
+    owner.run_until_idle(8).expect("the head drains");
+    // Re-admitted after the commit moved its parent, it is decided stale.
+    assert!(
+        owner.echo_operation_action_outcome_v1(&void).is_some(),
+        "the re-admitted read settles"
+    );
+}
+
+/// C016 N4 rule 2, terminal-by-attempt custody: a failed read's ticket has
+/// no receipt correlation; its validated attempt record is its custody.
+#[cfg(feature = "host_test")]
+#[test]
+fn activation_accepts_an_attempt_terminal_ticket() {
+    let wal_dir = super::TempWalDir::new();
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    let read = assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+    assert_eq!(owner.runtime().ticketed_runtime_ingress_count(), 1);
+    let before = owner.echo_operation_action_outcome_v1(&read).cloned();
+    reactivate(&mut owner, &wal_dir);
+    assert_eq!(
+        owner.echo_operation_action_outcome_v1(&read).cloned(),
+        before
+    );
+}

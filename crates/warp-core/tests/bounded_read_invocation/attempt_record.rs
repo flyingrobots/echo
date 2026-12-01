@@ -411,3 +411,32 @@ fn custody_rejection_vectors() {
         refused(&owner, 0, tamper, expected);
     }
 }
+
+/// Attempt replay streams each re-derived observation into the bounded
+/// recovery store as it validates the record, so it never holds the
+/// observations of many failed reads at once. Measured as the recovery
+/// store's peak retained observation bytes during one replay under a
+/// ceiling of zero (before the change the replay instead collected every
+/// observation in a list: 8 for these 8 reads).
+#[test]
+fn attempt_replay_holds_no_observations_outside_the_store() {
+    let (mut owner, head_key) = hello_host();
+    for ordinal in 0..8_u8 {
+        let read = submit(&mut owner, head_key, |owner| {
+            reading_type(
+                owner,
+                head_key,
+                make_type_id(&format!("not-document-{ordinal}")).0,
+            )
+        });
+        tick_without_commit(&mut owner, head_key, &read);
+    }
+    owner.set_echo_operation_bounded_read_observation_cache_ceiling_v1(0);
+    let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    assert_eq!(
+        recovered
+            .action_attempt_observation_peak_for_test(&owner)
+            .expect("the attempts validate"),
+        0
+    );
+}

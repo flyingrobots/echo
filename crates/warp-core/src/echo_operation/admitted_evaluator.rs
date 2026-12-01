@@ -36,6 +36,31 @@ pub(crate) trait AdmittedEvaluator {
     ) -> Result<EvaluationVerdict, InfrastructureFault>;
 }
 
+/// The evaluation step of preparation: what it does with the program kind's
+/// evaluator once the installation, authority and basis checks pass.
+pub(crate) trait EvaluationCall {
+    fn call(
+        &mut self,
+        evaluator: &dyn AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &FrozenParent<'_>,
+    ) -> Result<EvaluationVerdict, InfrastructureFault>;
+}
+
+/// The production evaluation step: one call of `AdmittedEvaluator::evaluate`.
+pub(crate) struct ProductionCall;
+
+impl EvaluationCall for ProductionCall {
+    fn call(
+        &mut self,
+        evaluator: &dyn AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &FrozenParent<'_>,
+    ) -> Result<EvaluationVerdict, InfrastructureFault> {
+        evaluator.evaluate(admitted, parent)
+    }
+}
+
 /// The outcome of one evaluation, by the class of its cause (C007, Table 33).
 #[expect(
     clippy::large_enum_variant,

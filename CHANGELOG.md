@@ -7,6 +7,24 @@
 
 ### Added
 
+- The step meter of `compiler-produced-bounded-read/v1` (#1079; rulings C006
+  and C011). Both existing entry points that run the kind, the standalone
+  read evaluator `edict_read::evaluate` and the effect-frame read, now charge
+  no step per delivered byte at node-atom or graph read delivery, and no step
+  per compared byte at bytes equality when both operand forms are shown to
+  allocate their length (`Constant`, `Local`, a field of either, byte slice,
+  byte concatenation, identity); any other operand form keeps the charge.
+  The selection is data in the read core's meter, set for the read component
+  and restored afterwards, so `compiler-produced-bounded-pure/v1` and effect
+  programs keep the shared meter, including inside an effect frame after a
+  read. UTF-8 validation, byte counting, hashing, byte copy, edge-scan,
+  read-byte, read-count and allocation charges are unchanged. These are
+  operational step counts, not charges: no charge, receipt or observation
+  changes. The retained package's step count no longer depends on its
+  payload length (67 steps at 0 and at 64 bytes, from 67 and 195), and the
+  fixture manifest's step counters are regenerated from runs, with the fitted
+  `success_fit` removed. Completion of a maximum-size read is not
+  established: the operational requirement `R` is not yet derived.
 - Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
   `docs/architecture/one-admission-path.md`: a bounded-read package whose
   configuration declares `graphReads` must carry neither `semanticBound` nor
@@ -45,8 +63,7 @@
   meter, which #1079 implements. That meter must charge no step per byte at
   node-atom or graph read delivery; at bytes equality the per-byte charge is
   removed only for operand forms shown to allocate the operand's length and
-  retained otherwise. Today both entry points still use the shared meter and
-  take these charges. Documentation only; no code changes.
+  retained otherwise. Documentation only; no code changes.
 - Ruling C010 (#1076): the merge order and interim pins for the
   `semantic_bound` format replacement, as the section "Format transition: merge
   order and interim pins" of
@@ -446,32 +463,32 @@
   `if start <= end then end - start else 0` and
   `if start <= end && end <= len(bytes) then slice(bytes, start, end) else b""`
   are accepted by all three.
-  - The `else` arm, disjunctions, negations and the predicate itself gain
-    nothing, and branch facts do not cross into helper frames.
-  - Branch facts use the same comparison forms as other facts; see the
-    strict and reversed forms under Fixed (#1010).
-  - Each judgment reads them only when the operation is refused without them,
-    so programs accepted before keep their cost and depth.
-  - A shared corpus fixes the verdicts all three must reach. The checked
-    lowerer and verifier components are re-promoted.
+    - The `else` arm, disjunctions, negations and the predicate itself gain
+      nothing, and branch facts do not cross into helper frames.
+    - Branch facts use the same comparison forms as other facts; see the
+      strict and reversed forms under Fixed (#1010).
+    - Each judgment reads them only when the operation is refused without them,
+      so programs accepted before keep their cost and depth.
+    - A shared corpus fixes the verdicts all three must reach. The checked
+      lowerer and verifier components are re-promoted.
 
 - `warp-core`: authored effect programs are prepared with proven-range facts,
   so a runtime `slice`, `subtract`, byte lookup or list lookup verifies when
   the facts prove its range (#934). For example, under the input constraint
   `at <= len(text)` a program may compute `isUtf8(slice(text, 0, at))` or
   `len(text) - at`.
-  - Input constraints hold for the whole body.
-  - An unsigned `let` proven below its width carries that ceiling to later
-    additions.
-  - A dominating `term <= c`, `term == c` or `c == term` bounds an addition,
-    in effect bodies and, newly, in pure helpers' conjunct prefixes.
-  - A `require` still adds no fact, matching Edict's totality rule.
-  - A node, and each addition, is first judged without these facts, as
-    before; the facts and carried ceilings are read, and their encoding
-    charged to the proof budget, only when that judgment refuses. Unread
-    constraints and unneeded conjuncts therefore cost only their own size.
-  - Differences from the provider lowerer and verifier and from Edict are
-    tracked in #960.
+    - Input constraints hold for the whole body.
+    - An unsigned `let` proven below its width carries that ceiling to later
+      additions.
+    - A dominating `term <= c`, `term == c` or `c == term` bounds an addition,
+      in effect bodies and, newly, in pure helpers' conjunct prefixes.
+    - A `require` still adds no fact, matching Edict's totality rule.
+    - A node, and each addition, is first judged without these facts, as
+      before; the facts and carried ceilings are read, and their encoding
+      charged to the proof budget, only when that judgment refuses. Unread
+      constraints and unneeded conjuncts therefore cost only their own size.
+    - Differences from the provider lowerer and verifier and from Edict are
+      tracked in #960.
 
 - The provider judgments and runtime paths support bounded list length,
   checked access, capacity-preserving append and bound-summing concatenation
@@ -597,14 +614,14 @@
   thread that commits it instead of on a spawned thread (#932). One worker is
   the engine default, and the per-tick cap also gives one worker to any tick
   whose work fits one unit.
-  - Native rules must not rely on a fresh thread-local environment or a
-    spawned thread's default stack per tick, and must not reach back into
-    state the caller holds borrowed across `commit` (a thread-local
-    `RefCell` borrow now panics instead of seeing a fresh copy).
-  - The panic hook now names the committing thread instead of an unnamed
-    worker.
-  - Results, their order, and panic payloads are unchanged. Two or more
-    workers still each get a scoped thread.
+    - Native rules must not rely on a fresh thread-local environment or a
+      spawned thread's default stack per tick, and must not reach back into
+      state the caller holds borrowed across `commit` (a thread-local
+      `RefCell` borrow now panics instead of seeing a fresh copy).
+    - The panic hook now names the committing thread instead of an unnamed
+      worker.
+    - Results, their order, and panic payloads are unchanged. Two or more
+      workers still each get a scoped thread.
 
 - The trusted runtime host, WAL, recovery and receipt machinery build under
   `trusted_runtime` alone (flyingrobots/echo#1026, Decision 0). This moves the
@@ -653,7 +670,7 @@
   transaction stayed open with the failed attempt's reservations still
   held, so committing it again failed with
   `InternalCorruption("scheduler rejected rewrite but no blockers were
-  found")` whenever one of its rewrites conflicted only with them. Reusing
+found")` whenever one of its rewrites conflicted only with them. Reusing
   a transaction after a failed commit is unsupported, so it is now refused.
   A failed commit now also emits the scheduler's
   `TelemetrySink::on_summary` for its transaction, as a committed one does.

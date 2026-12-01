@@ -5425,6 +5425,113 @@ fn recorded_effect_frame_interprets_actual_atom_reads_and_retains_dependencies()
     assert_eq!(frame.evaluation_basis(), Some(basis));
 }
 
+/// Steps of the retained bounded-read package on an `n`-byte atom with an equal
+/// expected value, through `edict_read::evaluate` and through the effect-frame
+/// read; then the frame's steps after a following bounded-pure component whose
+/// bytes equality compares two equal `m`-byte values.
+fn bounded_read_steps_through_both_entry_paths(n: usize, m: usize) -> (u64, u64, u64) {
+    let payload = vec![b'a'; n];
+    let (host, head, nodes) = fixture_host_with_attachment(
+        1,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            make_type_id("operation-fixture-atom"),
+            Bytes::from(payload.clone()),
+        ))),
+    );
+    let node = nodes[0];
+    let basis = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("parent");
+    let frontier = host
+        .runtime()
+        .worldlines()
+        .get(&head.worldline_id)
+        .expect("frontier");
+    let aperture = [node];
+    let plain = warp_core::edict_read::ReadView::at(frontier, &aperture).expect("plain control");
+    let (package, pin) = recorded_read_package();
+    let input = recorded_read_input(node, &payload);
+    let control =
+        warp_core::edict_read::evaluate(&package, pin, &input, &plain, recorded_read_limits())
+            .expect("standalone control");
+    let mut frame = host
+        .effect_evaluation_frame_v1(
+            basis,
+            &[],
+            0,
+            EchoOperationBudgetV1::new(10000, 4096, 0),
+            effect_frame_limits(),
+        )
+        .expect("bound frame");
+    frame
+        .evaluate_read(&package, pin, &input, &aperture, recorded_read_limits())
+        .expect("interpreted read");
+    let read = frame.consumed().steps();
+    let pure = hex::decode(
+        include_str!("fixtures/edict-byte-equality/payload-executable-operation-package.cbor.hex")
+            .trim(),
+    )
+    .expect("bounded-pure package");
+    let pure_pin = hex::decode("4f850549859ef9eda931c10cd084415a7ecd4606c4e1d9a702660204d9e0d196")
+        .expect("pin")
+        .try_into()
+        .expect("digest");
+    let compared = vec![0xff; m];
+    let pure_input = encode_canonical_cbor_v1(&CanonicalValueV1::Map(vec![
+        (
+            CanonicalValueV1::Text("basisPayload".into()),
+            CanonicalValueV1::Bytes(compared.clone()),
+        ),
+        (
+            CanonicalValueV1::Text("observedPayload".into()),
+            CanonicalValueV1::Bytes(compared),
+        ),
+    ]))
+    .expect("pure input");
+    frame
+        .evaluate_pure(&pure, pure_pin, &pure_input)
+        .expect("bounded-pure component");
+    (control.steps, read, frame.consumed().steps())
+}
+
+/// Ruling C011: both existing entry points apply the bounded-read kind's
+/// meter, so neither charges a step per delivered or compared byte, and the
+/// frame keeps its relation to the standalone control (frame = standalone + 2).
+#[test]
+fn bounded_read_meter_same_through_both_entry_paths() {
+    let (standalone_empty, frame_empty, _) = bounded_read_steps_through_both_entry_paths(0, 0);
+    let (standalone_full, frame_full, _) = bounded_read_steps_through_both_entry_paths(64, 0);
+    assert_eq!(
+        standalone_full, standalone_empty,
+        "edict_read::evaluate: steps at n = 64 equal steps at n = 0"
+    );
+    assert_eq!(
+        frame_full, frame_empty,
+        "effect-frame read: steps at n = 64 equal steps at n = 0"
+    );
+    // Absolute anchor: the retained program's 67 steps under this kind's
+    // meter, derived from its charge sites (`edict_read/meter_tests.rs`,
+    // `SUCCESS_STEPS`); the type id here has the same 32-byte length.
+    assert_eq!(standalone_empty, 67);
+    assert_eq!(frame_empty, standalone_empty + 2);
+    assert_eq!(frame_full, standalone_full + 2);
+}
+
+/// After a successful read component the frame's selection is the shared meter
+/// again: a bounded-pure bytes equality in the next component charges one
+/// step per compared byte (`edict_byte_equality_tests` pins that charge).
+#[test]
+fn read_meter_selection_restored_after_success_in_an_effect_frame() {
+    let (_, read_short, after_short) = bounded_read_steps_through_both_entry_paths(5, 0);
+    let (_, read_long, after_long) = bounded_read_steps_through_both_entry_paths(5, 64);
+    assert_eq!(read_short, read_long, "the same read component");
+    assert_eq!(
+        (after_long - read_long) - (after_short - read_short),
+        64,
+        "the next component's equality of two 64-byte operands charges 64 steps"
+    );
+}
+
 #[test]
 fn recorded_effect_frame_retains_absence_and_stops_after_an_authored_obstruction() {
     let (host, head, root) = fixture_host();

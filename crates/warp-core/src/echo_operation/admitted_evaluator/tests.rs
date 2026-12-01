@@ -16,8 +16,49 @@ use super::super::fixed_characterization_tests::{
 };
 use super::super::{prepare_operation_through_v1, EchoOperationPreparationV1};
 
-/// Prepares `invocation` through the production preparation path, counting
-/// the evaluator calls it makes.
+/// Wraps the evaluator in a counter and hands it to the production
+/// evaluation step, so the count is of the evaluator calls `ProductionCall`
+/// makes.
+struct CountingProductionCall {
+    calls: std::cell::Cell<u32>,
+}
+
+struct CountingEvaluator<'a> {
+    inner: &'a dyn super::AdmittedEvaluator,
+    calls: &'a std::cell::Cell<u32>,
+}
+
+impl super::AdmittedEvaluator for CountingEvaluator<'_> {
+    fn evaluate(
+        &self,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &super::FrozenParent<'_>,
+    ) -> Result<super::EvaluationVerdict, super::InfrastructureFault> {
+        self.calls.set(self.calls.get() + 1);
+        self.inner.evaluate(admitted, parent)
+    }
+}
+
+impl super::EvaluationCall for CountingProductionCall {
+    fn call(
+        &mut self,
+        evaluator: &dyn super::AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &super::FrozenParent<'_>,
+    ) -> Result<super::EvaluationVerdict, super::InfrastructureFault> {
+        super::ProductionCall.call(
+            &CountingEvaluator {
+                inner: evaluator,
+                calls: &self.calls,
+            },
+            admitted,
+            parent,
+        )
+    }
+}
+
+/// Prepares `invocation` through the production preparation path and the
+/// production evaluation step, counting the evaluator calls it makes.
 fn prepare_counting(
     installed: &InstalledEchoOperation,
     invocation: &EchoOperationInvocation,
@@ -33,7 +74,9 @@ fn prepare_counting(
         authority.clone(),
     )
     .expect("fixture invocation admits");
-    let mut calls = 0;
+    let mut counting = CountingProductionCall {
+        calls: std::cell::Cell::new(0),
+    };
     let preparation = prepare_operation_through_v1(
         Some(installed),
         admitted,
@@ -42,18 +85,16 @@ fn prepare_counting(
         crate::POLICY_ID_NO_POLICY_V0,
         &authority,
         false,
-        &mut |evaluator, admitted, parent| {
-            calls += 1;
-            evaluator.evaluate(admitted, parent)
-        },
+        &mut counting,
     );
+    let calls = counting.calls.get();
     (preparation, calls)
 }
 
 /// Both fixed kinds are prepared by exactly one `AdmittedEvaluator::evaluate`
 /// call each (flyingrobots/echo#1043, first test). The call is observed
-/// through the evaluator-call parameter of the preparation path, not through
-/// any global.
+/// by wrapping the evaluator the production step `ProductionCall` is handed,
+/// not through any global.
 #[test]
 fn fixed_ops_dispatch_through_admitted_evaluator() {
     let cas = compare_and_set_installation();

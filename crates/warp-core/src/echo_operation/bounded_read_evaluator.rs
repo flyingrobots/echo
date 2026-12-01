@@ -27,6 +27,13 @@
 //! Not here: the capability check (C009) and the charge-above-bound check,
 //! which are their own tasks, and dispatch from preparation and commit
 //! (flyingrobots/echo#1047).
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "preparation dispatches the bounded-read kind in flyingrobots/echo#1047"
+    )
+)]
 
 use super::admitted_evaluator::{
     AdmittedEvaluator, CompletedEvaluation, EvaluationVerdict, FrozenParent, HostObstruction,

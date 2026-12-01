@@ -585,3 +585,6 @@ mod refusing_paths;
 
 #[path = "bounded_read_invocation/tick.rs"]
 mod tick;
+
+#[path = "bounded_read_invocation/size_characterization.rs"]
+mod size_characterization;

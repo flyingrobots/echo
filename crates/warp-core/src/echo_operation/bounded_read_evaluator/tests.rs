@@ -608,10 +608,10 @@ fn standalone_evaluator_agrees_on_output_and_steps() {
 }
 
 /// The derived requirement `R` and stop points, design Tables 31f to 31h,
-/// on flyingrobots/echo#1112 at `82ef9abd` (branch
-/// `feat/bounded-read-requirement`; not yet in this stack, so the literals
-/// are asserted here). They are operational counts, never the semantic
-/// charge.
+/// derived in flyingrobots/echo#1112. That derivation exposes no constants
+/// (`edict_read/requirement_tests.rs` reads the tables from the design), so
+/// the table's literals are asserted here. They are operational counts,
+/// never the semantic charge.
 const SUCCESS_STEPS: u64 = 67;
 const SUCCESS_ALLOCATION: u64 = 3_588;
 const GUARD_STEPS: u64 = 63;

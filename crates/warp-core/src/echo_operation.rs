@@ -622,10 +622,10 @@ pub enum EchoOperationProgram {
     },
     /// A compiler-produced bounded read, `compiler-produced-bounded-read/v1`,
     /// installed from the compiler's package bytes unchanged (ruling C006).
-    /// Its ten-field invocation decodes. Invocation admission refuses it as
-    /// `ExecutionUnavailable` once the preceding admission checks pass (an
-    /// excess budget is `BudgetExceeded`, and on the direct route a stale
-    /// basis is `BasisMismatch`, first): no evaluator of this kind exists.
+    /// Its ten-field invocation decodes, and every entry point then refuses
+    /// it in the order "Refusal order of a bounded-read invocation" in
+    /// `docs/architecture/one-admission-path.md` states: no admitted
+    /// evaluation of this kind exists.
     BoundedRead(Arc<EchoOperationBoundedReadProgramV1>),
 }
 
@@ -731,9 +731,9 @@ impl EchoOperationProgram {
 
     const fn minimum_budget(&self) -> EchoOperationBudgetV1 {
         match self {
-            // No invocation of a bounded read is decoded, so this minimum is
-            // never consulted for it; its requirement `R` (C006, "Internal
-            // limits") is not derived.
+            // Bounded read: a structural minimum that shared admission checks
+            // (decoding already requires steps >= 1, so it never refuses);
+            // its operational requirement `R` (C006) is not derived.
             Self::EdictEffect(_) | Self::BoundedRead(_) => EchoOperationBudgetV1::new(1, 0, 0),
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => {
                 EchoOperationBudgetV1::new(4, 64, 32)
@@ -4366,13 +4366,9 @@ pub(crate) fn admit_invocation_v1(
 /// Tick construction. That lets an Action which was durably accepted at an
 /// earlier basis reach the evaluator and receive a typed `BasisChanged`
 /// obstruction instead of failing the host admission loop.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the host names its admission use; tests call the public route"
-    )
-)]
+// The host names its admission use through `admit_action_invocation_for_v1`;
+// tests call this public-route wrapper.
+#[cfg(test)]
 pub(crate) fn admit_action_invocation_v1(
     installed: Option<&InstalledEchoOperation>,
     policy: EchoOperationInvocationAdmissionPolicy,
@@ -5938,6 +5934,10 @@ pub struct PreparedEchoOperationV1 {
     /// recorded reads. The receipt does not encode it yet: the observation,
     /// its digest and the charge are built from it by flyingrobots/echo#1054
     /// and flyingrobots/echo#1053.
+    #[allow(
+        dead_code,
+        reason = "flyingrobots/echo#1054 encodes it into the receipt"
+    )]
     bounded_read: Option<Box<bounded_read_evaluator::BoundedReadEvaluation>>,
     installed: InstalledEchoOperation,
     invocation: EchoOperationInvocation,
@@ -5963,13 +5963,7 @@ pub struct PreparedEchoOperationV1 {
 impl PreparedEchoOperationV1 {
     /// A committed bounded read's retained evaluation, from which
     /// flyingrobots/echo#1054 builds the observation and its digest.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "flyingrobots/echo#1054 encodes it into the receipt"
-        )
-    )]
+    #[cfg(test)]
     pub(crate) fn bounded_read_evaluation(
         &self,
     ) -> Option<&bounded_read_evaluator::BoundedReadEvaluation> {

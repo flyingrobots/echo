@@ -295,7 +295,7 @@ pub use echo_operation::{
     EchoOperationSemanticClosure, EchoOperationTerminalPostureV1, ExecutableOperationPackage,
     InstalledEchoOperation, InstalledEchoOperationIdV1, PreparedEchoOperationIdV1,
     PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1, MAX_READ_APERTURE_ENTRIES,
-    MAX_SUPPORTED_TARGET_PROFILES,
+    MAX_SUPPORTED_TARGET_PROFILES, MAX_TARIFF_IDENTIFIER_BYTES,
 };
 pub use edict_target_ir::{
     accept_edict_echo_target_ir, execute_accepted_edict_echo_target_ir, AcceptedEdictEchoTargetIr,

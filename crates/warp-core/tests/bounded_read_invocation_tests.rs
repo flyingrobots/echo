@@ -571,3 +571,6 @@ mod decoding;
 
 #[path = "bounded_read_invocation/refusing_paths.rs"]
 mod refusing_paths;
+
+#[path = "bounded_read_invocation/size_bounds.rs"]
+mod size_bounds;

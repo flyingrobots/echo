@@ -19,7 +19,10 @@
   bounded-read invocation is still not executable: every entry point refuses
   it, in the order C006's "Refusal order of a bounded-read invocation" in
   `docs/architecture/one-admission-path.md` states (the delegated budget is
-  checked against the installed, host-lowered budget). New public types
+  checked against the installed, host-lowered budget). Before the canonical
+  decoder copies anything, a head-only scan refuses an aperture declaring
+  more than 65,536 entries, an aperture identifier that is not 32 bytes, and
+  a tariff identifier over `MAX_TARIFF_IDENTIFIER_BYTES` (64, an Echo bound). New public types
   `EchoOperationSemanticBudgetV1` and `EchoOperationReadApertureV1`, and
   accessors on `EchoOperationInvocation` for the package id, coordinate,
   kind, semantic budget and aperture. Bytes, identities and errors of the

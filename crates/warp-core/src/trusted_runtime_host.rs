@@ -2468,7 +2468,16 @@ impl TrustedRuntimeHost {
             let action_admission_progressed =
                 self.echo_operation_action_scheduler_posture_v1() != action_posture_before;
             report.scheduler_passes += 1;
-            if steps.is_empty() && !action_admission_progressed {
+            // A pass admits one partition per head and defers the other
+            // (`HeadInbox::admit_partitioned`). A pass that made no step, for
+            // instance one whose Actions were all void and stay pending
+            // (C014 K3 step 6), is idle only if no head deferred work.
+            let partition_deferred = self.runtime.heads().iter().any(|(_, head)| {
+                head.inbox().defers_a_partition(
+                    crate::echo_operation::echo_operation_action_intent_kind_v1(),
+                )
+            });
+            if steps.is_empty() && !action_admission_progressed && !partition_deferred {
                 return Ok(report);
             }
             report.committed_steps += steps.len();

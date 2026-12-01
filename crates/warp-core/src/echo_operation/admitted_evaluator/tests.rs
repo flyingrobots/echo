@@ -626,3 +626,47 @@ fn portal_that_does_not_descend_is_invariant_class() {
         Verdict::Invariant(FixedOperationCause::MalformedDescent)
     );
 }
+
+const ECHO_OPERATION: &str = include_str!("../../echo_operation.rs");
+
+/// The production entry point `prepare_operation_v1` is exactly one call of
+/// `prepare_operation_through_v1` with `ProductionCall`, the body the
+/// dispatch witness runs. Its whole declaration and body are compared as a
+/// whitespace-normalized token sequence, so any change to the wrapper (a
+/// second preparation, a different evaluation step) fails here until this
+/// pin is deliberately updated.
+#[test]
+fn production_entry_point_is_the_witnessed_instantiation() {
+    let start = ECHO_OPERATION
+        .find("pub(crate) fn prepare_operation_v1(")
+        .expect("the entry point exists");
+    let end = ECHO_OPERATION[start..]
+        .find("\n}\n")
+        .expect("the entry point ends");
+    let normalized: Vec<&str> = ECHO_OPERATION[start..start + end + 2]
+        .split_whitespace()
+        .collect();
+    let expected: Vec<&str> = "pub(crate) fn prepare_operation_v1(
+        installed: Option<&InstalledEchoOperation>,
+        admitted: AdmittedEchoOperationInvocation,
+        current_basis: EchoOperationEvaluationBasisV1,
+        state: &WorldlineState,
+        policy_id: u32,
+        evaluation_authority: &EchoOperationEvaluationAuthorityV1,
+        origin_corroborated: bool,
+    ) -> EchoOperationPreparationV1 {
+        prepare_operation_through_v1(
+            installed,
+            admitted,
+            current_basis,
+            state,
+            policy_id,
+            evaluation_authority,
+            origin_corroborated,
+            &mut admitted_evaluator::ProductionCall,
+        )
+    }"
+    .split_whitespace()
+    .collect();
+    assert_eq!(normalized, expected);
+}

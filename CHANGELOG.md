@@ -16,13 +16,10 @@
   possibly empty). Any other field set, including `node_id`, `warp_id` or
   `replacement_bytes`, is refused, and an invocation of any other kind that
   carries `semantic_budget` or `read_aperture` stays malformed. A decoded
-  bounded-read invocation is still not executable: invocation admission
-  checks its delegated budget against the installed (host-lowered) budget,
-  and after the preceding admission checks pass (an excess budget is
-  `BudgetExceeded`; on the direct route a stale basis is `BasisMismatch`)
-  refuses it as `ExecutionUnavailable`, and
-  `EchoOperationInvocation::prepare` refuses it, as does the encoder when
-  an observation is attached. New public types
+  bounded-read invocation is still not executable: every entry point refuses
+  it, in the order C006's "Refusal order of a bounded-read invocation" in
+  `docs/architecture/one-admission-path.md` states (the delegated budget is
+  checked against the installed, host-lowered budget). New public types
   `EchoOperationSemanticBudgetV1` and `EchoOperationReadApertureV1`, and
   accessors on `EchoOperationInvocation` for the package id, coordinate,
   kind, semantic budget and aperture. Bytes, identities and errors of the

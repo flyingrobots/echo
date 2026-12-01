@@ -328,6 +328,10 @@ jobs:
             # reports the remaining frontier count in the job summary.
             - name: run the W9 witness and report its frontiers
               run: scripts/verify-ambyte-w9-conformance.sh
+            # Mutation evidence, not conformance (flyingrobots/echo#1085,
+            # option 3): a scratch copy, never the main build.
+            - name: W9 low-U mutation run (echo#1085 option 3)
+              run: scripts/ambyte-w9-low-u-mutation.sh
 
     edict-provider-host-v1:
         name: Edict provider host contract (Rust 1.96)

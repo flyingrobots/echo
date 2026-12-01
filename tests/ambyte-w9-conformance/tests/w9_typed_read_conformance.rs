@@ -54,10 +54,10 @@ use warp_core::{
     EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
     EchoOperationBoundedReadArmV1, EchoOperationBoundedReadCeilingsV1,
     EchoOperationBoundedReadHostPolicyV1, EchoOperationBudgetV1, EchoOperationInvocation,
-    EchoOperationInvocationAdmissionPolicy, EchoOperationProgram, EngineBuilder, GraphStore,
-    InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey, NodeRecord, PlaybackMode,
-    SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig, WorldlineId, WorldlineRuntime,
-    WorldlineState, WriterHead, WriterHeadKey,
+    EchoOperationInvocationAdmissionPolicy, EchoOperationProgram, EchoOperationViolationV1,
+    EngineBuilder, GraphStore, InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey,
+    NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig,
+    WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
 };
 
 // ---------------------------------------------------------------------------
@@ -188,20 +188,12 @@ struct Frontier {
 
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
-const FRONTIERS: &[Frontier] = &[
-    Frontier {
-        part: "capability_violation",
-        at: Step::EchoOutcome,
-        error: "Obstructed OperationUnavailable",
-        task: "echo#1087 (violation settlement, RefusedViolation)",
-    },
-    Frontier {
-        part: "low_u_violation",
-        at: Step::PackageBound,
-        error: "no public entry point: the mutation run of #1085 option 3 needs the violation settlement of echo#1087",
-        task: "echo#1085 option 3 (labelled mutation run), #1083",
-    },
-];
+const FRONTIERS: &[Frontier] = &[Frontier {
+    part: "capability_violation",
+    at: Step::EchoOutcome,
+    error: "Obstructed OperationUnavailable",
+    task: "echo#1087 (violation settlement, RefusedViolation)",
+}];
 
 /// Every part, by name.
 /// A part: its name and its function.
@@ -285,11 +277,6 @@ struct Input {
 }
 
 impl Input {
-    /// A read of `M` bytes at `B = U`.
-    fn full() -> Self {
-        Self::new(&vec![b'a'; usize::try_from(M).unwrap_or(0)])
-    }
-
     fn new(expected: &[u8]) -> Self {
         Self {
             expected: expected.to_vec(),
@@ -1228,7 +1215,7 @@ fn low_u_violation() -> Part {
     let t = oracle_translation()?;
     let ctx =
         AdmittedContext::with_bound_unchecked(read_grant(), versions(), Tariff::ambyte_v2(), U_LOW);
-    let inv = oracle_invocation(&t, &Input::full(), 0);
+    let inv = oracle_invocation(&t, &Input::new(b"hello"), 0);
     let obs = ambyte_oracle::evaluate(
         &t.plan,
         &inv,
@@ -1248,14 +1235,13 @@ fn low_u_violation() -> Part {
     assert!(obs.reads().is_empty(), "a violation has no reads");
     assert!(obs.proposal().is_empty(), "a violation has no proposal");
     let (_, _, calculated) = calculated_bound()?;
-    assert_eq!(
-        calculated.units, U,
-        "the ordinary run's calculation is the specified U"
-    );
+    if calculated.units != U {
+        return low_u_mutation_run(&stored, calculated.units);
+    }
     let refusal = echo_drive_package(
         package_with_bound(U_LOW),
         &stored,
-        &Input::full(),
+        &Input::new(b"hello"),
         &memory_wal(),
     );
     match refusal {
@@ -1266,10 +1252,45 @@ fn low_u_violation() -> Part {
             reached.outcome
         ),
     }
-    Err(missing(
-        Step::PackageBound,
-        "the mutation run of #1085 option 3 needs the violation settlement of echo#1087",
-    ))
+    Ok(())
+}
+
+/// The mutation run's half (#1085 option 3), reached only when the shared
+/// bound calculation is the mutated one: the package is rebuilt consistently
+/// from that calculation, and the real runtime detects the under-bound.
+fn low_u_mutation_run(stored: &Stored, calculated: u64) -> Part {
+    assert_eq!(
+        calculated, U_LOW,
+        "the mutated calculation drops exactly the guard's price"
+    );
+    let package = package_with_bound(calculated);
+    let input = Input {
+        budget: calculated,
+        ..Input::new(b"hello")
+    };
+    let reached = echo_drive_package(package, stored, &input, &memory_wal())?;
+    let EchoOperationActionOutcomeV1::Violated(result) = &reached.outcome else {
+        return Err(refused(Step::EchoOutcome)(&reached.outcome));
+    };
+    // The completed charge and the admitted (mutated) bound, equal to the
+    // oracle's for the same plan; violation digests are not compared (4.3).
+    assert_eq!(
+        result.violation(),
+        &EchoOperationViolationV1::ChargeExceedsBound {
+            charge: C_AT_M,
+            bound: U_LOW
+        },
+        "Echo's violation equals the oracle's"
+    );
+    assert!(
+        reached
+            .echo
+            .host
+            .echo_operation_bounded_read_observation_v1(&reached.submission)
+            .is_none(),
+        "a violation has no reads and no proposal"
+    );
+    Ok(())
 }
 
 /// A stale basis is refused before it is evaluated (narrower v0 form, owner

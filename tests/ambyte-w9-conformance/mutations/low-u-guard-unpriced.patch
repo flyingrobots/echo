@@ -1,0 +1,17 @@
+MUTATION, not conformance (flyingrobots/echo#1085, option 3).
+Removes the guard's price from the bound calculation that the compiler, the
+lowerer, the verifier and installation share, so U' = M + 7 while a run still
+charges M + 8. Applied only to a scratch copy by
+scripts/ambyte-w9-low-u-mutation.sh; never applied to the main build.
+
+--- a/crates/echo-edict-semantic-bound/src/lib.rs
++++ b/crates/echo-edict-semantic-bound/src/lib.rs
+@@ -260,7 +260,7 @@
+         },
+     ),
+     (ChargedEvent::Comparison, Price::Fixed(TARIFF_2_CMP)),
+-    (ChargedEvent::Guard, Price::Fixed(TARIFF_2_REQUIRE)),
++    (ChargedEvent::Guard, Price::Fixed(0)),
+ ];
+ 
+ /// The events of a domain program, in the order D6 fixes.

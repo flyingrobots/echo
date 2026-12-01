@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+# Ambyte witness W9 (flyingrobots/echo#1056): one compiler-produced typed
+# read through the reference oracle and through Echo's production tick.
+# Outside Echo's workspace so that Echo never depends on the compiler
+# repository, and outside the Determinism Guard's paths so that the reopen
+# test may use a filesystem WAL.
+
+[package]
+name = "echo-ambyte-w9-conformance"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.96.0"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+# The oracle pin: a merged commit of the compiler repository's
+# `design/ambyte-language` branch (ruling C010's pin rule, as amended): the
+# merge of flyingrobots/amblicit#402, whose translator reads the eleven-field
+# package and reports its claimed bound beside its own. Never an unmerged
+# branch.
+ambyte-oracle = { git = "https://github.com/flyingrobots/amblicit", rev = "49da8e3b40abb4ea06a9d3dd43f008c1c339a7d4" }
+echo-edict-canonical = { path = "../../crates/echo-edict-canonical" }
+echo-edict-semantic-bound = { path = "../../crates/echo-edict-semantic-bound" }
+echo-edict-provider-lowerer = { path = "../../crates/echo-edict-provider-lowerer" }
+echo-edict-provider-verifier = { path = "../../crates/echo-edict-provider-verifier" }
+warp-core = { path = "../../crates/warp-core", features = ["trusted_runtime"] }
+blake3 = "1.0"
+sha2 = "0.10"
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+too_many_lines = "allow"
+multiple_crate_versions = "allow"

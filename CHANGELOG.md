@@ -7,6 +7,18 @@
 
 ### Added
 
+- The Ambyte witness W9 package (#1056), `tests/ambyte-w9-conformance`,
+  outside the workspace, with its CI job `ambyte-w9-conformance`
+  (`scripts/verify-ambyte-w9-conformance.sh`). It gives the retained
+  compiler-produced bounded-read package, one invocation and one stored state
+  to the Ambyte reference oracle (pinned at a merged commit of the compiler's
+  design branch, through its own package translator) and to Echo's public
+  trusted-host path (`tick_once`), and asserts the final W9 behaviour. Parts
+  that cannot finish yet stop at a recorded frontier with the exact current
+  error; the job fails if a part stops anywhere else or moves past its
+  frontier, and reports the remaining frontier count. The top-level test
+  `w9_typed_read_conformance` fails until no frontier remains. It replaces
+  the earlier in-workspace harness. Test only; no runtime change.
 - The O10 abort of a settlement unit (#1087, ruling C016 N3 and Table 67).
   A unit that holds a bounded read and a violator makes no commit: the parent
   and the frontier stay, and the unit is one `ActionAttemptRecorded`

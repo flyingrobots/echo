@@ -128,6 +128,19 @@ fn bounded_read_meter_keeps_non_byte_charges() {
             shared_allocated, bounded_allocated,
             "n = {n}: allocation is unchanged"
         );
+        // Absolute anchors, so a charge lost from both meters alike is caught:
+        // 67 steps under this kind's meter (the charge-site derivation above
+        // `SUCCESS_STEPS`), and allocation 3588 + 8n: 11 cells of 64 bytes, 96
+        // id bytes, 33 key bytes and n expected bytes per recursive input
+        // charge, four such charges, delivery and the left Local giving
+        // 3460 + 6n, plus 128 + 2n for the two result charges.
+        let width = u64::try_from(n).unwrap();
+        assert_eq!(bounded, SUCCESS_STEPS, "n = {n}: absolute steps");
+        assert_eq!(
+            bounded_allocated,
+            3588 + 8 * width,
+            "n = {n}: absolute allocation"
+        );
     }
 }
 

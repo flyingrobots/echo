@@ -526,6 +526,39 @@ fn graph_read_meter_charges_no_step_per_delivered_byte() {
     );
 }
 
+/// The scan step charge survives the bounded-read meter: a control in which
+/// only the number of inspected edges changes. One extra `decoy` edge from
+/// `lower`, which no guide follows, is inspected once by each of the two
+/// typed scans of `lower` (3 edges instead of 2, scanned per type), so scans
+/// go from 14 to 16 and `edict_read/view.rs` charges one step per inspected
+/// edge: exactly 2 more steps. Output, reads and read bytes are unchanged.
+#[test]
+fn graph_read_meter_keeps_the_step_charge_per_inspected_edge() {
+    let closure = |decoy: bool| {
+        let (frontier, root) = tree(|store| {
+            if decoy {
+                link(store, "lower", "decoy", "l2");
+            }
+        });
+        run(
+            &frontier,
+            root,
+            &closure_build(7, 6, 5),
+            closure_request(root, boundary_guide(), 7, 2),
+            16,
+            limits(),
+        )
+        .unwrap()
+    };
+    let (plain, extra) = (closure(false), closure(true));
+    assert_eq!((plain.edge_scans, extra.edge_scans), (14, 16));
+    assert_eq!(extra.steps - plain.steps, 2, "one step per inspected edge");
+    assert_eq!(
+        (extra.output, extra.reads, extra.read_bytes),
+        (plain.output, plain.reads, plain.read_bytes)
+    );
+}
+
 #[test]
 fn an_empty_selection_still_pays_for_what_it_inspected() {
     let (frontier, root) = tree(|_| {});

@@ -335,6 +335,7 @@ fn every_bytes_producing_form_has_one_executed_row() {
 #[test]
 fn bytes_equality_of_equal_operands_charges_no_step_per_byte() {
     let mut wrong = Vec::new();
+    let mut bounded_steps = BTreeMap::new();
     for length in LENGTHS {
         for index in 0..BYTES_FORMS.len() {
             let row = || cases(length).swap_remove(index);
@@ -365,6 +366,26 @@ fn bytes_equality_of_equal_operands_charges_no_step_per_byte() {
                     ));
                 }
                 assert_eq!(shared.1, bounded.1, "{name}: allocation is the same");
+                bounded_steps.insert((index, side, length), bounded.0);
+            }
+        }
+    }
+    // Discriminating control for retained forms, which a charge lost from both
+    // meters alike would pass above: under this kind's meter, a retained form's
+    // steps grow by exactly the compared-length delta, because equality is its
+    // only per-byte step site (no retained row copies or scans bytes).
+    let delta = u64::try_from(LENGTHS[1] - LENGTHS[0]).unwrap();
+    for (index, name) in BYTES_FORMS.iter().enumerate() {
+        if class(&cases(LENGTHS[0]).swap_remove(index).0).1 != Class::Retained {
+            continue;
+        }
+        for side in ["left", "right"] {
+            let grown = bounded_steps[&(index, side, LENGTHS[1])]
+                - bounded_steps[&(index, side, LENGTHS[0])];
+            if grown != delta {
+                wrong.push(format!(
+                    "{name} on the {side}: bounded-read steps grew by {grown}, expected {delta}"
+                ));
             }
         }
     }
@@ -397,6 +418,32 @@ fn identity_operand_is_thirty_two_bytes() {
             "{digest:?}"
         );
     }
+}
+
+/// Absolute allocation of one Identity operand over local `a` of 3 bytes,
+/// derived from the charge sites: the 32-byte type constant is copied
+/// (`Meter::charge`: one 64-byte cell plus 32 bytes = 96), the Local is copied
+/// (64 + 3 = 67), validation allocates nothing, and the digest result goes
+/// through `copy_bytes` (`charge_bytes`: 64 + 32 = 96). Total 259; one byte
+/// less is refused.
+#[test]
+fn identity_operand_allocates_its_thirty_two_byte_result() {
+    let locals = BTreeMap::from([("a", Value::Bytes(vec![b'a'; 3]))]);
+    let form = partner(&Expr::Identity(
+        IdentityIntrinsic::AttachmentValueDigest,
+        Vec::new(),
+    ));
+    let run = |max_allocated_bytes| {
+        let mut meter = Meter::new(EvaluationLimits {
+            max_allocated_bytes,
+            ..limits()
+        });
+        let outcome =
+            meter.with_bounded_read(|meter| expression(&form, &locals, &BTreeMap::new(), meter, 0));
+        (outcome.map(|_| ()), meter.usage().1)
+    };
+    assert_eq!(run(259), (Ok(()), 259));
+    assert_eq!(run(258).0, Err(EvaluationError::AllocationBudgetExceeded));
 }
 
 /// The guard the waiver rests on: an accepted operand's evaluation allocates

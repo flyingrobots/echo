@@ -5365,6 +5365,10 @@ fn bounded_read_meter_same_through_both_entry_paths() {
         frame_full, frame_empty,
         "effect-frame read: steps at n = 64 equal steps at n = 0"
     );
+    // Absolute anchor: the retained program's 67 steps under this kind's
+    // meter, derived from its charge sites (`edict_read/meter_tests.rs`,
+    // `SUCCESS_STEPS`); the type id here has the same 32-byte length.
+    assert_eq!(standalone_empty, 67);
     assert_eq!(frame_empty, standalone_empty + 2);
     assert_eq!(frame_full, standalone_full + 2);
 }

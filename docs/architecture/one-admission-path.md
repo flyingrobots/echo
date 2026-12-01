@@ -2914,10 +2914,10 @@ Required behaviour: in a completed Tick whose unit passes steps 5 and 6 and whos
 3. C007's mixed-kinds paragraph (bounded-read reservations return to the open question).
 4. C007's `ReadOutsideAperture` entry ("A `BoundedRead` reserves no D3 keys, so it holds none").
 5. K3's opening ("selection without reservation").
-6. K3 step 3: a bounded read is deferred when its aperture overlaps a held reservation; a selected read keeps its reservation for the rest of the Tick, also after an aperture stop or a void evaluation; a deferred read acquires none.
+6. K3 step 3: a bounded read is deferred when its aperture overlaps a held reservation; a selected read keeps its reservation for the rest of the Tick, also after an aperture stop or a void evaluation; a deferred read acquires none. Steps 5 and 6 then each gain a branch for the key-deferred read: it stays pending without an observation, whether a peer violates or settlement proceeds, as the specification's Table 8 preserves key deferral.
 7. K3's closing sentence, which makes no claim that the stale check precedes contention: with reservations, it can be shown with two overlapping reads.
 8. The K6 heading, the K6 rule, its required behaviour, the "Under this rule" column of the table, which takes the alternative's outcomes, and the "To revisit" paragraph, whose question of whether the declarations should become D3 keys is then answered.
-9. The decisions record's K3 and K6 bullets.
+9. The decisions record's K3 and K6 bullets, the K3 bullet's summary of steps 5 and 6 included.
 10. In the specification companion that replaces P7: its normative summary in Table 1b, its selection rule in P7 (atom-read declarations are not reserved under D3), and its evidence row for P7 in Table 10 (two reads of one atom both committing as the witness of no reservation).
 11. The `CHANGELOG.md` entry for this ruling ("the declarations reserve nothing under D3").
 

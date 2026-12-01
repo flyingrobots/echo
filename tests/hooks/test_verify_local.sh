@@ -1642,6 +1642,17 @@ for changed in crates/warp-core/src/echo_operation.rs crates/warp-core/src/echo_
   fi
 done
 
+# W9 conformance harness: the public-path sources and the retained package select it.
+for changed in crates/warp-core/src/echo_operation.rs crates/warp-core/src/trusted_runtime_host.rs crates/warp-core/src/engine_impl.rs crates/warp-core/tests/fixtures/ambyte-node-atom-read/MANIFEST.json crates/warp-core/tests/w9_typed_read_conformance.rs; do
+  w9_output="$(VERIFY_LOCAL_FULL_TESTS=1 run_fake_verify full "$changed")"
+  if printf '%s\n' "$w9_output" | grep -q -- 'test -p warp-core --features trusted_runtime --test w9_typed_read_conformance'; then
+    pass "full verification selects the W9 conformance harness for $changed"
+  else
+    fail "full verification should select the W9 conformance harness for $changed"
+    printf '%s\n' "$w9_output"
+  fi
+done
+
 engine_output="$(VERIFY_LOCAL_FULL_TESTS=1 run_fake_verify full crates/warp-core/src/engine_impl.rs)"
 if printf '%s\n' "$engine_output" | grep -q -- '--test inbox'; then
   pass "engine changes still select the inbox tests"

@@ -7,6 +7,14 @@
 
 ### Added
 
+- An early integration harness for Ambyte witness W9 (#1056),
+  `crates/warp-core/tests/w9_typed_read_conformance.rs`. It drives the
+  retained bounded-read package through the public host path and states the
+  final assertions of every W9 case, each ignored with the issue that blocks
+  it. One test runs: it asserts that every case stops today at the Action
+  envelope, where the invocation decoder refuses the
+  `compiler-produced-bounded-read/v1` kind as `InvalidStructure` (#1074 owns
+  the next step). Test only; no runtime change.
 - Ruling C011 (#1094), a clarification of C006 rule 1 in
   `docs/architecture/one-admission-path.md`: it requires every entry point
   that runs a `compiler-produced-bounded-read/v1` program, the standalone

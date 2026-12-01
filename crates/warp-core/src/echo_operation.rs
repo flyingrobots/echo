@@ -626,10 +626,10 @@ pub enum EchoOperationProgram {
     },
     /// A compiler-produced bounded read, `compiler-produced-bounded-read/v1`,
     /// installed from the compiler's package bytes unchanged (ruling C006).
-    /// Its ten-field invocation decodes. Invocation admission refuses it as
-    /// `ExecutionUnavailable` once the preceding admission checks pass (an
-    /// excess budget is `BudgetExceeded`, and on the direct route a stale
-    /// basis is `BasisMismatch`, first): no evaluator of this kind exists.
+    /// Its ten-field invocation decodes, and every entry point then refuses
+    /// it in the order "Refusal order of a bounded-read invocation" in
+    /// `docs/architecture/one-admission-path.md` states: no admitted
+    /// evaluation of this kind exists.
     BoundedRead(Arc<EchoOperationBoundedReadProgramV1>),
 }
 
@@ -735,9 +735,9 @@ impl EchoOperationProgram {
 
     const fn minimum_budget(&self) -> EchoOperationBudgetV1 {
         match self {
-            // No invocation of a bounded read is decoded, so this minimum is
-            // never consulted for it; its requirement `R` (C006, "Internal
-            // limits") is not derived.
+            // Bounded read: a structural minimum that shared admission checks
+            // (decoding already requires steps >= 1, so it never refuses);
+            // its operational requirement `R` (C006) is not derived.
             Self::EdictEffect(_) | Self::BoundedRead(_) => EchoOperationBudgetV1::new(1, 0, 0),
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => {
                 EchoOperationBudgetV1::new(4, 64, 32)

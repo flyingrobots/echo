@@ -18,13 +18,14 @@ use echo_edict_canonical::{
 };
 use warp_core::{
     echo_operation_action_envelope_v1, make_head_id, make_node_id, make_type_id, make_warp_id,
-    EchoOperationAdmissionPolicy, EchoOperationArtifactErrorKindV1,
-    EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
-    EchoOperationBudgetV1, EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
-    EchoOperationInvocationAdmissionPolicy, EffectPackageHost, EngineBuilder,
-    ExecutableOperationPackage, GraphStore, InboxPolicy, IngressTarget, NodeId, NodeKey,
-    NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost, WarpId, WorldlineId,
-    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey, MAX_READ_APERTURE_ENTRIES,
+    EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
+    EchoOperationArtifactErrorKindV1, EchoOperationBoundedReadCeilingsV1,
+    EchoOperationBoundedReadHostPolicyV1, EchoOperationBudgetV1, EchoOperationInvocation,
+    EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
+    EffectPackageHost, EngineBuilder, ExecutableOperationPackage, GraphStore, InboxPolicy,
+    IngressTarget, NodeId, NodeKey, NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost,
+    WarpId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
+    MAX_READ_APERTURE_ENTRIES,
 };
 
 const PACKAGE_HEX: &str =
@@ -165,6 +166,20 @@ fn invocation_policy() -> EchoOperationInvocationAdmissionPolicy {
 /// A runtime-owner host with one writer head and the retained package
 /// installed under host ceilings `host`.
 fn runtime_host(host: EchoOperationBoundedReadCeilingsV1) -> (TrustedRuntimeHost, WriterHeadKey) {
+    runtime_host_with(host, Wal::Off)
+}
+
+/// Whether the runtime-owner host keeps an in-memory WAL, which observed
+/// requests need.
+enum Wal {
+    Off,
+    InMemory,
+}
+
+fn runtime_host_with(
+    host: EchoOperationBoundedReadCeilingsV1,
+    wal: Wal,
+) -> (TrustedRuntimeHost, WriterHeadKey) {
     let warp_id = make_warp_id("bounded-read-invocation");
     let root_id = make_node_id("bounded-read-invocation-root");
     let mut store = GraphStore::new(warp_id);
@@ -208,6 +223,11 @@ fn runtime_host(host: EchoOperationBoundedReadCeilingsV1) -> (TrustedRuntimeHost
         .workers(1)
         .build();
     let mut owner = TrustedRuntimeHost::new(runtime, engine).expect("the host initializes");
+    if matches!(wal, Wal::InMemory) {
+        owner
+            .enable_in_memory_runtime_wal()
+            .expect("the in-memory WAL opens");
+    }
     let admitted = owner
         .admit_echo_operation_package(&package_policy(host), fixture_bytes())
         .expect("the retained package is admitted");
@@ -716,7 +736,13 @@ fn other_kind_with(bytes: Vec<u8>, key: &str) -> Vec<u8> {
         .unwrap()
         .1;
     insert(&mut value, text(key), field);
-    encode_canonical_cbor_v1(&value).unwrap()
+    let edited = encode_canonical_cbor_v1(&value).unwrap();
+    assert_ne!(
+        hex(&edited),
+        hex(&bytes),
+        "the row changes its own baseline"
+    );
+    edited
 }
 
 malformed! {
@@ -736,20 +762,162 @@ malformed! {
 #[test]
 fn mutated_golden_never_panics() {
     let golden = golden();
-    let mut refused = 0_usize;
     for length in 0..golden.len() {
-        refused +=
-            usize::from(EchoOperationInvocation::from_canonical_bytes(&golden[..length]).is_err());
+        assert!(
+            EchoOperationInvocation::from_canonical_bytes(&golden[..length]).is_err(),
+            "truncation to {length} bytes is refused"
+        );
     }
     for offset in 0..golden.len() {
         for mask in [0x01_u8, 0x80, 0xff] {
             let mut bytes = golden.clone();
             bytes[offset] ^= mask;
-            refused += usize::from(EchoOperationInvocation::from_canonical_bytes(&bytes).is_err());
+            // Decodes to a value or a typed refusal; neither panics.
+            let _ = EchoOperationInvocation::from_canonical_bytes(&bytes);
         }
     }
-    assert!(
-        refused >= golden.len(),
-        "every truncation is refused; {refused} refusals"
+}
+
+// ---------------------------------------------------------------------------
+// Review of #1104: observation wrappers, the direct route, round trips.
+// ---------------------------------------------------------------------------
+
+/// The node the runtime-owner fixture's root store holds.
+fn fixture_root() -> NodeKey {
+    NodeKey {
+        warp_id: make_warp_id("bounded-read-invocation"),
+        local_id: make_node_id("bounded-read-invocation-root"),
+    }
+}
+
+/// A WAL-backed host with one retained observation under `attempt-1`.
+fn observed_host() -> (TrustedRuntimeHost, warp_core::EchoOperationObservationV1) {
+    let (mut owner, head_key) = runtime_host_with(OPEN_HOST, Wal::InMemory);
+    let observation = owner
+        .retain_echo_operation_observation_v1("attempt-1", head_key, &[fixture_root()])
+        .expect("the observation is retained");
+    (owner, observation)
+}
+
+/// The decoder refuses an observation wrapper around an anchorless
+/// invocation, so the encoder must refuse to emit one.
+#[test]
+fn observed_bounded_read_invocation_does_not_encode() {
+    let (_, observation) = observed_host();
+    let observed = EchoOperationInvocation::from_canonical_bytes(&golden())
+        .unwrap()
+        .with_observation(observation);
+    let error = observed
+        .to_canonical_bytes()
+        .expect_err("no wrapper is emitted");
+    assert_eq!(
+        error.kind(),
+        EchoOperationArtifactErrorKindV1::InvalidStructure
+    );
+}
+
+/// Request binding refuses before it retains anything, so a retry under the
+/// same request identity is refused again rather than returning stored bytes.
+#[test]
+fn bounded_read_request_binding_is_refused() {
+    let (mut owner, _) = observed_host();
+    let invocation = EchoOperationInvocation::from_canonical_bytes(&golden()).unwrap();
+    for _ in 0..2 {
+        owner
+            .bind_echo_operation_request_v1("request-1", "attempt-1", invocation.clone())
+            .expect_err("a bounded-read request is not bound");
+    }
+}
+
+/// Every bounded-read value a caller can construct comes from decoding,
+/// optionally followed by `with_observation`. Each decoded value re-encodes
+/// to its bytes and decodes to itself; with an observation, encoding refuses.
+#[test]
+fn every_constructible_bounded_read_value_round_trips_or_refuses() {
+    let (_, observation) = observed_host();
+    let well_formed = [
+        golden(),
+        with_budget(|b| set(b, "units", Value::Integer(0))),
+        with_budget(|b| set(b, "units", Value::Integer(u64::MAX.into()))),
+        with_aperture(vec![]),
+        with_aperture(vec![aperture_entry([0x31; 32], [0x41; 32])]),
+        with_steps(100),
+    ];
+    for bytes in well_formed {
+        let decoded = EchoOperationInvocation::from_canonical_bytes(&bytes).unwrap();
+        let encoded = decoded.to_canonical_bytes().unwrap();
+        assert_eq!(hex(&encoded), hex(&bytes), "encode(decode(x)) == x");
+        assert_eq!(
+            EchoOperationInvocation::from_canonical_bytes(&encoded).unwrap(),
+            decoded
+        );
+        assert!(decoded
+            .with_observation(observation.clone())
+            .to_canonical_bytes()
+            .is_err());
+    }
+}
+
+/// The golden rebound to the host's real current writer basis, with the
+/// installed package's application-basis schema.
+fn current_basis_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> Vec<u8> {
+    let basis = owner
+        .echo_operation_evaluation_basis_v1(
+            head_key,
+            EchoOperationApplicationBasisV1::new(
+                profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1"),
+                [0x22; 32],
+            ),
+        )
+        .expect("Echo resolves the current basis");
+    let tick = basis
+        .commit_global_tick()
+        .map_or(Value::Null, |tick| Value::Integer(tick.as_u64().into()));
+    let hash = |bytes: [u8; 32]| Value::Bytes(bytes.to_vec());
+    mutated(|value| {
+        set(
+            value,
+            "evaluation_basis",
+            Value::Map(vec![
+                (
+                    text("application_basis_schema_identity"),
+                    hash(basis.application_basis().schema_identity()),
+                ),
+                (
+                    text("application_basis_value_identity"),
+                    hash(basis.application_basis().value_identity()),
+                ),
+                (text("commit_global_tick"), tick),
+                (text("commit_id"), hash(basis.commit_id())),
+                (
+                    text("head_id"),
+                    hash(*basis.writer_head().head_id.as_bytes()),
+                ),
+                (text("state_root"), hash(basis.state_root())),
+                (
+                    text("worldline_id"),
+                    hash(*basis.writer_head().worldline_id.as_bytes()),
+                ),
+                (
+                    text("worldline_tick"),
+                    Value::Integer(basis.worldline_tick().as_u64().into()),
+                ),
+            ]),
+        );
+    })
+}
+
+/// The public direct route: every earlier check passes on a real basis,
+/// and the bounded-read refusal of `current_application_basis` answers.
+#[test]
+fn direct_route_refuses_a_well_formed_invocation_as_execution_unavailable() {
+    let (owner, head_key) = runtime_host(OPEN_HOST);
+    let bytes = current_basis_invocation(&owner, head_key);
+    let error = owner
+        .admit_echo_operation_invocation(&invocation_policy(), &bytes)
+        .expect_err("no bounded-read invocation is admitted");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable
     );
 }

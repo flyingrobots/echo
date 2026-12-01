@@ -8353,3 +8353,50 @@ fn a_witnessed_empty_bucket_is_refused_at_a_basis_without_its_source() {
         Err(EffectReadImageError::BucketSizeMismatch)
     );
 }
+
+/// Change detection: the canonical bytes of one committed fixed-operation
+/// receipt. The expected length and SHA-256 were produced by this same test
+/// on the unchanged base commit `de5c1e80` (flyingrobots/echo#1074,
+/// acceptance "fixed-only golden receipts are byte-identical"), so a
+/// receipt-only change fails here.
+#[test]
+fn fixed_operation_action_receipt_bytes_match_the_base_commit() {
+    use sha2::{Digest as _, Sha256};
+    let (mut host, head_key, node) = fixture_host();
+    let installed = install_fixture_operation(&mut host);
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    let invocation = action_invocation(&host, &installed, head_key, node, b"before", b"after");
+    let submission_id = host
+        .app()
+        .submit_intent(
+            warp_core::echo_operation_action_envelope_v1(
+                IngressTarget::ExactHead { key: head_key },
+                invocation,
+            )
+            .expect("the invocation becomes an Action"),
+        )
+        .expect("the Action is submitted")
+        .submission_id;
+    host.tick_once().expect("the Action commits");
+    let Some(EchoOperationActionOutcomeV1::Committed(receipt)) =
+        host.echo_operation_action_outcome_v1(&submission_id)
+    else {
+        panic!("the fixed Action commits");
+    };
+    let bytes = receipt.to_canonical_bytes().expect("the receipt encodes");
+    let sha256 = Sha256::digest(&bytes)
+        .iter()
+        .fold(String::new(), |mut text, byte| {
+            use std::fmt::Write as _;
+            write!(text, "{byte:02x}").expect("writing to a String cannot fail");
+            text
+        });
+    assert_eq!(
+        (bytes.len(), sha256.as_str()),
+        (RECEIPT_LEN, RECEIPT_SHA256),
+        "receipt bytes differ from the base commit's"
+    );
+}
+
+const RECEIPT_LEN: usize = 2_470;
+const RECEIPT_SHA256: &str = "cf2911fa686efe2a176bc5cf63fd5a84ee7bbad39052cb368c5b080254ac4bb5";

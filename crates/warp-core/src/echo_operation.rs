@@ -3852,6 +3852,13 @@ impl EchoOperationInvocation {
             ));
         }
         if let Some(observation) = &self.observation {
+            if self.kind == EchoOperationInvocationKind::BoundedRead {
+                // The decoder refuses an observation wrapper around an
+                // anchorless invocation; never emit one it would refuse.
+                return Err(invalid_structure(
+                    "a bounded-read invocation carries no observation",
+                ));
+            }
             let mut inner = self.clone();
             inner.observation = None;
             return encode_canonical_cbor_v1(&map_value([

@@ -19,7 +19,8 @@
   bounded-read invocation is still not executable: invocation admission
   checks its delegated budget against the installed (host-lowered) budget and
   then refuses it as `ExecutionUnavailable`, and
-  `EchoOperationInvocation::prepare` refuses it. New public types
+  `EchoOperationInvocation::prepare` refuses it, as does the encoder when
+  an observation is attached. New public types
   `EchoOperationSemanticBudgetV1` and `EchoOperationReadApertureV1`, and
   accessors on `EchoOperationInvocation` for the package id, coordinate,
   kind, semantic budget and aperture. Bytes, identities and errors of the
@@ -51,7 +52,7 @@
   names it. The installed program keeps five ceilings, each the minimum of the
   host's and the package's, with the output ceiling also capped by the result
   projection. Installation alone decodes no invocation of the kind (#1074
-  adds that, below), and nothing new commits. After the pin hash and the
+  adds that, above), and nothing new commits. After the pin hash and the
   shared outer canonical decode, which every package kind incurs, the read
   arm checks `package_kind` and then its 16 MiB package-byte ceiling before
   its additional digesting, decoding and copies. The installed delegated budget is projected from the effective

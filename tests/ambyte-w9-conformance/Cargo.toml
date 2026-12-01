@@ -20,11 +20,11 @@ resolver = "2"
 
 [dependencies]
 # The oracle pin: a merged commit of the compiler repository's
-# `design/ambyte-language` branch (ruling C010's pin rule, as amended), the
-# merge of flyingrobots/amblicit#396 (rule P7 atom coverage). It moves, in its
-# own commit, to the merge of flyingrobots/amblicit#376; never to an unmerged
+# `design/ambyte-language` branch (ruling C010's pin rule, as amended): the
+# merge of flyingrobots/amblicit#402, whose translator reads the eleven-field
+# package and reports its claimed bound beside its own. Never an unmerged
 # branch.
-ambyte-oracle = { git = "https://github.com/flyingrobots/amblicit", rev = "431d4cea7886ad16d44fa1294a8cd727a991ced0" }
+ambyte-oracle = { git = "https://github.com/flyingrobots/amblicit", rev = "49da8e3b40abb4ea06a9d3dd43f008c1c339a7d4" }
 echo-edict-canonical = { path = "../../crates/echo-edict-canonical" }
 echo-edict-semantic-bound = { path = "../../crates/echo-edict-semantic-bound" }
 warp-core = { path = "../../crates/warp-core", features = ["trusted_runtime"] }

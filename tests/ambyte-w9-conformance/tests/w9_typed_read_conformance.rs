@@ -34,7 +34,7 @@ use ambyte_oracle::harness::{
 };
 use ambyte_oracle::ir::Value as OValue;
 use ambyte_oracle::observation::{FailureCode, Observation, Outcome, ReadDep, Violation};
-use ambyte_oracle::package::{package_digest, translate, Translation};
+use ambyte_oracle::package::{package_digest, translate, CarriedBound, Translation};
 use ambyte_oracle::ports::BasisId;
 use ambyte_oracle::profile::Profile;
 use ambyte_oracle::schedule::Standard;
@@ -50,9 +50,10 @@ use warp_core::{
     AtomPayload, AttachmentValue, EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy,
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBudgetV1, EchoOperationInvocation, EchoOperationInvocationAdmissionPolicy,
-    EngineBuilder, GraphStore, InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey,
-    NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig,
-    WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
+    EchoOperationProgram, EngineBuilder, GraphStore, InboxPolicy, IngressTarget,
+    InstalledEchoOperation, NodeKey, NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost,
+    TrustedRuntimeWalConfig, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
+    WriterHeadKey,
 };
 
 // ---------------------------------------------------------------------------
@@ -185,66 +186,63 @@ struct Frontier {
 /// recorded at Echo `origin/main` 11128f3a: decoding (#1104) and tick
 /// dispatch (#1194) exist, but admission refuses the kind until #1081.
 const ADMISSION_REFUSAL: &str = "ExecutionUnavailable";
-/// The oracle's translator at the pin refuses the eleven-field package: its
-/// exact field list has no `semantic_bound` (flyingrobots/amblicit#376).
-const ORACLE_PACKAGE_REFUSAL: &str = "Unsupported(\"package has fields [";
 
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
 const FRONTIERS: &[Frontier] = &[
     Frontier {
         part: "five_byte_success",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081 (public admission); then #1047's receipt with #1053, #1054",
     },
     Frontier {
         part: "empty_success",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1047's receipt with #1053, #1054",
     },
     Frontier {
         part: "missing_slot",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1065 (non-commit record), #1053, #1054",
     },
     Frontier {
         part: "wrong_type_atom",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1065, #1053, #1054",
     },
     Frontier {
         part: "wrong_type_non_atom",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1065, #1053, #1054",
     },
     Frontier {
         part: "too_large",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1065, #1053, #1054",
     },
     Frontier {
         part: "capability_violation",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; grant document #1135, capability check #1082, settlement #1087",
     },
     Frontier {
         part: "low_u_violation",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::PackageBound,
+        error: "no public entry point: installation recomputes U and refuses a package whose semantic_bound differs (C008), so a falsified U is reachable only by the labelled mutation run of #1085 option 3, which is not built",
+        task: "echo#1085 option 3 (labelled mutation run), #1083",
     },
     Frontier {
         part: "stale_basis_refused",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
+        at: Step::EchoAdmission,
+        error: ADMISSION_REFUSAL,
+        task: "echo#1081; then #1047 (stale refusal through the tick)",
     },
     Frontier {
         part: "admits_at_b_equal_u",
@@ -257,12 +255,6 @@ const FRONTIERS: &[Frontier] = &[
         at: Step::EchoAdmission,
         error: ADMISSION_REFUSAL,
         task: "echo#1055 (SemanticBudgetExceeded), #1081",
-    },
-    Frontier {
-        part: "u_agreement",
-        at: Step::OraclePackage,
-        error: ORACLE_PACKAGE_REFUSAL,
-        task: "flyingrobots/amblicit#376 (oracle reads semantic_bound); Echo side: see the echo_probe tests",
     },
     Frontier {
         part: "commit_and_reopen",
@@ -1120,7 +1112,7 @@ fn low_u_violation() -> Part {
     );
     Err(missing(
         Step::PackageBound,
-        "the retained package carries no semantic_bound, so no package with a falsified U can be built (echo#1052, #1055, #1085)",
+        "installation recomputes U and refuses a package whose semantic_bound differs (C008), so a falsified U is reachable only by the labelled mutation run of #1085 option 3, which is not built",
     ))
 }
 
@@ -1211,19 +1203,66 @@ fn u_agreement() -> Part {
     let (Some(package_bound), Some(compiler_bound)) = carried else {
         return Err(missing(
             Step::PackageBound,
-            "the retained package has no semantic_bound field and its intent no semanticBound (echo#1052; oracle reader amblicit#376)",
+            "the package has no semantic_bound field or its intent no semanticBound (echo#1052)",
         ));
     };
+    // Canonical key order (length first): `units`, then `tariff`.
     let want = record([
-        ("tariff", text(AMBYTE_TARIFF_2)),
         ("units", Cbor::Integer(U.into())),
+        ("tariff", text(AMBYTE_TARIFF_2)),
     ]);
-    assert_eq!(package_bound, want, "the package's semantic_bound");
-    assert_eq!(compiler_bound, want, "the compiler's semanticBound");
-    Err(missing(
-        Step::PackageBound,
-        "the lowerer and verifier report no U (echo#1052)",
-    ))
+    // The compiler's U: `semanticBound` in the target IR intent it emitted.
+    assert_eq!(
+        compiler_bound, want,
+        "U_compiler (the intent's semanticBound)"
+    );
+    // The lowerer's U: the package's top-level `semantic_bound`, which the
+    // lowerer writes only after recomputing it and comparing (C015, Table 51).
+    assert_eq!(
+        package_bound, want,
+        "U_lowerer (the package's semantic_bound)"
+    );
+    // The oracle reads both claims and computes its own U, independently.
+    let report = t
+        .bound_report(&Tariff::ambyte_v2())
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let tagged = CarriedBound {
+        units: U,
+        tariff: AMBYTE_TARIFF_2.to_owned(),
+    };
+    assert_eq!(
+        report.claimed.target_ir, tagged,
+        "the oracle reads U_compiler"
+    );
+    assert_eq!(report.claimed.package, tagged, "the oracle reads U_lowerer");
+    assert_eq!(report.computed, tagged, "U_oracle (computed)");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    // Echo's installed U: installation recomputes it with Echo's one
+    // calculation and refuses either field if it differs (Table 51).
+    let installed = echo_installed_bound()?;
+    assert_eq!(installed, U, "U_Echo (installed)");
+    Ok(())
+}
+
+/// The `U` Echo records for the installed package, through the public
+/// admission and installation path. Installation accepts only
+/// `ambyte-tariff/2`; `main` exposes no accessor for the recorded tariff.
+fn echo_installed_bound() -> Result<u64, Stop> {
+    let mut echo = echo_host(&Stored::Absent, &memory_wal());
+    let bytes = package();
+    let admitted = at(
+        Step::EchoPackageAdmission,
+        echo.host
+            .admit_echo_operation_package(&admission_policy(&bytes), bytes),
+    )?;
+    let installed = at(
+        Step::EchoInstallation,
+        echo.host.install_admitted_echo_operation_package(admitted),
+    )?;
+    match installed.program() {
+        EchoOperationProgram::BoundedRead(program) => Ok(program.semantic_bound()),
+        other => Err(refused(Step::EchoInstallation)(other)),
+    }
 }
 
 /// The five-byte read commits durably: a filesystem WAL, then a fresh host

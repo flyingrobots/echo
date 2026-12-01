@@ -134,7 +134,8 @@ The section [The bound `U`: computation and carriage](one-admission-path.md#the-
 
 - **U1:** The carriage of the bound, and each boundary's checks and refusals, are stated by ruling C015: rule 4 and Table 56e. _Amended on 2026-11-30 by ruling C015; the decision record quotes the earlier text._ A graph-read package carries neither field, and no party computes, recomputes or compares a bound for it. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._ It is a boundary check, not an independent calculator. Equal sums do not prove that the translation preserved the charged events (C5); W9 makes that connection.
 - **U2:** domain checks D1 to D8, including empty `inputConstraints` and the read before the requirement, then an event-by-event checked `u64` sum under spec L2 and `ambyte-tariff/2`. The subreasons are `Overflow`, `MissingPrice` and `UnsupportedConstruct`. `U` = 1,048,584 for the retained program.
-- **U3:** the value `{tariff, units: u64}`, written as `semanticBound` in the target IR intent and `semantic_bound` at the top of the package, replacing `U_reference` and the fixture; a graph-read package carries neither, and each consumer refuses either. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._ The carriage of the bound, and each boundary's checks and refusals, are stated by ruling C015: rule 4 and Table 56e. _Amended on 2026-11-30 by ruling C015; the decision record quotes the earlier text._ The oracle's reader must be updated before W9 runs on the replacement package; it never uses the supplied bound as calculation input.
+- **U3:** the value `{tariff, units: u64}` carried as `semanticBound` in the target IR intent and `semantic_bound` at the top of the package, for a configuration that does not declare `graphReads`, replacing `U_reference` and the fixture; a graph-read package carries neither, and each consumer refuses either. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](#owner-amendments-of-2026-11-30))._ The oracle's reader must be updated before W9 runs on the replacement package; it never uses the supplied bound as calculation input.
+- _Ruling C015 (2026-11-30) supersedes the part of the preceding entry that concerns a configuration that does not declare `graphReads`: the carriage of the bound for such a configuration, and each boundary's checks and refusals, are stated by C015 rule 4 and Table 56e. The part that concerns a configuration that declares `graphReads` is the owner's amendment A1 and is unchanged._
 - **U4:** a named refusal for each isolated mutation at each stage, with typed installation variants over closed enums.
 - **U5:** `U`, `B`, the five execution ceilings and `R` are distinct. `M` is a type bound, not a ceiling.
 - **U6:** the frozen provider refusal kinds are kept, with `echo.provider.semantic-bound-*` codes and distinct subjects.
@@ -334,6 +335,71 @@ The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-
 - **P9, P10:** `E` is the merge commit, on `design/ambyte-language`, of one compiler pull request carrying the domain-sensitive emission and a new contract pack (catalog `/v3` only, with the `semanticBound` arm); `effect-cost-catalog-v1` is frozen at the pack and manifest bytes at compiler `aa8c7cbf` (CDDL SHA-256 `ca33e999…53b8`, the bytes Echo's pull request #1029 pins), which `E` must restore; `66f28b74…` (`a21de8c2`, pinned only by the superseded Echo commit `d8ab48c2`), `d04403e7…` (`75f78f51`) and `d7745547…` (the #398 candidate `5066f21e`) are historical provenance. Echo adopts the pack published at `E`, #1029 and #1052 in one publication with one component promotion, #1052 reviewed stacked on #1029. If that publication stalls, a concrete alternative returns to the council. This part was decided after one blind round of counsel (codex), which approved P1 and P3 and enhanced P2 to option (c), one publication; option (c) is adopted as enhanced. It replaces the earlier rule that #1029 merges before #1052.
 
 Rejected: a declared exemption in the lowering configuration (a second hand-kept fact that every consumer would still have to check against the program); withdrawing the programs (removes supported behaviour and its tests); widening the domain first (pricing folds, lists and several reads is out of scope and would hold the format change).
+
+### Sentences introduced with the owner's amendment of 2026-11-30 (pull request #1103) that this ruling changes
+
+Each line below was written by the owner's amendment (`git blame` on `main` attributes it to `0d9d4558`). The delegated decision covers each because it states only what holds for a configuration that does not declare `graphReads`. Every line of that commit that states anything about a graph-read configuration, package or intent, or about A2's pin, is byte-identical to `main`.
+
+1. **Main text:**
+
+    > - whose embedded configuration does not declare `graphReads`, and that is without `semantic_bound` or has a malformed one: a missing, extra or mistyped key, an empty `tariff`, or `units` not major type 0;
+
+    **Now:** Removed from the list; replaced by the pointer in the lead-in sentence of "Decoding at installation"
+
+    **Why:** It concerns only a package whose configuration does not declare `graphReads`.
+
+2. **Main text:**
+
+    > - whose embedded configuration does not declare `graphReads`, and whose embedded target IR intent lacks `semanticBound` or has a malformed one;
+
+    **Now:** As above
+
+    **Why:** As above.
+
+3. **Main text:**
+
+    > `field` is a closed enum of `Embedded` (the target IR's `semanticBound`) and `Package` (the top-level `semantic_bound`). `reason` is a closed enum of `Overflow`, `MissingPrice` and `UnsupportedConstruct`. The stable code accessors of the artifact error must be extended deliberately, so that each variant and payload has its own code and no test depends on debug text. The accessors are `code()` (`echo_operation.rs:2488`) and `reason_code()` (`:2519`, and the admission error's at `:2687-2689`, which delegates to the artifact error). A caller of package admission receives these wrapped in `EchoOperationAdmissionErrorKind::ArtifactInvalid` with the artifact error attached (`echo_operation.rs:2918-2923`). No decoder keeps the ten-field layout for a package whose embedded configuration does not declare `graphReads`. _Amended by the owner on 2026-11-30 ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
+
+    **Now:** `field` is a closed enum of `Embedded` (the target IR's `semanticBound`) and `Package` (the top-level `semantic_bound`). `reason` is a closed enum of `Overflow`, `MissingPrice` and `UnsupportedConstruct`. The stable code accessors of the artifact error must be extended deliberately, so that each variant and payload has its own code and no test depends on debug text. The accessors are `code()` (`echo_operation.rs:2609` at `66307c28`) and `reason_code()` (`:2640`, and the admission error's at `:2858`, which delegates to the artifact error). A caller of package admission receives these wrapped in `EchoOperationAdmissionErrorKind::ArtifactInvalid` with the artifact error attached (`echo_operation.rs:3128-3139` at `66307c28`). The carriage of the bound, and each boundary's checks and refusals, are stated by ruling C015: rule 4 and Table 56e. _Amended on 2026-11-30 by ruling C015; the decision record quotes the earlier text._
+
+    **Why:** Its changed sentence, "No decoder keeps the ten-field layout …", concerns only a configuration that does not declare `graphReads`; the rest of the line is unchanged except locators.
+
+4. **Main text:**
+
+    > Under C008, a bounded-read program whose configuration does not declare `graphReads` and that lies outside D1 to D7 cannot be lowered once the field is required. That follows from C008, not from this ruling. _Changed on 2026-11-30 as a consequence of the owner's decision ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
+
+    **Now:** The pointer: "The carriage of the bound, and each boundary's checks and refusals, are stated by ruling C015: rule 4 and Table 56e."
+
+    **Why:** It concerns only a configuration that does not declare `graphReads`.
+
+5. **Main text:**
+
+    > - A configuration that does **not** declare `graphReads` requires both bound fields, as C008 states.
+
+    **Now:** - A configuration that does **not** declare `graphReads` requires both bound fields, as C008 states, for a program inside the domain; a program outside the domain carries neither ([C015](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015)). _Amended by C015 (2026-11-30); the decision record quotes the earlier text._
+
+    **Why:** It concerns only a configuration that does not declare `graphReads`.
+
+6. **Main text:**
+
+    > 4\. **Refuse the old package structurally.** The ten-field package whose embedded configuration does not declare `graphReads`, under its own correct pin, must be refused as `InvalidStructure`, not as `PackageIdentityMismatch`. _Amended by the owner on 2026-11-30 ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._
+
+    **Now:** 4. **Refuse the old package structurally.** The retained in-domain fixture as a ten-field package, whose embedded configuration does not declare `graphReads`, under its own correct pin, must be refused as `InvalidStructure`, not as `PackageIdentityMismatch` (C015 Table 56e row 2). _Amended by the owner on 2026-11-30 ([A1](one-admission-path.md#a1-graph-read-packages-carry-no-bound)); the decision record quotes the earlier text._ _Amended by C015 (2026-11-30); the decision record quotes the earlier text._
+
+    **Why:** It concerns only a package whose configuration does not declare `graphReads`.
+
+7. **Main text:**
+
+    > - **F5:** the fixture-dependent tests are found mechanically and re-derived at the merged commit; every hard-coded field-count encoding is updated; every assertion is kept; the ten-field package whose configuration does not declare `graphReads` is refused structurally under its own pin. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](one-admission-path.md#owner-amendments-of-2026-11-30))._
+
+    **Now:** - **F5:** _Amended by C015 (2026-11-30): the structural refusal under its own pin applies to the retained in-domain fixture as a ten-field package; an outside-domain ten-field package is decided by C015 Table 56e. The earlier entry follows, historical:_ the fixture-dependent tests are found mechanically and re-derived at the merged commit; every hard-coded field-count encoding is updated; every assertion is kept; the ten-field package whose configuration does not declare `graphReads` is refused structurally under its own pin. _Amended by the owner on 2026-11-30 (see [Owner amendments of 2026-11-30](one-admission-path.md#owner-amendments-of-2026-11-30))._
+
+    **Why:** It concerns only a package whose configuration does not declare `graphReads`.
+
+Kept verbatim, non-graph clause superseded by a note that follows each:
+
+- The design's "In the target IR" line. Superseded clause: "The lowerer must require the key in an intent it lowers to `compiler-produced-bounded-read/v1` from a configuration that does not declare `graphReads`".
+- The record's U3. Superseded clause: "carried as `semanticBound` in the target IR intent and `semantic_bound` at the top of the package, for a configuration that does not declare `graphReads`".
 
 **Earlier text of the passages C015 amends.** Each is quoted verbatim from `main` at `66307c28` (`git show 66307c28:docs/architecture/one-admission-path.md`), with its line there.
 

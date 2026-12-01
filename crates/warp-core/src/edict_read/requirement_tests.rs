@@ -109,7 +109,7 @@ fn the_extra_field_needs_more_than_r() {
         panic!("the input is a map")
     };
     fields.push((Value::Text("z".to_owned()), Value::Bytes(Vec::new())));
-    let result = evaluate::run(&program, Value::Map(fields), &view).unwrap();
+    let result = evaluate::run(&program, Value::Map(fields), &mut &view).unwrap();
     assert_eq!(
         (result.steps, result.allocated_bytes),
         (67 + 1 + 4 * 2, 3_588 + 4 * ((64 + 1) + 64) + 4 * M + 4 * M)

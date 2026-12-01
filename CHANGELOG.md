@@ -33,6 +33,29 @@
   link `echo-edict-semantic-bound` and are promoted from the det-gates G4
   candidates.
 
+- Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
+- Echo encodes a bounded read's Ambyte observation (#1054):
+  `AmbyteObservationV1` (outcome, empty proposal, reads, charge) with
+  encoding version 1 of the typed-atom profile (`FF`, `u64(1)`, then the
+  specification's Appendix A layout) and its SHA-256 digest, written from the
+  specification and checked byte for byte against its five typed-atom vectors
+  (Appendix A.1, Table 15). The bounded-read evaluator maps a complete run to
+  it: the `Bytes` value, or one failure (`missing`, `wrong_type`,
+  `too_large`, `require`) at its plan site, and each read as `atom` or
+  `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
+  host evidence outside the encoding. The charge is still supplied by the
+  caller (#1053).
+- Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
+
+- The bounded-read kind has an evaluator behind the common evaluator protocol
+  (#1046). It runs the read core the standalone evaluator runs, under the
+  kind's one meter, over the frozen parent and the invocation's accepted read
+  aperture, and reports the outcome (a value, or `missing`, `wrong_type`,
+  `too_large` or a failed guard), the empty proposal and each logical read at
+  its typed address, present or absent. A read outside the aperture stops
+  before the read; an adapter delivering more than `M` bytes is a violation;
+  an operational limit reached mid-run voids the attempt. It reports no
+  semantic charge.
 - Ruling C015 (#1106), under the owner's delegation after two rounds of
   counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
   bounded-read format replacement (#1052) and the compiler's emission: a
@@ -677,6 +700,17 @@
 
 ### Changed
 
+- One settlement function is the only commit authority for executable-operation
+  Action batches (#1044, gate G2). The settlement module owns module-private
+  commit authorizations; `settle_action_batch_v1` alone authorizes Action
+  batches, and the scheduler and recovery call it. The hidden direct seam
+  `commit_prepared_echo_operation_v1` separately authorizes its single commit
+  until gate G6 removes it, and a unit-test adapter mints in test builds only.
+  Two distinct authorizations, `BatchCommitAuthorization` and
+  `DirectSeamCommitAuthorization`, each accepted only by its own commit, live
+  in the leaf module `settlement/authority.rs`, which, with the direct seam's
+  leaf module, a test pins whole. Receipts and
+  outcomes are unchanged.
 - Fixed operations run behind one common evaluator (#1043, gate G2 of
   `docs/architecture/one-admission-path.md`). Preparation dispatches
   compare-and-set and create-if-absent through the crate-private

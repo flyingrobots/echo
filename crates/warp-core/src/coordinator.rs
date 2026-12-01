@@ -5849,11 +5849,11 @@ impl SchedulerCoordinator {
                         candidates.push(SchedulerEchoOperationCandidateV1 {
                             submission_id,
                             ingress_id,
-                            scope: admitted_action.scope().ok_or(RuntimeError::Strand(
-                                StrandError::InvariantViolation(
+                            scope: admitted_action
+                                .settlement_scope(state.root().warp_id)
+                                .ok_or(RuntimeError::Strand(StrandError::InvariantViolation(
                                     "admitted fixed Action lacks its anchor",
-                                ),
-                            ))?,
+                                )))?,
                             rule_id: admitted_action.installed_operation_id().as_hash(),
                             preparation,
                         });
@@ -5869,7 +5869,7 @@ impl SchedulerCoordinator {
                             || frontier.state().state_root(),
                             EchoOperationFrontierBasisV1::state_root,
                         );
-                        crate::echo_operation::commit_scheduler_action_batch_to_state_v1(
+                        crate::echo_operation::settlement::settle_action_batch_v1(
                             candidates,
                             *key,
                             frontier.state_mut(),

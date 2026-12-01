@@ -43,6 +43,7 @@ pub mod content_address_v1;
 
 mod actual_footprint;
 mod admission;
+mod ambyte_observation;
 #[cfg(feature = "application_root_shadow")]
 pub mod application_root;
 mod attachment;
@@ -227,6 +228,10 @@ pub use actual_footprint::{build_footprint_posture, ActualFootprint, ActualFootp
 pub use admission::{
     AdmissionOutcome, AdmissionOutcomeKind, AdmissionPolicyRef, AffectedRegion, BoundedSite,
     PluralArtifact, ReintegrationBoundary,
+};
+pub use ambyte_observation::{
+    AmbyteFailureCode, AmbyteFailureOccurrence, AmbyteInstanceIdentity, AmbyteObservationV1,
+    AmbyteOutcome, AmbyteReadDependency, AmbyteTypedAddress, AmbyteValue,
 };
 pub use attachment::{
     AtomPayload, AttachmentKey, AttachmentOwner, AttachmentPlane, AttachmentValue, Codec,

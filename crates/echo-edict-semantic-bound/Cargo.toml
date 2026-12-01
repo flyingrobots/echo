@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+[package]
+name = "echo-edict-semantic-bound"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license.workspace = true
+repository.workspace = true
+rust-version = "1.90.0"
+description = "Echo's one calculation of the semantic bound U of a bounded-read target IR intent."
+readme = "README.md"
+keywords = ["echo", "edict", "ambyte", "bound", "deterministic"]
+categories = ["development-tools"]
+
+[dependencies]
+echo-edict-canonical = { workspace = true }
+
+[dev-dependencies]
+hex = "0.4"
+
+[lints]
+workspace = true

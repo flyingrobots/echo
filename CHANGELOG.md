@@ -7,6 +7,20 @@
 
 ### Added
 
+- The operational requirement `R` of `compiler-produced-bounded-read/v1`
+  (#1080; ruling C006 rule 3) is derived in the one-admission-path design,
+  under "Internal limits": one component per execution ceiling, from every
+  charge site of Table 31a and of C005's meter boundary, as a function of the
+  read's byte maximum `M` and the input's bound `E`. Steps are 67 at every
+  payload length under the kind's meter; allocation is
+  `3,588 + 4E + 4M`; output is the encoded size of an `M`-byte value; one
+  read; `M` read bytes. The retained package meets `R` (8,392,196 allocated
+  bytes, 1,048,581 output bytes, 1,048,576 read bytes at `M = E =
+1,048,576`), and the standalone evaluator completes it at `n = M`. New
+  tests `r_derivation_covers_every_site`, `r_bound_holds_at_zero_and_m`,
+  `r_bound_holds_over_payload_lengths` and `retained_ceilings_meet_r` check
+  the derivation against measured runs. Admission does not compare `R` yet
+  (#1081): it still refuses every bounded-read invocation.
 - The invocation decoder accepts the ten-field
   `compiler-produced-bounded-read/v1` invocation (#1074; rulings C005 and
   C006): the seven common fields plus `application_input_bytes`,

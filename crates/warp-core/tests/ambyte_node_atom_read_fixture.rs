@@ -1076,6 +1076,77 @@ fn schema_check_refuses_every_removed_nulled_or_retyped_path() {
     );
 }
 
+/// The design document that owns the bounded-read requirement `R` (ruling
+/// C006, "Internal limits").
+const DESIGN: &str = include_str!("../../../docs/architecture/one-admission-path.md");
+
+/// The cells of one Markdown table row, trimmed; `None` for any other line.
+fn cells(line: &str) -> Option<Vec<&str>> {
+    let row = line.trim().strip_prefix('|')?.strip_suffix('|')?;
+    Some(row.split('|').map(str::trim).collect())
+}
+
+/// The lines of `text` from the line equal to `start` up to the next heading
+/// of the same or a higher level.
+fn section<'a>(text: &'a str, start: &str) -> Vec<&'a str> {
+    let mut lines = text.lines().skip_while(|line| *line != start);
+    let Some(heading) = lines.next() else {
+        return Vec::new();
+    };
+    let level = heading.bytes().take_while(|byte| *byte == b'#').count();
+    lines
+        .take_while(|line| {
+            let hashes = line.bytes().take_while(|byte| *byte == b'#').count();
+            hashes == 0 || hashes > level || !line[hashes..].starts_with(' ')
+        })
+        .collect()
+}
+
+/// flyingrobots/echo#1080: the design states `R`, one row per execution
+/// ceiling, and cites every charge site of Table 31a and of C005's meter
+/// boundary in the derivation's site table (first column).
+#[test]
+fn r_derivation_covers_every_site() {
+    assert!(
+        !DESIGN.contains("**`R` is not yet derived.**"),
+        "C006 rule 3 still says that `R` is not yet derived"
+    );
+    let derivation = section(DESIGN, "#### The requirement `R` (flyingrobots/echo#1080)");
+    assert!(
+        !derivation.is_empty(),
+        "the design has no subsection \"The requirement `R`\" under Internal limits"
+    );
+    let rows: Vec<Vec<&str>> = derivation.iter().filter_map(|line| cells(line)).collect();
+    for ceiling in ["Steps", "Allocation", "Output", "Read count", "Read bytes"] {
+        assert!(
+            rows.iter().any(|row| row[0] == ceiling),
+            "no `R` row for the ceiling {ceiling}"
+        );
+    }
+    // Table 31a's locator column, read from the design itself.
+    let table_31a: Vec<&str> = DESIGN
+        .lines()
+        .skip_while(|line| !line.starts_with("| Byte-dependent charge site"))
+        .take_while(|line| !line.starts_with("_Table 31a."))
+        .filter_map(cells)
+        .skip(2)
+        .map(|row| row[1])
+        .collect();
+    assert_eq!(table_31a.len(), 6, "Table 31a has six site rows");
+    // C005, "What counts as the proof": the step sites and the meter.
+    let c005 = [
+        "`edict_read/evaluate.rs:69`",
+        "`edict_read/evaluate.rs:201`",
+        "`edict_pure/evaluate.rs:76-92`",
+    ];
+    for site in table_31a.into_iter().chain(c005) {
+        assert!(
+            rows.iter().any(|row| row[0] == site),
+            "the derivation's site table does not cite {site}"
+        );
+    }
+}
+
 /// Reruns the standalone read evaluator over every row the manifest records,
 /// under the manifest's host limits, and compares each actual counter. The
 /// manifest is the only source of the expected figures.
@@ -1299,6 +1370,179 @@ mod counters {
         #[test]
         fn bounded_read_meter_step_count_is_constant_in_payload_length(n in 0_usize..=4096) {
             proptest::prop_assert_eq!(retained_success(n).steps, retained_success(0).steps);
+        }
+    }
+
+    /// `VALUE_CELL_BYTES` (`edict_pure/evaluate.rs`): the fixed allocation of
+    /// every value cell, key and map entry.
+    const CELL: u64 = 64;
+
+    /// One component of `R` per execution ceiling.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Counters {
+        steps: u64,
+        allocated_bytes: u64,
+        output_bytes: u64,
+        reads: u64,
+        read_bytes: u64,
+    }
+
+    impl Counters {
+        fn within(self, bound: Self) -> bool {
+            self.steps <= bound.steps
+                && self.allocated_bytes <= bound.allocated_bytes
+                && self.output_bytes <= bound.output_bytes
+                && self.reads <= bound.reads
+                && self.read_bytes <= bound.read_bytes
+        }
+
+        fn of(result: &ReadResult) -> Self {
+            Self {
+                steps: result.steps,
+                allocated_bytes: result.allocated_bytes,
+                output_bytes: result.output.len() as u64,
+                reads: result.reads,
+                read_bytes: result.read_bytes,
+            }
+        }
+    }
+
+    /// `Meter::charge` over the retained input record whose `expected` has
+    /// `e` bytes: (steps, allocation). One step and one cell per value, plus
+    /// the length of each byte string and text key: the record and its two
+    /// keys `address` (7) and `expected` (8); the address record with three
+    /// 6-byte keys and three 32-byte identifiers; the `e`-byte value.
+    fn input_copy(e: u64) -> (u64, u64) {
+        let address = (1 + 3 * 2, CELL + 3 * ((CELL + 6) + (CELL + 32)));
+        (
+            1 + 1 + address.0 + 1 + 1,
+            CELL + (CELL + 7) + address.1 + (CELL + 8) + (CELL + e),
+        )
+    }
+
+    /// The length of the canonical CBOR byte string of `n` bytes: its head
+    /// (one byte below 24, then one, two or four length bytes) and `n`.
+    fn encoded_bytes(n: u64) -> u64 {
+        let head = match n {
+            0..=23 => 1,
+            24..=0xff => 2,
+            0x100..=0xffff => 3,
+            0x1_0000..=0xffff_ffff => 5,
+            _ => 9,
+        };
+        head + n
+    }
+
+    /// The derivation of the design's "The requirement `R`"
+    /// (flyingrobots/echo#1080, Table 31f): the counters a run of the
+    /// retained program reaches with an `n`-byte payload and an `e`-byte
+    /// `expected`, as the sum of every charge site it passes, in run order.
+    /// Each charge is nonnegative and nondecreasing in `n` and `e`, and a run
+    /// that stops early passes a prefix of these sites, so `derived(M, E)` is
+    /// `R`. Under this kind's meter no site charges a step per byte (C011).
+    fn derived(n: u64, e: u64) -> Counters {
+        let (copy_steps, copy_bytes) = input_copy(e);
+        // `Meter::charge` of an `n`-byte value: one step, a cell and `n`.
+        let value = (1, CELL + n);
+        let sites: [(u64, u64); 14] = [
+            // validate input: the record, the address record and its three
+            // fields, and `expected`.
+            (1 + 1 + 3 + 1, 0),
+            // charge input.
+            (copy_steps, copy_bytes),
+            // basis `Field(Field(Local arg.0))`: three expression steps and
+            // the copy of the whole input.
+            (3 + copy_steps, copy_bytes),
+            // one step per instruction: the read and the guard.
+            (2, 0),
+            // read input `Field(Local arg.0)`.
+            (2 + copy_steps, copy_bytes),
+            // read delivery: no step per byte; a cell and `n` bytes.
+            (0, CELL + n),
+            // validate the read value.
+            (1, 0),
+            // the guard's predicate.
+            (1, 0),
+            // left operand `Local local.0`.
+            (1 + value.0, value.1),
+            // right operand `Field(Local arg.0)`.
+            (2 + copy_steps, copy_bytes),
+            // bytes equality: both operand forms allocate their length, so no
+            // step per byte (C011 rule 2).
+            (0, 0),
+            // result `Local local.0`.
+            (1 + value.0, value.1),
+            // validate the output.
+            (1, 0),
+            // charge the output before encoding.
+            value,
+        ];
+        Counters {
+            steps: sites.iter().map(|site| site.0).sum(),
+            allocated_bytes: sites.iter().map(|site| site.1).sum(),
+            output_bytes: encoded_bytes(n),
+            reads: 1,
+            read_bytes: n,
+        }
+    }
+
+    /// `M`, the read binding's byte maximum; the input's `expected` has the
+    /// same type, `jedit.text@1.FactBytes`, so its bound `E` equals `M`.
+    fn declared_maximum() -> u64 {
+        number(&manifest(), "/declared_ceilings/read_max_bytes/value")
+    }
+
+    /// flyingrobots/echo#1080: every run of the retained program reaches
+    /// exactly the derived counters, within `R`, at `n = 0`, small sizes and
+    /// `n = M`, where it completes.
+    #[test]
+    fn r_bound_holds_at_zero_and_m() {
+        let m = declared_maximum();
+        let requirement = derived(m, m);
+        for n in [0, 1, 5, 64, m] {
+            let measured = Counters::of(&retained_success(usize::try_from(n).unwrap()));
+            assert_eq!(measured, derived(n, n), "derived counters at n = {n}");
+            assert!(measured.within(requirement), "R holds at n = {n}");
+        }
+        assert_eq!(
+            requirement,
+            Counters::of(&retained_success(usize::try_from(m).unwrap())),
+            "R is reached at n = M"
+        );
+    }
+
+    /// flyingrobots/echo#1080: the retained package's declared ceilings meet
+    /// `R`.
+    #[test]
+    fn retained_ceilings_meet_r() {
+        let manifest = manifest();
+        let ceiling = |name: &str| number(&manifest, &format!("/declared_ceilings/{name}/value"));
+        let m = declared_maximum();
+        let declared = Counters {
+            steps: ceiling("max_steps"),
+            allocated_bytes: ceiling("max_allocated_bytes"),
+            output_bytes: ceiling("max_output_bytes"),
+            reads: ceiling("max_reads"),
+            read_bytes: ceiling("max_read_bytes"),
+        };
+        assert!(
+            derived(m, m).within(declared),
+            "{:?} within {declared:?}",
+            derived(m, m)
+        );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+        /// Every counter of a run with `n <= M` stays within its component
+        /// of `R` and equals the derivation.
+        #[test]
+        fn r_bound_holds_over_payload_lengths(seed in proptest::num::u64::ANY) {
+            let m = declared_maximum();
+            let n = seed % (m + 1);
+            let measured = Counters::of(&retained_success(usize::try_from(n).unwrap()));
+            proptest::prop_assert_eq!(measured, derived(n, n));
+            proptest::prop_assert!(measured.within(derived(m, m)));
         }
     }
 

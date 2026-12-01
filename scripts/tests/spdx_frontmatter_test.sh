@@ -493,9 +493,18 @@ fi
 # Taskalisk needs the issue-dag/2 yaml block first (oracle: the issue-dag/2
 # carrier rule, "Only blank lines can come before it"). The same bytes outside
 # the template directory, and a non-Markdown file inside it, stay checked.
+# The checker resolves paths from the repository root, so these cases run in a
+# scratch repository: only that repository's top-level template directory is
+# exempt, never a nested copy of it or a subdirectory below it.
 if [[ "${SPDX_CASE:-all}" == all || "${SPDX_CASE:-all}" == issue_template ]]; then
-mkdir -p "$work/.github/ISSUE_TEMPLATE"
-cat > "$work/.github/ISSUE_TEMPLATE/task.md" <<'DOC'
+case "$checker" in
+  /*) template_checker=$checker ;;
+  *) template_checker="$root/$checker" ;;
+esac
+template_repo="$work/template-repo"
+mkdir -p "$template_repo/.github/ISSUE_TEMPLATE/nested" "$template_repo/docs/examples/.github/ISSUE_TEMPLATE"
+git -C "$template_repo" init -q
+cat > "$work/issue-template.original" <<'DOC'
 ---
 name: Task
 about: "Use for a card that does not fit a typed template."
@@ -512,19 +521,25 @@ labels: lane:inbox
 
 ## Outcome
 DOC
-cp "$work/.github/ISSUE_TEMPLATE/task.md" "$work/issue-template.original"
-bash "$checker" --check "$work/.github/ISSUE_TEMPLATE/task.md"
-bash "$checker" "$work/.github/ISSUE_TEMPLATE/task.md"
-cmp "$work/issue-template.original" "$work/.github/ISSUE_TEMPLATE/task.md"
-cp "$work/issue-template.original" "$work/.github/not-a-template.md"
-if bash "$checker" --check "$work/.github/not-a-template.md"; then
-  echo 'Markdown outside the issue template directory skipped the license check' >&2
-  exit 1
-fi
-printf '%s\n' 'blank_issues_enabled: false' > "$work/.github/ISSUE_TEMPLATE/config.yml"
-if bash "$checker" --check "$work/.github/ISSUE_TEMPLATE/config.yml"; then
-  echo 'a non-Markdown file in the issue template directory skipped the license check' >&2
-  exit 1
-fi
+cp "$work/issue-template.original" "$template_repo/.github/ISSUE_TEMPLATE/task.md"
+(
+  cd "$template_repo"
+  bash "$template_checker" --check .github/ISSUE_TEMPLATE/task.md
+  bash "$template_checker" .github/ISSUE_TEMPLATE/task.md
+  cmp "$work/issue-template.original" .github/ISSUE_TEMPLATE/task.md
+  bash "$template_checker" --check "$template_repo/.github/ISSUE_TEMPLATE/task.md"
+  for stays_checked in .github/not-a-template.md .github/ISSUE_TEMPLATE/nested/task.md docs/examples/.github/ISSUE_TEMPLATE/task.md; do
+    cp "$work/issue-template.original" "$stays_checked"
+    if bash "$template_checker" --check "$stays_checked"; then
+      printf '%s skipped the license check\n' "$stays_checked" >&2
+      exit 1
+    fi
+  done
+  printf '%s\n' 'blank_issues_enabled: false' > .github/ISSUE_TEMPLATE/config.yml
+  if bash "$template_checker" --check .github/ISSUE_TEMPLATE/config.yml; then
+    echo 'a non-Markdown file in the issue template directory skipped the license check' >&2
+    exit 1
+  fi
+)
 fi
 printf '%s\n' 'PASS: metadata placement, unclosed repair refusal, displaced license removal, prose preservation, and the issue template exemption'

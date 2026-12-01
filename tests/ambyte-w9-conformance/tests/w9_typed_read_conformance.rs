@@ -54,10 +54,11 @@ use warp_core::{
     EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
     EchoOperationBoundedReadArmV1, EchoOperationBoundedReadCeilingsV1,
     EchoOperationBoundedReadHostPolicyV1, EchoOperationBudgetV1, EchoOperationInvocation,
-    EchoOperationInvocationAdmissionPolicy, EchoOperationProgram, EchoOperationViolationV1,
-    EngineBuilder, GraphStore, InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey,
-    NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig,
-    WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
+    EchoOperationInvocationAdmissionPolicy, EchoOperationProgram,
+    EchoOperationViolationCapabilityV1, EchoOperationViolationV1, EngineBuilder, GraphStore,
+    InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey, NodeRecord, PlaybackMode,
+    SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig, WorldlineId, WorldlineRuntime,
+    WorldlineState, WriterHead, WriterHeadKey,
 };
 
 // ---------------------------------------------------------------------------
@@ -188,12 +189,7 @@ struct Frontier {
 
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
-const FRONTIERS: &[Frontier] = &[Frontier {
-    part: "capability_violation",
-    at: Step::EchoOutcome,
-    error: "Obstructed OperationUnavailable",
-    task: "echo#1087 (violation settlement, RefusedViolation)",
-}];
+const FRONTIERS: &[Frontier] = &[];
 
 /// Every part, by name.
 /// A part: its name and its function.
@@ -1132,15 +1128,29 @@ fn capability_violation() -> Part {
         &Decision::RefusedViolation,
     )?;
     let reached = echo_drive(&stored, &input, &memory_wal())?;
-    // A violation has no observation (C007 Table 45; specification 4.3):
-    // the outcome must be the terminal RefusedViolation (#1087).
-    match &reached.outcome {
-        EchoOperationActionOutcomeV1::Obstructed(o) => Err(Stop {
-            at: Step::EchoOutcome,
-            error: format!("Obstructed {:?}", o.kind()),
-        }),
-        other => Err(refused(Step::EchoOutcome)(other)),
-    }
+    // A violation has no observation (C007 Table 45; specification 4.3): the
+    // outcome is the terminal violation of #1087, the oracle's structured
+    // fields (capability, charge 0), no reads, no proposal. Digests are not
+    // compared.
+    let EchoOperationActionOutcomeV1::Violated(result) = &reached.outcome else {
+        return Err(refused(Step::EchoOutcome)(&reached.outcome));
+    };
+    assert_eq!(
+        result.violation(),
+        &EchoOperationViolationV1::CapabilityNotGranted {
+            capability: EchoOperationViolationCapabilityV1::ReadAtoms
+        },
+        "Echo's violation equals the oracle's"
+    );
+    assert!(
+        reached
+            .echo
+            .host
+            .echo_operation_bounded_read_observation_v1(&reached.submission)
+            .is_none(),
+        "a violation has no reads, proposal or charge record"
+    );
+    Ok(())
 }
 
 fn entry_mut<'a>(value: &'a mut Cbor, key: &str) -> &'a mut Cbor {

@@ -3,6 +3,7 @@
 //! Independent read verification: reconstruct Core from the ordered target.
 
 mod audit;
+mod semantic_bound;
 
 use super::{
     array_field, as_map, as_text, build_report, canonical_text, encode_canonical_cbor_v1 as encode,
@@ -115,7 +116,13 @@ pub(super) fn verify(
         )?,
         package: validate_bound(&closure.package.artifact, PACKAGE_DOMAIN)?,
     };
+    // Ruling C015 rule 4: the bound fields' steps 2 and 3 precede the
+    // relation audit (step 4); steps 5 to 9 run on a package it accepted.
+    let fields = semantic_bound::structure(&evidence)?;
     let accepted = audit::check(&evidence).is_ok();
+    if accepted {
+        semantic_bound::decide(&evidence, fields)?;
+    }
     let code = "echo.verifier.bounded-read-relation-mismatch";
     let (outcome, diagnostics, diagnostic_bytes) = if accepted {
         ("accepted", Vec::new(), Vec::new())
@@ -174,21 +181,23 @@ fn package(
     graph_reads: bool,
 ) -> Check<()> {
     let package = &evidence.package;
-    exact(
-        package,
-        &[
-            "authority_profile_identity",
-            "budget_ceiling",
-            "footprint_contract_identity",
-            "interpreter_profile_identity",
-            "operation_coordinate",
-            "package_kind",
-            "program",
-            "schema",
-            "semantic_closure",
-            "target_profile_identity",
-        ],
-    )?;
+    let mut fields = vec![
+        "authority_profile_identity",
+        "budget_ceiling",
+        "footprint_contract_identity",
+        "interpreter_profile_identity",
+        "operation_coordinate",
+        "package_kind",
+        "program",
+        "schema",
+        "semantic_closure",
+        "target_profile_identity",
+    ];
+    // Its presence and value are checked by `semantic_bound` (C015 rule 4).
+    if map_field(package, "semantic_bound").is_some() {
+        fields.push("semantic_bound");
+    }
+    exact(package, &fields)?;
     if text(package, "schema")? != PACKAGE_DOMAIN
         || text(package, "package_kind")? != KIND
         || text(package, "operation_coordinate")? != coordinate

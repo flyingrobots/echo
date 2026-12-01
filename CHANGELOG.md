@@ -22,9 +22,32 @@
   The compiler's emission at `75f78f51` on `design/ambyte-language` refuses
   an outside-domain build under a bounded-read configuration without `graphReads`; the compiler
   that Echo CI and Jim pin (`7dbcbc23`) has no emission of the bound. The
-  compiler change flyingrobots/amblicit#401 omits the bound outside the domain and publishes the contract pack `typed-failures-bound-v1`; its merge commit is what Echo pins, and #1052 adopts that pack alone, with one component promotion. The `/v3`-only catalog root and #1029 land after #1052. Amends C006, C008, C010 and C012; restates two sentences of the
+  compiler change flyingrobots/amblicit#401 omits the bound outside the domain and publishes the contract pack `typed-failures-bound-v1`; its merge commit is what Echo pins, and #1052 adopts that pack alone, with one component promotion. The `/v3`-only catalog root and #1029 land after #1052, conditional on a stage-two pack that carries both that root and the bound arm. Amends C006, C008, C010 and C012; restates two sentences of the
   owner's amendment A1 without changing its decision. Documentation only;
   no code changes.
+- The operational requirement `R` of `compiler-produced-bounded-read/v1`
+  for the standalone read evaluator (#1080; ruling C006 rule 3) is derived
+  in the one-admission-path design, under "Internal limits": every charge
+  site in run order (Table 31f), the stop point of each outcome (Table
+  31h), and `R`, one component per execution ceiling (Table 31g), as a
+  function of the read's byte maximum `M` and the input's bound `E`. Every
+  successful run takes 67 steps under the kind's meter (a guard failure
+  takes 63, an input refused in validation fewer); allocation is
+  `3,588 + 4M + 4E`; output is the encoded size of an `M`-byte value; one
+  read; `M` read bytes. The retained package meets `R` (8,392,196
+  allocated bytes, 1,048,581 output bytes, 1,048,576 read bytes, with no
+  margin, at `M = E = 1,048,576`), and the standalone evaluator completes
+  it at `n = M`. `R` does not cover the effect-frame read, whose adapters
+  charge the same meter, and covers the planned admitted evaluator only
+  under the adapter and meter conditions the design lists. The tests read
+  the three tables from the design and check them against measured runs:
+  successes, an address outside the aperture, a missing node, a non-atom
+  attachment, a wrong type, an atom longer than `M`, and guard failures
+  with unequal lengths, each at its exact published limits.
+  Admission does not compare `R` yet (#1081). The derivation covers only
+  the retained program shape, decided by the new public
+  `edict_read::retained_read_shape` (which returns `M` and `E`, or nothing);
+  for any other package no requirement is proved.
 - The invocation decoder accepts the ten-field
   `compiler-produced-bounded-read/v1` invocation (#1074; rulings C005 and
   C006): the seven common fields plus `application_input_bytes`,

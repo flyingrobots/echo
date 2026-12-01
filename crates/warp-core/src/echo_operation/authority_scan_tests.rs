@@ -244,3 +244,78 @@ fn direct_seam_file_is_pinned_whole() {
         "direct_seam.rs changed"
     );
 }
+
+/// The parent files whose declarations select the two compiled leaves.
+/// `include_str!` resolves each path relative to this file,
+/// `src/echo_operation/authority_scan_tests.rs`, so these are the crate root
+/// `src/lib.rs` (the default library path; the manifest sets none),
+/// `src/echo_operation.rs`, `src/echo_operation/settlement.rs` and
+/// `src/trusted_runtime_host.rs`. With every declaration below pinned
+/// without a `path` attribute, Rust's default module paths make
+/// `src/echo_operation/settlement/authority.rs` and
+/// `src/trusted_runtime_host/direct_seam.rs` the compiled leaves, which are
+/// the files the whole-file pins read.
+const CRATE_ROOT: &str = include_str!("../lib.rs");
+const ECHO_OPERATION: &str = include_str!("../echo_operation.rs");
+const SETTLEMENT: &str = include_str!("settlement.rs");
+const HOST: &str = include_str!("../trusted_runtime_host.rs");
+
+/// The full text of the one declaration of module `name` in `parent`, with
+/// every attribute and comment attached to it: from the end of the previous
+/// item (a line ending in `;`, `{` or `}`) to the declaration's `;`.
+fn declaration_item(parent: &str, name: &str) -> String {
+    let lines: Vec<&str> = parent.lines().collect();
+    let declares = |line: &str| {
+        let mut words = line.split(|c: char| c.is_whitespace() || c == ';' || c == '{');
+        let mut previous = "";
+        words.any(|word| {
+            let found = previous == "mod" && word == name;
+            if !word.is_empty() {
+                previous = word;
+            }
+            found
+        })
+    };
+    let at: Vec<usize> = (0..lines.len()).filter(|&i| declares(lines[i])).collect();
+    assert_eq!(at.len(), 1, "exactly one declaration of `{name}`");
+    let end = at[0];
+    let mut start = end;
+    while start > 0 {
+        let above = lines[start - 1].trim_end();
+        if above.ends_with(';') || above.ends_with('{') || above.ends_with('}') {
+            break;
+        }
+        start -= 1;
+    }
+    lines[start..=end].join("\n")
+}
+
+/// Every module declaration on the path from the crate root to the two
+/// pinned leaves is pinned as its exact text, attributes included, so no
+/// `#[path]` or `cfg_attr(…, path = …)` can compile another file in place of
+/// a pinned leaf or relocate an ancestor's subtree.
+#[test]
+fn declarations_selecting_the_leaves_are_pinned() {
+    for (parent, name, expected) in [
+        (
+            CRATE_ROOT,
+            "echo_operation",
+            "#[cfg_attr(not(feature = \"trusted_runtime\"), allow(dead_code))]\nmod echo_operation;",
+        ),
+        (
+            CRATE_ROOT,
+            "trusted_runtime_host",
+            "#[cfg(feature = \"trusted_runtime\")]\nmod trusted_runtime_host;",
+        ),
+        (ECHO_OPERATION, "settlement", "pub(crate) mod settlement;"),
+        (SETTLEMENT, "authority", "\nmod authority;"),
+        (HOST, "direct_seam", "\npub(crate) mod direct_seam;"),
+    ] {
+        let item = declaration_item(parent, name);
+        assert_eq!(item, expected, "the declaration of `{name}`");
+        assert!(
+            !item.contains("path") && !item.contains("cfg_attr(not(feature = \"trusted_runtime\"), path"),
+            "`{name}` carries a path attribute"
+        );
+    }
+}

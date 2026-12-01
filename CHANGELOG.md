@@ -29,6 +29,7 @@
   carries `semantic_budget` or `read_aperture` stays malformed. A decoded
   bounded-read invocation is still not executable: invocation admission
   checks its delegated budget against the installed (host-lowered) budget,
+  the policy maximum and the program minimum,
   and after the preceding admission checks pass (an excess budget is
   `BudgetExceeded`; on the direct route a stale basis is `BasisMismatch`)
   refuses it as `ExecutionUnavailable`, and

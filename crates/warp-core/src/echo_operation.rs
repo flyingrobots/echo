@@ -4357,7 +4357,44 @@ pub(crate) fn admit_invocation_v1(
 /// Tick construction. That lets an Action which was durably accepted at an
 /// earlier basis reach the evaluator and receive a typed `BasisChanged`
 /// obstruction instead of failing the host admission loop.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the host names its admission use; tests call the public route"
+    )
+)]
 pub(crate) fn admit_action_invocation_v1(
+    installed: Option<&InstalledEchoOperation>,
+    policy: EchoOperationInvocationAdmissionPolicy,
+    canonical_invocation_bytes: &[u8],
+    evaluation_authority: EchoOperationEvaluationAuthorityV1,
+) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
+    admit_action_invocation_for_v1(
+        ActionAdmissionUse::PublicRoute,
+        installed,
+        policy,
+        canonical_invocation_bytes,
+        evaluation_authority,
+    )
+}
+
+/// Why an Action invocation is being admitted. The public route keeps the
+/// bounded-read refusal until flyingrobots/echo#1081 admits the kind.
+/// Recovery re-admits an Action whose admission is already durable, so it
+/// rebuilds a bounded read's admitted record: refusing it there would make
+/// a host that committed a read unable to reopen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionAdmissionUse {
+    /// Live admission of a submitted Action.
+    PublicRoute,
+    /// Re-admission of a durably admitted Action during recovery, or the
+    /// host-test seam that writes such a record.
+    DurableRecord,
+}
+
+pub(crate) fn admit_action_invocation_for_v1(
+    admission_use: ActionAdmissionUse,
     installed: Option<&InstalledEchoOperation>,
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
@@ -4365,7 +4402,9 @@ pub(crate) fn admit_action_invocation_v1(
 ) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
     let (invocation, installed) =
         admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
-    if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+    let recorded_read = admission_use == ActionAdmissionUse::DurableRecord
+        && invocation.kind == EchoOperationInvocationKind::BoundedRead;
+    if invocation.kind == EchoOperationInvocationKind::BoundedRead && !recorded_read {
         // Decoded and statically bound, but not admissible until
         // flyingrobots/echo#1055 admits the kind without an anchor.
         return Err(invocation_admission_error(
@@ -4373,7 +4412,7 @@ pub(crate) fn admit_action_invocation_v1(
             "bounded-read invocation admission is not implemented",
         ));
     }
-    if invocation.node.is_none() {
+    if invocation.node.is_none() && !recorded_read {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "authored-effect Action execution is not implemented",
@@ -4504,6 +4543,48 @@ fn build_admitted_invocation_v1(
         admission_policy: policy,
     }
 }
+
+/// The application basis a durably admitted Action is checked against when
+/// its parent state is reconstructed. A bounded read's basis is derived from
+/// its canonical application input under the installed schema, as an effect
+/// program's is (`effect_input_basis`): the read itself is pinned by the
+/// exact evaluation basis, and no state-derived value exists for it. The
+/// admission-time refusal of the kind stays in `current_application_basis`
+/// until flyingrobots/echo#1081.
+fn recorded_application_basis(
+    installed: &InstalledEchoOperation,
+    invocation: &EchoOperationInvocation,
+    state: &WorldlineState,
+) -> Result<EchoOperationApplicationBasisV1, EchoOperationInvocationAdmissionError> {
+    if let EchoOperationProgram::BoundedRead(_) = installed.program {
+        return invocation
+            .application_input_bytes
+            .as_deref()
+            .map(|input| bounded_read_application_basis_v1(installed, input))
+            .ok_or_else(|| {
+                invocation_admission_error(
+                    EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
+                    "bounded-read application input is absent",
+                )
+            });
+    }
+    current_application_basis(installed, invocation, state)
+}
+
+/// A bounded read's application basis: the installed schema, and the
+/// domain hash of its canonical application input, as an effect program's
+/// input basis is formed (`effect_input_basis`), under the kind's own domain.
+pub(crate) fn bounded_read_application_basis_v1(
+    installed: &InstalledEchoOperation,
+    input: &[u8],
+) -> EchoOperationApplicationBasisV1 {
+    EchoOperationApplicationBasisV1::new(
+        installed.application_basis_schema_identity,
+        domain_hash(BOUNDED_READ_BASIS_DOMAIN, input),
+    )
+}
+
+const BOUNDED_READ_BASIS_DOMAIN: &[u8] = b"echo:operation-bounded-read-basis:v1\0";
 
 fn current_application_basis(
     installed: &InstalledEchoOperation,
@@ -4801,7 +4882,7 @@ pub(crate) fn action_application_basis_matches_state_v1(
                 error.to_string(),
             )
         })?;
-    Ok(current_application_basis(installed, &invocation, state)?
+    Ok(recorded_application_basis(installed, &invocation, state)?
         == invocation.evaluation_basis.application_basis)
 }
 
@@ -4873,7 +4954,8 @@ pub(crate) fn reconstruct_action_evaluation_v1(
         maximum_budget,
     );
     let authority = EchoOperationEvaluationAuthorityV1::new();
-    let admitted = admit_action_invocation_v1(
+    let admitted = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
         Some(installed),
         policy,
         canonical_invocation_bytes,

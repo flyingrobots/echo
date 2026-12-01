@@ -48,6 +48,17 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
     ]))
     .unwrap();
     let mut value = decode_canonical_cbor_v1(&current_basis_invocation(owner, head_key)).unwrap();
+    // The application basis recovery derives for a bounded read: the
+    // domain hash of its canonical input (flyingrobots/echo#1047).
+    let basis_value = domain_hash(b"echo:operation-bounded-read-basis:v1\0", &input);
+    let Value::Map(fields) = field_mut(&mut value, "evaluation_basis") else {
+        panic!("the basis is a map");
+    };
+    for (key, field) in fields.iter_mut() {
+        if *key == text("application_basis_value_identity") {
+            *field = Value::Bytes(basis_value.to_vec());
+        }
+    }
     set(&mut value, "application_input_bytes", Value::Bytes(input));
     // Enough operational delegation to complete the read: the read runs
     // under the minimum of the installed ceilings and this budget.
@@ -162,4 +173,74 @@ fn bounded_read_commits_read_only_action() {
         .iter()
         .any(|(submission, _, outcome)| *submission == submission_id
             && matches!(outcome, warp_core::EchoOperationActionOutcomeV1::Committed(recovered) if recovered == receipt)));
+}
+
+/// A host that commits a bounded read reopens it (flyingrobots/echo#1047).
+/// The host-test seam admits the read as a durably admitted record; every
+/// other step is production: `tick_once` settles it through
+/// `settle_action_batch_v1` and its WAL writers record the Tick; the log
+/// scan (`recover_read_only`) and the writer's parent-state validation,
+/// which replays the Tick from the reconstructed parent, both accept it and
+/// reach the same receipt.
+#[cfg(feature = "host_test")]
+#[test]
+fn committed_read_reopens() {
+    let (mut owner, head_key) = runtime_host_seeded(
+        OPEN_HOST,
+        Wal::InMemory,
+        Some(warp_core::AttachmentValue::Atom(
+            warp_core::AtomPayload::new(document(), bytes::Bytes::from_static(b"hello")),
+        )),
+    );
+    owner.open_bounded_read_admission_for_test();
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        read_root_invocation(&owner, head_key),
+    )
+    .expect("public invocation decoding accepts the read");
+    let submission_id = owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id;
+    owner.tick_once().expect("the pass runs");
+    let Some(warp_core::EchoOperationActionOutcomeV1::Committed(receipt)) =
+        owner.echo_operation_action_outcome_v1(&submission_id)
+    else {
+        panic!(
+            "the read commits: {:?}",
+            owner.echo_operation_action_admission_obstruction_v1(&submission_id)
+        );
+    };
+    let receipt = receipt.clone();
+    let recovered = owner
+        .runtime_wal()
+        .expect("the in-memory WAL is open")
+        .recover_read_only()
+        .expect("the log scan accepts the committed read");
+    assert!(recovered
+        .echo_operation_action_outcomes
+        .iter()
+        .any(|(submission, _, outcome)| *submission == submission_id
+            && matches!(outcome, warp_core::EchoOperationActionOutcomeV1::Committed(recovered) if **recovered == *receipt)));
+    recovered
+        .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
+        .expect("the writer's parent-state validation replays the committed read");
+
+    // A scope on another root warp, with a recomputed hash and every digest
+    // rebound: the log scan accepts it (C006 as clarified), parent-state
+    // validation refuses it.
+    let mut other_root = recovered;
+    other_root.forge_echo_operation_action_scope_for_test(submission_id, |scope| {
+        warp_core::NodeKey {
+            warp_id: make_warp_id("not-the-root"),
+            local_id: scope.local_id,
+        }
+    });
+    other_root
+        .validate_echo_operation_action_outcomes_for_test()
+        .expect("the log scan does not attest the root warp");
+    assert!(other_root
+        .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
+        .is_err());
 }

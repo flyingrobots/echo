@@ -54,10 +54,9 @@ use crate::{
     echo_operation::{
         action_admission_evidence_matches_v1, action_application_basis_matches_state_v1,
         action_batch_composition_digest_from_receipts_v1, action_batch_patch_from_preparations_v1,
-        action_preparation_identity_matches_v1, admit_action_invocation_v1,
-        admit_operation_package, decode_invocation_route_v1,
-        echo_operation_action_invocation_bytes_v1, inspect_action_invocation_v1,
-        installed_from_admitted, not_committed_basis_changed,
+        action_preparation_identity_matches_v1, admit_operation_package,
+        decode_invocation_route_v1, echo_operation_action_invocation_bytes_v1,
+        inspect_action_invocation_v1, installed_from_admitted, not_committed_basis_changed,
         not_committed_evaluation_authority_mismatch, not_committed_installation_unavailable,
         operation_descent_stack, prepare_operation_v1, reconstruct_action_evaluation_v1,
         reconstruct_action_preparation_v1, recover_action_outcome_v1,
@@ -967,6 +966,12 @@ pub struct TrustedRuntimeHost {
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
         BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
+    /// Host-test seam: live admission treats a bounded read as a durably
+    /// admitted record, so a test can write the WAL record `tick_once`
+    /// writes for an admitted read before public admission exists
+    /// (flyingrobots/echo#1081).
+    #[cfg(any(test, feature = "host_test"))]
+    bounded_read_admission_open_for_test: bool,
 }
 
 /// Owned decomposition of a [`TrustedRuntimeHost`].
@@ -1067,6 +1072,8 @@ impl TrustedRuntimeHost {
             pending_echo_operation_actions,
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
+            #[cfg(any(test, feature = "host_test"))]
+            bounded_read_admission_open_for_test: false,
         })
     }
 
@@ -1098,6 +1105,8 @@ impl TrustedRuntimeHost {
             pending_echo_operation_actions,
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
+            #[cfg(any(test, feature = "host_test"))]
+            bounded_read_admission_open_for_test: false,
         }
     }
 
@@ -2038,7 +2047,16 @@ impl TrustedRuntimeHost {
                     continue;
                 }
             };
-            let admitted = match admit_action_invocation_v1(
+            #[cfg(any(test, feature = "host_test"))]
+            let admission_use = if self.bounded_read_admission_open_for_test {
+                crate::echo_operation::ActionAdmissionUse::DurableRecord
+            } else {
+                crate::echo_operation::ActionAdmissionUse::PublicRoute
+            };
+            #[cfg(not(any(test, feature = "host_test")))]
+            let admission_use = crate::echo_operation::ActionAdmissionUse::PublicRoute;
+            let admitted = match crate::echo_operation::admit_action_invocation_for_v1(
+                admission_use,
                 self.engine.installed_echo_operation_package(package_id),
                 policy,
                 &invocation_bytes,
@@ -2067,6 +2085,14 @@ impl TrustedRuntimeHost {
                 .insert(submission.submission_id, admitted);
         }
         Ok(self.admitted_echo_operation_actions.clone())
+    }
+
+    /// Host-test seam: admits bounded-read Actions as durably admitted
+    /// records, so that `tick_once` and its production WAL writers record a
+    /// committed read before public admission exists (flyingrobots/echo#1081).
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn open_bounded_read_admission_for_test(&mut self) {
+        self.bounded_read_admission_open_for_test = true;
     }
 
     /// Runs one scheduler-owned pass.

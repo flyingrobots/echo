@@ -303,10 +303,8 @@ fn charge(evaluation: &BoundedReadEvaluation) -> u64 {
     evaluation.read_contribution(A, B).expect("no overflow")
 }
 
-/// C006 Table 31, row 2: an attachment that is not an atom is `wrong_type`,
-/// with dependency `atom(address)`.
-#[test]
-fn not_an_atom_is_wrong_type() {
+/// A state whose node `first` holds a non-atom (descended) attachment.
+fn non_atom_state() -> WorldlineState {
     let mut state = state(None, None);
     let first = key(&state, "first");
     let child = crate::make_warp_id("characterization-child");
@@ -331,6 +329,15 @@ fn not_an_atom_is_wrong_type() {
         .store_mut(&first.warp_id)
         .unwrap()
         .set_node_attachment(first.local_id, Some(AttachmentValue::Descend(child)));
+    state
+}
+
+/// C006 Table 31, row 2: an attachment that is not an atom is `wrong_type`,
+/// with dependency `atom(address)`.
+#[test]
+fn not_an_atom_is_wrong_type() {
+    let state = non_atom_state();
+    let first = key(&state, "first");
     let evaluation = complete(read(&state, first, document(), b"", None));
     assert!(matches!(
         failure(&evaluation),
@@ -612,10 +619,10 @@ fn standalone_evaluator_agrees_on_output_and_steps() {
 }
 
 /// The derived requirement `R` and stop points, design Tables 31f to 31h,
-/// on flyingrobots/echo#1112 at `82ef9abd` (branch
-/// `feat/bounded-read-requirement`; not yet in this stack, so the literals
-/// are asserted here). They are operational counts, never the semantic
-/// charge.
+/// derived in flyingrobots/echo#1112. That derivation exposes no constants
+/// (`edict_read/requirement_tests.rs` reads the tables from the design), so
+/// the table's literals are asserted here. They are operational counts,
+/// never the semantic charge.
 const SUCCESS_STEPS: u64 = 67;
 const SUCCESS_ALLOCATION: u64 = 3_588;
 const GUARD_STEPS: u64 = 63;
@@ -707,41 +714,48 @@ fn admitted_run_at_m_consumes_exactly_the_derived_figures() {
 }
 
 /// The adapter's `contains` and `atom` charge no metered counter, on a
-/// delivered value and on every failed lookup, and an atom longer than `M`
+/// delivered value and on every failed lookup (missing, wrong type, not an
+/// atom, too large), and an atom longer than `M`
 /// is refused before delivery. The meter is the only counter the adapter
 /// receives: read count and read bytes live in the core's usage, which the
-/// `NodeAtomAccess` signature does not pass to it, and are charged after it
-/// returns (`edict_read/evaluate.rs`, `node_atom`).
+/// `NodeAtomAccess` signature does not pass to it. The core checks the
+/// aperture, charges the read attempt, calls the adapter, then charges the
+/// delivered bytes (`edict_read/evaluate.rs`, `node_atom`).
 #[test]
 fn adapter_charges_nothing_and_refuses_before_delivery() {
     let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
-    for (label, stored, dependency, outcome) in [
+    for (label, state, dependency, outcome) in [
         (
             "delivered",
-            atom(document(), b"hello"),
+            state(atom(document(), b"hello"), None),
             ReadDependency::Present { delivered: 5 },
             Ok(5),
         ),
         (
             "missing",
-            None,
+            state(None, None),
             ReadDependency::Absent,
             Err(ReadObstruction::Missing),
         ),
         (
             "wrong type",
-            atom(crate::make_type_id("other"), b"hello"),
+            state(atom(crate::make_type_id("other"), b"hello"), None),
             ReadDependency::Present { delivered: 0 },
             Err(ReadObstruction::TypeMismatch),
         ),
         (
+            "not an atom",
+            non_atom_state(),
+            ReadDependency::Present { delivered: 0 },
+            Err(ReadObstruction::AtomRequired),
+        ),
+        (
             "too large",
-            atom(document(), &long),
+            state(atom(document(), &long), None),
             ReadDependency::Present { delivered: 0 },
             Err(ReadObstruction::AtomTooLarge),
         ),
     ] {
-        let state = state(stored, None);
         let first = key(&state, "first");
         let aperture = [first];
         let mut access = RecordingAccess {
@@ -877,9 +891,11 @@ fn assert_exact(
 /// exactly, with the output ceiling finite: 67 steps, `3,588 + 4n + 4e`
 /// allocation, `cbor_bytes_len(n)` output bytes, one read, `n` read bytes.
 /// One less of any of them interrupts the run. A success has `e = n` (its
-/// value equals `expected`), so these rows fix the sum of the allocation
-/// coefficients; the unequal rows below separate them. The largest row is
-/// the largest success an invocation can carry.
+/// value equals `expected`), so these rows pin only the SUM of the success
+/// row's allocation coefficients (8 per byte). No success can separate
+/// them: the split `4n + 4e` comes from the charge-site derivation of
+/// flyingrobots/echo#1112, not from a test here. The largest row is the
+/// largest success an invocation can carry.
 #[test]
 fn admitted_success_meets_every_derived_ceiling_exactly() {
     for n in [0, 1, 5, 24, 256, MAX_EXPECTED] {
@@ -910,11 +926,12 @@ fn admitted_success_meets_every_derived_ceiling_exactly() {
 
 /// Unequal lengths (`n != e`, so the guard is false) meet Table 31h's guard
 /// row exactly: 63 steps, `3,460 + 2n + 4e` allocation, one read, `n` read
-/// bytes. Rows with `n = 0` and with `e = 0` fix each coefficient
-/// separately, which a success cannot. The guard row writes no output, so
-/// its output ceiling is open.
+/// bytes. Rows with `n = 0` and with `e = 0` pin each of the GUARD row's
+/// coefficients separately. They end at the guard, so they say nothing
+/// about the success row's split. The guard row writes no output, so its
+/// output ceiling is open.
 #[test]
-fn admitted_unequal_lengths_separate_the_allocation_coefficients() {
+fn admitted_unequal_lengths_pin_the_guard_coefficients() {
     for (n, e) in [(5, 0), (0, 5), (3, 11), (11, 3)] {
         let label = format!("n = {n}, e = {e}");
         let evaluation = assert_exact(

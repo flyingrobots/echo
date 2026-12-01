@@ -48,7 +48,29 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
     ]))
     .unwrap();
     let mut value = decode_canonical_cbor_v1(&current_basis_invocation(owner, head_key)).unwrap();
+    // The authored application-basis selection, `address.nodeId` (ruling
+    // C016 N10).
+    let basis_value = root.local_id.0;
+    let Value::Map(fields) = field_mut(&mut value, "evaluation_basis") else {
+        panic!("the basis is a map");
+    };
+    for (key, field) in fields.iter_mut() {
+        if *key == text("application_basis_value_identity") {
+            *field = Value::Bytes(basis_value.to_vec());
+        }
+    }
     set(&mut value, "application_input_bytes", Value::Bytes(input));
+    // Enough operational delegation to complete the read: the read runs
+    // under the minimum of the installed ceilings and this budget.
+    set(
+        &mut value,
+        "delegated_budget",
+        Value::Map(vec![
+            (text("steps"), Value::Integer(1_048_576.into())),
+            (text("read_bytes"), Value::Integer(1_048_576.into())),
+            (text("write_bytes"), Value::Integer(0.into())),
+        ]),
+    );
     set(
         &mut value,
         "read_aperture",

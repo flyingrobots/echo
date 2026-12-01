@@ -54,10 +54,9 @@ use crate::{
     echo_operation::{
         action_admission_evidence_matches_v1, action_application_basis_matches_state_v1,
         action_batch_composition_digest_from_receipts_v1, action_batch_patch_from_preparations_v1,
-        action_preparation_identity_matches_v1, admit_action_invocation_v1,
-        admit_operation_package, decode_invocation_route_v1,
-        echo_operation_action_invocation_bytes_v1, inspect_action_invocation_v1,
-        installed_from_admitted, not_committed_basis_changed,
+        action_preparation_identity_matches_v1, admit_operation_package,
+        decode_invocation_route_v1, echo_operation_action_invocation_bytes_v1,
+        inspect_action_invocation_v1, installed_from_admitted, not_committed_basis_changed,
         not_committed_evaluation_authority_mismatch, not_committed_installation_unavailable,
         operation_descent_stack, prepare_operation_v1, reconstruct_action_evaluation_v1,
         reconstruct_action_preparation_v1, recover_action_outcome_v1,
@@ -603,6 +602,80 @@ impl TrustedRuntimeWalRecovery {
             .insert(submission_id, decision);
     }
 
+    /// Rewrites one Action's tick receipt entry scope by `forge`, with its
+    /// scope hash recomputed, and rebinds every digest that names that tick
+    /// receipt (the provenance entry, the Tick's correlations and committed
+    /// receipts), so that only the scope's correspondence to the retained
+    /// invocation is wrong.
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn forge_echo_operation_action_scope_for_test(
+        &mut self,
+        submission_id: Hash,
+        forge: impl FnOnce(crate::NodeKey) -> crate::NodeKey,
+    ) {
+        let Some(old_digest) = self
+            .receipt_correlations
+            .iter()
+            .find(|correlation| correlation.submission_id == submission_id)
+            .map(|correlation| correlation.tick_receipt_digest)
+        else {
+            return;
+        };
+        let Some(entry) = self.provenance_entries.iter_mut().find(|entry| {
+            entry
+                .tick_receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.digest() == old_digest)
+        }) else {
+            return;
+        };
+        let Some(old) = entry.tick_receipt.take() else {
+            return;
+        };
+        let position = old
+            .attribution()
+            .and_then(|records| {
+                records.iter().find_map(|record| match &record.decision {
+                    crate::TickSubmissionDecision::ReceiptEntries(entries)
+                        if record.submission_id == submission_id =>
+                    {
+                        entries.first().copied()
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or(0) as usize;
+        let mut entries = old.entries().to_vec();
+        let scope = forge(entries[position].scope);
+        entries[position].scope = scope;
+        entries[position].scope_hash = crate::scope_hash(&entries[position].rule_id, &scope);
+        let blocked_by = (0..entries.len())
+            .map(|index| old.blocked_by(index).to_vec())
+            .collect();
+        let Ok(forged) = crate::TickReceipt::new(old.tx(), entries, blocked_by)
+            .with_bound_attribution(old.attribution().unwrap_or_default().to_vec())
+        else {
+            entry.tick_receipt = Some(old);
+            return;
+        };
+        let new_digest = forged.digest();
+        entry.tick_receipt = Some(forged);
+        for correlation in &mut self.receipt_correlations {
+            if correlation.tick_receipt_digest == old_digest {
+                correlation.tick_receipt_digest = new_digest;
+            }
+        }
+        for (_, _, outcome) in &mut self.echo_operation_action_outcomes {
+            if let EchoOperationActionOutcomeV1::Committed(receipt) = outcome {
+                if receipt.tick_receipt_digest() == old_digest {
+                    crate::echo_operation::rebind_receipt_tick_receipt_digest_for_test(
+                        receipt, new_digest,
+                    );
+                }
+            }
+        }
+    }
+
     /// Removes the installation-order witness for one Action in adversarial tests.
     #[cfg(any(test, feature = "host_test"))]
     pub fn clear_echo_operation_action_installations_before_tick_for_test(
@@ -893,6 +966,12 @@ pub struct TrustedRuntimeHost {
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
         BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
+    /// Host-test seam: live admission treats a bounded read as a durably
+    /// admitted record, so a test can write the WAL record `tick_once`
+    /// writes for an admitted read before public admission exists
+    /// (flyingrobots/echo#1081).
+    #[cfg(any(test, feature = "host_test"))]
+    bounded_read_admission_open_for_test: bool,
 }
 
 /// Owned decomposition of a [`TrustedRuntimeHost`].
@@ -993,6 +1072,8 @@ impl TrustedRuntimeHost {
             pending_echo_operation_actions,
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
+            #[cfg(any(test, feature = "host_test"))]
+            bounded_read_admission_open_for_test: false,
         })
     }
 
@@ -1024,6 +1105,8 @@ impl TrustedRuntimeHost {
             pending_echo_operation_actions,
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
+            #[cfg(any(test, feature = "host_test"))]
+            bounded_read_admission_open_for_test: false,
         }
     }
 
@@ -1964,13 +2047,25 @@ impl TrustedRuntimeHost {
                     continue;
                 }
             };
-            let admitted = match admit_action_invocation_v1(
+            #[cfg(any(test, feature = "host_test"))]
+            let admission_use = if self.bounded_read_admission_open_for_test {
+                crate::echo_operation::ActionAdmissionUse::DurableRecord
+            } else {
+                crate::echo_operation::ActionAdmissionUse::PublicRoute
+            };
+            #[cfg(not(any(test, feature = "host_test")))]
+            let admission_use = crate::echo_operation::ActionAdmissionUse::PublicRoute;
+            let admitted = match crate::echo_operation::admit_action_invocation_for_v1(
+                admission_use,
                 self.engine.installed_echo_operation_package(package_id),
                 policy,
                 &invocation_bytes,
                 self.echo_operation_evaluation_authority.clone(),
             ) {
                 Ok(admitted) => admitted,
+                // An interrupted admission is void: the Action stays pending
+                // and nothing terminal is recorded (ruling C016).
+                Err(error) if error.is_void() => continue,
                 Err(error) => {
                     self.echo_operation_action_admission_obstructions
                         .insert(submission.submission_id, error.kind());
@@ -1993,6 +2088,14 @@ impl TrustedRuntimeHost {
                 .insert(submission.submission_id, admitted);
         }
         Ok(self.admitted_echo_operation_actions.clone())
+    }
+
+    /// Host-test seam: admits bounded-read Actions as durably admitted
+    /// records, so that `tick_once` and its production WAL writers record a
+    /// committed read before public admission exists (flyingrobots/echo#1081).
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn open_bounded_read_admission_for_test(&mut self) {
+        self.bounded_read_admission_open_for_test = true;
     }
 
     /// Runs one scheduler-owned pass.
@@ -5088,13 +5191,22 @@ fn validate_recovered_echo_operation_parent_states(
                     work.note_states([parent_state, state].into_iter());
                     state
                 };
+                let basis_selection = action_application_basis_matches_state_v1(
+                    installed,
+                    invocation_bytes,
+                    basis_state,
+                );
+                if basis_selection.as_ref().is_err_and(
+                    crate::echo_operation::EchoOperationInvocationAdmissionError::is_void,
+                ) {
+                    // An interrupted selection decides nothing about the
+                    // record (ruling C016); recovery cannot proceed.
+                    return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                        detail: "Action basis selection was interrupted",
+                    });
+                }
                 if basis_state.state_root() != basis.state_root()
-                    || !action_application_basis_matches_state_v1(
-                        installed,
-                        invocation_bytes,
-                        basis_state,
-                    )
-                    .unwrap_or(false)
+                    || !basis_selection.unwrap_or(false)
                     || !evaluation_basis_matches_recovered_coordinate(basis, &entries)
                 {
                     return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
@@ -6114,10 +6226,7 @@ fn validate_recovered_echo_operation_action_outcomes(
             // derivation gives on the recorded warp, which binds `NodeId(I)`
             // to the retained invocation. Parent-state reconstruction checks
             // `R` against the deciding head's worldline (C006).
-            if invocation.scope(tick_entry.scope.warp_id) != Some(tick_entry.scope)
-                || tick_entry.scope_hash
-                    != crate::scope_hash(&tick_entry.rule_id, &tick_entry.scope)
-            {
+            if !crate::echo_operation::log_action_scope_attested_v1(&invocation, tick_entry) {
                 return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
             }
             match outcome {

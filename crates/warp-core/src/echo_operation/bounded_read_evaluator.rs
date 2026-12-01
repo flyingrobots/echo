@@ -29,6 +29,13 @@
 //!   "Evaluation"; flyingrobots/echo#1082).
 //!
 //! Not here: the charge-above-bound check, its own task.
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "preparation dispatches the bounded-read kind in flyingrobots/echo#1047"
+    )
+)]
 
 use super::admitted_evaluator::{
     AdmittedEvaluator, CompletedEvaluation, EvaluationVerdict, FrozenParent, HostObstruction,

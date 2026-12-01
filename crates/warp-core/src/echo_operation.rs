@@ -622,10 +622,10 @@ pub enum EchoOperationProgram {
     },
     /// A compiler-produced bounded read, `compiler-produced-bounded-read/v1`,
     /// installed from the compiler's package bytes unchanged (ruling C006).
-    /// Its ten-field invocation decodes. Invocation admission refuses it as
-    /// `ExecutionUnavailable` once the preceding admission checks pass (an
-    /// excess budget is `BudgetExceeded`, and on the direct route a stale
-    /// basis is `BasisMismatch`, first): no evaluator of this kind exists.
+    /// Its ten-field invocation decodes, and every entry point then refuses
+    /// it in the order "Refusal order of a bounded-read invocation" in
+    /// `docs/architecture/one-admission-path.md` states: no admitted
+    /// evaluation of this kind exists.
     BoundedRead(Arc<EchoOperationBoundedReadProgramV1>),
 }
 
@@ -731,9 +731,9 @@ impl EchoOperationProgram {
 
     const fn minimum_budget(&self) -> EchoOperationBudgetV1 {
         match self {
-            // No invocation of a bounded read is decoded, so this minimum is
-            // never consulted for it; its requirement `R` (C006, "Internal
-            // limits") is not derived.
+            // Bounded read: a structural minimum that shared admission checks
+            // (decoding already requires steps >= 1, so it never refuses);
+            // its operational requirement `R` (C006) is not derived.
             Self::EdictEffect(_) | Self::BoundedRead(_) => EchoOperationBudgetV1::new(1, 0, 0),
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => {
                 EchoOperationBudgetV1::new(4, 64, 32)
@@ -4244,9 +4244,18 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
 pub struct EchoOperationInvocationAdmissionError {
     kind: EchoOperationInvocationAdmissionErrorKind,
     detail: String,
+    /// An infrastructure interruption, not a refusal: the candidate stays
+    /// pending (ruling C016; C007 class I).
+    void: bool,
 }
 
 impl EchoOperationInvocationAdmissionError {
+    /// Whether admission was interrupted rather than refused: such a
+    /// candidate stays pending and nothing terminal is recorded.
+    pub(crate) const fn is_void(&self) -> bool {
+        self.void
+    }
+
     /// Returns the stable refusal category.
     #[must_use]
     pub const fn kind(&self) -> EchoOperationInvocationAdmissionErrorKind {
@@ -4374,7 +4383,40 @@ pub(crate) fn admit_invocation_v1(
 /// Tick construction. That lets an Action which was durably accepted at an
 /// earlier basis reach the evaluator and receive a typed `BasisChanged`
 /// obstruction instead of failing the host admission loop.
+// The host names its admission use through `admit_action_invocation_for_v1`;
+// tests call this public-route wrapper.
+#[cfg(test)]
 pub(crate) fn admit_action_invocation_v1(
+    installed: Option<&InstalledEchoOperation>,
+    policy: EchoOperationInvocationAdmissionPolicy,
+    canonical_invocation_bytes: &[u8],
+    evaluation_authority: EchoOperationEvaluationAuthorityV1,
+) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
+    admit_action_invocation_for_v1(
+        ActionAdmissionUse::PublicRoute,
+        installed,
+        policy,
+        canonical_invocation_bytes,
+        evaluation_authority,
+    )
+}
+
+/// Why an Action invocation is being admitted. The public route keeps the
+/// bounded-read refusal until flyingrobots/echo#1081 admits the kind.
+/// Recovery re-admits an Action whose admission is already durable, so it
+/// rebuilds a bounded read's admitted record: refusing it there would make
+/// a host that committed a read unable to reopen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionAdmissionUse {
+    /// Live admission of a submitted Action.
+    PublicRoute,
+    /// Re-admission of a durably admitted Action during recovery, or the
+    /// host-test seam that writes such a record.
+    DurableRecord,
+}
+
+pub(crate) fn admit_action_invocation_for_v1(
+    admission_use: ActionAdmissionUse,
     installed: Option<&InstalledEchoOperation>,
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
@@ -4382,7 +4424,9 @@ pub(crate) fn admit_action_invocation_v1(
 ) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
     let (invocation, installed) =
         admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
-    if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+    let recorded_read = admission_use == ActionAdmissionUse::DurableRecord
+        && invocation.kind == EchoOperationInvocationKind::BoundedRead;
+    if invocation.kind == EchoOperationInvocationKind::BoundedRead && !recorded_read {
         // Decoded and statically bound, but not admissible until
         // flyingrobots/echo#1055 admits the kind without an anchor.
         return Err(invocation_admission_error(
@@ -4390,7 +4434,7 @@ pub(crate) fn admit_action_invocation_v1(
             "bounded-read invocation admission is not implemented",
         ));
     }
-    if invocation.node.is_none() {
+    if invocation.node.is_none() && !recorded_read {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "authored-effect Action execution is not implemented",
@@ -4406,6 +4450,11 @@ pub(crate) fn admit_action_invocation_v1(
             EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
             "invocation application-basis schema differs from installed package",
         ));
+    }
+    if recorded_read {
+        if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+            check_bounded_read_application_basis_v1(installed, program, &invocation)?;
+        }
     }
     Ok(build_admitted_invocation_v1(
         invocation,
@@ -4526,6 +4575,112 @@ fn build_admitted_invocation_v1(
         // reached evaluation would be a violation, never a read (C009).
         read_capabilities: bounded_read::ReadCapabilities::none(),
     }
+}
+
+/// The application basis a durably admitted Action is checked against when
+/// its parent state is reconstructed. A bounded read's is its authored
+/// selection (`bounded_read_selected_basis_v1`, ruling C016 N10); the
+/// admission-time refusal of the kind stays in `current_application_basis`
+/// until flyingrobots/echo#1081.
+fn recorded_application_basis(
+    installed: &InstalledEchoOperation,
+    invocation: &EchoOperationInvocation,
+    state: &WorldlineState,
+) -> Result<EchoOperationApplicationBasisV1, EchoOperationInvocationAdmissionError> {
+    if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+        return bounded_read_selected_basis_v1(installed, program, invocation);
+    }
+    current_application_basis(installed, invocation, state)
+}
+
+/// The one application-basis selection of a bounded read (ruling C016 N10;
+/// tariff decision, "Invocation unpacking and basis selection"): the
+/// installed schema and the 32 bytes the package's authored basis
+/// expression selects from the canonical input (`address.nodeId` for the
+/// retained package). Admission and recovery both compare it with the
+/// frozen basis; the exact causal basis is a separate check.
+pub(crate) fn bounded_read_selected_basis_v1(
+    installed: &InstalledEchoOperation,
+    program: &EchoOperationBoundedReadProgramV1,
+    invocation: &EchoOperationInvocation,
+) -> Result<EchoOperationApplicationBasisV1, EchoOperationInvocationAdmissionError> {
+    let refused = |detail: &str| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
+            detail,
+        )
+    };
+    let input = invocation
+        .application_input_bytes
+        .as_deref()
+        .ok_or_else(|| refused("bounded-read application input is absent"))?;
+    let ceilings = program.ceilings();
+    let value = crate::edict_read::select_application_basis(
+        program.package_bytes(),
+        program.package_digest(),
+        input,
+        crate::edict_read::ReadLimits {
+            evaluation: crate::edict_pure::EvaluationLimits {
+                max_package_bytes: usize::MAX,
+                max_input_bytes: usize::MAX,
+                max_steps: ceilings.steps(),
+                max_allocated_bytes: ceilings.allocated_bytes(),
+                max_output_bytes: ceilings.output_bytes(),
+            },
+            max_reads: ceilings.reads(),
+            max_read_bytes: ceilings.read_bytes(),
+        },
+    )
+    // Ruling C016: a projected field that is absent, of the wrong type or
+    // not a 32-byte identity is a malformed record, refused with the kind
+    // malformed application input gets today; the invocation decoder does
+    // not check the input against the package's input type, so selection
+    // is where it is refused. An interruption is void.
+    .map_err(|error| {
+        use crate::edict_pure::EvaluationError as Eval;
+        match error {
+            // An operational limit or a host allocation failure interrupts
+            // the selection: void, never a refusal.
+            crate::edict_read::ReadError::Evaluation(
+                Eval::StepBudgetExceeded
+                | Eval::AllocationBudgetExceeded
+                | Eval::OutputBudgetExceeded
+                | Eval::HostAllocationFailed,
+            ) => EchoOperationInvocationAdmissionError {
+                kind: EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+                detail: "bounded-read basis selection was interrupted".to_owned(),
+                void: true,
+            },
+            // The input admission refuses as malformed input today
+            // (`validate_input_contract`).
+            _ => invocation_admission_error(
+                EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
+                "bounded-read input selects no 32-byte application basis",
+            ),
+        }
+    })?;
+    Ok(EchoOperationApplicationBasisV1::new(
+        installed.application_basis_schema_identity,
+        value,
+    ))
+}
+
+/// The stale-basis check at selection: the selected basis must equal the
+/// invocation's frozen application basis.
+pub(crate) fn check_bounded_read_application_basis_v1(
+    installed: &InstalledEchoOperation,
+    program: &EchoOperationBoundedReadProgramV1,
+    invocation: &EchoOperationInvocation,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
+    if bounded_read_selected_basis_v1(installed, program, invocation)?
+        != invocation.evaluation_basis.application_basis
+    {
+        return Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
+            "selected application basis differs from the frozen basis",
+        ));
+    }
+    Ok(())
 }
 
 fn current_application_basis(
@@ -4824,7 +4979,7 @@ pub(crate) fn action_application_basis_matches_state_v1(
                 error.to_string(),
             )
         })?;
-    Ok(current_application_basis(installed, &invocation, state)?
+    Ok(recorded_application_basis(installed, &invocation, state)?
         == invocation.evaluation_basis.application_basis)
 }
 
@@ -4896,7 +5051,8 @@ pub(crate) fn reconstruct_action_evaluation_v1(
         maximum_budget,
     );
     let authority = EchoOperationEvaluationAuthorityV1::new();
-    let admitted = admit_action_invocation_v1(
+    let admitted = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
         Some(installed),
         policy,
         canonical_invocation_bytes,
@@ -4991,6 +5147,19 @@ pub(crate) fn action_settlement_scope_v1(
         ));
     }
     anchor
+}
+
+/// What WAL log validation attests about an Action's receipt entry: its
+/// scope is the shared derivation's for the retained invocation on the
+/// recorded warp, and its scope hash is internally consistent. It does not
+/// attest a bounded read's root warp `R`; parent-state validation checks
+/// that (C006, as clarified in the review of flyingrobots/echo#1194).
+pub(crate) fn log_action_scope_attested_v1(
+    invocation: &EchoOperationActionInvocationEvidenceV1,
+    entry: &crate::TickReceiptEntry,
+) -> bool {
+    invocation.scope(entry.scope.warp_id) == Some(entry.scope)
+        && entry.scope_hash == crate::scope_hash(&entry.rule_id, &entry.scope)
 }
 
 pub(crate) fn inspect_action_invocation_v1(
@@ -5788,6 +5957,10 @@ pub struct PreparedEchoOperationV1 {
     /// recorded reads. The receipt does not encode it yet: the observation,
     /// its digest and the charge are built from it by flyingrobots/echo#1054
     /// and flyingrobots/echo#1053.
+    #[allow(
+        dead_code,
+        reason = "flyingrobots/echo#1054 encodes it into the receipt"
+    )]
     bounded_read: Option<Box<bounded_read_evaluator::BoundedReadEvaluation>>,
     installed: InstalledEchoOperation,
     invocation: EchoOperationInvocation,
@@ -5813,13 +5986,7 @@ pub struct PreparedEchoOperationV1 {
 impl PreparedEchoOperationV1 {
     /// A committed bounded read's retained evaluation, from which
     /// flyingrobots/echo#1054 builds the observation and its digest.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "flyingrobots/echo#1054 encodes it into the receipt"
-        )
-    )]
+    #[cfg(test)]
     pub(crate) fn bounded_read_evaluation(
         &self,
     ) -> Option<&bounded_read_evaluator::BoundedReadEvaluation> {
@@ -6060,10 +6227,12 @@ pub(crate) fn prepare_operation_through_v1(
             &create_if_absent
         }
         // C014 K3 step 4: the bounded read runs on the frozen parent under
-        // the installed operation's effective ceilings.
+        // the effective limits of its installed ceilings and its delegation.
         EchoOperationProgram::BoundedRead(program) => {
-            bounded_read =
-                bounded_read_evaluator::BoundedReadEvaluator::new(program, program.ceilings());
+            bounded_read = bounded_read_evaluator::BoundedReadEvaluator::new(
+                program,
+                bounded_read_commit::effective_ceilings(program, &admitted),
+            );
             &bounded_read
         }
         // An unsupported preparation route: this kind has no evaluator.
@@ -7056,16 +7225,29 @@ pub(crate) fn validate_receipt_application_result_v1(
     canonical_invocation_bytes: &[u8],
 ) -> Result<(), EchoOperationArtifactErrorV1> {
     let invocation = EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes)?;
-    let result_matches = match (
-        installed.application_result_projection.as_deref(),
-        receipt.prepared_application_result.as_ref(),
-        invocation.application_input_bytes.as_deref(),
-    ) {
-        (None, None, None) => true,
-        (Some(projection), Some(retained_result), Some(application_input_bytes)) => projection
-            .evaluate(application_input_bytes)
-            .is_ok_and(|expected_result| expected_result == *retained_result),
-        _ => false,
+    // A bounded read has canonical application input, no projection and no
+    // application result; its observation is reproduced by parent-state
+    // replay, not here (flyingrobots/echo#1047).
+    let result_matches = if matches!(installed.program, EchoOperationProgram::BoundedRead(_)) {
+        invocation.kind == EchoOperationInvocationKind::BoundedRead
+            && installed.application_result_projection.is_none()
+            && receipt.prepared_application_result.is_none()
+            && invocation
+                .application_input_bytes
+                .as_deref()
+                .is_some_and(|input| decode_canonical_cbor_v1(input).is_ok())
+    } else {
+        match (
+            installed.application_result_projection.as_deref(),
+            receipt.prepared_application_result.as_ref(),
+            invocation.application_input_bytes.as_deref(),
+        ) {
+            (None, None, None) => true,
+            (Some(projection), Some(retained_result), Some(application_input_bytes)) => projection
+                .evaluate(application_input_bytes)
+                .is_ok_and(|expected_result| expected_result == *retained_result),
+            _ => false,
+        }
     };
     if !result_matches {
         return Err(invalid_structure(
@@ -7443,6 +7625,19 @@ fn build_receipt(
     receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
     receipt.receipt_digest = receipt_digest(&receipt);
     receipt
+}
+
+/// Rebinds a committed receipt to another tick receipt digest and
+/// recomputes its own digests, for adversarial recovery tests that forge a
+/// coherent record.
+#[cfg(any(test, feature = "host_test"))]
+pub(crate) fn rebind_receipt_tick_receipt_digest_for_test(
+    receipt: &mut EchoOperationReceiptV1,
+    tick_receipt_digest: Hash,
+) {
+    receipt.tick_receipt_digest = tick_receipt_digest;
+    receipt.terminal_outcome_digest = terminal_outcome_digest(receipt);
+    receipt.receipt_digest = receipt_digest(receipt);
 }
 
 fn receipt_digest(receipt: &EchoOperationReceiptV1) -> Hash {
@@ -8235,6 +8430,7 @@ fn invocation_admission_error(
     EchoOperationInvocationAdmissionError {
         kind,
         detail: detail.into(),
+        void: false,
     }
 }
 

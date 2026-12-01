@@ -25,7 +25,7 @@
 )]
 
 use super::bounded_read_evaluator::tests::{
-    admitted_on, atom, basis, document, input, installed, key, state,
+    admitted_on, atom, basis, document, input, installed, key, state, M,
 };
 use super::*;
 use crate::NodeId;
@@ -349,7 +349,8 @@ fn disposition(
         basis: admitted.invocation.evaluation_basis,
         policy_id: crate::POLICY_ID_NO_POLICY_V0,
     };
-    let verdict = bounded_read_evaluator::BoundedReadEvaluator::new(program, program.ceilings())
+    let ceilings = bounded_read_commit::effective_ceilings(program, admitted);
+    let verdict = bounded_read_evaluator::BoundedReadEvaluator::new(program, ceilings)
         .evaluate(admitted, &parent);
     bounded_read_commit::dispose(installed, admitted, &parent, verdict)
 }
@@ -605,4 +606,436 @@ fn synthetic_scope_is_not_dereferenced() {
     assert_eq!(*prepared.actual_footprint(), Footprint::default());
     let evaluation = prepared.bounded_read_evaluation().unwrap();
     assert!(evaluation.reads.iter().all(|read| read.address != scope));
+}
+
+/// The committed receipt of one fresh read of `first`, and its invocation
+/// bytes, as live settlement produces them.
+fn committed_read() -> (InstalledEchoOperation, EchoOperationReceiptV1, Vec<u8>) {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    // The application-basis schema admission requires: the installed one.
+    let fixture = basis(&state);
+    let on = EchoOperationEvaluationBasisV1::new(
+        fixture.writer_head(),
+        fixture.worldline_tick(),
+        None,
+        state.state_root(),
+        fixture.commit_id(),
+        EchoOperationApplicationBasisV1::new(installed.application_basis_schema_identity, [11; 32]),
+    );
+    let read = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &read, &state, on);
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let material = settle(&mut state, batch, 1);
+    let receipt = committed(&material.outcomes[0].1).clone();
+    (installed, receipt, read.canonical_invocation_bytes)
+}
+
+/// WAL log validation accepts the receipt a live bounded read commits: no
+/// projection, no application result, and the invocation's canonical input.
+#[test]
+fn log_validation_accepts_a_committed_read() {
+    let (installed, receipt, bytes) = committed_read();
+    validate_receipt_application_result_v1(&receipt, &installed, &bytes)
+        .expect("a committed bounded read's result shape is valid");
+    validate_receipt_installation_v1(&receipt, &installed)
+        .expect("a committed bounded read matches its installation");
+}
+
+/// The read runs under the effective operational limits: the minimum, on
+/// each axis, of the installed ceilings and the delegated budget (the rule
+/// effect programs use, `edict_effects/frame.rs`). The committed read's
+/// consumed budget fits its delegation.
+#[test]
+fn committed_read_consumes_within_its_delegation() {
+    let (_, receipt, _) = committed_read();
+    assert!(receipt
+        .consumed_budget
+        .fits_within(receipt.delegated_budget));
+}
+
+/// The disposition of the read of `first` under the delegation
+/// (`steps`, `read_bytes`), and whether preparation refuses to commit it.
+fn delegated_read(
+    steps: u64,
+    read_bytes: u64,
+) -> (bounded_read_commit::BoundedReadDisposition, bool) {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let mut read = admitted_on(
+        &installed,
+        basis(&state),
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    read.invocation.delegated_budget = EchoOperationBudgetV1::new(steps, read_bytes, 0);
+    let refused = matches!(
+        prepare(&installed, &read, &state, basis(&state)),
+        EchoOperationPreparationV1::Obstructed(_)
+    );
+    (disposition(&installed, &read, &state), refused)
+}
+
+/// The retained read of `hello` takes 67 steps and delivers 5 bytes
+/// (`admitted_success_consumes_the_derived_figures`). Exactly that
+/// delegation completes it.
+#[test]
+fn exact_delegation_completes_the_read() {
+    let (disposition, refused) = delegated_read(67, 5);
+    assert!(matches!(
+        disposition,
+        bounded_read_commit::BoundedReadDisposition::Commit { .. }
+    ));
+    assert!(!refused);
+}
+
+/// Under-delegated steps, ample bytes: a void attempt at the step limit
+/// (C005 Table 27 row 3; C007 M7), not committed.
+#[test]
+fn under_delegated_steps_are_void() {
+    let (disposition, refused) = delegated_read(66, M);
+    assert!(
+        matches!(
+            disposition,
+            bounded_read_commit::BoundedReadDisposition::Void(
+                bounded_read_evaluator::OperationalLimit::Steps
+            )
+        ),
+        "{disposition:?}"
+    );
+    assert!(refused);
+}
+
+/// Ample steps, under-delegated read bytes: a void attempt at the read-byte
+/// limit, not committed.
+#[test]
+fn under_delegated_read_bytes_are_void() {
+    let (disposition, refused) = delegated_read(67, 4);
+    assert!(
+        matches!(
+            disposition,
+            bounded_read_commit::BoundedReadDisposition::Void(
+                bounded_read_evaluator::OperationalLimit::ReadBytes
+            )
+        ),
+        "{disposition:?}"
+    );
+    assert!(refused);
+}
+
+/// WAL log validation's scope predicate, on the entry live settlement
+/// recorded: accepted as recorded; refused for an altered invocation or an
+/// inconsistent scope hash; and, per C006's clarification, accepted for a
+/// scope on another warp with a matching hash, since only parent-state
+/// validation checks `R`.
+#[test]
+fn log_scope_predicate_attests_the_invocation_not_the_root() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let read = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &read, &state, on);
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let material = settle(&mut state, batch, 1);
+    let entry = material.tick_receipt.entries()[0];
+    let evidence = inspect_action_invocation_v1(&read.canonical_invocation_bytes).unwrap();
+    assert!(log_action_scope_attested_v1(&evidence, &entry));
+
+    let first = key(&state, "first");
+    let altered = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"other"),
+        vec![first],
+    );
+    let altered = inspect_action_invocation_v1(&altered.canonical_invocation_bytes).unwrap();
+    assert!(!log_action_scope_attested_v1(&altered, &entry));
+
+    let mut bad_hash = entry;
+    bad_hash.scope_hash = [0; 32];
+    assert!(!log_action_scope_attested_v1(&evidence, &bad_hash));
+
+    let mut other_root = entry;
+    other_root.scope.warp_id = crate::make_warp_id("other-root");
+    other_root.scope_hash = crate::scope_hash(&other_root.rule_id, &other_root.scope);
+    assert!(log_action_scope_attested_v1(&evidence, &other_root));
+}
+
+const HOST_SOURCE: &str = include_str!("../trusted_runtime_host.rs");
+
+/// The bounded-read admission seam exists only in test and `host_test`
+/// builds: its setter, its flag and the one place that reads the flag each
+/// sit under `cfg(any(test, feature = "host_test"))`, and the build without
+/// the feature names `PublicRoute` alone. A build without the feature keeps
+/// the public refusal, witnessed by the public frontier test, which CI runs
+/// with `trusted_runtime` and without `host_test`.
+#[test]
+fn bounded_read_admission_seam_exists_only_under_host_test() {
+    const GATE: &str = "#[cfg(any(test, feature = \"host_test\"))]";
+    for item in [
+        "pub fn open_bounded_read_admission_for_test(",
+        "bounded_read_admission_open_for_test: bool,",
+        "let admission_use = if self.bounded_read_admission_open_for_test {",
+    ] {
+        let at = HOST_SOURCE
+            .find(item)
+            .unwrap_or_else(|| panic!("{item} exists"));
+        let before = HOST_SOURCE[..at].trim_end();
+        let gate = before
+            .rfind(GATE)
+            .unwrap_or_else(|| panic!("{item} is gated"));
+        // Only doc comments may sit between the gate and the item.
+        assert!(
+            before[gate + GATE.len()..]
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim().starts_with("///")),
+            "{item} must directly follow its gate"
+        );
+    }
+    assert_eq!(
+        HOST_SOURCE
+            .matches("bounded_read_admission_open_for_test")
+            .count(),
+        5
+    );
+    assert!(HOST_SOURCE.contains(
+        "#[cfg(not(any(test, feature = \"host_test\")))]\n            let admission_use = crate::echo_operation::ActionAdmissionUse::PublicRoute;"
+    ));
+}
+
+/// The fixture's basis carrying the application basis `value` under the
+/// installed schema.
+fn basis_with_value(
+    installed: &InstalledEchoOperation,
+    state: &WorldlineState,
+    value: Hash,
+) -> EchoOperationEvaluationBasisV1 {
+    let fixture = basis(state);
+    EchoOperationEvaluationBasisV1::new(
+        fixture.writer_head(),
+        fixture.worldline_tick(),
+        None,
+        state.state_root(),
+        fixture.commit_id(),
+        EchoOperationApplicationBasisV1::new(installed.application_basis_schema_identity, value),
+    )
+}
+
+/// Ruling C016 N10 (counsel's witness): the application basis is the
+/// authored selection, `address.nodeId` for the retained package, so an
+/// input field outside the projection does not change it.
+#[test]
+fn basis_selection_ignores_unprojected_fields() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let one = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let two = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"other"),
+        vec![first],
+    );
+    let selected = |read: &AdmittedEchoOperationInvocation| {
+        recorded_application_basis(&installed, &read.invocation, &state).unwrap()
+    };
+    assert_eq!(selected(&one), selected(&two));
+    assert_eq!(selected(&one), on.application_basis());
+}
+
+/// Ruling C016 N10: a changed projected field against a fixed frozen basis
+/// is the stale-basis refusal at admission, and reopening a record of it
+/// gives the same verdict.
+#[test]
+fn changed_projected_field_is_refused_stale() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+    let first = key(&state, "first");
+    let second = key(&state, "second");
+    // Frozen at `first`, but the input now names `second`.
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(second, document(), b"hello"),
+        vec![second],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("the selected basis differs from the frozen one");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::BasisMismatch
+    );
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .ok(),
+        Some(false)
+    );
+}
+
+/// Ruling C016 N10: the selected basis is the projected field's 32 bytes. A
+/// record whose `address.nodeId` is not a 32-byte identity selects none and
+/// is refused at admission as a malformed invocation record. The invocation
+/// decoder accepts it, because it does not check the input against the
+/// package's input type; selection is where it is refused.
+#[test]
+fn short_projected_field_is_a_malformed_record() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let short = encode_canonical_cbor_v1(&map_value([
+        (
+            "address",
+            map_value([
+                ("nodeId", CanonicalValueV1::Bytes(vec![7; 31])),
+                ("typeId", CanonicalValueV1::Bytes(document().0.to_vec())),
+                ("warpId", CanonicalValueV1::Bytes(first.warp_id.0.to_vec())),
+            ]),
+        ),
+        ("expected", CanonicalValueV1::Bytes(b"hello".to_vec())),
+    ]))
+    .unwrap();
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(&installed, on, short, vec![first]);
+    // The decoder accepts the record.
+    EchoOperationInvocation::from_canonical_bytes(&read.canonical_invocation_bytes)
+        .expect("the invocation decoder does not check the input's type");
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("a 31-byte node id selects no basis");
+    // Ruling C016: malformed application input, the kind admission gives it
+    // today, and not `BasisMismatch`.
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch
+    );
+    assert!(!error.is_void());
+    // Recovery gives the same refusal, not a mismatch verdict.
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .map_err(|error| error.kind()),
+        Err(EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch)
+    );
+}
+
+/// The retained package installed under host ceilings of `steps` steps.
+fn installed_with_steps(steps: u64) -> InstalledEchoOperation {
+    let bytes = super::bounded_read_evaluator::tests::package_bytes();
+    let target: [u8; 32] =
+        hex::decode("2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let ceilings =
+        EchoOperationBoundedReadCeilingsV1::new(steps, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+    let policy = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&bytes).as_hash(),
+        super::bounded_read_evaluator::tests::COORDINATE,
+        profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    )
+    .with_bounded_read_host_policy(
+        EchoOperationBoundedReadHostPolicyV1::new([target], ceilings).unwrap(),
+    );
+    installed_from_admitted(admit_operation_package(&policy, bytes).expect("installs"))
+}
+
+/// Ruling C016: a selection interrupted by an operational limit is void,
+/// never a refusal, at admission and in recovery.
+#[test]
+fn interrupted_basis_selection_is_void() {
+    let installed = installed_with_steps(1);
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, first.local_id.0);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("one step cannot select the basis");
+    assert!(error.is_void(), "{error:?}");
+    let recovered = action_application_basis_matches_state_v1(
+        &installed,
+        &read.canonical_invocation_bytes,
+        &state,
+    );
+    assert!(
+        recovered
+            .as_ref()
+            .is_err_and(EchoOperationInvocationAdmissionError::is_void),
+        "{recovered:?}"
+    );
+}
+
+/// Ruling C016: a valid selection that differs from the frozen basis is
+/// `BasisMismatch`, never void, and recovery's verdict is a mismatch.
+#[test]
+fn unequal_selection_is_basis_mismatch() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let on = basis_with_value(&installed, &state, [3; 32]);
+    let read = admitted_on(
+        &installed,
+        on,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let error = admit_action_invocation_for_v1(
+        ActionAdmissionUse::DurableRecord,
+        Some(&installed),
+        read.admission_policy,
+        &read.canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+    )
+    .expect_err("the selection differs from the frozen basis");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::BasisMismatch
+    );
+    assert!(!error.is_void());
+    assert_eq!(
+        action_application_basis_matches_state_v1(
+            &installed,
+            &read.canonical_invocation_bytes,
+            &state
+        )
+        .ok(),
+        Some(false)
+    );
 }

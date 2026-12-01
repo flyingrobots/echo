@@ -1006,7 +1006,10 @@ pub struct TrustedRuntimeHost {
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
         BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
-    echo_operation_actions_awaiting_bounded_read_grant: BTreeSet<Hash>,
+    /// Bounded reads skipped because no installed grant matched, each with
+    /// the identity of the policy under which Step A passed. A wait holds
+    /// only under that policy.
+    echo_operation_actions_awaiting_bounded_read_grant: BTreeMap<Hash, Hash>,
 }
 
 /// The paired installer refused a bounded-read grant whose identity differs
@@ -1036,7 +1039,10 @@ pub struct TrustedRuntimeHostParts {
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
         BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
-    echo_operation_actions_awaiting_bounded_read_grant: BTreeSet<Hash>,
+    /// Bounded reads skipped because no installed grant matched, each with
+    /// the identity of the policy under which Step A passed. A wait holds
+    /// only under that policy.
+    echo_operation_actions_awaiting_bounded_read_grant: BTreeMap<Hash, Hash>,
 }
 
 impl TrustedRuntimeHostParts {
@@ -1118,7 +1124,7 @@ impl TrustedRuntimeHost {
             pending_echo_operation_actions,
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
-            echo_operation_actions_awaiting_bounded_read_grant: BTreeSet::new(),
+            echo_operation_actions_awaiting_bounded_read_grant: BTreeMap::new(),
         })
     }
 
@@ -1252,6 +1258,9 @@ impl TrustedRuntimeHost {
             self.echo_operation_bounded_read_grant = None;
         }
         self.echo_operation_action_admission_policy = Some(policy);
+        // A wait holds only under the policy Step A passed under.
+        self.echo_operation_actions_awaiting_bounded_read_grant
+            .clear();
         self.requeue_obstructed_echo_operation_actions_v1();
     }
 
@@ -1272,6 +1281,8 @@ impl TrustedRuntimeHost {
         }
         self.echo_operation_bounded_read_grant = Some(grant);
         self.echo_operation_action_admission_policy = Some(policy);
+        self.echo_operation_actions_awaiting_bounded_read_grant
+            .clear();
         self.requeue_obstructed_echo_operation_actions_v1();
         Ok(())
     }
@@ -1283,8 +1294,12 @@ impl TrustedRuntimeHost {
     /// no outcome.
     #[must_use]
     pub fn echo_operation_action_awaits_bounded_read_grant_v1(&self, submission_id: &Hash) -> bool {
-        self.echo_operation_actions_awaiting_bounded_read_grant
-            .contains(submission_id)
+        self.echo_operation_action_admission_policy
+            .is_some_and(|policy| {
+                self.echo_operation_actions_awaiting_bounded_read_grant
+                    .get(submission_id)
+                    == Some(&policy.identity())
+            })
     }
 
     /// Returns the typed scheduler-owned outcome for one executable-operation
@@ -2195,7 +2210,8 @@ impl TrustedRuntimeHost {
             if matching_grant.is_none()
                 && self
                     .echo_operation_actions_awaiting_bounded_read_grant
-                    .contains(&submission_id)
+                    .get(&submission_id)
+                    == Some(&policy.identity())
             {
                 continue;
             }
@@ -2255,7 +2271,7 @@ impl TrustedRuntimeHost {
                 Ok(EchoOperationActionAdmissionV1::Admitted(admitted)) => *admitted,
                 Ok(EchoOperationActionAdmissionV1::AwaitingGrant) => {
                     self.echo_operation_actions_awaiting_bounded_read_grant
-                        .insert(submission.submission_id);
+                        .insert(submission.submission_id, policy.identity());
                     continue;
                 }
                 // An interrupted admission is void: the Action stays pending

@@ -704,3 +704,56 @@ fn reads_awaiting_a_grant_do_not_starve_a_fixed_operation() {
             && owner.echo_operation_action_awaits_bounded_read_grant_v1(read)
     }));
 }
+
+/// Review of #1211, second round: a read cached as awaiting a grant under
+/// one policy is not skipped under a replacement policy. Under grantless
+/// policy 1 the read waits; after grantless policy 2 replaces it, the
+/// cached read and a fresh copy of it both get Step A's
+/// `AuthorityGrantMismatch` (C009), not a wait.
+#[test]
+fn cached_grant_wait_does_not_survive_a_policy_replacement() {
+    let (mut owner, head_key) = runtime_host();
+    let policy = |label: &[u8]| {
+        EchoOperationInvocationAdmissionPolicy::new(
+            profile_digest("echo.operation.authority.explicit-read-view/v1"),
+            blake3::hash(label).into(),
+            EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+        )
+    };
+    owner.install_echo_operation_action_admission_policy_v1(policy(b"grantless-policy-1"));
+    let read = naming(
+        &read_root_invocation(&owner, head_key),
+        blake3::hash(b"grantless-policy-1").into(),
+    );
+    let cached = submit(&mut owner, head_key, read.clone());
+    owner.tick_once().expect("the first pass runs");
+    assert!(owner.echo_operation_action_awaits_bounded_read_grant_v1(&cached));
+
+    owner.install_echo_operation_action_admission_policy_v1(policy(b"grantless-policy-2"));
+    let Value::Map(mut fields) =
+        echo_edict_canonical::decode_canonical_cbor_v1(&read).expect("canonical")
+    else {
+        panic!("an invocation is a map");
+    };
+    for (key, value) in &mut fields {
+        if *key == text("semantic_budget") {
+            *value = Value::Map(vec![
+                (text("units"), Value::Integer(1_048_585.into())),
+                (text("tariff"), text("ambyte-tariff/2")),
+            ]);
+        }
+    }
+    let fresh = submit(
+        &mut owner,
+        head_key,
+        encode_canonical_cbor_v1(&Value::Map(fields)).expect("encodes"),
+    );
+    owner.tick_once().expect("the second pass runs");
+    for submission in [cached, fresh] {
+        assert_eq!(
+            owner.echo_operation_action_admission_obstruction_v1(&submission),
+            Some(warp_core::EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch)
+        );
+        assert!(!owner.echo_operation_action_awaits_bounded_read_grant_v1(&submission));
+    }
+}

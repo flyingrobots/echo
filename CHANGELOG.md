@@ -7,6 +7,32 @@
 
 ### Added
 
+- Bounded-read packages carry the bound `U` by domain (#1052; rulings
+  C008, C010 and C015). Echo adopts the compiler's contract pack
+  `typed-failures-bound-v1` (flyingrobots/amblicit#401, merge commit
+  `fe87531d` on `design/ambyte-language`, the compiler commit `E` that the
+  public compiler witness now pins). A valid program inside C008's domain,
+  without `graphReads`, carries `semanticBound` in its target IR intent and
+  `semantic_bound` in an eleven-field package; a program outside the domain
+  or a graph read carries neither and keeps the ten-field envelope. The
+  lowerer, the verifier, the standalone read decoder and installation each
+  run rule 4's ordered checks with the one domain predicate
+  (`echo_edict_semantic_bound::bounded_read_domain`): the lowerer and the
+  verifier recompute `U` and refuse with C008 Table 56's codes; the
+  standalone decoder classifies membership without pricing; installation
+  installs only with a verified `U`, which the installed program records,
+  and refuses with the new `UnsupportedTariff { field }`,
+  `SemanticBoundUnavailable { reason }` and `SemanticBoundMismatch { field }`
+  kinds. The superseded ten-field encoding of an in-domain program is
+  refused at all four boundaries; there is no fallback decoder. Every other
+  intent, under `echo.dpo@1` or an `echo.dpo@2` effect configuration,
+  refuses `semanticBound`. The retained `node-atom-read` fixture is the
+  10,572-byte eleven-field package, its manifest records the compiler bound
+  1,048,584 and no `U_reference`, and C006 Table 32 is regenerated. The
+  provider publication is refreshed; the lowerer and verifier components
+  link `echo-edict-semantic-bound` and are promoted from the det-gates G4
+  candidates.
+
 - Ruling C015 (#1106), under the owner's delegation after two rounds of
   counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
   bounded-read format replacement (#1052) and the compiler's emission: a

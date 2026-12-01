@@ -226,6 +226,45 @@ fn compile(
     build(&arguments.compiler, &app, "application")
 }
 
+/// The package a build writes, relative to its work directory.
+const PACKAGE: &str = "application/application-output/executable-operation-package.cbor";
+
+/// A below-minimum control is the compiler's `InvalidBound` refusal of the
+/// shared-read budget: it exits nonzero, every diagnostic is `InvalidBound`,
+/// one reports exactly the `minimum` work, that work exceeds `budget` on the
+/// lowered axis only, and no package was written.
+fn below_minimum_refusal(
+    built: &Build,
+    minimum: (u64, u64),
+    budget: (u64, u64),
+    package_written: bool,
+) -> Result<()> {
+    ensure!(built.exit_code != 0, "the compiler admitted it");
+    ensure!(!package_written, "a refused build wrote a package");
+    ensure!(
+        !built.diagnostics.is_empty()
+            && built
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.to_string().contains("\"InvalidBound\"")),
+        "the refusal is not InvalidBound alone: {}",
+        summary(built)
+    );
+    let reported =
+        reported_minimum(built).with_context(|| format!("no reported work: {}", summary(built)))?;
+    ensure!(
+        reported == minimum,
+        "the refusal reports {reported:?}, not the minimum {minimum:?}"
+    );
+    let over_steps = reported.0 > budget.0;
+    let over_bytes = reported.1 > budget.1;
+    ensure!(
+        over_steps != over_bytes,
+        "the refusal must exceed exactly one axis: {reported:?} against {budget:?}"
+    );
+    Ok(())
+}
+
 /// The (steps, bytes) the compiler reports it needs, from a refused build.
 fn reported_minimum(built: &Build) -> Option<(u64, u64)> {
     built.diagnostics.iter().find_map(|diagnostic| {
@@ -282,26 +321,78 @@ fn main() -> Result<()> {
     ] {
         let built = compile(&arguments, &lawpack, budget, label)?;
         println!("EFFECT_V2_{label} {}", summary(&built));
-        // The minimum is exact only if the compiler admits it and refuses
-        // one unit below on either axis.
-        ensure!(
-            (built.exit_code == 0) == (label == "at-minimum"),
-            "the compiler {} at {label} {budget:?}",
-            if built.exit_code == 0 {
-                "admitted"
-            } else {
-                "refused"
-            }
-        );
+        if label == "at-minimum" {
+            // The minimum is exact only if the compiler admits it ...
+            ensure!(
+                built.exit_code == 0,
+                "the compiler refused at {label} {budget:?}: {}",
+                summary(&built)
+            );
+        } else {
+            // ... and refuses one unit below on either axis for that axis's
+            // budget alone, writing no package.
+            let package = arguments.work_root.join(label).join(PACKAGE);
+            below_minimum_refusal(&built, (steps, bytes), budget, package.exists())
+                .with_context(|| format!("the {label} control {budget:?}"))?;
+        }
     }
-    let package = read(
-        &arguments
-            .work_root
-            .join("at-minimum/application/application-output/executable-operation-package.cbor"),
-    )?;
+    let package = read(&arguments.work_root.join("at-minimum").join(PACKAGE))?;
     fs::write(
         arguments.work_root.join("checked-package.hex"),
         format!("{}\n", hex::encode(package)),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{below_minimum_refusal, Build};
+
+    fn refused(diagnostic: serde_json::Value) -> Build {
+        Build {
+            exit_code: 1,
+            diagnostics: vec![diagnostic],
+        }
+    }
+
+    fn bound(steps: u64, bytes: u64) -> serde_json::Value {
+        serde_json::json!({
+            "type": "diagnostic",
+            "kind": "InvalidBound",
+            "message": format!(
+                "shared-read Core work steps={steps}, allocatedBytes={bytes} exceeds operation budget"
+            ),
+        })
+    }
+
+    #[test]
+    fn the_budget_refusal_on_the_lowered_axis_is_the_control() {
+        let built = refused(bound(10, 20));
+        below_minimum_refusal(&built, (10, 20), (9, 20), false).expect("steps below");
+        below_minimum_refusal(&built, (10, 20), (10, 19), false).expect("bytes below");
+    }
+
+    // Calibration: each control failing for another reason fails the example.
+    #[test]
+    fn a_control_failing_for_another_reason_is_refused() {
+        let other = refused(serde_json::json!({
+            "type": "diagnostic",
+            "kind": "ProviderInvocationFailed",
+            "message": "steps=10, allocatedBytes=20",
+        }));
+        assert!(below_minimum_refusal(&other, (10, 20), (9, 20), false).is_err());
+        let mut mixed = refused(bound(10, 20));
+        mixed
+            .diagnostics
+            .push(serde_json::json!({"kind": "ArtifactInvalid"}));
+        assert!(below_minimum_refusal(&mixed, (10, 20), (9, 20), false).is_err());
+        let admitted = Build {
+            exit_code: 0,
+            diagnostics: Vec::new(),
+        };
+        assert!(below_minimum_refusal(&admitted, (10, 20), (9, 20), false).is_err());
+        assert!(below_minimum_refusal(&refused(bound(10, 20)), (10, 20), (9, 20), true).is_err());
+        assert!(below_minimum_refusal(&refused(bound(11, 20)), (10, 20), (9, 20), false).is_err());
+        assert!(below_minimum_refusal(&refused(bound(10, 20)), (10, 20), (9, 19), false).is_err());
+    }
 }

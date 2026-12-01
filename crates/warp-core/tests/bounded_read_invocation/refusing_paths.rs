@@ -122,12 +122,10 @@ fn direct_route_refuses_a_well_formed_invocation_as_execution_unavailable() {
     );
 }
 
-/// A hand-encoded observation wrapper around the golden: the decoder refuses
-/// it with its own bounded-read diagnostic, before reading the observation
-/// (here `null`), and both admission routes report `MalformedInvocation`.
-#[test]
-fn hand_encoded_bounded_read_observation_wrapper_is_refused() {
-    let wrapper = encode_canonical_cbor_v1(&Value::Map(vec![
+/// A hand-encoded observation wrapper around the golden, with observation
+/// `null`, which the decoder never reads.
+fn observation_wrapper() -> Vec<u8> {
+    encode_canonical_cbor_v1(&Value::Map(vec![
         (
             text("schema"),
             text("echo.operation-invocation.observed/v1"),
@@ -135,7 +133,14 @@ fn hand_encoded_bounded_read_observation_wrapper_is_refused() {
         (text("invocation"), Value::Bytes(golden())),
         (text("observation"), Value::Null),
     ]))
-    .unwrap();
+    .unwrap()
+}
+
+/// The artifact decoder refuses the wrapper with its own bounded-read
+/// diagnostic, and the public direct route reports `MalformedInvocation`.
+#[test]
+fn hand_encoded_bounded_read_observation_wrapper_is_refused() {
+    let wrapper = observation_wrapper();
     let error = EchoOperationInvocation::from_canonical_bytes(&wrapper).unwrap_err();
     assert_eq!(
         error.kind(),
@@ -153,5 +158,34 @@ fn hand_encoded_bounded_read_observation_wrapper_is_refused() {
     assert_eq!(
         admission.kind(),
         EchoOperationInvocationAdmissionErrorKind::MalformedInvocation
+    );
+}
+
+/// The Action route: the wrapper enters host intake as a raw Action envelope
+/// (the public envelope helper would refuse it first), and the host's routing
+/// decoder records `MalformedInvocation` with no step and no outcome.
+#[test]
+fn hand_encoded_bounded_read_observation_wrapper_is_refused_as_an_action() {
+    let (mut owner, head_key) = runtime_host(OPEN_HOST);
+    let envelope = warp_core::IngressEnvelope::local_intent(
+        IngressTarget::ExactHead { key: head_key },
+        warp_core::echo_operation_action_intent_kind_v1(),
+        observation_wrapper(),
+    );
+    let submission_id = owner
+        .app()
+        .submit_intent(envelope)
+        .expect("the Action is submitted")
+        .submission_id;
+    assert!(owner
+        .tick_once()
+        .expect("the admission pass runs")
+        .is_empty());
+    assert!(owner
+        .echo_operation_action_outcome_v1(&submission_id)
+        .is_none());
+    assert_eq!(
+        owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+        Some(EchoOperationInvocationAdmissionErrorKind::MalformedInvocation)
     );
 }

@@ -17,8 +17,10 @@
   `replacement_bytes`, is refused, and an invocation of any other kind that
   carries `semantic_budget` or `read_aperture` stays malformed. A decoded
   bounded-read invocation is still not executable: invocation admission
-  checks its delegated budget against the installed (host-lowered) budget and
-  then refuses it as `ExecutionUnavailable`, and
+  checks its delegated budget against the installed (host-lowered) budget,
+  and after the preceding admission checks pass (an excess budget is
+  `BudgetExceeded`; on the direct route a stale basis is `BasisMismatch`)
+  refuses it as `ExecutionUnavailable`, and
   `EchoOperationInvocation::prepare` refuses it, as does the encoder when
   an observation is attached. New public types
   `EchoOperationSemanticBudgetV1` and `EchoOperationReadApertureV1`, and

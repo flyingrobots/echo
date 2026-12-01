@@ -612,8 +612,10 @@ pub enum EchoOperationProgram {
     },
     /// A compiler-produced bounded read, `compiler-produced-bounded-read/v1`,
     /// installed from the compiler's package bytes unchanged (ruling C006).
-    /// Its ten-field invocation decodes, but invocation admission refuses it
-    /// as `ExecutionUnavailable`: no evaluator of this kind exists.
+    /// Its ten-field invocation decodes. Invocation admission refuses it as
+    /// `ExecutionUnavailable` once the preceding admission checks pass (an
+    /// excess budget is `BudgetExceeded`, and on the direct route a stale
+    /// basis is `BasisMismatch`, first): no evaluator of this kind exists.
     BoundedRead(Arc<EchoOperationBoundedReadProgramV1>),
 }
 

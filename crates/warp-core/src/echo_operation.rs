@@ -6617,6 +6617,65 @@ pub(crate) fn prepare_operation_v1(
     )
 }
 
+/// An evaluation step whose evaluator reports the host allocation failure of
+/// the shared core, `HostAllocationFailed`, which classification maps to the
+/// operational limit `HostAllocation`. A real allocation failure cannot be
+/// provoked from outside; this stands where the evaluator would report it, so
+/// the rest of preparation, settlement and recording runs as in production.
+#[cfg(any(test, feature = "host_test"))]
+#[cfg_attr(
+    not(feature = "trusted_runtime"),
+    allow(
+        dead_code,
+        reason = "the scheduler that injects it needs trusted_runtime"
+    )
+)]
+struct HostAllocationFailureCall;
+
+#[cfg(any(test, feature = "host_test"))]
+impl admitted_evaluator::EvaluationCall for HostAllocationFailureCall {
+    fn call(
+        &mut self,
+        _: &dyn admitted_evaluator::AdmittedEvaluator,
+        _: &AdmittedEchoOperationInvocation,
+        _: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        Err(admitted_evaluator::InfrastructureFault::OperationalLimit(
+            bounded_read_evaluator::OperationalLimit::HostAllocation,
+        ))
+    }
+}
+
+/// [`prepare_operation_v1`] with the evaluator reporting `HostAllocationFailed`.
+#[cfg(any(test, feature = "host_test"))]
+#[cfg_attr(
+    not(feature = "trusted_runtime"),
+    allow(
+        dead_code,
+        reason = "the scheduler that injects it needs trusted_runtime"
+    )
+)]
+pub(crate) fn prepare_operation_with_host_allocation_failure_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: AdmittedEchoOperationInvocation,
+    current_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    evaluation_authority: &EchoOperationEvaluationAuthorityV1,
+) -> EchoOperationPreparationV1 {
+    prepare_operation_through_v1(
+        installed,
+        admitted,
+        current_basis,
+        state,
+        policy_id,
+        evaluation_authority,
+        false,
+        &mut HostAllocationFailureCall,
+    )
+}
+
 /// Preparation with its evaluation step supplied: the installation, authority
 /// and basis checks, then the evaluation step on the program kind's
 /// evaluator. `prepare_operation_v1` supplies `ProductionCall`; a test may

@@ -457,26 +457,32 @@ fn a_dependency_scoped_fixed_peer_beside_a_violator_reopens() {
 fn a_violation_carrying_another_grants_digest_is_refused() {
     use warp_core::ActionAttemptTamperForTest as Tamper;
     let (mut owner, head_key) = runtime_host();
-    // Grant A is in the log through a committed read.
-    let first_read = read_root_invocation(&owner, head_key);
-    let first = submit(&mut owner, head_key, first_read);
-    owner.tick_once().expect("the first pass runs");
-    assert!(matches!(
-        owner.echo_operation_action_outcome_v1(&first),
-        Some(EchoOperationActionOutcomeV1::Committed(_))
-    ));
-    let held = super::bounded_read_reopen::grant();
+    // A read naming grant A, accepted durably and never decided: the host's
+    // policy has moved to grant B, so its admission is refused.
     let without = grant_without_capability();
     install_grant(&mut owner, &without);
-    let read = naming(&read_root_invocation(&owner, head_key), without.identity());
-    submit(&mut owner, head_key, read);
+    let names_a = read_root_invocation(&owner, head_key);
+    let first = submit(&mut owner, head_key, names_a);
+    let violator = naming(&read_root_invocation(&owner, head_key), without.identity());
+    submit(&mut owner, head_key, violator);
     owner.tick_once().expect("the abort pass runs");
+    assert!(owner.echo_operation_action_outcome_v1(&first).is_none());
     let mut recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
     let last = recovered.action_attempt_count_for_test() - 1;
     recovered
         .validate_action_attempts_for_test(&owner)
         .expect("the untampered record validates");
-    recovered.tamper_action_attempt_for_test(last, Tamper::GrantDigest(held.identity()));
+    // The member becomes the undecided read, which names grant A (it holds
+    // `ReadAtoms`), and carries grant B's digest (it lacks it): every
+    // custody check holds and V8 on grant B passes, so only the binding of
+    // the digest to the invocation's own grant can refuse the record.
+    recovered.tamper_action_attempt_for_test(
+        last,
+        Tamper::AdoptInvocation {
+            submission: first,
+            grant_digest: without.identity(),
+        },
+    );
     let error = recovered
         .validate_action_attempts_for_test(&owner)
         .expect_err("another grant's digest is refused");

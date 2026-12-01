@@ -1378,3 +1378,52 @@ fn requirement_shape_is_refused_before_pricing() {
         Err(super::ObservationUnavailable::RequirementNotOneComparison)
     );
 }
+
+/// The shared core's `HostAllocationFailed` is classified as the operational
+/// limit `HostAllocation`, which preparation records as an infrastructure
+/// void (tag 0 cause 2), and no other evaluation error is.
+#[test]
+fn host_allocation_failure_classifies_as_its_own_limit() {
+    use crate::edict_pure::EvaluationError;
+    use crate::edict_read::ReadError;
+    let class = |error| super::classify(ReadError::Evaluation(error));
+    assert!(matches!(
+        class(EvaluationError::HostAllocationFailed),
+        Err(InfrastructureFault::OperationalLimit(
+            OperationalLimit::HostAllocation
+        ))
+    ));
+    assert!(matches!(
+        class(EvaluationError::StepBudgetExceeded),
+        Err(InfrastructureFault::OperationalLimit(
+            OperationalLimit::Steps
+        ))
+    ));
+}
+
+/// The production preparation of a read whose evaluator reports
+/// `HostAllocationFailed` is a void attempt with the infrastructure cause.
+#[test]
+fn host_allocation_failure_prepares_an_infrastructure_void() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let installed = installed();
+    let read = admitted(
+        &installed,
+        &state,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let preparation = crate::echo_operation::prepare_operation_with_host_allocation_failure_v1(
+        Some(&installed),
+        read.clone(),
+        basis(&state),
+        &state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &read.evaluation_authority,
+    );
+    assert!(matches!(
+        preparation,
+        EchoOperationPreparationV1::Void(EchoOperationVoidCauseV1::Infrastructure)
+    ));
+}

@@ -5953,8 +5953,15 @@ impl SchedulerCoordinator {
                         );
                             #[cfg(any(test, feature = "host_test"))]
                             let preparation = if injected_void {
-                                crate::echo_operation::EchoOperationPreparationV1::Void(
-                                    crate::echo_operation::EchoOperationVoidCauseV1::Infrastructure,
+                                crate::echo_operation::prepare_operation_with_host_allocation_failure_v1(
+                                    engine.installed_echo_operation_package(
+                                        admitted_action.package_id(),
+                                    ),
+                                    admitted_action.clone(),
+                                    current_basis,
+                                    state,
+                                    engine.echo_operation_policy_id(),
+                                    evaluation_authority,
                                 )
                             } else {
                                 preparation

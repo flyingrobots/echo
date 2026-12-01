@@ -1847,7 +1847,12 @@ impl TrustedRuntimeHost {
     }
 
     /// Injects one candidate-local infrastructure interruption: the next
-    /// bounded read prepared is void and stays pending (C007 M7; C014 K3).
+    /// bounded read's evaluator reports the shared core's
+    /// `HostAllocationFailed`, so it is void with the infrastructure cause
+    /// and stays pending (C007 M7; C014 K3). A real allocation failure
+    /// cannot be provoked from outside, so the failure is injected where the
+    /// evaluator would report it; classification, preparation, settlement and
+    /// recording run as in production.
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     pub fn inject_bounded_read_void_for_test(&mut self) {
         self.runtime.inject_bounded_read_void_for_test();
@@ -7946,6 +7951,16 @@ pub enum ActionAttemptTamperForTest {
     ViolationUnpriced(u8),
     /// Sets the first member's grant digest.
     GrantDigest([u8; 32]),
+    /// Makes the first violator's member the retained submission
+    /// `submission` (its ingress, basis and a valid ticket), carrying
+    /// `grant_digest`: every custody check holds, and only the binding of the
+    /// digest to the invocation's grant can refuse it.
+    AdoptInvocation {
+        /// The submission whose retained invocation the member takes.
+        submission: [u8; 32],
+        /// The grant digest the member carries.
+        grant_digest: [u8; 32],
+    },
     /// Reduces the record to its first fixed peer made a class-4 fixed
     /// violator: an abort whose unit holds no bounded read (N6-b).
     FixedOnlyAbort,
@@ -8089,13 +8104,38 @@ impl TrustedRuntimeWalRecovery {
         let record = &mut self.action_attempts[index].record;
         if matches!(tamper, ActionAttemptTamperForTest::FixedOnlyAbort) {
             use crate::echo_operation::action_record::PendingArmV1;
-            let fixed = record.members.iter().find_map(|member| match &member.arm {
-                AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { evidence, .. }) => {
-                    Some((member.clone(), *evidence))
-                }
-                _ => None,
-            });
+            let fixed = self.action_attempts[index]
+                .record
+                .members
+                .iter()
+                .find_map(|member| match &member.arm {
+                    AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage {
+                        evidence, ..
+                    }) => Some((member.clone(), *evidence)),
+                    _ => None,
+                });
             if let Some((mut member, evidence)) = fixed {
+                // Custody holds: the ticket is the member's own admission's.
+                let ticket = self
+                    .witnessed_submissions
+                    .records()
+                    .iter()
+                    .find(|retained| retained.submission.submission_id == member.submission_id)
+                    .zip(
+                        self.installed_echo_operations
+                            .iter()
+                            .find(|installed| installed.package_id().as_hash() == evidence.package_id),
+                    )
+                    .map_or([0; 32], |(retained, installed)| {
+                        echo_operation_action_admission_digest_from_parts(
+                            &retained.submission,
+                            installed.package_id(),
+                            installed.installed_operation_id(),
+                            crate::echo_operation::EchoOperationInvocationAdmissionIdV1::from_recorded(
+                                member.admission_id,
+                            ),
+                        )
+                    });
                 let obstruction = evidence.into_obstruction(
                     crate::EchoOperationObstructionKindV1::EvaluationAuthorityMismatch,
                     crate::echo_operation::action_record::ObstructionCauseV1::NONE,
@@ -8108,10 +8148,77 @@ impl TrustedRuntimeWalRecovery {
                             obstruction,
                         )),
                     },
-                    ticket_digest: [0; 32],
+                    ticket_digest: ticket,
                     contract: None,
                 };
-                record.members = vec![member];
+                self.action_attempts[index].record.members = vec![member];
+            }
+            return;
+        }
+        if let ActionAttemptTamperForTest::AdoptInvocation {
+            submission,
+            grant_digest,
+        } = tamper
+        {
+            let adopted = self
+                .witnessed_submissions
+                .records()
+                .iter()
+                .find(|retained| retained.submission.submission_id == submission)
+                .and_then(|retained| {
+                    let bytes = echo_operation_action_invocation_bytes_v1(&retained.envelope)?;
+                    let invocation = inspect_action_invocation_v1(bytes).ok()?;
+                    let installed = self
+                        .installed_echo_operations
+                        .iter()
+                        .find(|installed| installed.package_id() == invocation.package_id)?;
+                    Some((
+                        retained.envelope.ingress_id(),
+                        invocation.evaluation_basis.identity().as_hash(),
+                        invocation.invocation_id.as_hash(),
+                        invocation.package_id,
+                        installed.installed_operation_id(),
+                        retained.submission.clone(),
+                    ))
+                });
+            let position = self.action_attempts[index].position;
+            if adopted.is_some() {
+                // The adopted submission is decided where the member was.
+                self.echo_operation_action_positions
+                    .insert(submission, position);
+            }
+            let record = &mut self.action_attempts[index].record;
+            if let Some((ingress, basis_id, invocation_id, package_id, operation_id, accepted)) =
+                adopted
+            {
+                for member in &mut record.members {
+                    let admission = member.admission_id;
+                    if let AttemptArmV1::Terminal {
+                        arm:
+                            TerminalArmV1::Violation {
+                                invocation_id: recorded,
+                                ..
+                            },
+                        ticket_digest,
+                        ..
+                    } = &mut member.arm
+                    {
+                        member.submission_id = submission;
+                        member.ingress_id = ingress;
+                        member.evaluation_basis_id = basis_id;
+                        member.grant_digest = grant_digest;
+                        *recorded = invocation_id;
+                        *ticket_digest = echo_operation_action_admission_digest_from_parts(
+                            &accepted,
+                            package_id,
+                            operation_id,
+                            crate::echo_operation::EchoOperationInvocationAdmissionIdV1::from_recorded(
+                                admission,
+                            ),
+                        );
+                        return;
+                    }
+                }
             }
             return;
         }

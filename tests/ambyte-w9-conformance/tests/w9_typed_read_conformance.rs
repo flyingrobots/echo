@@ -682,6 +682,20 @@ fn invocation_identity(bytes: &[u8]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+/// The public evaluation basis of the head, as the identity a record names.
+fn echo_basis_identity(echo: &Echo) -> warp_core::EchoOperationEvaluationBasisIdV1 {
+    echo.host
+        .echo_operation_evaluation_basis_v1(
+            echo.head,
+            EchoOperationApplicationBasisV1::new(
+                profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1"),
+                ids().node,
+            ),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .identity()
+}
+
 /// The public evaluation basis of the head: parent commit and frontier.
 fn echo_basis(echo: &Echo) -> Vec<u8> {
     let basis = echo
@@ -1477,8 +1491,17 @@ fn stale_basis_refused() -> Part {
     // Echo: one read commits and advances the parent; the same
     // compiler-produced read, built on the OLD basis, is then submitted
     // through the public path and ticked.
+    // The basis the stale reads are built on: an untouched host's, before
+    // any commit moves the parent (the same world as the one `echo_drive`
+    // builds its first read on).
+    let old_basis = echo_basis_identity(&echo_host(&stored, &memory_wal()));
     let mut reached = echo_drive(&stored, &input, &memory_wal())?;
     require_committed_read(&reached)?;
+    assert_ne!(
+        echo_basis_identity(&reached.echo),
+        old_basis,
+        "the commit moved the public basis"
+    );
     // Submit BOTH before the next tick: one on the OLD basis (only
     // `semantic_budget` changes, U + 1, so it is not the ingress duplicate of
     // the committed one) and one built on the CURRENT basis, which the first
@@ -1564,10 +1587,12 @@ fn stale_basis_refused() -> Part {
     // and `observation_bytes`); and it carries the fresh peer's commit
     // coordinate, so the batch authority assigned it no member slot or
     // reservation. Its `calls == 0` (the evaluator never ran) has no public
-    // counter; the public proof is the counterfactual at the end of this
-    // part: a stale read that would stop at the aperture if evaluated is
-    // still published as `RefusedStale`. No public API reports key coverage
-    // or reservations for a submission; the arm carries none by type.
+    // counter and this part does not prove it: that invariant is the
+    // internal test's. What this part shows publicly is refusal PRECEDENCE
+    // in the published outcome: a stale read that would stop at the aperture
+    // if it were evaluated is published as `RefusedStale`, not as
+    // `ReadOutsideAperture`. No public API reports key coverage or
+    // reservations for a submission; the arm carries none by type.
     if let Some(kind) = host.echo_operation_action_admission_obstruction_v1(&submission) {
         return Err(refused(Step::EchoAdmission)(&kind));
     }
@@ -1623,11 +1648,11 @@ fn stale_basis_refused() -> Part {
         result.arm().observation_bytes().is_none(),
         "the RefusedStale arm carries no observation bytes"
     );
-    // The counterfactual: the stale read whose evaluation would have stopped
-    // at the aperture is still published as `RefusedStale`, naming the same
-    // old basis as the first stale read and its own invocation, and never as
-    // `ReadOutsideAperture`. Only a read that never reached its evaluator can
-    // end this way.
+    // Refusal precedence: the stale read that would have stopped at the
+    // aperture if evaluated is published as `RefusedStale`, naming its own
+    // invocation and the submitted old basis, and not as
+    // `ReadOutsideAperture`. That the evaluator is not called at all is the
+    // internal `stale_candidate_does_not_reach_evaluation` (`calls == 0`).
     if let Some(kind) = host.echo_operation_action_admission_obstruction_v1(&outside_submission) {
         return Err(refused(Step::EchoAdmission)(&kind));
     }
@@ -1657,8 +1682,12 @@ fn stale_basis_refused() -> Part {
         "the second RefusedStale names the stale read that addressed outside its aperture"
     );
     assert_eq!(
-        outside_basis, stale_basis,
-        "both stale reads name the old basis they were built on"
+        *stale_basis, old_basis,
+        "the first stale record names the submitted old basis"
+    );
+    assert_eq!(
+        *outside_basis, old_basis,
+        "the second stale record names the submitted old basis"
     );
     assert!(outside.arm().observation_bytes().is_none());
     assert!(

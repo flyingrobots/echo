@@ -126,20 +126,17 @@ pub(super) fn verify(
         None
     };
     let code = "echo.verifier.bounded-read-relation-mismatch";
-    let (outcome, diagnostics, diagnostic_bytes) = if accepted {
-        // The bound this verifier recomputed and found equal to both carried
-        // fields, in the public result beside the report (the report's
-        // schema is closed and shared, so it carries none).
-        let diagnostics = recomputed
-            .map(|bound| Diagnostic {
-                code: "echo.verifier.bounded-read-bound".to_owned(),
-                severity: DiagnosticSeverity::Info,
-                message: format!("tariff={} units={}", bound.tariff, bound.units),
-                repair: None,
-            })
-            .into_iter()
-            .collect();
-        ("accepted", diagnostics, Vec::new())
+    // The bound this verifier recomputed and found equal to both carried
+    // fields: an advisory Info diagnostic in the public result beside the
+    // report (the report's schema is closed and shared, so it carries none).
+    let advisory = recomputed.map(|bound| Diagnostic {
+        code: "echo.verifier.bounded-read-bound".to_owned(),
+        severity: DiagnosticSeverity::Info,
+        message: format!("tariff={} units={}", bound.tariff, bound.units),
+        repair: None,
+    });
+    let (outcome, mut diagnostics, diagnostic_bytes) = if accepted {
+        ("accepted", Vec::new(), Vec::new())
     } else {
         ("rejected", vec![Diagnostic { code: code.to_owned(), severity: DiagnosticSeverity::Error,
             message: "Read package does not preserve the ordered Core, signature, scope, and artifact relation".to_owned(), repair: None }], code.as_bytes().to_vec())
@@ -151,19 +148,32 @@ pub(super) fn verify(
         outcome,
         diagnostic_bytes,
     )?;
-    let response_bytes = [REPORT_ROLE.len(), REPORT_DOMAIN.len(), report.len()]
-        .into_iter()
-        .chain(diagnostics.iter().flat_map(|diagnostic| {
-            [
-                diagnostic.code.len(),
-                diagnostic.message.len(),
-                diagnostic.repair.as_ref().map_or(0, String::len),
-            ]
-        }))
-        .try_fold(0_u64, |sum, size| {
-            sum.checked_add(u64::try_from(size).ok()?)
-        })
-        .ok_or_else(|| invalid_artifact(REPORT_ROLE, "read response size overflow"))?;
+    let size = |diagnostics: &[Diagnostic]| -> Result<u64, ProviderRefusalV1> {
+        [REPORT_ROLE.len(), REPORT_DOMAIN.len(), report.len()]
+            .into_iter()
+            .chain(diagnostics.iter().flat_map(|diagnostic| {
+                [
+                    diagnostic.code.len(),
+                    diagnostic.message.len(),
+                    diagnostic.repair.as_ref().map_or(0, String::len),
+                ]
+            }))
+            .try_fold(0_u64, |sum, size| {
+                sum.checked_add(u64::try_from(size).ok()?)
+            })
+            .ok_or_else(|| invalid_artifact(REPORT_ROLE, "read response size overflow"))
+    };
+    // The advisory never turns an acceptance into a refusal: it is emitted
+    // only when the response with it fits BOTH the count and the byte limit.
+    if let Some(advisory) = advisory {
+        diagnostics.push(advisory);
+        if diagnostics.len() as u64 > u64::from(request.limits.max_diagnostic_count)
+            || size(&diagnostics)? > request.limits.max_total_response_bytes
+        {
+            diagnostics.pop();
+        }
+    }
+    let response_bytes = size(&diagnostics)?;
     if request.limits.max_output_count == 0
         || diagnostics.len() as u64 > u64::from(request.limits.max_diagnostic_count)
         || response_bytes > request.limits.max_total_response_bytes

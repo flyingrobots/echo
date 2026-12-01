@@ -150,8 +150,10 @@ For a compiler-produced bounded read inside the bound's domain, an accepted
 result also carries one Info diagnostic, `echo.verifier.bounded-read-bound`,
 whose message `tariff=<tariff> units=<units>` names the bound `U` the verifier
 recomputed and found equal to both carried fields. The report's bytes do not
-change (its schema is closed and shared); the diagnostic counts against the
-request's diagnostic and response-byte limits like any other. A graph read, or
+change (its schema is closed and shared). The diagnostic is advisory: it is
+emitted only when the response with it fits both the request's diagnostic
+count and response-byte limits, so an acceptance never becomes a refusal for
+want of room for it. A graph read, or
 a program outside the domain that carries no bound, accepts with no diagnostic.
 
 A verifier report's proposition is deliberately narrow: the fixed verifier

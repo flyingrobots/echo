@@ -9,9 +9,10 @@
 
 - W9 evidence that rested on an inference or an internal-only test now
   asserts through the public API (#1056). A stale read that would stop at the
-  aperture if evaluated is published as `RefusedStale`, with no observation
-  and the old basis it was built on, so the stale check is shown to precede
-  evaluation. A new part, `read_outside_aperture`, submits through `tick_once`
+  aperture if evaluated is published as `RefusedStale`, with no observation,
+  naming the submitted old basis: refusal precedence in the published
+  outcome. That the evaluator is never called remains the internal
+  `stale_candidate_does_not_reach_evaluation` (`calls == 0`). A new part, `read_outside_aperture`, submits through `tick_once`
   a read of a node outside the grant's authorized aperture and asserts the
   published `ReadOutsideAperture` record (invocation, stopped address, and the
   input and aperture digests recomputed from the submitted bytes), with no

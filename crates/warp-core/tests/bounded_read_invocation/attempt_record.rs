@@ -127,9 +127,11 @@ fn wrong_type_is_recorded_as_an_attempt() {
         result.arm(),
         warp_core::EchoOperationBoundedReadArmV1::Failed { coverage, .. } if coverage.is_empty()
     ));
-    let observation = owner
-        .echo_operation_bounded_read_observation_v1(&first)
-        .expect("published");
+    let Some(warp_core::EchoBoundedReadObservationLookupV1::Retained(observation)) =
+        owner.echo_operation_bounded_read_observation_v1(&first)
+    else {
+        panic!("the failed read's observation is published");
+    };
     assert_eq!(observation.charge(), 5);
     let second = submit(&mut owner, head_key, |owner| {
         reading_type(owner, head_key, make_type_id("also-not-document").0)

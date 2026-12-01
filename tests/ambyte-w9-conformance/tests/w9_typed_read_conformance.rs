@@ -23,6 +23,9 @@
 //! Expected numbers come from the published tariff `ambyte-tariff/2` and the
 //! specification's Section 7.3, never from running code.
 
+#[path = "support/verifier_run.rs"]
+mod verifier_run;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug, Write as _};
 
@@ -639,6 +642,21 @@ fn field(value: &Cbor, key: &str) -> Option<Cbor> {
         .find_map(|(name, value)| (name == &text(key)).then(|| value.clone()))
 }
 
+/// The public evaluation basis of the head: parent commit and frontier.
+fn echo_basis(echo: &Echo) -> Vec<u8> {
+    let basis = echo
+        .host
+        .echo_operation_evaluation_basis_v1(
+            echo.head,
+            EchoOperationApplicationBasisV1::new(
+                profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1"),
+                ids().node,
+            ),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    format!("{basis:?}").into_bytes()
+}
+
 /// The C006 ten-field invocation of `input`. Echo has no public constructor
 /// for the kind, so the client encodes it; the evaluation basis and the
 /// delegated budget are taken from a public encoding Echo produces for the
@@ -1135,12 +1153,35 @@ fn capability_violation() -> Part {
     let EchoOperationActionOutcomeV1::Violated(result) = &reached.outcome else {
         return Err(refused(Step::EchoOutcome)(&reached.outcome));
     };
+    // Field by field against the oracle's violation for the same plan: the
+    // oracle's capability, mapped into Echo's code, and nothing else (the
+    // violation carries no charge, reads or proposal).
+    let Outcome::Violation(Violation::CapabilityNotGranted(oracle_capability)) = obs.outcome()
+    else {
+        panic!("the oracle's violation")
+    };
+    let expected_capability = match oracle_capability {
+        Capability::ReadAtoms => EchoOperationViolationCapabilityV1::ReadAtoms,
+        other => panic!("not a typed-read capability: {other:?}"),
+    };
     assert_eq!(
         result.violation(),
         &EchoOperationViolationV1::CapabilityNotGranted {
-            capability: EchoOperationViolationCapabilityV1::ReadAtoms
+            capability: expected_capability
         },
         "Echo's violation equals the oracle's"
+    );
+    assert_eq!(
+        (obs.charge(), obs.reads().len(), obs.proposal().len()),
+        (0, 0, 0)
+    );
+    // The unit aborts: no commit; the parent and frontier are those of an
+    // untouched host. Echo's violation record has no charge field, so charge
+    // 0 is the oracle's side only.
+    assert_eq!(
+        echo_basis(&reached.echo),
+        echo_basis(&echo_host(&stored, &memory_wal())),
+        "the parent and frontier are unchanged"
     );
     assert!(
         reached
@@ -1470,6 +1511,22 @@ fn calculated_bound() -> Result<(Cbor, Cbor, echo_edict_semantic_bound::Semantic
 /// Condition 6: the oracle's calculation, Echo's one calculation, and the
 /// compiler's value carried in the package agree on `U`.
 fn u_agreement() -> Part {
+    let verdict = verifier_run::verify_package(package());
+    // Condition 5, the VERIFIER: Echo's verifier component logic
+    // (`echo_edict_provider_verifier::verify`) recomputes `U` over the
+    // package's own closure and compares it with both carried fields. It
+    // exposes only the verdict, not the recomputed number: accepted on equal,
+    // not accepted when the package carries `U - 1` in both fields.
+    assert!(
+        verdict.accepted(),
+        "the verifier accepts the retained package: {}",
+        verdict.outcome
+    );
+    let falsified = verifier_run::verify_package(package_with_bound(U_LOW));
+    assert!(
+        !falsified.accepted(),
+        "the verifier does not accept a package carrying U - 1"
+    );
     let t = oracle_translation()?;
     assert_eq!(oracle_admit(&t)?.static_bound(), U, "U_oracle");
     let (root, intent, echo) = calculated_bound()?;

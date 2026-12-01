@@ -65,7 +65,7 @@ if [[ "$frontiers" -eq 0 ]]; then
     echo "no frontier remains, but $TEST failed" >&2
     exit 1
   fi
-  echo "$TEST passes: W9 is met"
+  echo "W9 conformance: all parts pass at $(git -C "$ROOT" rev-parse --short=8 HEAD)"
   exit 0
 fi
 if [[ "$status" -eq 0 ]] || ! grep -q "W9 not met: $frontiers frontier assertion(s) remain" "$top_log"; then

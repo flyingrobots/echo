@@ -27,6 +27,7 @@ resolver = "2"
 ambyte-oracle = { git = "https://github.com/flyingrobots/amblicit", rev = "49da8e3b40abb4ea06a9d3dd43f008c1c339a7d4" }
 echo-edict-canonical = { path = "../../crates/echo-edict-canonical" }
 echo-edict-semantic-bound = { path = "../../crates/echo-edict-semantic-bound" }
+echo-edict-provider-verifier = { path = "../../crates/echo-edict-provider-verifier" }
 warp-core = { path = "../../crates/warp-core", features = ["trusted_runtime"] }
 blake3 = "1.0"
 sha2 = "0.10"

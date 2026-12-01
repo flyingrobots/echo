@@ -12,8 +12,9 @@
   in the one-admission-path design, under "Internal limits": every charge
   site in run order (Table 31f), the stop point of each outcome (Table
   31h), and `R`, one component per execution ceiling (Table 31g), as a
-  function of the read's byte maximum `M` and the input's bound `E`. Steps
-  are 67 at every payload length under the kind's meter; allocation is
+  function of the read's byte maximum `M` and the input's bound `E`. Every
+  successful run takes 67 steps under the kind's meter (a guard failure
+  takes 63, an input refused in validation fewer); allocation is
   `3,588 + 4M + 4E`; output is the encoded size of an `M`-byte value; one
   read; `M` read bytes. The retained package meets `R` (8,392,196
   allocated bytes, 1,048,581 output bytes, 1,048,576 read bytes, with no
@@ -21,8 +22,10 @@
   it at `n = M`. `R` does not cover the effect-frame read, whose adapters
   charge the same meter, and covers the planned admitted evaluator only
   under the adapter and meter conditions the design lists. The tests read
-  the three tables from the design and check them against measured runs,
-  including every failure outcome and guard failures with unequal lengths.
+  the three tables from the design and check them against measured runs:
+  successes, an address outside the aperture, a missing node, a non-atom
+  attachment, a wrong type, an atom longer than `M`, and guard failures
+  with unequal lengths, each at its exact published limits.
   Admission does not compare `R` yet (#1081). The derivation covers only
   the retained program shape, decided by the new public
   `edict_read::retained_read_shape` (which returns `M` and `E`, or nothing);

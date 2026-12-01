@@ -1192,18 +1192,58 @@ fn published_r(ceiling: &str) -> u64 {
     integer(row[2])
 }
 
-/// The length of the canonical CBOR byte string of `n` bytes: its head (one
-/// byte below 24, then one, two, four or eight length bytes) and `n`
-/// (Table 31f caption, `h(n)`).
+/// Table 31i: `(largest length, head bytes)`, in ascending order.
+fn table_31i() -> Vec<(u64, u64)> {
+    design_table("_Table 31i.")
+        .into_iter()
+        .map(|row| (integer(row[0]), integer(row[1])))
+        .collect()
+}
+
+/// The length of the canonical CBOR byte string of `n` bytes: its head
+/// from Table 31i, and `n` (Table 31f caption, `h(n)`).
 fn encoded_bytes(n: u64) -> u64 {
-    let head = match n {
-        0..=23 => 1,
-        24..=0xff => 2,
-        0x100..=0xffff => 3,
-        0x1_0000..=0xffff_ffff => 5,
-        _ => 9,
-    };
-    head + n
+    head_bytes(n) + n
+}
+
+/// `h(n)` from Table 31i: the head bytes of the first row whose largest
+/// length is at least `n`.
+fn head_bytes(n: u64) -> u64 {
+    table_31i()
+        .into_iter()
+        .find(|row| n <= row.0)
+        .map_or_else(|| panic!("Table 31i has no row for {n}"), |row| row.1)
+}
+
+/// flyingrobots/echo#1080: Table 31i's head widths agree with the encoder
+/// at each largest length and the next length. An unsigned integer's head
+/// has the byte string's width; byte strings are also encoded up to the
+/// three-byte boundary.
+#[test]
+fn published_head_widths_match_the_encoder() {
+    use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
+    let rows = table_31i();
+    assert_eq!(
+        rows.last().map(|row| row.0),
+        Some(u64::MAX),
+        "the last row covers u64"
+    );
+    for (index, (largest, head)) in rows.iter().copied().enumerate() {
+        let mut lengths = vec![(largest, head)];
+        if let Some(next) = rows.get(index + 1) {
+            lengths.push((largest + 1, next.1));
+        }
+        for (length, head) in lengths {
+            let integer = encode(&Value::Integer(i128::from(length))).unwrap();
+            assert_eq!(integer.len() as u64, head, "head of {length}");
+            assert_eq!(head_bytes(length), head, "h({length})");
+            if length <= 65_536 {
+                let bytes =
+                    encode(&Value::Bytes(vec![0; usize::try_from(length).unwrap()])).unwrap();
+                assert_eq!(bytes.len() as u64, head + length, "byte string of {length}");
+            }
+        }
+    }
 }
 
 /// `M`, the read binding's byte maximum, from the manifest; the input's

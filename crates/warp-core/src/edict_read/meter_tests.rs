@@ -18,7 +18,7 @@ const PACKAGE_HEX: &str =
 /// The retained package's domain-framed digest (`MANIFEST.json`).
 const PIN: &str = "a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109";
 
-fn limits() -> ReadLimits {
+pub(super) fn limits() -> ReadLimits {
     ReadLimits {
         evaluation: EvaluationLimits {
             max_package_bytes: 65536,
@@ -32,13 +32,13 @@ fn limits() -> ReadLimits {
     }
 }
 
-fn program() -> super::model::Program {
+pub(super) fn program() -> super::model::Program {
     let pin = hex::decode(PIN).unwrap().try_into().unwrap();
     decode::package(&hex::decode(PACKAGE_HEX.trim()).unwrap(), pin, limits()).unwrap()
 }
 
 /// One `document` atom of `payload` at node `first`.
-fn frontier(payload: &[u8]) -> (WorldlineFrontier, NodeKey) {
+pub(super) fn frontier(payload: &[u8]) -> (WorldlineFrontier, NodeKey) {
     let mut store = GraphStore::default();
     let id = make_node_id("first");
     store.insert_node(
@@ -65,7 +65,7 @@ fn frontier(payload: &[u8]) -> (WorldlineFrontier, NodeKey) {
     )
 }
 
-fn input(key: NodeKey, expected: &[u8]) -> Value {
+pub(super) fn input(key: NodeKey, expected: &[u8]) -> Value {
     let text = |name: &str| Value::Text(name.into());
     Value::Map(vec![
         (

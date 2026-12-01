@@ -85,7 +85,7 @@ use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
 
 /// The one tariff this calculation supports (C008; C005, "The tariff that `B`
 /// is counted in").
-pub const AMBYTE_TARIFF_2: &str = "ambyte-tariff/2";
+pub const AMBYTE_TARIFF_2: &str = tariff_2::IDENTIFIER;
 
 /// The one read intrinsic of the domain (C008, D3).
 const NODE_ATOM_READ: &str = "echo.dpo@1.node-atom-read";
@@ -118,20 +118,14 @@ const READ_STEP_FIELDS: [&str; 7] = [
     "obstructionFailures",
 ];
 
-// `ambyte-tariff/2`: the Ambyte specification, Table 6b
-// (`docs/SPEC_ambyte-core-semantics-v0.md`), and the tariff decision, Table 2
-// (`docs/design/ambyte-tariff-2-decision.md`), in flyingrobots/amblicit at
-// f04228dfa8c2e2bd352e45bfb62376c62ae94d48. These are the only copies of the
-// prices in Echo.
+mod tariff_2;
 
-/// Typed atom read: the lookup fee `a`.
-const TARIFF_2_READ_LOOKUP: u64 = 5;
-/// Typed atom read: the price `b` of each byte of the declared maximum `M`.
-const TARIFF_2_READ_PER_BYTE: u64 = 1;
-/// `Cmp`: one comparison.
-const TARIFF_2_CMP: u64 = 2;
-/// `Require`: one guard.
-const TARIFF_2_REQUIRE: u64 = 1;
+// The prices live in `tariff_2.rs`, the only copy in Echo; the evaluator's
+// charge in `warp-core` compiles the same file.
+const TARIFF_2_READ_LOOKUP: u64 = tariff_2::READ_LOOKUP;
+const TARIFF_2_READ_PER_BYTE: u64 = tariff_2::READ_PER_BYTE;
+const TARIFF_2_CMP: u64 = tariff_2::CMP;
+const TARIFF_2_REQUIRE: u64 = tariff_2::REQUIRE;
 
 /// The value `U` in the shape of C008 Table 55: the tariff and the units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

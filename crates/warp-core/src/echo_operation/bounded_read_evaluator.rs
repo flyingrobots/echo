@@ -8,11 +8,10 @@
 //! shared with the standalone evaluator, under the kind's one meter, ruling
 //! C011) over the frozen parent, and records each logical read at the
 //! accessor: its typed address and whether the atom was present or absent.
-//! It reports what the W9 comparison needs: the outcome, the empty proposal
-//! and the recorded reads. It reports no semantic charge: that, the Ambyte
-//! observation, its encoding and digest belong to flyingrobots/echo#1053 and
-//! flyingrobots/echo#1054. `read_contribution` is the seam they use; it
-//! prices the recorded reads with coefficients its caller supplies.
+//! It reports what the W9 comparison needs: the outcome, the empty proposal,
+//! the recorded reads, the semantic charge under `ambyte-tariff/2`
+//! (flyingrobots/echo#1053) and the Ambyte observation with its encoding and
+//! digest (flyingrobots/echo#1054).
 //!
 //! Classes (C006 Table 31; C007 "Aperture codes" and M7; C005 B4):
 //! - a delivered value, and a missing, wrong-type or too-large read or a
@@ -38,6 +37,11 @@ use super::{
 };
 use crate::edict_pure::evaluate::Meter;
 use crate::edict_pure::model::Predicate;
+
+/// `ambyte-tariff/2`'s prices: the one copy in Echo, shared with the bound
+/// calculation in `echo-edict-semantic-bound`.
+#[path = "../../../echo-edict-semantic-bound/src/tariff_2.rs"]
+mod tariff_2;
 use crate::edict_pure::{EvaluationError, EvaluationLimits};
 use crate::edict_read::{
     self, Material, NodeAtomAccess, Outgoing, ReadBasis, ReadError, ReadLimits, ReadObstruction,
@@ -126,6 +130,8 @@ pub(crate) enum ObservationUnavailable {
     RequirementNotOneComparison,
     /// A failure with no recorded event that failed.
     NoFailingEvent,
+    /// The charge overflows `u64` (the meter violation of spec Section 4.3).
+    ChargeUnavailable,
 }
 
 /// A language failure of a bounded read (C006 Table 31), with the authored
@@ -179,13 +185,44 @@ pub(crate) struct InternalCounters {
 }
 
 impl BoundedReadEvaluation {
+    /// The semantic charge `C` of this run under `ambyte-tariff/2` (spec
+    /// Section 3.6, Table 6b; E-ReadAtom), counted at the semantic events
+    /// that fired: each read `a + b*n` (`n = 0` when it delivered nothing),
+    /// each requirement one comparison and one guard. Events after a failure
+    /// never fired, so they are not charged. Echo's step, read-byte and
+    /// allocation meters are internal limits and never enter it. `None` on
+    /// overflow, or for a requirement that is not one comparison, which has
+    /// no price.
+    pub(crate) fn semantic_charge(&self) -> Option<u64> {
+        let reads = self.reads.iter().try_fold(0_u64, |total, read| {
+            let delivered = match read.dependency {
+                ReadDependency::Absent => 0,
+                ReadDependency::Present { delivered } => delivered,
+            };
+            let price = tariff_2::READ_LOOKUP
+                .checked_add(tariff_2::READ_PER_BYTE.checked_mul(delivered)?)?;
+            total.checked_add(price)
+        })?;
+        self.requirements
+            .iter()
+            .try_fold(reads, |total, requirement| {
+                requirement.one_comparison.then_some(())?;
+                total.checked_add(tariff_2::CMP.checked_add(tariff_2::REQUIRE)?)
+            })
+    }
+
+    /// The tariff [`Self::semantic_charge`] is counted in.
+    pub(crate) const fn tariff() -> &'static str {
+        tariff_2::IDENTIFIER
+    }
+
     /// The Ambyte observation of this complete run with semantic charge
-    /// `charge` (spec Section 4.1 with TA-Obs). The authored coordinate and
+    /// [`Self::semantic_charge`] (spec Section 4.1 with TA-Obs). The authored coordinate and
     /// Echo's runtime failure tag are host evidence and do not enter it.
-    pub(crate) fn observation(
-        &self,
-        charge: u64,
-    ) -> Result<AmbyteObservationV1, ObservationUnavailable> {
+    pub(crate) fn observation(&self) -> Result<AmbyteObservationV1, ObservationUnavailable> {
+        let charge = self
+            .semantic_charge()
+            .ok_or(ObservationUnavailable::ChargeUnavailable)?;
         if self.requirements.iter().any(|r| !r.one_comparison) {
             return Err(ObservationUnavailable::RequirementNotOneComparison);
         }
@@ -231,21 +268,6 @@ impl BoundedReadEvaluation {
             }
         });
         Ok(AmbyteObservationV1::new(outcome, reads, charge))
-    }
-
-    /// The read contribution to a charge, priced by the caller's lookup fee
-    /// `a` and per-byte price `b`: `a + b*n` per read, `n = 0` when nothing
-    /// was delivered. Not a whole-plan charge and not a tariff: the caller
-    /// supplies the coefficients (flyingrobots/echo#1053 supplies
-    /// `ambyte-tariff/2`). `None` on overflow.
-    pub(crate) fn read_contribution(&self, lookup_fee: u64, per_byte: u64) -> Option<u64> {
-        self.reads.iter().try_fold(0_u64, |total, read| {
-            let delivered = match read.dependency {
-                ReadDependency::Absent => 0,
-                ReadDependency::Present { delivered } => delivered,
-            };
-            total.checked_add(lookup_fee.checked_add(per_byte.checked_mul(delivered)?)?)
-        })
     }
 }
 

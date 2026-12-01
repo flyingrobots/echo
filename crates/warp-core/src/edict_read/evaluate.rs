@@ -50,6 +50,35 @@ pub(super) fn run_component<A: NodeAtomAccess>(
     meter.with_bounded_read(|meter| run_body(program, input, access, meter))
 }
 
+/// The authored application-basis selection: the package's basis
+/// expression over the validated input, which must be exactly 32 bytes
+/// (ruling C016 N10). The read core and `select_application_basis` both use
+/// it, so admission, recovery and evaluation select one value.
+fn select_basis(
+    program: &Program,
+    locals: &BTreeMap<&str, Value>,
+    meter: &mut Meter,
+) -> Result<[u8; 32], Error> {
+    let application_basis = expression(&program.basis, locals, &program.helpers, meter, 0)?;
+    bytes(&application_basis)?
+        .try_into()
+        .map_err(|_| Error::InvalidInput)
+}
+
+/// Selects the application basis of `input` without running the program.
+pub(super) fn selected_basis(program: &Program, input: Value) -> Result<[u8; 32], Error> {
+    let mut meter = Meter::new(program.limits.evaluation);
+    validate(&input, &program.input_type, &mut meter, 0).map_err(|error| {
+        if error == Error::InvalidArtifact {
+            Error::InvalidInput
+        } else {
+            error
+        }
+    })?;
+    let locals = BTreeMap::from([(program.input_id.as_str(), input)]);
+    select_basis(program, &locals, &mut meter)
+}
+
 pub(super) fn run_body<A: NodeAtomAccess>(
     program: &Program,
     input: Value,
@@ -66,10 +95,7 @@ pub(super) fn run_body<A: NodeAtomAccess>(
     meter.charge(&input, 0)?;
     let mut locals = BTreeMap::from([(program.input_id.as_str(), input)]);
     let helpers = &program.helpers;
-    let application_basis = expression(&program.basis, &locals, helpers, meter, 0)?;
-    let application_basis = bytes(&application_basis)?
-        .try_into()
-        .map_err(|_| Error::InvalidInput)?;
+    let application_basis = select_basis(program, &locals, meter)?;
     for (coordinate, constraint) in &program.constraints {
         if !predicate(constraint, &locals, helpers, meter, 0)? {
             return Err(Error::InputConstraintFailed(coordinate.clone()).into());

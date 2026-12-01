@@ -15,6 +15,7 @@ mod instructions;
 #[cfg(test)]
 mod meter_tests;
 mod model;
+mod requirement;
 mod view;
 
 pub(crate) use access::{Material, NodeAtomAccess, Outgoing};
@@ -24,6 +25,7 @@ pub(crate) use graph::{
     ClosureShape, Session as GraphReadSession, Usage as GraphReadUsage,
 };
 pub(crate) use model::GraphReads;
+pub use requirement::RetainedReadShape;
 pub(crate) use view::stored_atom;
 pub use view::{GraphReadAperture, ReadBasis, ReadView};
 
@@ -167,6 +169,33 @@ impl From<EvaluationError> for ReadError {
     }
 }
 
+/// The parameters `M` and `E` of a package whose program has the retained
+/// bounded-read shape that the derivation of `R` covers, or `None` for any
+/// other program (design `docs/architecture/one-admission-path.md`, "The
+/// requirement `R`"). For `None` no operational requirement is proved.
+///
+/// # Errors
+///
+/// Refuses a package the read decoder refuses, as [`evaluate`] does.
+pub fn retained_read_shape(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+) -> Result<Option<RetainedReadShape>, ReadError> {
+    let open = ReadLimits {
+        evaluation: EvaluationLimits {
+            max_package_bytes: usize::MAX,
+            max_input_bytes: usize::MAX,
+            max_steps: u64::MAX,
+            max_allocated_bytes: u64::MAX,
+            max_output_bytes: u64::MAX,
+        },
+        max_reads: u64::MAX,
+        max_read_bytes: u64::MAX,
+    };
+    let program = decode::package(package_bytes, verified_package_digest, open)?;
+    Ok(requirement::retained_shape(&program))
+}
+
 /// Evaluates an unchanged compiler package against an explicit immutable view.
 ///
 /// The expected digest must come from independently verified host policy, not
@@ -202,6 +231,19 @@ pub(crate) fn evaluate_with_access<A: NodeAtomAccess>(
 ) -> Result<ReadResult, A::Error> {
     let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
     evaluate::run(&program, input, access)
+}
+
+/// The authored application basis a bounded-read invocation selects from
+/// its input: the package's basis expression, exactly 32 bytes (ruling C016
+/// N10). The read core selects the same value when it runs.
+pub(crate) fn select_application_basis(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+    input_bytes: &[u8],
+    limits: ReadLimits,
+) -> Result<[u8; 32], ReadError> {
+    let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
+    Ok(evaluate::selected_basis(&program, input)?)
 }
 
 fn prepare(

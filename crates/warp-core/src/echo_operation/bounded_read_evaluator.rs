@@ -26,6 +26,13 @@
 //! Not here: the capability check (C009) and the charge-above-bound check,
 //! which are their own tasks, and dispatch from preparation and commit
 //! (flyingrobots/echo#1047).
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "preparation dispatches the bounded-read kind in flyingrobots/echo#1047"
+    )
+)]
 
 use super::admitted_evaluator::{
     AdmittedEvaluator, CompletedEvaluation, EvaluationVerdict, FrozenParent, HostObstruction,
@@ -118,9 +125,11 @@ pub(crate) struct RecordedRequirement {
     pub(crate) held: bool,
 }
 
-/// Why a complete evaluation has no Ambyte observation. Each is an Echo
-/// invariant failure (installation admits only programs that have one), never
-/// a language result.
+/// Why a complete evaluation has no Ambyte observation. Never a language
+/// result. Ruling C015 puts a program that reaches one of these outside the
+/// domain, to be refused at installation; installation does not check that
+/// yet (flyingrobots/echo#1210), so a caller must classify this refusal
+/// before settlement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ObservationUnavailable {
     /// The program's output is not a canonical `Bytes` value.
@@ -644,4 +653,4 @@ fn classify(error: ReadError) -> Result<Class, InfrastructureFault> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -180,6 +180,16 @@ fn runtime_host_with(
     host: EchoOperationBoundedReadCeilingsV1,
     wal: Wal,
 ) -> (TrustedRuntimeHost, WriterHeadKey) {
+    runtime_host_seeded(host, wal, None)
+}
+
+/// As `runtime_host_with`, with `root_alpha` as the root node's alpha
+/// attachment.
+fn runtime_host_seeded(
+    host: EchoOperationBoundedReadCeilingsV1,
+    wal: Wal,
+    root_alpha: Option<warp_core::AttachmentValue>,
+) -> (TrustedRuntimeHost, WriterHeadKey) {
     let warp_id = make_warp_id("bounded-read-invocation");
     let root_id = make_node_id("bounded-read-invocation-root");
     let mut store = GraphStore::new(warp_id);
@@ -189,6 +199,7 @@ fn runtime_host_with(
             ty: make_type_id("bounded-read-invocation-node"),
         },
     );
+    store.set_node_attachment(root_id, root_alpha);
     let worldline_id = WorldlineId::from_bytes(*blake3::hash(b"bounded-read-worldline").as_bytes());
     let head_key = WriterHeadKey {
         worldline_id,
@@ -571,3 +582,9 @@ mod decoding;
 
 #[path = "bounded_read_invocation/refusing_paths.rs"]
 mod refusing_paths;
+
+#[path = "bounded_read_invocation/tick.rs"]
+mod tick;
+
+#[path = "bounded_read_invocation/size_characterization.rs"]
+mod size_characterization;

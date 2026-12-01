@@ -2432,7 +2432,9 @@ Made in the same change as this ruling, and changing no other ruling:
     - an `X` that more than one such coordinate could qualify.
     - an `X` whose one qualifying coordinate is imported at two different digests.
 
-    Imports are compared by `ref.id`. Several aliased imports of one coordinate at one digest count as one coordinate.
+    - an `X` with a qualifying import whose `ref.digest` is not a valid `sha256-digest`, even when it is the only one.
+
+    Imports are compared by `ref.id`. Several aliased imports of one coordinate at one digest count as one coordinate. The digest of every qualifying import is validated before any comparison.
 
     The rule refusing both `T` and `C.T` concerns only case 1, the disputed local pair. Under case 2 every party looks `X` up verbatim, and Echo's decoders strip `C.` only when it prefixes `X`, so a key `C.X` does not change the result.
 4. **What V2 narrows.** In v0 a read may carry a bound only through cases 1 and 2. There are no inline structural read types and no explicit minimum.

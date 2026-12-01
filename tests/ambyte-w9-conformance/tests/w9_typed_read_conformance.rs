@@ -450,6 +450,16 @@ fn oracle_tick(
     ctx: &AdmittedContext,
     intents: &[(Invocation, Stored)],
 ) -> Result<TickReport, Stop> {
+    oracle_tick_recorded(t, ctx, intents).map(|(report, _)| report)
+}
+
+/// [`oracle_tick`], also returning the sequence numbers the evaluator was
+/// called for, in order.
+fn oracle_tick_recorded(
+    t: &Translation,
+    ctx: &AdmittedContext,
+    intents: &[(Invocation, Stored)],
+) -> Result<(TickReport, Vec<u64>), Stop> {
     let op = Operation {
         plan: t.plan.clone(),
         context: ctx.clone(),
@@ -469,7 +479,9 @@ fn oracle_tick(
     let mut status: BTreeMap<u64, Status> = BTreeMap::new();
     // The in-memory store holds slots only, so each evaluation reads a
     // snapshot of the same parent (basis 0) that holds the case's atom.
+    let mut evaluated: Vec<u64> = Vec::new();
     let mut evaluator = |intent: &Intent<'_>, _: &MemoryBasis| {
+        evaluated.push(intent.seq);
         let (_, stored) = usize::try_from(intent.seq)
             .ok()
             .and_then(|i| intents.get(i))
@@ -498,7 +510,7 @@ fn oracle_tick(
         BTreeMap::new(),
         "uncovered atom dependencies"
     );
-    Ok(report)
+    Ok((report, evaluated))
 }
 
 fn require_decision(decision: Option<&Decision>, want: &Decision) -> Result<(), Stop> {
@@ -640,6 +652,16 @@ fn field(value: &Cbor, key: &str) -> Option<Cbor> {
     entries
         .iter()
         .find_map(|(name, value)| (name == &text(key)).then(|| value.clone()))
+}
+
+/// An invocation's identity: BLAKE3 over `echo:operation-invocation:v1\0`, the
+/// byte length as 8 little-endian bytes, and the canonical invocation bytes.
+fn invocation_identity(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo:operation-invocation:v1\0");
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+    *hasher.finalize().as_bytes()
 }
 
 /// The public evaluation basis of the head: parent commit and frontier.
@@ -1237,6 +1259,12 @@ fn bound_record(units: u64) -> Cbor {
 /// and closure identities recomputed: the bytes a compiler and lowerer that
 /// computed `units` would have produced. No byte is edited by hand.
 fn package_with_bound(units: u64) -> Vec<u8> {
+    package_with_bounds(units, units)
+}
+
+/// [`package_with_bound`] with the intent's `semanticBound` (`embedded`) and
+/// the top-level `semantic_bound` (`top`) set separately.
+fn package_with_bounds(embedded: u64, top: u64) -> Vec<u8> {
     let mut root = decode_canonical_cbor_v1(&package()).unwrap_or_else(|e| panic!("{e:?}"));
     let mut program = embedded_mut(&mut root, "program");
     let core = embedded_mut(&mut program, "core_artifact");
@@ -1245,7 +1273,7 @@ fn package_with_bound(units: u64) -> Vec<u8> {
         panic!("intents")
     };
     for (_, intent) in intents.iter_mut() {
-        *entry_mut(intent, "semanticBound") = bound_record(units);
+        *entry_mut(intent, "semanticBound") = bound_record(embedded);
     }
     let core_identity = digest_canonical_value_bytes_v1("edict.core.module/v1", &core)
         .unwrap_or_else(|e| panic!("{e:?}"));
@@ -1258,7 +1286,7 @@ fn package_with_bound(units: u64) -> Vec<u8> {
     let closure = entry_mut(&mut root, "semantic_closure");
     *entry_mut(closure, "target_ir_identity") = Cbor::Bytes(target_identity.to_vec());
     *entry_mut(closure, "core_identity") = Cbor::Bytes(core_identity.to_vec());
-    *entry_mut(&mut root, "semantic_bound") = bound_record(units);
+    *entry_mut(&mut root, "semantic_bound") = bound_record(top);
     encode_canonical_cbor_v1(&root).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
@@ -1308,25 +1336,33 @@ fn low_u_violation() -> Part {
         calculated.units, U,
         "the ordinary run uses the specified calculation"
     );
-    let refusal = echo_drive_package(
-        package_with_bound(U_LOW),
-        &stored,
-        &Input::new(b"hello"),
-        &memory_wal(),
-    );
-    match refusal {
-        // The specific comparison of C008 U1: Echo's own recomputation
-        // differs from the carried embedded field. Any other error (a
-        // broken identity, say) does not show that the bound was compared.
-        Err(stop)
-            if matches!(stop.at, Step::EchoPackageAdmission | Step::EchoInstallation)
-                && stop.error.contains("SemanticBoundMismatch")
-                && stop.error.contains("Embedded") => {}
-        Err(stop) => panic!("the falsified bound was not refused as a bound mismatch: {stop}"),
-        Ok(reached) => panic!(
-            "the falsified bound was installed and ran: {:?}",
-            reached.outcome
-        ),
+    // Echo's specific comparison of C008 U1, for each carried field alone and
+    // for both: embedded first, so a package whose only fault is the
+    // top-level field proves that field is checked on its own.
+    for (embedded, top, field) in [
+        (U_LOW, U_LOW, "Embedded"),
+        (U_LOW, U, "Embedded"),
+        (U, U_LOW, "Package"),
+    ] {
+        let refusal = echo_drive_package(
+            package_with_bounds(embedded, top),
+            &stored,
+            &Input::new(b"hello"),
+            &memory_wal(),
+        );
+        match refusal {
+            Err(stop)
+                if matches!(stop.at, Step::EchoPackageAdmission | Step::EchoInstallation)
+                    && stop.error.contains("SemanticBoundMismatch")
+                    && stop.error.contains(&format!("field: {field}")) => {}
+            Err(stop) => panic!(
+                "bounds (embedded {embedded}, package {top}) were not refused as a {field} mismatch: {stop}"
+            ),
+            Ok(reached) => panic!(
+                "bounds (embedded {embedded}, package {top}) were installed and ran: {:?}",
+                reached.outcome
+            ),
+        }
     }
     Ok(())
 }
@@ -1394,12 +1430,15 @@ fn stale_basis_refused() -> Part {
     let ctx = oracle_admit(&t)?;
     let stale = oracle_invocation(&t, &input, 1);
     let fresh = oracle_invocation(&t, &input, 0);
-    let decisions = oracle_tick(
+    let (report, evaluated) = oracle_tick_recorded(
         &t,
         &ctx,
         &[(stale, stored.clone()), (fresh, stored.clone())],
-    )?
-    .decisions;
+    )?;
+    let decisions = report.decisions;
+    // Refused before evaluation: the evaluator was never called for the
+    // stale intent (sequence 0), only for its fresh peer (sequence 1).
+    assert_eq!(evaluated, [1], "the oracle evaluated only the fresh intent");
     require_decision(decisions.get(&0), &Decision::RefusedStale)?;
     require_decision(decisions.get(&1), &Decision::Committed)?;
     // Echo: one read commits and advances the parent; the same
@@ -1445,6 +1484,7 @@ fn stale_basis_refused() -> Part {
         )?
         .submission_id)
     };
+    let (stale_bytes, fresh_bytes) = (stale.clone(), fresh.clone());
     let submission = submit(stale)?;
     let fresh_submission = submit(fresh)?;
     at(Step::EchoTick, host.tick_once())?;
@@ -1477,9 +1517,22 @@ fn stale_basis_refused() -> Part {
     let Some(EchoOperationActionOutcomeV1::BoundedRead(result)) = outcome else {
         return Err(refused(Step::EchoOutcome)(&outcome));
     };
-    let EchoOperationBoundedReadArmV1::RefusedStale { .. } = result.arm() else {
+    let EchoOperationBoundedReadArmV1::RefusedStale { invocation_id, .. } = result.arm() else {
         return Err(refused(Step::EchoOutcome)(result.arm()));
     };
+    // The record names the STALE read: the invocation identity is the
+    // domain-framed BLAKE3 of the canonical bytes submitted (C006), and is
+    // not the fresh peer's.
+    assert_eq!(
+        invocation_id.as_hash(),
+        invocation_identity(&stale_bytes),
+        "the RefusedStale record names the stale invocation"
+    );
+    assert_ne!(
+        invocation_id.as_hash(),
+        invocation_identity(&fresh_bytes),
+        "and not the fresh peer's"
+    );
     // In a unit with a committing peer the stale record is published under
     // that unit's commit decision coordinate (a lone stale read would carry
     // an `Attempt` coordinate): the commit the fresh peer made.
@@ -1689,10 +1742,22 @@ fn echo_installed_bound() -> Result<u64, Stop> {
 /// The five-byte read commits durably: a filesystem WAL, then a fresh host
 /// reopened on the same WAL recovers the same committed outcome.
 fn commit_and_reopen() -> Part {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("w9-commit-and-reopen");
-    let _ = std::fs::remove_dir_all(&dir);
+    // A directory of this invocation alone: the part test and the aggregate
+    // test may run in parallel, and each removes only its own.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "w9-commit-and-reopen-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-    let wal = TrustedRuntimeWalConfig::filesystem(&dir);
+    let result = commit_and_reopen_in(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn commit_and_reopen_in(dir: &std::path::Path) -> Part {
+    let wal = TrustedRuntimeWalConfig::filesystem(dir);
     let stored = Stored::Document(b"alpha".to_vec());
     let reached = echo_drive(&stored, &Input::new(b"alpha"), &wal)?;
     if !matches!(reached.outcome, EchoOperationActionOutcomeV1::Committed(_)) {

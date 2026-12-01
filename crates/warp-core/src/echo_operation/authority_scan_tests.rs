@@ -12,9 +12,14 @@
 //! own authorization type. What this guard adds: those two files are pinned
 //! whole (a BLAKE3 digest of their exact bytes, with a readable item
 //! listing), and the declarations that select them, in the four ancestor
-//! files, are checked on raw bytes for a second declaration, an inline
-//! module, a `path` attribute in attribute position, and any new or changed
-//! `cfg_attr` (pinned in full, with the line it is attached to).
+//! files, are checked on raw bytes for a second declaration in the ordinary
+//! spellings listed below, an inline module, a `path` attribute in attribute
+//! position, and any new or changed `cfg_attr` (pinned in full, with the
+//! line it is attached to). The declaration checks are line-based on raw
+//! bytes; a declaration deliberately written with a comment or line break
+//! between `mod` and the name is not detected; such a declaration is inert
+//! unless it also redirects compilation, which is the residual tracked as
+//! flyingrobots/echo#1195.
 //!
 //! What it is not: a defence against an author who deliberately redirects
 //! module selection, by a wrapping macro defined in another file or any
@@ -416,8 +421,10 @@ fn declaration_lines<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 /// No ancestor line holds the word `mod` with no `;` or `{` after its last
-/// occurrence, so a declaration cannot be split across lines (`mod` at a
-/// line end, or before a block comment that continues on the next line).
+/// occurrence, so the ordinary split spellings (`mod` at a line end, or
+/// before a block comment that continues on the next line) fail. A line
+/// comment after `mod` that contains `;` or `{` is not detected; see the
+/// module header.
 #[test]
 fn ancestor_mod_lines_are_terminated() {
     for (file, text) in ANCESTORS {
@@ -439,8 +446,8 @@ fn ancestor_mod_lines_are_terminated() {
 /// Each module on the path from the crate root to the two leaves is
 /// declared on the one line that holds both words `mod` and the name, and
 /// that line equals its pinned line, so an inline `mod name { … }`, a second
-/// declaration in any spelling (`r#name`, a comment between the words), or
-/// a macro invocation in its place fails. A comment or string mentioning
+/// declaration in the ordinary spellings listed (plain, `r#name`, a comment
+/// between the words on one line), or a macro invocation in its place fails. A comment or string mentioning
 /// both words on one line also fails: a false alarm is preferred to a parse.
 #[test]
 fn declarations_selecting_the_leaves_are_pinned() {

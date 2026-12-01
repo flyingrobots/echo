@@ -8875,4 +8875,22 @@ mod standalone_bound {
             }
         }
     }
+
+    /// Row 19: a graph read whose read maximum is 0 or 67,108,865 passes
+    /// step 2 (no field) and is refused by validity (step 4) with the
+    /// decoder's existing `UnsupportedProgram`; the in-range control decodes
+    /// (row 14).
+    #[test]
+    fn row_19_graph_read_maximum_out_of_range() {
+        for max in [0, 67_108_865] {
+            refused_as(
+                &inside(Variant {
+                    graph: true,
+                    read_max: Some(max),
+                    ..Variant::default()
+                }),
+                EvaluationError::UnsupportedProgram,
+            );
+        }
+    }
 }

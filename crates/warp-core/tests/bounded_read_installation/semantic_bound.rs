@@ -358,6 +358,10 @@ fn row_12_and_13_outside_has_no_bound() {
 /// the footprint the decoder requires of a graph-read package (as
 /// `graph_reads_configuration_is_unsupported` builds it).
 fn graph(embedded: Option<Value>, top_level: Option<Value>) -> Vec<u8> {
+    graph_with_max(embedded, top_level, None)
+}
+
+fn graph_with_max(embedded: Option<Value>, top_level: Option<Value>, max: Option<i128>) -> Vec<u8> {
     let set_embedded = move |intent: &mut Value| set(intent, "semanticBound", embedded.clone());
     let set_top = move |package: &mut Value| {
         set(package, "semantic_bound", top_level.clone());
@@ -376,15 +380,34 @@ fn graph(embedded: Option<Value>, top_level: Option<Value>) -> Vec<u8> {
             ])),
         );
     };
+    let change_max = move |core: &mut Value| {
+        if let Some(max) = max {
+            let types = entry(core, "types");
+            *entry(entry(types, "jedit.text@1.FactBytes"), "max") = Value::Integer(max);
+        }
+    };
     repin(
         &fixture_bytes(),
         &Edit {
             package: Some(&set_top),
             intent: Some(&set_embedded),
+            core: Some(&change_max),
             configuration: Some(&declare),
-            ..NONE
         },
     )
+}
+
+/// Row 19: a graph read whose read maximum is 0 or 67,108,865 is
+/// `UnsupportedProgram` (steps 2 then 4).
+#[test]
+fn row_19_graph_read_maximum_out_of_range_is_unsupported_program() {
+    for max in [0, 67_108_865] {
+        assert_eq!(
+            refused(&graph_with_max(None, None, Some(max))),
+            K::UnsupportedProgram,
+            "max {max}"
+        );
+    }
 }
 
 /// Rows 14 to 16: a graph read without either field is `UnsupportedProgram`

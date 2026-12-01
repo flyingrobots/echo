@@ -1647,6 +1647,91 @@ mod counters {
             requirement,
             "R is reached at n = M"
         );
+        // At exactly the published figures each success completes with its
+        // value; one unit below any ceiling ends in that ceiling's error.
+        let limits = limits(&manifest());
+        for n in [0, 5, m] {
+            let payload = vec![b'a'; usize::try_from(n).unwrap()];
+            let (frontier, key, _) = frontier(&payload);
+            let case = Case {
+                frontier,
+                key,
+                read_type: "document".to_owned(),
+                expected: payload.clone(),
+            };
+            let exact = exact_limits(limits, published_success(n));
+            let mut expected_output = Vec::new();
+            expected_output.extend(encode(&Value::Bytes(payload)).unwrap());
+            let result = case
+                .run(exact)
+                .unwrap_or_else(|error| panic!("n = {n} at R: {error:?}"));
+            assert_eq!(result.output, expected_output, "the value at n = {n}");
+            for (axis, below, error) in one_below(exact) {
+                assert_eq!(
+                    case.run(below).err(),
+                    Some(error),
+                    "n = {n}: one {axis} below"
+                );
+            }
+            let mut below = exact;
+            below.evaluation.max_output_bytes -= 1;
+            assert_eq!(
+                case.run(below).err(),
+                Some(ReadError::Evaluation(EvaluationError::OutputBudgetExceeded)),
+                "n = {n}: one output byte below"
+            );
+        }
+    }
+
+    /// `limits` with its five execution ceilings set to `[steps, allocation,
+    /// output, reads, read_bytes]`, all together.
+    fn exact_limits(
+        limits: ReadLimits,
+        [steps, allocation, output, reads, read_bytes]: [u64; 5],
+    ) -> ReadLimits {
+        let mut exact = limits;
+        exact.evaluation.max_steps = steps;
+        exact.evaluation.max_allocated_bytes = allocation;
+        exact.evaluation.max_output_bytes = output;
+        exact.max_reads = reads;
+        exact.max_read_bytes = read_bytes;
+        exact
+    }
+
+    /// For each ceiling of `exact` above zero, `exact` with that one ceiling
+    /// lowered by one unit, and the specific error the run must then end in.
+    fn one_below(exact: ReadLimits) -> Vec<(&'static str, ReadLimits, ReadError)> {
+        let mut out = Vec::new();
+        let evaluation = |error| ReadError::Evaluation(error);
+        if exact.evaluation.max_steps > 0 {
+            let mut below = exact;
+            below.evaluation.max_steps -= 1;
+            out.push((
+                "step",
+                below,
+                evaluation(EvaluationError::StepBudgetExceeded),
+            ));
+        }
+        if exact.evaluation.max_allocated_bytes > 0 {
+            let mut below = exact;
+            below.evaluation.max_allocated_bytes -= 1;
+            out.push((
+                "allocation byte",
+                below,
+                evaluation(EvaluationError::AllocationBudgetExceeded),
+            ));
+        }
+        if exact.max_reads > 0 {
+            let mut below = exact;
+            below.max_reads -= 1;
+            out.push(("read", below, ReadError::ReadCountExceeded));
+        }
+        if exact.max_read_bytes > 0 {
+            let mut below = exact;
+            below.max_read_bytes -= 1;
+            out.push(("read byte", below, ReadError::ReadBytesExceeded));
+        }
+        out
     }
 
     /// One failing run: `payload` stored at the stored node, the address
@@ -1854,54 +1939,28 @@ mod counters {
             let ended = case.run(limits);
             assert!(ends_as_published(&ended), "{label}: {ended:?}");
             let published = super::stop(case.outcome);
-            // Reads: a read-count ceiling equal to the published count still
-            // reaches the end; one below it stops at the read attempt.
-            let mut reads = limits;
-            reads.max_reads = published.reads;
-            assert!(
-                ends_as_published(&case.run(reads)),
-                "{label}: reads at the published count"
-            );
-            if published.reads > 0 {
-                reads.max_reads = published.reads - 1;
-                assert_eq!(
-                    case.run(reads),
-                    Err(ReadError::ReadCountExceeded),
-                    "{label}: one read below the published count"
-                );
-            }
-            // Read bytes: the least read-byte ceiling that reaches the end.
-            let read_bytes = least(limits.max_read_bytes, |max_read_bytes| {
-                let mut limited = limits;
-                limited.max_read_bytes = max_read_bytes;
-                case.run(limited) != Err(ReadError::ReadBytesExceeded)
-            });
-            assert_eq!(
-                read_bytes,
-                published.read_bytes_per_n * case.delivered(),
-                "{label}: read bytes"
-            );
-            let steps = least(limits.evaluation.max_steps, |max_steps| {
-                let mut limited = limits;
-                limited.evaluation.max_steps = max_steps;
-                case.run(limited) != Err(ReadError::Evaluation(EvaluationError::StepBudgetExceeded))
-            });
-            let allocated = least(limits.evaluation.max_allocated_bytes, |max_allocated| {
-                let mut limited = limits;
-                limited.evaluation.max_allocated_bytes = max_allocated;
-                case.run(limited)
-                    != Err(ReadError::Evaluation(
-                        EvaluationError::AllocationBudgetExceeded,
-                    ))
-            });
-            assert_eq!(
-                [steps, allocated],
+            let exact = exact_limits(
+                limits,
                 [
                     published.steps,
-                    published.allocated(case.delivered(), case.expected as u64)
+                    published.allocated(case.delivered(), case.expected as u64),
+                    limits.evaluation.max_output_bytes,
+                    published.reads,
+                    published.read_bytes_per_n * case.delivered(),
                 ],
-                "{label}: steps and allocation"
             );
+            let ended = case.run(exact);
+            assert!(
+                ends_as_published(&ended),
+                "{label}: at the published limits: {ended:?}"
+            );
+            for (axis, below, error) in one_below(exact) {
+                assert_eq!(
+                    case.run(below),
+                    Err(error),
+                    "{label}: one {axis} below the published limit"
+                );
+            }
         }
     }
 

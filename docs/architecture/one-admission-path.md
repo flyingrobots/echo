@@ -3205,11 +3205,11 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
     - 14 `OperationalRequirementExceeded`, then the reason `u8` of C016 N7;
     - 15 `ReadApertureUnauthorized`, then the aperture digest H32 of C016 N8.
 
-    **Detail.** After the code and its code-specific fields comes the error's detail, the text the production error carries and displays: a `u16` byte length, then that many bytes of UTF-8, at most 1024 bytes. A writer stores the longest prefix of the displayed detail that is at most 1024 bytes and ends on a UTF-8 character boundary, followed by nothing else (no marker). A reader refuses a length above 1024 or invalid UTF-8. A deterministic diagnostic therefore always has a record and never leaves a submission pending. This is the C007 record's "cause (the admission error kind, with its detail)"; C007 is not amended. Strongest objection: free text in a persisted record makes each detail string part of the format, so rewording a diagnostic changes the bytes written after that change. A closed detail code would avoid that, but no enumeration of the details exists and C007 asks for the detail itself.
+    **Detail.** After the code and its code-specific fields comes the error's detail, the text the production error carries and displays: a `u16` byte length, then that many bytes of UTF-8, at most 1024 bytes. A writer stores the longest prefix of the displayed detail that is at most 1024 bytes and ends on a UTF-8 character boundary, followed by nothing else (no marker). A reader refuses a length above 1024 or invalid UTF-8. Every diagnostic is therefore encodable; the record's durability and publication follow C007's "Publishing an admission refusal" unchanged, so a failed write leaves the submission pending unless reconciliation shows the record durable. This is the C007 record's "cause (the admission error kind, with its detail)"; C007 is not amended. Strongest objection: free text in a persisted record makes each detail string part of the format, so rewording a diagnostic changes the bytes written after that change. A closed detail code would avoid that, but no enumeration of the details exists and C007 asks for the detail itself.
 
-    **Input refusals at admission.** Admission validates the input against its authored type, the basis selection's width (N10), and the authored input predicates, through the same check N10 uses, before any step fires. Input that fails its type or selects a field that is not a 32-byte identity is code 1 `MalformedInvocation`; a well-formed input whose authored predicate is false is code 6 `ApplicationInputMismatch`. Both are tag 10 records. The Ambyte specification defines no outcome for an input predicate outside the plan (open item 2).
+    **Input refusals at admission.** Admission runs the shared check of N10 rule 4, in its order, before any step fires. An envelope that does not decode is code 1 `MalformedInvocation`. A decoded invocation whose installed-input type validation or basis selection fails (including a selected field that is not a 32-byte identity) is code 6 `ApplicationInputMismatch`, the error admission returns today when `validate_input_contract` refuses an installed input. A valid basis unequal to the frozen basis is code 10 `BasisMismatch`. A false authored input predicate is code 6 `ApplicationInputMismatch`. Each is a tag 10 record. The Ambyte specification defines no outcome for an input predicate outside the plan (open item 2).
 
-    **Identity.** A tag 10 record's identity flag is 1 with the invocation identity whenever the outer invocation decodes, even when a projected field then fails; it is 2 with the raw-envelope digest only for `MalformedInvocation` raised before the outer invocation decodes.
+    **Identity.** Flag 2, the raw-envelope digest, is used only for `MalformedInvocation`, an envelope that does not decode. Every other tag 10 record, including a decoded invocation whose selected field is malformed, has a canonical invocation and carries flag 1 with its invocation identity, derived from the canonical invocation bytes. A reader refuses flag 2 with any other code, and flag 1 with code 1. This agrees with C007, which is not amended: C007 says "For `MalformedInvocation` no invocation identity exists, so the record carries the digest of the raw envelope bytes in its place"; its no-identity rule applies to `MalformedInvocation` only, and a decoded invocation is not one.
 
     **Vector.** A complete tag 10 record, pinned byte for byte: magic `EOACT004`; submission id `11`×32; ingress id `22`×32; tag `0a`; code `06`; detail length `0500` and detail `input`; admission policy id `33`×32; identity flag `01`; invocation id `44`×32; end of record.
 
@@ -3297,14 +3297,20 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
 ### N10. A bounded read's application basis
 
 1. The application-basis value of a `compiler-produced-bounded-read/v1` invocation is the authored application-basis selection that the [tariff decision](https://github.com/flyingrobots/amblicit/blob/f04228dfa8c2e2bd352e45bfb62376c62ae94d48/docs/design/ambyte-tariff-2-decision.md) specifies, evaluated over the invocation's input. For the retained fixture it is the projection `address.nodeId`.
-2. The application basis identity of a bounded read is the 32 bytes of the selected field as the invocation carries it. A selected field that is not a 32-byte identity is refused at admission as a malformed invocation record, before any step fires (tariff decision: "a malformed invocation record, or one that lacks a projected field, is refused at admission before any step fires"). The schema identity is the installed `application_basis_schema_identity`. Reason: a second representation of one value would need its own recipe and agreement, and the oracle compares the selected value itself. Pull request flyingrobots/echo#1194 implements this selection.
+2. The application basis identity of a bounded read is the 32 bytes of the selected field as the invocation carries it. A selected field that is not a 32-byte identity is refused at admission, before any step fires, as `ApplicationInputMismatch` with the invocation identity (rule 4, step 3; the tariff decision calls this a malformed invocation record) (tariff decision: "a malformed invocation record, or one that lacks a projected field, is refused at admission before any step fires"). The schema identity is the installed `application_basis_schema_identity`. Reason: a second representation of one value would need its own recipe and agreement, and the oracle compares the selected value itself. Pull request flyingrobots/echo#1194 implements this selection.
 3. One shared check computes it for admission (flyingrobots/echo#1081) and recovery. It compares the value with the frozen basis.
-4. The check has three distinct outcomes:
-    - a malformed selection (an input that fails its type, or a selected field that is not a 32-byte identity) is the admission refusal `MalformedInvocation`, a tag 10 record (N2, rule 7);
-    - a valid selection unequal to the frozen basis is the stale-basis refusal `BasisMismatch`, at its ruled boundary before selection;
-    - an infrastructure interruption is a void attempt, never a refusal.
+4. The shared check runs in this order, the same for admission (flyingrobots/echo#1081) and recovery; interruption at any step is a void attempt, never a refusal:
+    1. Decode the envelope. Failure is `MalformedInvocation`, flag 2 (N2, rule 7).
+    2. Validate the installed input type. Failure is `ApplicationInputMismatch`, flag 1.
+    3. Select the basis. A selected field that is not a 32-byte identity is `ApplicationInputMismatch`, flag 1.
+    4. Compare the selection with the frozen basis. A valid but unequal selection is the stale-basis refusal `BasisMismatch`.
+    5. Evaluate the authored input predicates. A false predicate is `ApplicationInputMismatch`, flag 1.
 
-    At commit `74b1e23f` the tick-dispatch code maps the first two alike, to `BasisMismatch`. Pull request flyingrobots/echo#1194 owes the split.
+    Reason for placing the stale check before the predicate: the tariff decision places the basis comparison at admission, and C005 refuses a stale request before any program-dependent work, so a stale request is reported as stale whatever its predicate says.
+
+    At commit `74b1e23f` the tick-dispatch code maps a malformed selection and an unequal one alike, to `BasisMismatch`. Pull request flyingrobots/echo#1194 owes the split.
+
+    Scope: steps 3 to 5 are for `compiler-produced-bounded-read/v1` only. For bounded reads the input-predicate check moves from evaluation to step 5 of admission; fixed operations and effect programs keep their admission and their evaluator-side checks unchanged.
 
 5. The exact causal basis (commit id and state root) stays a separate check.
 6. The whole-input hash implemented provisionally on flyingrobots/echo#1194 is replaced. No fallback decoder is kept.
@@ -3335,6 +3341,8 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
     - the pinned tag 10 vector of N2 rule 7, decoded by the production reader;
     - a recovery vector for tag 9 class 4 code 7 (`EvaluationAuthorityMismatch`) in a unit with a bounded read: the unit aborts;
     - an input predicate that is false, refused at admission with tag 10 and never evaluated;
+    - an undecodable envelope with flag 2; a decoded invocation with a 31-byte selected field with flag 1 and `ApplicationInputMismatch`; a reader refusing each with the other flag;
+    - an input that is both stale and predicate-false: `BasisMismatch`;
     - a vector showing that a host allocation failure is never encoded: the submission stays pending, with no arm;
     - the fixed-only characterization pin;
     - the N6-b comparison: the same fixed refusal alone, beside a failing bounded read, and beside a successful zero-effect bounded read.

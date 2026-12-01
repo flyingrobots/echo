@@ -76,15 +76,18 @@ pub enum EchoBoundedReadObservationLookupV1 {
     ObservationBytesNotRetained(EchoBoundedReadObservationFactsV1),
 }
 
-/// Recency rank: higher is more recent.
-type Rank = (u64, u64);
+/// Recency rank: higher is more recent. The submission identity makes it
+/// unique, so reads that share a global tick and a member position (two
+/// heads in one SuperTick) never share a rank.
+type Rank = (u64, u64, Hash);
 
 #[derive(Clone, Debug)]
 pub(super) struct ObservationStore {
     ceiling: u64,
     retained_bytes: u64,
     facts: BTreeMap<Hash, EchoBoundedReadObservationFactsV1>,
-    cached: BTreeMap<Hash, (Rank, AmbyteObservationV1)>,
+    /// Rank, canonical length (computed once, at insertion) and observation.
+    cached: BTreeMap<Hash, (Rank, u64, AmbyteObservationV1)>,
     by_rank: BTreeMap<Rank, Hash>,
     next_use: u64,
 }
@@ -93,10 +96,6 @@ impl Default for ObservationStore {
     fn default() -> Self {
         Self::with_ceiling(DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1)
     }
-}
-
-fn size(observation: &AmbyteObservationV1) -> u64 {
-    u64::try_from(observation.encode().len()).unwrap_or(u64::MAX)
 }
 
 impl ObservationStore {
@@ -126,7 +125,7 @@ impl ObservationStore {
 
     /// Records a live commit: the most recent use.
     pub(super) fn insert_live(&mut self, submission_id: Hash, observation: AmbyteObservationV1) {
-        let rank = (u64::MAX, self.next_use);
+        let rank = (u64::MAX, self.next_use, submission_id);
         self.next_use += 1;
         self.insert_ranked(submission_id, observation, rank);
     }
@@ -142,7 +141,7 @@ impl ObservationStore {
         member: u64,
     ) {
         // Recovered ranks sort below every live use (first component).
-        let rank = (global_tick.min(u64::MAX - 1), member);
+        let rank = (global_tick.min(u64::MAX - 1), member, submission_id);
         self.insert_ranked(submission_id, observation, rank);
     }
 
@@ -151,13 +150,16 @@ impl ObservationStore {
             submission_id,
             EchoBoundedReadObservationFactsV1::of(&observation),
         );
-        if let Some((old_rank, old)) = self.cached.remove(&submission_id) {
+        if let Some((old_rank, old_length, _)) = self.cached.remove(&submission_id) {
             self.by_rank.remove(&old_rank);
-            self.retained_bytes -= size(&old);
+            self.retained_bytes -= old_length;
         }
-        self.retained_bytes += size(&observation);
+        // Encoded once here; accounting and eviction reuse the length.
+        let length = u64::try_from(observation.encode().len()).unwrap_or(u64::MAX);
+        self.retained_bytes += length;
         self.by_rank.insert(rank, submission_id);
-        self.cached.insert(submission_id, (rank, observation));
+        self.cached
+            .insert(submission_id, (rank, length, observation));
         self.evict();
     }
 
@@ -166,8 +168,8 @@ impl ObservationStore {
             let Some((_, oldest)) = self.by_rank.pop_first() else {
                 break;
             };
-            if let Some((_, observation)) = self.cached.remove(&oldest) {
-                self.retained_bytes -= size(&observation);
+            if let Some((_, length, _)) = self.cached.remove(&oldest) {
+                self.retained_bytes -= length;
             }
         }
     }
@@ -178,18 +180,60 @@ impl ObservationStore {
         submission_id: &Hash,
     ) -> Option<EchoBoundedReadObservationLookupV1> {
         let facts = *self.facts.get(submission_id)?;
-        let Some((rank, _)) = self.cached.get(submission_id) else {
+        let Some((rank, _, _)) = self.cached.get(submission_id) else {
             return Some(EchoBoundedReadObservationLookupV1::ObservationBytesNotRetained(facts));
         };
         let rank = *rank;
         self.by_rank.remove(&rank);
-        let used = (u64::MAX, self.next_use);
+        let used = (u64::MAX, self.next_use, *submission_id);
         self.next_use += 1;
         self.by_rank.insert(used, *submission_id);
         let entry = self.cached.get_mut(submission_id)?;
         entry.0 = used;
         Some(EchoBoundedReadObservationLookupV1::Retained(
-            entry.1.clone(),
+            entry.2.clone(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AmbyteReadDependency, AmbyteTypedAddress, AmbyteValue};
+
+    /// Table 15's T1 observation: 145 canonical bytes.
+    fn t1() -> AmbyteObservationV1 {
+        AmbyteObservationV1::new(
+            AmbyteOutcome::Value(AmbyteValue::Bytes(b"alpha".to_vec())),
+            [AmbyteReadDependency::Atom(AmbyteTypedAddress::new(
+                [0x01; 32], [0x02; 32], [0x03; 32],
+            ))],
+            13,
+        )
+    }
+
+    /// Two heads committing in one SuperTick share its global tick and both
+    /// sit at member position 0. Recovering both under a ceiling of one
+    /// observation, then committing one more live read, must keep only that
+    /// read and stay within the ceiling: no recovered entry may lose its
+    /// rank and escape eviction.
+    #[test]
+    fn recovered_reads_sharing_tick_and_member_rank_distinctly() {
+        let ceiling = 145;
+        let mut store = ObservationStore::with_ceiling(ceiling);
+        store.insert_recovered([0xA1; 32], t1(), 7, 0);
+        store.insert_recovered([0xB2; 32], t1(), 7, 0);
+        store.insert_live([0xC3; 32], t1());
+        assert!(store.retained_bytes() <= ceiling);
+        assert!(matches!(
+            store.lookup(&[0xC3; 32]),
+            Some(EchoBoundedReadObservationLookupV1::Retained(_))
+        ));
+        for evicted in [[0xA1; 32], [0xB2; 32]] {
+            assert!(matches!(
+                store.lookup(&evicted),
+                Some(EchoBoundedReadObservationLookupV1::ObservationBytesNotRetained(_))
+            ));
+        }
     }
 }

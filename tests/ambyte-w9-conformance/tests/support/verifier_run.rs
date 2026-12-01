@@ -10,6 +10,7 @@ use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
     CanonicalValueV1 as Value,
 };
+use echo_edict_provider_lowerer as lowerer;
 use echo_edict_provider_verifier as verifier;
 
 const PACKAGE: &str = "echo.operation-package/v1";
@@ -217,4 +218,137 @@ fn entry_opt(value: &Value, key: &str) -> Option<Value> {
         .iter()
         .find(|(name, _)| *name == Value::Text(key.to_owned()))
         .map(|(_, v)| v.clone())
+}
+
+fn lbound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> lowerer::BoundArtifact {
+    let value: Value = decode(&bytes).unwrap_or_else(|e| panic!("{e:?}"));
+    lowerer::BoundArtifact {
+        reference: lowerer::ResourceRef {
+            coordinate: coordinate.to_owned(),
+            digest: lowerer::Digest {
+                algorithm: lowerer::DigestAlgorithm::Sha256,
+                bytes: digest(domain, &value)
+                    .unwrap_or_else(|e| panic!("{e:?}"))
+                    .to_vec(),
+            },
+        },
+        artifact: lowerer::Artifact {
+            domain: domain.to_owned(),
+            bytes,
+        },
+    }
+}
+
+/// Runs the lowerer's public lowering function (`echo_edict_provider_lowerer::lower`,
+/// the function the component exports) over the compiler-produced inputs the
+/// retained package embeds, the target IR (carrying the compiler's
+/// `semanticBound`) among them, and returns the package it emits.
+pub fn lower_package(package: &[u8]) -> Vec<u8> {
+    let root: Value = decode(package).unwrap_or_else(|e| panic!("{e:?}"));
+    let program: Value = decode(&embedded(&root, "program")).unwrap_or_else(|e| panic!("{e:?}"));
+    let aux = |k: &str| lowerer::SemanticInputKind::Auxiliary(k.to_owned());
+    let input = |role: &str, kind, artifact| lowerer::SemanticInput {
+        role: role.to_owned(),
+        kind,
+        artifact,
+    };
+    let inputs = vec![
+        input(
+            "01-lawpack-adapter",
+            aux("lawpack-adapter"),
+            lbound(
+                "jedit.text.echo-adapter/v1",
+                "edict.lawpack-adapter/v1",
+                embedded(&program, "lawpack_adapter_artifact"),
+            ),
+        ),
+        input(
+            "02-lawpack-exports",
+            aux("lawpack-exports"),
+            lbound(
+                "jedit.text.exports/v1",
+                "edict.lawpack-exports/v1",
+                embedded(&program, "lawpack_exports_artifact"),
+            ),
+        ),
+        input(
+            "03-lawpack",
+            lowerer::SemanticInputKind::Lawpack,
+            lbound(
+                "jedit.text@1",
+                "edict.lawpack/v1",
+                embedded(&program, "lawpack_artifact"),
+            ),
+        ),
+        input(
+            "04-source",
+            aux("edict-source"),
+            lbound(
+                "jedit.text.replace_range@1",
+                "edict.source/v1",
+                embedded(&program, "source_artifact"),
+            ),
+        ),
+        input(
+            "05-target-configuration",
+            aux("target-configuration"),
+            lbound(
+                "echo.operation-lowering-configuration/v1",
+                "echo.operation-lowering-configuration/v1",
+                embedded(&program, "target_configuration_artifact"),
+            ),
+        ),
+        input(
+            "06-target-ir",
+            aux("target-ir"),
+            lbound(
+                "echo.span-ir/v2",
+                "edict.target-ir.artifact/v1",
+                embedded(&program, "target_ir_artifact"),
+            ),
+        ),
+        input(
+            "07-result-projection",
+            aux("result-projection"),
+            lbound(
+                "jedit.text.replace_range@1.replaceRange",
+                "edict.result-projection.artifact/v1",
+                embedded(&program, "result_projection_artifact"),
+            ),
+        ),
+    ];
+    let request = lowerer::LoweringRequestV1 {
+        protocol_version: lowerer::ProtocolVersionV1 {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        },
+        core: lbound(
+            "jedit.text.replace_range@1",
+            "edict.core.module/v1",
+            embedded(&program, "core_artifact"),
+        ),
+        target_profile: lbound(
+            "echo.dpo@1",
+            "edict.target-profile/v1",
+            decode_hex(PROFILE_HEX),
+        ),
+        semantic_inputs: inputs,
+        requested_outputs: vec![lowerer::LoweringOutputRequest {
+            role: "executable-operation-package.echo".to_owned(),
+            kind: lowerer::LoweringOutputKind::GeneratedArtifact,
+            domain: PACKAGE.to_owned(),
+        }],
+        limits: lowerer::ResponseLimitsV1 {
+            max_output_count: 1,
+            max_total_response_bytes: 16 * 1024 * 1024,
+            max_diagnostic_count: 8,
+        },
+    };
+    lowerer::lower(request)
+        .unwrap_or_else(|e| panic!("the lowerer refused: {e:?}"))
+        .outputs
+        .remove(0)
+        .artifact
+        .bytes
 }

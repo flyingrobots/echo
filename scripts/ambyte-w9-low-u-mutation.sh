@@ -24,7 +24,9 @@ readonly PART="part::low_u_violation"
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
+# Always its own target directory, inside the scratch copy: never shared with
+# the ordinary run, whatever the caller exported.
+export CARGO_TARGET_DIR="$scratch/target"
 
 (cd "$ROOT" && git ls-files -z --cached --exclude-standard | grep -zv '^$' |
   while IFS= read -r -d '' file; do [[ -e "$file" ]] && printf '%s\0' "$file"; done |

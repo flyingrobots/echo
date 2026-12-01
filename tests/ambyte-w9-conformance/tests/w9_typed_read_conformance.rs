@@ -1511,6 +1511,19 @@ fn calculated_bound() -> Result<(Cbor, Cbor, echo_edict_semantic_bound::Semantic
 /// Condition 6: the oracle's calculation, Echo's one calculation, and the
 /// compiler's value carried in the package agree on `U`.
 fn u_agreement() -> Part {
+    // Condition 5, the LOWERER: its public lowering function, given the
+    // compiler-produced target IR (with the compiler's `semanticBound`),
+    // emits a package whose `semantic_bound` is `U` now.
+    let lowered: Cbor = decode_canonical_cbor_v1(&verifier_run::lower_package(&package()))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        field(&lowered, "semantic_bound"),
+        Some(record([
+            ("units", Cbor::Integer(U.into())),
+            ("tariff", text(AMBYTE_TARIFF_2)),
+        ])),
+        "U_lowerer (emitted by running the lowerer)"
+    );
     let verdict = verifier_run::verify_package(package());
     // Condition 5, the VERIFIER: Echo's verifier component logic
     // (`echo_edict_provider_verifier::verify`) recomputes `U` over the

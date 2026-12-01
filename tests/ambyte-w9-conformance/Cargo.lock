@@ -239,6 +239,7 @@ dependencies = [
  "ambyte-oracle",
  "blake3",
  "echo-edict-canonical",
+ "echo-edict-provider-lowerer",
  "echo-edict-provider-verifier",
  "echo-edict-semantic-bound",
  "sha2",
@@ -251,6 +252,16 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "sha2",
+]
+
+[[package]]
+name = "echo-edict-provider-lowerer"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "echo-edict-canonical",
+ "echo-edict-semantic-bound",
+ "wit-bindgen",
 ]
 
 [[package]]

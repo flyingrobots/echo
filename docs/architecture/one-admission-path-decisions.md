@@ -330,7 +330,7 @@ When this entry was written, it printed 6.
 The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) of the design is ruling C015 of 2026-11-30, for flyingrobots/echo#1106. Claude made it under the owner's delegation of 2026-11-30, after independent counsel (codex) over two rounds, the first blind: round 2 approved the merge order and withheld the carriage rule on three wording items, which the ruling applies. The owner may overrule it. It amends C006, C008, C010 and C012, and restates two sentences of A1 without changing the owner's decision on graph reads.
 
 - **P1:** a bounded-read package carries the bound exactly when its program is valid and inside C008's domain (D1, D2, D3's type shape with C013 V2, D4 to D8); a graph-read package is outside it by D8.
-- **P2:** D3's range `1 ≤ M ≤ 67,108,864` is a validity condition, not membership; C008's D3 sentence stands. Membership is the domain check's result alone. What the compiler and the four Echo consumers do with an out-of-range program, and its place in the order, is C015 rule 4 and Table 56e.
+- **P2:** D3's range `1 ≤ M ≤ 67,108,864` is a validity condition, not membership; C008's D3 sentence stands. For a valid program without `graphReads` that reaches the domain step, membership is the domain check's result alone; a graph-read program is outside by D8 and takes the compiler's step 1 and A1's path. What the compiler and the four Echo consumers do with an out-of-range program, and its place in the order, is C015 rule 4 and Table 56e.
 - **P3:** the compiler follows C015 rule 3 and rule 4's compiler steps (Table 56e's compiler column); only a program inside the domain reaches the calculation, and an unsupported tariff cannot arise at emission.
 - **P4:** the order of every bound-related check, its exceptions (including the validity check of a fieldless graph read) and every outcome are C015 rule 4 and Table 56e; this record does not restate them.
 - **P5:** installation installs only with a verified `U` and refuses every package without a bound, leaving no installed operation or admission evidence; admission reads only the installed `U`; recovery compares the retained bound; no boundless package of this kind gains commit authority.
@@ -749,7 +749,7 @@ The design's "In the target IR" line and the record's U3 were already kept verba
 
     > It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source.
 
-- C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and, for a configuration without `graphReads`, the lowerer, the verifier, the standalone decoder and installation each decide membership themselves, in the order of C015 rule 4; a graph-read configuration takes A1's path at step 2 instead.
+- C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: for a configuration without `graphReads`, C015 omits only on the domain check's refusal (the compiler's step 3), and a graph-read configuration omits the field at the compiler's step 1, by A1; and, for a configuration without `graphReads`, the lowerer, the verifier, the standalone decoder and installation each decide membership themselves, in the order of C015 rule 4; a graph-read configuration takes A1's path at step 2 instead.
 
 ## What changed in the Ambyte oracle
 

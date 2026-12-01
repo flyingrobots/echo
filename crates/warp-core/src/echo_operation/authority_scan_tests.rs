@@ -8,9 +8,10 @@
 //! direct-seam witness to the leaf file `trusted_runtime_host/direct_seam.rs`:
 //! each type's field and constructor are private to its file, and neither
 //! file declares a child module.
-//! (ii) Both files are pinned whole, as a digest of their normalized token
-//! sequence (comments, whitespace and literal contents removed), so no second
-//! caller, constructor, attribute or item can be added inside them unnoticed.
+//! (ii) Both files are pinned whole, as the BLAKE3 digest of their exact
+//! source bytes, so no second caller, constructor, attribute, item or literal
+//! can be changed inside them unnoticed; an item listing, built by a small
+//! tokenizer, makes a failure readable.
 //! (iii) A reviewer updating a pin checks that the diff of the pinned file
 //! adds no construction of `CommitAuthorization` or `DirectSeamWitness` and no
 //! call of a minting function outside the authorized entry points, widens no
@@ -20,6 +21,8 @@
 
 const AUTHORITY: &str = include_str!("settlement/authority.rs");
 const SEAM: &str = include_str!("../trusted_runtime_host/direct_seam.rs");
+const AUTHORITY_BYTES: &[u8] = include_bytes!("settlement/authority.rs");
+const SEAM_BYTES: &[u8] = include_bytes!("../trusted_runtime_host/direct_seam.rs");
 
 /// Removes comments, string literals and character literals.
 fn strip(text: &str) -> String {
@@ -128,10 +131,9 @@ fn tokens(text: &str) -> Vec<String> {
     out
 }
 
-/// The file's normalized token sequence and its digest.
-fn pin(text: &str) -> String {
-    let normalized = tokens(text).join(" ");
-    blake3::hash(normalized.as_bytes()).to_hex().to_string()
+/// The digest of a file's exact source bytes.
+fn pin(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
 }
 
 /// Each item at nesting depth zero: its attributes and header, up to its
@@ -210,8 +212,8 @@ fn authority_file_is_pinned_whole() {
         "authority.rs items"
     );
     assert_eq!(
-        pin(AUTHORITY),
-        "eaecc1354439481ecdef77599e6cebce977b615d43973b2b5460d527af379fbd",
+        pin(AUTHORITY_BYTES),
+        "ae491b69583cf02062c6eb8600f49d35e93e4a54f7e2f97f0bf9e926725fee4e",
         "authority.rs changed"
     );
 }
@@ -234,8 +236,8 @@ fn direct_seam_file_is_pinned_whole() {
         "direct_seam.rs items"
     );
     assert_eq!(
-        pin(SEAM),
-        "6a07149f0e0082f6ada4c29cb55d611e5905d2e138127b3b2851389dd5f2f14e",
+        pin(SEAM_BYTES),
+        "86c220102c5b3aeff453505f024b23a1c7ce9fb6a3bbbcfb03fd4f04dabedc75",
         "direct_seam.rs changed"
     );
 }

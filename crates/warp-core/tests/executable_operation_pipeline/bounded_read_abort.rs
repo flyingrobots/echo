@@ -696,3 +696,26 @@ fn an_abort_at_a_direct_commit_reopens() {
         committed
     );
 }
+
+/// A fixed peer's admission evidence is re-admitted exactly as the writer
+/// admitted it: altering only its policy identity, or only its maximum
+/// budget, while keeping the member's `admission_id`, is refused, for a peer
+/// that would have committed (129/1) and for a class-4 fixed violator beside
+/// the bounded-read violator.
+#[test]
+fn a_fixed_peers_altered_admission_evidence_is_refused() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = runtime_host();
+    aborting_unit(&mut owner, head_key);
+    owner.tick_once().expect("the pass runs");
+    for invariant in [false, true] {
+        for budget in [false, true] {
+            refused_at(
+                &owner,
+                0,
+                Tamper::AlterPeerAdmission { invariant, budget },
+                "not bound to its member",
+            );
+        }
+    }
+}

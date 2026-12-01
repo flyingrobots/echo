@@ -7572,6 +7572,8 @@ fn validate_recovered_action_attempts(
                             &invocation,
                             installed,
                             member.admission_id,
+                            invocation_bytes,
+                            grants,
                         )
                     {
                         return Err(refuse("a fixed arm's evidence is not bound to its member"));
@@ -7606,6 +7608,8 @@ fn validate_recovered_action_attempts(
                                     &invocation,
                                     installed,
                                     member.admission_id,
+                                    invocation_bytes,
+                                    grants,
                                 )
                             {
                                 return Err(refuse(
@@ -7648,12 +7652,26 @@ fn fixed_evidence_binds_member_v1(
     invocation: &crate::echo_operation::EchoOperationActionInvocationEvidenceV1,
     installed: &InstalledEchoOperation,
     admission_id: Hash,
+    invocation_bytes: &[u8],
+    grants: crate::echo_operation::RecordedBoundedReadGrantsV1<'_>,
 ) -> bool {
     obstruction.invocation_id() == invocation.invocation_id
         && obstruction.evaluation_basis_id() == invocation.evaluation_basis.identity()
         && obstruction.package_id() == invocation.package_id
         && obstruction.installed_operation_id() == installed.installed_operation_id()
         && obstruction.invocation_admission_id().as_hash() == admission_id
+        // The full admission evidence, re-admitted by the writer's own
+        // function: the identity alone does not bind the policy or the
+        // budget the member was admitted under.
+        && crate::echo_operation::readmit_recorded_action_v1(
+            installed,
+            invocation_bytes,
+            obstruction.invocation_admission_maximum_budget(),
+            obstruction.invocation_admission_policy_id(),
+            obstruction.invocation_admission_id(),
+            grants,
+        )
+        .is_some()
 }
 
 /// Validates a pending member of an abort record (C016 N3, N4 rule 1): an
@@ -7680,6 +7698,8 @@ fn validate_pending_member_v1(
                 invocation,
                 member.installed,
                 admission_id,
+                member.invocation_bytes,
+                member.grants,
             )
     };
     match pending {
@@ -7987,6 +8007,17 @@ pub enum ActionAttemptTamperForTest {
         /// The grant digest the member carries.
         grant_digest: [u8; 32],
     },
+    /// Alters one field of a fixed peer's admission evidence and keeps its
+    /// `admission_id`: the policy identity, or the maximum budget. The peer
+    /// is the first one that would have committed (129/1), or with
+    /// `invariant` the first language-class one (129/2) made a class-4 fixed
+    /// violator beside the bounded-read violator, with its own valid ticket.
+    AlterPeerAdmission {
+        /// Make the language-class peer a class-4 fixed violator.
+        invariant: bool,
+        /// Alter the maximum budget; otherwise the policy identity.
+        budget: bool,
+    },
     /// Makes the first pending fixed peer a terminal host refusal
     /// `BasisChanged` (tag 2) with its own valid ticket: recovery accepts it
     /// only when the writer's basis predicate also fails at the parent.
@@ -8163,6 +8194,87 @@ impl TrustedRuntimeWalRecovery {
             _ => {}
         }
         let record = &mut self.action_attempts[index].record;
+        if let ActionAttemptTamperForTest::AlterPeerAdmission { invariant, budget } = tamper {
+            use crate::echo_operation::action_record::PendingArmV1;
+            let alter = |evidence: &mut crate::echo_operation::action_record::FixedEvidenceV1| {
+                if budget {
+                    let budget = evidence.maximum_budget;
+                    evidence.maximum_budget = crate::EchoOperationBudgetV1::new(
+                        budget.steps().wrapping_sub(1),
+                        budget.read_bytes(),
+                        budget.write_bytes(),
+                    );
+                } else {
+                    evidence.admission_policy_id[0] ^= 1;
+                }
+            };
+            let position = self.action_attempts[index]
+                .record
+                .members
+                .iter()
+                .position(|member| {
+                    matches!(
+                        (&member.arm, invariant),
+                        (
+                            AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { .. }),
+                            true
+                        ) | (
+                            AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit { .. }),
+                            false
+                        )
+                    )
+                });
+            let Some(position) = position else {
+                return;
+            };
+            let member = self.action_attempts[index].record.members[position].clone();
+            match member.arm {
+                AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit {
+                    preparation_id,
+                    private_evaluation_id,
+                    prepared_result_id,
+                    prepared_patch_digest,
+                    mut evidence,
+                }) => {
+                    alter(&mut evidence);
+                    self.action_attempts[index].record.members[position].arm =
+                        AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit {
+                            preparation_id,
+                            private_evaluation_id,
+                            prepared_result_id,
+                            prepared_patch_digest,
+                            evidence,
+                        });
+                }
+                AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { evidence, .. }) => {
+                    let ticket = self.fixed_member_ticket_for_test(
+                        member.submission_id,
+                        &evidence,
+                        member.admission_id,
+                    );
+                    let mut altered = evidence;
+                    alter(&mut altered);
+                    let obstruction = altered.into_obstruction(
+                        crate::EchoOperationObstructionKindV1::EvaluationAuthorityMismatch,
+                        crate::echo_operation::action_record::ObstructionCauseV1::NONE,
+                        None,
+                    );
+                    self.action_attempts[index].record.members[position].arm =
+                        AttemptArmV1::Terminal {
+                            arm: TerminalArmV1::Violation {
+                                invocation_id: altered.invocation_id,
+                                violation: crate::EchoOperationViolationV1::FixedInvariant(
+                                    Box::new(obstruction),
+                                ),
+                            },
+                            ticket_digest: ticket,
+                            contract: None,
+                        };
+                }
+                _ => {}
+            }
+            return;
+        }
         if matches!(
             tamper,
             ActionAttemptTamperForTest::PeerBasisChanged | ActionAttemptTamperForTest::PeerNoArm(_)

@@ -396,6 +396,10 @@ impl Session {
             EchoOperationActionOutcomeV1::BoundedRead(_) => {
                 result["outcome"] = json!("BoundedRead");
             }
+            EchoOperationActionOutcomeV1::Violated(violated) => {
+                result["outcome"] = json!("RefusedViolation");
+                result["violation"] = json!(format!("{:?}", violated.violation()));
+            }
         }
         Ok(result)
     }

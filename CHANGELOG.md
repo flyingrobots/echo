@@ -26,6 +26,12 @@
   accessors on `EchoOperationInvocation` for the package id, coordinate,
   kind, semantic budget and aperture. Bytes, identities and errors of the
   other kinds' invocations are unchanged.
+- Ruling C014 (#1102) in `docs/architecture/one-admission-path.md`: an atom
+  dependency is covered when its warp and node pair is in the candidate's
+  atom-read declarations, which for `compiler-produced-bounded-read/v1` are
+  the admitted `read_aperture`; the declarations reserve nothing under D3. It
+  amends rulings C006 and C007 where marked. Documentation only; no code
+  changes.
 - The step meter of `compiler-produced-bounded-read/v1` (#1079; rulings C006
   and C011). Both existing entry points that run the kind, the standalone
   read evaluator `edict_read::evaluate` and the effect-frame read, now charge
@@ -603,6 +609,17 @@
 
 ### Changed
 
+- Fixed operations run behind one common evaluator (#1043, gate G2 of
+  `docs/architecture/one-admission-path.md`). Preparation dispatches
+  compare-and-set and create-if-absent through the crate-private
+  `AdmittedEvaluator` trait, whose verdict (`Complete` with a tagged legacy
+  result, `Obstructed` or `Violated`) is the class ruling C007 assigns each
+  cause (P2 and P6, which C007 leaves unclassed, take `Violated` as a defensive
+  fallback). Outcomes, receipts, identities and their order are unchanged: every
+  verdict that prepares nothing settles as the same terminal obstruction.
+  New characterization tests pin the preparation identities, a mixed batch's
+  Tick receipt and per-Action receipt bytes, and recovery's reconstruction; a
+  new test composes 64 create-if-absent Actions into 128 operations in one Tick.
 - Committing a tick builds its patch differently, with identical results.
   The patch digest's small fields are staged in batches of up to 16 KiB and
   large payloads go to the hasher directly, instead of every field going to

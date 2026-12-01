@@ -6622,17 +6622,10 @@ pub(crate) fn prepare_operation_v1(
 /// operational limit `HostAllocation`. A real allocation failure cannot be
 /// provoked from outside; this stands where the evaluator would report it, so
 /// the rest of preparation, settlement and recording runs as in production.
-#[cfg(any(test, feature = "host_test"))]
-#[cfg_attr(
-    not(feature = "trusted_runtime"),
-    allow(
-        dead_code,
-        reason = "the scheduler that injects it needs trusted_runtime"
-    )
-)]
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
 struct HostAllocationFailureCall;
 
-#[cfg(any(test, feature = "host_test"))]
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
 impl admitted_evaluator::EvaluationCall for HostAllocationFailureCall {
     fn call(
         &mut self,
@@ -6648,14 +6641,7 @@ impl admitted_evaluator::EvaluationCall for HostAllocationFailureCall {
 }
 
 /// [`prepare_operation_v1`] with the evaluator reporting `HostAllocationFailed`.
-#[cfg(any(test, feature = "host_test"))]
-#[cfg_attr(
-    not(feature = "trusted_runtime"),
-    allow(
-        dead_code,
-        reason = "the scheduler that injects it needs trusted_runtime"
-    )
-)]
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
 pub(crate) fn prepare_operation_with_host_allocation_failure_v1(
     installed: Option<&InstalledEchoOperation>,
     admitted: AdmittedEchoOperationInvocation,

@@ -1403,6 +1403,7 @@ fn host_allocation_failure_classifies_as_its_own_limit() {
 
 /// The production preparation of a read whose evaluator reports
 /// `HostAllocationFailed` is a void attempt with the infrastructure cause.
+#[cfg(feature = "trusted_runtime")]
 #[test]
 fn host_allocation_failure_prepares_an_infrastructure_void() {
     let state = state(atom(document(), b"hello"), None);

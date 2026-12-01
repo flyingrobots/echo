@@ -123,8 +123,9 @@ pub(crate) struct RecordedRequirement {
 }
 
 /// Why a complete evaluation has no Ambyte observation. Each is an Echo
-/// invariant failure (installation admits only programs that have one), never
-/// a language result.
+/// invariant failure, never a language result: a requirement outside C015's
+/// D4 is refused before evaluation (`OutsideBoundDomain`), and the retained
+/// program's output type is `Bytes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ObservationUnavailable {
     /// The program's output is not a canonical `Bytes` value.
@@ -270,6 +271,11 @@ pub(crate) enum BoundedReadObstruction {
     /// constraints. No ruling classes this cause yet; it is refused as the
     /// caller's input, not as an Echo invariant.
     InputRefused(EvaluationError),
+    /// A requirement other than one `==` comparison: outside ruling C015's
+    /// domain (rule D4), which refuses such a program at installation (class
+    /// H). Installation does not check D4 yet (flyingrobots/echo#1052), so
+    /// the evaluator refuses it before any read.
+    OutsideBoundDomain,
 }
 
 /// A bounded read's invariant violation.
@@ -494,6 +500,17 @@ impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
                 EvaluationError::InvalidInput,
             )));
         };
+        let inside_d4 = edict_read::requirements_inside_d4(
+            self.program.package_bytes(),
+            self.program.package_digest(),
+            self.limits(),
+        );
+        if inside_d4 == Ok(false) {
+            return Ok(EvaluationVerdict::Obstructed(HostObstruction::BoundedRead(
+                BoundedReadObstruction::OutsideBoundDomain,
+            )));
+        }
+        // A package that does not decode is reported by the evaluation below.
         let basis = parent.basis;
         let mut access = RecordingAccess {
             store,

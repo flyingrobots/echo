@@ -138,8 +138,8 @@ fn ambyte_observation_encodes_the_appendix_vectors() {
     }
 }
 
-/// Every one-byte change in an encoded vector changes the digest, so every
-/// field the encoding carries (outcome, proposal, reads, charge) is bound.
+/// Flipping the low bit of any byte of an encoded vector changes the digest,
+/// so no byte of outcome, proposal, reads or charge is outside it.
 #[test]
 fn every_encoded_byte_is_bound_by_the_digest() {
     for vector in vectors() {
@@ -285,4 +285,44 @@ fn warp_core_takes_no_dependency_on_the_oracle() {
     let manifest = include_str!("../../Cargo.toml");
     assert!(!manifest.contains("ambyte-oracle"));
     assert!(!manifest.contains("ambyte_oracle"));
+}
+
+/// Table 14's order at the byte level: warp first, then node, then type.
+/// Warp and node here imply opposite orders, and two addresses differ only
+/// in type; each is a distinct dependency.
+#[test]
+fn reads_order_by_warp_then_node_then_type() {
+    // Lower warp, higher node: first, because warp decides.
+    let low_warp = AmbyteTypedAddress::new([0x01; 32], [0xff; 32], [0x00; 32]);
+    let high_warp = AmbyteTypedAddress::new([0x02; 32], [0x00; 32], [0x00; 32]);
+    // Same warp and node, distinct types.
+    let type_low = AmbyteTypedAddress::new([0x03; 32], [0x03; 32], [0x01; 32]);
+    let type_high = AmbyteTypedAddress::new([0x03; 32], [0x03; 32], [0x02; 32]);
+    let observation = AmbyteObservationV1::new(
+        AmbyteOutcome::Value(AmbyteValue::Bytes(Vec::new())),
+        [
+            AmbyteReadDependency::Atom(type_high),
+            AmbyteReadDependency::Atom(high_warp),
+            AmbyteReadDependency::Atom(type_low),
+            AmbyteReadDependency::Atom(low_warp),
+        ],
+        0,
+    );
+    let order = [low_warp, high_warp, type_low, type_high];
+    assert_eq!(
+        observation.reads(),
+        order.map(AmbyteReadDependency::Atom),
+        "warp, then node, then type"
+    );
+    // The encoded reads: seq count 4, then `02` and the 96 address bytes each.
+    let bytes = observation.encode();
+    let reads_at = 9 + 1 + 1 + 8 + 8;
+    assert_eq!(bytes[reads_at..reads_at + 8], 4_u64.to_be_bytes());
+    for (index, address) in order.iter().enumerate() {
+        let at = reads_at + 8 + index * 97;
+        assert_eq!(bytes[at], 0x02);
+        assert_eq!(bytes[at + 1..at + 33], address.warp());
+        assert_eq!(bytes[at + 33..at + 65], address.node());
+        assert_eq!(bytes[at + 65..at + 97], address.atom_type());
+    }
 }

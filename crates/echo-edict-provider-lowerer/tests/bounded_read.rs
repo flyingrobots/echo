@@ -15,6 +15,9 @@ use echo_edict_provider_lowerer::{
 
 const PACKAGE: &str = "echo.operation-package/v1";
 
+#[path = "bounded_read/semantic_bound.rs"]
+mod semantic_bound;
+
 fn bound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> BoundArtifact {
     let value = decode(&bytes).expect("compiler artifact is canonical");
     BoundArtifact {
@@ -308,8 +311,14 @@ fn exact_response_ceiling_includes_the_output_role_and_artifact_domain() {
     );
 }
 
+/// The compiler-authored two-read program is outside C008's domain (D3, "a
+/// second read step" in C008's first calculator tests). Under C008 a bounded
+/// read without `graphReads` must carry `semanticBound`, and the compiler
+/// refuses this program with `InvalidBound` (C012 rule 4), so it can no longer
+/// be lowered: without the field it is `semantic-bound-missing`, and with a
+/// well-formed field the lowerer's own calculation refuses it.
 #[test]
-fn compiler_authored_pair_keeps_independent_read_producers_and_ordered_guards() {
+fn compiler_authored_pair_is_outside_the_bound_domain() {
     let mut request = fixture();
     macro_rules! pair {
         ($name:literal) => {
@@ -336,35 +345,47 @@ fn compiler_authored_pair_keeps_independent_read_producers_and_ordered_guards() 
             bytes,
         );
     }
-    let output = lower(request.clone()).expect("both authored reads lower");
-    let package = decode(&output.outputs[0].artifact.bytes).expect("canonical package");
-    let Value::Bytes(program) = field(&package, "program") else {
-        panic!("program")
-    };
-    let program = decode(program).expect("canonical program");
-    assert_eq!(
-        field(&program, "target_ir_artifact"),
-        &Value::Bytes(request.semantic_inputs[5].artifact.artifact.bytes.clone())
-    );
+    let missing = lower(request.clone()).expect_err("the pair carries no bound");
+    assert!(missing
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "echo.provider.semantic-bound-missing"));
     change_target(&mut request, |intent| {
-        mutate(intent, "executionOrder", |order| {
-            let Value::Array(ids) = order else {
-                panic!("order")
-            };
-            assert_eq!(ids.len(), 4);
-            ids.swap(1, 2);
-        });
+        let Value::Map(entries) = intent else {
+            panic!("intent")
+        };
+        entries.push((
+            Value::Text("semanticBound".to_owned()),
+            Value::Map(vec![
+                (
+                    Value::Text("tariff".to_owned()),
+                    Value::Text("ambyte-tariff/2".to_owned()),
+                ),
+                (Value::Text("units".to_owned()), Value::Integer(1_048_584)),
+            ]),
+        ));
     });
-    assert!(
-        lower(request).is_err(),
-        "second read moved ahead of the first guard"
+    let outside = lower(request).expect_err("two reads are outside D3");
+    assert_eq!(
+        outside.kind,
+        echo_edict_provider_lowerer::ProviderRefusalKind::UnsupportedSemantics
     );
+    assert!(outside
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "echo.provider.semantic-bound-unsupported-construct"));
 }
 
-// These tests alter only the configuration of the retained compiler request.
-// They witness refusal boundaries, not a successful public effect compilation.
+/// An effect-configuration request over the captured read program. An effect
+/// build carries no `semanticBound` (C012 rule 3), so the field is removed.
 fn effect_catalog_request(catalog: Option<Vec<u8>>) -> LoweringRequestV1 {
     let mut request = fixture();
+    change_target(&mut request, |intent| {
+        let Value::Map(entries) = intent else {
+            panic!("intent")
+        };
+        entries.retain(|(key, _)| key != &Value::Text("semanticBound".to_owned()));
+    });
     let mut fields = vec![
         (
             "apiVersion",

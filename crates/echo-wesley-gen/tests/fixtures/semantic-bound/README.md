@@ -5,8 +5,10 @@
 
 `echo-bounded-read.target-ir.hex` is the hexadecimal form of the compiler's
 target IR golden `fixtures/target-ir/canonical/echo-bounded-read.target-ir.cbor`
-(2,301 bytes, SHA-256
-`79a173689dbfd4594e2c6fe003d28e3429f8c3a3da6ca205bb286ee8daca3ee3`) at
+(2,301 bytes, raw SHA-256
+`7d4508fb13814e664db0e9f57d79eba98786bb9a1c449a486102954e50e80436`; the
+compiler's `.sha256` file records its artifact identity
+`sha256:79a173689dbfd4594e2c6fe003d28e3429f8c3a3da6ca205bb286ee8daca3ee3`) at
 flyingrobots/amblicit `fffb6f306196ccce1e70a17205394978c5204ed8`, the head of
 flyingrobots/amblicit#387 (a candidate, not a merged commit).
 

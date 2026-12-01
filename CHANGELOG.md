@@ -23,8 +23,9 @@
   `echo.verifier.bounded-read-bound` (`tariff=<tariff> units=<units>`), so a
   caller reads the verifier's own `U` rather than inferring it from a verdict;
   the report's bytes are unchanged. W9's `u_agreement` asserts it equals the
-  specified `U`. The verifier component is re-promoted from byte-equal G4
-  candidates (see the component README).
+  specified `U`. The verifier component is re-promoted (872,860 bytes, SHA-256
+  `5b3f86e3...`) from the byte-equal G4 candidates of det-gates run
+  46752174563; the lowerer is unchanged.
 - The Ambyte witness W9 package (#1056), `tests/ambyte-w9-conformance`,
   outside the workspace, with its CI job `ambyte-w9-conformance`
   (`scripts/verify-ambyte-w9-conformance.sh`). It gives the retained

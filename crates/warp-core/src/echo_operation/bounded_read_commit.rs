@@ -60,6 +60,28 @@ pub(crate) fn synthetic_scope(
     }
 }
 
+/// The operational limits a bounded read runs under: on each axis the
+/// delegated budget constrains, the minimum of the installed operation's
+/// effective ceilings (C006 rule 6) and the invocation's delegated budget,
+/// the rule effect programs apply (`edict_effects/frame.rs`,
+/// `EffectFrame` setup: `max_steps.min(budget.steps())`). An operational
+/// limit reached under them voids the attempt (C005 Table 27 row 3; C007
+/// M7), so a committed read never consumes more than it was delegated.
+pub(crate) fn effective_ceilings(
+    program: &EchoOperationBoundedReadProgramV1,
+    admitted: &AdmittedEchoOperationInvocation,
+) -> EchoOperationBoundedReadCeilingsV1 {
+    let installed = program.ceilings();
+    let delegated = admitted.invocation.delegated_budget;
+    EchoOperationBoundedReadCeilingsV1::new(
+        installed.steps().min(delegated.steps()),
+        installed.allocated_bytes(),
+        installed.output_bytes(),
+        installed.reads(),
+        installed.read_bytes().min(delegated.read_bytes()),
+    )
+}
+
 /// C014 K1 with K2: a recorded read is covered exactly when its
 /// `(warp, node)` pair is in the admitted read aperture. The requested type
 /// is not part of the relation, an absent read is covered by the same rule,

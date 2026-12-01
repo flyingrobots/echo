@@ -49,6 +49,17 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
     .unwrap();
     let mut value = decode_canonical_cbor_v1(&current_basis_invocation(owner, head_key)).unwrap();
     set(&mut value, "application_input_bytes", Value::Bytes(input));
+    // Enough operational delegation to complete the read: the read runs
+    // under the minimum of the installed ceilings and this budget.
+    set(
+        &mut value,
+        "delegated_budget",
+        Value::Map(vec![
+            (text("steps"), Value::Integer(1_048_576.into())),
+            (text("read_bytes"), Value::Integer(1_048_576.into())),
+            (text("write_bytes"), Value::Integer(0.into())),
+        ]),
+    );
     set(
         &mut value,
         "read_aperture",

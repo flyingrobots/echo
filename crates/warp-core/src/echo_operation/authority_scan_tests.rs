@@ -273,7 +273,7 @@ fn direct_seam_file_is_pinned_whole() {
 ///
 /// The checks, on raw bytes with no parsing of Rust or of comments, deny
 /// by default: the word `path` may follow, past whitespace, only an
-/// identifier byte or one of `" & ( , = { |`, so `#[path`, `# [ path`, a
+/// identifier byte or one of `" & ( , - = { |`, so `#[path`, `# [ path`, a
 /// comment inside the attribute and `r#path` fail, in comments and strings
 /// too (a false alarm is preferred to a parse); every `cfg_attr` is pinned
 /// in full, from the line it starts on through its closing parenthesis's
@@ -326,7 +326,7 @@ fn line_at(text: &str, at: usize) -> &str {
 /// precede it in ancestor prose and code today, none of which can open an
 /// attribute.
 fn may_precede_path(byte: u8) -> bool {
-    is_identifier_byte(byte) || b"\"&(,={|".contains(&byte)
+    is_identifier_byte(byte) || b"\"&(,-={|".contains(&byte)
 }
 
 /// No ancestor has the word `path` after `[`, `#`, `/`, `*`, `!` or any

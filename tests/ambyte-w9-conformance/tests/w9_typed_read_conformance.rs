@@ -45,9 +45,12 @@ use echo_edict_canonical::{
 use echo_edict_semantic_bound::{bounded_read_semantic_bound, AMBYTE_TARIFF_2};
 use sha2::{Digest, Sha256};
 use warp_core::{
-    echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
-    echo_operation_package_id_v1, make_head_id, make_node_id, make_type_id, make_warp_id,
-    AtomPayload, AttachmentValue, EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy,
+    echo_operation_action_envelope_v1, echo_operation_package_id_v1, make_head_id, make_node_id,
+    make_type_id, make_warp_id, AmbyteFailureCode, AmbyteFailureOccurrence, AmbyteInstanceIdentity,
+    AmbyteObservationV1, AmbyteOutcome, AmbyteReadDependency, AmbyteTypedAddress, AmbyteValue,
+    AtomPayload, AttachmentValue, EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1,
+    EchoBoundedReadGrantV1, EchoBoundedReadObservationLookupV1, EchoOperationActionOutcomeV1,
+    EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1, EchoOperationBoundedReadArmV1,
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBudgetV1, EchoOperationInvocation, EchoOperationInvocationAdmissionPolicy,
     EchoOperationProgram, EngineBuilder, GraphStore, InboxPolicy, IngressTarget,
@@ -182,55 +185,14 @@ struct Frontier {
     task: &'static str,
 }
 
-/// The public invocation admission refusal every Echo case reaches today,
-/// recorded at Echo `origin/main` 11128f3a: decoding (#1104) and tick
-/// dispatch (#1194) exist, but admission refuses the kind until #1081.
-const ADMISSION_REFUSAL: &str = "ExecutionUnavailable";
-
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
 const FRONTIERS: &[Frontier] = &[
     Frontier {
-        part: "five_byte_success",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081 (public admission); then #1047's receipt with #1053, #1054",
-    },
-    Frontier {
-        part: "empty_success",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1047's receipt with #1053, #1054",
-    },
-    Frontier {
-        part: "missing_slot",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1065 (non-commit record), #1053, #1054",
-    },
-    Frontier {
-        part: "wrong_type_atom",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1065, #1053, #1054",
-    },
-    Frontier {
-        part: "wrong_type_non_atom",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1065, #1053, #1054",
-    },
-    Frontier {
-        part: "too_large",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1065, #1053, #1054",
-    },
-    Frontier {
         part: "capability_violation",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; grant document #1135, capability check #1082, settlement #1087",
+        at: Step::EchoOutcome,
+        error: "Obstructed OperationUnavailable",
+        task: "echo#1087 (violation settlement, RefusedViolation)",
     },
     Frontier {
         part: "low_u_violation",
@@ -240,27 +202,9 @@ const FRONTIERS: &[Frontier] = &[
     },
     Frontier {
         part: "stale_basis_refused",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1047 (stale refusal through the tick)",
-    },
-    Frontier {
-        part: "admits_at_b_equal_u",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1055 (U against B), #1081",
-    },
-    Frontier {
-        part: "refuses_at_b_below_u",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1055 (SemanticBudgetExceeded), #1081",
-    },
-    Frontier {
-        part: "commit_and_reopen",
-        at: Step::EchoAdmission,
-        error: ADMISSION_REFUSAL,
-        task: "echo#1081; then #1047, #1048",
+        at: Step::EchoSubmission,
+        error: "no public entry point: no stale bounded-read refusal through the tick (echo#1047)",
+        task: "echo#1047: the part's Echo half submits no stale invocation yet; C016 tag 5 RefusedStale exists on main",
     },
 ];
 
@@ -721,19 +665,19 @@ fn echo_invocation(
     installed: &InstalledEchoOperation,
     stored: &Stored,
     input: &Input,
+    grant_identity: [u8; 32],
 ) -> Vec<u8> {
-    let current = match stored {
-        Stored::Document(bytes) | Stored::OtherAtom(bytes) => bytes.clone(),
-        Stored::NonAtom | Stored::Absent => Vec::new(),
-    };
+    let _ = stored;
+    // The bounded read's application basis: the installed package's basis
+    // schema, and as value the authored selection `address.nodeId` (ruling
+    // C016 N10).
     let basis = echo
         .host
         .echo_operation_evaluation_basis_v1(
             echo.head,
-            echo_operation_anchored_node_application_basis_v1(
-                echo.target,
-                warp_core::TypeId(ids().document),
-                &current,
+            EchoOperationApplicationBasisV1::new(
+                profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1"),
+                ids().node,
             ),
         )
         .unwrap_or_else(|e| panic!("Echo resolves the current parent basis: {e:?}"));
@@ -761,16 +705,12 @@ fn echo_invocation(
         ("expected", Cbor::Bytes(input.expected.clone())),
     ]))
     .unwrap_or_else(|e| panic!("{e:?}"));
-    // Main has no grant document (flyingrobots/echo#1193, #1135), so a grant
-    // without `ReadAtoms` cannot be expressed: the invocation names the one
-    // installed grant, and `input.capability` reaches only the oracle.
-    let grant = "w9-grant";
     encode_canonical_cbor_v1(&record([
         ("schema", text("echo.operation-invocation/v1")),
         ("kind", text("compiler-produced-bounded-read/v1")),
         (
             "authority_grant_identity",
-            Cbor::Bytes(profile_digest(grant).to_vec()),
+            Cbor::Bytes(grant_identity.to_vec()),
         ),
         (
             "delegated_budget",
@@ -828,16 +768,34 @@ fn echo_drive(
         Step::EchoInstallation,
         echo.host.install_admitted_echo_operation_package(admitted),
     )?;
-    // The runtime owner's public invocation admission policy: the package's
-    // authority profile and the grant identity the invocation names.
-    echo.host.install_echo_operation_action_admission_policy_v1(
-        EchoOperationInvocationAdmissionPolicy::new(
-            profile_digest(AUTHORITY_PROFILE),
-            profile_digest("w9-grant"),
-            EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    // The runtime owner's bounded-read grant (C009) and invocation policy,
+    // installed together through the public installer. Without the
+    // capability the grant holds no `ReadAtoms` (C009 grant B).
+    let capabilities = if input.capability {
+        vec![EchoBoundedReadCapabilityV1::ReadAtoms]
+    } else {
+        Vec::new()
+    };
+    let grant = EchoBoundedReadGrantV1::new(
+        capabilities,
+        vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: echo.head.worldline_id,
+        }],
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let grant_identity = grant.identity();
+    at(
+        Step::EchoAdmission,
+        echo.host.install_bounded_read_admission_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest(AUTHORITY_PROFILE),
+                grant_identity,
+                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            grant,
         ),
-    );
-    let invocation = echo_invocation(&echo, &installed, stored, input);
+    )?;
+    let invocation = echo_invocation(&echo, &installed, stored, input, grant_identity);
     let envelope = at(
         Step::EchoEnvelope,
         echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: echo.head }, invocation),
@@ -877,28 +835,120 @@ fn echo_drive(
 
 /// Echo's Ambyte observation: outcome, proposal, reads, charge, and the
 /// SHA-256 digest of its canonical encoding. No public accessor exists.
-fn echo_observation(_reached: &Reached) -> Result<([u8; 32], u64), Stop> {
-    Err(missing(
-        Step::EchoObservation,
-        "no public accessor returns a committed or failed read's AmbyteObservationV1 or its charge: BoundedReadEvaluation::observation and semantic_charge are pub(crate), and EchoOperationReceiptV1 does not carry them (echo#1047, #1065)",
-    ))
+fn echo_observation(reached: &Reached) -> Result<AmbyteObservationV1, Stop> {
+    match reached
+        .echo
+        .host
+        .echo_operation_bounded_read_observation_v1(&reached.submission)
+    {
+        Some(EchoBoundedReadObservationLookupV1::Retained(observation)) => Ok(observation),
+        Some(EchoBoundedReadObservationLookupV1::ObservationBytesNotRetained(facts)) => {
+            Err(refused(Step::EchoObservation)(&facts))
+        }
+        None => Err(missing(
+            Step::EchoObservation,
+            "echo_operation_bounded_read_observation_v1 has no observation for the submission",
+        )),
+    }
+}
+
+/// The oracle's observation in Echo's public types, field by field. Only
+/// the shapes a straight-line typed read produces are mapped; any other
+/// shape fails the test.
+fn oracle_as_echo(oracle: &Observation) -> (AmbyteOutcome, Vec<AmbyteReadDependency>) {
+    let outcome = match oracle.outcome() {
+        Outcome::Value(OValue::Bytes(bytes)) => {
+            AmbyteOutcome::Value(AmbyteValue::Bytes(bytes.clone()))
+        }
+        Outcome::Failures(occurrences) => {
+            let [occurrence] = occurrences.as_slice() else {
+                panic!("one failure occurrence, got {occurrences:?}")
+            };
+            assert!(
+                occurrence.id.path.is_empty() && occurrence.id.iters.is_empty(),
+                "a top-level occurrence"
+            );
+            let code = match &occurrence.code {
+                FailureCode::Missing => AmbyteFailureCode::Missing,
+                FailureCode::WrongType => AmbyteFailureCode::WrongType,
+                FailureCode::TooLarge => AmbyteFailureCode::TooLarge,
+                FailureCode::Require => AmbyteFailureCode::Require,
+                other => panic!("no typed-read failure code {other:?}"),
+            };
+            AmbyteOutcome::Failure(AmbyteFailureOccurrence::new(
+                AmbyteInstanceIdentity::top_level(u64::from(occurrence.id.site.0)),
+                code,
+            ))
+        }
+        other => panic!("no comparable observation for {other:?}"),
+    };
+    let address = |a: &TypedAddress| AmbyteTypedAddress::new(a.warp.0, a.node.0, a.ty.0);
+    let reads = oracle
+        .reads()
+        .iter()
+        .map(|dep| match dep {
+            ReadDep::Atom(a) => AmbyteReadDependency::Atom(address(a)),
+            ReadDep::AtomAbsent(a) => AmbyteReadDependency::AtomAbsent(address(a)),
+            other => panic!("a typed read makes no {other:?} dependency"),
+        })
+        .collect();
+    (outcome, reads)
 }
 
 /// Conditions 2 and 3: the whole observation and its digest are equal, and
 /// `C_oracle = C_Echo = C_specified <= U <= B`. The oracle's digest is over the
 /// canonical encoding of all four parts, so digest equality is equality of
 /// the whole observation.
-fn compare(oracle: &Observation, echo: ([u8; 32], u64), specified: u64, budget: u64) {
-    let (echo_digest, echo_charge) = echo;
+fn compare(
+    oracle: &Observation,
+    echo: &AmbyteObservationV1,
+    specified: u64,
+    u_compiler: u64,
+    budget: u64,
+) {
+    let (outcome, reads) = oracle_as_echo(oracle);
+    assert_eq!(echo.outcome(), &outcome, "outcome");
+    assert!(oracle.proposal().is_empty(), "the oracle proposes nothing");
+    assert_eq!(echo.reads(), reads.as_slice(), "reads");
+    assert_eq!(oracle.charge(), specified, "C_oracle = C_specified");
+    assert_eq!(echo.charge(), specified, "C_Echo = C_specified");
+    // Echo's digest is SHA-256 of its encoding; the oracle's is SHA-256 of
+    // its own, independent encoding (it exposes no encoding bytes). Equal
+    // digests are equal encodings.
     assert_eq!(
-        hex(&echo_digest),
+        hex(&echo.digest()),
+        hex(&Sha256::digest(echo.encode())),
+        "Echo's digest is SHA-256 of its encoding"
+    );
+    assert_eq!(
+        hex(&echo.digest()),
         hex(&oracle.observation_digest()),
         "SHA-256 observation digests"
     );
-    assert_eq!(oracle.charge(), specified, "C_oracle = C_specified");
-    assert_eq!(echo_charge, specified, "C_Echo = C_specified");
-    assert!(specified <= U, "C_specified <= U");
-    assert!(U <= budget, "U <= B");
+    assert!(specified <= u_compiler, "C <= U_compiler");
+    assert!(u_compiler <= budget, "U_compiler <= B");
+}
+
+/// The Action outcome a value or a language failure settles as: a commit,
+/// or the terminal `Failed` record carrying the same observation bytes.
+fn require_settled(reached: &Reached, decision: &Decision, echo: &AmbyteObservationV1) -> Part {
+    match (&reached.outcome, decision) {
+        (EchoOperationActionOutcomeV1::Committed(_), Decision::Committed) => Ok(()),
+        (EchoOperationActionOutcomeV1::BoundedRead(result), Decision::Failed) => {
+            match result.arm() {
+                EchoOperationBoundedReadArmV1::Failed { observation, .. } => {
+                    assert_eq!(
+                        hex(observation),
+                        hex(&echo.encode()),
+                        "the Failed record's observation"
+                    );
+                    Ok(())
+                }
+                other => Err(refused(Step::EchoOutcome)(other)),
+            }
+        }
+        (other, _) => Err(refused(Step::EchoOutcome)(other)),
+    }
 }
 
 /// The in-memory WAL configuration for cases that do not reopen.
@@ -939,7 +989,14 @@ fn value_or_failure(
     )?;
     let reached = echo_drive(stored, input, &memory_wal())?;
     let echo = echo_observation(&reached)?;
-    compare(&obs, echo, specified, input.budget);
+    require_settled(&reached, decision, &echo)?;
+    compare(
+        &obs,
+        &echo,
+        specified,
+        t.claimed_bound.target_ir.units,
+        input.budget,
+    );
     Ok(())
 }
 
@@ -1073,12 +1130,15 @@ fn capability_violation() -> Part {
         &Decision::RefusedViolation,
     )?;
     let reached = echo_drive(&stored, &input, &memory_wal())?;
-    let (_, echo_charge) = echo_observation(&reached)?;
-    assert_eq!(echo_charge, 0, "C_Echo of a violation");
-    Err(missing(
-        Step::EchoOutcome,
-        "no RefusedViolation Action outcome (echo#1054, #1065)",
-    ))
+    // A violation has no observation (C007 Table 45; specification 4.3):
+    // the outcome must be the terminal RefusedViolation (#1087).
+    match &reached.outcome {
+        EchoOperationActionOutcomeV1::Obstructed(o) => Err(Stop {
+            at: Step::EchoOutcome,
+            error: format!("Obstructed {:?}", o.kind()),
+        }),
+        other => Err(refused(Step::EchoOutcome)(other)),
+    }
 }
 
 /// An artificially low `U` is a violation, not an outcome (#1085, option 3:
@@ -1159,12 +1219,15 @@ fn admits_at_b_equal_u() -> Part {
 fn refuses_at_b_below_u() -> Part {
     let mut input = Input::new(b"alpha");
     input.budget = U - 1;
-    let reached = echo_drive(&Stored::Document(b"alpha".to_vec()), &input, &memory_wal())?;
-    drop(reached);
-    Err(missing(
-        Step::EchoOutcome,
-        "no semantic-budget refusal outcome (echo#1055, #1081)",
-    ))
+    // C005: `U <= B` is checked at public invocation admission, before
+    // evaluation; `B = U - 1` is refused as `SemanticBudgetExceeded`.
+    match echo_drive(&Stored::Document(b"alpha".to_vec()), &input, &memory_wal()) {
+        Err(stop) if stop.at == Step::EchoAdmission && stop.error == "SemanticBudgetExceeded" => {
+            Ok(())
+        }
+        Err(stop) => Err(stop),
+        Ok(reached) => Err(refused(Step::EchoOutcome)(&reached.outcome)),
+    }
 }
 
 fn embedded(value: &Cbor, key: &str) -> Option<Cbor> {
@@ -1326,97 +1389,6 @@ mod part {
         refuses_at_b_below_u,
         u_agreement,
         commit_and_reopen,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Echo-only probes. NOT counted toward W9: they show how far Echo's public
-// path goes for each case while the oracle side is stopped. Same rules as the
-// parts: each passes only if it reaches the end or stops exactly where
-// ECHO_PROBES records.
-// ---------------------------------------------------------------------------
-
-/// The Echo path of one case: public admission, `tick_once`, the Action
-/// outcome, then the observation and charge.
-fn echo_probe_case(stored: &Stored, input: &Input) -> Part {
-    let reached = echo_drive(stored, input, &memory_wal())?;
-    echo_observation(&reached).map(drop)
-}
-
-const ECHO_PROBE_CASES: &[NamedPart] = &[
-    ("five_byte", || {
-        echo_probe_case(&Stored::Document(b"alpha".to_vec()), &Input::new(b"alpha"))
-    }),
-    ("empty", || {
-        echo_probe_case(&Stored::Document(Vec::new()), &Input::new(b""))
-    }),
-    ("missing", || {
-        echo_probe_case(&Stored::Absent, &Input::new(b"alpha"))
-    }),
-    ("wrong_type_atom", || {
-        echo_probe_case(&Stored::OtherAtom(b"alpha".to_vec()), &Input::new(b"alpha"))
-    }),
-    ("wrong_type_non_atom", || {
-        echo_probe_case(&Stored::NonAtom, &Input::new(b"alpha"))
-    }),
-    ("too_large", || {
-        let over = usize::try_from(M + 1).unwrap_or(0);
-        echo_probe_case(&Stored::Document(vec![b'a'; over]), &Input::new(b"alpha"))
-    }),
-];
-
-/// Where each Echo probe stops today.
-type ProbeStop = (&'static str, Step, &'static str);
-const ECHO_PROBES: &[ProbeStop] = &[
-    ("five_byte", Step::EchoAdmission, ADMISSION_REFUSAL),
-    ("empty", Step::EchoAdmission, ADMISSION_REFUSAL),
-    ("missing", Step::EchoAdmission, ADMISSION_REFUSAL),
-    ("wrong_type_atom", Step::EchoAdmission, ADMISSION_REFUSAL),
-    (
-        "wrong_type_non_atom",
-        Step::EchoAdmission,
-        ADMISSION_REFUSAL,
-    ),
-    ("too_large", Step::EchoAdmission, ADMISSION_REFUSAL),
-];
-
-fn check_echo_probe(case: &str) {
-    let (_, run) = ECHO_PROBE_CASES
-        .iter()
-        .find(|(name, _)| *name == case)
-        .unwrap_or_else(|| panic!("no probe {case}"));
-    let recorded = ECHO_PROBES.iter().find(|(name, _, _)| *name == case);
-    match (run(), recorded) {
-        (Ok(()), None) => {}
-        (Ok(()), Some((_, at, _))) => {
-            panic!("echo probe {case} advanced past {at:?}: update ECHO_PROBES")
-        }
-        (Err(stop), Some((_, at, error))) if stop.at == *at && stop.error == *error => {
-            println!("\nW9-ECHO-PROBE {case} {:?} {}", stop.at, stop.error);
-        }
-        (Err(stop), _) => panic!("echo probe {case} stopped at {stop}, not where recorded"),
-    }
-}
-
-mod echo_probe {
-    use super::check_echo_probe;
-    macro_rules! probes {
-        ($($name:ident),* $(,)?) => {
-            $(
-                #[test]
-                fn $name() {
-                    check_echo_probe(stringify!($name));
-                }
-            )*
-        };
-    }
-    probes!(
-        five_byte,
-        empty,
-        missing,
-        wrong_type_atom,
-        wrong_type_non_atom,
-        too_large
     );
 }
 

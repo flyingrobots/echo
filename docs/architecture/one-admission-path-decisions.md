@@ -3,7 +3,7 @@
 
 # One Admission Path: Owner Decisions
 
-- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006) the common evaluator for fixed operations (flyingrobots/echo#1043) and one settlement authority for Action batches (flyingrobots/echo#1044), gate G2; no other Echo code has changed.
+- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006), the common evaluator for fixed operations (flyingrobots/echo#1043) and one settlement authority for Action batches (flyingrobots/echo#1044), gate G2; no other Echo code has changed.
 - **Decision date:** 2026-11-29
 - **Decides:** the fourteen decisions O1 to O14 in section B10 of
   [Echo: one admission path into the tick](one-admission-path.md)

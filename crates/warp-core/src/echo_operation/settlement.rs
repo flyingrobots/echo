@@ -67,7 +67,7 @@ pub(crate) fn settle_action_batch_v1(
 /// `authority_scan_tests` confines the witness to the seam itself.
 #[cfg(feature = "trusted_runtime")]
 pub(crate) fn commit_direct_seam_prepared_until_g6(
-    _witness: crate::trusted_runtime_host::DirectSeamWitness,
+    _witness: crate::trusted_runtime_host::direct_seam::DirectSeamWitness,
     prepared: &PreparedEchoOperationV1,
     state: &mut WorldlineState,
     commit_global_tick: GlobalTick,

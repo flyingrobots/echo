@@ -1626,6 +1626,26 @@ mod counters {
             .all(|(value, bound)| *value <= bound)
     }
 
+    /// The derivation of `R` covers the retained package: it has the
+    /// retained shape, with `M = E` the declared read maximum.
+    #[test]
+    fn retained_package_has_the_retained_shape() {
+        let manifest = manifest();
+        let package = hex::decode(PACKAGE_HEX.trim()).unwrap();
+        let pin = hex::decode(text(&manifest, "/package/operation_package_digest/digest"))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let m = super::declared_maximum();
+        assert_eq!(
+            warp_core::edict_read::retained_read_shape(&package, pin).unwrap(),
+            Some(warp_core::edict_read::RetainedReadShape {
+                read_max_bytes: m,
+                expected_max_bytes: m,
+            })
+        );
+    }
+
     /// flyingrobots/echo#1080: successful runs of the retained program reach
     /// exactly Table 31h's success row, within Table 31g's `R`, at `n = 0`,
     /// small sizes and `n = M`, where the run completes and reaches `R`.

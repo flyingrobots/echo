@@ -23,7 +23,10 @@
   under the adapter and meter conditions the design lists. The tests read
   the three tables from the design and check them against measured runs,
   including every failure outcome and guard failures with unequal lengths.
-  Admission does not compare `R` yet (#1081).
+  Admission does not compare `R` yet (#1081). The derivation covers only
+  the retained program shape, decided by the new public
+  `edict_read::retained_read_shape` (which returns `M` and `E`, or nothing);
+  for any other package no requirement is proved.
 - The invocation decoder accepts the ten-field
   `compiler-produced-bounded-read/v1` invocation (#1074; rulings C005 and
   C006): the seven common fields plus `application_input_bytes`,

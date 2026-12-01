@@ -142,7 +142,9 @@ pub(super) fn run_body<A: NodeAtomAccess>(
                 predicate: condition,
                 obstruction,
             } => {
-                if !predicate(condition, &locals, helpers, meter, 0)? {
+                let held = predicate(condition, &locals, helpers, meter, 0)?;
+                view.requirement(condition, held);
+                if !held {
                     return Err(ReadError::Obstructed {
                         coordinate: obstruction.clone(),
                         cause: ReadObstruction::Guard,

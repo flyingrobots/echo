@@ -8,7 +8,17 @@
 ### Added
 
 - Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
-
+- Echo encodes a bounded read's Ambyte observation (#1054):
+  `AmbyteObservationV1` (outcome, empty proposal, reads, charge) with
+  encoding version 1 of the typed-atom profile (`FF`, `u64(1)`, then the
+  specification's Appendix A layout) and its SHA-256 digest, written from the
+  specification and checked byte for byte against its five typed-atom vectors
+  (Appendix A.1, Table 15). The bounded-read evaluator maps a complete run to
+  it: the `Bytes` value, or one failure (`missing`, `wrong_type`,
+  `too_large`, `require`) at its plan site, and each read as `atom` or
+  `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
+  host evidence outside the encoding. The charge is still supplied by the
+  caller (#1053).
 - Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
 
 - The bounded-read kind has an evaluator behind the common evaluator protocol

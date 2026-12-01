@@ -49,14 +49,14 @@ use warp_core::{
     make_type_id, make_warp_id, AmbyteFailureCode, AmbyteFailureOccurrence, AmbyteInstanceIdentity,
     AmbyteObservationV1, AmbyteOutcome, AmbyteReadDependency, AmbyteTypedAddress, AmbyteValue,
     AtomPayload, AttachmentValue, EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1,
-    EchoBoundedReadGrantV1, EchoBoundedReadObservationLookupV1, EchoOperationActionOutcomeV1,
-    EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1, EchoOperationBoundedReadArmV1,
-    EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
-    EchoOperationBudgetV1, EchoOperationInvocation, EchoOperationInvocationAdmissionPolicy,
-    EchoOperationProgram, EngineBuilder, GraphStore, InboxPolicy, IngressTarget,
-    InstalledEchoOperation, NodeKey, NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost,
-    TrustedRuntimeWalConfig, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
-    WriterHeadKey,
+    EchoBoundedReadGrantV1, EchoBoundedReadObservationLookupV1, EchoOperationActionCoordinateV1,
+    EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
+    EchoOperationBoundedReadArmV1, EchoOperationBoundedReadCeilingsV1,
+    EchoOperationBoundedReadHostPolicyV1, EchoOperationBudgetV1, EchoOperationInvocation,
+    EchoOperationInvocationAdmissionPolicy, EchoOperationProgram, EngineBuilder, GraphStore,
+    InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey, NodeRecord, PlaybackMode,
+    SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig, WorldlineId, WorldlineRuntime,
+    WorldlineState, WriterHead, WriterHeadKey,
 };
 
 // ---------------------------------------------------------------------------
@@ -199,12 +199,6 @@ const FRONTIERS: &[Frontier] = &[
         at: Step::PackageBound,
         error: "no public entry point: installation recomputes U and refuses a package whose semantic_bound differs (C008), so a falsified U is reachable only by the labelled mutation run of #1085 option 3, which is not built",
         task: "echo#1085 option 3 (labelled mutation run), #1083",
-    },
-    Frontier {
-        part: "stale_basis_refused",
-        at: Step::EchoSubmission,
-        error: "no public entry point: no stale bounded-read refusal through the tick (echo#1047)",
-        task: "echo#1047: the part's Echo half submits no stale invocation yet; C016 tag 5 RefusedStale exists on main",
     },
 ];
 
@@ -749,6 +743,8 @@ struct Reached {
     echo: Echo,
     submission: [u8; 32],
     outcome: EchoOperationActionOutcomeV1,
+    /// The invocation bytes submitted, naming the basis they were built on.
+    invocation: Vec<u8>,
 }
 
 /// Admit, install, wrap, submit durably, `tick_once`, read the Action outcome.
@@ -798,7 +794,10 @@ fn echo_drive(
     let invocation = echo_invocation(&echo, &installed, stored, input, grant_identity);
     let envelope = at(
         Step::EchoEnvelope,
-        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: echo.head }, invocation),
+        echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: echo.head },
+            invocation.clone(),
+        ),
     )?;
     let submission = at(
         Step::EchoSubmission,
@@ -830,6 +829,7 @@ fn echo_drive(
         echo,
         submission,
         outcome,
+        invocation,
     })
 }
 
@@ -1193,12 +1193,92 @@ fn stale_basis_refused() -> Part {
     .decisions;
     require_decision(decisions.get(&0), &Decision::RefusedStale)?;
     require_decision(decisions.get(&1), &Decision::Committed)?;
-    let reached = echo_drive(&stored, &input, &memory_wal())?;
-    drop(reached);
-    Err(missing(
+    // Echo: one read commits and advances the parent; the same
+    // compiler-produced read, built on the OLD basis, is then submitted
+    // through the public path and ticked.
+    let mut reached = echo_drive(&stored, &input, &memory_wal())?;
+    require_committed_read(&reached)?;
+    // A distinct submission on the same old basis: only `semantic_budget`
+    // changes (U + 1, still at least U), so the invocation is not the
+    // ingress duplicate of the committed one.
+    let mut stale =
+        decode_canonical_cbor_v1(&reached.invocation).unwrap_or_else(|e| panic!("{e:?}"));
+    let Cbor::Map(entries) = &mut stale else {
+        panic!("the invocation is a map")
+    };
+    for (key, value) in entries.iter_mut() {
+        if *key == text("semantic_budget") {
+            *value = record([
+                ("tariff", text(AMBYTE_TARIFF_2)),
+                ("units", Cbor::Integer((U + 1).into())),
+            ]);
+        }
+    }
+    let stale = encode_canonical_cbor_v1(&stale).unwrap_or_else(|e| panic!("{e:?}"));
+    let host = &mut reached.echo.host;
+    let envelope = at(
+        Step::EchoEnvelope,
+        echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead {
+                key: reached.echo.head,
+            },
+            stale,
+        ),
+    )?;
+    let submission = at(
         Step::EchoSubmission,
-        "no stale bounded-read refusal through the tick (echo#1047)",
-    ))
+        host.app().submit_intent_with_runtime_wal_ack(envelope),
+    )?
+    .submission_id;
+    at(Step::EchoTick, host.tick_once())?;
+    // Public counterparts of #1211's `stale_candidate_does_not_reach_evaluation`
+    // (`bounded_read_tick_tests.rs`): the refusal is C016 tag 5
+    // `RefusedStale`; it has no observation (that test's
+    // `prepared.observation().is_none()`, here the public observation
+    // route); and it carries no decision coordinate, so the batch authority
+    // assigned it no member slot or reservation (that test's comment on the
+    // coordinate). Two of that test's facts have no public counterpart: its
+    // `calls == 0` (the evaluator, and so coverage in `dispose`, never ran),
+    // and the absence of any capacity or reservation. No public API reports
+    // evaluator calls, key coverage or reservations for a submission; the
+    // RefusedStale arm carries no observation and no coverage evidence by
+    // type, which is the closest public evidence.
+    if let Some(kind) = host.echo_operation_action_admission_obstruction_v1(&submission) {
+        return Err(refused(Step::EchoAdmission)(&kind));
+    }
+    let outcome = host.echo_operation_action_outcome_v1(&submission).cloned();
+    let Some(EchoOperationActionOutcomeV1::BoundedRead(result)) = outcome else {
+        return Err(refused(Step::EchoOutcome)(&outcome));
+    };
+    let EchoOperationBoundedReadArmV1::RefusedStale { .. } = result.arm() else {
+        return Err(refused(Step::EchoOutcome)(result.arm()));
+    };
+    // Published as a settlement unit that made no commit (an `Attempt`
+    // coordinate), never a `Commit` decision. #1211's internal test shows no
+    // coordinate at all at preparation; the published record's `Attempt`
+    // coordinate locates the record and is not a reservation.
+    assert!(
+        matches!(
+            result.coordinate(),
+            Some(EchoOperationActionCoordinateV1::Attempt(_))
+        ),
+        "a stale read makes no commit decision: {:?}",
+        result.coordinate()
+    );
+    assert!(
+        host.echo_operation_bounded_read_observation_v1(&submission)
+            .is_none(),
+        "a stale read has no observation"
+    );
+    Ok(())
+}
+
+/// The first read of a case committed.
+fn require_committed_read(reached: &Reached) -> Part {
+    match &reached.outcome {
+        EchoOperationActionOutcomeV1::Committed(_) => Ok(()),
+        other => Err(refused(Step::EchoOutcome)(other)),
+    }
 }
 
 /// Echo admits at `B = U`.
@@ -1344,6 +1424,7 @@ fn commit_and_reopen() -> Part {
         echo,
         submission,
         outcome,
+        ..
     } = reached;
     drop(echo);
     let reopened = echo_host(&stored, &wal);

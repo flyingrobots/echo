@@ -610,7 +610,9 @@
   batches, and the scheduler and recovery call it. The hidden direct seam
   `commit_prepared_echo_operation_v1` separately authorizes its single commit
   until gate G6 removes it, and a unit-test adapter mints in test builds only.
-  A token-level guard pins these sites. Receipts and outcomes are unchanged.
+  The authorization lives in the leaf module `settlement/authority.rs`, which,
+  with the direct seam's leaf module, a test pins whole. Receipts and
+  outcomes are unchanged.
 - Fixed operations run behind one common evaluator (#1043, gate G2 of
   `docs/architecture/one-admission-path.md`). Preparation dispatches
   compare-and-set and create-if-absent through the crate-private

@@ -8,8 +8,8 @@
 //! It is a leaf: it declares no child module. `DirectSeamWitness` has a
 //! private field and a constructor private to this module, so only code in
 //! this file can make one; Rust gives that access to a module and its
-//! descendants, and this module has none. `authority_scan_tests` pins the
-//! one construction to the seam's body and keeps the module a leaf.
+//! descendants, and this module has none. `authority_scan_tests` pins this
+//! file whole.
 
 use super::{
     not_committed_basis_changed, not_committed_evaluation_authority_mismatch,

@@ -1,45 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 
-//! Pins Action commit authority to the settlement module
-//! (flyingrobots/echo#1044).
+//! Pins Action commit authority (flyingrobots/echo#1044).
 //!
-//! Privacy carries the rule. `CommitAuthorization`, its constructor and the
-//! two commit functions are private to `echo_operation::settlement`. The
-//! seam-only function requires a `DirectSeamWitness` whose field and
-//! constructor are private to `trusted_runtime_host::direct_seam`. Rust
-//! extends privacy to a module's descendants, so both modules must stay
-//! leaves.
-//!
-//! The principle: this guard pins EVERY occurrence of each guarded name, in
-//! any syntactic position, to an allowed count per enclosing function, and
-//! forbids the constructs that can introduce a guarded name without
-//! spelling it. It works on tokens: comments, strings and character
-//! literals are removed and raw identifiers (`r#name`) are read as `name`.
-//! Unicode escapes are not valid in Rust identifiers, so a guarded name
-//! cannot be spelled another way.
-//!
-//! Spelled occurrences that the counts catch: calls through a function value
-//! (`(DirectSeamWitness::issue)()`), qualified paths
-//! (`<DirectSeamWitness>::issue()`), `Self::issue()` and `Self { _private }`
-//! inside the type's impl (the `issue` and `_private` tokens are counted),
-//! struct literals split across lines, and a type alias
-//! (`type W = DirectSeamWitness;` adds an occurrence). Method-call syntax
-//! does not apply: neither constructor takes `self`.
-//!
-//! Forbidden, because they can introduce a guarded name unspelled: a `use`
-//! or path renaming a guarded name (`as` after it), macro definitions
-//! (`macro_rules`), any macro invocation whose tokens contain a guarded name,
-//! `include!`-family macros, `#[path]` attributes, and `mod` items.
+//! (i) Privacy confines construction of the commit authorization to the
+//! leaf file `echo_operation/settlement/authority.rs` and construction of the
+//! direct-seam witness to the leaf file `trusted_runtime_host/direct_seam.rs`:
+//! each type's field and constructor are private to its file, and neither
+//! file declares a child module.
+//! (ii) Both files are pinned whole, as the BLAKE3 digest of their exact
+//! source bytes, so no second caller, constructor, attribute, item or literal
+//! can be changed inside them unnoticed; an item listing, built by a small
+//! tokenizer, makes a failure readable.
+//! (iii) A reviewer updating a pin checks that the diff of the pinned file
+//! adds no construction of `CommitAuthorization` or `DirectSeamWitness` and no
+//! call of a minting function outside the authorized entry points, widens no
+//! visibility, adds no attribute, derive, trait impl, macro or child module,
+//! and keeps the test adapter under `#[cfg(test)]`.
 #![allow(clippy::panic, reason = "test fixtures fail loudly")]
 
-use std::collections::BTreeMap;
-
-const SETTLEMENT: &str = include_str!("settlement.rs");
+const AUTHORITY: &str = include_str!("settlement/authority.rs");
 const SEAM: &str = include_str!("../trusted_runtime_host/direct_seam.rs");
-
-/// The enclosing item of a token outside every function body.
-const ITEM: &str = "<item>";
+const AUTHORITY_BYTES: &[u8] = include_bytes!("settlement/authority.rs");
+const SEAM_BYTES: &[u8] = include_bytes!("../trusted_runtime_host/direct_seam.rs");
 
 /// Removes comments, string literals and character literals.
 fn strip(text: &str) -> String {
@@ -148,219 +131,113 @@ fn tokens(text: &str) -> Vec<String> {
     out
 }
 
-/// For each occurrence of `ident`, the function whose body encloses it.
-fn locations(text: &str, ident: &str) -> BTreeMap<String, usize> {
+/// The digest of a file's exact source bytes.
+fn pin(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// Each item at nesting depth zero: its attributes and header, up to its
+/// body or terminator. A readable view of what the digest covers.
+fn items(text: &str) -> Vec<String> {
     let tokens = tokens(text);
-    let mut stack: Vec<(String, usize)> = Vec::new();
+    let mut out = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
     let mut depth = 0_usize;
-    let mut pending: Option<String> = None;
-    let mut found = BTreeMap::new();
-    for (index, token) in tokens.iter().enumerate() {
+    let mut in_header = true;
+    for token in &tokens {
         match token.as_str() {
-            "fn" => pending = tokens.get(index + 1).cloned(),
-            ";" => pending = None,
-            "{" => {
+            "{" | "(" | "[" => {
+                if depth == 0 && token == "{" {
+                    out.push(current.join(" "));
+                    current.clear();
+                    in_header = false;
+                }
                 depth += 1;
-                if let Some(name) = pending.take() {
-                    stack.push((name, depth));
+                if in_header {
+                    current.push(token);
                 }
             }
-            "}" => {
-                if stack.last().is_some_and(|(_, open)| *open == depth) {
-                    stack.pop();
-                }
+            "}" | ")" | "]" => {
                 depth = depth.saturating_sub(1);
+                if in_header {
+                    current.push(token);
+                }
+                if depth == 0 && token == "}" {
+                    in_header = true;
+                }
             }
-            _ => {}
-        }
-        if token == ident {
-            let enclosing = stack.last().map_or(ITEM, |(name, _)| name.as_str());
-            *found.entry(enclosing.to_owned()).or_insert(0) += 1;
-        }
-    }
-    found
-}
-
-fn pinned(entries: &[(&str, usize)]) -> BTreeMap<String, usize> {
-    entries
-        .iter()
-        .map(|(name, count)| ((*name).to_owned(), *count))
-        .collect()
-}
-
-/// Neither module that holds a private constructor declares a child
-/// module, whatever its attributes or visibility.
-#[test]
-fn authority_modules_are_leaves() {
-    assert_eq!(locations(SETTLEMENT, "mod"), pinned(&[]), "settlement");
-    assert_eq!(locations(SEAM, "mod"), pinned(&[]), "direct_seam");
-}
-
-/// The commit authorization: its field is written only in its definition
-/// and `mint`, and `mint` is named only by its definition and the three
-/// settlement entry points.
-#[test]
-fn action_commit_authority_has_one_production_caller() {
-    assert_eq!(
-        locations(SETTLEMENT, "mint"),
-        pinned(&[
-            ("commit_direct_seam_prepared_until_g6", 1),
-            ("commit_prepared_for_test", 1),
-            ("settle_action_batch_v1", 1),
-            (ITEM, 1),
-        ]),
-        "mint"
-    );
-    assert_eq!(
-        locations(SETTLEMENT, "_private"),
-        pinned(&[("mint", 1), (ITEM, 1)]),
-        "the commit authorization's field"
-    );
-    assert_eq!(
-        locations(SETTLEMENT, "CommitAuthorization"),
-        pinned(&[
-            ("commit_direct_seam_prepared_until_g6", 1),
-            ("commit_prepared_for_test", 1),
-            ("settle_action_batch_v1", 1),
-            (ITEM, 4),
-        ]),
-        "CommitAuthorization"
-    );
-}
-
-/// The direct-seam witness: built only by `issue`, which only the seam
-/// calls, and the seam-only function is called only by the seam.
-#[test]
-fn direct_seam_witness_is_built_only_by_the_seam() {
-    assert_eq!(
-        locations(SEAM, "issue"),
-        pinned(&[("commit_prepared_echo_operation_v1", 1), (ITEM, 1)]),
-        "issue"
-    );
-    assert_eq!(
-        locations(SEAM, "_private"),
-        pinned(&[("issue", 1), (ITEM, 1)]),
-        "the witness's field"
-    );
-    assert_eq!(
-        locations(SEAM, "DirectSeamWitness"),
-        pinned(&[("commit_prepared_echo_operation_v1", 1), (ITEM, 2)]),
-        "DirectSeamWitness"
-    );
-    assert_eq!(
-        locations(SEAM, "commit_direct_seam_prepared_until_g6"),
-        pinned(&[("commit_prepared_echo_operation_v1", 1), (ITEM, 1)]),
-        "the seam-only function"
-    );
-}
-
-/// The guarded names.
-const GUARDED: [&str; 7] = [
-    "mint",
-    "CommitAuthorization",
-    "_private",
-    "issue",
-    "DirectSeamWitness",
-    "commit_direct_seam_prepared_until_g6",
-    "commit_prepared_to_state",
-];
-
-/// The constructs that could introduce a guarded name without spelling it.
-fn forbidden_constructs(text: &str) -> Vec<String> {
-    let tokens = tokens(text);
-    let mut found = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        let next = tokens.get(index + 1).map(String::as_str);
-        if token == "macro_rules" {
-            found.push("a macro definition".to_owned());
-        }
-        if token.starts_with("include") && next == Some("!") {
-            found.push(format!("{token}!"));
-        }
-        if token == "#"
-            && next == Some("[")
-            && tokens.get(index + 2).map(String::as_str) == Some("path")
-        {
-            found.push("a #[path] attribute".to_owned());
-        }
-        if GUARDED.contains(&token.as_str()) && next == Some("as") {
-            found.push(format!("a rename of {token}"));
-        }
-        if next == Some("!")
-            && matches!(
-                tokens.get(index + 2).map(String::as_str),
-                Some("(" | "[" | "{")
-            )
-        {
-            let mut depth = 0_usize;
-            for inner in tokens.iter().skip(index + 2) {
-                match inner.as_str() {
-                    "(" | "[" | "{" => depth += 1,
-                    ")" | "]" | "}" => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    name if GUARDED.contains(&name) => {
-                        found.push(format!("{token}! naming {name}"));
-                    }
-                    _ => {}
+            ";" if depth == 0 => {
+                current.push(";");
+                out.push(current.join(" "));
+                current.clear();
+            }
+            _ => {
+                if in_header {
+                    current.push(token);
                 }
             }
         }
     }
-    found
+    out
 }
 
-/// Neither file uses a construct that could hide a guarded name.
+/// Neither file that holds a private constructor declares a child module.
 #[test]
-fn no_construct_introduces_a_guarded_name_unspelled() {
-    assert_eq!(
-        forbidden_constructs(SETTLEMENT),
-        Vec::<String>::new(),
-        "settlement"
-    );
-    assert_eq!(
-        forbidden_constructs(SEAM),
-        Vec::<String>::new(),
-        "direct_seam"
-    );
+fn authority_files_are_leaves() {
+    for (name, text) in [("authority", AUTHORITY), ("direct_seam", SEAM)] {
+        assert!(
+            !tokens(text).iter().any(|token| token == "mod"),
+            "{name} declares a module"
+        );
+    }
 }
 
-/// The tokens directly before `fn name` or the field `name`: a visibility
-/// qualifier ends in `pub` or in the `)` of `pub(...)`.
-fn declaration_is_private(text: &str, introducer: &str, name: &str) -> bool {
-    let tokens = tokens(text);
-    tokens.windows(3).all(|window| match window {
-        [before, intro, found] if intro == introducer && found == name => {
-            before != "pub" && before != ")"
-        }
-        [before, found, colon] if introducer.is_empty() && found == name && colon == ":" => {
-            before != "pub" && before != ")"
-        }
-        _ => true,
-    })
-}
-
-/// Each constructor and each private field is declared without a visibility
-/// qualifier.
+/// The authorization's file, pinned whole. On a deliberate change, update
+/// the listing and digest in the same commit after the checks in (iii).
 #[test]
-fn constructors_and_fields_stay_private() {
-    assert!(
-        declaration_is_private(SETTLEMENT, "fn", "mint"),
-        "mint is widened"
+fn authority_file_is_pinned_whole() {
+    assert_eq!(
+        items(AUTHORITY),
+        [
+            "# [ cfg ( any ( test , feature = \" \" ) ) ] use super : :",
+            ";",
+            "use super : :",
+            ";",
+            "pub ( super ) struct CommitAuthorization",
+            "impl CommitAuthorization",
+            "pub ( crate ) fn settle_action_batch_v1 ( candidates : Vec < SchedulerEchoOperationCandidateV1 > , writer_head : WriterHeadKey , state : & mut WorldlineState , journal : & mut crate : : tick_patch : : StateJournal , state_root_before : Hash , commit_global_tick : GlobalTick , policy_id : u32 , ) - > Result < EchoOperationActionBatchCommitMaterialV1 , EchoOperationCommitErrorV1 >",
+            "# [ cfg ( feature = \" \" ) ] pub ( crate ) fn commit_direct_seam_prepared_until_g6 ( _witness : crate : : trusted_runtime_host : : direct_seam : : DirectSeamWitness , prepared : & PreparedEchoOperationV1 , state : & mut WorldlineState , commit_global_tick : GlobalTick , ) - > Result < EchoOperationCommitMaterialV1 , EchoOperationCommitErrorV1 >",
+            "# [ cfg ( test ) ] pub ( crate ) fn commit_prepared_for_test ( prepared : & PreparedEchoOperationV1 , state : & mut WorldlineState , commit_global_tick : GlobalTick , ) - > Result < EchoOperationCommitMaterialV1 , EchoOperationCommitErrorV1 >",
+        ],
+        "authority.rs items"
     );
-    assert!(
-        declaration_is_private(SEAM, "fn", "issue"),
-        "issue is widened"
+    assert_eq!(
+        pin(AUTHORITY_BYTES),
+        "ae491b69583cf02062c6eb8600f49d35e93e4a54f7e2f97f0bf9e926725fee4e",
+        "authority.rs changed"
     );
-    assert!(
-        declaration_is_private(SETTLEMENT, "", "_private"),
-        "the commit authorization's field is widened"
+}
+
+/// The direct seam's file, pinned whole. On a deliberate change, update the
+/// listing and digest in the same commit after the checks in (iii).
+#[test]
+fn direct_seam_file_is_pinned_whole() {
+    assert_eq!(
+        items(SEAM),
+        [
+            "use super : :",
+            ";",
+            "use crate : : echo_operation : : settlement : : commit_direct_seam_prepared_until_g6 ;",
+            "use crate : : ProvenanceStore as _ ;",
+            "pub ( crate ) struct DirectSeamWitness",
+            "impl DirectSeamWitness",
+            "impl TrustedRuntimeHost",
+        ],
+        "direct_seam.rs items"
     );
-    assert!(
-        declaration_is_private(SEAM, "", "_private"),
-        "the witness's field is widened"
+    assert_eq!(
+        pin(SEAM_BYTES),
+        "86c220102c5b3aeff453505f024b23a1c7ce9fb6a3bbbcfb03fd4f04dabedc75",
+        "direct_seam.rs changed"
     );
 }

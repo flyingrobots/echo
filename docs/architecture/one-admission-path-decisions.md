@@ -635,6 +635,10 @@ Kept verbatim, non-graph clause superseded by a note that follows each:
 
     > **The retained fixture's program shape is in the domain; its encoding is not.** The fixture has no `semanticBound`, so its encoding fails D1 and must be replaced (flyingrobots/echo#1052). Its semantic program satisfies the other restrictions. Both occurrences of `inputConstraints` in the retained package bytes (the Core intent and the target IR intent) are followed by `80`, the empty array. Found with `grep -o "70$(printf %s inputConstraints | xxd -p).."` over the fixture's hex, which prints two matches ending `80`. The fixture has no `pureBindings`: `grep -o` for that key's hex prints nothing.
 
+- C012, "What Echo's replacement must show", last item, line 2497:
+
+    > each refusal asserted by its diagnostic and by the absence of output.
+
 - C008, Table 56 bound-field rows, lines 2381 to 2403 at `66307c28` (header and delimiter at 2379 and 2380), now one reference row per stage to Table 56e:
 
     > | Stage        | Isolated mutation or condition                                                                                                                                            | Kind                                       | Code or variant                                                                       | Subject or discriminator |

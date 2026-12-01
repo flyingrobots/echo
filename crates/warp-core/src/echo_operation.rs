@@ -2592,6 +2592,42 @@ pub enum EchoOperationArtifactErrorKindV1 {
     UnsupportedProgram,
     /// The budget is malformed or cannot execute any step.
     InvalidBudget,
+    /// A bounded-read bound field names a tariff this runtime does not
+    /// support (ruling C008, Table 56).
+    UnsupportedTariff {
+        /// The field that names it.
+        field: EchoOperationSemanticBoundFieldV1,
+    },
+    /// Echo could not compute the bounded read's bound `U` (C008, C005).
+    SemanticBoundUnavailable {
+        /// Why.
+        reason: EchoOperationSemanticBoundUnavailableV1,
+    },
+    /// A carried bound differs from Echo's own result (C008, Table 51).
+    SemanticBoundMismatch {
+        /// The field that differs.
+        field: EchoOperationSemanticBoundFieldV1,
+    },
+}
+
+/// Which carried bound field a refusal names (C008).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationSemanticBoundFieldV1 {
+    /// `semanticBound` in the target IR intent embedded in `program`.
+    Embedded,
+    /// The package's top-level `semantic_bound`.
+    Package,
+}
+
+/// C005's `SemanticBoundUnavailable` subreasons, as C008 extends them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationSemanticBoundUnavailableV1 {
+    /// A checked addition or multiplication left `u64`.
+    Overflow,
+    /// A charged event has no price under the tariff.
+    MissingPrice,
+    /// The program is outside the bound's domain (C008, D1 to D8).
+    UnsupportedConstruct,
 }
 
 /// One structured artifact failure.
@@ -2617,6 +2653,27 @@ impl EchoOperationArtifactErrorKindV1 {
             Self::UnsupportedSchema => "artifact.unsupported-schema",
             Self::UnsupportedProgram => "artifact.unsupported-program",
             Self::InvalidBudget => "artifact.invalid-budget",
+            Self::UnsupportedTariff {
+                field: EchoOperationSemanticBoundFieldV1::Embedded,
+            } => "artifact.unsupported-tariff.embedded",
+            Self::UnsupportedTariff {
+                field: EchoOperationSemanticBoundFieldV1::Package,
+            } => "artifact.unsupported-tariff.package",
+            Self::SemanticBoundUnavailable {
+                reason: EchoOperationSemanticBoundUnavailableV1::Overflow,
+            } => "artifact.semantic-bound-unavailable.overflow",
+            Self::SemanticBoundUnavailable {
+                reason: EchoOperationSemanticBoundUnavailableV1::MissingPrice,
+            } => "artifact.semantic-bound-unavailable.missing-price",
+            Self::SemanticBoundUnavailable {
+                reason: EchoOperationSemanticBoundUnavailableV1::UnsupportedConstruct,
+            } => "artifact.semantic-bound-unavailable.unsupported-construct",
+            Self::SemanticBoundMismatch {
+                field: EchoOperationSemanticBoundFieldV1::Embedded,
+            } => "artifact.semantic-bound-mismatch.embedded",
+            Self::SemanticBoundMismatch {
+                field: EchoOperationSemanticBoundFieldV1::Package,
+            } => "artifact.semantic-bound-mismatch.package",
         }
     }
 }

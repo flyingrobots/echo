@@ -291,10 +291,11 @@ pub use echo_operation::{
     EchoOperationObstructionKindV1, EchoOperationObstructionV1, EchoOperationPackageAdmissionIdV1,
     EchoOperationPackageIdV1, EchoOperationPreparationV1, EchoOperationPrivateEvaluationIdV1,
     EchoOperationProgram, EchoOperationProgramIdV1, EchoOperationReceiptV1,
-    EchoOperationResultIdV1, EchoOperationSemanticClosure, EchoOperationTerminalPostureV1,
-    ExecutableOperationPackage, InstalledEchoOperation, InstalledEchoOperationIdV1,
-    PreparedEchoOperationIdV1, PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1,
-    MAX_SUPPORTED_TARGET_PROFILES,
+    EchoOperationResultIdV1, EchoOperationSemanticBoundFieldV1,
+    EchoOperationSemanticBoundUnavailableV1, EchoOperationSemanticClosure,
+    EchoOperationTerminalPostureV1, ExecutableOperationPackage, InstalledEchoOperation,
+    InstalledEchoOperationIdV1, PreparedEchoOperationIdV1, PreparedEchoOperationV1,
+    ACTION_BATCH_CANDIDATE_LIMIT_V1, MAX_SUPPORTED_TARGET_PROFILES,
 };
 pub use edict_target_ir::{
     accept_edict_echo_target_ir, execute_accepted_edict_echo_target_ir, AcceptedEdictEchoTargetIr,

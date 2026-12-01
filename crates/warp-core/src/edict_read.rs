@@ -220,6 +220,13 @@ pub(crate) struct InstallationShape {
     pub graph_reads: bool,
 }
 
+/// A well-formed bound value (C008 Table 55): its tariff text and units.
+pub(crate) fn semantic_bound_value(
+    value: &echo_edict_canonical::CanonicalValueV1,
+) -> Result<(&str, u64), EvaluationError> {
+    decode::semantic_bound(value)
+}
+
 /// Runs the unchanged standalone read decoder for package installation.
 ///
 /// Host limits are left open here, so the returned ceilings are the

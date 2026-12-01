@@ -24,6 +24,9 @@ use warp_core::{
     InstalledEchoOperation, NodeRecord, SchedulerKind, TrustedRuntimeHost, WorldlineRuntime,
 };
 
+#[path = "bounded_read_installation/semantic_bound.rs"]
+mod semantic_bound;
+
 const PACKAGE_HEX: &str =
     include_str!("fixtures/ambyte-node-atom-read/executable-operation-package.hex");
 

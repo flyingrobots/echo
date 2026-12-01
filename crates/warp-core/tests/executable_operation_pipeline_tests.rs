@@ -4478,6 +4478,26 @@ fn two_heads_on_one_worldline_settle_in_sequence() {
         "the second unit's basis is the first unit's successor"
     );
     assert_eq!(earlier.commit_global_tick(), later.commit_global_tick());
+    let entry_for = |receipt: &warp_core::EchoOperationReceiptV1| {
+        let tick = warp_core::WorldlineTick::from_raw(receipt.worldline_tick_after().as_u64() - 1);
+        warp_core::ProvenanceStore::entry(
+            host.provenance(),
+            receipt.evaluation_basis().writer_head().worldline_id,
+            tick,
+        )
+        .expect("each commit has its provenance entry")
+    };
+    let (earlier_entry, later_entry) = (entry_for(earlier), entry_for(later));
+    assert_eq!(earlier_entry.expected.commit_hash, earlier.commit_id());
+    assert_eq!(
+        later_entry
+            .parents
+            .iter()
+            .map(|parent| parent.commit_hash)
+            .collect::<Vec<_>>(),
+        [earlier.commit_id()],
+        "the second unit names the first unit's commit as its parent"
+    );
 
     let wal_dir = TempWalDir::new();
     let (mut host, _) = two_head_actions(Some(&wal_dir));
@@ -4496,11 +4516,16 @@ fn two_heads_on_one_worldline_settle_in_sequence() {
         ),
         "{error:?}"
     );
-    assert_eq!(
-        host.runtime_wal()
-            .expect("the WAL stays configured")
-            .scheduler_tick_count(),
-        0,
+    // A fallible read of the log: recovery fails on an unreadable segment
+    // rather than reporting an empty history.
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL stays configured")
+        .recover_read_only()
+        .expect("the log recovers");
+    assert!(
+        recovery.provenance_entries.is_empty()
+            && recovery.echo_operation_action_outcomes.is_empty(),
         "the log holds no Tick transaction"
     );
 }

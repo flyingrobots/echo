@@ -970,6 +970,21 @@ fn pending_echo_operation_action_ids_v1(
         .collect()
 }
 
+/// Permission to use the direct seam's single-commit function
+/// (`settlement::commit_direct_seam_prepared_until_g6`). Its constructor is
+/// private to this module, and `authority_scan_tests` pins its one
+/// construction to `TrustedRuntimeHost::commit_prepared_echo_operation_v1`.
+/// It goes with the seam at gate G6 (O9).
+pub(crate) struct DirectSeamWitness {
+    _private: (),
+}
+
+impl DirectSeamWitness {
+    fn issue() -> Self {
+        Self { _private: () }
+    }
+}
+
 impl TrustedRuntimeHost {
     /// Builds a trusted host and initializes provenance from registered runtime
     /// worldlines.
@@ -1365,6 +1380,7 @@ impl TrustedRuntimeHost {
         let (material, provenance_entry) = {
             let frontier = next_runtime.frontier_mut(&worldline_id)?;
             let material = commit_direct_seam_prepared_until_g6(
+                DirectSeamWitness::issue(),
                 &prepared,
                 frontier.state_mut(),
                 commit_global_tick,

@@ -17,8 +17,9 @@
 //! the hidden direct seam `TrustedRuntimeHost::commit_prepared_echo_operation_v1`
 //! (census C11, route R3) is not an Action-batch route and keeps its own
 //! single-commit receipts until gate G6 removes it (O9;
-//! flyingrobots/echo#1044, decision of 2026-11-30). It has that seam as its
-//! one caller; `authority_scan_tests` pins both rules.
+//! flyingrobots/echo#1044, decision of 2026-11-30). It requires a witness
+//! only the host module can construct, and `authority_scan_tests` pins its
+//! construction to the seam's body.
 
 use super::*;
 
@@ -60,9 +61,13 @@ pub(crate) fn settle_action_batch_v1(
 
 /// Commits one prepared consequence for the hidden direct seam
 /// `TrustedRuntimeHost::commit_prepared_echo_operation_v1` only. Not an
-/// Action-batch authority: it exists until gate G6 removes that seam (O9),
-/// and its one permitted caller is that seam.
+/// Action-batch authority: it exists until gate G6 removes that seam (O9).
+/// It requires a `DirectSeamWitness`, which only the trusted runtime host
+/// module can construct, so privacy confines its callers to that module;
+/// `authority_scan_tests` confines the witness to the seam itself.
+#[cfg(feature = "trusted_runtime")]
 pub(crate) fn commit_direct_seam_prepared_until_g6(
+    _witness: crate::trusted_runtime_host::DirectSeamWitness,
     prepared: &PreparedEchoOperationV1,
     state: &mut WorldlineState,
     commit_global_tick: GlobalTick,

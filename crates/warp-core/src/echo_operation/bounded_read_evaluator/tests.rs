@@ -279,10 +279,8 @@ fn charge(evaluation: &BoundedReadEvaluation) -> u64 {
     evaluation.read_contribution(A, B).expect("no overflow")
 }
 
-/// C006 Table 31, row 2: an attachment that is not an atom is `wrong_type`,
-/// with dependency `atom(address)`.
-#[test]
-fn not_an_atom_is_wrong_type() {
+/// A state whose node `first` holds a non-atom (descended) attachment.
+fn non_atom_state() -> WorldlineState {
     let mut state = state(None, None);
     let first = key(&state, "first");
     let child = crate::make_warp_id("characterization-child");
@@ -307,6 +305,15 @@ fn not_an_atom_is_wrong_type() {
         .store_mut(&first.warp_id)
         .unwrap()
         .set_node_attachment(first.local_id, Some(AttachmentValue::Descend(child)));
+    state
+}
+
+/// C006 Table 31, row 2: an attachment that is not an atom is `wrong_type`,
+/// with dependency `atom(address)`.
+#[test]
+fn not_an_atom_is_wrong_type() {
+    let state = non_atom_state();
+    let first = key(&state, "first");
     let evaluation = complete(read(&state, first, document(), b"", None));
     assert!(matches!(
         failure(&evaluation),
@@ -683,7 +690,8 @@ fn admitted_run_at_m_consumes_exactly_the_derived_figures() {
 }
 
 /// The adapter's `contains` and `atom` charge no metered counter, on a
-/// delivered value and on every failed lookup, and an atom longer than `M`
+/// delivered value and on every failed lookup (missing, wrong type, not an
+/// atom, too large), and an atom longer than `M`
 /// is refused before delivery. The meter is the only counter the adapter
 /// receives: read count and read bytes live in the core's usage, which the
 /// `NodeAtomAccess` signature does not pass to it, and are charged after it
@@ -691,33 +699,38 @@ fn admitted_run_at_m_consumes_exactly_the_derived_figures() {
 #[test]
 fn adapter_charges_nothing_and_refuses_before_delivery() {
     let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
-    for (label, stored, dependency, outcome) in [
+    for (label, state, dependency, outcome) in [
         (
             "delivered",
-            atom(document(), b"hello"),
+            state(atom(document(), b"hello"), None),
             ReadDependency::Present { delivered: 5 },
             Ok(5),
         ),
         (
             "missing",
-            None,
+            state(None, None),
             ReadDependency::Absent,
             Err(ReadObstruction::Missing),
         ),
         (
             "wrong type",
-            atom(crate::make_type_id("other"), b"hello"),
+            state(atom(crate::make_type_id("other"), b"hello"), None),
             ReadDependency::Present { delivered: 0 },
             Err(ReadObstruction::TypeMismatch),
         ),
         (
+            "not an atom",
+            non_atom_state(),
+            ReadDependency::Present { delivered: 0 },
+            Err(ReadObstruction::AtomRequired),
+        ),
+        (
             "too large",
-            atom(document(), &long),
+            state(atom(document(), &long), None),
             ReadDependency::Present { delivered: 0 },
             Err(ReadObstruction::AtomTooLarge),
         ),
     ] {
-        let state = state(stored, None);
         let first = key(&state, "first");
         let aperture = [first];
         let mut access = RecordingAccess {

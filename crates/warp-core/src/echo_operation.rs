@@ -30,6 +30,8 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 mod bounded_read;
+#[cfg(test)]
+mod fixed_characterization_tests;
 mod observed;
 pub use bounded_read::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,

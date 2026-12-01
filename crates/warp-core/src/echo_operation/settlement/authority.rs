@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 
-//! This leaf module owns the commit authorization and the only functions
-//! that mint it. Its field and constructor are private to this file, which
+//! This leaf module owns the two commit authorizations and the only
+//! functions that mint them. Its field and constructor are private to this file, which
 //! declares no child module, so nothing else in the crate can construct one.
 //! The whole file is pinned by `authority_scan_tests`.
 
@@ -14,13 +14,27 @@ use super::{
     WorldlineState, WriterHeadKey,
 };
 
-/// Permission to commit, minted only inside this module and consumed by the
-/// commit it authorizes.
-pub(super) struct CommitAuthorization {
+/// Permission to commit one Action batch, minted only by
+/// `settle_action_batch_v1` and accepted only by the batch commit.
+pub(super) struct BatchCommitAuthorization {
     _private: (),
 }
 
-impl CommitAuthorization {
+impl BatchCommitAuthorization {
+    fn mint() -> Self {
+        Self { _private: () }
+    }
+}
+
+/// Permission to commit one prepared consequence through the direct seam,
+/// minted only by `commit_direct_seam_prepared_until_g6` (and the test
+/// adapter) and accepted only by the single commit. A batch authorization
+/// cannot stand in for it.
+pub(super) struct DirectSeamCommitAuthorization {
+    _private: (),
+}
+
+impl DirectSeamCommitAuthorization {
     fn mint() -> Self {
         Self { _private: () }
     }
@@ -39,7 +53,7 @@ pub(crate) fn settle_action_batch_v1(
     policy_id: u32,
 ) -> Result<EchoOperationActionBatchCommitMaterialV1, EchoOperationCommitErrorV1> {
     commit_scheduler_action_batch_to_state_v1(
-        CommitAuthorization::mint(),
+        BatchCommitAuthorization::mint(),
         candidates,
         writer_head,
         state,
@@ -64,7 +78,7 @@ pub(crate) fn commit_direct_seam_prepared_until_g6(
     commit_global_tick: GlobalTick,
 ) -> Result<EchoOperationCommitMaterialV1, EchoOperationCommitErrorV1> {
     commit_prepared_to_state(
-        CommitAuthorization::mint(),
+        DirectSeamCommitAuthorization::mint(),
         prepared,
         state,
         commit_global_tick,
@@ -79,7 +93,7 @@ pub(crate) fn commit_prepared_for_test(
     commit_global_tick: GlobalTick,
 ) -> Result<EchoOperationCommitMaterialV1, EchoOperationCommitErrorV1> {
     commit_prepared_to_state(
-        CommitAuthorization::mint(),
+        DirectSeamCommitAuthorization::mint(),
         prepared,
         state,
         commit_global_tick,

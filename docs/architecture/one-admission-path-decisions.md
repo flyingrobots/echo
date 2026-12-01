@@ -3,7 +3,7 @@
 
 # One Admission Path: Owner Decisions
 
-- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006); no other Echo code has changed.
+- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006) and that kind's step meter at its two existing entry points (flyingrobots/echo#1079, rulings C006 and C011), and the calculation of ruling C008's `U` in the crate `echo-edict-semantic-bound`, which has no callers (flyingrobots/echo#1075); no other Echo code has changed.
 - **Decision date:** 2026-11-29
 - **Decides:** the fourteen decisions O1 to O14 in section B10 of
   [Echo: one admission path into the tick](one-admission-path.md)
@@ -176,7 +176,7 @@ Not ruled, or for the owner:
 
 The subsection [Which evaluators apply this kind's meter](one-admission-path.md#which-evaluators-apply-this-kinds-meter-ruling-c011) of the design is ruling C011 of 2026-11-30, for flyingrobots/echo#1094. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is a clarification of C006 rule 1, not an amendment, and changes no adopted decision or earlier ruling.
 
-- **E1:** the kind is fixed by the package bytes. Both existing entry points that run it (the standalone evaluator R6 and the effect-frame read) and the planned admitted evaluator must apply the kind's one meter; no caller may choose a meter. Today both existing entry points use the shared meter.
+- **E1:** the kind is fixed by the package bytes. Both existing entry points that run it (the standalone evaluator R6 and the effect-frame read) and the planned admitted evaluator must apply the kind's one meter; no caller may choose a meter. Both existing entry points now apply the kind's meter (flyingrobots/echo#1079); the admitted evaluator does not exist.
 - **E2:** the meter must charge no step per byte at node-atom read delivery and graph read delivery, where read bytes and allocation still bound the work per byte. At bytes equality, the per-byte equality charge is removed only for an operand-producing expression form shown, by enumeration, to allocate the operand's length, and is retained for any form where that cannot be established; the retained program's two operand forms are shown to allocate their lengths. A separate guard is a finite bound, not equivalent protection.
 - **E3:** the selection must be scoped to the read component and restored on success and on error; accumulated usage and `atomic_charges` must be kept and effective limits restored as `with_component` restores them. No panic-safety claim.
 - **E4:** recorded operational counters are regenerated from actual runs with provenance; arithmetic expectations are never written as measurements; historical measurements stay historical. The caller inventory covers the whole repository: no production settlement caller was found; the executable public compiler witness (`xtask/examples/source_functions_public_runtime.rs`), run by hand, replays measured counts and asserts relative step counts between programs, which the implementation must re-run.
@@ -281,6 +281,45 @@ When this entry was written, it printed 29 marked lines: 26 under A1, including 
 - C012 record, K6: "- **K6:** late adoption. C010 pins, regenerates and witnesses with the emission commit `E`; reconciling that with a later exemption of graph-read configurations is reserved for the owner, and no replacement pin is authorized. It is recommended, not required, that the emission not merge before the owner decides."
 - C012 record, K7: "- **K7:** what the compiler's tests and Echo's replacement must show is stated as behaviour, not as a plan: field presence and absence alongside acceptance, the negative lowering cases, and refusals asserted by diagnostic and by the absence of output. The existing graph-read publication check and its predecessor control stay in force; the control needs the repair that C010 requirement 3 already demands. That check requires its graph-read builds, made with the pinned compiler, to be accepted before it reaches the control, so with a compiler that follows rule 2 it fails at those builds whether or not the control is repaired: C010 step 2 cannot pass until the owner decides the graph-read question."
 - C012 record, owner sentence: "For the owner, on the proposal recorded on flyingrobots/echo#1097: how C008 applies to graph-read configurations of the kind, with the amendments to C006, C008, this ruling's rule 5 and Echo's standalone decoder that an exemption would need; and the reconciliation of C010 that K6 reserves."
+
+## Bound U clarifications
+
+The subsection [Clarifications of C008 on the read type, the failure list and agreement](one-admission-path.md#clarifications-of-c008-on-the-read-type-the-failure-list-and-agreement-ruling-c013) of the design is ruling C013 of 2026-11-30, for flyingrobots/echo#1100 and flyingrobots/amblicit#394. Claude made it under the owner's delegation, after three rounds of independent counsel (codex), the first blind. The owner may overrule it. It clarifies C008 and changes no adopted decision or earlier ruling.
+
+- **V1:** the bound calculation does not validate the `obstructionFailures` list; arms must be coordinate-only; list validation belongs to the decoding validators; the compiler drops its list check.
+- **V2:** a bound is carried only for an unqualified name defined once, or a qualified name external to the consuming Core, whose record is exactly `{ kind: "Bytes", max }`, within D3's range as the decoding consumers enforce it. Every other type text is refused as `UnsupportedConstruct`. In v0 this excludes inline structural read types and an explicit minimum.
+- **V3:** implementations agree on the tagged success, `UnsupportedTariff`, or the subreason. C008 fixes tariff before domain, domain before arithmetic, and the summation order, but no order among D1 to D8.
+
+Not decided, for the owner: the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
+
+## Coverage of atom dependencies
+
+The section [Coverage of a bounded read's atom dependencies](one-admission-path.md#coverage-of-a-bounded-reads-atom-dependencies-ruling-c014) of the design is ruling C014 of 2026-11-30, for flyingrobots/echo#1102. Claude made it under the owner's delegation of 2026-11-30, which covers this decision including K6, after independent counsel (codex) reviewed it in three rounds, the first blind; counsel approved K1, K2, K4 and K5, and its round-3 findings on K3 and K6 are applied as counsel directed. The owner may overrule it. It amends rulings C006 and C007 where marked; it changes no adopted decision O1 to O14 and no ruling the owner made. Neither Echo nor the oracle may claim conformance to K1 until the specification replaces P7 with the relation of K1. Where the ruling says a candidate commits, it means: in a completed Tick whose unit passes K3 steps 5 and 6 and whose outcomes are published under K3 step 7, an otherwise eligible candidate commits; each refusal and abort is stated with the step that produces it.
+
+- **K1:** A dependency $\mathsf{atom}(w, n, t)$ or $\mathsf{atom\_absent}(w, n, t)$ is covered exactly when the pair $(w, n)$, warp and node together, is a member of the candidate's atom-read declarations; slot keys, the root key included, cover only slots. This rule does not waive coverage, and it does not close the key-adapter work of O12.
+- **K2:** For this kind, the atom-read declarations are the `read_aperture` that admission accepted; no new field carries the declaration. This amends C006's statement that the aperture is not the coverage check.
+- **K3:** The decision tree restates C004, C006, C007, C009, O10 and SPEC Table 8, with two changes made by this ruling: the atom part of coverage (K1) and selection without reservation (K6). It applies to a candidate that admission accepted; it distinguishes a candidate-local void, a tick-level interruption that voids the unit, a tick-level invariant failure that aborts it, and a candidate's violation under O10; at per-candidate settlement it carries `RefusedStale` and `Void` forward unchanged, ends `ReadOutsideAperture` on its own branch, gives a complete failed observation `Failed` with its coverage evidence, and applies coverage, D8, capacity and the commit only to a complete successful observation; and publication follows C004 for the host's mode and overrides every provisional disposition. It makes no claim that, for a bounded read, the stale check precedes contention or capacity.
+- **K4:** For atom dependencies of the typed-atom profile, SPEC rule P7 keeps `Failed` as the primary disposition, requires the uncovered atom dependencies to be recorded beside it, and requires them retained when a peer's violation leaves the candidate `Aborted`. This corrects C007's two statements that the specification asks for no coverage of a failed observation. This ruling does not decide which record carries the evidence; if carrying it changes an existing encoding, that change is subject to C010.
+- **K5:** This restates C003 and O11. Whether a Tick with several committed candidates is a commit without effects depends on every committed proposal in it.
+- **K6:** A bounded read's atom-read declarations are checked by coverage only; they are not keys that D3 reserves, and a bounded read holds no D3 reservation. Decided under the owner's delegation of 2026-11-30; before that delegation, K6 was reserved for the owner. This amends C007's precedence paragraph, its mixed-kinds paragraph and its `ReadOutsideAperture` entry; those are rulings Claude made under delegation. O3 still governs actual D3 keys.
+
+Not ruled: the arbitration between writers of different kinds in one unit (C007, owner item 6); the record that holds coverage evidence for `Failed` and `Aborted` candidates; the replacement of P7, which belongs to the specification.
+
+**The earlier text of each amended passage**, as it stood at Echo `66307c28`. The marked lines of the design are counted by this command, run from the repository root:
+
+```sh
+grep -c "Amended on 2026-11-30 by ruling C014" docs/architecture/one-admission-path.md
+```
+
+When this entry was written, it printed 6.
+
+- C006, "Invocation addressing, authority and receipt scope", aperture paragraph: "The aperture is access authority. It is neither the coverage check (actual accesses within declared keys, B6) nor the scheduling keys of O12. Typed keys added at G4 do not replace this field or its authorization."
+- C007, "Precedence", the `BoundedRead` paragraph, D3 clause: "key deferral (D3, before evaluation);"
+- C007, "Precedence", the `BoundedRead` paragraph, coverage clause: "a read or write outside its keys;"
+- C007, "Precedence", mixed kinds, last sentence: "This section does not settle how D3 key reservations of `BoundedRead` or `EffectProgram` candidates interact with the actual-footprint conflict check of `FixedOperation` candidates in the same batch, because `FixedOperation` candidates declare no keys."
+- C007, `ReadOutsideAperture`, stage sentence: "Stage: evaluation, after selection, so the candidate holds its D3 keys for the rest of the tick."
+- C007, "Coverage on failed observations", opening, last sentence: "This is a host validation Echo adds; the specification does not require it for a failed observation, and does not forbid it."
+- C007, "Coverage on failed observations", "Primary disposition", last two sentences: "The oracle's short-circuit is consistent with that precedence; it performs no coverage check on a failed observation because the specification asks for none. It does not contradict O2, which binds Echo's host."
 
 ## Bounded reads outside the domain
 
@@ -448,16 +487,6 @@ Rejected: a declared exemption in the lowering configuration (a second hand-kept
 
 - C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: C015 omits only on the domain check's refusal, and every acceptance boundary recomputes membership.
 
-## Bound U clarifications
-
-The subsection [Clarifications of C008 on the read type, the failure list and agreement](one-admission-path.md#clarifications-of-c008-on-the-read-type-the-failure-list-and-agreement-ruling-c013) of the design is ruling C013 of 2026-11-30, for flyingrobots/echo#1100 and flyingrobots/amblicit#394. Claude made it under the owner's delegation, after three rounds of independent counsel (codex), the first blind. The owner may overrule it. It clarifies C008 and changes no adopted decision or earlier ruling.
-
-- **V1:** the bound calculation does not validate the `obstructionFailures` list; arms must be coordinate-only; list validation belongs to the decoding validators; the compiler drops its list check.
-- **V2:** a bound is carried only for an unqualified name defined once, or a qualified name external to the consuming Core, whose record is exactly `{ kind: "Bytes", max }`, within D3's range as the decoding consumers enforce it. Every other type text is refused as `UnsupportedConstruct`. In v0 this excludes inline structural read types and an explicit minimum.
-- **V3:** implementations agree on the tagged success, `UnsupportedTariff`, or the subreason. C008 fixes tariff before domain, domain before arithmetic, and the summation order, but no order among D1 to D8.
-
-Not decided, for the owner: the serialized identity and precedence of a Core type across the two projects for the disputed spellings.
-
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.
@@ -471,4 +500,4 @@ The oracle defines "the affected settlement unit" as the whole tick, because the
 
 ## Not done
 
-No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); its invocation, evaluation and meter are not implemented. The calculation of `U` of ruling C008 exists in the crate `echo-edict-semantic-bound` (`bounded_read_semantic_bound`) with no callers. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.
+No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); flyingrobots/echo#1079 implements the kind's step meter at the two existing entry points (C006 rule 1, C011); its invocation and admitted evaluation are not implemented. The calculation of `U` of ruling C008 exists in the crate `echo-edict-semantic-bound` (`bounded_read_semantic_bound`) with no callers. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.

@@ -5977,7 +5977,10 @@ pub(crate) fn prepare_operation_through_v1(
             );
             &create_if_absent
         }
-        // An unsupported preparation route: these kinds have no evaluator.
+        // An unsupported preparation route. Effects have no evaluator; the
+        // bounded read's evaluator is implemented but reachable only through
+        // the `AdmittedEvaluator` trait: admission of the kind and dispatch
+        // from preparation are not implemented (flyingrobots/echo#1047).
         // A program and invocation disagreement (O2) is the fixed
         // evaluators' own `ProgramInvocationKindMismatch`.
         EchoOperationProgram::EdictEffect(_) | EchoOperationProgram::BoundedRead(_) => {

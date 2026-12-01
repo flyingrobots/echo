@@ -323,7 +323,7 @@ When this entry was written, it printed 6.
 
 ## Bounded reads outside the domain
 
-The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) of the design is ruling C015 of 2026-11-30, for flyingrobots/echo#1106. Claude made it under the owner's delegation of 2026-11-30, after independent counsel (codex) over two rounds, the first blind: round 2 approved the merge order and withheld the carriage rule on three wording items, which the ruling applies. The owner may overrule it. It amends C006, C008 and C012, and restates two sentences of A1 without changing the owner's decision on graph reads.
+The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-reads-outside-the-domain-ruling-c015) of the design is ruling C015 of 2026-11-30, for flyingrobots/echo#1106. Claude made it under the owner's delegation of 2026-11-30, after independent counsel (codex) over two rounds, the first blind: round 2 approved the merge order and withheld the carriage rule on three wording items, which the ruling applies. The owner may overrule it. It amends C006, C008, C010 and C012, and restates two sentences of A1 without changing the owner's decision on graph reads.
 
 - **P1:** a bounded-read package carries the bound exactly when its program is valid and inside C008's domain (D1, D2, D3's type shape with C013 V2, D4 to D8); a graph-read package is outside it by D8.
 - **P2:** D3's range `1 ≤ M ≤ 67,108,864` is a validity condition, not membership; C008's D3 sentence stands. Membership is the domain check's result alone. What the compiler and the four Echo consumers do with an out-of-range program, and its place in the order, is C015 rule 4 and Table 56e.
@@ -482,6 +482,14 @@ Rejected: a declared exemption in the lowering configuration (a second hand-kept
 - C008, Table 51, verifier row, line 2111:
 
     > | Verifier | The package alone: the target IR embedded in `program` (verifier `bounded_read.rs:287-304` already reads it) | Must recompute, and refuse unless both the embedded `semanticBound` and the top-level `semantic_bound` equal its result |
+
+- C008, "Where overflow occurs", line 2244:
+
+    > **Where overflow occurs.** Whether the sum overflows does not depend on the order of addition, because every contribution is nonnegative. Where it overflows does depend on the order, and the locations below assume the event-by-event addition just stated. Adding the requirement's 2 and 1 as one contribution of 3 would move the comparison cases to the requirement. Under `ambyte-tariff/2`, `b` = 1, so the multiplication cannot overflow; in the domain only an addition can. For the retained form `U = M + 8`. These are **calculator-level** vectors: Echo's read decoder refuses every `M` above 67,108,864 as `UnsupportedProgram` before any bound is computed (D3), and within that limit `M + 8` cannot overflow. So no package that public installation accepts reaches `Overflow`, and the overflow rows are unit-level witnesses of the calculator, not of package admission:
+
+- C008, "Disagreement and failure", opening paragraph, line 2377:
+
+    > Each component must run its bound checks in the order of the table, and report the first that fails. The lowerer and the verifier refuse with the existing `ProviderRefusalKind` values, which the provider ABI freezes (lowerer `lib.rs:223-236`, verifier `lib.rs:234-247`). The refusal's name is the kind, the stable diagnostic `code` and the `subject`, all three of which the WIT record carries (`wit/edict-target-provider.wit:149-175`). The codes follow the existing `echo.provider.` prefix (lowerer `lib.rs:373`). This section does not order these checks against a component's unrelated checks, and it does not order admission refusals; C007 owns admission precedence.
 
 - C008, Table 56 bound-field rows, lines 2381 to 2403 at `66307c28` (header and delimiter at 2379 and 2380), now one reference row per stage to Table 56e:
 

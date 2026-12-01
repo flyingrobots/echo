@@ -3,7 +3,8 @@
 
 //! Pins Action commit authority (flyingrobots/echo#1044).
 //!
-//! (i) Privacy confines construction of the commit authorization to the
+//! (i) Privacy confines construction of the two commit authorizations
+//! (`BatchCommitAuthorization`, `DirectSeamCommitAuthorization`) to the
 //! leaf file `echo_operation/settlement/authority.rs` and construction of the
 //! direct-seam witness to the leaf file `trusted_runtime_host/direct_seam.rs`:
 //! each type's field and constructor are private to its file, and neither
@@ -13,7 +14,7 @@
 //! can be changed inside them unnoticed; an item listing, built by a small
 //! tokenizer, makes a failure readable.
 //! (iii) A reviewer updating a pin checks that the diff of the pinned file
-//! adds no construction of `CommitAuthorization` or `DirectSeamWitness` and no
+//! adds no construction of either authorization or of `DirectSeamWitness`, no
 //! call of a minting function outside the authorized entry points, widens no
 //! visibility, adds no attribute, derive, trait impl, macro or child module,
 //! and keeps the test adapter under `#[cfg(test)]`.
@@ -203,8 +204,10 @@ fn authority_file_is_pinned_whole() {
             ";",
             "use super : :",
             ";",
-            "pub ( super ) struct CommitAuthorization",
-            "impl CommitAuthorization",
+            "pub ( super ) struct BatchCommitAuthorization",
+            "impl BatchCommitAuthorization",
+            "pub ( super ) struct DirectSeamCommitAuthorization",
+            "impl DirectSeamCommitAuthorization",
             "pub ( crate ) fn settle_action_batch_v1 ( candidates : Vec < SchedulerEchoOperationCandidateV1 > , writer_head : WriterHeadKey , state : & mut WorldlineState , journal : & mut crate : : tick_patch : : StateJournal , state_root_before : Hash , commit_global_tick : GlobalTick , policy_id : u32 , ) - > Result < EchoOperationActionBatchCommitMaterialV1 , EchoOperationCommitErrorV1 >",
             "# [ cfg ( feature = \" \" ) ] pub ( crate ) fn commit_direct_seam_prepared_until_g6 ( _witness : crate : : trusted_runtime_host : : direct_seam : : DirectSeamWitness , prepared : & PreparedEchoOperationV1 , state : & mut WorldlineState , commit_global_tick : GlobalTick , ) - > Result < EchoOperationCommitMaterialV1 , EchoOperationCommitErrorV1 >",
             "# [ cfg ( test ) ] pub ( crate ) fn commit_prepared_for_test ( prepared : & PreparedEchoOperationV1 , state : & mut WorldlineState , commit_global_tick : GlobalTick , ) - > Result < EchoOperationCommitMaterialV1 , EchoOperationCommitErrorV1 >",
@@ -213,7 +216,7 @@ fn authority_file_is_pinned_whole() {
     );
     assert_eq!(
         pin(AUTHORITY_BYTES),
-        "ae491b69583cf02062c6eb8600f49d35e93e4a54f7e2f97f0bf9e926725fee4e",
+        "124bee89e57bbce01f33744e0d10c90b40aa39a026e8d2ee603ecc51caa386c7",
         "authority.rs changed"
     );
 }

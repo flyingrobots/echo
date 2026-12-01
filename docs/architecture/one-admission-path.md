@@ -3189,8 +3189,8 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
     A reader refuses any other pairing of tag, code and coordinate. The bytes identify the cause's legal class, not the exact cause: code 1 under tag 2, for example, stands for O1 or O3, which preparation reports alike. Replay at the frozen parent re-derives the exact cause and refuses a record whose class does not match it. So one fixed result has exactly one legal encoding.
 
 6. **Violation detail (tag 9).** A `u8` class, then:
-    - `1` `CapabilityNotGranted`: capability `u8` (1 `ReadAtoms`);
-    - `2` `AdapterExceededBound`: address (warp H32, node H32), delivered `u64`, maximum `u64`, then the breach evidence of N4 rule 4;
+    - `1` `CapabilityNotGranted`: capability `u8` in the oracle's declaration order, 1 `ReadSlots`, 2 `WriteSlots`, 3 `ReadAtoms` (a bounded read can need only 3);
+    - `2` `AdapterExceededBound`: site `u64` (the read's site; SPEC Table 12 encodes a site as `u64`, and the oracle's `Site(u32)` widens to it), maximum `u64` (the read's declared maximum, the oracle's `max_bytes`), then Echo's host evidence: address (warp H32, node H32), delivered `u64`, and the breach evidence of N4 rule 4. W9 compares the site and the maximum;
     - `3` `Program`: an evaluation error `u8`, these variants of `EvaluationError` (`edict_pure.rs`), the ones the bounded-read evaluator classes as violations (`bounded_read_evaluator.rs`, the `ReadError::Evaluation` arm):
         - 1 `PackageTooLarge`, 2 `InputTooLarge`, 3 `PackageIdentityMismatch`, 4 `InvalidArtifact`, 5 `UnsupportedProgram`, 6 `DuplicateOutgoingEdge`;
         - 7 `UnmappedFailure`, then a string of at most 1024 bytes, truncated as in rule 7;
@@ -3199,6 +3199,36 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
         No other variant is encoded. `StepBudgetExceeded`, `AllocationBudgetExceeded` and `OutputBudgetExceeded` are operational limits and make the attempt void. `HostAllocationFailed` is a host fault: it is an infrastructure interruption, a candidate-local void (or a tick-level void when it is not attributed to one candidate), never a persisted terminal and never an Action obstruction. `InvalidInput` and `InputConstraintFailed` are refused at admission (precedence: N10 rule 4; encoding: N2 rule 7) and never reach evaluation; if evaluation still reports one, admission and evaluation disagree about one shared check, and it is encoded as 8 `InvalidInput` or 9 `InputConstraintFailed` (then a string of at most 1024 bytes, truncated as in rule 7), a violation.
 
     - `4` a fixed invariant cause (N6-b: a fixed violator aborts the unit): cause `u8`, 1 `ProgramInvocationKindMismatch`, 2 `MissingAnchor`, 3 `AncestorWarpMissing`, 4 `MalformedDescent`, 5 `FootprintMismatch`, 6 `Projection`, 7 `EvaluationAuthorityMismatch` (the defensive authority check preparation makes before calling a fixed evaluator, obstruction code 12), then, for `Projection` only, a projection cause `u8` in `ProjectionCause` declaration order, numbered as C007's P1 to P8: 1 `InputNotCanonical` (P1), 2 `BoundUnrepresentable` (P2), 4 `ExpressionFailed` (P4), 5 `ResultNotCanonical` (P5), 6 `LengthUnrepresentable` (P6), 7 `ResultExceedsBound` (P7), 8 `ResultInvalid` (P8). 3 `OutputRefused` (P3) is language class and is tag 4 code 13, never here. C007 finds P2 and P6 unreachable; the code classes them invariant, so 2 and 6 are legal here and owe no vector until a path reaches them. Then FE.
+
+    - `5` semantic charge (C005; SPEC Section 4.3):
+        - 1 `ChargeExceedsBound`: charge `u64`, bound `u64` (F5: the completed charge and the admitted bound `U`; the oracle's fields are `u64`);
+        - 2 `ChargeOverflow`: no fields (the semantic charge meter only; an internal step counter's overflow is an infrastructure interruption, C007).
+    - `6` other evaluator-boundary violations of SPEC Section 4.3, each defensive for a bounded read, because Echo's earlier checks refuse the case first:
+        - 1 `BasisMismatch`: no fields (the basis given to the evaluator is not the invocation's, $b_I \ne \mathit{id}_S$; Echo's exact-basis check refuses it as stale before evaluation, so reaching the evaluator is a violation);
+        - 2 `Unpriced`: primitive `u8` in the oracle's declaration order, 1 `Const`, 2 `Arith` then an integer type `u8` (1 `I8`, 2 `U64`), 3 `Cmp`, 4 `Fail`, 5 `Require`, 6 `Branch`, 7 `LoopRound`, 8 `Call`, 9 `ReadSlot`, 10 `Has`, 11 `Write`, 12 `ReadAtom` (admission refuses an unsupported tariff, so a reachable case is a defect);
+        - 3 `MalformedPlan`: a string of at most 1024 bytes, truncated as in rule 7.
+
+    Every class is a terminal violator under an abort: tag 9, `RefusedViolation`, charge 0 except class 5 code 1, which reports its charge. The vector of F5 (charge 11 against bound 10) is `09 05 01 0b00000000000000 0a00000000000000` after the invocation id.
+
+    **Closure.** Every violation the oracle's `Violation` enum (amblicit `431d4cea`, `crates/ambyte-oracle/src/observation.rs`) and SPEC Section 4.3 name, and every one C005, C007 and C014 name, has a class above or cannot reach a bounded read's settlement:
+
+    | Violation                                  | Source                                | Here                                                                                                                                                                                                                              |
+    | ------------------------------------------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `ChargeExceedsBound { charge, bound }`     | oracle, SPEC 4.3 (F5), C005, C007     | class 5 code 1; fields equal the oracle's                                                                                                                                                                                         |
+    | `ChargeOverflow`                           | oracle, SPEC 4.3, C005, C007          | class 5 code 2                                                                                                                                                                                                                    |
+    | `CapabilityNotGranted(Capability)`         | oracle, SPEC 4.3, C007, C009, C014 K3 | class 1; codes in the oracle's order                                                                                                                                                                                              |
+    | `BasisMismatch`                            | oracle, SPEC 4.3                      | class 6 code 1                                                                                                                                                                                                                    |
+    | `Unpriced(Primitive)`                      | oracle, SPEC 4.3                      | class 6 code 2                                                                                                                                                                                                                    |
+    | `MalformedPlan(String)`                    | oracle, SPEC 4.3                      | class 6 code 3; Echo's `Program` codes 4 `InvalidArtifact` and 5 `UnsupportedProgram` are the same layer, and W9 compares the class, not the text                                                                                 |
+    | `AdapterExceededBound { site, max_bytes }` | oracle, tariff decision, C007         | class 2; site and maximum equal the oracle's                                                                                                                                                                                      |
+    | `UnknownVersions { key, found }`           | oracle                                | cannot reach settlement: SPEC Table 1r, "An unsupported version set (P5) \| Refusal, no observation \| Before any step fires"; Echo refuses it at admission (`UnsupportedTariff`, `TariffMismatch`)                               |
+    | `NotInProfile(Construct)`                  | oracle                                | cannot reach settlement: SPEC Table 1r, "A plan failing one of S1 to S8 (P1, P2, P4) \| Admission refusal, no observation \| Before evaluation"; if Echo's evaluator still meets one, it is `Program` code 5 `UnsupportedProgram` |
+    | Echo program errors                        | Echo evaluator                        | class 3                                                                                                                                                                                                                           |
+    | Fixed invariant causes                     | C007 Tables 38 and 39 (V)             | class 4                                                                                                                                                                                                                           |
+
+    _Table 68. Violations at the evaluator boundary._
+
+    Previously unencodable: `ChargeExceedsBound`, `ChargeOverflow`, `BasisMismatch`, `Unpriced` and `MalformedPlan`, and the slot capabilities. Owed: Echo's `AdapterExceededBound` carries no site today, and its evaluator maps an evaluator-level basis mismatch to `InvalidArtifact` (`bounded_read_evaluator.rs`); flyingrobots/echo#1087 adds the site and the `BasisMismatch` class, and flyingrobots/echo#1053 the charge classes.
 
 7. **Admission error (tag 10).** A `u8` code, in declaration order:
     - 1 `MalformedInvocation`, 2 `OperationUnavailable`, 3 `ExecutionUnavailable`, 4 `OperationCoordinateMismatch`, 5 `OperationProfileMismatch`, 6 `ApplicationInputMismatch`, 7 `AuthorityProfileMismatch`, 8 `AuthorityGrantMismatch`, 9 `BudgetExceeded`, 10 `BasisMismatch`, 11 `UnsupportedTariff`, 12 `TariffMismatch`, 13 `SemanticBudgetExceeded`;
@@ -3350,6 +3380,7 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
     - the fixed-only characterization pin;
     - the N6-b comparison: the same fixed refusal alone, beside a failing bounded read, and beside a successful zero-effect bounded read.
 - **flyingrobots/echo#1087**, at settlement and recovery:
+    - tag 9 vectors for every row of Table 68 that can reach settlement, including F5 (charge 11 against bound 10), each a terminal violator under an abort, with fields compared to the oracle's;
     - Table 67 in one fixture with a violator, including a fixed peer refused `BudgetExceeded` during preparation, recorded as tag 2 and terminal both live and after reopen;
     - refusal of tags 3, 4, 6, 7 and 8 in an abort record;
     - the N9 witnesses;

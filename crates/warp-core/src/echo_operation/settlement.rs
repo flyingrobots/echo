@@ -4,8 +4,9 @@
 //! This module owns commit authority for executable-operation Actions
 //! (design B1; ruling C004's settlement unit).
 //!
-//! The two commit functions below require a `CommitAuthorization`, which
-//! only the leaf module `authority` can construct. Its public surface is the
+//! The batch commit below requires a `BatchCommitAuthorization` and the
+//! single commit a `DirectSeamCommitAuthorization`, which only the leaf
+//! module `authority` can construct; neither accepts the other's. Its public surface is the
 //! two authorized entry points, re-exported here: [`settle_action_batch_v1`],
 //! the one function that settles an Action batch, called by the scheduler's
 //! Action branch of `super_tick_inner` and by recovery; and
@@ -29,7 +30,7 @@ pub(crate) use authority::commit_prepared_for_test;
     allow(unused_imports, reason = "its production callers need trusted_runtime")
 )]
 pub(crate) use authority::settle_action_batch_v1;
-use authority::CommitAuthorization;
+use authority::{BatchCommitAuthorization, DirectSeamCommitAuthorization};
 
 /// Decides one scheduler Action batch and commits its patch to `state`.
 ///
@@ -45,7 +46,7 @@ use authority::CommitAuthorization;
     reason = "the batch inputs plus the authorization that permits the commit"
 )]
 fn commit_scheduler_action_batch_to_state_v1(
-    _authorization: CommitAuthorization,
+    _authorization: BatchCommitAuthorization,
     mut candidates: Vec<SchedulerEchoOperationCandidateV1>,
     writer_head: WriterHeadKey,
     state: &mut WorldlineState,
@@ -347,7 +348,7 @@ fn commit_scheduler_action_batch_to_state_v1(
 }
 
 fn commit_prepared_to_state(
-    _authorization: CommitAuthorization,
+    _authorization: DirectSeamCommitAuthorization,
     prepared: &PreparedEchoOperationV1,
     state: &mut WorldlineState,
     commit_global_tick: GlobalTick,

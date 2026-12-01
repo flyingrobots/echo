@@ -7471,6 +7471,14 @@ fn validate_recovered_action_attempts(
                 contract,
             } = &member.arm
             else {
+                // Tag 0 causes 1 to 3 (a void attempt, an aperture stop) are
+                // emitted for a bounded read only, and cause 4 for no member
+                // on this route (V20).
+                if let crate::echo_operation::AttemptArmV1::NoArm(_) = &member.arm {
+                    if !is_bounded_read {
+                        return Err(refuse("a fixed member records a tag 0 cause"));
+                    }
+                }
                 // A member with no arm (tag 0) stays pending, and so does an
                 // evaluated peer of an aborted unit, whose evidence is
                 // history, never a current result (N3).
@@ -7961,6 +7969,13 @@ pub enum ActionAttemptTamperForTest {
         /// The grant digest the member carries.
         grant_digest: [u8; 32],
     },
+    /// Makes the first pending fixed peer a terminal host refusal
+    /// `BasisChanged` (tag 2) with its own valid ticket: recovery accepts it
+    /// only when the writer's basis predicate also fails at the parent.
+    PeerBasisChanged,
+    /// Gives the first pending fixed peer no arm (tag 0) with this cause,
+    /// which the writer emits for a bounded read only.
+    PeerNoArm(u8),
     /// Reduces the record to its first fixed peer made a class-4 fixed
     /// violator: an abort whose unit holds no bounded read (N6-b).
     FixedOnlyAbort,
@@ -8008,6 +8023,34 @@ fn violation_tamper_for_test(
 
 #[cfg(any(test, feature = "host_test"))]
 impl TrustedRuntimeWalRecovery {
+    /// The ticket digest of a fixed member's own admission (C016 N4 rule 2).
+    fn fixed_member_ticket_for_test(
+        &self,
+        submission_id: Hash,
+        evidence: &crate::echo_operation::action_record::FixedEvidenceV1,
+        admission_id: Hash,
+    ) -> Hash {
+        self.witnessed_submissions
+            .records()
+            .iter()
+            .find(|retained| retained.submission.submission_id == submission_id)
+            .zip(
+                self.installed_echo_operations
+                    .iter()
+                    .find(|installed| installed.package_id().as_hash() == evidence.package_id),
+            )
+            .map_or([0; 32], |(retained, installed)| {
+                echo_operation_action_admission_digest_from_parts(
+                    &retained.submission,
+                    installed.package_id(),
+                    installed.installed_operation_id(),
+                    crate::echo_operation::EchoOperationInvocationAdmissionIdV1::from_recorded(
+                        admission_id,
+                    ),
+                )
+            })
+    }
+
     /// How each member of attempt record `index` is recorded, in order: its
     /// tag (`"9"`, `"128"`, `"129/1"`, `"129/2"`, `"5"` to `"8"`, `"2"`,
     /// `"4"`) or `"0/<cause>"` for a member with no arm.
@@ -8102,6 +8145,49 @@ impl TrustedRuntimeWalRecovery {
             _ => {}
         }
         let record = &mut self.action_attempts[index].record;
+        if matches!(
+            tamper,
+            ActionAttemptTamperForTest::PeerBasisChanged | ActionAttemptTamperForTest::PeerNoArm(_)
+        ) {
+            use crate::echo_operation::action_record::PendingArmV1;
+            let peer = self.action_attempts[index]
+                .record
+                .members
+                .iter()
+                .position(|member| {
+                    matches!(
+                        member.arm,
+                        AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { .. })
+                    )
+                });
+            let Some(position) = peer else {
+                return;
+            };
+            let member = self.action_attempts[index].record.members[position].clone();
+            let AttemptArmV1::Pending(PendingArmV1::AbortedFixedLanguage { evidence, .. }) =
+                &member.arm
+            else {
+                return;
+            };
+            let arm = match tamper {
+                ActionAttemptTamperForTest::PeerNoArm(cause) => AttemptArmV1::NoArm(cause),
+                _ => AttemptArmV1::Terminal {
+                    arm: TerminalArmV1::Fixed(evidence.into_obstruction(
+                        crate::EchoOperationObstructionKindV1::BasisChanged,
+                        crate::echo_operation::action_record::ObstructionCauseV1::NONE,
+                        None,
+                    )),
+                    ticket_digest: self.fixed_member_ticket_for_test(
+                        member.submission_id,
+                        evidence,
+                        member.admission_id,
+                    ),
+                    contract: None,
+                },
+            };
+            self.action_attempts[index].record.members[position].arm = arm;
+            return;
+        }
         if matches!(tamper, ActionAttemptTamperForTest::FixedOnlyAbort) {
             use crate::echo_operation::action_record::PendingArmV1;
             let fixed = self.action_attempts[index]

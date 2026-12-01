@@ -2278,10 +2278,22 @@ pub(crate) enum BasisInvalidity {
 /// step 2). `prepare_operation_through_v1` refuses a bounded read stale
 /// exactly when this fails.
 pub(crate) fn action_basis_validity_v1(
-    claimed: EchoOperationEvaluationBasisV1,
+    installed: &InstalledEchoOperation,
+    invocation: &EchoOperationInvocation,
     deciding: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    origin_corroborated: bool,
 ) -> Result<(), BasisInvalidity> {
-    if claimed == deciding {
+    if invocation.evaluation_basis == deciding
+        || (origin_corroborated
+            && scoped_action_basis_holds_v1(
+                installed,
+                invocation,
+                deciding.writer_head(),
+                deciding.worldline_tick(),
+                state,
+            ))
+    {
         Ok(())
     } else {
         Err(BasisInvalidity::NotExact)
@@ -2325,7 +2337,11 @@ pub(crate) fn validate_bounded_read_arm(
     match recorded {
         EchoOperationBoundedReadArmV1::RefusedStale { .. } => {
             // V4.
-            if action_basis_validity_v1(invocation.evaluation_basis, deciding_basis).is_ok() {
+            // A bounded read never takes the dependency-scoped path, so no
+            // origin evidence can make its stale basis hold.
+            if action_basis_validity_v1(installed, &invocation, deciding_basis, state, false)
+                .is_ok()
+            {
                 return Err(RecordError(
                     "V4: a stale refusal's basis holds at its parent",
                 ));
@@ -2435,8 +2451,14 @@ pub(crate) fn validate_fixed_arm(
         }
         Some(admitted_evaluator::OutcomeClass::Host) => {
             if recorded.kind == EchoOperationObstructionKindV1::BasisChanged
-                && action_basis_validity_v1(admitted.invocation.evaluation_basis, deciding_basis)
-                    .is_ok()
+                && action_basis_validity_v1(
+                    installed,
+                    &admitted.invocation,
+                    deciding_basis,
+                    state,
+                    origin_corroborated,
+                )
+                .is_ok()
             {
                 return Err(RecordError(
                     "V2: a basis refusal's basis holds at its parent",

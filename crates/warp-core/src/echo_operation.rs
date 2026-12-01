@@ -6728,15 +6728,14 @@ pub(crate) fn prepare_operation_through_v1(
     {
         return obstruction(EchoOperationObstructionKindV1::EvaluationAuthorityMismatch);
     }
-    if admitted.invocation.evaluation_basis != current_basis
-        && !(origin_corroborated
-            && scoped_action_basis_holds_v1(
-                installed,
-                &admitted.invocation,
-                current_basis.writer_head,
-                current_basis.worldline_tick,
-                state,
-            ))
+    if action_record::action_basis_validity_v1(
+        installed,
+        &admitted.invocation,
+        current_basis,
+        state,
+        origin_corroborated,
+    )
+    .is_err()
     {
         // A bounded read never takes the dependency-scoped path: its stale
         // refusal is tag 5 of ruling C016 (C014 K3 step 2).

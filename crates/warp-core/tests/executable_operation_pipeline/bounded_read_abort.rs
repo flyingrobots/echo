@@ -545,3 +545,78 @@ fn an_infrastructure_void_beside_a_violator_is_cause_two() {
         .validate_action_attempts_for_test(&owner)
         .expect("recovery accepts the void member as recorded");
 }
+
+/// The mixed abort of `a_dependency_scoped_fixed_peer_beside_a_violator_reopens`
+/// on an in-memory log, for the vectors that change the corroborated fixed
+/// peer's record. Returns the host and the abort record's index.
+fn corroborated_peer_abort() -> (TrustedRuntimeHost, usize) {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let without = grant_without_capability();
+    let peer_invocation = fixed_invocation(&owner, &fixed, head_key, without.identity(), b"nope");
+    let first_read = read_root_invocation(&owner, head_key);
+    submit(&mut owner, head_key, first_read);
+    owner.tick_once().expect("the first pass runs");
+    install_grant(&mut owner, &without);
+    let violator = naming(&read_root_invocation(&owner, head_key), without.identity());
+    submit(&mut owner, head_key, violator);
+    submit(&mut owner, head_key, peer_invocation);
+    owner.tick_once().expect("the abort pass runs");
+    let last = owner
+        .runtime_wal()
+        .unwrap()
+        .recover_read_only()
+        .unwrap()
+        .action_attempt_count_for_test()
+        - 1;
+    (owner, last)
+}
+
+fn refused_at(
+    owner: &TrustedRuntimeHost,
+    index: usize,
+    tamper: warp_core::ActionAttemptTamperForTest,
+    expected: &str,
+) {
+    let mut recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    recovered
+        .validate_action_attempts_for_test(owner)
+        .expect("the untampered record validates");
+    recovered.tamper_action_attempt_for_test(index, tamper);
+    let error = recovered
+        .validate_action_attempts_for_test(owner)
+        .expect_err("the tampered record is refused");
+    assert!(
+        error.to_string().contains(expected),
+        "{tamper:?} is refused for {expected:?}, got {error}"
+    );
+}
+
+/// V2 with the writer's own basis predicate: a fixed peer whose
+/// dependency-scoped basis the scheduler accepted (a corroborated origin)
+/// decides its precondition, so it is never `BasisChanged`. A record that
+/// holds it as a terminal `BasisChanged` is refused; it would lose the
+/// peer's retry.
+#[test]
+fn a_corroborated_fixed_peer_is_not_recorded_as_basis_changed() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (owner, last) = corroborated_peer_abort();
+    refused_at(&owner, last, Tamper::PeerBasisChanged, "V2");
+}
+
+/// Every tag 0 cause against the member kinds the writer emits it for: causes
+/// 1 and 2 (a void attempt) and cause 3 (an aperture stop) only for a bounded
+/// read, cause 4 for neither (V20). A fixed member records none of them.
+#[test]
+fn a_fixed_member_records_no_tag_zero_cause() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (owner, last) = corroborated_peer_abort();
+    for cause in 1..=4 {
+        refused_at(
+            &owner,
+            last,
+            Tamper::PeerNoArm(cause),
+            "fixed member records a tag 0",
+        );
+    }
+}

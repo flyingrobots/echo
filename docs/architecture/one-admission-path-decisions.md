@@ -288,6 +288,7 @@ The subsection [Bounded reads outside the domain](one-admission-path.md#bounded-
 
 - **P1:** a bounded-read package carries the bound exactly when its program is inside C008's domain (D1 to D8, with C013 V2); a graph-read package is outside it by D8.
 - **P2:** membership is the domain check's result alone; `Overflow`, `MissingPrice` and an unsupported tariff refuse a program inside the domain.
+- **P2a (clarification, 2026-11-30):** D3's range `1 ≤ M ≤ 67,108,864` is a validity condition, not membership; an out-of-range program is refused before membership, by the compiler with `InvalidBound` and by each Echo boundary with its existing decoding refusal. C008's D3 sentence stands.
 - **P3:** the compiler emits the field inside the domain, none outside it, and refuses with `InvalidBound` only inside it.
 - **P4, P5:** the lowerer, the verifier, the standalone decoder and installation each decide membership on their own and refuse any disagreement, in one order: graph read (A1's refusal whatever the value), structure (a malformed field, or exactly one field present, is structural), tariff, domain, absence inside the domain, arithmetic, comparisons.
 - **P6:** installation installs only with a verified `U` and refuses every package without a bound, leaving no installed operation or admission evidence; admission reads only the installed `U`; recovery compares the retained bound; no boundless package of this kind gains commit authority.

@@ -87,6 +87,10 @@ pub(crate) struct CompletedEvaluation {
 
 /// A completed evaluation's result, tagged by its semantics.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "moved once into its consumer; boxing here would add an allocation"
+)]
 pub(crate) enum ProgramResult {
     /// The fixed operations' own tagged semantics (O8).
     Legacy(LegacyEvaluation),
@@ -94,6 +98,10 @@ pub(crate) enum ProgramResult {
     /// recorded reads (flyingrobots/echo#1046). The Ambyte observation, its
     /// encoding, digest and semantic charge are built from it elsewhere
     /// (flyingrobots/echo#1053, flyingrobots/echo#1054).
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "flyingrobots/echo#1047 reads it in production")
+    )]
     BoundedRead(super::bounded_read_evaluator::BoundedReadEvaluation),
 }
 

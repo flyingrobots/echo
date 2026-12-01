@@ -23,8 +23,8 @@ use super::super::admitted_evaluator::{
 use super::super::*;
 use super::{
     AtomStore, BoundedReadEvaluation, BoundedReadEvaluator, BoundedReadObstruction,
-    BoundedReadOutcome, BoundedReadViolation, OperationalLimit, ReadDependency, ReadFailure,
-    RecordedRead,
+    BoundedReadOutcome, BoundedReadViolation, InternalCounters, OperationalLimit, ReadDependency,
+    ReadFailure, RecordedRead, RecordingAccess,
 };
 use crate::edict_read::ReadObstruction;
 
@@ -87,6 +87,11 @@ fn state(alpha: Option<AttachmentValue>, second: Option<AttachmentValue>) -> Wor
     WorldlineState::from_root_store(store, crate::make_node_id("first")).unwrap()
 }
 
+/// An atom attachment, as the optional alpha `state` takes.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the alpha attachment of `state` is optional"
+)]
 fn atom(ty: TypeId, bytes: &[u8]) -> Option<AttachmentValue> {
     Some(AttachmentValue::Atom(AtomPayload::new(
         ty,
@@ -476,7 +481,10 @@ fn under_steps(steps: u64) -> Result<EvaluationVerdict, InfrastructureFault> {
 
 /// The steps the five-byte success takes, from the evaluator's own counter.
 fn success_steps() -> u64 {
-    complete(under_steps(u64::MAX)).internal_steps
+    complete(under_steps(u64::MAX))
+        .internal
+        .expect("a value")
+        .steps
 }
 
 /// An internal step limit reached after the read, mid-run, voids the
@@ -549,5 +557,140 @@ fn standalone_evaluator_agrees_on_output_and_steps() {
         BoundedReadOutcome::Value(standalone.output),
         evaluation.outcome
     );
-    assert_eq!(standalone.steps, evaluation.internal_steps);
+    let internal = evaluation.internal.expect("a value");
+    assert_eq!(standalone.steps, internal.steps);
+    assert_eq!(standalone.allocated_bytes, internal.allocated_bytes);
+    assert_eq!(standalone.reads, internal.reads);
+    assert_eq!(standalone.read_bytes, internal.read_bytes);
+}
+
+/// The derived requirement `R` and stop points, design Tables 31f to 31h,
+/// on flyingrobots/echo#1112 at `82ef9abd` (branch
+/// `feat/bounded-read-requirement`; not yet in this stack, so the literals
+/// are asserted here). They are operational counts, never the semantic
+/// charge.
+const SUCCESS_STEPS: u64 = 67;
+const SUCCESS_ALLOCATION: u64 = 3_588;
+const GUARD_STEPS: u64 = 63;
+const GUARD_ALLOCATION: u64 = 3_460;
+
+/// Evaluates a read of `payload` expecting `expected` under `ceilings`.
+fn under(
+    payload: &[u8],
+    expected: &[u8],
+    ceilings: EchoOperationBoundedReadCeilingsV1,
+) -> Result<EvaluationVerdict, InfrastructureFault> {
+    let state = state(atom(document(), payload), None);
+    let first = key(&state, "first");
+    let installed = installed();
+    let program = program(&installed);
+    let admitted = admitted(
+        &installed,
+        &state,
+        input(first, document(), expected),
+        vec![first],
+    );
+    evaluate_with(
+        &BoundedReadEvaluator::new(program, ceilings),
+        &admitted,
+        &state,
+    )
+}
+
+/// A success through the admitted evaluator consumes exactly Table 31h's
+/// success row: 67 steps, `3,588 + 4n + 4e` allocation, one read and `n`
+/// read bytes. Equal to the standalone figures, so the adapter adds nothing.
+#[test]
+fn admitted_success_consumes_the_derived_figures() {
+    let open =
+        EchoOperationBoundedReadCeilingsV1::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+    let evaluation = complete(under(b"hello", b"hello", open));
+    assert_eq!(
+        evaluation.internal,
+        Some(InternalCounters {
+            steps: SUCCESS_STEPS,
+            allocated_bytes: SUCCESS_ALLOCATION + 4 * 5 + 4 * 5,
+            reads: 1,
+            read_bytes: 5,
+        })
+    );
+}
+
+/// At `n = M` (the invocation's input cannot carry `M` expected bytes, so
+/// `e = 0` and the guard is false), the admitted run consumes exactly Table
+/// 31h's guard row: under ceilings equal to `63` steps, `3,460 + 2M`
+/// allocation, one read and `M` read bytes it completes, and one less of
+/// any of them interrupts it. So the meter starts at zero under the
+/// effective ceilings, nothing else charges it, and read bytes have no
+/// margin.
+#[test]
+fn admitted_run_at_m_consumes_exactly_the_derived_figures() {
+    let payload = vec![b'a'; usize::try_from(M).unwrap()];
+    let exact = [GUARD_STEPS, GUARD_ALLOCATION + 2 * M, u64::MAX, 1, M];
+    let with = |ceilings: [u64; 5]| {
+        EchoOperationBoundedReadCeilingsV1::new(
+            ceilings[0],
+            ceilings[1],
+            ceilings[2],
+            ceilings[3],
+            ceilings[4],
+        )
+    };
+    let evaluation = complete(under(&payload, b"", with(exact)));
+    assert!(matches!(
+        evaluation.outcome,
+        BoundedReadOutcome::Failed(ReadFailure::Guard { .. })
+    ));
+    for (index, limit) in [
+        (0, OperationalLimit::Steps),
+        (1, OperationalLimit::AllocatedBytes),
+        (3, OperationalLimit::Reads),
+        (4, OperationalLimit::ReadBytes),
+    ] {
+        let mut short = exact;
+        short[index] -= 1;
+        assert!(
+            matches!(
+                under(&payload, b"", with(short)),
+                Err(InfrastructureFault::OperationalLimit(found)) if found == limit
+            ),
+            "{limit:?}"
+        );
+    }
+}
+
+/// The adapter's `contains` and `atom` charge nothing to the meter, and an
+/// atom longer than `M` is refused before delivery.
+#[test]
+fn adapter_charges_nothing_and_refuses_before_delivery() {
+    let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
+    let state = state(atom(document(), &long), None);
+    let first = key(&state, "first");
+    let aperture = [first];
+    let mut access = RecordingAccess {
+        store: &state,
+        aperture: &aperture,
+        basis: crate::edict_read::ReadBasis::from_parts(
+            crate::WorldlineId::from_bytes([7; 32]),
+            WorldlineTick::ZERO,
+            state.state_root(),
+        ),
+        reads: Vec::new(),
+    };
+    let limits = crate::edict_pure::EvaluationLimits {
+        max_package_bytes: usize::MAX,
+        max_input_bytes: usize::MAX,
+        max_steps: u64::MAX,
+        max_allocated_bytes: u64::MAX,
+        max_output_bytes: u64::MAX,
+    };
+    let mut meter = crate::edict_pure::evaluate::Meter::new(limits);
+    let before = meter.usage();
+    assert!(crate::edict_read::NodeAtomAccess::contains(&access, first));
+    let found =
+        crate::edict_read::NodeAtomAccess::atom(&mut access, first, document(), M, &mut meter)
+            .map(|found| found.map(<[u8]>::len));
+    assert!(matches!(found, Ok(Err(ReadObstruction::AtomTooLarge))));
+    assert_eq!(meter.usage(), before);
+    assert_eq!(access.reads, [present(first, 0)]);
 }

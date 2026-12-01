@@ -3,7 +3,7 @@
 use super::{
     graph::{self, Session, Usage},
     model::{Instruction, Program, ReadInstruction, ReadKind},
-    GraphReadObstruction, NodeAtomAccess, ReadError, ReadObstruction, ReadResult, ReadView,
+    GraphReadObstruction, NodeAtomAccess, ReadError, ReadObstruction, ReadResult,
 };
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},

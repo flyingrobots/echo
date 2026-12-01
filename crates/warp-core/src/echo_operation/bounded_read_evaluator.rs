@@ -127,8 +127,20 @@ pub(crate) struct BoundedReadEvaluation {
     pub(crate) proposal: Vec<()>,
     /// Every logical read, in order, at its actual typed address.
     pub(crate) reads: Vec<RecordedRead>,
-    /// Echo's internal step counter. Operational, never the semantic charge.
-    pub(crate) internal_steps: u64,
+    /// Echo's internal counters after a delivered value; `None` after a
+    /// language failure, whose run stops with an error. Operational, never
+    /// the semantic charge.
+    pub(crate) internal: Option<InternalCounters>,
+}
+
+/// The operational counters of one completed run (steps and allocation of
+/// the kind's meter; read count and read bytes of the core's usage).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InternalCounters {
+    pub(crate) steps: u64,
+    pub(crate) allocated_bytes: u64,
+    pub(crate) reads: u64,
+    pub(crate) read_bytes: u64,
 }
 
 impl BoundedReadEvaluation {
@@ -310,9 +322,9 @@ impl<'a> BoundedReadEvaluator<'a> {
     }
 }
 
+#[cfg(test)]
 impl<'a, S: AtomStore + ?Sized> BoundedReadEvaluator<'a, S> {
     /// An evaluator that reads `store` instead of the frozen parent.
-    #[cfg(test)]
     pub(crate) const fn reading(
         program: &'a EchoOperationBoundedReadProgramV1,
         ceilings: EchoOperationBoundedReadCeilingsV1,
@@ -324,7 +336,9 @@ impl<'a, S: AtomStore + ?Sized> BoundedReadEvaluator<'a, S> {
             store: Some(store),
         }
     }
+}
 
+impl<S: AtomStore + ?Sized> BoundedReadEvaluator<'_, S> {
     fn limits(&self) -> ReadLimits {
         ReadLimits {
             evaluation: EvaluationLimits {
@@ -373,20 +387,25 @@ impl<'a, S: AtomStore + ?Sized> BoundedReadEvaluator<'a, S> {
             &mut access,
         );
         let reads = access.reads;
-        let complete = |outcome, internal_steps| {
+        let complete = |outcome, internal| {
             EvaluationVerdict::Complete(CompletedEvaluation {
                 result: ProgramResult::BoundedRead(BoundedReadEvaluation {
                     outcome,
                     proposal: Vec::new(),
                     reads,
-                    internal_steps,
+                    internal,
                 }),
             })
         };
         match result {
             Ok(result) => Ok(complete(
                 BoundedReadOutcome::Value(result.output),
-                result.steps,
+                Some(InternalCounters {
+                    steps: result.steps,
+                    allocated_bytes: result.allocated_bytes,
+                    reads: result.reads,
+                    read_bytes: result.read_bytes,
+                }),
             )),
             Err(Stop::AdapterExceededBound {
                 address,
@@ -398,7 +417,7 @@ impl<'a, S: AtomStore + ?Sized> BoundedReadEvaluator<'a, S> {
                 maximum,
             })),
             Err(Stop::Read(error)) => classify(error).map(|class| match class {
-                Class::Failed(failure) => complete(BoundedReadOutcome::Failed(failure), 0),
+                Class::Failed(failure) => complete(BoundedReadOutcome::Failed(failure), None),
                 Class::Obstructed(obstruction) => {
                     EvaluationVerdict::Obstructed(HostObstruction::BoundedRead(obstruction))
                 }

@@ -11,6 +11,28 @@
 //! extends privacy to a module's descendants, so both modules must stay
 //! leaves.
 //!
+//! The CLOSED-WORLD rule this guard enforces, deny by default:
+//! (a) the two files may contain only the attributes and item keywords
+//!     listed in `guarded_files_are_a_closed_world`, and no trait
+//!     implementation; anything else fails. Allowed attributes: in
+//!     settlement, `#[cfg(feature = ...)]` on the seam-only function,
+//!     `#[cfg(test)]` on the test adapter and the one `#[expect]` on the
+//!     batch commit; in direct_seam, `#[doc(hidden)]` on the seam method.
+//!     Neither type nor its impl block carries an attribute, so no `derive`
+//!     can construct either. Allowed items: settlement one `use`, one
+//!     `struct`, one `impl` and functions; direct_seam three `use`, one
+//!     `struct`, two `impl` and functions.
+//! (b) every occurrence of a guarded name is pinned by count per enclosing
+//!     function;
+//! (c) the declarations of both types, their impl blocks with the
+//!     constructors, and the seam function's and seam method's signatures
+//!     are compared as full normalized token sequences against pinned
+//!     expectations, so any change to them fails until the pin is updated.
+//! A trait implementation in another file of the crate (for example
+//! `impl Default for DirectSeamWitness`) cannot construct either type: it
+//! would need the private field, which only the declaring module can name;
+//! (c) keeps the field private.
+//!
 //! The principle: this guard pins EVERY occurrence of each guarded name, in
 //! any syntactic position, to an allowed count per enclosing function, and
 //! forbids the constructs that can introduce a guarded name without
@@ -332,14 +354,30 @@ fn no_construct_introduces_a_guarded_name_unspelled() {
 /// qualifier ends in `pub` or in the `)` of `pub(...)`.
 fn declaration_is_private(text: &str, introducer: &str, name: &str) -> bool {
     let tokens = tokens(text);
-    tokens.windows(3).all(|window| match window {
-        [before, intro, found] if intro == introducer && found == name => {
-            before != "pub" && before != ")"
+    (0..tokens.len()).all(|index| {
+        let declares = if introducer.is_empty() {
+            tokens[index] == name && tokens.get(index + 1).map(String::as_str) == Some(":")
+        } else {
+            tokens[index] == introducer && tokens.get(index + 1).map(String::as_str) == Some(name)
+        };
+        if !declares {
+            return true;
         }
-        [before, found, colon] if introducer.is_empty() && found == name && colon == ":" => {
-            before != "pub" && before != ")"
+        // Back over the qualifiers a declaration may carry before its
+        // visibility: `const`, `unsafe`, `async` and `extern`.
+        let mut before = index;
+        while before > 0
+            && matches!(
+                tokens[before - 1].as_str(),
+                "const" | "unsafe" | "async" | "extern"
+            )
+        {
+            before -= 1;
         }
-        _ => true,
+        !matches!(
+            tokens.get(before.wrapping_sub(1)).map(String::as_str),
+            Some("pub" | ")")
+        )
     })
 }
 
@@ -363,4 +401,235 @@ fn constructors_and_fields_stay_private() {
         declaration_is_private(SEAM, "", "_private"),
         "the witness's field is widened"
     );
+}
+
+/// Item and attribute keywords pinned by count (closed world, rule a).
+const ITEM_KEYWORDS: [&str; 14] = [
+    "use",
+    "struct",
+    "enum",
+    "union",
+    "trait",
+    "impl",
+    "type",
+    "mod",
+    "static",
+    "const",
+    "extern",
+    "unsafe",
+    "async",
+    "macro_rules",
+];
+
+/// Every attribute, as its normalized token text, in order.
+fn attributes(text: &str) -> Vec<String> {
+    let tokens = tokens(text);
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        if tokens[index] == "#" {
+            let mut start = index + 1;
+            if tokens.get(start).map(String::as_str) == Some("!") {
+                start += 1;
+            }
+            if tokens.get(start).map(String::as_str) == Some("[") {
+                let mut depth = 0_usize;
+                let mut end = start;
+                for (offset, token) in tokens[start..].iter().enumerate() {
+                    match token.as_str() {
+                        "[" | "(" | "{" => depth += 1,
+                        "]" | ")" | "}" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = start + offset;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(tokens[index..=end].join(" "));
+                index = end + 1;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    out
+}
+
+/// The count of each item keyword in the file, at any depth.
+fn item_keywords(text: &str) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for token in tokens(text) {
+        if ITEM_KEYWORDS.contains(&token.as_str()) {
+            *counts.entry(token).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+/// Whether an `impl` header names a trait (`impl ... for ...`).
+fn trait_impls(text: &str) -> usize {
+    let tokens = tokens(text);
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| *token == "impl")
+        .filter(|(index, _)| {
+            tokens[index + 1..]
+                .iter()
+                .take_while(|token| !matches!(token.as_str(), "{" | ";" | "(" | ")"))
+                .any(|token| token == "for")
+        })
+        .count()
+}
+
+/// The full normalized token sequence of the declaration that starts with
+/// `head` (its attributes and visibility included) up to and including the
+/// token `end` at nesting depth zero after it.
+fn declaration(text: &str, head: &[&str], end: &str) -> String {
+    let tokens = tokens(text);
+    let at = tokens
+        .windows(head.len())
+        .position(|window| window.iter().zip(head).all(|(a, b)| a == b))
+        .unwrap_or_else(|| panic!("{head:?} is missing"));
+    // Back over visibility and attributes.
+    let mut start = at;
+    loop {
+        match tokens.get(start.wrapping_sub(1)).map(String::as_str) {
+            Some("pub" | "const" | "unsafe" | "async" | "extern") => start -= 1,
+            Some(")")
+                if tokens.get(start.wrapping_sub(4)).map(String::as_str) == Some("pub")
+                    || tokens.get(start.wrapping_sub(3)).map(String::as_str) == Some("(") =>
+            {
+                while tokens[start - 1] != "pub" {
+                    start -= 1;
+                }
+                start -= 1;
+            }
+            Some("]") => {
+                let mut depth = 0_usize;
+                while start > 0 {
+                    start -= 1;
+                    match tokens[start].as_str() {
+                        "]" => depth += 1,
+                        "[" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if tokens.get(start.wrapping_sub(1)).map(String::as_str) == Some("#") {
+                    start -= 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    let mut depth = 0_usize;
+    let mut finish = at;
+    for (offset, token) in tokens[at..].iter().enumerate() {
+        if token == end && depth == 0 {
+            finish = at + offset;
+            break;
+        }
+        match token.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth -= 1;
+                if depth == 0 && token == end {
+                    finish = at + offset;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    tokens[start..=finish].join(" ")
+}
+
+fn texts(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+/// Rule (a): the two files hold only the allow-listed attributes and item
+/// keywords, and no trait implementation.
+#[test]
+fn guarded_files_are_a_closed_world() {
+    assert_eq!(
+        attributes(SETTLEMENT),
+        texts(&[
+            "# [ cfg ( feature = \" \" ) ]",
+            "# [ cfg ( test ) ]",
+            "# [ expect ( clippy : : too_many_arguments , reason = \" \" ) ]",
+        ]),
+        "settlement attributes"
+    );
+    assert_eq!(
+        attributes(SEAM),
+        texts(&["# [ doc ( hidden ) ]"]),
+        "direct_seam attributes"
+    );
+    assert_eq!(
+        item_keywords(SETTLEMENT),
+        pinned(&[("impl", 1), ("struct", 1), ("use", 1)]),
+        "settlement item keywords"
+    );
+    assert_eq!(
+        item_keywords(SEAM),
+        pinned(&[("impl", 2), ("struct", 1), ("use", 3)]),
+        "direct_seam item keywords"
+    );
+    assert_eq!(trait_impls(SETTLEMENT), 0, "settlement trait impls");
+    assert_eq!(trait_impls(SEAM), 0, "direct_seam trait impls");
+}
+
+/// Rule (c): the declarations of the two types, their constructors and the
+/// seam's two signatures are pinned as full normalized token sequences.
+#[test]
+fn authority_declarations_are_pinned() {
+    for (text, head, end, expected) in [
+        (
+            SETTLEMENT,
+            &["struct", "CommitAuthorization"][..],
+            "}",
+            "struct CommitAuthorization { _private : ( ) , }",
+        ),
+        (
+            SETTLEMENT,
+            &["impl", "CommitAuthorization"][..],
+            "}",
+            "impl CommitAuthorization { fn mint ( ) - > Self { Self { _private : ( ) } } }",
+        ),
+        (
+            SEAM,
+            &["struct", "DirectSeamWitness"][..],
+            "}",
+            "pub ( crate ) struct DirectSeamWitness { _private : ( ) , }",
+        ),
+        (
+            SEAM,
+            &["impl", "DirectSeamWitness"][..],
+            "}",
+            "impl DirectSeamWitness { fn issue ( ) - > Self { Self { _private : ( ) } } }",
+        ),
+        (
+            SETTLEMENT,
+            &["fn", "commit_direct_seam_prepared_until_g6"][..],
+            "{",
+            "# [ cfg ( feature = \" \" ) ] pub ( crate ) fn commit_direct_seam_prepared_until_g6 ( _witness : crate : : trusted_runtime_host : : direct_seam : : DirectSeamWitness , prepared : & PreparedEchoOperationV1 , state : & mut WorldlineState , commit_global_tick : GlobalTick , ) - > Result < EchoOperationCommitMaterialV1 , EchoOperationCommitErrorV1 > {",
+        ),
+        (
+            SEAM,
+            &["fn", "commit_prepared_echo_operation_v1"][..],
+            "{",
+            "# [ doc ( hidden ) ] pub fn commit_prepared_echo_operation_v1 ( & mut self , prepared : Box < PreparedEchoOperationV1 > , ) - > Result < EchoOperationExecutionEvidenceV1 , TrustedRuntimeHostError > {",
+        ),
+    ] {
+        assert_eq!(declaration(text, head, end), expected, "{head:?}");
+    }
 }

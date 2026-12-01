@@ -2,13 +2,15 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 
 //! A host that commits a bounded read reopens it (flyingrobots/echo#1047),
-//! on the retained compiler-produced package. This module runs in CI's
-//! `host_test` lane of this target, because the seam it uses exists only
-//! under `host_test`.
+//! on the retained compiler-produced package, admitted through public
+//! admission under a durably recorded grant (flyingrobots/echo#1081,
+//! flyingrobots/echo#1135). It runs in CI's `host_test` lane of this target,
+//! because the recovery checks it calls exist only under `host_test`.
 
 use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
 use warp_core::{
     echo_operation_action_envelope_v1, make_head_id, make_node_id, make_type_id, make_warp_id,
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantV1,
     EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy, EngineBuilder, GraphStore,
@@ -85,7 +87,7 @@ fn bare_host(stored: &'static [u8]) -> (TrustedRuntimeHost, WriterHeadKey) {
             warp_core::AtomPayload::new(document(), bytes::Bytes::from_static(stored)),
         )),
     );
-    let worldline_id = WorldlineId::from_bytes(*blake3::hash(b"bounded-read-reopen").as_bytes());
+    let worldline_id = worldline();
     let head_key = WriterHeadKey {
         worldline_id,
         head_id: make_head_id("bounded-read-reopen-writer"),
@@ -148,13 +150,33 @@ fn install_package(owner: &mut TrustedRuntimeHost) {
     owner
         .install_admitted_echo_operation_package(admitted)
         .expect("the retained package installs");
-    owner.install_echo_operation_action_admission_policy_v1(
-        EchoOperationInvocationAdmissionPolicy::new(
-            profile_digest("echo.operation.authority.explicit-read-view/v1"),
-            [0x11; 32],
-            EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
-        ),
-    );
+    let grant = grant();
+    owner
+        .install_bounded_read_admission_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest("echo.operation.authority.explicit-read-view/v1"),
+                grant.identity(),
+                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            grant,
+        )
+        .expect("the policy and grant agree");
+}
+
+/// Grant A′ of ruling C009 Table 61: `["ReadAtoms"]` over the whole
+/// worldline of the writer head.
+fn grant() -> EchoBoundedReadGrantV1 {
+    EchoBoundedReadGrantV1::new(
+        vec![EchoBoundedReadCapabilityV1::ReadAtoms],
+        vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: worldline(),
+        }],
+    )
+    .expect("grant A′ is valid")
+}
+
+fn worldline() -> WorldlineId {
+    WorldlineId::from_bytes(*blake3::hash(b"bounded-read-reopen").as_bytes())
 }
 
 /// The ten-field bounded-read invocation on the host's current basis,
@@ -240,14 +262,17 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
         ),
         (text("operation_coordinate"), text(COORDINATE)),
         (text("application_input_bytes"), Value::Bytes(input)),
-        (text("authority_grant_identity"), bytes32([0x11; 32])),
+        (
+            text("authority_grant_identity"),
+            bytes32(grant().identity()),
+        ),
     ]))
     .expect("the invocation encodes")
 }
 
 /// A host that commits a bounded read reopens it (flyingrobots/echo#1047).
-/// The host-test seam admits the read as a durably admitted record; every
-/// other step is production: `tick_once` settles it through
+/// Public admission admits the read under the installed grant, which the
+/// host records durably; `tick_once` settles it through
 /// `settle_action_batch_v1` and its WAL writers record the Tick; the log
 /// scan (`recover_read_only`) and the writer's parent-state validation,
 /// which replays the Tick from the reconstructed parent, both accept it and
@@ -255,7 +280,6 @@ fn read_root_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey) -> 
 #[test]
 fn committed_read_reopens() {
     let (mut owner, head_key) = runtime_host();
-    owner.open_bounded_read_admission_for_test();
     let envelope = echo_operation_action_envelope_v1(
         IngressTarget::ExactHead { key: head_key },
         read_root_invocation(&owner, head_key),
@@ -330,7 +354,6 @@ fn committed_read_reopens_from_a_filesystem_wal() {
             ))
             .expect("the filesystem WAL opens");
         install_package(&mut owner);
-        owner.open_bounded_read_admission_for_test();
         let envelope = echo_operation_action_envelope_v1(
             IngressTarget::ExactHead { key: head_key },
             read_root_invocation(&owner, head_key),
@@ -391,4 +414,346 @@ fn committed_read_reopens_from_a_filesystem_wal() {
         format!("{refusal:?}"),
         "Wal(EchoOperationExecutionMismatch { detail: \"Action basis disagrees with reconstructed causal state\" })"
     );
+}
+
+/// Ruling C016 V8: recovery resolves the grant a read was admitted under
+/// from the log's grant records as of the attempt's position. The same
+/// committed read whose grant record is placed after its attempt record is
+/// refused at parent-state validation; in place, it is accepted.
+#[test]
+fn grant_recorded_after_the_attempt_is_refused() {
+    let (mut owner, head_key) = runtime_host();
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        read_root_invocation(&owner, head_key),
+    )
+    .expect("public invocation decoding accepts the read");
+    let submission_id = owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id;
+    owner.tick_once().expect("the pass runs");
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&submission_id),
+        Some(warp_core::EchoOperationActionOutcomeV1::Committed(_))
+    ));
+    let recovered = owner
+        .runtime_wal()
+        .expect("the in-memory WAL is open")
+        .recover_read_only()
+        .expect("the log scan accepts the committed read");
+    recovered
+        .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
+        .expect("the grant recorded before the attempt resolves");
+    let mut late = recovered;
+    late.place_bounded_read_grant_for_test(grant().identity(), submission_id);
+    assert_eq!(
+        format!(
+            "{:?}",
+            late.validate_echo_operation_parent_states_for_test(
+                owner.runtime(),
+                owner.provenance()
+            )
+        ),
+        "Err(EchoOperationExecutionMismatch { detail: \"committed Action preparation cannot be reconstructed\" })"
+    );
+}
+
+/// Grant B of this module: `["ReadAtoms"]` over the root alone, so its
+/// identity differs from [`grant`]'s.
+fn root_grant() -> EchoBoundedReadGrantV1 {
+    EchoBoundedReadGrantV1::new(
+        vec![EchoBoundedReadCapabilityV1::ReadAtoms],
+        vec![EchoBoundedReadAuthorizationV1::Nodes {
+            worldline_id: worldline(),
+            nodes: vec![root()],
+        }],
+    )
+    .expect("grant B is valid")
+}
+
+/// `invocation` naming `identity` as its `authority_grant_identity`.
+fn naming(invocation: &[u8], identity: [u8; 32]) -> Vec<u8> {
+    let Value::Map(mut fields) =
+        echo_edict_canonical::decode_canonical_cbor_v1(invocation).expect("canonical invocation")
+    else {
+        panic!("an invocation is a map");
+    };
+    for (key, value) in &mut fields {
+        if *key == text("authority_grant_identity") {
+            *value = bytes32(identity);
+        }
+    }
+    encode_canonical_cbor_v1(&Value::Map(fields)).expect("the invocation encodes")
+}
+
+fn submit(
+    owner: &mut TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    invocation: Vec<u8>,
+) -> [u8; 32] {
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head_key }, invocation)
+            .expect("public invocation decoding accepts the read");
+    owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id
+}
+
+/// A log holding a committed read under [`grant`], then a stale read
+/// admitted under [`root_grant`] on the parent the first read replaced: a
+/// `RefusedStale` member of an attempt record (ruling C016 Table 66 tag 5;
+/// N6-b: its unit makes no commit). Returns the host and the stale read's
+/// submission.
+fn stale_read_log() -> (TrustedRuntimeHost, [u8; 32]) {
+    let (mut owner, head_key) = runtime_host();
+    let old = read_root_invocation(&owner, head_key);
+    let first = submit(&mut owner, head_key, old.clone());
+    owner.tick_once().expect("the first pass runs");
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&first),
+        Some(warp_core::EchoOperationActionOutcomeV1::Committed(_))
+    ));
+    let b = root_grant();
+    owner
+        .install_bounded_read_admission_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest("echo.operation.authority.explicit-read-view/v1"),
+                b.identity(),
+                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            b.clone(),
+        )
+        .expect("the policy and grant agree");
+    let stale = submit(&mut owner, head_key, naming(&old, b.identity()));
+    owner.tick_once().expect("the second pass runs");
+    let Some(warp_core::EchoOperationActionOutcomeV1::BoundedRead(result)) =
+        owner.echo_operation_action_outcome_v1(&stale)
+    else {
+        panic!("the read on the replaced parent is stale");
+    };
+    assert!(matches!(
+        result.arm(),
+        warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
+    ));
+    assert!(matches!(
+        result.coordinate(),
+        Some(warp_core::EchoOperationActionCoordinateV1::Attempt(_))
+    ));
+    (owner, stale)
+}
+
+/// C016 V8 on the stale branch: a recorded stale read's grant digest
+/// resolves to a grant record that precedes its attempt record, failing
+/// closed. With its grant record absent, or placed after its attempt, the
+/// attempt-record check refuses it; in place, it and parent-state
+/// validation accept it.
+#[test]
+fn stale_read_without_a_prior_grant_is_refused() {
+    let (owner, stale) = stale_read_log();
+    let recovered = owner
+        .runtime_wal()
+        .expect("the in-memory WAL is open")
+        .recover_read_only()
+        .expect("the log scan accepts both reads");
+    recovered
+        .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
+        .expect("the committed read validates");
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("in place, the stale read's grant resolves");
+    let identity = root_grant().identity();
+
+    let mut missing = recovered.clone();
+    missing.remove_bounded_read_grant_for_test(identity);
+    assert!(missing.validate_action_attempts_for_test(&owner).is_err());
+
+    let mut late = recovered;
+    late.place_bounded_read_grant_for_test(identity, stale);
+    assert!(late.validate_action_attempts_for_test(&owner).is_err());
+}
+
+/// A fixed compare-and-set on the root's `document` atom (`hello` to
+/// `world`), under the read's authority profile, installed on `owner`.
+fn install_fixed_on_root(owner: &mut TrustedRuntimeHost) -> warp_core::InstalledEchoOperation {
+    let profile = profile_digest("echo.operation.authority.explicit-read-view/v1");
+    let budget = EchoOperationBudgetV1::new(16, 4_096, 4_096);
+    let package = warp_core::ExecutableOperationPackage::new(
+        "fixture.fixed.root@1.cas",
+        "echo.fixture.OperationObstruction/v1",
+        super::semantic_closure(),
+        warp_core::echo_operation_target_profile_identity_v1(),
+        profile,
+        budget,
+        warp_core::EchoOperationProgram::anchored_node_attachment_compare_and_set(
+            make_type_id("bounded-read-reopen-node"),
+            document(),
+            1_024,
+        ),
+    )
+    .to_canonical_bytes()
+    .expect("the fixed package encodes");
+    let admitted = owner
+        .admit_echo_operation_package(
+            &EchoOperationAdmissionPolicy::exact(
+                warp_core::echo_operation_package_id_v1(&package).as_hash(),
+                "fixture.fixed.root@1.cas",
+                profile,
+                budget,
+            ),
+            package,
+        )
+        .expect("the fixed package is admitted");
+    owner
+        .install_admitted_echo_operation_package(admitted)
+        .expect("the fixed package installs")
+}
+
+/// Review of #1211, P1: a full candidate window of reads that await a grant
+/// does not hold back an eligible Action behind it. 64 reads that name the
+/// policy's grant identity, with no grant installed, sort before one fixed
+/// compare-and-set on the same head. The window counts only admitted
+/// submissions, so the fixed operation commits within two passes; the reads
+/// stay pending without a code.
+#[test]
+fn reads_awaiting_a_grant_do_not_starve_a_fixed_operation() {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let identity = blake3::hash(b"policy-grant-without-a-grant").into();
+    owner.install_echo_operation_action_admission_policy_v1(
+        EchoOperationInvocationAdmissionPolicy::new(
+            profile_digest("echo.operation.authority.explicit-read-view/v1"),
+            identity,
+            EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+        ),
+    );
+    let basis = owner
+        .echo_operation_evaluation_basis_v1(
+            head_key,
+            warp_core::echo_operation_anchored_node_application_basis_v1(
+                root(),
+                document(),
+                b"hello",
+            ),
+        )
+        .expect("Echo resolves the fixed operation's basis");
+    let fixed_invocation =
+        warp_core::EchoOperationInvocation::anchored_node_attachment_compare_and_set(
+            fixed.package_id(),
+            fixed.operation_coordinate(),
+            basis,
+            identity,
+            EchoOperationBudgetV1::new(16, 4_096, 4_096),
+            root(),
+            warp_core::echo_operation_atom_value_digest_v1(document(), b"hello"),
+            b"world".to_vec(),
+        )
+        .to_canonical_bytes()
+        .expect("the fixed invocation encodes");
+    let fixed_envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        fixed_invocation.clone(),
+    )
+    .expect("the fixed Action encodes");
+    // Reads whose ingress sorts before the fixed operation's, so that under
+    // a window charged before eligibility they would fill it.
+    let template = naming(&read_root_invocation(&owner, head_key), identity);
+    let mut reads = Vec::new();
+    let mut units = 1_048_584_u64;
+    while reads.len() < 64 {
+        let Value::Map(mut fields) =
+            echo_edict_canonical::decode_canonical_cbor_v1(&template).expect("canonical")
+        else {
+            panic!("an invocation is a map");
+        };
+        for (key, value) in &mut fields {
+            if *key == text("semantic_budget") {
+                *value = Value::Map(vec![
+                    (text("units"), Value::Integer(units.into())),
+                    (text("tariff"), text("ambyte-tariff/2")),
+                ]);
+            }
+        }
+        units += 1;
+        let bytes = encode_canonical_cbor_v1(&Value::Map(fields)).expect("encodes");
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head_key },
+            bytes.clone(),
+        )
+        .expect("the read Action encodes");
+        if envelope.ingress_id() < fixed_envelope.ingress_id() {
+            reads.push(submit(&mut owner, head_key, bytes));
+        }
+    }
+    let fixed_submission = submit(&mut owner, head_key, fixed_invocation);
+    for _ in 0..2 {
+        owner.tick_once().expect("the pass runs");
+    }
+    assert!(
+        matches!(
+            owner.echo_operation_action_outcome_v1(&fixed_submission),
+            Some(warp_core::EchoOperationActionOutcomeV1::Committed(_))
+        ),
+        "the fixed operation commits within two passes"
+    );
+    assert!(reads.iter().all(|read| {
+        owner.echo_operation_action_outcome_v1(read).is_none()
+            && owner.echo_operation_action_awaits_bounded_read_grant_v1(read)
+    }));
+}
+
+/// Review of #1211, second round: a read cached as awaiting a grant under
+/// one policy is not skipped under a replacement policy. Under grantless
+/// policy 1 the read waits; after grantless policy 2 replaces it, the
+/// cached read and a fresh copy of it both get Step A's
+/// `AuthorityGrantMismatch` (C009), not a wait.
+#[test]
+fn cached_grant_wait_does_not_survive_a_policy_replacement() {
+    let (mut owner, head_key) = runtime_host();
+    let policy = |label: &[u8]| {
+        EchoOperationInvocationAdmissionPolicy::new(
+            profile_digest("echo.operation.authority.explicit-read-view/v1"),
+            blake3::hash(label).into(),
+            EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+        )
+    };
+    owner.install_echo_operation_action_admission_policy_v1(policy(b"grantless-policy-1"));
+    let read = naming(
+        &read_root_invocation(&owner, head_key),
+        blake3::hash(b"grantless-policy-1").into(),
+    );
+    let cached = submit(&mut owner, head_key, read.clone());
+    owner.tick_once().expect("the first pass runs");
+    assert!(owner.echo_operation_action_awaits_bounded_read_grant_v1(&cached));
+
+    owner.install_echo_operation_action_admission_policy_v1(policy(b"grantless-policy-2"));
+    let Value::Map(mut fields) =
+        echo_edict_canonical::decode_canonical_cbor_v1(&read).expect("canonical")
+    else {
+        panic!("an invocation is a map");
+    };
+    for (key, value) in &mut fields {
+        if *key == text("semantic_budget") {
+            *value = Value::Map(vec![
+                (text("units"), Value::Integer(1_048_585.into())),
+                (text("tariff"), text("ambyte-tariff/2")),
+            ]);
+        }
+    }
+    let fresh = submit(
+        &mut owner,
+        head_key,
+        encode_canonical_cbor_v1(&Value::Map(fields)).expect("encodes"),
+    );
+    owner.tick_once().expect("the second pass runs");
+    for submission in [cached, fresh] {
+        assert_eq!(
+            owner.echo_operation_action_admission_obstruction_v1(&submission),
+            Some(warp_core::EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch)
+        );
+        assert!(!owner.echo_operation_action_awaits_bounded_read_grant_v1(&submission));
+    }
 }

@@ -908,6 +908,11 @@ fn a_prepared_operation_cannot_commit_after_its_parent_basis_changes() {
             EchoOperationPreparationV1::Obstructed(obstruction) => {
                 panic!("lawful invocation obstructed: {obstruction:?}")
             }
+            other @ (EchoOperationPreparationV1::Void
+            | EchoOperationPreparationV1::Violated(_)
+            | EchoOperationPreparationV1::BoundedRead(_)) => {
+                panic!("a lawful fixed operation prepares: {other:?}")
+            }
         }
     };
 
@@ -2333,6 +2338,11 @@ fn create_from_absence_cannot_commit_after_its_parent_basis_changes() {
             EchoOperationPreparationV1::Prepared(prepared) => prepared,
             EchoOperationPreparationV1::Obstructed(obstruction) => {
                 panic!("lawful create-from-absence invocation obstructed: {obstruction:?}")
+            }
+            other @ (EchoOperationPreparationV1::Void
+            | EchoOperationPreparationV1::Violated(_)
+            | EchoOperationPreparationV1::BoundedRead(_)) => {
+                panic!("a lawful fixed operation prepares: {other:?}")
             }
         }
     };
@@ -7772,8 +7782,11 @@ fn current_invocation_admits_effect_grants_without_an_invented_anchor() {
             obstruction.kind(),
             EchoOperationObstructionKindV1::OperationUnavailable
         ),
-        EchoOperationPreparationV1::Prepared(_) => {
-            panic!("grant admission must not manufacture an effect execution")
+        other @ (EchoOperationPreparationV1::Prepared(_)
+        | EchoOperationPreparationV1::Void
+        | EchoOperationPreparationV1::Violated(_)
+        | EchoOperationPreparationV1::BoundedRead(_)) => {
+            panic!("grant admission must not manufacture an effect execution: {other:?}")
         }
     }
     assert_eq!(
@@ -9123,3 +9136,6 @@ mod standalone_bound {
 #[cfg(feature = "host_test")]
 #[path = "executable_operation_pipeline/bounded_read_reopen.rs"]
 mod bounded_read_reopen;
+
+#[path = "executable_operation_pipeline/bounded_read_observation.rs"]
+mod bounded_read_observation;

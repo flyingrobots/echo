@@ -72,6 +72,7 @@ fn prepare_counting(
         invocation.evaluation_basis,
         state,
         authority.clone(),
+        None,
     )
     .expect("fixture invocation admits");
     let mut counting = CountingProductionCall {
@@ -170,6 +171,7 @@ fn admit(
         invocation.evaluation_basis,
         state,
         EchoOperationEvaluationAuthorityV1::new(),
+        None,
     )
     .expect("fixture invocation admits")
 }
@@ -490,6 +492,7 @@ fn projected_result_over_its_bound_is_language_class() {
         basis,
         &state,
         EchoOperationEvaluationAuthorityV1::new(),
+        None,
     )
     .expect("bounded invocation admits before evaluation");
     assert_eq!(

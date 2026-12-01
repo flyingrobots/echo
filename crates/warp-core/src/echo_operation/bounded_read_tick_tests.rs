@@ -125,8 +125,11 @@ fn settle(
         state_root_before,
         GlobalTick::from_raw(global_tick),
         crate::POLICY_ID_NO_POLICY_V0,
+        true,
     )
     .expect("the batch settles")
+    .into_commit()
+    .expect("a candidate commits")
 }
 
 fn committed(outcome: &EchoOperationActionOutcomeV1) -> &EchoOperationReceiptV1 {
@@ -292,7 +295,12 @@ fn prepare_counting(
 
 /// C014 K3 step 2 and C003 witness 4: after a read commits, an exact-basis
 /// read naming the old parent is refused stale without reaching its
-/// evaluator, so it has no observation and no charge.
+/// evaluator, so it has no observation and no charge. W9's "a stale basis is
+/// refused before keys or capacity": the refusal precedes the key function
+/// (coverage of the recorded reads, computed only in `dispose` from an
+/// evaluation, so `calls == 0` shows it never ran) and settlement capacity
+/// (the obstruction carries no decision coordinate, so the batch authority
+/// has assigned it no member slot or reservation).
 #[test]
 fn stale_candidate_does_not_reach_evaluation() {
     let installed = installed();
@@ -309,16 +317,20 @@ fn stale_candidate_does_not_reach_evaluation() {
     let current = basis_after(&state, &material.snapshot, 1);
     let (preparation, calls) = prepare_counting(&installed, &stale, &state, current);
     assert_eq!(calls, 0, "a stale read never reaches its evaluator");
+    // Ruling C016 Table 66 tag 5: a stale refusal, before evaluation, with
+    // no coordinate: the batch authority has assigned it no member slot.
     match preparation {
-        EchoOperationPreparationV1::Obstructed(obstruction) => {
+        EchoOperationPreparationV1::BoundedRead(prepared) => {
             assert_eq!(
-                obstruction.kind,
-                EchoOperationObstructionKindV1::BasisChanged
+                *prepared.arm(),
+                EchoOperationBoundedReadArmV1::RefusedStale {
+                    invocation_id: stale.invocation_id,
+                    evaluation_basis_id: origin.identity(),
+                }
             );
+            assert!(prepared.observation().is_none());
         }
-        EchoOperationPreparationV1::Prepared(prepared) => {
-            panic!("a stale read must not prepare: {prepared:?}")
-        }
+        other => panic!("a stale read is refused stale (tag 5), got {other:?}"),
     }
 }
 
@@ -399,11 +411,38 @@ fn aperture_miss_stops_before_the_read() {
         ) => assert_eq!(address, first),
         other => panic!("expected the aperture stop, got {other:?}"),
     }
-    let EchoOperationPreparationV1::Obstructed(_) =
+    // Ruling C016 Table 66 tag 8: the stop, with its input and aperture
+    // digests and the address the read was about to take.
+    let EchoOperationPreparationV1::BoundedRead(prepared) =
         prepare(&installed, &read, &state, basis(&state))
     else {
         panic!("an aperture stop must not prepare a commit");
     };
+    let EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+        invocation_id,
+        input_digest,
+        aperture_digest,
+        address,
+        ..
+    } = prepared.arm()
+    else {
+        panic!("the aperture stop is tag 8: {:?}", prepared.arm());
+    };
+    assert_eq!(*invocation_id, read.invocation_id);
+    assert_eq!(*address, first);
+    assert_eq!(
+        *input_digest,
+        action_record::operation_input_digest(
+            read.invocation
+                .application_input_bytes()
+                .unwrap_or_default()
+        )
+    );
+    assert_eq!(*aperture_digest, action_record::aperture_digest(&[second]));
+    assert!(
+        prepared.observation().is_none(),
+        "an aperture stop has no observation"
+    );
 }
 
 fn recorded(address: NodeKey) -> bounded_read_evaluator::RecordedRead {
@@ -444,29 +483,118 @@ fn coverage_is_by_declared_warp_and_node() {
     assert!(!bounded_read_commit::covers(&[], &recorded(declared)));
 }
 
-/// The public frontier test's refusal is the bounded-read admission guard,
-/// not the anchorless-Action fallback, which refuses with the same kind.
-/// The detail is the discriminator; the public host keeps only the kind.
+/// Records how often preparation called the production evaluator and the
+/// bounded-read violation it last reported, if any.
+#[derive(Default)]
+struct CapturingCall {
+    calls: usize,
+    violation: Option<bounded_read_evaluator::BoundedReadViolation>,
+}
+
+impl admitted_evaluator::EvaluationCall for CapturingCall {
+    fn call(
+        &mut self,
+        evaluator: &dyn admitted_evaluator::AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        let verdict = admitted_evaluator::ProductionCall.call(evaluator, admitted, parent);
+        self.calls += 1;
+        self.violation = match &verdict {
+            Ok(admitted_evaluator::EvaluationVerdict::Violated(
+                admitted_evaluator::InvariantDiagnostic::BoundedRead(violation),
+            )) => Some(violation.clone()),
+            _ => None,
+        };
+        verdict
+    }
+}
+
+/// C009 "Evaluation" and Table 61 row B, at production preparation (C014 K3
+/// step 4): a fresh read admitted under a grant whose `capabilities` is `[]`
+/// reaches the production evaluator, which reports
+/// `CapabilityNotGranted(ReadAtoms)`; preparation classifies it as a
+/// violation and prepares no commit. Its settlement, the O10 abort with
+/// `RefusedViolation`, is flyingrobots/echo#1087.
 #[test]
-fn action_admission_frontier_is_the_bounded_read_refusal() {
+fn read_without_capability_is_a_violation_at_preparation() {
     let installed = installed();
     let state = state(atom(document(), b"hello"), None);
-    let read = hello_read(&installed, &state, basis(&state));
-    let error = admit_action_invocation_v1(
+    let read = hello_read(&installed, &state, basis(&state))
+        .holding(bounded_read_evaluator::tests::grant_b());
+    let mut call = CapturingCall::default();
+    let preparation = prepare_operation_through_v1(
         Some(&installed),
+        read.clone(),
+        basis(&state),
+        &state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &read.evaluation_authority,
+        false,
+        &mut call,
+    );
+    let capability_violation = bounded_read_evaluator::BoundedReadViolation::CapabilityNotGranted {
+        capability: bounded_read::ReadCapability::ReadAtoms,
+    };
+    assert_eq!(call.calls, 1, "the fresh read reaches its evaluator");
+    assert_eq!(
+        call.violation,
+        Some(capability_violation.clone()),
+        "the production evaluator reports CapabilityNotGranted(ReadAtoms)"
+    );
+    if let EchoOperationPreparationV1::Prepared(prepared) = preparation {
+        panic!("a read without the capability must not prepare a commit: {prepared:?}");
+    }
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Violated(violation) => {
+            assert_eq!(violation, capability_violation);
+        }
+        other => panic!("expected a violation, got {other:?}"),
+    }
+}
+
+/// Admits `read`'s recorded bytes through the Action route's one admission
+/// function, under the grant its context was built with, on the writer
+/// head's worldline.
+fn admit_read(
+    installed: &InstalledEchoOperation,
+    read: &AdmittedEchoOperationInvocation,
+) -> Result<EchoOperationActionAdmissionV1, EchoOperationInvocationAdmissionError> {
+    admit_action_invocation_v1(
+        Some(installed),
         read.admission_policy,
         &read.canonical_invocation_bytes,
         EchoOperationEvaluationAuthorityV1::new(),
+        Some(BoundedReadAdmissionAuthorityV1 {
+            grant: read.bounded_read_grant(),
+            worldline: read.evaluation_basis().writer_head().worldline_id,
+        }),
     )
-    .expect_err("admission refuses the kind");
+}
+
+/// flyingrobots/echo#1081: the Action route admits the retained read, and
+/// its evidence is the record the test context builds: the same admission
+/// id, the grant's canonical bytes and the grant digest (C009 "Admission";
+/// C016 Table 65).
+#[test]
+fn action_admission_admits_the_bounded_read() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    // The frozen application basis is the authored selection (C016 N10).
+    let on = basis_with_value(&installed, &state, key(&state, "first").local_id.0);
+    let read = hello_read(&installed, &state, on);
+    let Ok(EchoOperationActionAdmissionV1::Admitted(admitted)) = admit_read(&installed, &read)
+    else {
+        panic!("the read is admitted");
+    };
+    assert_eq!(admitted.admission_id(), read.admission_id());
+    let grant = read.bounded_read_grant().expect("a grant").clone();
     assert_eq!(
-        error.kind(),
-        EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable
+        admitted.bounded_read_grant_bytes(),
+        Some(grant.to_canonical_bytes())
     );
-    assert_eq!(
-        error.detail,
-        "bounded-read invocation admission is not implemented"
-    );
+    assert_eq!(admitted.bounded_read_grant_digest(), Some(grant.identity()));
 }
 
 /// C006, with the evidence WAL recovery inspects: the shared derivation
@@ -584,7 +712,7 @@ fn committed_read_consumes_within_its_delegation() {
 }
 
 /// The disposition of the read of `first` under the delegation
-/// (`steps`, `read_bytes`), and whether preparation refuses to commit it.
+/// (`steps`, `read_bytes`), and whether preparation carries it as void.
 fn delegated_read(
     steps: u64,
     read_bytes: u64,
@@ -599,11 +727,14 @@ fn delegated_read(
         vec![first],
     );
     read.invocation.delegated_budget = EchoOperationBudgetV1::new(steps, read_bytes, 0);
-    let refused = matches!(
-        prepare(&installed, &read, &state, basis(&state)),
-        EchoOperationPreparationV1::Obstructed(_)
-    );
-    (disposition(&installed, &read, &state), refused)
+    // C014 K3 steps 4 and 6: a void attempt is carried forward unsettled,
+    // with no observation and no record; it is not the interim refusal.
+    let void = match prepare(&installed, &read, &state, basis(&state)) {
+        EchoOperationPreparationV1::Void => true,
+        EchoOperationPreparationV1::Prepared(_) => false,
+        other => panic!("a delegated read prepares or is void, got {other:?}"),
+    };
+    (disposition(&installed, &read, &state), void)
 }
 
 /// The retained read of `hello` takes 67 steps and delivers 5 bytes
@@ -611,19 +742,19 @@ fn delegated_read(
 /// delegation completes it.
 #[test]
 fn exact_delegation_completes_the_read() {
-    let (disposition, refused) = delegated_read(67, 5);
+    let (disposition, void) = delegated_read(67, 5);
     assert!(matches!(
         disposition,
         bounded_read_commit::BoundedReadDisposition::Commit { .. }
     ));
-    assert!(!refused);
+    assert!(!void);
 }
 
 /// Under-delegated steps, ample bytes: a void attempt at the step limit
 /// (C005 Table 27 row 3; C007 M7), not committed.
 #[test]
 fn under_delegated_steps_are_void() {
-    let (disposition, refused) = delegated_read(66, M);
+    let (disposition, void) = delegated_read(66, M);
     assert!(
         matches!(
             disposition,
@@ -633,14 +764,14 @@ fn under_delegated_steps_are_void() {
         ),
         "{disposition:?}"
     );
-    assert!(refused);
+    assert!(void);
 }
 
 /// Ample steps, under-delegated read bytes: a void attempt at the read-byte
 /// limit, not committed.
 #[test]
 fn under_delegated_read_bytes_are_void() {
-    let (disposition, refused) = delegated_read(67, 4);
+    let (disposition, void) = delegated_read(67, 4);
     assert!(
         matches!(
             disposition,
@@ -650,7 +781,7 @@ fn under_delegated_read_bytes_are_void() {
         ),
         "{disposition:?}"
     );
-    assert!(refused);
+    assert!(void);
 }
 
 /// WAL log validation's scope predicate, on the entry live settlement
@@ -693,44 +824,20 @@ fn log_scope_predicate_attests_the_invocation_not_the_root() {
 
 const HOST_SOURCE: &str = include_str!("../trusted_runtime_host.rs");
 
-/// The bounded-read admission seam exists only in test and `host_test`
-/// builds: its setter, its flag and the one place that reads the flag each
-/// sit under `cfg(any(test, feature = "host_test"))`, and the build without
-/// the feature names `PublicRoute` alone. A build without the feature keeps
-/// the public refusal, witnessed by the public frontier test, which CI runs
-/// with `trusted_runtime` and without `host_test`.
+/// Public admission admits the bounded-read kind (flyingrobots/echo#1081),
+/// so no build carries a seam that admits a read another way: the host has
+/// one admission call for every Action, and recovery re-admits through the
+/// same function with the durably recorded grant.
 #[test]
-fn bounded_read_admission_seam_exists_only_under_host_test() {
-    const GATE: &str = "#[cfg(any(test, feature = \"host_test\"))]";
-    for item in [
-        "pub fn open_bounded_read_admission_for_test(",
-        "bounded_read_admission_open_for_test: bool,",
-        "let admission_use = if self.bounded_read_admission_open_for_test {",
+fn bounded_read_admission_has_no_seam() {
+    for seam in [
+        "open_bounded_read_admission_for_test",
+        "bounded_read_admission_open_for_test",
+        "ActionAdmissionUse",
+        "admit_action_invocation_for_v1",
     ] {
-        let at = HOST_SOURCE
-            .find(item)
-            .unwrap_or_else(|| panic!("{item} exists"));
-        let before = HOST_SOURCE[..at].trim_end();
-        let gate = before
-            .rfind(GATE)
-            .unwrap_or_else(|| panic!("{item} is gated"));
-        // Only doc comments may sit between the gate and the item.
-        assert!(
-            before[gate + GATE.len()..]
-                .lines()
-                .all(|line| line.trim().is_empty() || line.trim().starts_with("///")),
-            "{item} must directly follow its gate"
-        );
+        assert!(!HOST_SOURCE.contains(seam), "{seam} must not exist");
     }
-    assert_eq!(
-        HOST_SOURCE
-            .matches("bounded_read_admission_open_for_test")
-            .count(),
-        5
-    );
-    assert!(HOST_SOURCE.contains(
-        "#[cfg(not(any(test, feature = \"host_test\")))]\n            let admission_use = crate::echo_operation::ActionAdmissionUse::PublicRoute;"
-    ));
 }
 
 /// The fixture's basis carrying the application basis `value` under the
@@ -796,14 +903,8 @@ fn changed_projected_field_is_refused_stale() {
         input(second, document(), b"hello"),
         vec![second],
     );
-    let error = admit_action_invocation_for_v1(
-        ActionAdmissionUse::DurableRecord,
-        Some(&installed),
-        read.admission_policy,
-        &read.canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-    )
-    .expect_err("the selected basis differs from the frozen one");
+    let error =
+        admit_read(&installed, &read).expect_err("the selected basis differs from the frozen one");
     assert_eq!(
         error.kind(),
         EchoOperationInvocationAdmissionErrorKind::BasisMismatch
@@ -846,14 +947,7 @@ fn short_projected_field_is_a_malformed_record() {
     // The decoder accepts the record.
     EchoOperationInvocation::from_canonical_bytes(&read.canonical_invocation_bytes)
         .expect("the invocation decoder does not check the input's type");
-    let error = admit_action_invocation_for_v1(
-        ActionAdmissionUse::DurableRecord,
-        Some(&installed),
-        read.admission_policy,
-        &read.canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-    )
-    .expect_err("a 31-byte node id selects no basis");
+    let error = admit_read(&installed, &read).expect_err("a 31-byte node id selects no basis");
     // Ruling C016: malformed application input, the kind admission gives it
     // today, and not `BasisMismatch`.
     assert_eq!(
@@ -896,7 +990,10 @@ fn installed_with_steps(steps: u64) -> InstalledEchoOperation {
 }
 
 /// Ruling C016: a selection interrupted by an operational limit is void,
-/// never a refusal, at admission and in recovery.
+/// never a refusal, in recovery. At admission the operational check of
+/// static admission runs first (N10 "Checks before the recorded one"): a
+/// host ceiling of one step is below `R`'s 67 steps, so admission refuses
+/// it as `StepsShortfall` (N7 code 2) before the selection could start.
 #[test]
 fn interrupted_basis_selection_is_void() {
     let installed = installed_with_steps(1);
@@ -909,15 +1006,13 @@ fn interrupted_basis_selection_is_void() {
         input(first, document(), b"hello"),
         vec![first],
     );
-    let error = admit_action_invocation_for_v1(
-        ActionAdmissionUse::DurableRecord,
-        Some(&installed),
-        read.admission_policy,
-        &read.canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-    )
-    .expect_err("one step cannot select the basis");
-    assert!(error.is_void(), "{error:?}");
+    let error = admit_read(&installed, &read).expect_err("one step is below R");
+    assert_eq!(
+        error.kind(),
+        EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded {
+            reason: EchoOperationOperationalRequirementReasonV1::StepsShortfall,
+        }
+    );
     let recovered = action_application_basis_matches_state_v1(
         &installed,
         &read.canonical_invocation_bytes,
@@ -945,14 +1040,8 @@ fn unequal_selection_is_basis_mismatch() {
         input(first, document(), b"hello"),
         vec![first],
     );
-    let error = admit_action_invocation_for_v1(
-        ActionAdmissionUse::DurableRecord,
-        Some(&installed),
-        read.admission_policy,
-        &read.canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-    )
-    .expect_err("the selection differs from the frozen basis");
+    let error =
+        admit_read(&installed, &read).expect_err("the selection differs from the frozen basis");
     assert_eq!(
         error.kind(),
         EchoOperationInvocationAdmissionErrorKind::BasisMismatch
@@ -967,4 +1056,133 @@ fn unequal_selection_is_basis_mismatch() {
         .ok(),
         Some(false)
     );
+}
+
+/// An under-delegated read of the retained fixture on `state`: void at step 4.
+fn void_read(
+    installed: &InstalledEchoOperation,
+    state: &WorldlineState,
+) -> AdmittedEchoOperationInvocation {
+    let mut read = hello_read(installed, state, basis(state));
+    read.invocation.delegated_budget = EchoOperationBudgetV1::new(1, 1, 0);
+    read
+}
+
+/// C014 K3 step 6 and C003 Table 22: a void candidate beside a committing
+/// peer is carried forward unsettled. Settlement decides only the peer, which
+/// commits; the void candidate has no outcome and no receipt entry, so its
+/// intent stays pending.
+#[test]
+fn void_candidate_beside_a_committing_peer_stays_pending() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let void = void_read(&installed, &state);
+    let read = hello_read(&installed, &state, on);
+    let batch = vec![
+        candidate(0, &state, &void, prepare(&installed, &void, &state, on)),
+        candidate(1, &state, &read, prepare(&installed, &read, &state, on)),
+    ];
+    let (settled, carried) = settlement::carry_void_forward_v1(batch);
+    assert_eq!(carried, vec![[110; 32]], "the void attempt is carried");
+    assert_eq!(settled.len(), 1);
+    let material = settle(&mut state, settled, 1);
+    assert_eq!(material.outcomes.len(), 1);
+    assert_eq!(
+        material.outcomes[0].0, [101; 32],
+        "only the peer is decided"
+    );
+    committed(&material.outcomes[0].1);
+    assert_eq!(material.tick_receipt.entries().len(), 1);
+}
+
+/// C003 Table 22, "Void only": a unit whose only candidate is void has
+/// nothing to settle, so the scheduler makes no commit (no patch; neither the
+/// parent nor the frontier position advances). Settlement refuses a void
+/// candidate outright, so one can never reach a commit.
+#[test]
+fn void_only_unit_settles_nothing() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let void = void_read(&installed, &state);
+    let preparation = prepare(&installed, &void, &state, on);
+    let (settled, carried) =
+        settlement::carry_void_forward_v1(vec![candidate(0, &state, &void, preparation.clone())]);
+    assert!(settled.is_empty(), "nothing is settled");
+    assert_eq!(carried, vec![[110; 32]]);
+
+    let writer_head = head(&state);
+    let state_root_before = state.state_root();
+    let refused = settlement::settle_action_batch_v1(
+        vec![candidate(0, &state, &void, preparation)],
+        writer_head,
+        &mut state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+        true,
+    );
+    assert!(matches!(
+        refused,
+        Err(EchoOperationCommitErrorV1::VoidCandidateSettled)
+    ));
+    assert_eq!(state.state_root(), state_root_before);
+}
+
+/// V4's rejection vector (ruling C016 Table 70): a recorded stale refusal
+/// whose claimed basis holds at its deciding parent is refused; one whose
+/// basis differs only in the frontier tick, or only in the state root, is
+/// valid (C016 "Required outcomes").
+#[test]
+fn stale_refusal_predicate_compares_the_whole_basis() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let claimed = basis(&state);
+    let read = hello_read(&installed, &state, claimed);
+    let recorded = EchoOperationBoundedReadArmV1::RefusedStale {
+        invocation_id: read.invocation_id,
+        evaluation_basis_id: claimed.identity(),
+    };
+    let grants = BTreeMap::new();
+    let check = |deciding: EchoOperationEvaluationBasisV1| {
+        action_record::validate_bounded_read_arm(
+            &recorded,
+            &installed,
+            &read.canonical_invocation_bytes,
+            deciding,
+            &state,
+            crate::POLICY_ID_NO_POLICY_V0,
+            RecordedBoundedReadGrantsV1 {
+                grants: &grants,
+                attempt_position: 0,
+                worldline: claimed.writer_head().worldline_id,
+            },
+        )
+    };
+    assert_eq!(
+        check(claimed),
+        Err(action_record::RecordError(
+            "V4: a stale refusal's basis holds at its parent"
+        ))
+    );
+    let later_tick = EchoOperationEvaluationBasisV1::new(
+        claimed.writer_head(),
+        WorldlineTick::from_raw(claimed.worldline_tick().as_u64() + 1),
+        claimed.commit_global_tick(),
+        claimed.state_root(),
+        claimed.commit_id(),
+        claimed.application_basis(),
+    );
+    assert_eq!(check(later_tick), Ok(None));
+    let other_root = EchoOperationEvaluationBasisV1::new(
+        claimed.writer_head(),
+        claimed.worldline_tick(),
+        claimed.commit_global_tick(),
+        [0x5a; 32],
+        claimed.commit_id(),
+        claimed.application_basis(),
+    );
+    assert_eq!(check(other_root), Ok(None));
 }

@@ -18,8 +18,9 @@
 
 use super::super::*;
 use super::{
-    AdmittedEvaluator, CreateIfAbsentEvaluator, EvaluationVerdict, FixedOperationCause,
-    FrozenParent, InvariantDiagnostic, ProjectionCause,
+    AdmittedEvaluator, CompletedEvaluation, CreateIfAbsentEvaluator, EvaluationVerdict,
+    FixedOperationCause, FrozenParent, InvariantDiagnostic, LegacyEvaluation, ProgramResult,
+    ProjectionCause,
 };
 
 fn digest(byte: u8) -> Hash {
@@ -216,7 +217,8 @@ fn deep_projection(
     (installed, state, admitted)
 }
 
-/// The cause and verdict for an input field `depth` arrays deep.
+/// The invariant cause for an input field `depth` arrays deep, or `None`
+/// when the evaluation prepares a consequence. Any other verdict fails.
 fn deep_cause(depth: usize) -> Option<FixedOperationCause> {
     let (installed, state, admitted) = deep_projection(depth);
     let EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent {
@@ -241,7 +243,12 @@ fn deep_cause(depth: usize) -> Option<FixedOperationCause> {
     .evaluate(&admitted, &parent)
     {
         Ok(EvaluationVerdict::Violated(InvariantDiagnostic { cause })) => Some(cause),
-        Ok(EvaluationVerdict::Complete(_)) => None,
+        Ok(EvaluationVerdict::Complete(CompletedEvaluation {
+            result: ProgramResult::Legacy(LegacyEvaluation::Prepared(_)),
+        })) => None,
+        Ok(EvaluationVerdict::Complete(CompletedEvaluation {
+            result: ProgramResult::Legacy(LegacyEvaluation::Refused(cause)),
+        })) => panic!("the projection must prepare or violate, not refuse with {cause:?}"),
         Ok(EvaluationVerdict::Obstructed(_)) => panic!("no host obstruction is expected"),
         Err(fault) => match fault {},
     }

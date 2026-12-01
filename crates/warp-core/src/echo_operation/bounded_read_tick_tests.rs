@@ -325,9 +325,7 @@ fn stale_candidate_does_not_reach_evaluation() {
                 "refused before settlement capacity: no member slot or reservation"
             );
         }
-        EchoOperationPreparationV1::Prepared(prepared) => {
-            panic!("a stale read must not prepare: {prepared:?}")
-        }
+        other => panic!("a stale read is refused BasisChanged, got {other:?}"),
     }
 }
 
@@ -682,7 +680,7 @@ fn committed_read_consumes_within_its_delegation() {
 }
 
 /// The disposition of the read of `first` under the delegation
-/// (`steps`, `read_bytes`), and whether preparation refuses to commit it.
+/// (`steps`, `read_bytes`), and whether preparation carries it as void.
 fn delegated_read(
     steps: u64,
     read_bytes: u64,
@@ -697,11 +695,14 @@ fn delegated_read(
         vec![first],
     );
     read.invocation.delegated_budget = EchoOperationBudgetV1::new(steps, read_bytes, 0);
-    let refused = matches!(
-        prepare(&installed, &read, &state, basis(&state)),
-        EchoOperationPreparationV1::Obstructed(_)
-    );
-    (disposition(&installed, &read, &state), refused)
+    // C014 K3 steps 4 and 6: a void attempt is carried forward unsettled,
+    // with no observation and no record; it is not the interim refusal.
+    let void = match prepare(&installed, &read, &state, basis(&state)) {
+        EchoOperationPreparationV1::Void => true,
+        EchoOperationPreparationV1::Prepared(_) => false,
+        other => panic!("a delegated read prepares or is void, got {other:?}"),
+    };
+    (disposition(&installed, &read, &state), void)
 }
 
 /// The retained read of `hello` takes 67 steps and delivers 5 bytes
@@ -709,19 +710,19 @@ fn delegated_read(
 /// delegation completes it.
 #[test]
 fn exact_delegation_completes_the_read() {
-    let (disposition, refused) = delegated_read(67, 5);
+    let (disposition, void) = delegated_read(67, 5);
     assert!(matches!(
         disposition,
         bounded_read_commit::BoundedReadDisposition::Commit { .. }
     ));
-    assert!(!refused);
+    assert!(!void);
 }
 
 /// Under-delegated steps, ample bytes: a void attempt at the step limit
 /// (C005 Table 27 row 3; C007 M7), not committed.
 #[test]
 fn under_delegated_steps_are_void() {
-    let (disposition, refused) = delegated_read(66, M);
+    let (disposition, void) = delegated_read(66, M);
     assert!(
         matches!(
             disposition,
@@ -731,14 +732,14 @@ fn under_delegated_steps_are_void() {
         ),
         "{disposition:?}"
     );
-    assert!(refused);
+    assert!(void);
 }
 
 /// Ample steps, under-delegated read bytes: a void attempt at the read-byte
 /// limit, not committed.
 #[test]
 fn under_delegated_read_bytes_are_void() {
-    let (disposition, refused) = delegated_read(67, 4);
+    let (disposition, void) = delegated_read(67, 4);
     assert!(
         matches!(
             disposition,
@@ -748,7 +749,7 @@ fn under_delegated_read_bytes_are_void() {
         ),
         "{disposition:?}"
     );
-    assert!(refused);
+    assert!(void);
 }
 
 /// WAL log validation's scope predicate, on the entry live settlement
@@ -1023,4 +1024,76 @@ fn unequal_selection_is_basis_mismatch() {
         .ok(),
         Some(false)
     );
+}
+
+/// An under-delegated read of the retained fixture on `state`: void at step 4.
+fn void_read(
+    installed: &InstalledEchoOperation,
+    state: &WorldlineState,
+) -> AdmittedEchoOperationInvocation {
+    let mut read = hello_read(installed, state, basis(state));
+    read.invocation.delegated_budget = EchoOperationBudgetV1::new(1, 1, 0);
+    read
+}
+
+/// C014 K3 step 6 and C003 Table 22: a void candidate beside a committing
+/// peer is carried forward unsettled. Settlement decides only the peer, which
+/// commits; the void candidate has no outcome and no receipt entry, so its
+/// intent stays pending.
+#[test]
+fn void_candidate_beside_a_committing_peer_stays_pending() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let void = void_read(&installed, &state);
+    let read = hello_read(&installed, &state, on);
+    let batch = vec![
+        candidate(0, &state, &void, prepare(&installed, &void, &state, on)),
+        candidate(1, &state, &read, prepare(&installed, &read, &state, on)),
+    ];
+    let (settled, carried) = settlement::carry_void_forward_v1(batch);
+    assert_eq!(carried, vec![[110; 32]], "the void attempt is carried");
+    assert_eq!(settled.len(), 1);
+    let material = settle(&mut state, settled, 1);
+    assert_eq!(material.outcomes.len(), 1);
+    assert_eq!(
+        material.outcomes[0].0, [101; 32],
+        "only the peer is decided"
+    );
+    committed(&material.outcomes[0].1);
+    assert_eq!(material.tick_receipt.entries().len(), 1);
+}
+
+/// C003 Table 22, "Void only": a unit whose only candidate is void has
+/// nothing to settle, so the scheduler makes no commit (no patch; neither the
+/// parent nor the frontier position advances). Settlement refuses a void
+/// candidate outright, so one can never reach a commit.
+#[test]
+fn void_only_unit_settles_nothing() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let void = void_read(&installed, &state);
+    let preparation = prepare(&installed, &void, &state, on);
+    let (settled, carried) =
+        settlement::carry_void_forward_v1(vec![candidate(0, &state, &void, preparation.clone())]);
+    assert!(settled.is_empty(), "nothing is settled");
+    assert_eq!(carried, vec![[110; 32]]);
+
+    let writer_head = head(&state);
+    let state_root_before = state.state_root();
+    let refused = settlement::settle_action_batch_v1(
+        vec![candidate(0, &state, &void, preparation)],
+        writer_head,
+        &mut state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+    );
+    assert!(matches!(
+        refused,
+        Err(EchoOperationCommitErrorV1::VoidCandidateSettled)
+    ));
+    assert_eq!(state.state_root(), state_root_before);
 }

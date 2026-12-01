@@ -5591,7 +5591,8 @@ fn validate_recovered_echo_operation_parent_states(
                                 EchoOperationPreparationV1::Prepared(prepared) => {
                                     Some(prepared.clone())
                                 }
-                                EchoOperationPreparationV1::Obstructed(_) => None,
+                                EchoOperationPreparationV1::Obstructed(_)
+                                | EchoOperationPreparationV1::Void => None,
                             };
                             reconstructed_evaluations.insert(*submission_id, evaluation);
                             prepared

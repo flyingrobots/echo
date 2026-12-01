@@ -57,6 +57,7 @@
   provider publication is refreshed; the lowerer and verifier components
   link `echo-edict-semantic-bound` and are promoted from the det-gates G4
   candidates.
+- A void bounded-read attempt (an operational limit, such as an under-delegated budget) is prepared as `EchoOperationPreparationV1::Void` instead of the interim `OperationUnavailable` refusal (#1065; ruling C014 K3 steps 4 and 6; C003 Table 22). The scheduler carries it forward unsettled and returns it to its head's inbox, so it stays pending with no outcome and no record. A head whose admitted Actions are all void makes no commit: no patch, and neither the parent nor the frontier tick advances. A void candidate beside a committing peer is neither committed ingress nor correlated with that commit. Settlement refuses a void candidate (`VoidCandidateSettled`). `Failed`, `RefusedOutsideKeys` and the aperture stop still settle as the interim refusal: their non-commit record changes persisted encodings and awaits a ruling.
 
 - Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
 - Echo encodes a bounded read's Ambyte observation (#1054):

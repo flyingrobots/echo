@@ -5672,7 +5672,7 @@ pub(crate) fn reconstruct_action_preparation_v1(
         recorded,
     )? {
         EchoOperationPreparationV1::Prepared(prepared) => Some(prepared),
-        EchoOperationPreparationV1::Obstructed(_) => None,
+        EchoOperationPreparationV1::Obstructed(_) | EchoOperationPreparationV1::Void => None,
     }
 }
 
@@ -6549,6 +6549,11 @@ pub enum EchoOperationPreparationV1 {
     Prepared(Box<PreparedEchoOperationV1>),
     /// A typed obstruction with no parent-visible patch.
     Obstructed(EchoOperationObstructionV1),
+    /// A void attempt (C014 K3 step 4; C005 Table 27 row 3; C007 M7): an
+    /// operational limit or a candidate-local infrastructure interruption.
+    /// It has no observation, is not settled and records nothing: the
+    /// intent stays pending (C003 Table 22, "Void only"; K3 step 6).
+    Void,
 }
 
 /// Complete private evaluation, bound to all substitution and resource evidence.
@@ -6851,15 +6856,21 @@ pub(crate) fn prepare_operation_through_v1(
                 preparation,
                 evaluation,
             } => (preparation, Some(Box::new(evaluation))),
+            // C014 K3 steps 4 and 6: a void attempt has no observation, is
+            // carried forward unsettled and records nothing (C003 Table 22,
+            // "Void only"); the scheduler keeps it pending.
+            bounded_read_commit::BoundedReadDisposition::Void(_) => {
+                return EchoOperationPreparationV1::Void
+            }
             // Seams, each settled as today's refusal until its record exists:
             // flyingrobots/echo#1065 records `Failed` with its coverage
-            // evidence, `RefusedOutsideKeys`, the aperture stop and `Void`;
+            // evidence, `RefusedOutsideKeys` and the aperture stop (their
+            // record changes persisted encodings and awaits a ruling);
             // flyingrobots/echo#1087 is the O10 abort of a violation.
             bounded_read_commit::BoundedReadDisposition::Failed { .. }
             | bounded_read_commit::BoundedReadDisposition::RefusedOutsideKeys { .. }
             | bounded_read_commit::BoundedReadDisposition::Obstructed(_)
-            | bounded_read_commit::BoundedReadDisposition::Violated(_)
-            | bounded_read_commit::BoundedReadDisposition::Void(_) => {
+            | bounded_read_commit::BoundedReadDisposition::Violated(_) => {
                 return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
             }
         }
@@ -7888,6 +7899,10 @@ pub enum EchoOperationCommitErrorV1 {
         /// Receipt entries the batch wrote.
         entries: usize,
     },
+    /// A void preparation reached settlement. A void attempt is not settled
+    /// (C014 K3 step 6): the scheduler keeps it out of the batch.
+    #[error("a void executable-operation attempt reached Action batch settlement")]
+    VoidCandidateSettled,
     /// Test-only scheduler fault injected before Action Tick construction.
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     #[error("injected executable-operation Action Tick construction failure")]

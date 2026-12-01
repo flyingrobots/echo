@@ -225,3 +225,39 @@ fn hand_encoded_bounded_read_observation_wrapper_is_refused_as_an_action() {
         Some(EchoOperationInvocationAdmissionErrorKind::MalformedInvocation)
     );
 }
+
+/// Review of #1211, P2: only the scheduler commits a bounded read. The
+/// direct route admits it, and the direct seam's preparation refuses the
+/// kind with the existing `OperationUnavailable` obstruction, so nothing
+/// reaches the direct commit, with and without a WAL.
+#[test]
+fn direct_seam_does_not_prepare_a_bounded_read() {
+    for wal in [Wal::Off, Wal::InMemory] {
+        let (owner, head_key) = runtime_host_seeded(
+            OPEN_HOST,
+            wal,
+            Some(warp_core::AttachmentValue::Atom(
+                warp_core::AtomPayload::new(
+                    super::tick::document(),
+                    bytes::Bytes::from_static(b"hello"),
+                ),
+            )),
+        );
+        let grant = fixture_grant();
+        let admitted = owner
+            .admit_echo_operation_invocation(
+                &policy_for_grant(grant.identity()),
+                &super::tick::read_root_invocation(&owner, head_key),
+            )
+            .expect("the direct route admits the read");
+        match owner.prepare_echo_operation_v1(admitted) {
+            warp_core::EchoOperationPreparationV1::Obstructed(obstruction) => assert_eq!(
+                obstruction.kind(),
+                warp_core::EchoOperationObstructionKindV1::OperationUnavailable
+            ),
+            warp_core::EchoOperationPreparationV1::Prepared(prepared) => {
+                panic!("the direct seam must not prepare a bounded read: {prepared:?}")
+            }
+        }
+    }
+}

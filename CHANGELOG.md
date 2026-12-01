@@ -123,7 +123,15 @@
   a recorded read's grant by its identity from those records and re-admits
   the read through the same admission function, failing closed when the
   log holds no such grant, or holds it only after the read's attempt
-  record (C016 V8). Fixed-operation formats are unchanged. The input
+  record (C016 V8). Every recovery branch re-admits a bounded read this way,
+  the stale `BasisChanged` branch and the log-only outcome check included
+  (`readmit_recorded_action_v1`). A read that awaits a grant takes no slot
+  of its head's candidate window, which counts only admitted submissions;
+  each head runs at most `ACTION_BATCH_CANDIDATE_LIMIT_V1` admission calls
+  per pass, and a read known to await a grant is skipped without one while
+  no installed grant matches the policy. Only the scheduler commits a
+  bounded read: the direct route admits it, and the direct seam's
+  preparation refuses the kind as `OperationUnavailable`. Fixed-operation formats are unchanged. The input
   predicate step is witnessed at the shared check's own boundary with a
   compiler-produced constrained package
   (`ambyte-node-atom-read-constrained`); the public path cannot reach it

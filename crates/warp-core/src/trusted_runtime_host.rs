@@ -572,6 +572,10 @@ impl TrustedRuntimeWalRecovery {
             &self.echo_operation_action_outcomes,
             &self.echo_operation_action_decisions,
             &self.echo_operation_action_installation_order,
+            RecordedGrantIndex {
+                grants: &self.bounded_read_grants,
+                positions: &self.echo_operation_action_positions,
+            },
         )
         .map(|_| ())
     }
@@ -590,6 +594,10 @@ impl TrustedRuntimeWalRecovery {
             &self.echo_operation_action_outcomes,
             &self.echo_operation_action_decisions,
             &self.echo_operation_action_installation_order,
+            RecordedGrantIndex {
+                grants: &self.bounded_read_grants,
+                positions: &self.echo_operation_action_positions,
+            },
         )
         .map(|metrics| {
             (
@@ -1422,6 +1430,9 @@ impl TrustedRuntimeHost {
         &self,
         admitted: AdmittedEchoOperationInvocation,
     ) -> EchoOperationPreparationV1 {
+        if let Some(refused) = crate::echo_operation::direct_seam_preparation_refused(&admitted) {
+            return refused;
+        }
         let current_basis = self.echo_operation_evaluation_basis_v1(
             admitted.evaluation_basis().writer_head(),
             admitted.evaluation_basis().application_basis(),
@@ -2071,18 +2082,40 @@ impl TrustedRuntimeHost {
             })
             .collect::<Result<Vec<_>, RuntimeError>>()?;
         pending.sort_unstable();
-        let pending = pending
-            .into_iter()
-            .filter_map(|(ingress_id, submission_id, head_key)| {
-                let available = available_by_head.get_mut(&head_key)?;
-                if *available == 0 {
-                    return None;
-                }
-                *available -= 1;
-                Some((ingress_id, submission_id))
+        // The candidate window counts only admitted submissions: a read that
+        // awaits a grant takes no slot, so it cannot hold back an eligible
+        // Action behind it. Work stays bounded: each head runs at most
+        // `ACTION_BATCH_CANDIDATE_LIMIT_V1` admission calls per pass, and a
+        // read already known to await a grant is skipped without an
+        // admission call while no installed grant matches the policy, since
+        // its result cannot change until one does.
+        let mut attempts_by_head = available_by_head
+            .keys()
+            .map(|head_key| {
+                (
+                    *head_key,
+                    crate::echo_operation::ACTION_BATCH_CANDIDATE_LIMIT_V1,
+                )
             })
-            .collect::<Vec<_>>();
-        for (_, submission_id) in pending {
+            .collect::<BTreeMap<_, _>>();
+        for (_, submission_id, head_key) in pending {
+            if matching_grant.is_none()
+                && self
+                    .echo_operation_actions_awaiting_bounded_read_grant
+                    .contains(&submission_id)
+            {
+                continue;
+            }
+            let (Some(available), Some(attempts)) = (
+                available_by_head.get(&head_key).copied(),
+                attempts_by_head.get_mut(&head_key),
+            ) else {
+                continue;
+            };
+            if available == 0 || *attempts == 0 {
+                continue;
+            }
+            *attempts -= 1;
             let submission = self
                 .runtime
                 .witnessed_submission(&submission_id)
@@ -2162,6 +2195,9 @@ impl TrustedRuntimeHost {
             )?;
             self.echo_operation_action_admission_obstructions
                 .remove(&submission.submission_id);
+            if let Some(available) = available_by_head.get_mut(&head_key) {
+                *available = available.saturating_sub(1);
+            }
             self.admitted_echo_operation_actions
                 .insert(submission.submission_id, admitted);
         }
@@ -3130,6 +3166,10 @@ impl TrustedRuntimeWal {
             &echo_operation_action_outcomes,
             &echo_operation_action_decisions,
             &echo_operation_action_installation_order,
+            RecordedGrantIndex {
+                grants: &bounded_read_grants,
+                positions: &echo_operation_action_positions,
+            },
         )?;
         let certificate = runtime_wal_recovery_certificate(
             &report,
@@ -5358,15 +5398,11 @@ fn validate_recovered_echo_operation_parent_states(
                             receipt.invocation_admission_id(),
                             parent_state,
                             policy_id,
-                            crate::echo_operation::RecordedBoundedReadGrantsV1 {
+                            RecordedGrantIndex {
                                 grants: &recovery.bounded_read_grants,
-                                attempt_position: recovery
-                                    .echo_operation_action_positions
-                                    .get(submission_id)
-                                    .copied()
-                                    .unwrap_or(0),
-                                worldline: correlation.head_key.worldline_id,
-                            },
+                                positions: &recovery.echo_operation_action_positions,
+                            }
+                            .at(submission_id, correlation.head_key.worldline_id),
                         )
                         .ok_or(
                             TrustedRuntimeWalError::EchoOperationExecutionMismatch {
@@ -5405,15 +5441,11 @@ fn validate_recovered_echo_operation_parent_states(
                             conflict.invocation_admission_id,
                             parent_state,
                             policy_id,
-                            crate::echo_operation::RecordedBoundedReadGrantsV1 {
+                            RecordedGrantIndex {
                                 grants: &recovery.bounded_read_grants,
-                                attempt_position: recovery
-                                    .echo_operation_action_positions
-                                    .get(submission_id)
-                                    .copied()
-                                    .unwrap_or(0),
-                                worldline: correlation.head_key.worldline_id,
-                            },
+                                positions: &recovery.echo_operation_action_positions,
+                            }
+                            .at(submission_id, correlation.head_key.worldline_id),
                         )
                         .ok_or(
                             TrustedRuntimeWalError::EchoOperationExecutionMismatch {
@@ -5445,13 +5477,23 @@ fn validate_recovered_echo_operation_parent_states(
                     }
                     EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
                         if basis_changed {
-                            if !action_admission_evidence_matches_v1(
+                            // A stale record was lawfully admitted too: it is
+                            // re-admitted like every other branch, against the
+                            // grant as of its attempt (C016 V8).
+                            if crate::echo_operation::readmit_recorded_action_v1(
                                 installed,
                                 invocation_bytes,
                                 obstruction.invocation_admission_maximum_budget(),
                                 obstruction.invocation_admission_policy_id(),
                                 obstruction.invocation_admission_id(),
-                            ) {
+                                RecordedGrantIndex {
+                                    grants: &recovery.bounded_read_grants,
+                                    positions: &recovery.echo_operation_action_positions,
+                                }
+                                .at(submission_id, correlation.head_key.worldline_id),
+                            )
+                            .is_none()
+                            {
                                 return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
                             detail: "basis obstruction has invalid invocation-admission evidence",
                         });
@@ -5470,15 +5512,11 @@ fn validate_recovered_echo_operation_parent_states(
                                 obstruction.invocation_admission_id(),
                                 parent_state,
                                 policy_id,
-                                crate::echo_operation::RecordedBoundedReadGrantsV1 {
+                                RecordedGrantIndex {
                                     grants: &recovery.bounded_read_grants,
-                                    attempt_position: recovery
-                                        .echo_operation_action_positions
-                                        .get(submission_id)
-                                        .copied()
-                                        .unwrap_or(0),
-                                    worldline: correlation.head_key.worldline_id,
-                                },
+                                    positions: &recovery.echo_operation_action_positions,
+                                }
+                                .at(submission_id, correlation.head_key.worldline_id),
                             )
                             .ok_or(
                                 TrustedRuntimeWalError::EchoOperationExecutionMismatch {
@@ -6081,6 +6119,33 @@ fn validate_recovered_causal_parent_evidence(
     Ok(())
 }
 
+/// The log's durable grant records and the position of each Action's
+/// attempt record, which every recovery path re-admits a bounded read
+/// against (C016 V8).
+#[derive(Clone, Copy)]
+struct RecordedGrantIndex<'a> {
+    grants: &'a BTreeMap<Hash, (usize, EchoBoundedReadGrantV1)>,
+    positions: &'a BTreeMap<Hash, usize>,
+}
+
+impl<'a> RecordedGrantIndex<'a> {
+    fn at(
+        self,
+        submission_id: &Hash,
+        worldline: crate::WorldlineId,
+    ) -> crate::echo_operation::RecordedBoundedReadGrantsV1<'a> {
+        crate::echo_operation::RecordedBoundedReadGrantsV1 {
+            grants: self.grants,
+            attempt_position: self.positions.get(submission_id).copied().unwrap_or(0),
+            worldline,
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the log-only check reads every recovered index it cross-checks"
+)]
 fn validate_recovered_echo_operation_action_outcomes(
     witnessed_submissions: &WitnessedSubmissionPersistenceSnapshot,
     receipt_correlations: &[ReceiptCorrelationPersistenceRecord],
@@ -6089,6 +6154,7 @@ fn validate_recovered_echo_operation_action_outcomes(
     outcomes: &[(Hash, Hash, EchoOperationActionOutcomeV1)],
     decisions: &BTreeMap<Hash, WalTickDecision>,
     installation_order: &RecoveredEchoOperationActionInstallationOrder,
+    recorded_grants: RecordedGrantIndex<'_>,
 ) -> Result<RecoveredEchoOperationActionOutcomeValidationMetrics, TrustedRuntimeWalError> {
     #[allow(unused_mut)]
     let mut metrics = RecoveredEchoOperationActionOutcomeValidationMetrics::default();
@@ -6266,6 +6332,40 @@ fn validate_recovered_echo_operation_action_outcomes(
                 {
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                 }
+            }
+        }
+        // The log alone attests that a bounded read was lawfully admitted:
+        // it is re-admitted against the grant recorded before its attempt
+        // (C016 V8), whatever its outcome.
+        if invocation.kind == crate::echo_operation::EchoOperationInvocationKind::BoundedRead {
+            let (maximum, policy_id, admission_id) = match outcome {
+                EchoOperationActionOutcomeV1::Committed(receipt) => (
+                    receipt.retained_invocation_admission_maximum_budget(),
+                    receipt.retained_invocation_admission_policy_id(),
+                    receipt.invocation_admission_id(),
+                ),
+                EchoOperationActionOutcomeV1::Obstructed(obstruction) => (
+                    obstruction.invocation_admission_maximum_budget(),
+                    obstruction.invocation_admission_policy_id(),
+                    obstruction.invocation_admission_id(),
+                ),
+                EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => (
+                    conflict.invocation_admission_maximum_budget,
+                    conflict.invocation_admission_policy_id,
+                    conflict.invocation_admission_id,
+                ),
+            };
+            if crate::echo_operation::readmit_recorded_action_v1(
+                installed,
+                invocation_bytes,
+                maximum,
+                policy_id,
+                admission_id,
+                recorded_grants.at(submission_id, correlation.head_key.worldline_id),
+            )
+            .is_none()
+            {
+                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
             }
         }
         outcomes_by_tick
@@ -6520,9 +6620,14 @@ fn recover_echo_operation_action_positions(
 
 #[cfg(any(test, feature = "host_test"))]
 impl TrustedRuntimeWalRecovery {
+    /// Removes the recovered grant record `identity`, so a test can show that
+    /// recovery refuses a bounded read whose grant the log does not hold.
+    pub fn remove_bounded_read_grant_for_test(&mut self, identity: Hash) {
+        self.bounded_read_grants.remove(&identity);
+    }
+
     /// Places the recovered grant record `identity` just after the Tick
-    /// transaction that records `after_submission`'s attempt, so a test can
-    /// show that recovery resolves a grant only as of the attempt's position.
+    /// transaction that records `after_submission`'s attempt.
     pub fn place_bounded_read_grant_for_test(&mut self, identity: Hash, after_submission: Hash) {
         let attempt = self
             .echo_operation_action_positions

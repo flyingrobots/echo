@@ -5577,6 +5577,43 @@ pub(crate) fn reconstruct_action_evaluation_v1(
     policy_id: u32,
     recorded: RecordedBoundedReadGrantsV1<'_>,
 ) -> Option<EchoOperationPreparationV1> {
+    let admitted = readmit_recorded_action_v1(
+        installed,
+        canonical_invocation_bytes,
+        maximum_budget,
+        expected_policy_id,
+        expected_admission_id,
+        recorded,
+    )?;
+    let authority = admitted.evaluation_authority.clone();
+    let basis = admitted.invocation.evaluation_basis;
+    Some(prepare_operation_v1(
+        Some(installed),
+        admitted,
+        basis,
+        state,
+        policy_id,
+        &authority,
+        false,
+    ))
+}
+
+/// Re-admits one recorded Action from its retained invocation bytes and
+/// admission evidence, as every recovery branch must before it accepts the
+/// record, whatever its outcome (stale included). The identities must
+/// match, and the live admission function must admit it again: for a
+/// bounded read, against the grant resolved from records that precede the
+/// attempt (C009 "Recovery"; C016 V8). Recovery never re-admits against the
+/// installed grant; a grant the log does not hold at that position leaves
+/// the read awaiting a grant, which recovery refuses: it fails closed.
+pub(crate) fn readmit_recorded_action_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    maximum_budget: EchoOperationBudgetV1,
+    expected_policy_id: Hash,
+    expected_admission_id: EchoOperationInvocationAdmissionIdV1,
+    recorded: RecordedBoundedReadGrantsV1<'_>,
+) -> Option<AdmittedEchoOperationInvocation> {
     if !action_admission_evidence_matches_v1(
         installed,
         canonical_invocation_bytes,
@@ -5593,18 +5630,11 @@ pub(crate) fn reconstruct_action_evaluation_v1(
         invocation.authority_grant_identity,
         maximum_budget,
     );
-    let authority = EchoOperationEvaluationAuthorityV1::new();
-    // Recovery never re-admits against the installed grant (C009,
-    // "Recovery"): a bounded read is re-admitted, through the same function,
-    // against the grant its admission used, resolved by the invocation's
-    // grant identity from the log's durable grant record (C016 V8). A grant
-    // the log does not hold leaves the read awaiting a grant, which recovery
-    // refuses: it fails closed.
     let EchoOperationActionAdmissionV1::Admitted(admitted) = admit_action_invocation_v1(
         Some(installed),
         policy,
         canonical_invocation_bytes,
-        authority.clone(),
+        EchoOperationEvaluationAuthorityV1::new(),
         Some(BoundedReadAdmissionAuthorityV1 {
             grant: recorded.resolve(&invocation.authority_grant_identity),
             worldline: recorded.worldline,
@@ -5614,19 +5644,7 @@ pub(crate) fn reconstruct_action_evaluation_v1(
     else {
         return None;
     };
-    let admitted = *admitted;
-    if admitted.admission_id() != expected_admission_id {
-        return None;
-    }
-    Some(prepare_operation_v1(
-        Some(installed),
-        admitted,
-        invocation.evaluation_basis,
-        state,
-        policy_id,
-        &authority,
-        false,
-    ))
+    (admitted.admission_id() == expected_admission_id).then_some(*admitted)
 }
 
 #[expect(
@@ -5771,8 +5789,30 @@ pub(crate) fn invocation_runtime_error(
 pub(crate) fn runtime_basis_obstruction(
     admitted: AdmittedEchoOperationInvocation,
 ) -> EchoOperationPreparationV1 {
+    admitted_obstruction(&admitted, EchoOperationObstructionKindV1::BasisChanged)
+}
+
+/// The direct seam's preparation of a bounded read: the existing
+/// `OperationUnavailable` obstruction. Only the scheduler's Action batch
+/// commits a bounded read; the direct route admits it, so its admission is
+/// observable, and prepares nothing.
+pub(crate) fn direct_seam_preparation_refused(
+    admitted: &AdmittedEchoOperationInvocation,
+) -> Option<EchoOperationPreparationV1> {
+    (admitted.invocation.kind == EchoOperationInvocationKind::BoundedRead).then(|| {
+        admitted_obstruction(
+            admitted,
+            EchoOperationObstructionKindV1::OperationUnavailable,
+        )
+    })
+}
+
+fn admitted_obstruction(
+    admitted: &AdmittedEchoOperationInvocation,
+    kind: EchoOperationObstructionKindV1,
+) -> EchoOperationPreparationV1 {
     EchoOperationPreparationV1::Obstructed(EchoOperationObstructionV1 {
-        kind: EchoOperationObstructionKindV1::BasisChanged,
+        kind,
         package_id: admitted.invocation.package_id,
         installed_operation_id: admitted.installed_operation_id,
         invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {

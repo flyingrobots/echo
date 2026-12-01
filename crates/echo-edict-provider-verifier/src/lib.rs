@@ -294,6 +294,44 @@ pub type VerificationResultV1 = Result<VerificationSuccessV1, ProviderRefusalV1>
 /// rejected report. A refusal means the component could not adjudicate the
 /// relation under its declared closure.
 pub fn verify(request: VerificationRequestV1) -> VerificationResultV1 {
+    verify_reporting_bound(request).0
+}
+
+/// The bound `U` a bounded-read verification recomputed (ruling C015 rule 4,
+/// step 8) and found equal to both carried fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecomputedBoundV1 {
+    /// The tariff the units are counted in.
+    pub tariff: &'static str,
+    /// `U`, in units of `tariff`.
+    pub units: u64,
+}
+
+/// [`verify`], and the bound it recomputed. This is the one verification
+/// path: [`verify`] is this function without the second value, so the number
+/// returned here is the number `verify` compared with the carried fields. It
+/// is `Some` only for a successful, accepted bounded read inside the bound's domain; the
+/// component protocol is unchanged and carries no such value.
+pub fn verify_reporting_bound(
+    request: VerificationRequestV1,
+) -> (VerificationResultV1, Option<RecomputedBoundV1>) {
+    let mut recomputed = None;
+    let result = verify_judging(request, &mut recomputed);
+    // Only a successful verification reports a bound: a refusal made after
+    // the bound was recomputed (a response limit) reports none.
+    let bound = recomputed
+        .filter(|_| result.is_ok())
+        .map(|bound| RecomputedBoundV1 {
+            tariff: bound.tariff,
+            units: bound.units,
+        });
+    (result, bound)
+}
+
+fn verify_judging(
+    request: VerificationRequestV1,
+    recomputed: &mut Option<echo_edict_semantic_bound::SemanticBound>,
+) -> VerificationResultV1 {
     if request.protocol_version != PROVIDER_ABI {
         return Err(refusal(
             ProviderRefusalKind::UnsupportedCoreAbi,
@@ -303,7 +341,7 @@ pub fn verify(request: VerificationRequestV1) -> VerificationResultV1 {
         ));
     }
     if executable_operation::is_requested(&request) {
-        return executable_operation::verify(&request);
+        return executable_operation::verify(&request, recomputed);
     }
     let _semantic_closure =
         semantic_resources::admit_packaged_semantic_resources().map_err(|error| {

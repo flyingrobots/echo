@@ -206,6 +206,7 @@ const PARTS: &[NamedPart] = &[
     ("wrong_type_non_atom", wrong_type_non_atom),
     ("too_large", too_large),
     ("capability_violation", capability_violation),
+    ("read_outside_aperture", read_outside_aperture),
     ("low_u_violation", low_u_violation),
     ("stale_basis_refused", stale_basis_refused),
     ("admits_at_b_equal_u", admits_at_b_equal_u),
@@ -273,6 +274,10 @@ struct Input {
     budget: u64,
     /// Whether the grant carries the atom-read capability.
     capability: bool,
+    /// Whether the invocation's `read_aperture` names a node other than the
+    /// one the read addresses, under a grant that authorizes exactly that
+    /// other node (ruling C007, `ReadOutsideAperture`).
+    outside_aperture: bool,
 }
 
 impl Input {
@@ -281,6 +286,7 @@ impl Input {
             expected: expected.to_vec(),
             budget: U,
             capability: true,
+            outside_aperture: false,
         }
     }
 }
@@ -290,6 +296,8 @@ impl Input {
 struct Ids {
     warp: [u8; 32],
     node: [u8; 32],
+    /// A node of the same warp that the read does not address.
+    outside: [u8; 32],
     document: [u8; 32],
     other: [u8; 32],
 }
@@ -298,8 +306,18 @@ fn ids() -> Ids {
     Ids {
         warp: make_warp_id("w9-typed-read").0,
         node: make_node_id("w9-target").0,
+        outside: make_node_id("w9-outside").0,
         document: make_type_id(DOCUMENT).0,
         other: make_type_id("other").0,
+    }
+}
+
+/// The node the grant authorizes in the outside-aperture case: not the node
+/// the read addresses.
+fn outside_node() -> NodeKey {
+    NodeKey {
+        warp_id: warp_core::WarpId(ids().warp),
+        local_id: warp_core::NodeId(ids().outside),
     }
 }
 
@@ -664,6 +682,20 @@ fn invocation_identity(bytes: &[u8]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+/// The public evaluation basis of the head, as the identity a record names.
+fn echo_basis_identity(echo: &Echo) -> warp_core::EchoOperationEvaluationBasisIdV1 {
+    echo.host
+        .echo_operation_evaluation_basis_v1(
+            echo.head,
+            EchoOperationApplicationBasisV1::new(
+                profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1"),
+                ids().node,
+            ),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .identity()
+}
+
 /// The public evaluation basis of the head: parent commit and frontier.
 fn echo_basis(echo: &Echo) -> Vec<u8> {
     let basis = echo
@@ -759,7 +791,17 @@ fn echo_invocation(
         (
             "read_aperture",
             Cbor::Array(vec![record([
-                ("node_id", Cbor::Bytes(ids.node.to_vec())),
+                (
+                    "node_id",
+                    Cbor::Bytes(
+                        if input.outside_aperture {
+                            ids.outside
+                        } else {
+                            ids.node
+                        }
+                        .to_vec(),
+                    ),
+                ),
                 ("warp_id", Cbor::Bytes(ids.warp.to_vec())),
             ])]),
         ),
@@ -812,13 +854,18 @@ fn echo_drive_package(
     } else {
         Vec::new()
     };
-    let grant = EchoBoundedReadGrantV1::new(
-        capabilities,
-        vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
+    let authorization = if input.outside_aperture {
+        EchoBoundedReadAuthorizationV1::Nodes {
             worldline_id: echo.head.worldline_id,
-        }],
-    )
-    .unwrap_or_else(|e| panic!("{e:?}"));
+            nodes: vec![outside_node()],
+        }
+    } else {
+        EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: echo.head.worldline_id,
+        }
+    };
+    let grant = EchoBoundedReadGrantV1::new(capabilities, vec![authorization])
+        .unwrap_or_else(|e| panic!("{e:?}"));
     let grant_identity = grant.identity();
     at(
         Step::EchoAdmission,
@@ -1444,8 +1491,17 @@ fn stale_basis_refused() -> Part {
     // Echo: one read commits and advances the parent; the same
     // compiler-produced read, built on the OLD basis, is then submitted
     // through the public path and ticked.
+    // The basis the stale reads are built on: an untouched host's, before
+    // any commit moves the parent (the same world as the one `echo_drive`
+    // builds its first read on).
+    let old_basis = echo_basis_identity(&echo_host(&stored, &memory_wal()));
     let mut reached = echo_drive(&stored, &input, &memory_wal())?;
     require_committed_read(&reached)?;
+    assert_ne!(
+        echo_basis_identity(&reached.echo),
+        old_basis,
+        "the commit moved the public basis"
+    );
     // Submit BOTH before the next tick: one on the OLD basis (only
     // `semantic_budget` changes, U + 1, so it is not the ingress duplicate of
     // the committed one) and one built on the CURRENT basis, which the first
@@ -1463,6 +1519,31 @@ fn stale_basis_refused() -> Part {
             ]);
         }
     }
+    // The same stale read again, but addressing a node OUTSIDE its declared
+    // aperture (and a third budget, so it is no duplicate of either): were it
+    // evaluated, it would stop as `ReadOutsideAperture` (tag 8, see
+    // `read_outside_aperture`). The stale check precedes evaluation, so its
+    // published record must be `RefusedStale` instead.
+    let mut stale_outside = stale.clone();
+    let Cbor::Map(entries) = &mut stale_outside else {
+        panic!("the invocation is a map")
+    };
+    for (key, value) in entries.iter_mut() {
+        if *key == text("semantic_budget") {
+            *value = record([
+                ("tariff", text(AMBYTE_TARIFF_2)),
+                ("units", Cbor::Integer((U + 2).into())),
+            ]);
+        }
+        if *key == text("read_aperture") {
+            *value = Cbor::Array(vec![record([
+                ("node_id", Cbor::Bytes(ids().outside.to_vec())),
+                ("warp_id", Cbor::Bytes(ids().warp.to_vec())),
+            ])]);
+        }
+    }
+    let stale_outside =
+        encode_canonical_cbor_v1(&stale_outside).unwrap_or_else(|e| panic!("{e:?}"));
     let stale = encode_canonical_cbor_v1(&stale).unwrap_or_else(|e| panic!("{e:?}"));
     let fresh = echo_invocation(
         &reached.echo,
@@ -1487,6 +1568,7 @@ fn stale_basis_refused() -> Part {
     let (stale_bytes, fresh_bytes) = (stale.clone(), fresh.clone());
     let submission = submit(stale)?;
     let fresh_submission = submit(fresh)?;
+    let outside_submission = submit(stale_outside.clone())?;
     at(Step::EchoTick, host.tick_once())?;
     // The fresh peer committed in the same tick (the oracle's decision 1).
     let fresh_outcome = host
@@ -1501,15 +1583,16 @@ fn stale_basis_refused() -> Part {
     // Public counterparts of #1211's `stale_candidate_does_not_reach_evaluation`
     // (`bounded_read_tick_tests.rs`): the refusal is C016 tag 5
     // `RefusedStale`; it has no observation (that test's
-    // `prepared.observation().is_none()`, here the public observation
-    // route); and it carries no decision coordinate, so the batch authority
-    // assigned it no member slot or reservation (that test's comment on the
-    // coordinate). Two of that test's facts have no public counterpart: its
-    // `calls == 0` (the evaluator, and so coverage in `dispose`, never ran),
-    // and the absence of any capacity or reservation. No public API reports
-    // evaluator calls, key coverage or reservations for a submission; the
-    // RefusedStale arm carries no observation and no coverage evidence by
-    // type, which is the closest public evidence.
+    // `prepared.observation().is_none()`, here the public observation route
+    // and `observation_bytes`); and it carries the fresh peer's commit
+    // coordinate, so the batch authority assigned it no member slot or
+    // reservation. Its `calls == 0` (the evaluator never ran) has no public
+    // counter and this part does not prove it: that invariant is the
+    // internal test's. What this part shows publicly is refusal PRECEDENCE
+    // in the published outcome: a stale read that would stop at the aperture
+    // if it were evaluated is published as `RefusedStale`, not as
+    // `ReadOutsideAperture`. No public API reports key coverage or
+    // reservations for a submission; the arm carries none by type.
     if let Some(kind) = host.echo_operation_action_admission_obstruction_v1(&submission) {
         return Err(refused(Step::EchoAdmission)(&kind));
     }
@@ -1555,6 +1638,62 @@ fn stale_basis_refused() -> Part {
         host.echo_operation_bounded_read_observation_v1(&submission)
             .is_none(),
         "a stale read has no observation"
+    );
+    // The public observable of "refused before keys or capacity": the
+    // published record of each stale read is the `RefusedStale` arm, which by
+    // type holds only the invocation and basis identities (no observation, no
+    // coverage evidence, no digests of an evaluated input), and its
+    // observation accessor is empty.
+    assert!(
+        result.arm().observation_bytes().is_none(),
+        "the RefusedStale arm carries no observation bytes"
+    );
+    // Refusal precedence: the stale read that would have stopped at the
+    // aperture if evaluated is published as `RefusedStale`, naming its own
+    // invocation and the submitted old basis, and not as
+    // `ReadOutsideAperture`. That the evaluator is not called at all is the
+    // internal `stale_candidate_does_not_reach_evaluation` (`calls == 0`).
+    if let Some(kind) = host.echo_operation_action_admission_obstruction_v1(&outside_submission) {
+        return Err(refused(Step::EchoAdmission)(&kind));
+    }
+    let outside_outcome = host
+        .echo_operation_action_outcome_v1(&outside_submission)
+        .cloned();
+    let Some(EchoOperationActionOutcomeV1::BoundedRead(outside)) = outside_outcome else {
+        return Err(refused(Step::EchoOutcome)(&outside_outcome));
+    };
+    let EchoOperationBoundedReadArmV1::RefusedStale {
+        invocation_id: outside_id,
+        evaluation_basis_id: outside_basis,
+    } = outside.arm()
+    else {
+        return Err(refused(Step::EchoOutcome)(outside.arm()));
+    };
+    let EchoOperationBoundedReadArmV1::RefusedStale {
+        evaluation_basis_id: stale_basis,
+        ..
+    } = result.arm()
+    else {
+        return Err(refused(Step::EchoOutcome)(result.arm()));
+    };
+    assert_eq!(
+        outside_id.as_hash(),
+        invocation_identity(&stale_outside),
+        "the second RefusedStale names the stale read that addressed outside its aperture"
+    );
+    assert_eq!(
+        *stale_basis, old_basis,
+        "the first stale record names the submitted old basis"
+    );
+    assert_eq!(
+        *outside_basis, old_basis,
+        "the second stale record names the submitted old basis"
+    );
+    assert!(outside.arm().observation_bytes().is_none());
+    assert!(
+        host.echo_operation_bounded_read_observation_v1(&outside_submission)
+            .is_none(),
+        "no observation was produced for it"
     );
     Ok(())
 }
@@ -1647,17 +1786,22 @@ fn u_agreement() -> Part {
     let verdict = verifier_run::verify_package(package());
     // Condition 5, the VERIFIER: Echo's verifier component logic
     // (`echo_edict_provider_verifier::verify`) recomputes `U` over the
-    // package's own closure and compares it with both carried fields. It
-    // exposes only the verdict, not the recomputed number: accepted on equal,
-    // refused as a mismatch when the package carries `U - 1` in both fields.
+    // package's own closure and compares it with both carried fields.
+    // `verify_reporting_bound` is that one path and returns the number it
+    // recomputed, so the accepted package's `U` is read from the verifier
+    // itself, not inferred from its verdict.
     assert_eq!(
         verdict,
-        verifier_run::Verdict::Accepted,
-        "the verifier accepts the retained package"
+        verifier_run::Verdict::Accepted {
+            recomputed: Some((AMBYTE_TARIFF_2.to_owned(), U)),
+        },
+        "U_verifier: the verifier accepts the retained package and reports the \
+         bound it recomputed"
     );
     // Its specific refusal of the embedded field's mismatch (the bound
-    // comparison, after the relation audit passed): any other verdict, such
-    // as a broken identity or a missing report, fails here.
+    // comparison, after the relation audit passed) when the package carries
+    // `U - 1` in both fields: any other verdict, such as a broken identity or
+    // a missing report, fails here.
     assert_eq!(
         verifier_run::verify_package(package_with_bound(U_LOW)),
         verifier_run::Verdict::Refused {
@@ -1782,6 +1926,113 @@ fn commit_and_reopen_in(dir: &std::path::Path) -> Part {
     }
 }
 
+/// BLAKE3 with a domain, the input's length as 8 little-endian bytes, and the
+/// input (C016 Table 69 recipe for tag 8's input digest).
+fn framed_digest(domain: &[u8], input: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain);
+    hasher.update(&(input.len() as u64).to_le_bytes());
+    hasher.update(input);
+    *hasher.finalize().as_bytes()
+}
+
+/// A read of an address OUTSIDE the grant's authorized aperture (ruling C007,
+/// `ReadOutsideAperture`; C016 tag 8). The grant authorizes exactly one node
+/// and the invocation declares that aperture, which admission accepts; its
+/// application input addresses another node, so evaluation stops before the
+/// read. Echo publishes the terminal record with the stopped address, no
+/// observation and no commit. The oracle does not model this stop: C007 makes
+/// it a host obstruction, "neither an Ambyte observation nor a coverage
+/// refusal", so there is no oracle outcome to compare and none is invented.
+fn read_outside_aperture() -> Part {
+    let stored = Stored::Document(b"alpha".to_vec());
+    let mut input = Input::new(b"alpha");
+    input.outside_aperture = true;
+    let reached = echo_drive(&stored, &input, &memory_wal())?;
+    let EchoOperationActionOutcomeV1::BoundedRead(result) = &reached.outcome else {
+        return Err(refused(Step::EchoOutcome)(&reached.outcome));
+    };
+    let EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+        invocation_id,
+        input_digest,
+        aperture_digest,
+        address,
+        ..
+    } = result.arm()
+    else {
+        return Err(refused(Step::EchoOutcome)(result.arm()));
+    };
+    // The record names this invocation (C006: the domain-framed BLAKE3 of
+    // the canonical bytes submitted).
+    assert_eq!(
+        invocation_id.as_hash(),
+        invocation_identity(&reached.invocation),
+        "the record names the submitted invocation"
+    );
+    // The address the read was about to take: the node the input names, not
+    // the node the aperture authorizes.
+    assert_eq!(*address, reached.echo.target, "the stopped address");
+    assert_ne!(*address, outside_node(), "and not the authorized node");
+    // Tag 8's digests, recomputed here from the submitted bytes by the
+    // recipes of C016 Table 69 and N8, not read from Echo.
+    let ids = ids();
+    let application_input = encode_canonical_cbor_v1(&record([
+        (
+            "address",
+            record([
+                ("warpId", Cbor::Bytes(ids.warp.to_vec())),
+                ("nodeId", Cbor::Bytes(ids.node.to_vec())),
+                ("typeId", Cbor::Bytes(ids.document.to_vec())),
+            ]),
+        ),
+        ("expected", Cbor::Bytes(input.expected.clone())),
+    ]))
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        *input_digest,
+        framed_digest(b"echo:operation-input:v1\0", &application_input),
+        "the input digest of C016 Table 69"
+    );
+    let mut aperture = blake3::Hasher::new();
+    aperture.update(b"echo:bounded-read-aperture:v1\0");
+    aperture.update(&1_u64.to_le_bytes());
+    aperture.update(&ids.warp);
+    aperture.update(&ids.outside);
+    assert_eq!(
+        *aperture_digest,
+        *aperture.finalize().as_bytes(),
+        "the digest of the one-entry aperture the invocation declared (C016 N8)"
+    );
+    // A lone read that does not commit is recorded as an attempt (C016 N1):
+    // its coordinate is the Attempt arm, on the parent the host still has.
+    let Some(EchoOperationActionCoordinateV1::Attempt(coordinate)) = result.coordinate() else {
+        panic!(
+            "a lone aperture stop carries an Attempt coordinate: {:?}",
+            result.coordinate()
+        )
+    };
+    assert_eq!(coordinate.writer_head(), reached.echo.head);
+    // An aperture stop has no observation, no commit and no charge record.
+    assert!(
+        result.arm().observation_bytes().is_none(),
+        "the record carries no observation"
+    );
+    assert!(
+        reached
+            .echo
+            .host
+            .echo_operation_bounded_read_observation_v1(&reached.submission)
+            .is_none(),
+        "no observation is published for the submission"
+    );
+    assert_eq!(
+        echo_basis(&reached.echo),
+        echo_basis(&echo_host(&stored, &memory_wal())),
+        "no commit: the parent and frontier are those of an untouched host"
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Tests.
 // ---------------------------------------------------------------------------
@@ -1807,6 +2058,7 @@ mod part {
         wrong_type_non_atom,
         too_large,
         capability_violation,
+        read_outside_aperture,
         low_u_violation,
         stale_basis_refused,
         admits_at_b_equal_u,

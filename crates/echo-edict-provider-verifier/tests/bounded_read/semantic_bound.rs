@@ -119,6 +119,51 @@ fn row_1_inside_with_both_fields_equal_is_accepted() {
     assert_accepted(request);
 }
 
+/// `verify_reporting_bound` is the one verification path: it returns the
+/// bound `verify` recomputed (C008 Table 54) next to the same result, and none
+/// for a read outside the bound's domain.
+#[test]
+fn reporting_bound_is_the_bound_verify_recomputed() {
+    let inside = request(fixture());
+    let (result, bound) = verifier::verify_reporting_bound(inside.clone());
+    assert_eq!(result, verifier::verify(inside));
+    assert_eq!(
+        bound,
+        Some(verifier::RecomputedBoundV1 {
+            tariff: "ambyte-tariff/2",
+            units: u64::try_from(RETAINED_U).expect("U fits"),
+        })
+    );
+    let (result, bound) = verifier::verify_reporting_bound(request(pair()));
+    assert!(result.is_ok());
+    assert_eq!(bound, None, "outside the domain no bound is compared");
+    let (result, bound) = verifier::verify_reporting_bound(inside_wrong());
+    assert!(result.is_err());
+    assert_eq!(bound, None, "a refused package reports no bound");
+}
+
+/// A refusal reports no bound, even when the bound was recomputed before a
+/// response-limit check refused the result.
+#[test]
+fn a_refused_result_reports_no_bound() {
+    let mut no_output = request(fixture());
+    no_output.limits.max_output_count = 0;
+    let mut no_bytes = request(fixture());
+    no_bytes.limits.max_total_response_bytes = 1;
+    for request in [no_output, no_bytes] {
+        let (result, bound) = verifier::verify_reporting_bound(request);
+        assert!(result.is_err());
+        assert_eq!(bound, None);
+    }
+}
+
+fn inside_wrong() -> verifier::VerificationRequestV1 {
+    inside(
+        Some(supported(RETAINED_U - 1)),
+        Some(supported(RETAINED_U - 1)),
+    )
+}
+
 /// Row 2: inside without either field (step 7).
 #[test]
 fn row_2_inside_without_either_field_is_missing() {

@@ -70,8 +70,13 @@ fn embedded(program: &Value, key: &str) -> Vec<u8> {
 /// What the verifier's public entry point did, kept apart by kind.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// A report whose `outcome` is `accepted`.
-    Accepted,
+    /// A report whose `outcome` is `accepted`, with the bound the verifier
+    /// recomputed (tariff and units), as the verifier crate's one verification
+    /// path returns it.
+    Accepted {
+        /// The verifier's recomputed `U`.
+        recomputed: Option<(String, u64)>,
+    },
     /// A report with another `outcome` text.
     Rejected(String),
     /// The component refused to adjudicate: its subject and diagnostic codes.
@@ -88,7 +93,8 @@ pub enum Verdict {
 /// Runs the verifier over `package` and the closure artifacts it embeds, plus
 /// the target profile its `target_profile_identity` pins. The verifier
 /// recomputes `U` itself and compares it with both carried fields; it reports
-/// accepted or rejected (or refuses) and exposes no recomputed number.
+/// accepted or rejected (or refuses). `verify_reporting_bound` is the one
+/// verification path and also returns the bound it recomputed on acceptance.
 pub fn verify_package(package: Vec<u8>) -> Verdict {
     let root: Value = decode(&package).unwrap_or_else(|e| panic!("{e:?}"));
     let program: Value = decode(&embedded(&root, "program")).unwrap_or_else(|e| panic!("{e:?}"));
@@ -199,7 +205,9 @@ pub fn verify_package(package: Vec<u8>) -> Verdict {
             max_total_response_bytes: 16 * 1024 * 1024,
         },
     };
-    match verifier::verify(request) {
+    let (result, recomputed) = verifier::verify_reporting_bound(request);
+    let recomputed = recomputed.map(|bound| (bound.tariff.to_owned(), bound.units));
+    match result {
         Ok(response) => response
             .outputs
             .iter()
@@ -211,7 +219,7 @@ pub fn verify_package(package: Vec<u8>) -> Verdict {
             )
             .map_or(Verdict::NoOutcome, |text| {
                 if text == "accepted" {
-                    Verdict::Accepted
+                    Verdict::Accepted { recomputed }
                 } else {
                     Verdict::Rejected(text)
                 }

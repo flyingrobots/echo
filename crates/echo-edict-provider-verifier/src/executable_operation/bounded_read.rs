@@ -99,6 +99,7 @@ struct Evidence<'a> {
 pub(super) fn verify(
     request: &VerificationRequestV1,
     closure: &ClosureInputs<'_>,
+    recomputed: &mut Option<echo_edict_semantic_bound::SemanticBound>,
 ) -> Result<VerificationSuccessV1, ProviderRefusalV1> {
     let evidence = Evidence {
         request,
@@ -121,7 +122,7 @@ pub(super) fn verify(
     let fields = semantic_bound::structure(&evidence)?;
     let accepted = audit::check(&evidence).is_ok();
     if accepted {
-        semantic_bound::decide(&evidence, fields)?;
+        *recomputed = semantic_bound::decide(&evidence, fields)?;
     }
     let code = "echo.verifier.bounded-read-relation-mismatch";
     let (outcome, diagnostics, diagnostic_bytes) = if accepted {

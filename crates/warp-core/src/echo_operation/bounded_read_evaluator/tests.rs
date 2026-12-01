@@ -252,3 +252,302 @@ fn bounded_read_returns_five_bytes_and_one_dependency() {
     assert!(evaluation.proposal.is_empty());
     assert_eq!(evaluation.reads, [present(first, 5)]);
 }
+
+fn absent(address: NodeKey) -> RecordedRead {
+    RecordedRead {
+        address,
+        atom_type: document(),
+        maximum: M,
+        dependency: ReadDependency::Absent,
+    }
+}
+
+fn failure(evaluation: &BoundedReadEvaluation) -> &ReadFailure {
+    match &evaluation.outcome {
+        BoundedReadOutcome::Failed(failure) => failure,
+        BoundedReadOutcome::Value(_) => panic!("expected a language failure"),
+    }
+}
+
+/// The read contribution under Table 14's test-only coefficients.
+fn charge(evaluation: &BoundedReadEvaluation) -> u64 {
+    evaluation.read_contribution(A, B).expect("no overflow")
+}
+
+/// C006 Table 31, row 2: an attachment that is not an atom is `wrong_type`,
+/// with dependency `atom(address)`.
+#[test]
+fn not_an_atom_is_wrong_type() {
+    let mut state = state(None, None);
+    let first = key(&state, "first");
+    let child = crate::make_warp_id("characterization-child");
+    let child_root = crate::make_node_id("child-root");
+    let mut store = crate::GraphStore::new(child);
+    store.insert_node(
+        child_root,
+        NodeRecord {
+            ty: crate::make_type_id("node"),
+        },
+    );
+    let warp_state = state.warp_state_mut();
+    warp_state.upsert_instance(
+        crate::WarpInstance {
+            warp_id: child,
+            root_node: child_root,
+            parent: Some(AttachmentKey::node_alpha(first)),
+        },
+        store,
+    );
+    warp_state
+        .store_mut(&first.warp_id)
+        .unwrap()
+        .set_node_attachment(first.local_id, Some(AttachmentValue::Descend(child)));
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert!(matches!(
+        failure(&evaluation),
+        ReadFailure::WrongType { .. }
+    ));
+    assert_eq!(evaluation.reads, [present(first, 0)]);
+    assert_eq!(charge(&evaluation), A);
+}
+
+/// C006 Table 31, row 4: an atom of the right type longer than `M` is
+/// `too_large`, priced at the lookup fee only (Table 14).
+#[test]
+fn right_type_longer_than_m_is_too_large() {
+    let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
+    let state = state(atom(document(), &long), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert!(matches!(failure(&evaluation), ReadFailure::TooLarge { .. }));
+    assert_eq!(evaluation.reads, [present(first, 0)]);
+    assert_eq!(charge(&evaluation), A);
+}
+
+/// C006 Table 31: an atom of the wrong type that is also longer than `M` is
+/// `wrong_type`, because the type is checked first.
+#[test]
+fn wrong_type_longer_than_m_is_wrong_type() {
+    let long = vec![b'a'; usize::try_from(M + 1).unwrap()];
+    let state = state(atom(crate::make_type_id("other"), &long), None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert!(matches!(
+        failure(&evaluation),
+        ReadFailure::WrongType { .. }
+    ));
+    assert_eq!(evaluation.reads, [present(first, 0)]);
+}
+
+/// C006 Table 31, row 1: nothing at the address is `missing`, with
+/// dependency `atom_absent(address)`.
+#[test]
+fn missing_atom_is_missing_with_an_absent_dependency() {
+    let state = state(None, None);
+    let first = key(&state, "first");
+    let evaluation = complete(read(&state, first, document(), b"", None));
+    assert!(matches!(failure(&evaluation), ReadFailure::Missing { .. }));
+    assert_eq!(evaluation.reads, [absent(first)]);
+    assert_eq!(charge(&evaluation), A);
+}
+
+/// Design Table 14 for the retained package's one read, `M` = 1,048,576,
+/// with the test-only `a = 7`, `b = 3`. Rows that need a different `M` or
+/// two reads cannot be built from the retained package and are not here.
+#[test]
+fn read_pricing_matrix_for_the_retained_read() {
+    let m = usize::try_from(M).unwrap();
+    for (label, payload, expected, charge_expected) in [
+        ("n = 1", vec![b'a'; 1], vec![b'a'; 1], A + B),
+        ("n = 5", b"hello".to_vec(), b"hello".to_vec(), A + 5 * B),
+        ("empty success", Vec::new(), Vec::new(), A),
+        // The invocation's input cannot carry `M` expected bytes, so this
+        // row's guard fails; the delivered read keeps its charge.
+        ("n = M", vec![b'a'; m], Vec::new(), A + B * M),
+        // A five-byte read followed by a failed guard keeps its charge.
+        (
+            "five bytes, failed guard",
+            b"hello".to_vec(),
+            b"other".to_vec(),
+            A + 5 * B,
+        ),
+    ] {
+        let state = state(atom(document(), &payload), None);
+        let first = key(&state, "first");
+        let evaluation = complete(read(&state, first, document(), &expected, None));
+        assert_eq!(charge(&evaluation), charge_expected, "{label}");
+    }
+}
+
+/// Identical payloads at two addresses price the same; the dependency tells
+/// them apart.
+#[test]
+fn identical_payloads_differ_only_in_their_dependency() {
+    let state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+    let first = key(&state, "first");
+    let second = key(&state, "second");
+    let at_first = complete(read(&state, first, document(), b"hello", None));
+    let at_second = complete(read(&state, second, document(), b"hello", None));
+    assert_eq!(charge(&at_first), charge(&at_second));
+    assert_eq!(at_first.outcome, at_second.outcome);
+    assert_eq!(at_first.reads, [present(first, 5)]);
+    assert_eq!(at_second.reads, [present(second, 5)]);
+}
+
+/// A port that delivers more than `M` bytes.
+struct OverDelivering(Vec<u8>);
+
+impl AtomStore for OverDelivering {
+    fn atom(&self, _: NodeKey, _: TypeId, _: u64) -> Result<&[u8], ReadObstruction> {
+        Ok(&self.0)
+    }
+}
+
+/// An adapter delivering more than `M` is `AdapterExceededBound`, with no
+/// reads and so no charge (Table 14; C006).
+#[test]
+fn adapter_over_m_is_a_violation() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let installed = installed();
+    let program = program(&installed);
+    let admitted = admitted(
+        &installed,
+        &state,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    let port = OverDelivering(vec![b'a'; usize::try_from(M + 1).unwrap()]);
+    let verdict = evaluate_with(
+        &BoundedReadEvaluator::reading(program, program.ceilings(), &port),
+        &admitted,
+        &state,
+    );
+    assert!(matches!(
+        verdict,
+        Ok(EvaluationVerdict::Violated(InvariantDiagnostic::BoundedRead(
+            BoundedReadViolation::AdapterExceededBound { address, delivered, maximum }
+        ))) if address == first && delivered == M + 1 && maximum == M
+    ));
+}
+
+/// A read outside the accepted aperture stops before the read attempt:
+/// `ReadOutsideAperture`, no reads, no charge (C007, "Aperture codes").
+#[test]
+fn read_outside_aperture_stops_before_the_read() {
+    let state = state(atom(document(), b"hello"), atom(document(), b"hello"));
+    let first = key(&state, "first");
+    let second = key(&state, "second");
+    let verdict = read(&state, first, document(), b"hello", Some(vec![second]));
+    assert!(matches!(
+        verdict,
+        Ok(EvaluationVerdict::Obstructed(HostObstruction::BoundedRead(
+            BoundedReadObstruction::ReadOutsideAperture { address }
+        ))) if address == first
+    ));
+}
+
+/// Evaluates the five-byte success under `steps` as the step ceiling.
+fn under_steps(steps: u64) -> Result<EvaluationVerdict, InfrastructureFault> {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let installed = installed();
+    let program = program(&installed);
+    let ceilings = program.ceilings();
+    let lowered = EchoOperationBoundedReadCeilingsV1::new(
+        steps,
+        ceilings.allocated_bytes(),
+        ceilings.output_bytes(),
+        ceilings.reads(),
+        ceilings.read_bytes(),
+    );
+    let admitted = admitted(
+        &installed,
+        &state,
+        input(first, document(), b"hello"),
+        vec![first],
+    );
+    evaluate_with(
+        &BoundedReadEvaluator::new(program, lowered),
+        &admitted,
+        &state,
+    )
+}
+
+/// The steps the five-byte success takes, from the evaluator's own counter.
+fn success_steps() -> u64 {
+    complete(under_steps(u64::MAX)).internal_steps
+}
+
+/// An internal step limit reached after the read, mid-run, voids the
+/// attempt: `Err(InfrastructureFault)`, with no observation and no charge
+/// (C005 B4; C007 M7).
+#[test]
+fn internal_guard_mid_run_is_void() {
+    assert!(matches!(
+        under_steps(success_steps() - 1),
+        Err(InfrastructureFault::OperationalLimit(
+            OperationalLimit::Steps
+        ))
+    ));
+}
+
+/// The same interruption on the same input recurs, and is still void, not a
+/// language failure.
+#[test]
+fn reproducible_guard_interruption_is_void() {
+    let ceiling = success_steps() - 1;
+    let first = under_steps(ceiling);
+    let second = under_steps(ceiling);
+    for attempt in [first, second] {
+        assert!(matches!(
+            attempt,
+            Err(InfrastructureFault::OperationalLimit(
+                OperationalLimit::Steps
+            ))
+        ));
+    }
+}
+
+/// The standalone evaluator returns the same output bytes and step count for
+/// the same input: both run the one read core.
+#[test]
+fn standalone_evaluator_agrees_on_output_and_steps() {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let installed = installed();
+    let program = program(&installed);
+    let evaluation = complete(read(&state, first, document(), b"hello", None));
+    let frontier = crate::WorldlineFrontier::new(crate::WorldlineId::from_bytes([7; 32]), state);
+    let aperture = [first];
+    let view = crate::edict_read::ReadView::new(
+        &frontier,
+        crate::edict_read::ReadBasis::at(&frontier),
+        &aperture,
+    )
+    .unwrap();
+    let ceilings = program.ceilings();
+    let standalone = crate::edict_read::evaluate(
+        program.package_bytes(),
+        program.package_digest(),
+        &input(first, document(), b"hello"),
+        &view,
+        crate::edict_read::ReadLimits {
+            evaluation: crate::edict_pure::EvaluationLimits {
+                max_package_bytes: usize::MAX,
+                max_input_bytes: usize::MAX,
+                max_steps: ceilings.steps(),
+                max_allocated_bytes: ceilings.allocated_bytes(),
+                max_output_bytes: ceilings.output_bytes(),
+            },
+            max_reads: ceilings.reads(),
+            max_read_bytes: ceilings.read_bytes(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        BoundedReadOutcome::Value(standalone.output),
+        evaluation.outcome
+    );
+    assert_eq!(standalone.steps, evaluation.internal_steps);
+}

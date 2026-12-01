@@ -7,6 +7,8 @@
 
 ### Added
 
+- The bounded-read evaluator checks the read capability before any step (#1082; ruling C009, "Evaluation"; C014 K3 step 4). A plan with a typed atom read needs `ReadAtoms`; when the admitted evidence lacks it, the result is the violation `CapabilityNotGranted(ReadAtoms)`, with charge 0, no reads and no proposal. Admitted evidence carries the grant's capabilities; until admission of the kind carries the grant (#1081, #1135) it holds none, so a bounded read fails closed. The violation's settlement, the O10 abort, is #1087.
+
 - Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
 
 - The bounded-read kind has an evaluator behind the common evaluator protocol

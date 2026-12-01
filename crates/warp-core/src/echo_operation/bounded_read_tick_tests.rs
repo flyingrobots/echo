@@ -442,3 +442,74 @@ fn coverage_is_by_declared_warp_and_node() {
     // not extend, covers nothing.
     assert!(!bounded_read_commit::covers(&[], &recorded(declared)));
 }
+
+/// Records how often preparation called the production evaluator and the
+/// bounded-read violation it last reported, if any.
+#[derive(Default)]
+struct CapturingCall {
+    calls: usize,
+    violation: Option<bounded_read_evaluator::BoundedReadViolation>,
+}
+
+impl admitted_evaluator::EvaluationCall for CapturingCall {
+    fn call(
+        &mut self,
+        evaluator: &dyn admitted_evaluator::AdmittedEvaluator,
+        admitted: &AdmittedEchoOperationInvocation,
+        parent: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        let verdict = admitted_evaluator::ProductionCall.call(evaluator, admitted, parent);
+        self.calls += 1;
+        self.violation = match &verdict {
+            Ok(admitted_evaluator::EvaluationVerdict::Violated(
+                admitted_evaluator::InvariantDiagnostic::BoundedRead(violation),
+            )) => Some(violation.clone()),
+            _ => None,
+        };
+        verdict
+    }
+}
+
+/// C009 "Evaluation" and Table 61 row B, at production preparation (C014 K3
+/// step 4): a fresh read admitted under a grant whose `capabilities` is `[]`
+/// reaches the production evaluator, which reports
+/// `CapabilityNotGranted(ReadAtoms)`; preparation classifies it as a
+/// violation and prepares no commit. Its settlement, the O10 abort with
+/// `RefusedViolation`, is flyingrobots/echo#1087.
+#[test]
+fn read_without_capability_is_a_violation_at_preparation() {
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state))
+        .holding(bounded_read_evaluator::tests::grant_b());
+    let mut call = CapturingCall::default();
+    let preparation = prepare_operation_through_v1(
+        Some(&installed),
+        read.clone(),
+        basis(&state),
+        &state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        &read.evaluation_authority,
+        false,
+        &mut call,
+    );
+    let capability_violation = bounded_read_evaluator::BoundedReadViolation::CapabilityNotGranted {
+        capability: bounded_read::ReadCapability::ReadAtoms,
+    };
+    assert_eq!(call.calls, 1, "the fresh read reaches its evaluator");
+    assert_eq!(
+        call.violation,
+        Some(capability_violation.clone()),
+        "the production evaluator reports CapabilityNotGranted(ReadAtoms)"
+    );
+    if let EchoOperationPreparationV1::Prepared(prepared) = preparation {
+        panic!("a read without the capability must not prepare a commit: {prepared:?}");
+    }
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Violated(violation) => {
+            assert_eq!(violation, capability_violation);
+        }
+        other => panic!("expected a violation, got {other:?}"),
+    }
+}

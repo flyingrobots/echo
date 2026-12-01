@@ -193,6 +193,17 @@ pub(crate) fn admitted_on(
         &bytes,
         EchoOperationEvaluationAuthorityV1::new(),
     )
+    .holding(grant_a())
+}
+
+/// The capabilities of C009 Table 61's grant A: `["ReadAtoms"]`.
+pub(crate) fn grant_a() -> bounded_read::ReadCapabilities {
+    bounded_read::ReadCapabilities::none().with(bounded_read::ReadCapability::ReadAtoms)
+}
+
+/// The capabilities of C009 Table 61's grant B: `[]`.
+pub(crate) fn grant_b() -> bounded_read::ReadCapabilities {
+    bounded_read::ReadCapabilities::none()
 }
 
 fn evaluate_with(
@@ -926,4 +937,100 @@ fn admitted_unequal_lengths_separate_the_allocation_coefficients() {
             "{label}"
         );
     }
+}
+
+/// The retained package reading `first` on `state`, admitted under a grant
+/// holding `capabilities`, evaluated through `store` under `ceilings`.
+fn with_capabilities<S: AtomStore>(
+    capabilities: bounded_read::ReadCapabilities,
+    store: &S,
+    ceilings: Option<EchoOperationBoundedReadCeilingsV1>,
+) -> Result<EvaluationVerdict, InfrastructureFault> {
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let installed = installed();
+    let program = program(&installed);
+    let admitted = admitted(
+        &installed,
+        &state,
+        input(first, document(), b"hello"),
+        vec![first],
+    )
+    .holding(capabilities);
+    evaluate_with(
+        &BoundedReadEvaluator::reading(
+            program,
+            ceilings.unwrap_or_else(|| program.ceilings()),
+            store,
+        ),
+        &admitted,
+        &state,
+    )
+}
+
+/// The retained package needs `ReadAtoms`: it has a typed atom read (C009
+/// Table 59).
+#[test]
+fn retained_plan_needs_read_atoms() {
+    let installed = installed();
+    assert_eq!(program(&installed).required_capabilities(), grant_a());
+}
+
+/// C009 "Evaluation" and Table 61 row B (C014 K3 step 4): the retained plan
+/// admitted under a grant whose `capabilities` is `[]` is the violation
+/// `CapabilityNotGranted(ReadAtoms)`. A violation carries no observation, so
+/// it has charge 0, no reads and no proposal; the port fails the test if the
+/// evaluator reads through it. Control, row A: `["ReadAtoms"]` reaches the
+/// read. This is agreement with the oracle under C006, not specification
+/// conformance, until flyingrobots/amblicit#382 adopts the rule.
+#[test]
+fn read_without_capability_is_a_violation() {
+    let verdict = with_capabilities(grant_b(), &NeverRead, None);
+    match verdict {
+        Ok(EvaluationVerdict::Violated(InvariantDiagnostic::BoundedRead(
+            BoundedReadViolation::CapabilityNotGranted { capability },
+        ))) => assert_eq!(capability, bounded_read::ReadCapability::ReadAtoms),
+        other => panic!("expected CapabilityNotGranted(ReadAtoms), got {other:?}"),
+    }
+
+    let state = state(atom(document(), b"hello"), None);
+    let first = key(&state, "first");
+    let control = complete(with_capabilities(grant_a(), &state, None));
+    assert!(
+        matches!(control.outcome, BoundedReadOutcome::Value(_)),
+        "grant A reaches the read and delivers the value"
+    );
+    assert_eq!(control.reads, [present(first, 5)]);
+}
+
+/// C009 "Evaluation" (C014 K3 step 4): the check precedes every step. With a
+/// step ceiling of zero any step stops the run as a void attempt, so a check
+/// made after the first step would report `Steps`, not the violation. The
+/// same ceiling under grant A shows the first step is reached.
+#[test]
+fn capability_checked_before_any_step() {
+    let installed = installed();
+    let ceilings = program(&installed).ceilings();
+    let no_steps = EchoOperationBoundedReadCeilingsV1::new(
+        0,
+        ceilings.allocated_bytes(),
+        ceilings.output_bytes(),
+        ceilings.reads(),
+        ceilings.read_bytes(),
+    );
+    assert!(matches!(
+        with_capabilities(grant_b(), &NeverRead, Some(no_steps)),
+        Ok(EvaluationVerdict::Violated(
+            InvariantDiagnostic::BoundedRead(BoundedReadViolation::CapabilityNotGranted {
+                capability: bounded_read::ReadCapability::ReadAtoms
+            })
+        ))
+    ));
+    let state = state(atom(document(), b"hello"), None);
+    assert!(matches!(
+        with_capabilities(grant_a(), &state, Some(no_steps)),
+        Err(InfrastructureFault::OperationalLimit(
+            OperationalLimit::Steps
+        ))
+    ));
 }

@@ -241,6 +241,9 @@ pub(crate) struct InstallationShape {
     pub max_read_bytes: u64,
     /// The configuration declares `graphReads`.
     pub graph_reads: bool,
+    /// The program contains a typed atom read (`echo.dpo@1.node-atom-read`)
+    /// anywhere, which needs the read capability `ReadAtoms` (C009 Table 59).
+    pub atom_reads: bool,
 }
 
 /// Runs the unchanged standalone read decoder for package installation.
@@ -270,6 +273,15 @@ pub(crate) fn installation_shape(
         max_reads: program.limits.max_reads,
         max_read_bytes: program.limits.max_read_bytes,
         graph_reads: program.graph.is_some(),
+        atom_reads: program.instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                model::Instruction::Read(model::ReadInstruction {
+                    kind: model::ReadKind::NodeAtom { .. },
+                    ..
+                })
+            )
+        }),
     })
 }
 

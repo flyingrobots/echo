@@ -17,8 +17,9 @@
 //!    declares an empty footprint, so the batch authority's footprint
 //!    comparison never defers or rejects it.
 //! 4. Evaluation: `BoundedReadEvaluator` on the frozen parent, then
-//!    [`dispose`]. The capability check of C009 belongs before it
-//!    (flyingrobots/echo#1082) and is not built.
+//!    [`dispose`]. The evaluator checks the C009 capability before any step
+//!    (flyingrobots/echo#1082); a missing one is the violation
+//!    `CapabilityNotGranted`, which reaches step 5.
 //! 5. Unit: the O10 abort is flyingrobots/echo#1087 and is not built. A
 //!    violation is reported as [`BoundedReadDisposition::Violated`].
 //! 6. Per candidate: [`dispose`] decides `Failed` with its coverage evidence,

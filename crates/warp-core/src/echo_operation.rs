@@ -4265,9 +4265,26 @@ pub struct AdmittedEchoOperationInvocation {
     installed_operation_id: InstalledEchoOperationIdV1,
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
     admission_policy: EchoOperationInvocationAdmissionPolicy,
+    /// The capabilities of the admitted grant, which evaluation checks before
+    /// any step (ruling C009, "Evaluation"; C014 K3 step 4).
+    read_capabilities: bounded_read::ReadCapabilities,
 }
 
 impl AdmittedEchoOperationInvocation {
+    /// The capabilities of the grant this invocation was admitted under.
+    pub(crate) const fn read_capabilities(&self) -> bounded_read::ReadCapabilities {
+        self.read_capabilities
+    }
+
+    /// This evidence holding `capabilities`, as admission builds it from a
+    /// grant's `capabilities` once the bounded-read grant is admitted
+    /// (flyingrobots/echo#1078, flyingrobots/echo#1081).
+    #[cfg(test)]
+    pub(crate) fn holding(mut self, capabilities: bounded_read::ReadCapabilities) -> Self {
+        self.read_capabilities = capabilities;
+        self
+    }
+
     pub(crate) fn is_owned_by(&self, authority: &EchoOperationEvaluationAuthorityV1) -> bool {
         self.evaluation_authority.same_owner(authority)
     }
@@ -4503,6 +4520,12 @@ fn build_admitted_invocation_v1(
         installed_operation_id,
         evaluation_authority,
         admission_policy: policy,
+        // No admission route carries a bounded-read grant yet: admission
+        // refuses the kind (flyingrobots/echo#1081), and the grant document
+        // is flyingrobots/echo#1135. Until it carries the grant's
+        // `capabilities`, the evidence holds none, so a bounded read that
+        // reached evaluation would be a violation, never a read (C009).
+        read_capabilities: bounded_read::ReadCapabilities::none(),
     }
 }
 

@@ -334,7 +334,7 @@ const SCHEMA: &str = "echo.ambyte-node-atom-read-manifest/v1";
 /// must have the fields that follow it. The one field not listed is a failure
 /// row's payload, which is either `payload` (text) or `payload_bytes` (a
 /// number); `check` requires exactly one.
-const REQUIRED: [(&str, Shape); 167] = [
+const REQUIRED: [(&str, Shape); 166] = [
     ("/schema", Shape::Text),
     ("/about", Shape::Text),
     ("/package", Shape::Object),
@@ -546,10 +546,6 @@ const REQUIRED: [(&str, Shape); 167] = [
     ),
     (
         "/raw_outputs/echo_standalone_evaluator/success/*/read_bytes/label",
-        Shape::Text,
-    ),
-    (
-        "/raw_outputs/echo_standalone_evaluator/success_fit",
         Shape::Text,
     ),
     (
@@ -1071,7 +1067,7 @@ fn schema_check_refuses_every_removed_nulled_or_retyped_path() {
             }
         }
     }
-    assert_eq!(all.len(), 304, "paths swept");
+    assert_eq!(all.len(), 303, "paths swept");
     assert!(
         accepted.is_empty(),
         "{} mutations accepted:\n{}",
@@ -1260,6 +1256,50 @@ mod counters {
             }
         }
         low
+    }
+
+    /// A successful run of the retained program on an `n`-byte payload whose
+    /// input `expected` equals the payload, so the comparison runs in full.
+    fn retained_success(n: usize) -> ReadResult {
+        let manifest = manifest();
+        let payload = vec![b'a'; n];
+        let (frontier, key, _) = frontier(&payload);
+        Case {
+            frontier,
+            key,
+            read_type: "document".to_owned(),
+            expected: payload,
+        }
+        .run(limits(&manifest))
+        .unwrap()
+    }
+
+    /// Ruling C011, rule 2: under this kind's meter neither read delivery
+    /// (`edict_read/evaluate.rs`, node-atom delivery) nor bytes equality of the
+    /// retained program's two operand forms charges a step per byte. Under the
+    /// shared meter the two runs differ by 64 + 64 steps (manifest: 67 and 195).
+    #[test]
+    fn bounded_read_meter_charges_no_step_per_byte() {
+        let (empty, full) = (retained_success(0), retained_success(64));
+        assert_eq!(
+            (empty.read_bytes, full.read_bytes),
+            (0, 64),
+            "both runs deliver their payload"
+        );
+        assert_eq!(
+            full.steps, empty.steps,
+            "steps at n = 64 ({}) equal steps at n = 0 ({})",
+            full.steps, empty.steps
+        );
+    }
+
+    proptest::proptest! {
+        /// The retained program's step count is constant in the payload length
+        /// under this kind's meter (C011, rule 2).
+        #[test]
+        fn bounded_read_meter_step_count_is_constant_in_payload_length(n in 0_usize..=4096) {
+            proptest::prop_assert_eq!(retained_success(n).steps, retained_success(0).steps);
+        }
     }
 
     #[test]

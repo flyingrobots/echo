@@ -16,8 +16,15 @@ use std::{
 use thiserror::Error;
 
 pub(crate) mod direct_seam;
+mod observation_cache;
 mod observed_context;
 mod retained_strands;
+
+use observation_cache::ObservationStore;
+pub use observation_cache::{
+    EchoBoundedReadObservationFactsV1, EchoBoundedReadObservationLookupV1,
+    EchoBoundedReadObservationOutcomeKindV1, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
+};
 pub use observed_context::EchoOperationContextErrorV1;
 
 use crate::causal_anchor::prepare_causal_anchor_admission;
@@ -775,7 +782,13 @@ impl TrustedRuntimeWalRecovery {
         runtime: &WorldlineRuntime,
         provenance: &ProvenanceService,
     ) -> Result<(), TrustedRuntimeWalError> {
-        validate_recovered_echo_operation_parent_states(runtime, provenance, self).map(|_| ())
+        validate_recovered_echo_operation_parent_states(
+            runtime,
+            provenance,
+            self,
+            DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
+        )
+        .map(|_| ())
     }
 
     /// Returns the number of causal-state reconstructions used by Action
@@ -786,8 +799,13 @@ impl TrustedRuntimeWalRecovery {
         runtime: &WorldlineRuntime,
         provenance: &ProvenanceService,
     ) -> Result<usize, TrustedRuntimeWalError> {
-        validate_recovered_echo_operation_parent_states(runtime, provenance, self)
-            .map(|work| work.replay_count)
+        validate_recovered_echo_operation_parent_states(
+            runtime,
+            provenance,
+            self,
+            DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
+        )
+        .map(|work| work.replay_count)
     }
 
     /// Measures actual replay applications and peak private retained data for tests.
@@ -797,12 +815,16 @@ impl TrustedRuntimeWalRecovery {
         runtime: &WorldlineRuntime,
         provenance: &ProvenanceService,
     ) -> Result<EchoOperationParentStateWorkForTest, TrustedRuntimeWalError> {
-        validate_recovered_echo_operation_parent_states(runtime, provenance, self).map(|work| {
-            EchoOperationParentStateWorkForTest {
-                replay_count: work.replay_count,
-                replayed_patches: work.replayed_patches,
-                ..work.retained
-            }
+        validate_recovered_echo_operation_parent_states(
+            runtime,
+            provenance,
+            self,
+            DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
+        )
+        .map(|work| EchoOperationParentStateWorkForTest {
+            replay_count: work.replay_count,
+            replayed_patches: work.replayed_patches,
+            ..work.retained
         })
     }
 
@@ -979,7 +1001,7 @@ pub struct TrustedRuntimeHost {
     echo_operation_action_admission_policy: Option<EchoOperationInvocationAdmissionPolicy>,
     echo_operation_bounded_read_grant: Option<EchoBoundedReadGrantV1>,
     echo_operation_action_outcomes: BTreeMap<Hash, EchoOperationActionOutcomeV1>,
-    echo_operation_bounded_read_observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
+    echo_operation_bounded_read_observations: std::cell::RefCell<ObservationStore>,
     pending_echo_operation_actions: BTreeSet<Hash>,
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
@@ -1009,7 +1031,7 @@ pub struct TrustedRuntimeHostParts {
     echo_operation_action_admission_policy: Option<EchoOperationInvocationAdmissionPolicy>,
     echo_operation_bounded_read_grant: Option<EchoBoundedReadGrantV1>,
     echo_operation_action_outcomes: BTreeMap<Hash, EchoOperationActionOutcomeV1>,
-    echo_operation_bounded_read_observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
+    echo_operation_bounded_read_observations: std::cell::RefCell<ObservationStore>,
     pending_echo_operation_actions: BTreeSet<Hash>,
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
     echo_operation_action_admission_obstructions:
@@ -1092,7 +1114,7 @@ impl TrustedRuntimeHost {
             echo_operation_action_admission_policy: None,
             echo_operation_bounded_read_grant: None,
             echo_operation_action_outcomes: BTreeMap::new(),
-            echo_operation_bounded_read_observations: BTreeMap::new(),
+            echo_operation_bounded_read_observations: std::cell::RefCell::default(),
             pending_echo_operation_actions,
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
@@ -1275,21 +1297,27 @@ impl TrustedRuntimeHost {
         self.echo_operation_action_outcomes.get(submission_id)
     }
 
-    /// Returns the Ambyte observation of a committed bounded read, by its
-    /// submission: the one its committed run produced, which the host
-    /// retains, or which recovery re-derived from the read's frozen parent
-    /// and checked against the recorded receipt (ruling C016 N4). Its
-    /// [`crate::AmbyteObservationV1::encode`] is the canonical observation
-    /// bytes, [`crate::AmbyteObservationV1::digest`] their SHA-256 digest and
-    /// [`crate::AmbyteObservationV1::charge`] the semantic charge. `None` for
-    /// any other submission.
+    /// Returns what the host holds of a committed bounded read's Ambyte
+    /// observation, by its submission. Every committed read keeps its
+    /// digest, charge and outcome kind; the full observation is kept in a
+    /// cache bounded by [`Self::set_echo_operation_bounded_read_observation_cache_ceiling_v1`]
+    /// and returned on a hit as
+    /// [`EchoBoundedReadObservationLookupV1::Retained`]: the observation the
+    /// committing run produced or, after reopening, the one recovery's
+    /// replay from the read's reconstructed parent produced (ruling C016 N4).
+    /// Its `encode()` is the canonical observation bytes, `digest()` their
+    /// SHA-256 and `charge()` the semantic charge. On a miss the result is
+    /// [`EchoBoundedReadObservationLookupV1::ObservationBytesNotRetained`]
+    /// with the digest and charge; nothing is recomputed. `None` for any
+    /// other submission.
     #[must_use]
     pub fn echo_operation_bounded_read_observation_v1(
         &self,
         submission_id: &Hash,
-    ) -> Option<&crate::AmbyteObservationV1> {
+    ) -> Option<EchoBoundedReadObservationLookupV1> {
         self.echo_operation_bounded_read_observations
-            .get(submission_id)
+            .borrow_mut()
+            .lookup(submission_id)
     }
 
     /// As [`Self::echo_operation_bounded_read_observation_v1`], for the
@@ -1298,16 +1326,35 @@ impl TrustedRuntimeHost {
     pub fn echo_operation_bounded_read_observation_by_receipt_v1(
         &self,
         receipt: &EchoOperationReceiptV1,
-    ) -> Option<&crate::AmbyteObservationV1> {
-        self.echo_operation_action_outcomes
+    ) -> Option<EchoBoundedReadObservationLookupV1> {
+        let submission_id = self
+            .echo_operation_action_outcomes
             .iter()
             .find(|(_, outcome)| {
                 matches!(outcome, EchoOperationActionOutcomeV1::Committed(committed) if **committed == *receipt)
             })
-            .and_then(|(submission_id, _)| {
-                self.echo_operation_bounded_read_observations
-                    .get(submission_id)
-            })
+            .map(|(submission_id, _)| *submission_id)?;
+        self.echo_operation_bounded_read_observation_v1(&submission_id)
+    }
+
+    /// Sets the byte ceiling of the bounded-read observation cache (default
+    /// [`DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1`]), evicting the
+    /// least recently used observations above it. Reopening a WAL keeps the
+    /// most recent observations within the ceiling in force when
+    /// [`Self::enable_runtime_wal`] runs.
+    pub fn set_echo_operation_bounded_read_observation_cache_ceiling_v1(&mut self, bytes: u64) {
+        self.echo_operation_bounded_read_observations
+            .get_mut()
+            .set_ceiling(bytes);
+    }
+
+    /// The canonical observation bytes the cache holds now, at most its
+    /// ceiling.
+    #[must_use]
+    pub fn echo_operation_bounded_read_observation_cache_bytes_v1(&self) -> u64 {
+        self.echo_operation_bounded_read_observations
+            .borrow()
+            .retained_bytes()
     }
 
     /// Returns the typed pending posture for an executable-operation Action
@@ -1543,6 +1590,9 @@ impl TrustedRuntimeHost {
             &forked_provenance,
             &self.engine,
             &recovery,
+            self.echo_operation_bounded_read_observations
+                .get_mut()
+                .ceiling(),
         )?;
         self.engine
             .preflight_recovered_echo_operation_packages(&recovery.installed_echo_operations)?;
@@ -1576,7 +1626,8 @@ impl TrustedRuntimeHost {
             .iter()
             .map(|(submission_id, _, outcome)| (*submission_id, outcome.clone()))
             .collect();
-        self.echo_operation_bounded_read_observations = recovered_observations;
+        self.echo_operation_bounded_read_observations =
+            std::cell::RefCell::new(recovered_observations);
         self.runtime = restored_runtime;
         self.provenance = restored_provenance;
         self.pending_echo_operation_actions = pending_echo_operation_action_ids_v1(
@@ -2427,7 +2478,8 @@ impl TrustedRuntimeHost {
         for (submission_id, outcome, observation) in action_outcomes {
             if let Some(observation) = observation {
                 self.echo_operation_bounded_read_observations
-                    .insert(submission_id, observation);
+                    .get_mut()
+                    .insert_live(submission_id, observation);
             }
             self.pending_echo_operation_actions.remove(&submission_id);
             self.admitted_echo_operation_actions.remove(&submission_id);
@@ -2511,7 +2563,8 @@ fn ensure_runtime_authority_is_durable(
     provenance: &ProvenanceService,
     engine: &Engine,
     recovery: &TrustedRuntimeWalRecovery,
-) -> Result<BTreeMap<Hash, crate::AmbyteObservationV1>, TrustedRuntimeWalError> {
+    observation_ceiling: u64,
+) -> Result<ObservationStore, TrustedRuntimeWalError> {
     let recovered_operations = recovery
         .installed_echo_operations
         .iter()
@@ -2533,9 +2586,13 @@ fn ensure_runtime_authority_is_durable(
             gap: RuntimeWalActivationGap::Provenance,
         },
     )?;
-    let observations =
-        validate_recovered_echo_operation_parent_states(runtime, &recovered_provenance, recovery)?
-            .observations;
+    let observations = validate_recovered_echo_operation_parent_states(
+        runtime,
+        &recovered_provenance,
+        recovery,
+        observation_ceiling,
+    )?
+    .observations;
 
     let recovered_submissions = recovery
         .witnessed_submissions
@@ -4984,8 +5041,9 @@ pub struct EchoOperationParentStateWorkForTest {
 #[derive(Default)]
 struct ParentStateValidationWork {
     /// The observation of each committed bounded read, re-derived by
-    /// replaying its Tick from the reconstructed parent (C016 N4).
-    observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
+    /// replaying its Tick from the reconstructed parent (C016 N4): facts for
+    /// every read, full bytes for the most recent within the ceiling.
+    observations: ObservationStore,
     replay_count: usize,
     replayed_patches: usize,
     #[cfg(any(test, feature = "host_test"))]
@@ -5092,6 +5150,7 @@ fn validate_recovered_echo_operation_parent_states(
     runtime: &WorldlineRuntime,
     recovered_provenance: &ProvenanceService,
     recovery: &TrustedRuntimeWalRecovery,
+    observation_ceiling: u64,
 ) -> Result<ParentStateValidationWork, TrustedRuntimeWalError> {
     #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
     enum BasisObligation {
@@ -5099,7 +5158,10 @@ fn validate_recovered_echo_operation_parent_states(
         Action(usize),
     }
     let mut recovered_states = BTreeMap::new();
-    let mut work = ParentStateValidationWork::default();
+    let mut work = ParentStateValidationWork {
+        observations: ObservationStore::with_ceiling(observation_ceiling),
+        ..ParentStateValidationWork::default()
+    };
     let installations = recovery
         .installed_echo_operations
         .iter()
@@ -5717,7 +5779,22 @@ fn validate_recovered_echo_operation_parent_states(
                 .map(|(_, state)| state)
                 .chain(std::iter::once(&reconstructed_state)),
         );
-        work.observations.extend(reconstructed_batch.observations);
+        let member_positions = reconstructed_batch
+            .outcomes
+            .iter()
+            .enumerate()
+            .map(|(position, (submission_id, _))| {
+                (*submission_id, u64::try_from(position).unwrap_or(u64::MAX))
+            })
+            .collect::<BTreeMap<_, _>>();
+        for (submission_id, observation) in reconstructed_batch.observations {
+            work.observations.insert_recovered(
+                submission_id,
+                observation,
+                commit_global_tick.as_u64(),
+                member_positions.get(&submission_id).copied().unwrap_or(0),
+            );
+        }
         let reconstructed_outcomes = reconstructed_batch
             .outcomes
             .into_iter()

@@ -19,13 +19,13 @@ use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
 use warp_core::{
     echo_operation_action_envelope_v1, make_head_id, make_node_id, make_type_id,
     AmbyteObservationV1, EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1,
-    EchoBoundedReadGrantV1, EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy,
-    EchoOperationApplicationBasisV1, EchoOperationBoundedReadCeilingsV1,
-    EchoOperationBoundedReadHostPolicyV1, EchoOperationBudgetV1,
-    EchoOperationInvocationAdmissionPolicy, EchoOperationReceiptV1, EngineBuilder, GraphStore,
-    InboxPolicy, IngressTarget, NodeId, NodeRecord, PlaybackMode, SchedulerKind,
-    TrustedRuntimeHost, TrustedRuntimeWalConfig, TypeId, WarpId, WorldlineId, WorldlineRuntime,
-    WorldlineState, WriterHead, WriterHeadKey,
+    EchoBoundedReadGrantV1, EchoBoundedReadObservationLookupV1, EchoOperationActionOutcomeV1,
+    EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
+    EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
+    EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy, EchoOperationReceiptV1,
+    EngineBuilder, GraphStore, InboxPolicy, IngressTarget, NodeId, NodeRecord, PlaybackMode,
+    SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig, TypeId, WarpId, WorldlineId,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
 };
 
 const PACKAGE_HEX: &str =
@@ -308,22 +308,35 @@ fn commit_read(
     (submission_id, (**receipt).clone())
 }
 
-/// The observation served by submission, checked equal to the one served
-/// by receipt.
+/// What the host serves by submission, checked equal to what it serves by
+/// receipt.
+fn lookup_of(
+    owner: &TrustedRuntimeHost,
+    submission_id: &[u8; 32],
+    receipt: &EchoOperationReceiptV1,
+) -> EchoBoundedReadObservationLookupV1 {
+    let by_submission = owner
+        .echo_operation_bounded_read_observation_v1(submission_id)
+        .expect("a committed read's observation is served by submission");
+    let by_receipt = owner
+        .echo_operation_bounded_read_observation_by_receipt_v1(receipt)
+        .expect("a committed read's observation is served by receipt");
+    assert_eq!(by_receipt, by_submission);
+    by_submission
+}
+
+/// The full observation of a cache hit.
 fn observation_of(
     owner: &TrustedRuntimeHost,
     submission_id: &[u8; 32],
     receipt: &EchoOperationReceiptV1,
 ) -> AmbyteObservationV1 {
-    let by_submission = owner
-        .echo_operation_bounded_read_observation_v1(submission_id)
-        .expect("a committed read's observation is served by submission")
-        .clone();
-    let by_receipt = owner
-        .echo_operation_bounded_read_observation_by_receipt_v1(receipt)
-        .expect("a committed read's observation is served by receipt");
-    assert_eq!(*by_receipt, by_submission);
-    by_submission
+    match lookup_of(owner, submission_id, receipt) {
+        EchoBoundedReadObservationLookupV1::Retained(observation) => observation,
+        other @ EchoBoundedReadObservationLookupV1::ObservationBytesNotRetained(_) => {
+            panic!("the observation is retained: {other:?}")
+        }
+    }
 }
 
 /// The five-byte success is vector T1: `value(Bytes "alpha")`, read
@@ -385,4 +398,95 @@ fn reopened_host_serves_identical_observation() {
     assert_eq!(after.digest(), before.digest());
     assert_eq!(after.charge(), before.charge());
     assert_eq!(hex::encode(after.digest()), hex::encode(vector("T1").1));
+}
+
+/// T1's canonical length (Appendix A.1): the size one retained observation
+/// of the five-byte success takes in the cache.
+fn t1_length() -> u64 {
+    u64::try_from(vector("T1").0).expect("a small length")
+}
+
+/// Commits `count` reads of `a` on successive bases and returns each
+/// submission and receipt, oldest first.
+fn commit_many(
+    owner: &mut TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    count: usize,
+) -> Vec<([u8; 32], EchoOperationReceiptV1)> {
+    (0..count)
+        .map(|_| commit_read(owner, head_key, b"alpha"))
+        .collect()
+}
+
+/// Many commits exceed a ceiling of two T1 observations: the cache stays at
+/// or under it, the two most recent are served in full, and every evicted
+/// one still serves T1's digest and charge 13 with `ObservationBytesNotRetained`.
+#[test]
+fn cache_stays_within_its_ceiling_and_evicted_reads_keep_digest_and_charge() {
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_in_memory_runtime_wal()
+        .expect("the in-memory WAL opens");
+    install_package(&mut owner);
+    let ceiling = 2 * t1_length();
+    owner.set_echo_operation_bounded_read_observation_cache_ceiling_v1(ceiling);
+    let commits = commit_many(&mut owner, head_key, 5);
+    assert!(owner.echo_operation_bounded_read_observation_cache_bytes_v1() <= ceiling);
+    let (_, digest, bytes) = vector("T1");
+    let (evicted, recent) = commits.split_at(3);
+    for (submission_id, receipt) in evicted {
+        match lookup_of(&owner, submission_id, receipt) {
+            EchoBoundedReadObservationLookupV1::ObservationBytesNotRetained(facts) => {
+                assert_eq!(hex::encode(facts.digest()), hex::encode(digest));
+                assert_eq!(facts.charge(), 13);
+                assert_eq!(
+                    facts.outcome_kind(),
+                    warp_core::EchoBoundedReadObservationOutcomeKindV1::Value
+                );
+            }
+            other @ EchoBoundedReadObservationLookupV1::Retained(_) => {
+                panic!("an evicted read keeps only its facts: {other:?}")
+            }
+        }
+    }
+    for (submission_id, receipt) in recent {
+        let observation = observation_of(&owner, submission_id, receipt);
+        assert_eq!(hex::encode(observation.encode()), hex::encode(&bytes));
+    }
+    assert!(owner.echo_operation_bounded_read_observation_cache_bytes_v1() <= ceiling);
+}
+
+/// A host reopened under a ceiling of one T1 observation rebuilds only the
+/// most recent read in full; the older ones keep digest and charge.
+#[test]
+fn reopen_rebuilds_only_the_most_recent_within_the_ceiling() {
+    let wal_dir = super::TempWalDir::new();
+    let commits = {
+        let (mut owner, head_key) = bare_host(b"alpha");
+        owner
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the filesystem WAL opens");
+        install_package(&mut owner);
+        commit_many(&mut owner, head_key, 3)
+    };
+    let (mut reopened, _) = bare_host(b"alpha");
+    reopened.set_echo_operation_bounded_read_observation_cache_ceiling_v1(t1_length());
+    reopened
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("a fresh writer host activates against the WAL");
+    assert!(reopened.echo_operation_bounded_read_observation_cache_bytes_v1() <= t1_length());
+    let (_, digest, bytes) = vector("T1");
+    let (older, latest) = commits.split_at(2);
+    for (submission_id, receipt) in older {
+        let EchoBoundedReadObservationLookupV1::ObservationBytesNotRetained(facts) =
+            lookup_of(&reopened, submission_id, receipt)
+        else {
+            panic!("an older read is not rebuilt in full");
+        };
+        assert_eq!(hex::encode(facts.digest()), hex::encode(digest));
+        assert_eq!(facts.charge(), 13);
+    }
+    let (submission_id, receipt) = &latest[0];
+    let observation = observation_of(&reopened, submission_id, receipt);
+    assert_eq!(hex::encode(observation.encode()), hex::encode(bytes));
 }

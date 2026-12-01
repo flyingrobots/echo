@@ -537,11 +537,13 @@ pub use trusted_runtime_host::EchoOperationParentStateWorkForTest;
 pub use effect_package_host::{EffectPackageHost, EffectPackageHostError};
 #[cfg(feature = "trusted_runtime")]
 pub use trusted_runtime_host::{
-    EchoBoundedReadAdmissionPairMismatchV1, EchoOperationContextErrorV1, EvidenceCatalogPosture,
-    RuntimeWalActivationGap, TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError,
-    TrustedRuntimeHostParts, TrustedRuntimeHostRunReport, TrustedRuntimeWal,
-    TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalRecovery,
-    TrustedRuntimeWalStoreKind, WitnessedCausalAnchorAdmission,
+    EchoBoundedReadAdmissionPairMismatchV1, EchoBoundedReadObservationFactsV1,
+    EchoBoundedReadObservationLookupV1, EchoBoundedReadObservationOutcomeKindV1,
+    EchoOperationContextErrorV1, EvidenceCatalogPosture, RuntimeWalActivationGap,
+    TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeHostParts,
+    TrustedRuntimeHostRunReport, TrustedRuntimeWal, TrustedRuntimeWalConfig,
+    TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind,
+    WitnessedCausalAnchorAdmission, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
 };
 pub use tx::TxId;
 pub use warp_state::{WarpInstance, WarpState};

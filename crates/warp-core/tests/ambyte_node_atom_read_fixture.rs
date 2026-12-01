@@ -1647,39 +1647,8 @@ mod counters {
             requirement,
             "R is reached at n = M"
         );
-        // At exactly the published figures each success completes with its
-        // value; one unit below any ceiling ends in that ceiling's error.
-        let limits = limits(&manifest());
-        for n in [0, 5, m] {
-            let payload = vec![b'a'; usize::try_from(n).unwrap()];
-            let (frontier, key, _) = frontier(&payload);
-            let case = Case {
-                frontier,
-                key,
-                read_type: "document".to_owned(),
-                expected: payload.clone(),
-            };
-            let exact = exact_limits(limits, published_success(n));
-            let mut expected_output = Vec::new();
-            expected_output.extend(encode(&Value::Bytes(payload)).unwrap());
-            let result = case
-                .run(exact)
-                .unwrap_or_else(|error| panic!("n = {n} at R: {error:?}"));
-            assert_eq!(result.output, expected_output, "the value at n = {n}");
-            for (axis, below, error) in one_below(exact) {
-                assert_eq!(
-                    case.run(below).err(),
-                    Some(error),
-                    "n = {n}: one {axis} below"
-                );
-            }
-            let mut below = exact;
-            below.evaluation.max_output_bytes -= 1;
-            assert_eq!(
-                case.run(below).err(),
-                Some(ReadError::Evaluation(EvaluationError::OutputBudgetExceeded)),
-                "n = {n}: one output byte below"
-            );
+        for n in [0, 1, 5, 64, m] {
+            replay_success(n);
         }
     }
 
@@ -1732,6 +1701,43 @@ mod counters {
             out.push(("read byte", below, ReadError::ReadBytesExceeded));
         }
         out
+    }
+
+    /// A success at `n` with `e = n`, replayed with every ceiling at exactly
+    /// Table 31h's figures (output `h(n) + n`): it returns its value. One
+    /// unit below each nonzero ceiling it ends in that ceiling's error.
+    fn replay_success(n: u64) {
+        let payload = vec![b'a'; usize::try_from(n).unwrap()];
+        let (frontier, key, _) = frontier(&payload);
+        let case = Case {
+            frontier,
+            key,
+            read_type: "document".to_owned(),
+            expected: payload.clone(),
+        };
+        let exact = exact_limits(limits(&manifest()), published_success(n));
+        let result = case
+            .run(exact)
+            .unwrap_or_else(|error| panic!("n = {n} at its published limits: {error:?}"));
+        assert_eq!(
+            result.output,
+            encode(&Value::Bytes(payload)).unwrap(),
+            "the value at n = {n}"
+        );
+        for (axis, below, error) in one_below(exact) {
+            assert_eq!(
+                case.run(below).err(),
+                Some(error),
+                "n = {n}: one {axis} below"
+            );
+        }
+        let mut below = exact;
+        below.evaluation.max_output_bytes -= 1;
+        assert_eq!(
+            case.run(below).err(),
+            Some(ReadError::Evaluation(EvaluationError::OutputBudgetExceeded)),
+            "n = {n}: one output byte below"
+        );
     }
 
     /// One failing run: `payload` stored at the stored node, the address
@@ -1944,7 +1950,8 @@ mod counters {
                 [
                     published.steps,
                     published.allocated(case.delivered(), case.expected as u64),
-                    limits.evaluation.max_output_bytes,
+                    // Every failure stops before result encoding.
+                    0,
                     published.reads,
                     published.read_bytes_per_n * case.delivered(),
                 ],
@@ -1983,6 +1990,7 @@ mod counters {
             let measured = counters(&retained_success(usize::try_from(n).unwrap()));
             assert_eq!(measured, published_success(n), "n = {n}");
             assert!(within(measured, requirement), "R at n = {n}");
+            replay_success(n);
         }
     }
 

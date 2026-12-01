@@ -32,6 +32,26 @@ pub(crate) use authority::commit_prepared_for_test;
 pub(crate) use authority::settle_action_batch_v1;
 use authority::{BatchCommitAuthorization, DirectSeamCommitAuthorization};
 
+/// C014 K3 step 6: a void attempt is carried forward unchanged, with no
+/// further settlement. Returns the candidates that settlement decides, in
+/// their order, and the ingress identities of the void ones, which stay
+/// pending and record nothing (C003 Table 22, "Void only").
+#[cfg(any(test, feature = "trusted_runtime"))]
+pub(crate) fn carry_void_forward_v1(
+    candidates: Vec<SchedulerEchoOperationCandidateV1>,
+) -> (Vec<SchedulerEchoOperationCandidateV1>, Vec<Hash>) {
+    let mut settled = Vec::with_capacity(candidates.len());
+    let mut void = Vec::new();
+    for candidate in candidates {
+        if matches!(candidate.preparation, EchoOperationPreparationV1::Void) {
+            void.push(candidate.ingress_id);
+        } else {
+            settled.push(candidate);
+        }
+    }
+    (settled, void)
+}
+
 /// Decides one scheduler Action batch and commits its patch to `state`.
 ///
 /// The patch is written to `state` in place. `journal` receives what is needed
@@ -113,6 +133,10 @@ fn commit_scheduler_action_batch_to_state_v1(
         ordered_rule_ids.push(candidate.rule_id);
         let scope_hash = crate::scope_hash(&candidate.rule_id, &candidate.scope);
         match candidate.preparation {
+            // C014 K3 step 6: a void attempt is carried forward unsettled.
+            EchoOperationPreparationV1::Void => {
+                return Err(EchoOperationCommitErrorV1::VoidCandidateSettled);
+            }
             EchoOperationPreparationV1::Obstructed(obstruction) => {
                 entries.push(TickReceiptEntry {
                     rule_id: candidate.rule_id,

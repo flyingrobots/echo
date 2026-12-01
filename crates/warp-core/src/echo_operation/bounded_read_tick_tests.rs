@@ -316,9 +316,7 @@ fn stale_candidate_does_not_reach_evaluation() {
                 EchoOperationObstructionKindV1::BasisChanged
             );
         }
-        EchoOperationPreparationV1::Prepared(prepared) => {
-            panic!("a stale read must not prepare: {prepared:?}")
-        }
+        other => panic!("a stale read is refused BasisChanged, got {other:?}"),
     }
 }
 
@@ -673,11 +671,12 @@ fn under_delegated_read_is_void() {
         bounded_read_commit::BoundedReadDisposition::Void(_) => {}
         other => panic!("expected a void attempt, got {other:?}"),
     }
-    let EchoOperationPreparationV1::Obstructed(_) =
-        prepare(&installed, &read, &state, basis(&state))
-    else {
-        panic!("an under-delegated read must not prepare a commit");
-    };
+    // C014 K3 steps 4 and 6: a void attempt is carried forward unsettled,
+    // with no observation and no record; it is not the interim refusal.
+    match prepare(&installed, &read, &state, basis(&state)) {
+        EchoOperationPreparationV1::Void => {}
+        other => panic!("an under-delegated read is a void attempt, got {other:?}"),
+    }
 }
 
 /// WAL log validation's scope predicate, on the entry live settlement
@@ -716,4 +715,76 @@ fn log_scope_predicate_attests_the_invocation_not_the_root() {
     other_root.scope.warp_id = crate::make_warp_id("other-root");
     other_root.scope_hash = crate::scope_hash(&other_root.rule_id, &other_root.scope);
     assert!(log_action_scope_attested_v1(&evidence, &other_root));
+}
+
+/// An under-delegated read of the retained fixture on `state`: void at step 4.
+fn void_read(
+    installed: &InstalledEchoOperation,
+    state: &WorldlineState,
+) -> AdmittedEchoOperationInvocation {
+    let mut read = hello_read(installed, state, basis(state));
+    read.invocation.delegated_budget = EchoOperationBudgetV1::new(1, 1, 0);
+    read
+}
+
+/// C014 K3 step 6 and C003 Table 22: a void candidate beside a committing
+/// peer is carried forward unsettled. Settlement decides only the peer, which
+/// commits; the void candidate has no outcome and no receipt entry, so its
+/// intent stays pending.
+#[test]
+fn void_candidate_beside_a_committing_peer_stays_pending() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let void = void_read(&installed, &state);
+    let read = hello_read(&installed, &state, on);
+    let batch = vec![
+        candidate(0, &state, &void, prepare(&installed, &void, &state, on)),
+        candidate(1, &state, &read, prepare(&installed, &read, &state, on)),
+    ];
+    let (settled, carried) = settlement::carry_void_forward_v1(batch);
+    assert_eq!(carried, vec![[110; 32]], "the void attempt is carried");
+    assert_eq!(settled.len(), 1);
+    let material = settle(&mut state, settled, 1);
+    assert_eq!(material.outcomes.len(), 1);
+    assert_eq!(
+        material.outcomes[0].0, [101; 32],
+        "only the peer is decided"
+    );
+    committed(&material.outcomes[0].1);
+    assert_eq!(material.tick_receipt.entries().len(), 1);
+}
+
+/// C003 Table 22, "Void only": a unit whose only candidate is void has
+/// nothing to settle, so the scheduler makes no commit (no patch; neither the
+/// parent nor the frontier position advances). Settlement refuses a void
+/// candidate outright, so one can never reach a commit.
+#[test]
+fn void_only_unit_settles_nothing() {
+    let installed = installed();
+    let mut state = state(atom(document(), b"hello"), None);
+    let on = basis(&state);
+    let void = void_read(&installed, &state);
+    let preparation = prepare(&installed, &void, &state, on);
+    let (settled, carried) =
+        settlement::carry_void_forward_v1(vec![candidate(0, &state, &void, preparation.clone())]);
+    assert!(settled.is_empty(), "nothing is settled");
+    assert_eq!(carried, vec![[110; 32]]);
+
+    let writer_head = head(&state);
+    let state_root_before = state.state_root();
+    let refused = settlement::settle_action_batch_v1(
+        vec![candidate(0, &state, &void, preparation)],
+        writer_head,
+        &mut state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+    );
+    assert!(matches!(
+        refused,
+        Err(EchoOperationCommitErrorV1::VoidCandidateSettled)
+    ));
+    assert_eq!(state.state_root(), state_root_before);
 }

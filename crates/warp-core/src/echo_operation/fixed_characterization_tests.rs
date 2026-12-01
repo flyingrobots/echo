@@ -275,6 +275,7 @@ fn render_preparation(label: &str, preparation: &EchoOperationPreparationV1) -> 
         EchoOperationPreparationV1::Obstructed(obstruction) => {
             format!("{label}: obstructed {:?}\n", obstruction.kind())
         }
+        EchoOperationPreparationV1::Void => format!("{label}: void\n"),
     }
 }
 

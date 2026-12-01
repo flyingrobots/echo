@@ -28,11 +28,15 @@
 //!    flyingrobots/echo#1053 and the check of flyingrobots/echo#1083.
 //! 7. Publication: the batch authority's commit, under the host's mode (C004).
 //!
-//! Only `Commit` reaches settlement as a prepared consequence. Every other
-//! disposition is a seam: preparation still settles it as the obstruction
-//! `OperationUnavailable`, which is today's refusal, until its record exists
-//! (flyingrobots/echo#1065 for `Failed`, `RefusedOutsideKeys`, the aperture
-//! stop and `Void`; flyingrobots/echo#1087 for `Violated`).
+//! Only `Commit` reaches settlement as a prepared consequence. `Void` is
+//! prepared as `EchoOperationPreparationV1::Void`: the scheduler carries it
+//! forward unsettled and it stays pending with nothing recorded (step 6;
+//! C003 Table 22, "Void only"), and a unit with nothing to settle makes no
+//! commit. Every other disposition is a seam: preparation still settles it
+//! as the obstruction `OperationUnavailable`, which is today's refusal, until
+//! its record exists (flyingrobots/echo#1065 for `Failed`,
+//! `RefusedOutsideKeys` and the aperture stop, whose record changes persisted
+//! encodings; flyingrobots/echo#1087 for `Violated`).
 
 use super::admitted_evaluator::{
     CompletedEvaluation, EvaluationVerdict, FixedPreparation, FrozenParent, HostObstruction,

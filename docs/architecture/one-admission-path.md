@@ -3196,7 +3196,7 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
         - 7 `UnmappedFailure`, then a string of at most 1024 bytes, truncated as in rule 7;
         - 8 `InvalidInput` and 9 `InputConstraintFailed`, only as stated below.
 
-        No other variant is encoded. `StepBudgetExceeded`, `AllocationBudgetExceeded` and `OutputBudgetExceeded` are operational limits and make the attempt void. `HostAllocationFailed` is a host fault: it is an infrastructure interruption, a candidate-local void (or a tick-level void when it is not attributed to one candidate), never a persisted terminal and never an Action obstruction. `InvalidInput` and `InputConstraintFailed` are refused at admission (N10, rule 7) and never reach evaluation; if evaluation still reports one, admission and evaluation disagree about one shared check, and it is encoded as 8 `InvalidInput` or 9 `InputConstraintFailed` (then a string of at most 1024 bytes, truncated as in rule 7), a violation.
+        No other variant is encoded. `StepBudgetExceeded`, `AllocationBudgetExceeded` and `OutputBudgetExceeded` are operational limits and make the attempt void. `HostAllocationFailed` is a host fault: it is an infrastructure interruption, a candidate-local void (or a tick-level void when it is not attributed to one candidate), never a persisted terminal and never an Action obstruction. `InvalidInput` and `InputConstraintFailed` are refused at admission (precedence: N10 rule 4; encoding: N2 rule 7) and never reach evaluation; if evaluation still reports one, admission and evaluation disagree about one shared check, and it is encoded as 8 `InvalidInput` or 9 `InputConstraintFailed` (then a string of at most 1024 bytes, truncated as in rule 7), a violation.
 
     - `4` a fixed invariant cause (N6-b: a fixed violator aborts the unit): cause `u8`, 1 `ProgramInvocationKindMismatch`, 2 `MissingAnchor`, 3 `AncestorWarpMissing`, 4 `MalformedDescent`, 5 `FootprintMismatch`, 6 `Projection`, 7 `EvaluationAuthorityMismatch` (the defensive authority check preparation makes before calling a fixed evaluator, obstruction code 12), then, for `Projection` only, a projection cause `u8` in `ProjectionCause` declaration order, numbered as C007's P1 to P8: 1 `InputNotCanonical` (P1), 2 `BoundUnrepresentable` (P2), 4 `ExpressionFailed` (P4), 5 `ResultNotCanonical` (P5), 6 `LengthUnrepresentable` (P6), 7 `ResultExceedsBound` (P7), 8 `ResultInvalid` (P8). 3 `OutputRefused` (P3) is language class and is tag 4 code 13, never here. C007 finds P2 and P6 unreachable; the code classes them invariant, so 2 and 6 are legal here and owe no vector until a path reaches them. Then FE.
 
@@ -3230,12 +3230,15 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
 | Stale before evaluation                                       | 5, terminal, kept                      |
 | Evaluated Ambyte observation, successful or failed            | 128, pending                           |
 | Evaluated fixed preparation or language-class result          | 129, pending                           |
+| Fixed host refusal (tag 2 host codes of rule 5a)              | 2, terminal, kept                      |
 | Aperture stop                                                 | 0, pending, nothing recorded           |
 | Void                                                          | 0, pending                             |
 | Key-deferred                                                  | 0, pending                             |
 | Refused at admission (malformed input, false input predicate) | not a member: its tag 10 record stands |
 
 _Table 67. Abort legality (C014 K3 step 5; SPEC Table 8)._
+
+A host refusal is not a program outcome, so the O10 abort does not erase it: a fixed peer keeps its terminal host refusal, as a stale refusal does. Under an abort, each tag 2 host code is kept terminal: 1 `OperationUnavailable` (O1, O3), 2 `BasisChanged`, 3 `BudgetExceeded`, 10 `FootprintViolation` (F2), 14 `ObservationChanged` and 15 `ObservationUnavailable`. Only evaluated results stay pending. In an abort record the legal terminal tags are therefore 2 (host codes only), 5 and 9. Tags 3, 4, 6, 7 and 8 are illegal there: a footprint conflict is decided only when settlement proceeds, a fixed language-class result is 129, `Failed` and a successful observation are 128, and an aperture stop has no arm. No language-class result stays terminal under an abort.
 
 ### N3. Pending abort evidence (ruled after round 2)
 
@@ -3347,14 +3350,15 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
     - the fixed-only characterization pin;
     - the N6-b comparison: the same fixed refusal alone, beside a failing bounded read, and beside a successful zero-effect bounded read.
 - **flyingrobots/echo#1087**, at settlement and recovery:
-    - Table 67 in one fixture with a violator;
+    - Table 67 in one fixture with a violator, including a fixed peer refused `BudgetExceeded` during preparation, recorded as tag 2 and terminal both live and after reopen;
+    - refusal of tags 3, 4, 6, 7 and 8 in an abort record;
     - the N9 witnesses;
     - an over-delivery attempt reopened through a healthy adapter;
     - a carried pending peer reopened after a policy change;
     - a language-failure peer changed from pending to terminal is refused;
     - a fixed-violator control.
 - **flyingrobots/echo#1073**: tag 10 written, synced and published; a malformed envelope identified by its digest.
-- **flyingrobots/echo#1081** and **flyingrobots/echo#1047**, for N10: the projected field held fixed while another input field varies selects the same identity; a changed projection against a fixed frozen basis is the stale refusal at selection, with the same verdict on reopen.
+- **flyingrobots/echo#1081** and **flyingrobots/echo#1047**, for N10: the projected field held fixed while another input field varies selects the same identity; a changed projection against a fixed frozen basis is the stale-basis refusal `BasisMismatch` at step 4 of N10 rule 4, with the same verdict on reopen.
 
 ### Open items
 

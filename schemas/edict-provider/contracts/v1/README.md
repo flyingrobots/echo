@@ -5,11 +5,10 @@
 
 PROVISIONAL (branch `wip/bounded-read-format`, never merged as is): this is
 the exact schema/manifest pair that `cargo xtask provider-contract-pack`
-writes at the compiler candidate `fffb6f306196ccce1e70a17205394978c5204ed8`
+writes at the compiler candidate `75f78f51e96df1db1af90fcb28c907e1462ea78d` (the merge commit `E` of flyingrobots/amblicit#387 on `design/ambyte-language`; the bytes equal those of the candidate `fffb6f30`)
 ([PR #387](https://github.com/flyingrobots/amblicit/pull/387)), published
 upstream as `effect-cost-catalog-v1` with `? semanticBound` in
-`target-ir-intent-common` (ruling C008). Before merge it must be replaced by
-the pair generated at the merged compiler commit `E` (ruling C010).
+`target-ir-intent-common` (ruling C008). This is the pair at `E` (ruling C010).
 The API and coordinate remain `edict.provider-contract-pack/v1` and
 `edict.provider-contract-pack.cddl@1`; exact bytes identify this publication.
 

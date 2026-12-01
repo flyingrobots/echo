@@ -1163,7 +1163,7 @@ fn nothing_in_an_unread_subtree_changes_the_result() {
     // emptiness of `inputConstraints`; the configuration's keys (for
     // `graphReads`); the Core's `coordinate`, the keys of `types` and the read
     // type's record (its keys, `kind` and `max`), each import's keys, `ref`
-    // keys and `ref.id`, and `ref.digest` among qualifying duplicates only.
+    // keys and `ref.id`, and the `ref.digest` of every qualifying import.
     // Every other subtree is unread, and a
     // value the codec would refuse there changes nothing.
     type Edit = fn(&mut Value, &mut Value, &mut Value, Value);
@@ -1174,7 +1174,7 @@ fn nothing_in_an_unread_subtree_changes_the_result() {
     } = retained();
     let expected = class(&intent, &configuration, &core);
     let poison = canonically_duplicated_map;
-    let unread: [(&str, Edit); 11] = [
+    let unread: [(&str, Edit); 10] = [
         ("operationProfile", |i, _, _, v| {
             insert(i, "operationProfile", v);
         }),
@@ -1207,12 +1207,6 @@ fn nothing_in_an_unread_subtree_changes_the_result() {
                 panic!("imports");
             };
             insert(&mut imports[0], "kind", v);
-        }),
-        ("the digest of the sole qualifying import", |_, _, k, v| {
-            let Value::Array(imports) = entry_mut(k, "imports") else {
-                panic!("imports");
-            };
-            insert(entry_mut(&mut imports[0], "ref"), "digest", v);
         }),
         ("an arm's binder", |i, _, _, v| {
             let arms = entry_mut(read_step(i), "obstructionArms");
@@ -1572,12 +1566,21 @@ fn the_consuming_prefix_is_tested_before_imported_qualifiers() {
     // `coordinate.strip_prefix(&prefix).unwrap_or(coordinate)`; `warp-core`
     // `edict_pure/syntax.rs`, `name.strip_prefix(self.coordinate)
     // .and_then(|name| name.strip_prefix('.')).unwrap_or(name)`).
-    // The same six (C, D, X) triples as the compiler's prefix test
+    // The same seven (C, D, X) triples as the compiler's prefix test
     // (`amblicit-syntax` `tests/semantic_bound.rs`,
     // `the_consuming_prefix_is_refused_before_imported_qualifiers`), each
     // with `types[X] = Bytes { max: 7 }`. The expectations come from Echo's
     // two decoders: strip `C.` if it prefixes X, then look up the rest.
-    let rows: [(&str, &str, &str, &str, Option<u64>); 6] = [
+    let rows: [(&str, &str, &str, &str, Option<u64>); 7] = [
+        // `a@1.b.` does not prefix X: decoders look X up verbatim and accept;
+        // C013 case 2. (5 + 7) + 2 + 1, spec Table 6b.
+        (
+            "C = a@1.b, D = a@1, X = D.T (not under C)",
+            "a@1.b",
+            "a@1",
+            "a@1.T",
+            Some(READ_A + READ_B * 7 + CMP + REQUIRE),
+        ),
         // Decoders look up "" and refuse.
         (
             "C = a@1.2, D = a@1, X = C. (empty suffix)",
@@ -1676,4 +1679,42 @@ fn compared_alias_digests_must_be_valid_sha256_digests() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn every_qualifying_import_digest_is_validated() {
+    // The digest of every import whose `ref.id` qualifies the read type is
+    // validated, a sole qualifier included.
+    let mut sole = retained().core;
+    let Value::Array(imports) = entry_mut(&mut sole, "imports") else {
+        panic!("imports");
+    };
+    insert(
+        entry_mut(&mut imports[0], "ref"),
+        "digest",
+        Value::Array(vec![text("sha256"), Value::Bytes(vec![0])]),
+    );
+    assert_eq!(
+        BoundAgreement::of(&bound_with_core(&sole)),
+        BoundAgreement::UnsupportedConstruct,
+        "a sole qualifier with a short digest"
+    );
+    // An import that does not qualify the read type stays opaque.
+    let mut other = retained().core;
+    let Value::Array(imports) = entry_mut(&mut other, "imports") else {
+        panic!("imports");
+    };
+    let mut unrelated = imports[0].clone();
+    *entry_mut(entry_mut(&mut unrelated, "ref"), "id") = text("other.lib@1");
+    insert(
+        entry_mut(&mut unrelated, "ref"),
+        "digest",
+        Value::Array(vec![text("sha256"), Value::Bytes(vec![0])]),
+    );
+    imports.push(unrelated);
+    assert_eq!(
+        bound_with_core(&other),
+        units(READ_A + READ_B * RETAINED_M + CMP + REQUIRE),
+        "a non-qualifying import with a malformed digest"
+    );
 }

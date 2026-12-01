@@ -54,20 +54,18 @@
 //!   - the Core's keys, `coordinate`, `imports` and `types`;
 //!   - for every import, its keys, its `ref`'s keys, `ref.id` (text) and the
 //!     presence of `ref.digest`;
-//!   - the value of `ref.digest`, only among the imports whose `ref.id`
-//!     qualifies the read type, when there are two or more: each must be a
-//!     schema-valid `sha256-digest` (`["sha256", 32 bytes]`); same id and
-//!     same valid digest count once; same id and different or invalid
-//!     digests refuse. A sole qualifier's digest is not compared, so its
-//!     value is not read: it decides nothing here, and its validity belongs
-//!     to the pin checks of the decoding consumers;
+//!   - the value of `ref.digest` of every import whose `ref.id` qualifies
+//!     the read type, sole or not: it must be a schema-valid
+//!     `sha256-digest` (`["sha256", 32 bytes]`), checked before any
+//!     comparison; same id and same digest count once; same id and different
+//!     digests refuse. Other imports' digests are opaque;
 //!   - the keys of `types`, and the read type's record (its keys, `kind` and
 //!     `max`).
 //!
 //!   A repeated key is refused only in a map whose keys are read. Every other
 //!   value is opaque: the carried `semanticBound`, an arm's `binder`,
 //!   `obstructionFailures`, an import's `kind` and `alias`, and the digest of
-//!   a sole qualifying import.
+//!   an import that does not qualify the read type.
 //! - **Not a structural validator.** The calculation checks C008's domain and
 //!   what "one node-atom read step" means structurally; full validation of the
 //!   read step, such as its obstruction failure list, stays with the decoder
@@ -569,7 +567,7 @@ fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
     // The qualifying coordinates, each with the digest it is imported at.
     // Aliased imports of one resource (`core-import`'s optional `alias`) are
     // one coordinate; one coordinate imported at two digests is refused.
-    let mut qualifier: Option<(&str, &Value)> = None;
+    let mut qualifier: Option<(&str, &[u8])> = None;
     for import in array(field(core, "imports")?)? {
         let reference = field(import, "ref")?;
         let imported = text(field(reference, "id")?)?;
@@ -577,16 +575,13 @@ fn bytes_maximum(core: &Value, coordinate: &str) -> Option<u64> {
         if imported == module || !under(imported) {
             continue;
         }
+        // Every qualifying import's digest must be the schema's
+        // `sha256-digest`, checked first: the check is bounded, so the
+        // comparison below only ever compares two 32-byte values.
+        let digest = sha256_digest(digest)?;
         match qualifier {
             None => qualifier = Some((imported, digest)),
-            // Comparing two imports of one coordinate needs valid digests on
-            // both sides; a sole qualifier is never compared, so its digest
-            // is not read for its value.
-            Some((id, pinned))
-                if id == imported
-                    && pinned == digest
-                    && is_sha256_digest(pinned)
-                    && is_sha256_digest(digest) => {}
+            Some((id, pinned)) if id == imported && pinned == digest => {}
             Some(_) => return None,
         }
     }
@@ -712,13 +707,16 @@ fn text(value: &Value) -> Option<&str> {
     }
 }
 
-/// The Core schema's `sha256-digest = [ algorithm: "sha256", bytes: bstr
-/// .size 32 ]`, exactly.
-fn is_sha256_digest(value: &Value) -> bool {
-    matches!(
-        array(value),
-        Some([algorithm, Value::Bytes(bytes)]) if is_text(algorithm, "sha256") && bytes.len() == 32
-    )
+/// The 32 digest bytes of the Core schema's `sha256-digest = [ algorithm:
+/// "sha256", bytes: bstr .size 32 ]`, or `None` for any other value. It
+/// inspects at most two elements, never recursing.
+fn sha256_digest(value: &Value) -> Option<&[u8]> {
+    match array(value)? {
+        [algorithm, Value::Bytes(bytes)] if is_text(algorithm, "sha256") && bytes.len() == 32 => {
+            Some(bytes)
+        }
+        _ => None,
+    }
 }
 
 fn unsigned(value: &Value) -> Option<u64> {

@@ -49,7 +49,7 @@ evaluator. Frozen Jim application pins and historical WIP remain unchanged.
 
 PROVISIONAL (branch `wip/bounded-read-format`): `06-target-ir.hex` is now the
 compiler candidate's golden `fixtures/target-ir/canonical/echo-bounded-read.target-ir.cbor`
-at flyingrobots/amblicit `fffb6f306196ccce1e70a17205394978c5204ed8`. It equals
+at flyingrobots/amblicit `75f78f51e96df1db1af90fcb28c907e1462ea78d` (the merge commit `E` of flyingrobots/amblicit#387 on `design/ambyte-language`; the bytes equal those of the candidate `fffb6f30`). It equals
 the 2,252-byte capture above with the 49-byte `semanticBound` entry of ruling
 C008 and the intent header `a9`; no other byte differs. The other files are
 unchanged captures. Before merge it must come from the merged compiler `E`.

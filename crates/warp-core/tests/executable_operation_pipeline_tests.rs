@@ -8672,3 +8672,7 @@ fn fixed_operation_action_receipt_bytes_match_the_base_commit() {
 
 const RECEIPT_LEN: usize = 2_470;
 const RECEIPT_SHA256: &str = "cf2911fa686efe2a176bc5cf63fd5a84ee7bbad39052cb368c5b080254ac4bb5";
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_reopen.rs"]
+mod bounded_read_reopen;

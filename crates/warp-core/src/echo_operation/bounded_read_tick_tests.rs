@@ -690,3 +690,45 @@ fn log_scope_predicate_attests_the_invocation_not_the_root() {
     other_root.scope_hash = crate::scope_hash(&other_root.rule_id, &other_root.scope);
     assert!(log_action_scope_attested_v1(&evidence, &other_root));
 }
+
+const HOST_SOURCE: &str = include_str!("../trusted_runtime_host.rs");
+
+/// The bounded-read admission seam exists only in test and `host_test`
+/// builds: its setter, its flag and the one place that reads the flag each
+/// sit under `cfg(any(test, feature = "host_test"))`, and the build without
+/// the feature names `PublicRoute` alone. A build without the feature keeps
+/// the public refusal, witnessed by the public frontier test, which CI runs
+/// with `trusted_runtime` and without `host_test`.
+#[test]
+fn bounded_read_admission_seam_exists_only_under_host_test() {
+    const GATE: &str = "#[cfg(any(test, feature = \"host_test\"))]";
+    for item in [
+        "pub fn open_bounded_read_admission_for_test(",
+        "bounded_read_admission_open_for_test: bool,",
+        "let admission_use = if self.bounded_read_admission_open_for_test {",
+    ] {
+        let at = HOST_SOURCE
+            .find(item)
+            .unwrap_or_else(|| panic!("{item} exists"));
+        let before = HOST_SOURCE[..at].trim_end();
+        let gate = before
+            .rfind(GATE)
+            .unwrap_or_else(|| panic!("{item} is gated"));
+        // Only doc comments may sit between the gate and the item.
+        assert!(
+            before[gate + GATE.len()..]
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim().starts_with("///")),
+            "{item} must directly follow its gate"
+        );
+    }
+    assert_eq!(
+        HOST_SOURCE
+            .matches("bounded_read_admission_open_for_test")
+            .count(),
+        5
+    );
+    assert!(HOST_SOURCE.contains(
+        "#[cfg(not(any(test, feature = \"host_test\")))]\n            let admission_use = crate::echo_operation::ActionAdmissionUse::PublicRoute;"
+    ));
+}

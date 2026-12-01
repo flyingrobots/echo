@@ -415,9 +415,13 @@ impl<'p> Evaluator<'p, '_> {
         Ok(Shared::Bytes(Rc::from(bytes)))
     }
 
-    /// An `Option` consumer reads its operands by reference and charges one
-    /// step per operand cell scanned. A constructor shares its item and is
-    /// charged the value it builds.
+    /// An `Option` operation keeps its copying (v1) charge, as Amblicit's
+    /// `edict.core-cost/v2` keeps it for every prelude operation without a
+    /// shared rule, and as the provider lowerer and verifier charge it: call
+    /// work of the operand cells plus the bytes of each operand and of the
+    /// result, and the result built in full (amblicit#340). A constructed
+    /// payload and an unwrapped or defaulted item stay shared in storage; the
+    /// charge is the rule's, admitted before the result is returned.
     fn option_operation(
         &mut self,
         operation: OptionOperation,
@@ -426,42 +430,37 @@ impl<'p> Evaluator<'p, '_> {
         depth: usize,
     ) -> Result<Shared<'p>, Error> {
         let mut values = Vec::with_capacity(args.len());
-        let mut cells = 0_u64;
+        let mut work = 0_u64;
         for argument in args {
             let value = self.expression(argument, locals, depth + 1)?;
-            cells = cells
-                .checked_add(value.full_size()?.cells)
+            let size = value.full_size()?;
+            work = work
+                .checked_add(size.cells)
+                .and_then(|work| work.checked_add(size.bytes))
                 .ok_or(Error::StepBudgetExceeded)?;
             values.push(value);
         }
-        self.meter.charge_steps(cells)?;
-        match (operation, values.as_slice()) {
-            // A constructor builds a new Option, charged in full
-            // (amblicit#340); its payload is shared.
-            (OptionOperation::Some, [item]) => {
-                self.build(CELL.plus(item.full_size()?)?)?;
-                Ok(Shared::Present(Rc::new(item.clone())))
-            }
-            (OptionOperation::None, []) => {
-                self.build(Shared::Absent.full_size()?)?;
-                Ok(Shared::Absent)
-            }
-            (OptionOperation::IsSome, [operand]) => {
-                let present = match operand {
-                    Shared::Present(_) => true,
-                    Shared::Absent => false,
-                    _ => return Err(Error::InvalidArtifact),
-                };
-                // The flag is a new value; `unwrap` and `default` share theirs.
-                self.build(CELL)?;
-                Ok(Shared::Bool(present))
-            }
+        let result = match (operation, values.as_slice()) {
+            (OptionOperation::Some, [item]) => Shared::Present(Rc::new(item.clone())),
+            (OptionOperation::None, []) => Shared::Absent,
+            (OptionOperation::IsSome, [operand]) => Shared::Bool(match operand {
+                Shared::Present(_) => true,
+                Shared::Absent => false,
+                _ => return Err(Error::InvalidArtifact),
+            }),
             // A checked artifact proved presence; absence is a forged artifact.
             (OptionOperation::Unwrap, [Shared::Present(item)])
-            | (OptionOperation::Default, [Shared::Present(item), _]) => Ok(Shared::clone(item)),
-            (OptionOperation::Default, [Shared::Absent, fallback]) => Ok(fallback.clone()),
-            _ => Err(Error::InvalidArtifact),
-        }
+            | (OptionOperation::Default, [Shared::Present(item), _]) => Shared::clone(item),
+            (OptionOperation::Default, [Shared::Absent, fallback]) => fallback.clone(),
+            _ => return Err(Error::InvalidArtifact),
+        };
+        let size = result.full_size()?;
+        self.meter.charge_steps(
+            work.checked_add(size.bytes)
+                .ok_or(Error::StepBudgetExceeded)?,
+        )?;
+        self.build(size)?;
+        Ok(result)
     }
 
     fn constant(&mut self, value: &Value) -> Result<Shared<'p>, Error> {
@@ -787,6 +786,74 @@ mod tests {
             3 * 64,
             "absent checked result"
         );
+    }
+
+    /// Steps the meter recorded for evaluating `expr` over `locals`.
+    fn steps<'p>(
+        helpers: &'p BTreeMap<String, crate::edict_pure::model::Helper>,
+        expr: &'p Expr,
+        locals: &mut Locals<'p>,
+    ) -> u64 {
+        let mut meter = Meter::new(EvaluationLimits {
+            max_allocated_bytes: 100_000,
+            ..limits()
+        });
+        let mut evaluator = Evaluator {
+            helpers,
+            meter: &mut meter,
+        };
+        assert!(evaluator.expression(expr, locals, 0).is_ok(), "evaluates");
+        meter.usage().0
+    }
+
+    /// Oracle: Amblicit's `edict.core-cost/v2` at the pinned compiler keeps
+    /// the copying (v1) charge for every prelude operation without a shared
+    /// rule, `core.option.*` among them. Its own work is the value it builds,
+    /// `cells + 1` steps (one is the expression's step, the rest the build),
+    /// and its call work is the operand cells plus the bytes of each operand
+    /// and of the result (`fold_work.rs` `call`). Each local operand read is
+    /// one step. Sizes: `Bytes` of n is one cell of 64 + n bytes; `Absent`,
+    /// `Bool` and an integer one cell of 64; a present Option one cell more
+    /// than its item. With `x` of 10 bytes, (1, 74), and `p = some(x)`,
+    /// (2, 138):
+    #[test]
+    fn option_operations_charge_their_copying_call_work() {
+        use crate::edict_pure::model::{OptionOperation, RuntimeType};
+        let x = Shared::Bytes(Rc::from(vec![0x61_u8; 10]));
+        let present = Shared::Present(Rc::new(x.clone()));
+        let option = |operation, args: &[&str]| Expr::Option {
+            operation,
+            item: RuntimeType::Bytes { min: 0, max: 64 },
+            args: args
+                .iter()
+                .map(|name| Expr::Local((*name).into()))
+                .collect(),
+        };
+        let helpers = BTreeMap::new();
+        let cases = [
+            // 1 + one read + (1 + 74) + result 138 + build 2 cells
+            ("some(x)", option(OptionOperation::Some, &["x"]), 217),
+            // 1 + result 64 + build 1 cell
+            ("none()", option(OptionOperation::None, &[]), 66),
+            // 1 + one read + (2 + 138) + result 64 + build 1 cell
+            ("isSome(p)", option(OptionOperation::IsSome, &["p"]), 207),
+            // 1 + one read + (2 + 138) + result 74 + build 1 cell
+            ("unwrap(p)", option(OptionOperation::Unwrap, &["p"]), 217),
+            // 1 + two reads + (1 + 64) + (1 + 74) + result 74 + build 1 cell
+            (
+                "default(a, x)",
+                option(OptionOperation::Default, &["a", "x"]),
+                218,
+            ),
+        ];
+        for (name, expr, expected) in &cases {
+            let mut locals = Locals::from([
+                ("x", x.clone()),
+                ("p", present.clone()),
+                ("a", Shared::Absent),
+            ]);
+            assert_eq!(steps(&helpers, expr, &mut locals), *expected, "{name}");
+        }
     }
 
     /// Reads hand back the stored value itself, never a copy: the property

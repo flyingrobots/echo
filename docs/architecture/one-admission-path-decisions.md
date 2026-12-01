@@ -3,7 +3,7 @@
 
 # One Admission Path: Owner Decisions
 
-- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006); no other Echo code has changed.
+- **Status:** Accepted. **Not implemented**, except the installation of the bounded-read program kind (flyingrobots/echo#1045, ruling C006) and that kind's step meter at its two existing entry points (flyingrobots/echo#1079, rulings C006 and C011), and the calculation of ruling C008's `U` in the crate `echo-edict-semantic-bound`, which has no callers (flyingrobots/echo#1075); no other Echo code has changed.
 - **Decision date:** 2026-11-29
 - **Decides:** the fourteen decisions O1 to O14 in section B10 of
   [Echo: one admission path into the tick](one-admission-path.md)
@@ -176,7 +176,7 @@ Not ruled, or for the owner:
 
 The subsection [Which evaluators apply this kind's meter](one-admission-path.md#which-evaluators-apply-this-kinds-meter-ruling-c011) of the design is ruling C011 of 2026-11-30, for flyingrobots/echo#1094. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is a clarification of C006 rule 1, not an amendment, and changes no adopted decision or earlier ruling.
 
-- **E1:** the kind is fixed by the package bytes. Both existing entry points that run it (the standalone evaluator R6 and the effect-frame read) and the planned admitted evaluator must apply the kind's one meter; no caller may choose a meter. Today both existing entry points use the shared meter.
+- **E1:** the kind is fixed by the package bytes. Both existing entry points that run it (the standalone evaluator R6 and the effect-frame read) and the planned admitted evaluator must apply the kind's one meter; no caller may choose a meter. Both existing entry points now apply the kind's meter (flyingrobots/echo#1079); the admitted evaluator does not exist.
 - **E2:** the meter must charge no step per byte at node-atom read delivery and graph read delivery, where read bytes and allocation still bound the work per byte. At bytes equality, the per-byte equality charge is removed only for an operand-producing expression form shown, by enumeration, to allocate the operand's length, and is retained for any form where that cannot be established; the retained program's two operand forms are shown to allocate their lengths. A separate guard is a finite bound, not equivalent protection.
 - **E3:** the selection must be scoped to the read component and restored on success and on error; accumulated usage and `atomic_charges` must be kept and effective limits restored as `with_component` restores them. No panic-safety claim.
 - **E4:** recorded operational counters are regenerated from actual runs with provenance; arithmetic expectations are never written as measurements; historical measurements stay historical. The caller inventory covers the whole repository: no production settlement caller was found; the executable public compiler witness (`xtask/examples/source_functions_public_runtime.rs`), run by hand, replays measured counts and asserts relative step counts between programs, which the implementation must re-run.
@@ -305,4 +305,4 @@ The oracle defines "the affected settlement unit" as the whole tick, because the
 
 ## Not done
 
-No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); its invocation, evaluation and meter are not implemented. The calculation of `U` of ruling C008 exists in the crate `echo-edict-semantic-bound` (`bounded_read_semantic_bound`) with no callers. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.
+No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); flyingrobots/echo#1079 implements the kind's step meter at the two existing entry points (C006 rule 1, C011); its invocation and admitted evaluation are not implemented. The calculation of `U` of ruling C008 exists in the crate `echo-edict-semantic-bound` (`bounded_read_semantic_bound`) with no callers. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.

@@ -59,6 +59,13 @@ cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
   --exact "$TEST" >"$top_log" 2>&1
 status=$?
 set -e
+# Exactly one top-level test must have run, by name: a renamed or removed
+# test runs zero and exits 0.
+if ! grep -qx 'running 1 test' "$top_log" || ! grep -Eq "^test $TEST \.\.\. (ok|FAILED)$" "$top_log"; then
+  cat "$top_log" >&2
+  echo "expected exactly one top-level test named $TEST to run" >&2
+  exit 1
+fi
 if [[ "$frontiers" -eq 0 ]]; then
   if [[ "$status" -ne 0 ]]; then
     cat "$top_log" >&2

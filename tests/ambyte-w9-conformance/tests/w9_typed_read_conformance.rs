@@ -748,6 +748,8 @@ fn echo_invocation(
 /// What Echo's public path returned.
 struct Reached {
     echo: Echo,
+    installed: InstalledEchoOperation,
+    grant_identity: [u8; 32],
     submission: [u8; 32],
     outcome: EchoOperationActionOutcomeV1,
     /// The invocation bytes submitted, naming the basis they were built on.
@@ -832,6 +834,14 @@ fn echo_drive_package(
             .host
             .echo_operation_action_admission_obstruction_v1(&submission)
         {
+            // A pre-evaluation obstruction leaves no settlement: no outcome
+            // (this branch) and no observation.
+            assert!(
+                echo.host
+                    .echo_operation_bounded_read_observation_v1(&submission)
+                    .is_none(),
+                "an obstructed submission has no observation"
+            );
             return Err(refused(Step::EchoAdmission)(&kind));
         }
         // No Action outcome: record what the host says happened to the intent.
@@ -843,6 +853,8 @@ fn echo_drive_package(
     };
     Ok(Reached {
         echo,
+        installed,
+        grant_identity,
         submission,
         outcome,
         invocation,
@@ -1296,8 +1308,14 @@ fn low_u_violation() -> Part {
         &memory_wal(),
     );
     match refusal {
-        Err(stop) if matches!(stop.at, Step::EchoPackageAdmission | Step::EchoInstallation) => {}
-        Err(stop) => panic!("the falsified bound was not refused at installation: {stop}"),
+        // The specific comparison of C008 U1: Echo's own recomputation
+        // differs from the carried embedded field. Any other error (a
+        // broken identity, say) does not show that the bound was compared.
+        Err(stop)
+            if matches!(stop.at, Step::EchoPackageAdmission | Step::EchoInstallation)
+                && stop.error.contains("SemanticBoundMismatch")
+                && stop.error.contains("Embedded") => {}
+        Err(stop) => panic!("the falsified bound was not refused as a bound mismatch: {stop}"),
         Ok(reached) => panic!(
             "the falsified bound was installed and ran: {:?}",
             reached.outcome
@@ -1366,9 +1384,10 @@ fn stale_basis_refused() -> Part {
     // through the public path and ticked.
     let mut reached = echo_drive(&stored, &input, &memory_wal())?;
     require_committed_read(&reached)?;
-    // A distinct submission on the same old basis: only `semantic_budget`
-    // changes (U + 1, still at least U), so the invocation is not the
-    // ingress duplicate of the committed one.
+    // Submit BOTH before the next tick: one on the OLD basis (only
+    // `semantic_budget` changes, U + 1, so it is not the ingress duplicate of
+    // the committed one) and one built on the CURRENT basis, which the first
+    // commit advanced. One tick settles both, as the oracle's does.
     let mut stale =
         decode_canonical_cbor_v1(&reached.invocation).unwrap_or_else(|e| panic!("{e:?}"));
     let Cbor::Map(entries) = &mut stale else {
@@ -1383,22 +1402,39 @@ fn stale_basis_refused() -> Part {
         }
     }
     let stale = encode_canonical_cbor_v1(&stale).unwrap_or_else(|e| panic!("{e:?}"));
+    let fresh = echo_invocation(
+        &reached.echo,
+        &reached.installed,
+        &stored,
+        &input,
+        reached.grant_identity,
+    );
+    let head = reached.echo.head;
     let host = &mut reached.echo.host;
-    let envelope = at(
-        Step::EchoEnvelope,
-        echo_operation_action_envelope_v1(
-            IngressTarget::ExactHead {
-                key: reached.echo.head,
-            },
-            stale,
-        ),
-    )?;
-    let submission = at(
-        Step::EchoSubmission,
-        host.app().submit_intent_with_runtime_wal_ack(envelope),
-    )?
-    .submission_id;
+    let mut submit = |bytes: Vec<u8>| -> Result<[u8; 32], Stop> {
+        let envelope = at(
+            Step::EchoEnvelope,
+            echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes),
+        )?;
+        Ok(at(
+            Step::EchoSubmission,
+            host.app().submit_intent_with_runtime_wal_ack(envelope),
+        )?
+        .submission_id)
+    };
+    let submission = submit(stale)?;
+    let fresh_submission = submit(fresh)?;
     at(Step::EchoTick, host.tick_once())?;
+    // The fresh peer committed in the same tick (the oracle's decision 1).
+    let fresh_outcome = host
+        .echo_operation_action_outcome_v1(&fresh_submission)
+        .cloned();
+    if !matches!(
+        fresh_outcome,
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ) {
+        return Err(refused(Step::EchoOutcome)(&fresh_outcome));
+    }
     // Public counterparts of #1211's `stale_candidate_does_not_reach_evaluation`
     // (`bounded_read_tick_tests.rs`): the refusal is C016 tag 5
     // `RefusedStale`; it has no observation (that test's
@@ -1421,16 +1457,19 @@ fn stale_basis_refused() -> Part {
     let EchoOperationBoundedReadArmV1::RefusedStale { .. } = result.arm() else {
         return Err(refused(Step::EchoOutcome)(result.arm()));
     };
-    // Published as a settlement unit that made no commit (an `Attempt`
-    // coordinate), never a `Commit` decision. #1211's internal test shows no
-    // coordinate at all at preparation; the published record's `Attempt`
-    // coordinate locates the record and is not a reservation.
+    // In a unit with a committing peer the stale record is published under
+    // that unit's commit decision coordinate (a lone stale read has an
+    // `Attempt` coordinate); either way it has no observation and no
+    // evaluation (the arm carries none).
     assert!(
         matches!(
             result.coordinate(),
-            Some(EchoOperationActionCoordinateV1::Attempt(_))
+            Some(
+                EchoOperationActionCoordinateV1::Commit(_)
+                    | EchoOperationActionCoordinateV1::Attempt(_)
+            )
         ),
-        "a stale read makes no commit decision: {:?}",
+        "a stale read is located by its unit: {:?}",
         result.coordinate()
     );
     assert!(
@@ -1463,7 +1502,9 @@ fn admits_at_b_equal_u() -> Part {
     }
 }
 
-/// Echo refuses at `B = U - 1`, terminally, before evaluation, with a WAL.
+/// Echo obstructs the submission at `B = U - 1`: a pending admission
+/// obstruction before evaluation, with a WAL. It is not a terminal refusal:
+/// no settlement, outcome or observation exists for the submission.
 fn refuses_at_b_below_u() -> Part {
     let mut input = Input::new(b"alpha");
     input.budget = U - 1;
@@ -1529,16 +1570,22 @@ fn u_agreement() -> Part {
     // (`echo_edict_provider_verifier::verify`) recomputes `U` over the
     // package's own closure and compares it with both carried fields. It
     // exposes only the verdict, not the recomputed number: accepted on equal,
-    // not accepted when the package carries `U - 1` in both fields.
-    assert!(
-        verdict.accepted(),
-        "the verifier accepts the retained package: {}",
-        verdict.outcome
+    // refused as a mismatch when the package carries `U - 1` in both fields.
+    assert_eq!(
+        verdict,
+        verifier_run::Verdict::Accepted,
+        "the verifier accepts the retained package"
     );
-    let falsified = verifier_run::verify_package(package_with_bound(U_LOW));
-    assert!(
-        !falsified.accepted(),
-        "the verifier does not accept a package carrying U - 1"
+    // Its specific refusal of the embedded field's mismatch (the bound
+    // comparison, after the relation audit passed): any other verdict, such
+    // as a broken identity or a missing report, fails here.
+    assert_eq!(
+        verifier_run::verify_package(package_with_bound(U_LOW)),
+        verifier_run::Verdict::Refused {
+            subject: Some("semanticBound".to_owned()),
+            codes: vec!["echo.provider.semantic-bound-mismatch-embedded".to_owned()],
+        },
+        "the verifier refuses a package carrying U - 1"
     );
     let t = oracle_translation()?;
     assert_eq!(oracle_admit(&t)?.static_bound(), U, "U_oracle");

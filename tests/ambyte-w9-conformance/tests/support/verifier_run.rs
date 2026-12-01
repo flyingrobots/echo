@@ -67,17 +67,22 @@ fn embedded(program: &Value, key: &str) -> Vec<u8> {
     bytes
 }
 
-/// What the verifier's public entry point did.
-pub struct Verdict {
-    /// The report's `outcome` text, or the refusal.
-    pub outcome: String,
-}
-
-impl Verdict {
-    /// Whether the report says `accepted`.
-    pub fn accepted(&self) -> bool {
-        self.outcome == "accepted"
-    }
+/// What the verifier's public entry point did, kept apart by kind.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// A report whose `outcome` is `accepted`.
+    Accepted,
+    /// A report with another `outcome` text.
+    Rejected(String),
+    /// The component refused to adjudicate: its subject and diagnostic codes.
+    Refused {
+        /// The refusal's subject.
+        subject: Option<String>,
+        /// The diagnostic codes, in order.
+        codes: Vec<String>,
+    },
+    /// A response without a decodable report `outcome`.
+    NoOutcome,
 }
 
 /// Runs the verifier over `package` and the closure artifacts it embeds, plus
@@ -194,7 +199,7 @@ pub fn verify_package(package: Vec<u8>) -> Verdict {
             max_total_response_bytes: 16 * 1024 * 1024,
         },
     };
-    let outcome = match verifier::verify(request) {
+    match verifier::verify(request) {
         Ok(response) => response
             .outputs
             .iter()
@@ -204,10 +209,18 @@ pub fn verify_package(package: Vec<u8>) -> Verdict {
                     _ => None,
                 },
             )
-            .unwrap_or_else(|| "no outcome".to_owned()),
-        Err(refusal) => format!("refused {refusal:?}"),
-    };
-    Verdict { outcome }
+            .map_or(Verdict::NoOutcome, |text| {
+                if text == "accepted" {
+                    Verdict::Accepted
+                } else {
+                    Verdict::Rejected(text)
+                }
+            }),
+        Err(refusal) => Verdict::Refused {
+            subject: refusal.subject,
+            codes: refusal.diagnostics.into_iter().map(|d| d.code).collect(),
+        },
+    }
 }
 
 fn entry_opt(value: &Value, key: &str) -> Option<Value> {

@@ -49,7 +49,8 @@
   activation over a WAL takes it from the replay that parent-state
   validation already runs from the read's reconstructed parent (C016 N4).
   The host keeps the digest, charge and outcome kind of every committed
-  read (41 bytes each, less than the receipt it already keeps), and the full
+  read whose observation is available (#1210 makes that every committed
+  read; 41 bytes each, less than the receipt it already keeps), and the full
   bytes only in a least-recently-used cache under a byte ceiling
   (`set_echo_operation_bounded_read_observation_cache_ceiling_v1`, default
   16 MiB); reopening rebuilds the most recent within it. A miss returns

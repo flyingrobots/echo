@@ -7,6 +7,19 @@
 
 ### Added
 
+- The bounded-read evaluator computes the `ambyte-tariff/2` semantic charge
+  (#1053), counted at the semantic events that fired: each read `5 + n`
+  (`n` delivered payload bytes, 0 for `missing`, `wrong_type` or
+  `too_large`), each requirement one comparison (2) and one guard (1). The
+  retained program charges 13 for a five-byte value, 8 for an empty value and
+  5 for each read failure. The Ambyte observation is built from this
+  charge; no production path builds it yet: the non-commit record (#1065) and
+  admission (#1081) bring its caller. The prices
+  live in one file, `echo-edict-semantic-bound/src/tariff_2.rs`, which the
+  bound calculation uses and `warp-core` now depends on, so charge and bound
+  price from one table. The test-only coefficients `a = 7`, `b = 3` and the
+  `read_contribution` seam are removed; the step, read-byte and allocation
+  meters stay internal limits.
 - Bounded-read packages carry the bound `U` by domain (#1052; rulings
   C008, C010 and C015). Echo adopts the compiler's contract pack
   `typed-failures-bound-v1` (flyingrobots/amblicit#401, merge commit
@@ -43,8 +56,7 @@
   it: the `Bytes` value, or one failure (`missing`, `wrong_type`,
   `too_large`, `require`) at its plan site, and each read as `atom` or
   `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
-  host evidence outside the encoding. The charge is still supplied by the
-  caller (#1053).
+  host evidence outside the encoding.
 - Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047).
 
 - The bounded-read kind has an evaluator behind the common evaluator protocol
@@ -54,8 +66,8 @@
   `too_large` or a failed guard), the empty proposal and each logical read at
   its typed address, present or absent. A read outside the aperture stops
   before the read; an adapter delivering more than `M` bytes is a violation;
-  an operational limit reached mid-run voids the attempt. It reports no
-  semantic charge.
+  an operational limit reached mid-run voids the attempt. Its semantic
+  charge arrived later with #1053.
 - Ruling C015 (#1106), under the owner's delegation after two rounds of
   counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
   bounded-read format replacement (#1052) and the compiler's emission: a

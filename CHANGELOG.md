@@ -7,6 +7,18 @@
 
 ### Added
 
+- The bounded-read grant document `EchoBoundedReadGrantV1` of ruling C009
+  (#1135; Tables 57 to 59): a public constructor, a strict decoder
+  `from_canonical_bytes`, its canonical encoding and its identity
+  `identity()` (BLAKE3 over `echo:bounded-read-grant:v1\0`, the byte length
+  and the canonical bytes). The decoder refuses more than one capability
+  label, more than 64 authorizations and more than 65,536 node keys across
+  all entries from the array header, before reading the elements; it
+  refuses labels other than `ReadAtoms`, unsorted or duplicate nodes and
+  worldlines, `whole_worldline` = `false`, and an authorization with both
+  shapes or neither, each as its own `EchoBoundedReadGrantErrorV1` variant.
+  No admission path uses the grant yet (#1078); invocation, policy and
+  receipt formats are unchanged.
 - Static invocation admission of `compiler-produced-bounded-read/v1` runs
   ruling C005's checks after step A, on both the Action and the direct
   route, against the installed package's verified bound `U` (#1055; ruling

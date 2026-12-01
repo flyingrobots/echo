@@ -599,6 +599,9 @@ fn current_basis_invocation(owner: &TrustedRuntimeHost, head_key: WriterHeadKey)
 #[path = "bounded_read_invocation/decoding.rs"]
 mod decoding;
 
+#[path = "bounded_read_invocation/grant_decoding.rs"]
+mod grant_decoding;
+
 #[path = "bounded_read_invocation/refusing_paths.rs"]
 mod refusing_paths;
 

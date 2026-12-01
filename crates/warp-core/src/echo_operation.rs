@@ -30,11 +30,17 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 mod bounded_read;
+mod bounded_read_grant;
 mod bounded_read_invocation;
 mod observed;
 pub use bounded_read::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBoundedReadProgramV1, MAX_SUPPORTED_TARGET_PROFILES,
+};
+pub use bounded_read_grant::{
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantErrorV1,
+    EchoBoundedReadGrantV1, MAX_BOUNDED_READ_GRANT_AUTHORIZATIONS,
+    MAX_BOUNDED_READ_GRANT_CAPABILITIES, MAX_BOUNDED_READ_GRANT_NODE_KEYS,
 };
 use bounded_read_invocation::{BoundedReadInvocationFieldsV1, BOUNDED_READ_INVOCATION_FIELDS};
 pub use bounded_read_invocation::{

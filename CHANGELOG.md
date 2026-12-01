@@ -7,6 +7,7 @@
 
 ### Added
 
+- Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
 - Echo encodes a bounded read's Ambyte observation (#1054):
   `AmbyteObservationV1` (outcome, empty proposal, reads, charge) with
   encoding version 1 of the typed-atom profile (`FF`, `u64(1)`, then the

@@ -349,3 +349,24 @@ fn a_violation_for_a_read_outside_the_grants_aperture_is_refused() {
         "a violator's read does not re-admit under its grant"
     );
 }
+
+/// TA-Viol: a violation reports charge 0 except F5, which reports its field.
+/// The expected values are the specification's, not the code's output.
+#[test]
+fn violation_charge_is_zero_except_charge_exceeds_bound() {
+    let exceeds = EchoOperationViolationV1::ChargeExceedsBound {
+        charge: 41,
+        bound: 40,
+    };
+    assert_eq!(exceeds.charge(), 41);
+    for other in [
+        EchoOperationViolationV1::CapabilityNotGranted {
+            capability: EchoOperationViolationCapabilityV1::ReadAtoms,
+        },
+        EchoOperationViolationV1::ChargeOverflow,
+        EchoOperationViolationV1::BasisMismatch,
+        EchoOperationViolationV1::MalformedPlan(String::from("x")),
+    ] {
+        assert_eq!(other.charge(), 0, "{other:?}");
+    }
+}

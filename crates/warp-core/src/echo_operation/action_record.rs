@@ -327,6 +327,28 @@ pub enum EchoOperationViolationV1 {
     MalformedPlan(String),
 }
 
+impl EchoOperationViolationV1 {
+    /// Returns the semantic charge this violation reports: the completed
+    /// charge for `ChargeExceedsBound` (F5), and 0 for every other violation
+    /// (specification TA-Viol). It is computed from the recorded violation;
+    /// the record carries no separate charge field, so the persisted
+    /// encoding (C016 tag 9) is unchanged.
+    #[must_use]
+    pub const fn charge(&self) -> u64 {
+        match self {
+            Self::ChargeExceedsBound { charge, .. } => *charge,
+            Self::CapabilityNotGranted { .. }
+            | Self::AdapterExceededBound { .. }
+            | Self::Program { .. }
+            | Self::FixedInvariant(_)
+            | Self::ChargeOverflow
+            | Self::BasisMismatch
+            | Self::Unpriced { .. }
+            | Self::MalformedPlan(_) => 0,
+        }
+    }
+}
+
 /// A violator's terminal outcome, `RefusedViolation` (tag 9): its
 /// invocation, its violation and the Attempt coordinate of its aborted unit.
 #[derive(Clone, Debug, PartialEq, Eq)]

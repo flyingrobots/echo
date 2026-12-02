@@ -7,6 +7,18 @@
 
 ### Added
 
+- W9's two remaining limits are shown through the public API. A bounded-read
+  violation reports its charge: `EchoOperationViolationV1::charge` is the
+  completed charge for `ChargeExceedsBound` and 0 for every other violation
+  (specification TA-Viol), computed from the recorded violation, so the
+  persisted encoding (C016 tag 9) is unchanged; `capability_violation` asserts
+  it equals the oracle's 0. `stale_basis_refused` submits through `tick_once`
+  a stale read whose grant lacks `ReadAtoms`: it is published `RefusedStale`
+  on the submitted old basis with no observation, while the same read on the
+  current basis is `Violated(CapabilityNotGranted)`, so the published stale
+  refusal takes precedence over evaluation's first act. That the evaluator is
+  never called remains witnessed inside Echo
+  (`stale_candidate_does_not_reach_evaluation`).
 - The verifier crate's native API returns the bound it recomputed.
   `verify_reporting_bound` is the one verification path (`verify` is it
   without the second value) and returns, with the same result, the bound `U`

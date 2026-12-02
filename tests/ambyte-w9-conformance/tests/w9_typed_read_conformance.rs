@@ -1252,13 +1252,23 @@ fn capability_violation() -> Part {
         },
         "Echo's violation equals the oracle's"
     );
+    // The charge: the specification's TA-Cap comparison requires "charge 0"
+    // of each runtime (TA-Viol: every violation other than F5 reports 0).
+    // Echo reports it through the public `EchoOperationViolationV1::charge`,
+    // which it computes from the recorded violation; the oracle's is its
+    // observation's charge.
     assert_eq!(
-        (obs.charge(), obs.reads().len(), obs.proposal().len()),
-        (0, 0, 0)
+        (
+            result.violation().charge(),
+            obs.reads().len(),
+            obs.proposal().len()
+        ),
+        (obs.charge(), 0, 0),
+        "Echo's violation charge equals the oracle's"
     );
+    assert_eq!(result.violation().charge(), 0, "TA-Viol: charge 0");
     // The unit aborts: no commit; the parent and frontier are those of an
-    // untouched host. Echo's violation record has no charge field, so charge
-    // 0 is the oracle's side only.
+    // untouched host.
     assert_eq!(
         echo_basis(&reached.echo),
         echo_basis(&echo_host(&stored, &memory_wal())),
@@ -1694,6 +1704,122 @@ fn stale_basis_refused() -> Part {
         host.echo_operation_bounded_read_observation_v1(&outside_submission)
             .is_none(),
         "no observation was produced for it"
+    );
+    // Stale before evaluation's first act. The specification decides the
+    // capability violation "for the whole plan before any step fires": it is
+    // the first act of evaluation. Replace the grant with one that LACKS
+    // `ReadAtoms`, then submit the read on the OLD basis and, as
+    // calibration, the same read on the CURRENT basis, in one tick. The
+    // current-basis read is evaluated and published
+    // `Violated(CapabilityNotGranted)`; the old-basis read is published
+    // `RefusedStale`, anchored to the submitted old basis, with no
+    // observation. This public witness shows the published outcome: the
+    // stale refusal takes precedence over evaluation's first act. It cannot
+    // show call order (an evaluate-and-discard regression would pass it);
+    // that the evaluator is never called is witnessed inside Echo by
+    // `stale_candidate_does_not_reach_evaluation` (`calls == 0`).
+    let lacking = EchoBoundedReadGrantV1::new(
+        Vec::new(),
+        vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: head.worldline_id,
+        }],
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let lacking_identity = lacking.identity();
+    at(
+        Step::EchoAdmission,
+        reached.echo.host.install_bounded_read_admission_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest(AUTHORITY_PROFILE),
+                lacking_identity,
+                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            lacking,
+        ),
+    )?;
+    // The stale read of the first stale submission, naming the lacking
+    // grant and a fresh budget (U + 3) so it duplicates no earlier intent.
+    let mut stale_lacking =
+        decode_canonical_cbor_v1(&stale_bytes).unwrap_or_else(|e| panic!("{e:?}"));
+    let Cbor::Map(entries) = &mut stale_lacking else {
+        panic!("the invocation is a map")
+    };
+    for (key, value) in entries.iter_mut() {
+        if *key == text("semantic_budget") {
+            *value = record([
+                ("tariff", text(AMBYTE_TARIFF_2)),
+                ("units", Cbor::Integer((U + 3).into())),
+            ]);
+        }
+        if *key == text("authority_grant_identity") {
+            *value = Cbor::Bytes(lacking_identity.to_vec());
+        }
+    }
+    let stale_lacking =
+        encode_canonical_cbor_v1(&stale_lacking).unwrap_or_else(|e| panic!("{e:?}"));
+    let current_lacking = echo_invocation(
+        &reached.echo,
+        &reached.installed,
+        &stored,
+        &input,
+        lacking_identity,
+    );
+    let host = &mut reached.echo.host;
+    let mut submit = |bytes: Vec<u8>| -> Result<[u8; 32], Stop> {
+        let envelope = at(
+            Step::EchoEnvelope,
+            echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes),
+        )?;
+        Ok(at(
+            Step::EchoSubmission,
+            host.app().submit_intent_with_runtime_wal_ack(envelope),
+        )?
+        .submission_id)
+    };
+    let stale_lacking_submission = submit(stale_lacking.clone())?;
+    let current_lacking_submission = submit(current_lacking)?;
+    at(Step::EchoTick, host.tick_once())?;
+    let host = &reached.echo.host;
+    let current_outcome = host
+        .echo_operation_action_outcome_v1(&current_lacking_submission)
+        .cloned();
+    let Some(EchoOperationActionOutcomeV1::Violated(violated)) = current_outcome else {
+        return Err(refused(Step::EchoOutcome)(&current_outcome));
+    };
+    assert_eq!(
+        violated.violation(),
+        &EchoOperationViolationV1::CapabilityNotGranted {
+            capability: EchoOperationViolationCapabilityV1::ReadAtoms
+        },
+        "calibration: on the current basis the read violates the capability"
+    );
+    let stale_outcome = host
+        .echo_operation_action_outcome_v1(&stale_lacking_submission)
+        .cloned();
+    let Some(EchoOperationActionOutcomeV1::BoundedRead(stale_result)) = stale_outcome else {
+        return Err(refused(Step::EchoOutcome)(&stale_outcome));
+    };
+    let EchoOperationBoundedReadArmV1::RefusedStale {
+        invocation_id: lacking_id,
+        evaluation_basis_id: lacking_basis,
+    } = stale_result.arm()
+    else {
+        return Err(refused(Step::EchoOutcome)(stale_result.arm()));
+    };
+    assert_eq!(
+        lacking_id.as_hash(),
+        invocation_identity(&stale_lacking),
+        "the RefusedStale record names the stale read that lacks the capability"
+    );
+    assert_eq!(
+        *lacking_basis, old_basis,
+        "anchored to the submitted old basis"
+    );
+    assert!(stale_result.arm().observation_bytes().is_none());
+    assert!(
+        host.echo_operation_bounded_read_observation_v1(&stale_lacking_submission)
+            .is_none(),
+        "no observation"
     );
     Ok(())
 }

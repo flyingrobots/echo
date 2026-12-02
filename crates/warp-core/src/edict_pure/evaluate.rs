@@ -22,7 +22,9 @@ pub(crate) const VALUE_CELL_BYTES: u64 = 64;
 /// `MAX_PROGRAM_NODES` nodes in all (one parser budget). Helper graphs are
 /// closed and acyclic, so a node is on the evaluation stack at most once, and
 /// the slots live together never exceed the node count. A slot is at most
-/// 32 bytes, so the bound is at most 2 MiB. It is reserved before the storage
+/// 48 bytes (a record's `(&str, Shared)`), so the bound is at most 3 MiB of
+/// operand storage. A fold round passes its one argument without a heap
+/// buffer, and the ordered-record sort is in place. It is reserved before the storage
 /// is created, and a request beyond it is a host fault, not an obstruction.
 pub(crate) const MAX_SCRATCH_SLOTS: usize = MAX_PROGRAM_NODES;
 

@@ -122,8 +122,9 @@ impl<'p> Evaluator<'p, '_> {
                 }
                 this.build(shell)?;
                 // The value is the canonical record, as under copying: keys
-                // shorter first, then bytewise. Names are unique.
-                values.sort_by(|(left, _), (right, _)| {
+                // shorter first, then bytewise. Names are unique, so the order
+                // is total and an in-place sort allocates nothing.
+                values.sort_unstable_by(|(left, _), (right, _)| {
                     left.len()
                         .cmp(&right.len())
                         .then_with(|| left.as_bytes().cmp(right.as_bytes()))
@@ -594,7 +595,7 @@ impl<'p> Evaluator<'p, '_> {
         let mut value = self.expression(initial, locals, depth + 1)?;
         for _ in 0..bound {
             self.meter.step(depth + 1)?;
-            value = self.call(helper, vec![value], depth + 1)?;
+            value = self.call(helper, std::iter::once(value), depth + 1)?;
         }
         Ok(value)
     }
@@ -604,7 +605,7 @@ impl<'p> Evaluator<'p, '_> {
     pub(super) fn call(
         &mut self,
         helper: &'p Helper,
-        arguments: Vec<Shared<'p>>,
+        arguments: impl IntoIterator<Item = Shared<'p>>,
         depth: usize,
     ) -> Result<Shared<'p>, Error> {
         if !helper.source_owned {
@@ -1043,6 +1044,18 @@ mod tests {
             "first failure"
         );
         assert_eq!(scratch, (0, 2), "released after the failure");
+        // Authored order, not canonical order, decides the failure: "bb" is
+        // authored first and sorts after "a".
+        let reversed = Expr::OrderedRecord(vec![
+            ("bb".into(), Expr::Fail("First".into())),
+            ("a".into(), Expr::Fail("Second".into())),
+        ]);
+        assert_eq!(
+            scratch_run(&reversed).0,
+            Err(crate::edict_pure::EvaluationError::UnmappedFailure(
+                "First".into()
+            ))
+        );
     }
 
     /// A literal wider than the bound is refused before any item is

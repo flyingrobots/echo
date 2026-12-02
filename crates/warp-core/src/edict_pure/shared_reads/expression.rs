@@ -41,6 +41,25 @@ impl<'p> Evaluator<'p, '_> {
         Ok(())
     }
 
+    /// Runs `body` with an empty vector of room for `slots` operands. The
+    /// slots are reserved against the host scratch bound before the vector's
+    /// storage is requested, and returned when `body` ends, by success or by
+    /// the first failure.
+    fn with_scratch<T, R>(
+        &mut self,
+        slots: usize,
+        body: impl FnOnce(&mut Self, Vec<T>) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        self.meter.reserve_scratch(slots)?;
+        let mut values = Vec::new();
+        let outcome = values
+            .try_reserve_exact(slots)
+            .map_err(|_| Error::HostAllocationFailed)
+            .and_then(|()| body(self, values));
+        self.meter.release_scratch(slots);
+        outcome
+    }
+
     /// A present Option holding `item`: its shell's storage is created here,
     /// after the caller has admitted it.
     #[allow(
@@ -78,33 +97,30 @@ impl<'p> Evaluator<'p, '_> {
                     .find_map(|(key, value)| (*key == name).then(|| value.clone()))
                     .ok_or(Error::InvalidArtifact)
             }
-            Expr::List(items) => {
-                let mut values = Vec::new();
+            Expr::List(items) => self.with_scratch(items.len(), |this, mut values| {
                 for item in items {
-                    values.push(self.expression(item, locals, depth + 1)?);
+                    values.push(this.expression(item, locals, depth + 1)?);
                 }
-                self.build(Size::list_shell(values.len())?)?;
+                this.build(Size::list_shell(values.len())?)?;
                 Ok(Shared::List(Rc::from(values)))
-            }
-            Expr::Record(fields) => {
-                let mut values = Vec::new();
+            }),
+            Expr::Record(fields) => self.with_scratch(fields.len(), |this, mut values| {
                 let mut shell = CELL;
                 for (key, value) in fields {
-                    values.push((key.as_str(), self.expression(value, locals, depth + 1)?));
+                    values.push((key.as_str(), this.expression(value, locals, depth + 1)?));
                     shell = shell.field(key)?;
                 }
-                self.build(shell)?;
+                this.build(shell)?;
                 Ok(Shared::Record(Rc::from(values)))
-            }
-            Expr::OrderedRecord(fields) => {
-                let mut values = Vec::new();
+            }),
+            Expr::OrderedRecord(fields) => self.with_scratch(fields.len(), |this, mut values| {
                 let mut shell = CELL;
                 // Authored order decides which failing field ends the call.
                 for (key, value) in fields {
-                    values.push((key.as_str(), self.expression(value, locals, depth + 1)?));
+                    values.push((key.as_str(), this.expression(value, locals, depth + 1)?));
                     shell = shell.field(key)?;
                 }
-                self.build(shell)?;
+                this.build(shell)?;
                 // The value is the canonical record, as under copying: keys
                 // shorter first, then bytewise. Names are unique.
                 values.sort_by(|(left, _), (right, _)| {
@@ -113,7 +129,7 @@ impl<'p> Evaluator<'p, '_> {
                         .then_with(|| left.as_bytes().cmp(right.as_bytes()))
                 });
                 Ok(Shared::Record(Rc::from(values)))
-            }
+            }),
             // A failure returns no value; its step is already charged.
             Expr::Fail(failure) => Err(Error::UnmappedFailure(failure.clone())),
             Expr::Variant {
@@ -152,11 +168,12 @@ impl<'p> Evaluator<'p, '_> {
                 if args.len() != helper.params.len() {
                     return Err(Error::InvalidArtifact);
                 }
-                let mut values = Vec::new();
-                for argument in args {
-                    values.push(self.expression(argument, locals, depth + 1)?);
-                }
-                self.call(helper, values, depth + 1)
+                self.with_scratch(args.len(), |this, mut values| {
+                    for argument in args {
+                        values.push(this.expression(argument, locals, depth + 1)?);
+                    }
+                    this.call(helper, values, depth + 1)
+                })
             }
             Expr::UnsignedAdd { max, left, right }
             | Expr::UnsignedSubtract { max, left, right } => {
@@ -422,26 +439,24 @@ impl<'p> Evaluator<'p, '_> {
         if args.len() != types.len() {
             return Err(Error::InvalidArtifact);
         }
-        let mut operands = Vec::new();
-        operands
-            .try_reserve_exact(args.len())
-            .map_err(|_| Error::HostAllocationFailed)?;
-        for (argument, ty) in args.iter().zip(&types) {
-            let shared = self.expression(argument, locals, depth + 1)?;
-            self.build(shared.full_size()?)?;
-            operands.push(super::to_canonical(&shared, ty, depth + 1)?);
-        }
-        let identity = crate::edict_pure::identity::apply(
-            intrinsic,
-            &operands,
-            self.meter,
-            crate::edict_pure::identity::Scratch::InOperandCopy,
-            depth,
-        )?;
-        let Value::Bytes(bytes) = identity else {
-            return Err(Error::InvalidArtifact);
-        };
-        Ok(Shared::Bytes(Rc::from(bytes)))
+        self.with_scratch(args.len(), |this, mut operands| {
+            for (argument, ty) in args.iter().zip(&types) {
+                let shared = this.expression(argument, locals, depth + 1)?;
+                this.build(shared.full_size()?)?;
+                operands.push(super::to_canonical(&shared, ty, depth + 1)?);
+            }
+            let identity = crate::edict_pure::identity::apply(
+                intrinsic,
+                &operands,
+                this.meter,
+                crate::edict_pure::identity::Scratch::InOperandCopy,
+                depth,
+            )?;
+            let Value::Bytes(bytes) = identity else {
+                return Err(Error::InvalidArtifact);
+            };
+            Ok(Shared::Bytes(Rc::from(bytes)))
+        })
     }
 
     /// An `Option` operation keeps its copying (v1) charge, as Amblicit's
@@ -458,49 +473,50 @@ impl<'p> Evaluator<'p, '_> {
         locals: &mut Locals<'p>,
         depth: usize,
     ) -> Result<Shared<'p>, Error> {
-        let mut values = Vec::with_capacity(args.len());
-        let mut work = 0_u64;
-        for argument in args {
-            let value = self.expression(argument, locals, depth + 1)?;
-            let size = value.full_size()?;
-            work = work
-                .checked_add(size.cells)
-                .and_then(|work| work.checked_add(size.bytes))
-                .ok_or(Error::StepBudgetExceeded)?;
-            values.push(value);
-        }
-        // Only `some` allocates (its presence shell); every other result is a
-        // scalar or an existing shared value. Its size is computed, and its
-        // call work and construction admitted, before the shell is created.
-        if let (OptionOperation::Some, [item]) = (operation, values.as_slice()) {
-            let size = CELL.plus(item.full_size()?)?;
-            self.meter.charge_steps(
+        self.with_scratch(args.len(), |this, mut values| {
+            let mut work = 0_u64;
+            for argument in args {
+                let value = this.expression(argument, locals, depth + 1)?;
+                let size = value.full_size()?;
+                work = work
+                    .checked_add(size.cells)
+                    .and_then(|work| work.checked_add(size.bytes))
+                    .ok_or(Error::StepBudgetExceeded)?;
+                values.push(value);
+            }
+            // Only `some` allocates (its presence shell); every other result is a
+            // scalar or an existing shared value. Its size is computed, and its
+            // call work and construction admitted, before the shell is created.
+            if let (OptionOperation::Some, [item]) = (operation, values.as_slice()) {
+                let size = CELL.plus(item.full_size()?)?;
+                this.meter.charge_steps(
+                    work.checked_add(size.bytes)
+                        .ok_or(Error::StepBudgetExceeded)?,
+                )?;
+                this.build(size)?;
+                return Ok(this.present(item.clone()));
+            }
+            let result = match (operation, values.as_slice()) {
+                (OptionOperation::None, []) => Shared::Absent,
+                (OptionOperation::IsSome, [operand]) => Shared::Bool(match operand {
+                    Shared::Present(_) => true,
+                    Shared::Absent => false,
+                    _ => return Err(Error::InvalidArtifact),
+                }),
+                // A checked artifact proved presence; absence is a forged artifact.
+                (OptionOperation::Unwrap, [Shared::Present(item)])
+                | (OptionOperation::Default, [Shared::Present(item), _]) => Shared::clone(item),
+                (OptionOperation::Default, [Shared::Absent, fallback]) => fallback.clone(),
+                _ => return Err(Error::InvalidArtifact),
+            };
+            let size = result.full_size()?;
+            this.meter.charge_steps(
                 work.checked_add(size.bytes)
                     .ok_or(Error::StepBudgetExceeded)?,
             )?;
-            self.build(size)?;
-            return Ok(self.present(item.clone()));
-        }
-        let result = match (operation, values.as_slice()) {
-            (OptionOperation::None, []) => Shared::Absent,
-            (OptionOperation::IsSome, [operand]) => Shared::Bool(match operand {
-                Shared::Present(_) => true,
-                Shared::Absent => false,
-                _ => return Err(Error::InvalidArtifact),
-            }),
-            // A checked artifact proved presence; absence is a forged artifact.
-            (OptionOperation::Unwrap, [Shared::Present(item)])
-            | (OptionOperation::Default, [Shared::Present(item), _]) => Shared::clone(item),
-            (OptionOperation::Default, [Shared::Absent, fallback]) => fallback.clone(),
-            _ => return Err(Error::InvalidArtifact),
-        };
-        let size = result.full_size()?;
-        self.meter.charge_steps(
-            work.checked_add(size.bytes)
-                .ok_or(Error::StepBudgetExceeded)?,
-        )?;
-        self.build(size)?;
-        Ok(result)
+            this.build(size)?;
+            Ok(result)
+        })
     }
 
     fn constant(&mut self, value: &Value) -> Result<Shared<'p>, Error> {
@@ -975,6 +991,86 @@ mod tests {
             Some(3),
             "the shell was created before its admission"
         );
+    }
+
+    fn constants(count: usize) -> Vec<Expr> {
+        (0..count).map(|_| integer(1)).collect()
+    }
+
+    /// Evaluates `expr` and returns its outcome, the usage, and the meter's
+    /// scratch ledger: slots still live and the most that were live at once.
+    fn scratch_run(
+        expr: &Expr,
+    ) -> (
+        Result<(), crate::edict_pure::EvaluationError>,
+        (u64, u64),
+        (usize, usize),
+    ) {
+        let helpers = BTreeMap::new();
+        let mut meter = Meter::new(EvaluationLimits {
+            max_steps: u64::MAX,
+            max_allocated_bytes: u64::MAX,
+            ..limits()
+        });
+        let outcome = Evaluator {
+            helpers: &helpers,
+            meter: &mut meter,
+        }
+        .expression(expr, &mut Locals::new(), 0)
+        .map(|_| ());
+        (outcome, meter.usage(), meter.scratch())
+    }
+
+    /// Host scratch is a bound of its own, apart from the tariff: each
+    /// literal holds one slot per item while its items are evaluated, so
+    /// nested literals hold the sum of their widths, and every slot is
+    /// returned on success and on the first failure.
+    #[test]
+    fn nested_literals_hold_scratch_for_their_widths_and_release_it() {
+        let inner = Expr::List(constants(2));
+        let list = Expr::List(vec![inner, integer(3)]);
+        assert_eq!(scratch_run(&list).2, (0, 4), "list in list");
+        let ordered = Expr::OrderedRecord(vec![
+            ("a".into(), integer(1)),
+            ("b".into(), Expr::Fail("Bad".into())),
+        ]);
+        let (outcome, _, scratch) = scratch_run(&ordered);
+        assert_eq!(
+            outcome,
+            Err(crate::edict_pure::EvaluationError::UnmappedFailure(
+                "Bad".into()
+            )),
+            "first failure"
+        );
+        assert_eq!(scratch, (0, 2), "released after the failure");
+    }
+
+    /// A literal wider than the bound is refused before any item is
+    /// evaluated or any storage is created.
+    #[test]
+    fn a_literal_wider_than_the_scratch_bound_is_refused_before_evaluation() {
+        use crate::edict_pure::{evaluate::MAX_SCRATCH_SLOTS, EvaluationError};
+        let exact = Expr::List(constants(MAX_SCRATCH_SLOTS));
+        assert_eq!(scratch_run(&exact).0, Ok(()), "exactly the bound");
+        let over = Expr::List(constants(MAX_SCRATCH_SLOTS + 1));
+        let (outcome, usage, scratch) = scratch_run(&over);
+        assert_eq!(outcome, Err(EvaluationError::HostAllocationFailed));
+        assert_eq!(usage, (1, 0), "only the literal's own step");
+        assert_eq!(scratch, (0, 0));
+    }
+
+    /// The bound covers simultaneous live storage: an inner literal that fits
+    /// alone is refused while the outer literal's slots are held.
+    #[test]
+    fn nested_literals_are_bounded_together() {
+        use crate::edict_pure::{evaluate::MAX_SCRATCH_SLOTS, EvaluationError};
+        let half = MAX_SCRATCH_SLOTS / 2 + 1;
+        let mut items = constants(half);
+        items[0] = Expr::List(constants(half));
+        let (outcome, usage, scratch) = scratch_run(&Expr::List(items));
+        assert_eq!(outcome, Err(EvaluationError::HostAllocationFailed));
+        assert_eq!(usage, (2, 0), "the two literals' steps only");
+        assert_eq!(scratch, (0, half), "released after the refusal");
     }
 
     /// Reads hand back the stored value itself, never a copy: the property

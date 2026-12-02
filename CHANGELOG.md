@@ -7,6 +7,12 @@
 
 ### Added
 
+- The shared-read evaluator bounds its host scratch (`MAX_SCRATCH_SLOTS`, the
+  program node limit of 65,536 slots): the operand buffers of list, record,
+  ordered-record, call, identity and `Option` evaluation are reserved against
+  that bound before their storage is requested, nested evaluation counts
+  together, and a request beyond it is a host fault. The semantic tariff, the
+  package minima, field order and first-failure behaviour are unchanged.
 - Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
   `docs/architecture/one-admission-path.md`: a bounded-read package whose
   configuration declares `graphReads` must carry neither `semanticBound` nor

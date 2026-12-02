@@ -1713,9 +1713,11 @@ fn stale_basis_refused() -> Part {
     // current-basis read is evaluated and published
     // `Violated(CapabilityNotGranted)`; the old-basis read is published
     // `RefusedStale`, anchored to the submitted old basis, with no
-    // observation. Had Echo evaluated it, it would be the same violation.
-    // This public witness shows the stale refusal precedes evaluation's
-    // first act.
+    // observation. This public witness shows the published outcome: the
+    // stale refusal takes precedence over evaluation's first act. It cannot
+    // show call order (an evaluate-and-discard regression would pass it);
+    // that the evaluator is never called is witnessed inside Echo by
+    // `stale_candidate_does_not_reach_evaluation` (`calls == 0`).
     let lacking = EchoBoundedReadGrantV1::new(
         Vec::new(),
         vec![EchoBoundedReadAuthorizationV1::WholeWorldline {

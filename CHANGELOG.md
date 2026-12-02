@@ -15,8 +15,10 @@
   it equals the oracle's 0. `stale_basis_refused` submits through `tick_once`
   a stale read whose grant lacks `ReadAtoms`: it is published `RefusedStale`
   on the submitted old basis with no observation, while the same read on the
-  current basis is `Violated(CapabilityNotGranted)`, so the stale refusal
-  precedes evaluation's first act.
+  current basis is `Violated(CapabilityNotGranted)`, so the published stale
+  refusal takes precedence over evaluation's first act. That the evaluator is
+  never called remains witnessed inside Echo
+  (`stale_candidate_does_not_reach_evaluation`).
 - The verifier crate's native API returns the bound it recomputed.
   `verify_reporting_bound` is the one verification path (`verify` is it
   without the second value) and returns, with the same result, the bound `U`

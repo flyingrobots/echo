@@ -684,7 +684,11 @@ fn evaluate_expression(
                 validate(&value, &parameter.ty, meter, depth + 1)?;
                 frame.insert(parameter.id.as_str(), value);
             }
-            helper_body(helper, frame, helpers, meter, depth + 1)
+            // tariff/3: the call is charged when it starts, so it keeps its
+            // `a` when its body fails (R3-F4 of #1268; oracle `Op::Call`).
+            helper_body(helper, frame, helpers, meter, depth + 1).inspect_err(|_| {
+                meter.tariff_event(0);
+            })
         }
         Expr::UnsignedSubtract { max, left, right } | Expr::UnsignedAdd { max, left, right } => {
             let left = expression(left, locals, helpers, meter, depth + 1)?;

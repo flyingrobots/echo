@@ -59,6 +59,13 @@ fn program(r: Expr, schedule: CostSchedule) -> Program {
     let helpers = BTreeMap::from([
         ("one".to_owned(), helper(Vec::new(), false)),
         (
+            "bad".to_owned(),
+            Helper {
+                result: Expr::Fail("Bad".into()),
+                ..helper(Vec::new(), false)
+            },
+        ),
+        (
             "step".to_owned(),
             helper(
                 vec![Parameter {
@@ -168,4 +175,13 @@ fn a_failed_addition_charges_its_operands() {
         right: Box::new(Expr::Constant(Value::Integer(1), Some(8))),
     };
     assert_eq!(charge(overflow), [47; 2]);
+}
+
+#[test]
+fn a_call_keeps_its_charge_when_its_helper_body_fails() {
+    // R3-F4 of #1268. Oracle (`evaluator/mod.rs`, `Op::Call`): the call is
+    // charged 5 when its instance starts, before its body runs; the body's
+    // `fail` adds 5. The program then fails, so nothing else is charged: 10.
+    let call = || Expr::Call("bad".into(), Vec::new());
+    assert_eq!(charge(call), [10; 2]);
 }

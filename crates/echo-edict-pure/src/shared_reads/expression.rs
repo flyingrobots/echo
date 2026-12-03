@@ -209,7 +209,11 @@ impl<'p> Evaluator<'p, '_> {
                     for argument in args {
                         values.push(this.expression(argument, locals, depth + 1)?);
                     }
-                    this.call(helper, values, depth + 1)
+                    // tariff/3: the call keeps its `a` when its body fails
+                    // (R3-F4 of #1268; oracle `Op::Call`).
+                    this.call(helper, values, depth + 1).inspect_err(|_| {
+                        this.meter.tariff_event(0);
+                    })
                 })
             }
             Expr::UnsignedAdd { max, left, right }

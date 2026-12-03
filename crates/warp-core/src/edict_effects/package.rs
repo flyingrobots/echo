@@ -44,6 +44,10 @@ impl EffectProgram {
     /// it; the field's contract is `one-admission-path.md`, "Effect profile
     /// metadata". Execution must not begin without it.
     #[must_use]
+    #[allow(
+        clippy::unused_self,
+        reason = "the package format has no `effect_profile` field yet; the receiver is the future field's owner"
+    )]
     pub(crate) const fn has_profile_metadata(&self) -> bool {
         false
     }

@@ -261,7 +261,7 @@ pub fn encode_effect_publication(
     }
     let max_input = limit(&config, "maxInputBytes", 65536)?;
     let max_result = limit(&config, "maxResultBytes", 65536)?;
-    let max_allocated = limit(&config, "maxAllocatedBytes", 16 * 1024 * 1024)?;
+    let max_allocated = limit(&config, "maxAllocatedBytes", MAX_ALLOCATED_BYTES)?;
     let budget = field(&config, "budgetCeiling", C)?;
     exact(budget, &["steps", "readBytes", "writeBytes"], C)?;
     let steps = number(field(budget, "steps", C)?)?;
@@ -485,6 +485,10 @@ fn policy_bytes<'a>(v: &'a V, key: &str) -> Result<&'a [u8], E> {
     decode(b).map_err(|_| E::InvalidConfiguration)?;
     Ok(b)
 }
+/// The authored-effect allocation ceiling ruled on flyingrobots/echo#1123:
+/// 256 MiB of cumulative logical allocation, the runtime's
+/// `EFFECT_ALLOCATION_CEILING_V1`.
+const MAX_ALLOCATED_BYTES: u64 = 256 * 1024 * 1024;
 fn limit(v: &V, key: &str, max: u64) -> Result<u64, E> {
     let n = number(field(v, key, E::InvalidConfiguration)?)?;
     if n > max {

@@ -872,8 +872,11 @@ decision.
 `EffectEvaluationFrame` connects that view to the real compiler-package pure
 interpreter through one cumulative step and allocation meter. It consumes an
 unused session and intersects the interpreter's ceilings with the session's
-limits. Current frame declarations are bounded by 1,048,576 steps, 64 MiB of
-read bytes, 16 MiB of write bytes and 16 MiB of value storage. These host-frame
+limits. Current frame declarations are bounded by 536,870,912 (2^29) steps,
+64 MiB of read bytes, 16 MiB of write bytes and 256 MiB of cumulative logical
+allocation; one stored or read value stays capped at 16 MiB. The step and
+allocation ceilings are `EFFECT_STEP_CEILING_V1` and
+`EFFECT_ALLOCATION_CEILING_V1`, set by the ruling on flyingrobots/echo#1123. These host-frame
 bounds do not establish an admitted operation-profile contract. An already-used session cannot reenter as unspent capacity. Each read
 must fit both the view's I/O limits and the shared computation/storage budget;
 failed read reservations change neither meter. Each pure component retains its
@@ -1180,7 +1183,8 @@ interpretation and basis profiles are checked by the same package validator
 that validates the fixed program kinds.
 
 Input and result declarations permit zero and are capped at 65,536 bytes.
-Allocation permits zero and is capped at 16 MiB. The output coordinate is
+Allocation permits zero and is capped at 256 MiB of cumulative logical
+allocation (`EFFECT_ALLOCATION_CEILING_V1`, flyingrobots/echo#1123). The output coordinate is
 nonempty UTF-8 of at most 1,024 bytes; other coordinates retain the current
 nonempty-text rule. Effect package steps must be positive and byte budgets may
 be zero. Preparation is outside evaluation metering and does not provision the
@@ -1192,7 +1196,7 @@ Its declaration requires `identityLaw: 1`, encoded `graphSchema` and
 `footprintLaw` byte payloads, explicit input/result/allocation limits, and an
 explicit steps/read-bytes/write-bytes budget ceiling, and a nonempty
 `authorityProfile` label. Input and result limits
-are at most 65,536 bytes, allocation at most 16 MiB, and the encoded law/schema
+are at most 65,536 bytes, allocation at most 256 MiB, and the encoded law/schema
 payloads must be nonempty and at most 16 MiB. Zero resource declarations are
 explicit values; steps must be positive. Unknown or missing fields refuse.
 Edict lawpack authoring can carry those byte payloads through `$edictBytes`.

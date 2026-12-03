@@ -7,6 +7,12 @@
 
 ### Added
 
+- Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
+  and an effect Action is now refused at admission as
+  `EffectProfileMetadataMissing` instead of `ExecutionUnavailable`, so a missing
+  contract is distinct from a missing execution path (flyingrobots/echo#1223).
+  The consumer crate's `link` Action witnesses it. No package bytes change.
+
 - The shared bound `U` (`echo-edict-semantic-bound`) widens from one typed
   read to `N >= 1` straight-line reads of distinct declared atoms, each
   followed by its own comparison and guard, with the compiler's formula

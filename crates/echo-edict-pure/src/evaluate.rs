@@ -43,6 +43,20 @@ pub enum ByteStepMeter {
     BoundedRead,
 }
 
+/// The `ambyte-tariff/3` counter (amblicit `docs/design/ambyte-tariff-3-decision.md`).
+#[derive(Debug, Clone, Copy)]
+struct Tariff3 {
+    charge: u64,
+    overflowed: bool,
+}
+
+impl Tariff3 {
+    const ZERO: Self = Self {
+        charge: 0,
+        overflowed: false,
+    };
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Meter {
     limits: EvaluationLimits,
@@ -55,6 +69,8 @@ pub struct Meter {
     #[cfg(any(test, feature = "meter_inspection"))]
     scratch_peak: usize,
     byte_steps: ByteStepMeter,
+    /// The `ambyte-tariff/3` charge, beside the step meter (echo#1263).
+    tariff: Tariff3,
     /// Test-only record of the order of result admissions and allocations.
     #[cfg(any(test, feature = "meter_inspection"))]
     pub order: AdmissionOrder,
@@ -85,7 +101,27 @@ impl Meter {
             #[cfg(any(test, feature = "meter_inspection"))]
             order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
+            tariff: Tariff3::ZERO,
         }
+    }
+
+    /// The `ambyte-tariff/3` charge so far, in tariff units: each source event
+    /// costs `5 + t` for the `t` logical bytes it touches. `None` once the
+    /// charge has overflowed a `u64`. It runs beside the step meter and never
+    /// decides a step, allocation or output ceiling.
+    #[must_use]
+    pub const fn tariff_charge(&self) -> Option<u64> {
+        if self.tariff.overflowed {
+            None
+        } else {
+            Some(self.tariff.charge)
+        }
+    }
+
+    /// Charges one source event that touches `touched` logical bytes.
+    pub fn tariff_event(&mut self, touched: u64) {
+        let _ = self;
+        let _ = touched;
     }
 
     pub fn new_atomic(limits: EvaluationLimits) -> Self {

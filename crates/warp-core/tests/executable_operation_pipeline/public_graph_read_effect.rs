@@ -263,6 +263,8 @@ struct Run {
     output: Result<Vec<u8>, EffectFrameError>,
     /// The steps and bytes the frame charged.
     charged: (u64, u64),
+    /// The `ambyte-tariff/3` charge the frame reported.
+    tariff: Option<u64>,
     completed: Option<(
         warp_core::AdmittedEchoOperationInvocation,
         warp_core::edict_effects::CompletedEffectEvaluation,
@@ -350,7 +352,7 @@ fn run_package(bytes: Vec<u8>, identity: [u8; 32], shape: &Shape, source: NodeId
         )
         .expect("invocation");
     // The frame borrows the host, so it ends inside this block.
-    let (output, charged, completed) = {
+    let (output, charged, tariff, completed) = {
         let mut frame = host
             .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], 8, budget(), limits())
             .expect("frame")
@@ -367,6 +369,7 @@ fn run_package(bytes: Vec<u8>, identity: [u8; 32], shape: &Shape, source: NodeId
             )
             .map(<[u8]>::to_vec);
         let charged = (frame.consumed().steps(), frame.allocated_bytes());
+        let tariff = frame.tariff_charge();
         let completed = if output.is_ok() {
             Some(
                 frame
@@ -376,12 +379,13 @@ fn run_package(bytes: Vec<u8>, identity: [u8; 32], shape: &Shape, source: NodeId
         } else {
             None
         };
-        (output, charged, completed)
+        (output, charged, tariff, completed)
     };
     Run {
         host,
         output,
         charged,
+        tariff,
         completed: completed.map(|completed| (invocation, completed)),
     }
 }
@@ -801,4 +805,34 @@ fn the_shared_schedule_runs_within_the_compiler_minimum() {
             "case {index}: runtime charge ({charged_steps}, {charged_bytes}) exceeds the static bound ({steps}, {bytes_})"
         );
     }
+}
+
+/// The oracle's `ambyte-tariff/3` bound for `link` (amblicit
+/// `crates/ambyte-oracle/src/tests/tariff3_link.rs`, design branch
+/// bc8678ec), which the compiler's `U` also equals.
+const TARIFF3_LINK_BOUND: u64 = 2_674;
+
+/// `C_Echo == C_oracle` for `link` (echo#1263). Oracle: the Ambyte oracle's
+/// charges for the same program, input and graphs, from the hand sums of
+/// Tables 1 and 2 of the tariff/3 decision in `tariff3_link.rs`:
+/// one edge 2,247, no edge 2,418.
+#[test]
+fn link_charges_what_the_oracle_charges_under_tariff_three() {
+    for (targets, oracle) in [(vec![TARGET], 2_247), (vec![], 2_418)] {
+        let run = run(&Shape::root(targets.clone()), SOURCE);
+        assert!(run.output.is_ok(), "{targets:?}: {:?}", run.output);
+        assert_eq!(run.tariff, Some(oracle), "{targets:?}");
+        assert!(oracle <= TARIFF3_LINK_BOUND);
+    }
+}
+
+/// A missing source: the oracle charges the projection the scan reads (293),
+/// the attempted scan's lookup (5), and the events that do not depend on the
+/// scan: the constant `0u64` (13) and the four projections into the write
+/// (229 + 426 + 229 + 426), 1,621. Nothing that depends on the scan runs.
+#[test]
+fn link_with_a_missing_source_charges_what_the_oracle_charges() {
+    let run = run(&Shape::root(vec![TARGET]), NodeId([0x70; 32]));
+    assert!(run.output.is_err());
+    assert_eq!(run.tariff, Some(1_621));
 }

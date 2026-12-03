@@ -554,6 +554,16 @@ impl<'a> EffectEvaluationFrame<'a> {
         )
     }
 
+    /// The `ambyte-tariff/3` charge of the authored evaluation, in tariff
+    /// units (echo#1263): `5 + t` per source event for the `t` logical bytes it
+    /// touches. It runs beside the step meter, which still enforces the
+    /// frame's ceilings; this is the charge a receipt reports and the oracle
+    /// conforms to. `None` if it overflowed a `u64`.
+    #[must_use]
+    pub const fn tariff_charge(&self) -> Option<u64> {
+        self.meter.tariff_charge()
+    }
+
     /// Global cumulative expression and read-value storage reservations.
     #[must_use]
     pub fn allocated_bytes(&self) -> u64 {

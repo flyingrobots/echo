@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 871,218 bytes with SHA-256
-`b7d4f776f580faac500551308a9f63d4f2d169b8db0d1498d8d56a8f8c889391`.
+The checked component is 876,694 bytes with SHA-256
+`c46edb8061d334f61350bd2c7a4948b73bdc70aa4ddde5f65328c9f59a987052`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 908,555 bytes
+`wit-component` version recorded above. Its checked component is 913,652 bytes
 with SHA-256
-`15a4a48551fa674aad6d7af2496d8b6405c401e8bc742f4b27936e54787fcbe9`.
+`9ce3cc805337c3845aca6a06b8c684554c5effb974064d3628d83a81aaf00d41`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -62,14 +62,16 @@ domain (flyingrobots/echo#1052, rulings C008 and C015) and links
 recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
 change to the component protocol. Since flyingrobots/amblicit#423 and #430
 it charges `len`, `at` and `slice` their byte operand one cell and a
-comparison its shorter operand. It was built from source commit
-`6f7a589fd5a42a404969dcf232bee1efe2a95e64` by the two G4 candidate jobs of
-[det-gates run 47067343888](https://github.com/flyingrobots/echo/actions/runs/47067343888);
+comparison its shorter operand. The lowerer also links `echo-edict-pure`
+(flyingrobots/echo#1245). Both were built from source commit
+`b36d6576f92fd7966d63f29ee69aeafa0b3bc2b3` (main merged into #1265) by the two
+G4 candidate jobs of
+[det-gates run 47089175109](https://github.com/flyingrobots/echo/actions/runs/47089175109);
 both candidates were byte-identical for each component: lowerer
-`b7d4f776f580faac500551308a9f63d4f2d169b8db0d1498d8d56a8f8c889391`
-(871,218 bytes), verifier
-`15a4a48551fa674aad6d7af2496d8b6405c401e8bc742f4b27936e54787fcbe9`
-(908,555 bytes).
+`c46edb8061d334f61350bd2c7a4948b73bdc70aa4ddde5f65328c9f59a987052`
+(876,694 bytes), verifier
+`9ce3cc805337c3845aca6a06b8c684554c5effb974064d3628d83a81aaf00d41`
+(913,652 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

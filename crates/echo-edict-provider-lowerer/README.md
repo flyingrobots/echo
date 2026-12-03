@@ -139,8 +139,8 @@ proposal constructor supports mutations and refuses a `Query`; authored reads
 remain a separate bounded observer/optic path and must never be represented as
 synthetic mutations.
 
-The refreshed 871,218-byte checked lowerer component has SHA-256
-`b7d4f776f580faac500551308a9f63d4f2d169b8db0d1498d8d56a8f8c889391` and has
+The refreshed 876,694-byte checked lowerer component has SHA-256
+`c46edb8061d334f61350bd2c7a4948b73bdc70aa4ddde5f65328c9f59a987052` and has
 crossed the reproducible promotion boundary. The pinned Edict host admits its
 generated envelope under the owning `generated-artifact` CDDL root, and the
 isolated host fixture exercises the exact helper binding, typed codecs, EINT

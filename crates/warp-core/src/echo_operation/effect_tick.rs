@@ -12,13 +12,18 @@
     allow(dead_code, reason = "effects run only in the trusted runtime's Tick")
 )]
 
+use super::effect_outcome::EchoOperationEffectArmV1;
 #[cfg(feature = "trusted_runtime")]
 use super::effect_outcome::{
-    EchoOperationEffectArmV1, EchoOperationEffectDerivationKindV1,
-    EchoOperationEffectDerivationRefusalV1, EchoOperationEffectEvaluationRefusalV1,
-    EchoOperationEffectEvaluationStageV1,
+    EchoOperationEffectDerivationKindV1, EchoOperationEffectDerivationRefusalV1,
+    EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
 };
-use super::*;
+#[cfg(feature = "trusted_runtime")]
+use super::{
+    action_record, AdmittedEchoOperationInvocation, EchoOperationEvaluationBasisV1,
+    InstalledEchoOperation,
+};
+use super::{Footprint, Hash, WarpTickPatchV1};
 use crate::edict_effects::DeclaredEffectKeys;
 
 /// An effect member as settlement receives it: its selected keys, its
@@ -33,6 +38,10 @@ pub struct EchoOperationEffectPreparationV1 {
 
 /// What the effect pass produced for one effect.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "moved once from the effect pass to settlement; boxing would add an allocation"
+)]
 pub(crate) enum EffectTickResultV1 {
     /// Deferred under D3 by an earlier holding; never evaluated.
     Deferred,

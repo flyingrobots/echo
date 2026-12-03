@@ -16,6 +16,8 @@ use std::{
 use thiserror::Error;
 
 pub(crate) mod direct_seam;
+#[cfg(test)]
+mod effect_tick_tests;
 mod observation_cache;
 mod observed_context;
 mod retained_strands;
@@ -6953,16 +6955,13 @@ fn validate_recovered_echo_operation_action_outcomes(
             return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
         }
         let invocation_admission_id = match outcome {
-            EchoOperationActionOutcomeV1::Effect(_) => {
-                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
-            }
             EchoOperationActionOutcomeV1::Committed(receipt) => {
                 Some(receipt.invocation_admission_id())
             }
             EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
                 Some(obstruction.invocation_admission_id())
             }
-            EchoOperationActionOutcomeV1::Violated(_) => {
+            EchoOperationActionOutcomeV1::Violated(_) | EchoOperationActionOutcomeV1::Effect(_) => {
                 return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             }
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
@@ -6986,9 +6985,6 @@ fn validate_recovered_echo_operation_action_outcomes(
             return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
         }
         match outcome {
-            EchoOperationActionOutcomeV1::Effect(_) => {
-                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
-            }
             EchoOperationActionOutcomeV1::Committed(receipt) => {
                 if validate_receipt_installation_v1(receipt, installed).is_err()
                     || validate_receipt_application_result_v1(receipt, installed, invocation_bytes)
@@ -7023,7 +7019,7 @@ fn validate_recovered_echo_operation_action_outcomes(
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                 }
             }
-            EchoOperationActionOutcomeV1::Violated(_) => {
+            EchoOperationActionOutcomeV1::Violated(_) | EchoOperationActionOutcomeV1::Effect(_) => {
                 return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             }
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
@@ -7074,9 +7070,6 @@ fn validate_recovered_echo_operation_action_outcomes(
         // (C016 V8), whatever its outcome.
         if invocation.kind == crate::echo_operation::EchoOperationInvocationKind::BoundedRead {
             let (maximum, policy_id, admission_id) = match outcome {
-                EchoOperationActionOutcomeV1::Effect(_) => {
-                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
-                }
                 EchoOperationActionOutcomeV1::Committed(receipt) => (
                     receipt.retained_invocation_admission_maximum_budget(),
                     receipt.retained_invocation_admission_policy_id(),
@@ -7087,7 +7080,8 @@ fn validate_recovered_echo_operation_action_outcomes(
                     obstruction.invocation_admission_policy_id(),
                     obstruction.invocation_admission_id(),
                 ),
-                EchoOperationActionOutcomeV1::Violated(_) => {
+                EchoOperationActionOutcomeV1::Violated(_)
+                | EchoOperationActionOutcomeV1::Effect(_) => {
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
                 }
                 EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => (
@@ -7148,12 +7142,12 @@ fn validate_recovered_echo_operation_action_outcomes(
         let committed_receipts = group
             .iter()
             .filter_map(|(_, outcome, _, _)| match outcome {
-                EchoOperationActionOutcomeV1::Effect(_) => None,
                 EchoOperationActionOutcomeV1::Committed(receipt) => Some(receipt.as_ref()),
                 EchoOperationActionOutcomeV1::Obstructed(_)
                 | EchoOperationActionOutcomeV1::BoundedRead(_)
                 | EchoOperationActionOutcomeV1::RejectedFootprintConflict(_)
-                | EchoOperationActionOutcomeV1::Violated(_) => None,
+                | EchoOperationActionOutcomeV1::Violated(_)
+                | EchoOperationActionOutcomeV1::Effect(_) => None,
             })
             .collect::<Vec<_>>();
         if !committed_receipts.is_empty() {
@@ -7190,9 +7184,6 @@ fn validate_recovered_echo_operation_action_outcomes(
                 return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
             }
             match outcome {
-                EchoOperationActionOutcomeV1::Effect(_) => {
-                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
-                }
                 EchoOperationActionOutcomeV1::Committed(receipt) => {
                     if tick_entry.disposition != TickReceiptDisposition::Applied
                         || !blockers.is_empty()
@@ -7223,7 +7214,8 @@ fn validate_recovered_echo_operation_action_outcomes(
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                     }
                 }
-                EchoOperationActionOutcomeV1::Violated(_) => {
+                EchoOperationActionOutcomeV1::Violated(_)
+                | EchoOperationActionOutcomeV1::Effect(_) => {
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
                 }
                 EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
@@ -7750,11 +7742,9 @@ fn validate_pending_member_v1(
             )
     };
     match pending {
-        PendingArmV1::AbortedEffect { .. } => {
-            return Err(RecordError(
-                "an effect attempt is never written to the WAL until #1227",
-            ))
-        }
+        PendingArmV1::AbortedEffect { .. } => Err(RecordError(
+            "an effect attempt is never written to the WAL until #1227",
+        )),
         PendingArmV1::AbortedAmbyte {
             invocation_id,
             observation,
@@ -7864,11 +7854,11 @@ fn wal_tick_decision_for_action_outcome(outcome: &EchoOperationActionOutcomeV1) 
         {
             WalTickDecision::Applied
         }
-        EchoOperationActionOutcomeV1::Effect(_) => WalTickDecision::Obstructed,
         EchoOperationActionOutcomeV1::Committed(_) => WalTickDecision::Applied,
         EchoOperationActionOutcomeV1::Obstructed(_)
         | EchoOperationActionOutcomeV1::BoundedRead(_)
-        | EchoOperationActionOutcomeV1::Violated(_) => WalTickDecision::Obstructed,
+        | EchoOperationActionOutcomeV1::Violated(_)
+        | EchoOperationActionOutcomeV1::Effect(_) => WalTickDecision::Obstructed,
         EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => {
             WalTickDecision::RejectedFootprintConflict
         }

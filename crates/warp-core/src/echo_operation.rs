@@ -63,6 +63,8 @@ pub(crate) use effect_tick::inject_footprint_mismatch_for_test;
 pub use effect_tick::EchoOperationEffectPreparationV1;
 pub(crate) use effect_tick::EffectTickResultV1;
 #[cfg(test)]
+mod effect_settlement_tests;
+#[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
 pub(crate) mod settlement;

@@ -182,3 +182,7 @@ pub(super) fn push_aborted_effect(out: &mut Vec<u8>, invocation_id: &Hash, outpu
 pub(super) fn read_aborted_effect(reader: &mut Reader<'_>) -> Result<(Hash, Vec<u8>), RecordError> {
     Ok((reader.h32()?, reader.bytes_u64()?.to_vec()))
 }
+
+#[cfg(test)]
+#[path = "effect_arm_tests.rs"]
+mod tests;

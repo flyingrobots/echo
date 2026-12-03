@@ -195,3 +195,31 @@ fn the_certificate_records_path_facts_operand_ceilings_and_let_ceilings() {
     let nodes = i128::try_from(records.nodes.len()).expect("count");
     assert!(records.ceilings.iter().all(|(node, _)| *node < nodes));
 }
+
+/// Where warp-core retains the lowered package, for admission through
+/// `EffectPackageHost` (#1241).
+fn retained_package_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../warp-core/tests/fixtures/replace-range-revised/executable-operation-package.hex")
+}
+
+/// warp-core's retained copy is exactly what the lowerer emits now.
+#[test]
+fn warp_cores_retained_package_is_the_lowered_one() {
+    let retained = std::fs::read_to_string(retained_package_path()).expect("retained package");
+    assert_eq!(
+        retained.trim(),
+        hex::encode(lowered().0),
+        "regenerate with `retain_the_revised_replace_range_package -- --ignored`"
+    );
+}
+
+/// Rewrites warp-core's retained copy. Run explicitly after a lowering
+/// change: `cargo test ... retain_the_revised_replace_range_package -- --ignored`.
+#[test]
+#[ignore = "explicit fixture regeneration only"]
+fn retain_the_revised_replace_range_package() {
+    let path = retained_package_path();
+    std::fs::create_dir_all(path.parent().expect("directory")).expect("fixture directory");
+    std::fs::write(path, format!("{}\n", hex::encode(lowered().0))).expect("written");
+}

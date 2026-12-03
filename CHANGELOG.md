@@ -5,6 +5,22 @@
 
 ## Unreleased
 
+### Changed
+
+- Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
+  charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
+  The runtime meter, the provider lowerer and the provider verifier all apply
+  this rule. `len` costs 129 call steps and `at` 194, each plus the integer it
+  builds, whatever the operand's length. They used to cost about 4,500 steps
+  each on a 4,352-byte atom. The cost corpus is regenerated with the matching
+  compiler and gains `atom-reads`. The `payload-loop-bytes` minimum falls
+  from (1134, 3608) to (1086, 3608).
+- Under the same schedule, `slice` charges its byte operand one cell and its
+  result in full, and a comparison is charged its shorter operand's full
+  size instead of its longer one's (flyingrobots/amblicit#430). The corpus
+  gains `atom-slices`, and the `slice-proven` minimum falls from 809 to 745
+  steps.
+
 ### Added
 
 - Effect Actions commit through the scheduler Tick (flyingrobots/echo#1258,
@@ -46,6 +62,33 @@
   checks the tariff, `U <= B` and that its declared keys select from the input
   alone (`EffectKeysUnavailable`). Effect Actions still do not execute in a
   Tick (flyingrobots/echo#1258).
+- The effect-body typing judgment (`instruction_relation`, with the Core and
+  Target order correspondence `control_order` it uses) now lives in
+  `echo-edict-pure` (flyingrobots/echo#1246). `warp-core` calls it through the
+  crate; behaviour, paths and reason codes are unchanged, and the lowerer
+  component's bytes are unchanged because it does not yet call it. The
+  decoding half of `Program::prepare` stays in `warp-core` (ruling R1246-1).
+- Echo's pure Core language (parsing, typing, range proofs and metered
+  evaluation) is now the crate `echo-edict-pure`, which does no I/O. It used
+  to be `warp-core::edict_pure` (flyingrobots/echo#1245). `warp-core`
+  re-exports it as `edict_pure`, so behaviour, charges and reason codes are
+  unchanged. The provider lowerer links it, so one typing judgment can both
+  record and check typing certificates (ruling C020). Identity law `1` moves
+  with it as `echo_edict_pure::content_address` over raw ids;
+  `warp-core::content_address_v1` keeps its typed interface and delegates to
+  it.
+  Accepted consequence: the language's internal modules (`evaluate`,
+  `functions`, `model` and the rest), which were private to `warp-core`, are
+  now public but hidden in this crate. With `trusted_runtime` they are reachable
+  as `warp_core::edict_pure::*`, and any crate in this workspace can depend on
+  `echo-edict-pure` directly, outside the `trusted_runtime` gate. The crate is
+  `publish = false`.
+- The provider lowerer component is promoted from the byte-equal G4
+  candidates of det-gates run 47072653546 at `64075dfe`, which links
+  `echo-edict-pure`: lowerer
+  `bb6965df1a053c47cd2747417cb9af57e3456e31d389bf805f0d352544c43468`
+  (876,556 bytes). The verifier is unchanged.
+
 - Ruling C022 fixes the effect bound and the `effect_profile` layout (C018's
   open items): the compiler's static bound, recomputed and checked at
   installation on the typing-certificate path, which C022 extends to

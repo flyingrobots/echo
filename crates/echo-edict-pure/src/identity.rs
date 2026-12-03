@@ -4,7 +4,7 @@
 //!
 //! An authored program calls these coordinates to compute the ids that effect
 //! admission recomputes. The identity law lives only in
-//! [`crate::content_address_v1`]; nothing here restates or alters it.
+//! [`crate::content_address`]; nothing here restates or alters it.
 //!
 //! | Coordinate                  | Operands                                    |
 //! | --------------------------- | ------------------------------------------- |
@@ -42,15 +42,14 @@ use super::model::{Expr, Helper, IdentityIntrinsic, RuntimeType};
 use super::syntax::Parser;
 use super::values::{bytes, field};
 use super::EvaluationError as Error;
-use crate::content_address_v1::{
+use crate::content_address::{
     attachment_digest, content_edge_id, content_node_id, slot_edge_id, OutgoingEdge,
 };
-use crate::{NodeId, TypeId, WarpId};
 
 /// Largest atom a `contentAddress` call accepts.
-pub(crate) const MAX_ATOM_BYTES: u64 = 1_048_576;
+pub const MAX_ATOM_BYTES: u64 = 1_048_576;
 /// Most outgoing edges a `contentAddress` call accepts.
-pub(crate) const MAX_OUTGOING_EDGES: u64 = 16;
+pub const MAX_OUTGOING_EDGES: u64 = 16;
 
 const ID_BYTES: u64 = 32;
 /// Fixed framing and digest work of any identity call.
@@ -219,32 +218,25 @@ fn compute(
         (IdentityIntrinsic::ContentAddress, [warp, node_type, atom_type, atom, edges]) => {
             let outgoing = outgoing_edges(atom, edges, meter, scratch)?;
             content_node_id(
-                WarpId(id(warp)?),
-                TypeId(id(node_type)?),
-                TypeId(id(atom_type)?),
+                id(warp)?,
+                id(node_type)?,
+                id(atom_type)?,
                 bytes(atom)?,
                 &outgoing,
             )
             .map_err(|_| Error::DuplicateOutgoingEdge)?
-            .0
         }
         (IdentityIntrinsic::ContentEdgeId, [warp, from, edge_type, to]) => {
-            content_edge_id(
-                WarpId(id(warp)?),
-                NodeId(id(from)?),
-                TypeId(id(edge_type)?),
-                NodeId(id(to)?),
-            )
-            .0
+            content_edge_id(id(warp)?, id(from)?, id(edge_type)?, id(to)?)
         }
         (IdentityIntrinsic::SlotEdgeId, [warp, from, edge_type]) => {
-            slot_edge_id(WarpId(id(warp)?), NodeId(id(from)?), TypeId(id(edge_type)?)).0
+            slot_edge_id(id(warp)?, id(from)?, id(edge_type)?)
         }
         (IdentityIntrinsic::AttachmentValueDigest, [atom_type, atom]) => {
             let atom = bytes(atom)?;
             meter
                 .charge_steps(u64::try_from(atom.len()).map_err(|_| Error::StepBudgetExceeded)?)?;
-            attachment_digest(TypeId(id(atom_type)?), atom)
+            attachment_digest(id(atom_type)?, atom)
         }
         _ => return Err(Error::InvalidArtifact),
     };
@@ -282,8 +274,8 @@ fn outgoing_edges(
         .map_err(|_| Error::HostAllocationFailed)?;
     for item in items {
         outgoing.push(OutgoingEdge {
-            edge_type: TypeId(id(field(item, "edgeType")?)?),
-            to: NodeId(id(field(item, "to")?)?),
+            edge_type: id(field(item, "edgeType")?)?,
+            to: id(field(item, "to")?)?,
         });
     }
     Ok(outgoing)

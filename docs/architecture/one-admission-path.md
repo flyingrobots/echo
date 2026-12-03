@@ -3817,10 +3817,10 @@ Between steps 1 and 2 the integration is intentionally incomplete. A new compile
 
 2. **Compiler CI.** Each compiler change this ruling governs (the emission, the compiler pin task, the oracle reader update and the conversion of the bound refusals) must have green compiler CI on its pull request before it merges. This is a procedural requirement, because the compiler's ruleset does not enforce it.
 3. **The predecessor control.** The predecessor control in Echo's graph-read witness (`scripts/verify-edict-provider-host-v1.sh:107`, `:130-137`; `xtask/examples/graph_read_publication.rs:222-257`) compiles the `node-atom-read` source through the provider at Echo `089c849f`. That provider refuses an intent that carries `semanticBound`: at `089c849f`, `crates/echo-edict-provider-lowerer/src/executable_operation/bounded_read/relation.rs:42-55` lists the permitted fields and calls `require_exact_fields` (`executable_operation.rs:1848`). flyingrobots/echo#1052 must repair the control. The repaired control must still show that:
-    - the predecessor provider compiles a program through its own components with the pinned compiler;
-    - the closure program is refused for the graph-read reason.
+    - the predecessor provider, Echo's provider one generation behind the current one, refuses the pinned compiler's output cleanly: the build exits nonzero with typed diagnostics before admission and writes no package. The stage that refuses is not asserted;
+    - the control program is chosen per pin move to exercise the changed rule; a control the predecessor accepts is not a control. For the pin to compiler `9f6781a6` it is `payload-loop-bytes`, built at the compiler's new minimum, in `xtask/examples/effect_v2_admission.rs`.
 
-    Deleting the control, or accepting any failure, is not a repair.
+    Deleting the control, or accepting any failure, is not a repair. _Amended on 2026-12-03 by the coordinator's ruling on flyingrobots/echo#1265 (without counsel; codex re-review queued); the decision record quotes the earlier text._
 
 4. **Component promotion.** flyingrobots/echo#1052, step 2, performs it, once. The evidence must come from its final source and package state: _Amended by C015 (2026-11-30, reversed in part 2026-12-01); the decision record quotes the earlier text._
     - a successful G4 comparison of both components, with candidates equal to each other and to the committed bytes (`.github/workflows/det-gates.yml:335-358`);

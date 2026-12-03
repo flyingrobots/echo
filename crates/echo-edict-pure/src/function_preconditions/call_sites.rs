@@ -19,7 +19,7 @@ enum Fact<'v> {
 /// precondition-bearing fold step. `contracts` holds, by callee coordinate,
 /// exactly the functions whose preconditions are nonempty; with none, nothing
 /// is walked and nothing is spent.
-pub(crate) fn check_calls(core: &Value, contracts: &BTreeMap<String, Contract<'_>>) -> Judged<()> {
+pub fn check_calls(core: &Value, contracts: &BTreeMap<String, Contract<'_>>) -> Judged<()> {
     if contracts.is_empty() {
         return Ok(());
     }

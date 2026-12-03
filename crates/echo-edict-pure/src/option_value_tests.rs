@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
-//! warp-core's verdicts on the shared checked-integer corpus, which the provider lowerer
+//! warp-core's verdicts on the shared Option corpus, which the provider lowerer
 //! and verifier must match, and the result of every accepted case's runs.
 use super::{
     evaluate::{expression, Meter},
@@ -13,7 +13,7 @@ use super::{
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::BTreeMap;
 
-#[path = "../../../echo-edict-provider-lowerer/tests/fixtures/checked_integer_corpus.rs"]
+#[path = "../../echo-edict-provider-lowerer/tests/fixtures/option_value_corpus.rs"]
 mod corpus;
 use corpus::{cases, main_coordinate, Case};
 
@@ -22,7 +22,7 @@ use corpus::{cases, main_coordinate, Case};
 fn judged(case: &Case) -> Result<BTreeMap<String, Helper>, Error> {
     let mut parser = Parser {
         types: field(&case.core, "types")?,
-        coordinate: "integers.example@1",
+        coordinate: "options.example@1",
         remaining: MAX_PROGRAM_NODES,
     };
     let intent = field(field(&case.core, "intents")?, "evaluate")?;
@@ -50,7 +50,7 @@ fn run(helpers: &BTreeMap<String, Helper>, input: u64) -> Result<Value, Error> {
 }
 
 #[test]
-fn warp_core_reaches_every_shared_checked_integer_verdict() {
+fn warp_core_reaches_every_shared_option_verdict() {
     let all = cases();
     let mismatched: Vec<_> = all
         .iter()
@@ -58,11 +58,11 @@ fn warp_core_reaches_every_shared_checked_integer_verdict() {
         .map(|case| (case.name.as_str(), case.accepted))
         .collect();
     assert_eq!(mismatched, Vec::<(&str, bool)>::new(), "(case, expected)");
-    assert!(all.len() > 60, "the corpus has {} cases", all.len());
+    assert!(all.len() > 40, "the corpus has {} cases", all.len());
 }
 
 #[test]
-fn warp_core_executes_every_accepted_checked_integer_case() {
+fn warp_core_executes_every_accepted_option_case() {
     let mut wrong = Vec::new();
     for case in cases().iter().filter(|case| case.accepted) {
         assert!(!case.runs.is_empty(), "{} has no run", case.name);

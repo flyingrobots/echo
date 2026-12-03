@@ -8,7 +8,7 @@
 //! iteration plus the call. Each charge is admitted before the work it pays
 //! for, and none exceeds the schedule's static rule for the same node.
 use super::value::{Shared, Size, Tagged, CELL};
-use crate::edict_pure::{
+use crate::{
     evaluate::Meter,
     integer_operations,
     model::{
@@ -22,11 +22,11 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// The values bound in one lexical frame.
-pub(crate) type Locals<'p> = BTreeMap<&'p str, Shared<'p>>;
+pub type Locals<'p> = BTreeMap<&'p str, Shared<'p>>;
 
-pub(crate) struct Evaluator<'p, 'm> {
-    pub(crate) helpers: &'p BTreeMap<String, Helper>,
-    pub(crate) meter: &'m mut Meter,
+pub struct Evaluator<'p, 'm> {
+    pub helpers: &'p BTreeMap<String, Helper>,
+    pub meter: &'m mut Meter,
 }
 
 impl<'p> Evaluator<'p, '_> {
@@ -34,7 +34,7 @@ impl<'p> Evaluator<'p, '_> {
     pub(super) fn build(&mut self, size: Size) -> Result<(), Error> {
         self.meter.charge_steps(size.cells)?;
         self.meter.allocate(size.bytes)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "meter_inspection"))]
         {
             self.meter.order.admitted += 1;
         }
@@ -68,14 +68,14 @@ impl<'p> Evaluator<'p, '_> {
         reason = "the receiver records the order only under test"
     )]
     fn present(&mut self, item: Shared<'p>) -> Shared<'p> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "meter_inspection"))]
         {
             self.meter.order.admitted_at_last_allocation = Some(self.meter.order.admitted);
         }
         Shared::Present(Rc::new(item))
     }
 
-    pub(crate) fn expression(
+    pub fn expression(
         &mut self,
         expr: &'p Expr,
         locals: &mut Locals<'p>,
@@ -321,11 +321,12 @@ impl<'p> Evaluator<'p, '_> {
                 )?;
                 Shared::Bool(std::str::from_utf8(&bytes).is_ok())
             }
+            // `len` and `at` read a stored length or one octet, so their byte
+            // operand is charged one cell, not its bytes (amblicit#423).
             Expr::ByteLength { min, max, value } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
-                self.meter.charge_steps(
-                    work(&[&bytes], 0, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
-                )?;
+                self.meter
+                    .charge_steps(work(&[], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?)?;
                 Shared::Integer(i128::try_from(bytes.len()).map_err(|_| Error::InvalidArtifact)?)
             }
             Expr::ByteCount {
@@ -351,9 +352,8 @@ impl<'p> Evaluator<'p, '_> {
             } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
                 let index = self.index(index, locals, depth)?;
-                self.meter.charge_steps(
-                    work(&[&bytes], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
-                )?;
+                self.meter
+                    .charge_steps(work(&[], 2, CELL.bytes).ok_or(Error::StepBudgetExceeded)?)?;
                 Shared::Integer(i128::from(*bytes.get(index).ok_or(Error::InvalidArtifact)?))
             }
             Expr::ByteSlice {
@@ -372,7 +372,9 @@ impl<'p> Evaluator<'p, '_> {
                     .and_then(|length| length.checked_add(CELL.bytes));
                 self.meter.charge_steps(
                     result
-                        .and_then(|result| work(&[&bytes], 2, result))
+                        // The operand is one cell: only the result is copied
+                        // (amblicit#430).
+                        .and_then(|result| work(&[], 3, result))
                         .ok_or(Error::StepBudgetExceeded)?,
                 )?;
                 return self.fresh_bytes(&[selected]);
@@ -446,11 +448,11 @@ impl<'p> Evaluator<'p, '_> {
                 this.build(shared.full_size()?)?;
                 operands.push(super::to_canonical(&shared, ty, depth + 1)?);
             }
-            let identity = crate::edict_pure::identity::apply(
+            let identity = crate::identity::apply(
                 intrinsic,
                 &operands,
                 this.meter,
-                crate::edict_pure::identity::Scratch::InOperandCopy,
+                crate::identity::Scratch::InOperandCopy,
                 depth,
             )?;
             let Value::Bytes(bytes) = identity else {
@@ -716,7 +718,7 @@ impl<'p> Evaluator<'p, '_> {
         }
     }
 
-    pub(crate) fn predicate(
+    pub fn predicate(
         &mut self,
         predicate: &'p Predicate,
         locals: &mut Locals<'p>,
@@ -745,8 +747,9 @@ impl<'p> Evaluator<'p, '_> {
         };
         let left = self.expression(left, locals, depth + 1)?;
         let right = self.expression(right, locals, depth + 1)?;
-        // A comparison scans both operands in full, whatever their content.
-        let scanned = left.full_size()?.bytes.max(right.full_size()?.bytes);
+        // A comparison scans at most its shorter operand: unequal lengths
+        // differ without a scan (amblicit#430).
+        let scanned = left.full_size()?.bytes.min(right.full_size()?.bytes);
         self.meter.charge_steps(scanned)?;
         match (op, left, right) {
             (Comparison::Equal, Shared::Bool(left), Shared::Bool(right)) => Ok(left == right),
@@ -776,7 +779,7 @@ impl<'p> Evaluator<'p, '_> {
 #[allow(clippy::panic, reason = "test fixtures fail loudly")]
 mod tests {
     use super::{Evaluator, Locals, Shared};
-    use crate::edict_pure::{
+    use crate::{
         evaluate::Meter,
         model::{Expr, IntegerOperation},
         EvaluationLimits,
@@ -849,7 +852,7 @@ mod tests {
 
     /// Steps the meter recorded for evaluating `expr` over `locals`.
     fn steps<'p>(
-        helpers: &'p BTreeMap<String, crate::edict_pure::model::Helper>,
+        helpers: &'p BTreeMap<String, crate::model::Helper>,
         expr: &'p Expr,
         locals: &mut Locals<'p>,
     ) -> u64 {
@@ -877,7 +880,7 @@ mod tests {
     /// (2, 138):
     #[test]
     fn option_operations_charge_their_copying_call_work() {
-        use crate::edict_pure::model::{OptionOperation, RuntimeType};
+        use crate::model::{OptionOperation, RuntimeType};
         let x = Shared::Bytes(Rc::from(vec![0x61_u8; 10]));
         let present = Shared::Present(Rc::new(x.clone()));
         let option = |operation, args: &[&str]| Expr::Option {
@@ -924,8 +927,8 @@ mod tests {
     /// only a counting allocator could observe.
     #[test]
     fn some_is_admitted_before_its_shell_is_created() {
-        use crate::edict_pure::model::{OptionOperation, RuntimeType};
-        use crate::edict_pure::EvaluationError;
+        use crate::model::{OptionOperation, RuntimeType};
+        use crate::EvaluationError;
         let helpers = BTreeMap::new();
         let expr = Expr::Option {
             operation: OptionOperation::Some,
@@ -1005,7 +1008,7 @@ mod tests {
     fn scratch_run(
         expr: &Expr,
     ) -> (
-        Result<(), crate::edict_pure::EvaluationError>,
+        Result<(), crate::EvaluationError>,
         (u64, u64),
         (usize, usize),
     ) {
@@ -1040,9 +1043,7 @@ mod tests {
         let (outcome, _, scratch) = scratch_run(&ordered);
         assert_eq!(
             outcome,
-            Err(crate::edict_pure::EvaluationError::UnmappedFailure(
-                "Bad".into()
-            )),
+            Err(crate::EvaluationError::UnmappedFailure("Bad".into())),
             "first failure"
         );
         assert_eq!(scratch, (0, 2), "released after the failure");
@@ -1054,9 +1055,7 @@ mod tests {
         ]);
         assert_eq!(
             scratch_run(&reversed).0,
-            Err(crate::edict_pure::EvaluationError::UnmappedFailure(
-                "First".into()
-            ))
+            Err(crate::EvaluationError::UnmappedFailure("First".into()))
         );
     }
 
@@ -1064,7 +1063,7 @@ mod tests {
     /// evaluated or any storage is created.
     #[test]
     fn a_literal_wider_than_the_scratch_bound_is_refused_before_evaluation() {
-        use crate::edict_pure::{evaluate::MAX_SCRATCH_SLOTS, EvaluationError};
+        use crate::{evaluate::MAX_SCRATCH_SLOTS, EvaluationError};
         let exact = Expr::List(constants(MAX_SCRATCH_SLOTS));
         assert_eq!(scratch_run(&exact).0, Ok(()), "exactly the bound");
         let over = Expr::List(constants(MAX_SCRATCH_SLOTS + 1));
@@ -1078,7 +1077,7 @@ mod tests {
     /// alone is refused while the outer literal's slots are held.
     #[test]
     fn nested_literals_are_bounded_together() {
-        use crate::edict_pure::{evaluate::MAX_SCRATCH_SLOTS, EvaluationError};
+        use crate::{evaluate::MAX_SCRATCH_SLOTS, EvaluationError};
         let half = MAX_SCRATCH_SLOTS / 2 + 1;
         let mut items = constants(half);
         items[0] = Expr::List(constants(half));
@@ -1105,7 +1104,7 @@ mod tests {
         let local = Expr::Local("r".into());
         let field = Expr::Field(Box::new(Expr::Local("r".into())), "items".into());
         let at = Expr::ListAt {
-            ty: crate::edict_pure::model::RuntimeType::List { item: None, max: 1 },
+            ty: crate::model::RuntimeType::List { item: None, max: 1 },
             value: Box::new(Expr::Local("e".into())),
             index: Box::new(Expr::Constant(
                 echo_edict_canonical::CanonicalValueV1::Integer(0),

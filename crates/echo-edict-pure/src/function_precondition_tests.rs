@@ -10,7 +10,7 @@ use super::{
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
-#[path = "../../../echo-edict-provider-lowerer/tests/fixtures/function_precondition_corpus.rs"]
+#[path = "../../echo-edict-provider-lowerer/tests/fixtures/function_precondition_corpus.rs"]
 mod corpus;
 use corpus::cases;
 

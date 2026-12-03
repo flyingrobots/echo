@@ -77,12 +77,14 @@ mod effect_package_host;
 #[cfg(not(feature = "trusted_runtime"))]
 #[allow(dead_code, unused_imports)]
 mod edict_effects;
+/// Echo's pure Core language, shared with the provider lowerer
+/// (`echo-edict-pure`).
 #[cfg(feature = "trusted_runtime")]
-pub mod edict_pure;
+pub use echo_edict_pure as edict_pure;
 // Compile the same data checker without exposing trusted-host helper APIs.
 #[cfg(not(feature = "trusted_runtime"))]
-#[allow(dead_code, unused_imports)]
-mod edict_pure;
+#[allow(unused_imports)]
+pub(crate) use echo_edict_pure as edict_pure;
 #[cfg(feature = "trusted_runtime")]
 pub mod edict_read;
 // Compile the same data checker without exposing trusted-host helper APIs.

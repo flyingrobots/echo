@@ -9,7 +9,7 @@ use super::super::{
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::BTreeMap;
 
-pub(in crate::edict_pure) fn evaluate(
+pub fn evaluate(
     expr: &Expr,
     locals: &BTreeMap<&str, Value>,
     helpers: &BTreeMap<String, Helper>,

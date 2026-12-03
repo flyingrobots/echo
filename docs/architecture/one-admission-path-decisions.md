@@ -903,3 +903,16 @@ The subsection [Effects in the Tick, second step](one-admission-path.md#effects-
 - **R9 (encoding).** `EOACT004` tag 11 and pending tag 130 as the design states. C016 V20 is amended: tag 0 cause 4 marks an effect's key deferral and is legal in any attempt record. The charge is `{tariff, units}`; until #1263 `units` is Echo's step reading.
 - **R10 (digests and WAL).** The rewrites digest appends committed effects only when one commits; the composition digest keeps its fixed-member form. A host with a WAL refuses effect Actions at admission until #1227.
 
+
+## Amendment of 2026-12-03: C010 requirement 3, the predecessor control
+
+Ruled by the coordinator on 2026-12-03 for flyingrobots/echo#1265, without counsel; codex re-review queued; revised the same day. The witness pin moved to compiler `9f6781a6` (flyingrobots/amblicit#435). The provider at Echo `089c849f` refuses that compiler's Target IR (`ArtifactSchemaMismatch`, role `06-target-ir`), so the old control, which required the predecessor to accept a program, cannot hold for a current compiler. The control is retargeted, not narrowed:
+
+- The predecessor is Echo's provider one generation behind the current one: main's provider before #1265's promotion. That was `a3d7f81a` when the ruling was written; after #1248 merged (`efda4f30`), its provider is the predecessor, so `OLD_PROVIDER_REVISION` follows main to `efda4f30`.
+- The control asserts that the predecessor refuses the pinned compiler's output cleanly: nonzero exit, typed diagnostics, refusal before admission, and no package written. It does not assert which stage refuses.
+- The control program is chosen per pin move to exercise the changed rule; a control the predecessor accepts is not a control. The first revision kept the two-read and closure programs, and `a3d7f81a` accepted both. For this pin the control is `payload-loop-bytes` (`len` on bytes under `edict.core-cost/v2`), built at the compiler's new minimum of (1086, 3608) steps and bytes. The graph-read witness no longer runs a predecessor build.
+
+Earlier text of C010 requirement 3's bullets:
+
+- "the predecessor provider compiles a program through its own components with the pinned compiler;"
+- "the closure program is refused for the graph-read reason."

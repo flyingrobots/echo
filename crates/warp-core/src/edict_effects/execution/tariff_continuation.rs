@@ -20,31 +20,45 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Instruction, MutationKind};
 
-pub(super) struct Continuation<'p, 'h> {
+/// A read of one typed atom that records nothing: no node access, no
+/// footprint, no reading. `None` when the read would deliver nothing.
+pub(super) trait AtomPeek {
+    fn peek_atom(&self, address: &Value, max_bytes: u64) -> Option<Vec<u8>>;
+}
+
+pub(super) struct Continuation<'p, 'h, 'a> {
     helpers: &'h BTreeMap<String, Helper>,
     locals: BTreeMap<&'p str, Value>,
     failed: BTreeSet<&'p str>,
     meter: Meter,
+    atoms: &'a dyn AtomPeek,
 }
 
-impl<'p, 'h> Continuation<'p, 'h> {
+impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
     pub(super) fn new(
         helpers: &'h BTreeMap<String, Helper>,
         locals: BTreeMap<&'p str, Value>,
         failed: &'p str,
         meter: Meter,
+        atoms: &'a dyn AtomPeek,
     ) -> Self {
         Self {
             helpers,
             locals,
             failed: BTreeSet::from([failed]),
             meter,
+            atoms,
         }
     }
 
     /// The meter whose tariff charge now includes the continuation.
     pub(super) const fn meter(&self) -> &Meter {
         &self.meter
+    }
+
+    #[expect(dead_code, reason = "RED scaffold: atoms is used by the next commit")]
+    fn atoms(&self) -> &'a dyn AtomPeek {
+        self.atoms
     }
 
     pub(super) fn block(&mut self, instructions: &'p [Instruction]) {

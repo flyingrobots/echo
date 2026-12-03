@@ -6,6 +6,8 @@ use super::mutations::{EffectMutation, MutationKind};
 use super::{EffectFrameError, EffectGraphSchema, RecordedNodeAccess};
 mod shared;
 mod tariff_continuation;
+#[cfg(test)]
+mod tariff_continuation_tests;
 
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
@@ -274,6 +276,7 @@ impl Program {
             run.locals.clone(),
             failed,
             run.meter.for_tariff_continuation(),
+            &*run.access,
         );
         continuation.block(rest);
         if with_result {
@@ -765,6 +768,19 @@ fn binding(node: &Value, key: &str, parser: &mut Parser<'_>) -> Result<Binding, 
         value: parser.expr(field(node, key)?, 0)?,
     })
 }
+/// The continuation's atom reads record nothing (echo#1263).
+impl tariff_continuation::AtomPeek for RecordedNodeAccess<'_, '_> {
+    fn peek_atom(&self, address: &Value, max_bytes: u64) -> Option<Vec<u8>> {
+        let (node, expected) = address_value(address).ok()?;
+        if !self.contains(node) {
+            return None;
+        }
+        self.reads
+            .peek_atom(node, expected, max_bytes)
+            .map(<[u8]>::to_vec)
+    }
+}
+
 fn address_value(value: &Value) -> Result<(NodeKey, TypeId), Error> {
     let id = |key| {
         bytes(field(value, key)?)?

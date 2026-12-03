@@ -94,6 +94,26 @@ impl RecordedNodeAccess<'_, '_> {
 }
 
 impl EffectRangeReadSession<'_> {
+    /// The bytes [`Self::record_atom`] would deliver for `key`, recording
+    /// nothing: no reading, footprint, authorization or charge. It is the
+    /// read of the charge-only continuation after a failed read (echo#1263),
+    /// which charges what a later independent read delivers without making
+    /// it part of the evaluation. It decides presence, kind, type and length
+    /// as the recording read does.
+    pub(super) fn peek_atom(&self, key: NodeKey, expected: TypeId, max_bytes: u64) -> Option<&[u8]> {
+        let store = self.frontier.state().store(&key.warp_id)?;
+        store.node(&key.local_id)?;
+        match store.node_attachment(&key.local_id)? {
+            AttachmentValue::Atom(atom)
+                if atom.type_id == expected
+                    && u64::try_from(atom.bytes.len()).is_ok_and(|length| length <= max_bytes) =>
+            {
+                Some(&atom.bytes)
+            }
+            _ => None,
+        }
+    }
+
     fn record_atom(
         &mut self,
         key: NodeKey,

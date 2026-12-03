@@ -137,11 +137,11 @@ pub fn admit_helpers(
 
 pub fn admit_expression(expr: &Expr) -> Result<(), Error> {
     match expr {
-        Expr::Constant(Value::Bool(_) | Value::Integer(_) | Value::Bytes(_))
-        | Expr::Local(_)
+        Expr::Constant(Value::Bool(_) | Value::Integer(_) | Value::Bytes(_), _)
+        | Expr::Local(..)
         | Expr::Variant { payload: None, .. }
         | Expr::Fail(_) => Ok(()),
-        Expr::Constant(_) => Err(Error::UnsupportedProgram),
+        Expr::Constant(..) => Err(Error::UnsupportedProgram),
         Expr::ByteSlice {
             value, start, end, ..
         } => {

@@ -164,7 +164,7 @@ impl<'p, 'h> Continuation<'p, 'h> {
 }
 
 fn mentions(expr: &Expr, failed: &BTreeSet<&str>) -> bool {
-    if let Expr::Local(id) = expr {
+    if let Expr::Local(id, _) = expr {
         return failed.contains(id.as_str());
     }
     operands(expr)
@@ -188,7 +188,7 @@ fn mentions_predicate(condition: &Predicate, failed: &BTreeSet<&str>) -> bool {
 /// The operand expressions of `expr`, in evaluation order.
 fn operands(expr: &Expr) -> Vec<&Expr> {
     match expr {
-        Expr::Constant(_) | Expr::Local(_) | Expr::Fail(_) => Vec::new(),
+        Expr::Constant(..) | Expr::Local(..) | Expr::Fail(_) => Vec::new(),
         Expr::Variant { payload, .. } => payload.as_deref().into_iter().collect(),
         Expr::Match(scrutinee, arms) => std::iter::once(&**scrutinee)
             .chain(arms.iter().map(|arm| &arm.body))

@@ -83,8 +83,8 @@ impl<'p> Evaluator<'p, '_> {
     ) -> Result<Shared<'p>, Error> {
         self.meter.step(depth)?;
         match expr {
-            Expr::Constant(value) => self.constant(value),
-            Expr::Local(id) => locals
+            Expr::Constant(value, _) => self.constant(value),
+            Expr::Local(id, _) => locals
                 .get(id.as_str())
                 .cloned()
                 .ok_or(Error::InvalidArtifact),
@@ -798,7 +798,7 @@ mod tests {
     }
 
     fn integer(value: i128) -> Expr {
-        Expr::Constant(echo_edict_canonical::CanonicalValueV1::Integer(value))
+        Expr::constant(echo_edict_canonical::CanonicalValueV1::Integer(value))
     }
 
     /// Allocation the meter recorded for evaluating `expr` with no locals.
@@ -888,7 +888,7 @@ mod tests {
             item: RuntimeType::Bytes { min: 0, max: 64 },
             args: args
                 .iter()
-                .map(|name| Expr::Local((*name).into()))
+                .map(|name| Expr::local((*name).into()))
                 .collect(),
         };
         let helpers = BTreeMap::new();
@@ -933,7 +933,7 @@ mod tests {
         let expr = Expr::Option {
             operation: OptionOperation::Some,
             item: RuntimeType::Bytes { min: 0, max: 64 },
-            args: vec![Expr::Local("x".into())],
+            args: vec![Expr::local("x".into())],
         };
         let run = |bytes: u64| {
             let mut meter = Meter::new(EvaluationLimits {
@@ -1101,12 +1101,12 @@ mod tests {
             meter: &mut meter,
         };
         let mut locals = Locals::from([("r", record), ("e", element)]);
-        let local = Expr::Local("r".into());
-        let field = Expr::Field(Box::new(Expr::Local("r".into())), "items".into());
+        let local = Expr::local("r".into());
+        let field = Expr::Field(Box::new(Expr::local("r".into())), "items".into());
         let at = Expr::ListAt {
             ty: crate::model::RuntimeType::List { item: None, max: 1 },
-            value: Box::new(Expr::Local("e".into())),
-            index: Box::new(Expr::Constant(
+            value: Box::new(Expr::local("e".into())),
+            index: Box::new(Expr::constant(
                 echo_edict_canonical::CanonicalValueV1::Integer(0),
             )),
         };

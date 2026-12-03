@@ -653,7 +653,7 @@ pub(crate) fn closure_guided<A: NodeAtomAccess>(
         max_depth: number(field(input, "maxDepth")?)?.min(graph.max_closure_depth),
         decide: Expr::Call(
             selector.to_owned(),
-            vec![Expr::Local("candidate".to_owned())],
+            vec![Expr::local("candidate".to_owned())],
         ),
         known: BTreeMap::new(),
         keys: Vec::new(),

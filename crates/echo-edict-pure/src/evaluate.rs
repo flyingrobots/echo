@@ -495,8 +495,8 @@ pub fn expression(
     };
     let size = logical_size(&value);
     let touched = match expr {
-        Expr::Local(_) | Expr::If(..) | Expr::Match(..) | Expr::Fold { .. } => None,
-        Expr::Constant(_)
+        Expr::Local(..) | Expr::If(..) | Expr::Match(..) | Expr::Fold { .. } => None,
+        Expr::Constant(..)
         | Expr::Record(_)
         | Expr::OrderedRecord(_)
         | Expr::List(_)
@@ -549,7 +549,7 @@ fn evaluate_expression(
         Expr::Identity(intrinsic, args) => {
             super::identity::evaluate(*intrinsic, args, locals, helpers, meter, depth)
         }
-        Expr::Constant(value) => meter.copy(value),
+        Expr::Constant(value, _) => meter.copy(value),
         // A failure returns no value; its step is already charged.
         Expr::Fail(failure) => Err(Error::UnmappedFailure(failure.clone())),
         Expr::Variant {
@@ -567,7 +567,7 @@ fn evaluate_expression(
         Expr::Match(scrutinee, arms) => {
             super::matches::evaluate_match(scrutinee, arms, locals, helpers, meter, depth)
         }
-        Expr::Local(id) => meter.copy(locals.get(id.as_str()).ok_or(Error::InvalidArtifact)?),
+        Expr::Local(id, _) => meter.copy(locals.get(id.as_str()).ok_or(Error::InvalidArtifact)?),
         Expr::Field(base, name) => {
             let record = expression(base, locals, helpers, meter, depth + 1)?;
             let Value::Map(fields) = record else {
@@ -887,8 +887,8 @@ fn byte_slice(
 /// | `Fail` | no value | not applicable: retained |
 pub fn allocates_operand_length(expr: &Expr) -> bool {
     match expr {
-        Expr::Constant(_)
-        | Expr::Local(_)
+        Expr::Constant(..)
+        | Expr::Local(..)
         | Expr::ByteSlice { .. }
         | Expr::ByteConcat { .. }
         | Expr::Identity(..) => true,
@@ -920,7 +920,7 @@ pub fn allocates_operand_length(expr: &Expr) -> bool {
 /// A base whose whole value is copied, and so charged recursively.
 fn fully_charged_base(base: &Expr) -> bool {
     match base {
-        Expr::Constant(_) | Expr::Local(_) => true,
+        Expr::Constant(..) | Expr::Local(..) => true,
         Expr::Field(inner, _) => fully_charged_base(inner),
         _ => false,
     }
@@ -1087,8 +1087,8 @@ mod tests {
         };
         let sum = |max, left, right| Expr::UnsignedAdd {
             max,
-            left: Box::new(Expr::Constant(Value::Integer(left))),
-            right: Box::new(Expr::Constant(Value::Integer(right))),
+            left: Box::new(Expr::constant(Value::Integer(left))),
+            right: Box::new(Expr::constant(Value::Integer(right))),
         };
         for max in [u64::from(u32::MAX), u64::MAX] {
             let expr = sum(max, i128::from(max), 0);
@@ -1269,7 +1269,7 @@ mod tests {
         let length = Expr::ByteLength {
             min: 0,
             max: 32,
-            value: Box::new(Expr::Constant(Value::Bytes(vec![0, 1, 255]))),
+            value: Box::new(Expr::constant(Value::Bytes(vec![0, 1, 255]))),
         };
         assert_eq!(
             expression(&length, &BTreeMap::new(), &BTreeMap::new(), &mut meter, 0)?,
@@ -1302,8 +1302,8 @@ mod tests {
         };
         let subtract = Expr::UnsignedSubtract {
             max: u64::MAX,
-            left: Box::new(Expr::Constant(Value::Integer(9))),
-            right: Box::new(Expr::Constant(Value::Integer(4))),
+            left: Box::new(Expr::constant(Value::Integer(9))),
+            right: Box::new(Expr::constant(Value::Integer(4))),
         };
         assert_eq!(
             expression(&subtract, &BTreeMap::new(), &BTreeMap::new(), &mut meter, 0)?,

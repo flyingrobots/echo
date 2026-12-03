@@ -201,3 +201,6 @@ mod byte_at_tests;
 
 #[cfg(test)]
 mod ordered_record_tests;
+
+#[cfg(test)]
+mod tariff3_tests;

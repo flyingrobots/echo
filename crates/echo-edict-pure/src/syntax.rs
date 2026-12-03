@@ -122,7 +122,7 @@ impl Parser<'_> {
                 return Err(Error::InvalidArtifact);
             }
             return Ok(RuntimeType::List {
-                item: Some(Box::new(self.ty(item, depth + 1)?)),
+                item: Some(std::sync::Arc::new(self.ty(item, depth + 1)?)),
                 max,
             });
         }
@@ -130,7 +130,7 @@ impl Parser<'_> {
             .strip_prefix("Option<")
             .and_then(|s| s.strip_suffix('>'))
         {
-            return Ok(RuntimeType::Option(Box::new(self.ty(item, depth + 1)?)));
+            return Ok(RuntimeType::Option(std::sync::Arc::new(self.ty(item, depth + 1)?)));
         }
         if let Some(spec) = name
             .strip_prefix("Record<")
@@ -191,14 +191,14 @@ impl Parser<'_> {
             "Variant" => self.variant_type(definition, name, depth),
             "Option" => {
                 exact_fields(definition, &["kind", "item"])?;
-                Ok(RuntimeType::Option(Box::new(
+                Ok(RuntimeType::Option(std::sync::Arc::new(
                     self.ty(text_field(definition, "item")?, depth + 1)?,
                 )))
             }
             "List" => {
                 exact_fields(definition, &["kind", "item", "max"])?;
                 Ok(RuntimeType::List {
-                    item: Some(Box::new(
+                    item: Some(std::sync::Arc::new(
                         self.ty(text_field(definition, "item")?, depth + 1)?,
                     )),
                     max: number(field(definition, "max")?)?,

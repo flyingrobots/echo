@@ -772,13 +772,13 @@ mod charge_tests {
             (
                 "items".into(),
                 T::List {
-                    item: Some(Box::new(T::Bytes { min: 0, max: 64 })),
+                    item: Some(std::sync::Arc::new(T::Bytes { min: 0, max: 64 })),
                     max: 4,
                 },
             ),
             ("count".into(), T::Unsigned(255)),
             ("flag".into(), T::Bool),
-            ("maybe".into(), T::Option(Box::new(T::Unsigned(9)))),
+            ("maybe".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
             (
                 "choice".into(),
                 T::Variant {
@@ -878,14 +878,14 @@ mod charge_tests {
             (
                 "bb".into(),
                 T::List {
-                    item: Some(Box::new(bytes)),
+                    item: Some(std::sync::Arc::new(bytes)),
                     max: 2,
                 },
             ),
             ("c".into(), choice.clone()),
             ("d".into(), choice),
-            ("e".into(), T::Option(Box::new(T::Unsigned(9)))),
-            ("f".into(), T::Option(Box::new(T::Unsigned(9)))),
+            ("e".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
+            ("f".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
             ("g".into(), T::Bool),
         ])
     }
@@ -933,7 +933,7 @@ mod charge_tests {
         for _ in 0..depth {
             value = Shared::List(Rc::from(vec![value.clone(), value]));
             ty = T::List {
-                item: Some(Box::new(ty)),
+                item: Some(std::sync::Arc::new(ty)),
                 max: 2,
             };
         }
@@ -1003,9 +1003,9 @@ mod charge_tests {
         let text = |value: &str| V::Text(value.into());
         let word = T::Unsigned(1_000);
         let bytes = T::Bytes { min: 0, max: 4 };
-        let opt = |ty: T| T::Option(Box::new(ty));
+        let opt = |ty: T| T::Option(std::sync::Arc::new(ty));
         let list = |ty: T, max| T::List {
-            item: Some(Box::new(ty)),
+            item: Some(std::sync::Arc::new(ty)),
             max,
         };
         let choice = |identity: &str| T::Variant {
@@ -1074,8 +1074,8 @@ mod charge_tests {
             opt(T::Bool),
             opt(T::Unsigned(2)),
             list(opt(word.clone()), 1),
-            T::Nominal("pkg@1.Maybe".into(), Box::new(opt(word.clone()))),
-            T::Nominal("pkg@1.Pair".into(), Box::new(record)),
+            T::Nominal("pkg@1.Maybe".into(), std::sync::Arc::new(opt(word.clone()))),
+            T::Nominal("pkg@1.Pair".into(), std::sync::Arc::new(record)),
             choice("pkg@1.Other"),
         ]);
         (values, targets)

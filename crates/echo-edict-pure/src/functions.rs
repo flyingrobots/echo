@@ -566,25 +566,25 @@ pub(super) fn join(left: RuntimeType, right: RuntimeType) -> Result<RuntimeType,
         (RuntimeType::List { item: a, max: n }, RuntimeType::List { item: b, max: m }) => {
             Ok(RuntimeType::List {
                 item: match (a, b) {
-                    (Some(a), Some(b)) => Some(Box::new(join(*a, *b)?)),
+                    (Some(a), Some(b)) => Some(std::sync::Arc::new(join(std::sync::Arc::unwrap_or_clone(a), std::sync::Arc::unwrap_or_clone(b))?)),
                     (a, b) => a.or(b),
                 },
                 max: n.max(m),
             })
         }
         (RuntimeType::Option(left), RuntimeType::Option(right)) => {
-            Ok(RuntimeType::Option(Box::new(join(*left, *right)?)))
+            Ok(RuntimeType::Option(std::sync::Arc::new(join(std::sync::Arc::unwrap_or_clone(left), std::sync::Arc::unwrap_or_clone(right))?)))
         }
         (RuntimeType::Record(left), RuntimeType::Record(right)) if left.len() == right.len() => {
             let mut fields = Vec::new();
-            for (name, ty) in left {
+            for (name, ty) in left.iter() {
                 let other = right
                     .iter()
                     .find(|(key, _)| key == &name)
                     .ok_or(Error::UnsupportedProgram)?;
-                fields.push((name, join(ty, other.1.clone())?));
+                fields.push((name.clone(), join(ty.clone(), other.1.clone())?));
             }
-            Ok(RuntimeType::Record(fields))
+            Ok(RuntimeType::Record(fields.into()))
         }
         (left, right) if left == right => Ok(left),
         _ => Err(Error::UnsupportedProgram),
@@ -900,11 +900,11 @@ fn infer_node<'v>(
         "list" => {
             exact_fields(value, &["kind", "values"])?;
             let values = array(field(value, "values")?)?;
-            let mut item: Option<Box<RuntimeType>> = None;
+            let mut item: Option<std::sync::Arc<RuntimeType>> = None;
             for value in values {
                 let next = infer(value, scope, proof, definitions, source, parser, depth + 1)?;
-                item = Some(Box::new(match item {
-                    Some(previous) => join(*previous, next)?,
+                item = Some(std::sync::Arc::new(match item {
+                    Some(previous) => join(std::sync::Arc::unwrap_or_clone(previous), next)?,
                     None => next,
                 }));
             }

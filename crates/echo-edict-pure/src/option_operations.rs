@@ -85,7 +85,7 @@ pub(super) fn infer(
     // The operand's item must be exactly the type argument, as in Target.
     let holds_item =
         |operand: &RuntimeType| matches!(operand, RuntimeType::Option(inner) if **inner == *item);
-    let option = RuntimeType::Option(Box::new(item.clone()));
+    let option = RuntimeType::Option(std::sync::Arc::new(item.clone()));
     match (operation, actual) {
         (OptionOperation::Some, [value]) if accepts(item, value) => Ok(option),
         (OptionOperation::None, []) => Ok(option),
@@ -199,7 +199,7 @@ pub(super) fn evaluate(
     for arg in args {
         values.push(expression(arg, locals, helpers, meter, depth + 1)?);
     }
-    let option = RuntimeType::Option(Box::new(item.clone()));
+    let option = RuntimeType::Option(std::sync::Arc::new(item.clone()));
     match (operation, values.as_mut_slice()) {
         (OptionOperation::Some, [value]) => {
             validate(value, item, meter, depth + 1)?;

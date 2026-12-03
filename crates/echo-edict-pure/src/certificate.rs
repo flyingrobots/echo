@@ -856,7 +856,7 @@ fn decode_type(entry: &Value, lower: &[RuntimeType]) -> Result<RuntimeType, Erro
         ("list", [item, max]) => RuntimeType::List {
             item: match item {
                 Value::Null => None,
-                item => Some(Box::new(child(item)?)),
+                item => Some(std::sync::Arc::new(child(item)?)),
             },
             max: number(max)?,
         },
@@ -872,7 +872,7 @@ fn decode_type(entry: &Value, lower: &[RuntimeType]) -> Result<RuntimeType, Erro
                 .collect::<Result<_, _>>()?,
         ),
         ("nominal", [name, inner]) => {
-            RuntimeType::Nominal(text_of(name)?.to_owned(), Box::new(child(inner)?))
+            RuntimeType::Nominal(text_of(name)?.to_owned(), std::sync::Arc::new(child(inner)?))
         }
         ("variant", [identity, cases]) => RuntimeType::Variant {
             identity: text_of(identity)?.to_owned(),
@@ -890,7 +890,7 @@ fn decode_type(entry: &Value, lower: &[RuntimeType]) -> Result<RuntimeType, Erro
                 })
                 .collect::<Result<_, _>>()?,
         },
-        ("option", [item]) => RuntimeType::Option(Box::new(child(item)?)),
+        ("option", [item]) => RuntimeType::Option(std::sync::Arc::new(child(item)?)),
         _ => return Err(Error::InvalidArtifact),
     })
 }

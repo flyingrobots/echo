@@ -173,10 +173,10 @@ fn digest(domain: &str, value: &Value) -> Hash {
 }
 
 /// The retained link package as the lowerer writes a profiled one (ruling
-/// C022 rules 3 and 6): the compiled intent carries `effectBound` and
-/// `effectKeys`, the program envelope carries `effect_profile` and
-/// `key_declaration`, and every identity that binds the changed Core module
-/// and Target IR is recomputed. Returns the bytes and the package identity.
+/// C022 rules 3 and 6): the compiled Target IR intent carries `effectBound`
+/// and `effectKeys`, the program envelope carries `effect_profile` and
+/// `key_declaration`, and every identity that binds the changed Target IR is
+/// recomputed. Returns the bytes and the package identity.
 fn profiled_package() -> (Vec<u8>, Hash) {
     let bytes = hex::decode(PACKAGE.trim()).expect("retained hex");
     let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
@@ -192,7 +192,10 @@ fn profiled_package() -> (Vec<u8>, Hash) {
                 panic!("the intent is text");
             };
             edit_embedded(bundle, "core_artifact", |module| {
-                let carried = field(field(module, "intents"), &intent);
+                core_identity = digest("edict.core.module/v1", module);
+            });
+            edit_embedded(bundle, "target_ir_artifact", |target| {
+                let carried = field(field(target, "intents"), &intent);
                 insert(
                     carried,
                     "effectBound",
@@ -203,13 +206,6 @@ fn profiled_package() -> (Vec<u8>, Hash) {
                     ]),
                 );
                 insert(carried, "effectKeys", Value::Bytes(declaration.clone()));
-                core_identity = digest("edict.core.module/v1", module);
-            });
-            edit_embedded(bundle, "target_ir_artifact", |target| {
-                *field(
-                    field(field(target, "semanticClosure"), "sourceCore"),
-                    "digest",
-                ) = Value::Array(vec![t("sha256"), id(core_identity)]);
                 target_identity = digest("edict.target-ir.artifact/v1", target);
             });
         });

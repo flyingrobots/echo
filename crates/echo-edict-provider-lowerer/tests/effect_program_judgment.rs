@@ -1100,8 +1100,15 @@ fn effect_bound(units: i128) -> V {
     ])
 }
 
-/// The witness with `carriage` added to its Core intent, repinned.
+/// The witness with `carriage` added to its Target IR intent, where the
+/// compiler's `effect-bound-v1` contract puts it.
 fn with_carriage(carriage: &[(&str, V)]) -> Vec<u8> {
+    with_carriage_in("target_ir_artifact", carriage)
+}
+
+/// The witness with `carriage` added to the intent of the embedded artifact
+/// `artifact`, with the Target IR's Core pin recomputed.
+fn with_carriage_in(artifact: &str, carriage: &[(&str, V)]) -> Vec<u8> {
     use echo_edict_canonical::{
         digest_canonical_value_bytes_v1 as digest, encode_canonical_cbor_v1 as encode,
     };
@@ -1110,13 +1117,18 @@ fn with_carriage(carriage: &[(&str, V)]) -> Vec<u8> {
         panic!("intent")
     };
     let mut module = decode(bytes(get(&bundle, "core_artifact"))).expect("core");
-    let V::Map(fields) = entry(entry(&mut module, "intents"), &intent) else {
+    let mut target = decode(bytes(get(&bundle, "target_ir_artifact"))).expect("target");
+    let carrier = if artifact == "core_artifact" {
+        &mut module
+    } else {
+        &mut target
+    };
+    let V::Map(fields) = entry(entry(carrier, "intents"), &intent) else {
         panic!("intent map")
     };
     for (key, value) in carriage {
         fields.push((V::Text((*key).into()), value.clone()));
     }
-    let mut target = decode(bytes(get(&bundle, "target_ir_artifact"))).expect("target");
     let pin = digest("edict.core.module/v1", &module).expect("core digest");
     *entry(
         entry(entry(&mut target, "semanticClosure"), "sourceCore"),
@@ -1184,6 +1196,17 @@ fn an_intent_with_only_one_carriage_field_is_refused() {
             carriage.iter().map(|(k, _)| *k).collect::<Vec<_>>()
         );
     }
+}
+
+/// flyingrobots/echo#1277: the compiler writes the carriage on the Target
+/// IR intent; the Core intent does not admit it.
+#[test]
+fn a_carriage_on_the_core_intent_is_refused() {
+    let carriage = [
+        ("effectBound", effect_bound(4_096)),
+        ("effectKeys", V::Bytes(key_declaration())),
+    ];
+    assert!(publish_witness(&with_carriage_in("core_artifact", &carriage)).is_err());
 }
 
 #[test]

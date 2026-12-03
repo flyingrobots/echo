@@ -2302,3 +2302,62 @@ fn independent_processes_reproduce_the_completed_package_observation() {
 
     assert_eq!(first, second);
 }
+
+/// flyingrobots/echo#1277: the package's owning schemas admit the compiler's
+/// `effect-bound-v1` fields. The adapter's effects carry `keyTemplates` and
+/// the Target IR intent carries `effectBound` and `effectKeys`; under the
+/// `catalog-v3-only-v1` package both were `ArtifactSchemaMismatch`.
+#[test]
+fn replace_range_effect_bound_inputs_validate_under_the_package_schemas() {
+    const ADAPTER: &[u8] =
+        include_bytes!("../fixtures/replace-range-effect-bound/01-lawpack-adapter.cbor");
+    const TARGET_IR: &[u8] =
+        include_bytes!("../fixtures/replace-range-effect-bound/06-target-ir.cbor");
+    let registry = declared_package_registry(&checked_manifest());
+    for (domain, bytes, field) in [
+        ("edict.lawpack-adapter/v1", ADAPTER, "keyTemplates"),
+        ("edict.target-ir.artifact/v1", TARGET_IR, "effectBound"),
+    ] {
+        assert!(
+            bytes.windows(field.len()).any(|w| w == field.as_bytes()),
+            "the {domain} fixture carries {field}"
+        );
+        let value = decode_canonical_cbor(bytes).expect("compiler artifacts are canonical");
+        registry
+            .validate_canonical_value(domain, &value)
+            .unwrap_or_else(|error| panic!("{domain} must admit {field}: {error:?}"));
+    }
+    // The schema still refuses a malformed bound: `form` admits only
+    // "constant".
+    let mut target_ir = decode_canonical_cbor(TARGET_IR).expect("canonical");
+    let bound = find_field_mut(&mut target_ir, "effectBound").expect("the intent has a bound");
+    let form = map_field_mut(bound, "form").expect("the effect bound has a form");
+    *form = text("linear");
+    registry
+        .validate_canonical_value("edict.target-ir.artifact/v1", &target_ir)
+        .expect_err("an effect bound whose form is not constant is refused");
+}
+
+/// The first map entry named `field`, depth first.
+fn find_field_mut<'a>(
+    value: &'a mut CanonicalValue,
+    field: &str,
+) -> Option<&'a mut CanonicalValue> {
+    match value {
+        CanonicalValue::Map(entries) => {
+            for (key, value) in entries.iter_mut() {
+                if matches!(key, CanonicalValue::Text(key) if key == field) {
+                    return Some(value);
+                }
+                if let Some(found) = find_field_mut(value, field) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        CanonicalValue::Array(items) => items
+            .iter_mut()
+            .find_map(|item| find_field_mut(item, field)),
+        _ => None,
+    }
+}

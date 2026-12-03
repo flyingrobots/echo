@@ -7,6 +7,25 @@
 
 ### Changed
 
+- Echo admits Amblicit's `effect-bound-v1` provider contract pack (Amblicit
+  `11dcb097`, flyingrobots/amblicit#440; flyingrobots/echo#1277): CDDL
+  `9609bac2…`, manifest `88af3d9d…`, a 116,932-byte manifest ceiling.
+  It adds optional `keyTemplates` on a lawpack adapter effect and optional
+  `effectBound` and `effectKeys` on a Target IR intent. `catalog-v3-only-v1`
+  becomes a rejection fixture. The generated provider schema, publication and
+  package are regenerated from it, so a ReplaceRange request whose adapter
+  declares key templates no longer fails request validation with
+  `ArtifactSchemaMismatch`.
+- The C022 carriage is read from the Target IR intent, where the compiler
+  writes it, not from the Core intent, whose schema does not admit it. The
+  provider lowerer and verifier, the shared effect typing judgment and
+  `warp-core` all move; a Core intent that carries either field is refused.
+  The ReplaceRange package built from the compiler's request now carries
+  `effect_profile` (`ambyte-tariff/3`, 50,516,401,070 units) and
+  `key_declaration`.
+- The public compiler witness pins Amblicit `11dcb097`. Its predecessor
+  control is `link` with adapter key templates, which the provider at
+  `fe06a8ef` refuses at request validation.
 - Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
   charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
   The runtime meter, the provider lowerer and the provider verifier all apply

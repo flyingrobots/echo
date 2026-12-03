@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
-//! A Core intent carrying `effectBound` and `effectKeys` (ruling C022 rules 3
+//! A Target IR intent carrying `effectBound` and `effectKeys` (ruling C022 rules 3
 //! and 6): the package the lowerer writes for it is accepted by the package
 //! judgment and by the full verification route, and a package whose
 //! carriage disagrees with the intent is refused.
 
 use super::{bound, field, lower, lowering_request, verification_request, verifier};
 use echo_edict_canonical::{
-    decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
-    encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value,
+    decode_canonical_cbor_v1 as decode, encode_canonical_cbor_v1 as encode,
+    CanonicalValueV1 as Value,
 };
 use echo_edict_provider_lowerer::LoweringRequestV1;
 
@@ -87,12 +87,13 @@ fn effect_bound(units: i128) -> Value {
     ])
 }
 
-/// The fixture with `carriage` added to its Core intent and the target's
-/// source-Core pin rebound to the changed module.
+/// The fixture with `carriage` added to its Target IR intent, where the
+/// compiler's `effect-bound-v1` contract puts it.
 fn with_carriage(carriage: &[(&str, Value)]) -> LoweringRequestV1 {
     let mut source = lowering_request();
-    let mut core = decode(&source.core.artifact.bytes).expect("core");
-    mutate(&mut core, "intents", |intents| {
+    let target = &mut source.semantic_inputs[5].artifact;
+    let mut ir = decode(&target.artifact.bytes).expect("target");
+    mutate(&mut ir, "intents", |intents| {
         let Value::Map(entries) = intents else {
             panic!("intents")
         };
@@ -102,21 +103,6 @@ fn with_carriage(carriage: &[(&str, Value)]) -> LoweringRequestV1 {
         for (key, value) in carriage {
             fields.push((text(key), value.clone()));
         }
-    });
-    let pin = digest("edict.core.module/v1", &core).expect("core digest");
-    source.core = bound(
-        &source.core.reference.coordinate,
-        "edict.core.module/v1",
-        encode(&core).expect("core bytes"),
-    );
-    let target = &mut source.semantic_inputs[5].artifact;
-    let mut ir = decode(&target.artifact.bytes).expect("target");
-    mutate(&mut ir, "semanticClosure", |closure| {
-        mutate(closure, "sourceCore", |core| {
-            mutate(core, "digest", |value| {
-                *value = Value::Array(vec![text("sha256"), Value::Bytes(pin.to_vec())]);
-            });
-        });
     });
     *target = bound(
         &target.reference.coordinate,

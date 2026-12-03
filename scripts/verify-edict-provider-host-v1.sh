@@ -104,19 +104,20 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # control (effect_v2_admission, C010 requirement 3).
 # Building the compiler is heavy, so a local run must opt in explicitly.
 if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
-  # One compiler for every profile: the merge commit of flyingrobots/amblicit#435
+  # One compiler for every profile: the merge commit of flyingrobots/amblicit#440
   # on design/ambyte-language, which admits only /v3 catalogs, publishes
-  # catalog-v3-only-v1 (CDDL 25bda7b4..., manifest 8a4ce5c8...), carries #401's
+  # effect-bound-v1 (CDDL 9609bac2..., manifest 88af3d9d...), carries #401's
   # semanticBound emission (Echo rulings C010 and C015 rule 9; owner amendment
-  # A2), #421's derived verifier input cap, and the byte-cost rules of #424 and
-  # #432, which this provider's lowerer and verifier charge.
-  readonly AMBLICIT_REVISION=9f6781a6e99b3dc7b12cb81fe717f82015a7221e
+  # A2), #421's derived verifier input cap, the byte-cost rules of #424 and
+  # #432, which this provider's lowerer and verifier charge, and the
+  # effectBound and effectKeys emission of #428 and #440 (ruling C022 rule 6).
+  readonly AMBLICIT_REVISION=11dcb097c5685a8fdbe6cca3829a0889be019ac7
   # The predecessor provider: Echo's provider one generation behind this one,
-  # main's at the merge of flyingrobots/echo#1248, before #1265 promoted the
-  # current components.
+  # main's at the merge of flyingrobots/echo#1266, whose package carries the
+  # catalog-v3-only-v1 contract schema.
   # It must refuse the pinned compiler's output cleanly (C010 requirement 3,
   # amended 2026-12-03).
-  readonly OLD_PROVIDER_REVISION=efda4f30801eeb4bfa36005757469666fbede55a
+  readonly OLD_PROVIDER_REVISION=fe06a8ef74b66bbfe352f409f83c22b1207f728c
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"
 
@@ -151,17 +152,19 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # one generation behind refuses, cleanly and typed, a program that exercises
   # the rule that changed, built by the pinned compiler at its new minimum.
   # The control program is chosen per pin move to exercise the changed rule;
-  # a control the predecessor accepts is not a control. For amblicit#424 and
-  # #432 it is payload-loop-bytes (`len` on bytes under edict.core-cost/v2).
-  mkdir -p "$witness_dir/byte-control/source"
-  cp "$ROOT/crates/warp-core/tests/fixtures/edict-effect-v2-admission/payload-loop-bytes-source/"* \
-    "$witness_dir/byte-control/source/"
+  # a control the predecessor accepts is not a control. For the effect-bound-v1
+  # pack (flyingrobots/echo#1277) it is link-keys: `link` with adapter
+  # keyTemplates, whose Target IR intent carries effectBound and effectKeys.
+  # The predecessor's package schema admits neither.
+  mkdir -p "$witness_dir/keys-control/source"
+  cp "$ROOT/crates/warp-core/tests/fixtures/edict-effect-v2-admission/link-keys-source/"* \
+    "$witness_dir/keys-control/source/"
   cargo +1.96.0 run --locked -p xtask --example effect_v2_admission -- \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --old-provider "$witness_dir/old-provider/schemas/edict-provider/package/v1" \
-    --fixtures "$witness_dir/byte-control" \
-    --work-root "$witness_dir/byte-control-run"
+    --fixtures "$witness_dir/keys-control" \
+    --work-root "$witness_dir/keys-control-run"
 
   # Public compiler witness for a flat authored effect program: the checked
   # lowerer emits an edict-effect-program/v1 package and the separate verifier

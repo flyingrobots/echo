@@ -208,10 +208,11 @@ impl CompiledProgram {
                     .is_ok_and(|functions| field(functions, name).is_ok())
             })
     }
-    /// The intent's `effectBound` and `effectKeys` bytes, when it carries
-    /// them (ruling C022 rule 6).
+    /// The Target IR intent's `effectBound` and `effectKeys` bytes, when it
+    /// carries them (ruling C022 rule 6; the compiler's `effect-bound-v1`
+    /// contract).
     pub(super) fn effect_carriage(&self) -> Result<Option<(&Value, &[u8])>, Error> {
-        let intent = field(field(&self.module, "intents")?, &self.intent)?;
+        let intent = field(field(&self.target, "intents")?, &self.intent)?;
         match (field(intent, "effectBound"), field(intent, "effectKeys")) {
             (Ok(bound), Ok(keys)) => Ok(Some((bound, crate::edict_pure::values::bytes(keys)?))),
             (Err(_), Err(_)) => Ok(None),
@@ -272,13 +273,8 @@ impl CompiledProgram {
         if field(intent, "optic").is_ok() {
             fields.push("optic");
         }
-        // The Ambyte effect profile's carriage (ruling C022 rule 6): both
-        // fields or neither.
-        match (field(intent, "effectBound"), field(intent, "effectKeys")) {
-            (Ok(_), Ok(_)) => fields.extend(["effectBound", "effectKeys"]),
-            (Err(_), Err(_)) => {}
-            _ => return Err(Error::InvalidArtifact),
-        }
+        // The Core intent never carries the Ambyte effect profile: the
+        // compiler writes it on the Target IR intent (`effect_carriage`).
         exact_fields(intent, &fields)?;
         if text_field(intent, "input")?.is_empty()
             || text_field(intent, "requiredOperationProfile")?.is_empty()

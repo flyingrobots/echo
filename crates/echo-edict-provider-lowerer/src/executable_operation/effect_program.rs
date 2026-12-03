@@ -373,25 +373,8 @@ fn binding(intent: &Value, lowered: &Value, trail: &mut Trail) -> Check<()> {
         trail.mark(R::OpticIntent);
         return Err(());
     }
-    // The Ambyte effect profile's carriage (ruling C022 rule 6): both
-    // fields or neither; the publication copies them into the package.
-    match (
-        map_field(intent, "effectBound"),
-        map_field(intent, "effectKeys"),
-    ) {
-        (Some(bound), Some(keys)) => {
-            exact(bound, &["tariff", "form", "units"])?;
-            nonempty(get(bound, "tariff")?)?;
-            if string(get(bound, "form")?)? != "constant" {
-                return Err(());
-            }
-            number(get(bound, "units")?)?;
-            bytes(keys)?;
-            fields.extend(["effectBound", "effectKeys"]);
-        }
-        (None, None) => {}
-        _ => return Err(()),
-    }
+    // The Core intent never carries the Ambyte effect profile: the compiler
+    // writes it on the Target IR intent (`correspondence`).
     exact(intent, &fields)?;
     nonempty(get(intent, "input")?)?;
     nonempty(get(intent, "output")?)?;
@@ -985,6 +968,26 @@ fn correspondence<'a>(
         if map_field(lowered, key).is_some() {
             fields.push(key);
         }
+    }
+    // The Ambyte effect profile's carriage on the Target IR intent (ruling
+    // C022 rule 6; the compiler's `effect-bound-v1` contract): both fields or
+    // neither; the publication copies them into the package.
+    match (
+        map_field(lowered, "effectBound"),
+        map_field(lowered, "effectKeys"),
+    ) {
+        (Some(bound), Some(keys)) => {
+            exact(bound, &["tariff", "form", "units"])?;
+            nonempty(get(bound, "tariff")?)?;
+            if string(get(bound, "form")?)? != "constant" {
+                return Err(());
+            }
+            number(get(bound, "units")?)?;
+            bytes(keys)?;
+            fields.extend(["effectBound", "effectKeys"]);
+        }
+        (None, None) => {}
+        _ => return Err(()),
     }
     exact(lowered, &fields)?;
     let mut instructions = BTreeMap::new();

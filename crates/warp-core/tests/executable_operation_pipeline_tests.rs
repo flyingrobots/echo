@@ -8704,7 +8704,7 @@ mod standalone_bound {
     /// C008 Table 54: `(5 + 1 × 1,048,576) + 2 + 1`.
     const RETAINED_U: i128 = 1_048_584;
     const PAIR_HEX: &str =
-        include_str!("fixtures/edict-node-read/pair-executable-operation-package.hex");
+        include_str!("fixtures/ambyte-two-reads/same-atom-executable-operation-package.hex");
 
     type V = CanonicalValueV1;
 
@@ -8997,7 +8997,7 @@ mod standalone_bound {
         build(&hex::decode(PAIR_HEX.trim()).expect("pair"), variant)
     }
 
-    /// Rows 12 and 13 (rules 6 and 7): the two-read program outside the domain
+    /// Rows 12 and 13 (rules 6 and 7): the two-read same-atom program outside the domain
     /// decodes with neither field and is refused with both (step 6). The
     /// standalone shape query runs the same decoder.
     #[test]

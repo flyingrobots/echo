@@ -223,9 +223,9 @@ fn lawpack_pin(vendor: &Path) -> Result<String> {
 /// 2026-12-03, where it uses a program that exercises the changed rule.)
 ///
 /// `program` names the authored program under `--control`'s parent: the
-/// two-read `pair/ReplaceRange.edict`, which lies outside the bound's domain,
-/// so the compiler emits no `semanticBound` for it (Echo ruling C015 rule 1);
-/// or the single read
+/// same-atom `same-atom/ReplaceRange.edict`, which lies outside the bound's
+/// domain, so the compiler emits no `semanticBound` for it (Echo ruling C015
+/// rule 1); or the single read
 /// `source/ReplaceRange.edict`, which carries the bound.
 fn control_build(
     arguments: &Arguments,

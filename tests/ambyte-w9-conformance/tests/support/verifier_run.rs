@@ -96,6 +96,11 @@ pub enum Verdict {
 /// accepted or rejected (or refuses). `verify_reporting_bound` is the one
 /// verification path and also returns the bound it recomputed on acceptance.
 pub fn verify_package(package: Vec<u8>) -> Verdict {
+    verify_package_in(package, "jedit.text.replace_range@1")
+}
+
+/// [`verify_package`] for a program whose Core coordinate is `module`.
+pub fn verify_package_in(package: Vec<u8>, module: &str) -> Verdict {
     let root: Value = decode(&package).unwrap_or_else(|e| panic!("{e:?}"));
     let program: Value = decode(&embedded(&root, "program")).unwrap_or_else(|e| panic!("{e:?}"));
     let profile = decode_hex(PROFILE_HEX);
@@ -147,7 +152,7 @@ pub fn verify_package(package: Vec<u8>) -> Verdict {
             "04-source",
             aux("edict-source"),
             bound(
-                "jedit.text.replace_range@1",
+                module,
                 "edict.source/v1",
                 embedded(&program, "source_artifact"),
             ),
@@ -165,7 +170,7 @@ pub fn verify_package(package: Vec<u8>) -> Verdict {
             "07-result-projection",
             aux("result-projection"),
             bound(
-                "jedit.text.replace_range@1.replaceRange",
+                &format!("{module}.replaceRange"),
                 "edict.result-projection.artifact/v1",
                 embedded(&program, "result_projection_artifact"),
             ),
@@ -183,7 +188,7 @@ pub fn verify_package(package: Vec<u8>) -> Verdict {
             patch: 0,
         },
         core: bound(
-            "jedit.text.replace_range@1",
+            module,
             "edict.core.module/v1",
             embedded(&program, "core_artifact"),
         ),
@@ -265,6 +270,11 @@ fn lbound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> lowerer::BoundArtif
 /// retained package embeds, the target IR (carrying the compiler's
 /// `semanticBound`) among them, and returns the package it emits.
 pub fn lower_package(package: &[u8]) -> Vec<u8> {
+    lower_package_in(package, "jedit.text.replace_range@1")
+}
+
+/// [`lower_package`] for a program whose Core coordinate is `module`.
+pub fn lower_package_in(package: &[u8], module: &str) -> Vec<u8> {
     let root: Value = decode(package).unwrap_or_else(|e| panic!("{e:?}"));
     let program: Value = decode(&embedded(&root, "program")).unwrap_or_else(|e| panic!("{e:?}"));
     let aux = |k: &str| lowerer::SemanticInputKind::Auxiliary(k.to_owned());
@@ -305,7 +315,7 @@ pub fn lower_package(package: &[u8]) -> Vec<u8> {
             "04-source",
             aux("edict-source"),
             lbound(
-                "jedit.text.replace_range@1",
+                module,
                 "edict.source/v1",
                 embedded(&program, "source_artifact"),
             ),
@@ -332,7 +342,7 @@ pub fn lower_package(package: &[u8]) -> Vec<u8> {
             "07-result-projection",
             aux("result-projection"),
             lbound(
-                "jedit.text.replace_range@1.replaceRange",
+                &format!("{module}.replaceRange"),
                 "edict.result-projection.artifact/v1",
                 embedded(&program, "result_projection_artifact"),
             ),
@@ -345,7 +355,7 @@ pub fn lower_package(package: &[u8]) -> Vec<u8> {
             patch: 0,
         },
         core: lbound(
-            "jedit.text.replace_range@1",
+            module,
             "edict.core.module/v1",
             embedded(&program, "core_artifact"),
         ),

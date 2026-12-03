@@ -4809,7 +4809,27 @@ fn admit_bounded_read_v1(
         crate::edict_read::retained_read_shape(program.package_bytes(), program.package_digest())
             .ok()
             .flatten()
-            .and_then(operational_requirement_v1);
+            .and_then(operational_requirement_v1)
+            .or_else(|| {
+                // Two or more reads: the same derivation, applied by the
+                // meter's own charging rule to the program's input record.
+                crate::edict_read::straight_line_read_shape(
+                    program.package_bytes(),
+                    program.package_digest(),
+                )
+                .ok()
+                .flatten()
+                .and_then(|shape| shape.requirement())
+                .map(|r| {
+                    EchoOperationBoundedReadCeilingsV1::new(
+                        r.steps,
+                        r.allocated_bytes,
+                        r.output_bytes,
+                        r.reads,
+                        r.read_bytes,
+                    )
+                })
+            });
     let allowances = effective_allowances_v1(
         invocation.delegated_budget,
         program.ceilings(),

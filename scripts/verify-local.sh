@@ -1207,7 +1207,7 @@ pre_push_mapped_feature_string_for_test_target() {
     warp-core:parallel_parallel_exec)
       printf '%s\n' "delta_validate"
       ;;
-    warp-core:scheduler_fault_recovery_authority|warp-core:edict_pure_evaluation_tests|warp-core:edict_pure_predicates_tests|warp-core:edict_pure_unsigned_subtraction_tests|warp-core:edict_pure_byte_length_tests|warp-core:edict_byte_equality_tests|warp-core:edict_byte_slice_tests|warp-core:edict_node_read_tests|warp-core:edict_byte_concat_tests|warp-core:edict_byte_literal_tests|warp-core:edict_source_functions_tests|warp-core:ambyte_node_atom_read_fixture|warp-core:bounded_read_installation_tests|warp-core:bounded_read_invocation_tests)
+    warp-core:scheduler_fault_recovery_authority|warp-core:edict_pure_evaluation_tests|warp-core:edict_pure_predicates_tests|warp-core:edict_pure_unsigned_subtraction_tests|warp-core:edict_pure_byte_length_tests|warp-core:edict_byte_equality_tests|warp-core:edict_byte_slice_tests|warp-core:edict_node_read_tests|warp-core:edict_byte_concat_tests|warp-core:edict_byte_literal_tests|warp-core:edict_source_functions_tests|warp-core:ambyte_node_atom_read_fixture|warp-core:bounded_read_installation_tests|warp-core:bounded_read_invocation_tests|warp-core:ambyte_two_reads_evaluation)
       printf '%s\n' "trusted_runtime"
       ;;
     warp-math:determinism_policy_tests)

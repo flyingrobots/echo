@@ -20,6 +20,9 @@ readonly ROOT
 readonly MANIFEST="$ROOT/tests/ambyte-w9-conformance/Cargo.toml"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/ambyte-w9-conformance}"
 readonly TEST=w9_typed_read_conformance
+# The two-read aggregate (flyingrobots/amblicit#411): every two-read part must
+# finish for real; it is run on its own below and skipped from the parts run.
+readonly TWO_TEST=w9_two_read_conformance
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 # Mutation mode belongs to scripts/ambyte-w9-low-u-mutation.sh alone.
 unset W9_LOW_U_MUTATION
@@ -39,10 +42,17 @@ top_log="$(mktemp)"
 trap 'rm -f "$parts_log" "$top_log"' EXIT
 
 cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
-  --skip "$TEST" --nocapture --test-threads=1 2>&1 | tee "$parts_log"
+  --skip "$TEST" --skip "$TWO_TEST" --nocapture --test-threads=1 2>&1 | tee "$parts_log"
 passed="$(sed -n 's/^test result: ok\. \([0-9]*\) passed; 0 failed.*/\1/p' "$parts_log")"
 if [[ "${passed:-0}" -ne "$listed" ]]; then
   echo "expected $listed W9 part tests to pass, $passed did" >&2
+  exit 1
+fi
+
+cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
+  --exact "$TWO_TEST" 2>&1 | tee "$top_log"
+if ! grep -qx 'running 1 test' "$top_log" || ! grep -Eq "^test $TWO_TEST \.\.\. ok$" "$top_log"; then
+  echo "expected exactly one two-read aggregate test named $TWO_TEST to run and pass" >&2
   exit 1
 fi
 

@@ -111,10 +111,11 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # #432, which this provider's lowerer and verifier charge.
   readonly AMBLICIT_REVISION=9f6781a6e99b3dc7b12cb81fe717f82015a7221e
   # The predecessor provider: Echo's provider one generation behind this one,
-  # main's before flyingrobots/echo#1265 promoted the current components.
+  # main's at the merge of flyingrobots/echo#1248, before #1265 promoted the
+  # current components.
   # It must refuse the pinned compiler's output cleanly (C010 requirement 3,
   # amended 2026-12-03).
-  readonly OLD_PROVIDER_REVISION=a3d7f81ab035ce0a0f7f3e08a96bb84fcd4c3e68
+  readonly OLD_PROVIDER_REVISION=efda4f30801eeb4bfa36005757469666fbede55a
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"
 

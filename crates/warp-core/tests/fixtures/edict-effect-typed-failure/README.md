@@ -22,7 +22,7 @@ substituted `echo.dpo@2` profile.
 
 | File | Domain-framed digest |
 | --- | --- |
-| `typed-executable-operation-package.hex` | `echo:operation-package:v1` `0592572805487095102328d74b969763a1c5dad080c746d2ec96a0f8666d85b9` |
+| `typed-executable-operation-package.hex` | `echo:operation-package:v1` `9f4df31d1c2bfaf808fd71b1050829a85e72c6cae391f96406298af3142efe73` |
 
 The runtime witness
 `crates/warp-core/tests/executable_operation_pipeline/public_typed_failure_effect.rs`

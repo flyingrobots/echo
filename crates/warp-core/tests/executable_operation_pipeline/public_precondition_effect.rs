@@ -28,7 +28,7 @@ const PACKAGE: &str = include_str!(
     "../fixtures/edict-function-precondition/precondition-executable-operation-package.hex"
 );
 /// `echo:operation-package:v1` identity of the retained package bytes.
-const PACKAGE_PIN: &str = "6cb9f7896a27ce9ce5477b17a5e66c3b29f902e0d8f3cc1eb85a71e957382021";
+const PACKAGE_PIN: &str = "f453be566f0c08027e4062025b42f037dc2e0bbcec020cca31a38ef3a806c6cf";
 const OPERATION: &str = "consumer.effect.program@1.settle";
 const AUTHORITY_LABEL: &[u8] = b"consumer.effect.authority/v1";
 /// The coordinate the compiler gives the intent's `where` clause.

@@ -32,7 +32,7 @@ use warp_core::{
 const PACKAGE: &str =
     include_str!("../fixtures/edict-effect-graph-read/link-executable-operation-package.hex");
 /// `echo:operation-package:v1` identity of the retained package bytes.
-const PACKAGE_PIN: &str = "cb362ed3001604563d6487e165d8fbc31e78c9bb87d633c6f8838bcf2fc6f6b3";
+const PACKAGE_PIN: &str = "a99b94b381afe32a8efc869346413f4c2949c318893659759d83885f359ae786";
 /// The same source compiled by Amblicit 65dc5362, retained for exact
 /// admission (echo#1016), and the shared-read minimum, (steps, bytes), that
 /// Amblicit 80b52f95 reports for it with Echo's `/v3` templates and that

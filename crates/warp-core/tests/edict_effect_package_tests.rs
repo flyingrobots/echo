@@ -1635,7 +1635,11 @@ fn publication_from_parts(core: &V, target: &V, exports: &V, lowering: &V) -> V 
     let mut bundle = compiled_bundle(core, target, exports, "replaceRange");
     set(&mut bundle, "lowering_artifacts", lowering.clone());
     set(&mut program, "compiled_program", V::Bytes(encoded(&bundle)));
-    set(&mut publication, "program", V::Bytes(encoded(&program)));
+    set(
+        &mut publication,
+        "program",
+        V::Bytes(encoded(&certified(&program))),
+    );
     publication
 }
 #[test]

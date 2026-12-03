@@ -90,7 +90,11 @@ fn rebuild(package: &V, edit: impl FnOnce(&mut V, &mut V, &mut V)) -> V {
         get(&bundle, "lowering_artifacts").clone(),
     );
     set(&mut program, "compiled_program", V::Bytes(encoded(&fresh)));
-    set(&mut rebound, "program", V::Bytes(encoded(&program)));
+    set(
+        &mut rebound,
+        "program",
+        V::Bytes(encoded(&certified(&program))),
+    );
     rebound
 }
 

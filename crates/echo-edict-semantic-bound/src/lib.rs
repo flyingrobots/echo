@@ -366,7 +366,7 @@ pub fn bounded_read_domain(
     domain(intent, configuration, core).map(|_| ())
 }
 
-/// Checks D1 to D8 and returns each read's `M`, in `executionOrder`.
+/// Checks D1 to D8 and returns each read's `M`, in `steps` order.
 ///
 /// The domain is a straight-line sequence of `N >= 1` reads of distinct
 /// declared atoms (distinct input fields, distinct bindings), each followed

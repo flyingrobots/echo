@@ -10,15 +10,9 @@ use super::*;
 use crate::echo_operation::{inject_outside_keys_for_test, inject_oversized_patch_for_test};
 
 /// A fresh filesystem WAL directory under the system temporary directory.
-/// Each test passes its own `label`; the clock keeps reruns apart.
+/// Each test passes its own `label`, and the process id keeps runs apart.
 fn wal_dir(label: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let path = std::env::temp_dir().join(format!(
-        "echo-effect-wal-{}-{nanos}-{label}",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("echo-effect-wal-{}-{label}", std::process::id()));
     std::fs::create_dir_all(&path).expect("the WAL directory is creatable");
     path
 }

@@ -342,7 +342,8 @@ fn decode_definitions(
                 if cap < max {
                     caps.insert(id, cap);
                     if let (Some(recorder), Some(node)) = (recorder, value_node) {
-                        recorder.borrow_mut().carried(node, cap);
+                        let witness = bound_witness(value, cap, &facts, parser)?.map(Witness::Fact);
+                        recorder.borrow_mut().carried(node, cap, witness);
                     }
                 }
             }
@@ -439,10 +440,14 @@ fn decode_definitions(
             )
         })
         .collect();
-    function_preconditions::check_calls(core, &contracts).map_err(|refusal| match refusal {
-        function_preconditions::Refusal::Malformed => Error::InvalidArtifact,
-        function_preconditions::Refusal::Unproven => Error::UnsupportedProgram,
-    })?;
+    let calls =
+        function_preconditions::check_calls(core, &contracts).map_err(|refusal| match refusal {
+            function_preconditions::Refusal::Malformed => Error::InvalidArtifact,
+            function_preconditions::Refusal::Unproven => Error::UnsupportedProgram,
+        })?;
+    if let Some(recorder) = recorder {
+        recorder.borrow_mut().calls(calls);
+    }
     check_roots(&helpers, basis_roots.iter(), std::iter::empty())?;
     Ok(helpers)
 }
@@ -1188,6 +1193,31 @@ fn infer_node<'v>(
     }
 }
 
+/// The index of the first of `facts` that alone bounds `value` by `bound`,
+/// `None` when none does (the bound then comes from the value's shape or
+/// its operands' own ceilings). It judges on a scratch parser, so recording
+/// spends none of the judgment's own work budget.
+pub(crate) fn bound_witness(
+    value: &Value,
+    bound: u64,
+    facts: &[&Value],
+    parser: &Parser<'_>,
+) -> Result<Option<usize>, Error> {
+    let mut scratch = Parser {
+        types: parser.types,
+        coordinate: parser.coordinate,
+        remaining: MAX_PROGRAM_NODES,
+    };
+    for (index, fact) in facts.iter().enumerate() {
+        match upper_limit(value, &[*fact], &mut scratch, 0) {
+            Ok(Some(limit)) if limit <= bound => return Ok(Some(index)),
+            Ok(_) | Err(Error::UnsupportedProgram) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 /// Records, when `value` is an unsigned `+`, `min` or `max`, the proven
 /// ceiling of each operand on the operand's own node, from the carried
 /// ceilings and the facts visible here. It judges on a scratch parser, so
@@ -1225,7 +1255,17 @@ fn operand_ceilings(
         .collect::<Vec<_>>();
     for (operand, node) in arguments.iter().zip(children) {
         match unsigned_ceiling(operand, max, proof.caps, &facts, &mut scratch, 0) {
-            Ok(bound) => recorder.borrow_mut().ceiling(node, bound),
+            Ok(bound) => {
+                let local = proof.facts.len();
+                let witness = bound_witness(operand, bound, &facts, &scratch)?.map(|at| {
+                    if at < local {
+                        Witness::Fact(at)
+                    } else {
+                        Witness::Branch(at - local)
+                    }
+                });
+                recorder.borrow_mut().ceiling(node, bound, witness);
+            }
             Err(Error::UnsupportedProgram) => {}
             Err(error) => return Err(error),
         }

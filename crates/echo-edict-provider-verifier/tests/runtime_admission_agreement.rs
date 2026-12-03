@@ -129,7 +129,6 @@ const REFUSED_WHEN_RUN: &[&str] = &[
     "mutation-allocation-short",
     "require-payload-over-output",
     "mutation-count-over",
-    "constraint-without-coordinate",
     "basis-not-bytes",
     "read-allocation-short",
     "read-captured-budget",

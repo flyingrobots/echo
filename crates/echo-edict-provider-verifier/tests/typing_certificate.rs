@@ -204,6 +204,7 @@ fn a_certificate_that_is_not_bytes_is_an_invalid_envelope() {
     let V::Map(fields) = &mut program else {
         panic!("map")
     };
+    fields.retain(|(k, _)| k != &V::Text("typing_certificate".into()));
     fields.push((V::Text("typing_certificate".into()), V::Text("x".into())));
     let program = encode(&program).expect("program");
     let V::Map(fields) = &mut package else {

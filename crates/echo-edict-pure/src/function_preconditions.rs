@@ -27,25 +27,25 @@
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
 mod call_sites;
-pub(crate) use call_sites::check_calls;
+pub use call_sites::check_calls;
 
 /// The most precondition conjuncts a function may hold, counted through
 /// nested `all` (`MAX_FUNCTION_PRECONDITION_CONJUNCTS`).
-pub(crate) const MAX_CONJUNCTS: usize = 16;
+pub const MAX_CONJUNCTS: usize = 16;
 /// The most Core nodes a function's preconditions may hold, one per
 /// predicate and one per expression (`MAX_FUNCTION_PRECONDITION_NODES`).
-pub(crate) const MAX_NODES: usize = 256;
+pub const MAX_NODES: usize = 256;
 /// The work one module's call-site re-proof may spend: one unit per Core
 /// value visited, per fact read and per pair of values compared. A module
 /// that needs more is refused rather than judged without a bound.
-pub(crate) const MAX_WORK: usize = 1 << 22;
+pub const MAX_WORK: usize = 1 << 22;
 /// Nesting beyond the canonical decoder's limit cannot come from an admitted
 /// artifact; a walk refuses it rather than recursing without a bound.
 pub(super) const MAX_NESTING: usize = 2 * echo_edict_canonical::MAX_CANONICAL_NESTING_DEPTH_V1;
 
 /// Why a module's preconditions are refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
+pub enum Refusal {
     /// The field, a parameter name or a precondition's shape is not Core.
     Malformed,
     /// A call does not establish a precondition, or the re-proof would
@@ -56,9 +56,9 @@ pub(super) type Judged<T> = Result<T, Refusal>;
 
 /// One precondition-bearing function: its parameters and its preconditions.
 #[derive(Clone, Copy)]
-pub(crate) struct Contract<'v> {
-    pub(crate) params: &'v [Value],
-    pub(crate) preconditions: &'v [Value],
+pub struct Contract<'v> {
+    pub params: &'v [Value],
+    pub preconditions: &'v [Value],
 }
 
 pub(super) fn field<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
@@ -100,7 +100,7 @@ pub(super) fn has_exactly(value: &Value, names: &[&str]) -> bool {
 /// and the list holds at most [`MAX_CONJUNCTS`] conjuncts and [`MAX_NODES`]
 /// Core nodes. Typing, totality and the parameters-only scope are judged by
 /// the caller, which knows the types.
-pub(crate) fn declared<'v>(
+pub fn declared<'v>(
     function: &'v Value,
     module: &str,
     functions: &Value,

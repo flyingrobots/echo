@@ -6,12 +6,12 @@ use echo_edict_canonical::CanonicalValueV1 as Value;
 
 use super::EvaluationLimits;
 
-pub(crate) const MAX_DEPTH: usize = 64;
-pub(crate) const MAX_PROGRAM_NODES: usize = 65_536;
-pub(crate) const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_DEPTH: usize = 64;
+pub const MAX_PROGRAM_NODES: usize = 65_536;
+pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Expr {
+pub enum Expr {
     Constant(Value),
     Variant {
         identity: String,
@@ -122,7 +122,7 @@ pub(crate) enum Expr {
 
 /// The closed set of checked integer calls and `min`/`max`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IntegerOperation {
+pub enum IntegerOperation {
     CheckedAdd,
     CheckedSub,
     CheckedMul,
@@ -134,7 +134,7 @@ pub(crate) enum IntegerOperation {
 
 /// The closed `core.option/v1` operation set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OptionOperation {
+pub enum OptionOperation {
     Some,
     None,
     IsSome,
@@ -144,7 +144,7 @@ pub(crate) enum OptionOperation {
 
 /// The `ContentAddressV1` identity a pure call computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IdentityIntrinsic {
+pub enum IdentityIntrinsic {
     /// `echo.dpo@2.contentAddress`: a content node id.
     ContentAddress,
     /// `echo.dpo@2.contentEdgeId`: the id of an edge from a content node.
@@ -157,14 +157,14 @@ pub(crate) enum IdentityIntrinsic {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct MatchArm {
+pub struct MatchArm {
     pub case: String,
     pub binder: Option<String>,
     pub body: Expr,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Predicate {
+pub enum Predicate {
     Compare {
         op: Comparison,
         left: Expr,
@@ -176,7 +176,7 @@ pub(crate) enum Predicate {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Comparison {
+pub enum Comparison {
     Equal,
     LessOrEqual,
     Less,
@@ -186,7 +186,7 @@ pub(crate) enum Comparison {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RuntimeType {
+pub enum RuntimeType {
     Bool,
     Unsigned(u64),
     Bytes {
@@ -209,7 +209,7 @@ pub(crate) enum RuntimeType {
 
 impl RuntimeType {
     /// Nominal identity is static; the wire value uses its representation.
-    pub(crate) fn representation(&self) -> &Self {
+    pub fn representation(&self) -> &Self {
         let mut ty = self;
         while let Self::Nominal(_, inner) = ty {
             ty = inner;
@@ -218,7 +218,7 @@ impl RuntimeType {
     }
 
     /// Whether an `Option` occurs anywhere in this type.
-    pub(crate) fn holds_option(&self) -> bool {
+    pub fn holds_option(&self) -> bool {
         match self {
             Self::Option(_) => true,
             Self::List { item, .. } => item.as_deref().is_some_and(Self::holds_option),
@@ -230,18 +230,18 @@ impl RuntimeType {
     }
 }
 
-pub(crate) struct Binding {
+pub struct Binding {
     pub id: String,
     pub ty: RuntimeType,
     pub value: Expr,
 }
 
-pub(crate) struct Parameter {
+pub struct Parameter {
     pub id: String,
     pub ty: RuntimeType,
 }
 
-pub(crate) struct Helper {
+pub struct Helper {
     pub source_owned: bool,
     pub fold_capability: bool,
     pub params: Vec<Parameter>,
@@ -250,7 +250,7 @@ pub(crate) struct Helper {
     pub ty: RuntimeType,
 }
 
-pub(crate) struct Program {
+pub struct Program {
     pub input_id: String,
     pub input_type: RuntimeType,
     pub output_type: RuntimeType,

@@ -11,7 +11,7 @@ use super::model::{
 use super::{EvaluationError as Error, EvaluationLimits, EvaluationResult};
 
 // Fixed interpreter storage units; Rust layout and pointer width cannot alter cost.
-pub(crate) const VALUE_CELL_BYTES: u64 = 64;
+pub const VALUE_CELL_BYTES: u64 = 64;
 
 /// The most operand slots the shared evaluator holds live at once while it
 /// evaluates the items of literals, calls and intrinsics.
@@ -26,14 +26,14 @@ pub(crate) const VALUE_CELL_BYTES: u64 = 64;
 /// operand storage. A fold round passes its one argument without a heap
 /// buffer, and the ordered-record sort is in place. It is reserved before the storage
 /// is created, and a request beyond it is a host fault, not an obstruction.
-pub(crate) const MAX_SCRATCH_SLOTS: usize = MAX_PROGRAM_NODES;
+pub const MAX_SCRATCH_SLOTS: usize = MAX_PROGRAM_NODES;
 
 /// Which program kind's step meter applies to per-byte delivery and bytes
 /// equality (ruling C011 of `docs/architecture/one-admission-path.md`).
 ///
 /// Every other charge is the same under both selections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ByteStepMeter {
+pub enum ByteStepMeter {
     /// The shared meter of `compiler-produced-bounded-pure/v1` and effect
     /// programs: one step per delivered byte and per compared byte.
     Shared,
@@ -44,7 +44,7 @@ pub(crate) enum ByteStepMeter {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Meter {
+pub struct Meter {
     limits: EvaluationLimits,
     steps: u64,
     allocated: u64,
@@ -52,54 +52,54 @@ pub(crate) struct Meter {
     /// Operand slots reserved now, against `MAX_SCRATCH_SLOTS`.
     scratch_live: usize,
     /// Test-only: the most slots reserved at once.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "meter_inspection"))]
     scratch_peak: usize,
     byte_steps: ByteStepMeter,
     /// Test-only record of the order of result admissions and allocations.
-    #[cfg(test)]
-    pub(crate) order: AdmissionOrder,
+    #[cfg(any(test, feature = "meter_inspection"))]
+    pub order: AdmissionOrder,
 }
 
 /// Test-only: how many result admissions the shared evaluator had made when
 /// it last created an allocated result, so a test can see whether a result
 /// was admitted before its storage existed.
-#[cfg(test)]
+#[cfg(any(test, feature = "meter_inspection"))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct AdmissionOrder {
+pub struct AdmissionOrder {
     /// Result admissions so far.
-    pub(crate) admitted: u64,
+    pub admitted: u64,
     /// `admitted` at the most recent allocated-result construction.
-    pub(crate) admitted_at_last_allocation: Option<u64>,
+    pub admitted_at_last_allocation: Option<u64>,
 }
 
 impl Meter {
-    pub(crate) fn new(limits: EvaluationLimits) -> Self {
+    pub fn new(limits: EvaluationLimits) -> Self {
         Self {
             limits,
             steps: 0,
             allocated: 0,
             atomic_charges: false,
             scratch_live: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "meter_inspection"))]
             scratch_peak: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "meter_inspection"))]
             order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
         }
     }
 
-    pub(crate) fn new_atomic(limits: EvaluationLimits) -> Self {
+    pub fn new_atomic(limits: EvaluationLimits) -> Self {
         Self {
             atomic_charges: true,
             ..Self::new(limits)
         }
     }
 
-    pub(crate) const fn usage(&self) -> (u64, u64) {
+    pub const fn usage(&self) -> (u64, u64) {
         (self.steps, self.allocated)
     }
 
-    pub(crate) fn with_component<T, E>(
+    pub fn with_component<T, E>(
         &mut self,
         limits: EvaluationLimits,
         run: impl FnOnce(&mut Self) -> Result<T, E>,
@@ -117,21 +117,21 @@ impl Meter {
     }
 
     /// The effective step and allocation ceilings, for restoration tests.
-    #[cfg(test)]
-    pub(crate) const fn ceilings(&self) -> (u64, u64) {
+    #[cfg(any(test, feature = "meter_inspection"))]
+    pub const fn ceilings(&self) -> (u64, u64) {
         (self.limits.max_steps, self.limits.max_allocated_bytes)
     }
 
     /// The current per-byte step selection, for restoration tests.
-    #[cfg(test)]
-    pub(crate) const fn byte_steps(&self) -> ByteStepMeter {
+    #[cfg(any(test, feature = "meter_inspection"))]
+    pub const fn byte_steps(&self) -> ByteStepMeter {
         self.byte_steps
     }
 
     /// Runs one read component of `compiler-produced-bounded-read/v1` under
     /// that kind's meter, then restores the previous selection whatever the
     /// result. Accumulated usage, limits and `atomic_charges` are untouched.
-    pub(crate) fn with_bounded_read<T, E>(
+    pub fn with_bounded_read<T, E>(
         &mut self,
         run: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
@@ -145,7 +145,7 @@ impl Meter {
     /// Charges the steps of delivering `count` read bytes: one per byte under
     /// the shared meter, none under the bounded-read meter, where read bytes
     /// and allocation still bound the work per byte.
-    pub(crate) fn charge_delivered_bytes(&mut self, count: u64) -> Result<(), Error> {
+    pub fn charge_delivered_bytes(&mut self, count: u64) -> Result<(), Error> {
         match self.byte_steps {
             ByteStepMeter::Shared => self.charge_steps(count),
             ByteStepMeter::BoundedRead => Ok(()),
@@ -154,7 +154,7 @@ impl Meter {
 
     // The caller already charged work and storage; only atomic frame paths
     // translate allocator refusal into a host fault. Standalone behavior stays.
-    pub(crate) fn copy_precharged_read_bytes(&self, bytes: &[u8]) -> Result<Value, Error> {
+    pub fn copy_precharged_read_bytes(&self, bytes: &[u8]) -> Result<Value, Error> {
         if !self.atomic_charges {
             return Ok(Value::Bytes(bytes.to_vec()));
         }
@@ -168,14 +168,14 @@ impl Meter {
 
     /// Reserves `slots` operand slots of host scratch before any storage for
     /// them is created. Beyond the bound, nothing is reserved.
-    pub(crate) fn reserve_scratch(&mut self, slots: usize) -> Result<(), Error> {
+    pub fn reserve_scratch(&mut self, slots: usize) -> Result<(), Error> {
         let live = self
             .scratch_live
             .checked_add(slots)
             .filter(|live| *live <= MAX_SCRATCH_SLOTS)
             .ok_or(Error::HostAllocationFailed)?;
         self.scratch_live = live;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "meter_inspection"))]
         {
             self.scratch_peak = self.scratch_peak.max(live);
         }
@@ -183,24 +183,24 @@ impl Meter {
     }
 
     /// Returns slots reserved by `reserve_scratch`.
-    pub(crate) fn release_scratch(&mut self, slots: usize) {
+    pub fn release_scratch(&mut self, slots: usize) {
         self.scratch_live = self.scratch_live.saturating_sub(slots);
     }
 
     /// Test-only: slots live now and the most that were live at once.
-    #[cfg(test)]
-    pub(crate) const fn scratch(&self) -> (usize, usize) {
+    #[cfg(any(test, feature = "meter_inspection"))]
+    pub const fn scratch(&self) -> (usize, usize) {
         (self.scratch_live, self.scratch_peak)
     }
 
-    pub(crate) fn step(&mut self, depth: usize) -> Result<(), Error> {
+    pub fn step(&mut self, depth: usize) -> Result<(), Error> {
         if depth > MAX_DEPTH {
             return Err(Error::UnsupportedProgram);
         }
         self.charge_steps(1)
     }
 
-    pub(crate) fn charge_steps(&mut self, count: u64) -> Result<(), Error> {
+    pub fn charge_steps(&mut self, count: u64) -> Result<(), Error> {
         let next = self
             .steps
             .checked_add(count)
@@ -215,7 +215,7 @@ impl Meter {
         Ok(())
     }
 
-    pub(crate) fn allocate(&mut self, bytes: u64) -> Result<(), Error> {
+    pub fn allocate(&mut self, bytes: u64) -> Result<(), Error> {
         let next = self
             .allocated
             .checked_add(bytes)
@@ -230,7 +230,7 @@ impl Meter {
         Ok(())
     }
 
-    pub(crate) fn copy(&mut self, value: &Value) -> Result<Value, Error> {
+    pub fn copy(&mut self, value: &Value) -> Result<Value, Error> {
         self.charge(value, 0)?;
         Ok(value.clone())
     }
@@ -244,7 +244,7 @@ impl Meter {
         self.allocate(length)
     }
 
-    pub(crate) fn copy_bytes(&mut self, bytes: &[u8]) -> Result<Value, Error> {
+    pub fn copy_bytes(&mut self, bytes: &[u8]) -> Result<Value, Error> {
         self.charge_bytes(bytes.len())?;
         Ok(Value::Bytes(bytes.to_vec()))
     }
@@ -268,7 +268,7 @@ impl Meter {
         Ok(Value::Bytes(bytes))
     }
 
-    pub(crate) fn charge(&mut self, value: &Value, depth: usize) -> Result<(), Error> {
+    pub fn charge(&mut self, value: &Value, depth: usize) -> Result<(), Error> {
         self.step(depth)?;
         self.allocate(VALUE_CELL_BYTES)?;
         match value {
@@ -296,7 +296,7 @@ pub(super) fn run(program: &Program, input: Value) -> Result<EvaluationResult, E
     run_with_meter(program, input, &mut Meter::new(program.limits))
 }
 
-pub(crate) fn run_with_meter(
+pub fn run_with_meter(
     program: &Program,
     input: Value,
     meter: &mut Meter,
@@ -342,7 +342,7 @@ fn run_body(program: &Program, input: Value, meter: &mut Meter) -> Result<Evalua
     })
 }
 
-pub(crate) fn expression(
+pub fn expression(
     expr: &Expr,
     locals: &BTreeMap<&str, Value>,
     helpers: &BTreeMap<String, Helper>,
@@ -710,7 +710,7 @@ fn byte_slice(
 /// | `Option` some and none | no (option container: one-item array or null) | not applicable: retained |
 /// | `Option` isSome, `ListLength`, `Integer`, `UnsignedAdd`, `UnsignedSubtract`, `ByteUtf8`, `ByteAt`, `ByteLength`, `ByteCount` | no (integer or bool) | not applicable: retained |
 /// | `Fail` | no value | not applicable: retained |
-pub(crate) fn allocates_operand_length(expr: &Expr) -> bool {
+pub fn allocates_operand_length(expr: &Expr) -> bool {
     match expr {
         Expr::Constant(_)
         | Expr::Local(_)
@@ -751,7 +751,7 @@ fn fully_charged_base(base: &Expr) -> bool {
     }
 }
 
-pub(crate) fn predicate(
+pub fn predicate(
     predicate: &Predicate,
     locals: &BTreeMap<&str, Value>,
     helpers: &BTreeMap<String, Helper>,
@@ -814,7 +814,7 @@ pub(crate) fn predicate(
     }
 }
 
-pub(crate) fn validate(
+pub fn validate(
     value: &Value,
     ty: &RuntimeType,
     meter: &mut Meter,

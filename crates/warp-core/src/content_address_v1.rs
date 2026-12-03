@@ -2,7 +2,8 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! `ContentAddressV1`: the identities Echo admits for authored graph effects.
 //!
-//! This module is the single implementation of identity law `1`. Effect
+//! This module is Echo's typed face of identity law `1`; its single
+//! implementation is `echo_edict_pure::content_address`. Effect
 //! admission recomputes every id a proposal creates with it, and authored
 //! programs will compute the same ids through Echo's pure identity intrinsics.
 //! Every value below is part of the law: changing any of them is a new law.
@@ -36,19 +37,12 @@
 //! The law has no edge-count ceiling. Authoring interfaces may impose their
 //! own; this module does not.
 use crate::{EdgeId, Hash, NodeId, TypeId, WarpId};
+use echo_edict_pure::content_address as law;
+pub use law::{
+    ATOM_ATTACHMENT_TAG, ATTACHMENT_VALUE_DOMAIN, CONTENT_EDGE_ID_DOMAIN, DESCEND_ATTACHMENT_TAG,
+    NODE_ID_DOMAIN, SLOT_EDGE_ID_DOMAIN,
+};
 
-/// Domain of an attachment value digest.
-pub const ATTACHMENT_VALUE_DOMAIN: &[u8] = b"echo.bridge.attachment-value.v1\0";
-/// Attachment tag of an atom value.
-pub const ATOM_ATTACHMENT_TAG: u8 = 0;
-/// Attachment tag of a descended-warp value, used by read evidence.
-pub const DESCEND_ATTACHMENT_TAG: u8 = 1;
-/// Domain of a content node id.
-pub const NODE_ID_DOMAIN: &[u8] = b"echo.bridge.node-id.v1\0";
-/// Domain of an edge id whose source is a content node.
-pub const CONTENT_EDGE_ID_DOMAIN: &[u8] = b"echo.bridge.edge-id.v1\0";
-/// Domain of an edge id whose source is a mutable node.
-pub const SLOT_EDGE_ID_DOMAIN: &[u8] = b"echo.bridge.slot-edge-id.v1\0";
 
 /// One outgoing edge of a content node, as it enters the node's identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,23 +68,13 @@ pub enum ContentAddressError {
 /// The attachment value digest of an atom.
 #[must_use]
 pub fn attachment_digest(atom_type: TypeId, atom_bytes: &[u8]) -> Hash {
-    let mut hash = blake3::Hasher::new();
-    hash.update(ATTACHMENT_VALUE_DOMAIN);
-    hash.update(&[ATOM_ATTACHMENT_TAG]);
-    hash.update(&atom_type.0);
-    hash.update(&(atom_bytes.len() as u64).to_le_bytes());
-    hash.update(atom_bytes);
-    hash.finalize().into()
+    law::attachment_digest(atom_type.0, atom_bytes)
 }
 
 /// The attachment value digest of a descended warp, used by read evidence.
 #[must_use]
 pub fn descend_attachment_digest(warp: WarpId) -> Hash {
-    let mut hash = blake3::Hasher::new();
-    hash.update(ATTACHMENT_VALUE_DOMAIN);
-    hash.update(&[DESCEND_ATTACHMENT_TAG]);
-    hash.update(&warp.0);
-    hash.finalize().into()
+    law::descend_attachment_digest(warp.0)
 }
 
 /// The content address of a node with this atom and complete outgoing edge
@@ -107,56 +91,34 @@ pub fn content_node_id(
     atom_bytes: &[u8],
     outgoing: &[OutgoingEdge],
 ) -> Result<NodeId, ContentAddressError> {
-    // A strictly ascending input is already canonical and duplicate-free, so
-    // it is hashed in place; only an unordered input is copied and sorted.
-    let sorted;
-    let edges: &[OutgoingEdge] = if outgoing.windows(2).all(|pair| pair[0] < pair[1]) {
-        outgoing
-    } else {
-        let mut copy = outgoing.to_vec();
-        copy.sort_unstable();
-        if let Some(pair) = copy.windows(2).find(|pair| pair[0] == pair[1]) {
-            return Err(ContentAddressError::DuplicateOutgoingEdge {
-                edge_type: pair[0].edge_type,
-                to: pair[0].to,
-            });
-        }
-        sorted = copy;
-        &sorted
-    };
-    let mut hash = blake3::Hasher::new();
-    hash.update(NODE_ID_DOMAIN);
-    hash.update(&warp.0);
-    hash.update(&node_type.0);
-    hash.update(&attachment_digest(atom_type, atom_bytes));
-    hash.update(&(edges.len() as u64).to_le_bytes());
-    for edge in edges {
-        hash.update(&edge.edge_type.0);
-        hash.update(&edge.to.0);
-    }
-    Ok(NodeId(hash.finalize().into()))
+    let raw: Vec<law::OutgoingEdge> = outgoing
+        .iter()
+        .map(|edge| law::OutgoingEdge {
+            edge_type: edge.edge_type.0,
+            to: edge.to.0,
+        })
+        .collect();
+    law::content_node_id(warp.0, node_type.0, atom_type.0, atom_bytes, &raw)
+        .map(NodeId)
+        .map_err(
+            |law::ContentAddressError::DuplicateOutgoingEdge { edge_type, to }| {
+                ContentAddressError::DuplicateOutgoingEdge {
+                    edge_type: TypeId(edge_type),
+                    to: NodeId(to),
+                }
+            },
+        )
 }
 
 /// The id of an edge whose source is a content node.
 #[must_use]
 pub fn content_edge_id(warp: WarpId, from: NodeId, edge_type: TypeId, to: NodeId) -> EdgeId {
-    let mut hash = blake3::Hasher::new();
-    hash.update(CONTENT_EDGE_ID_DOMAIN);
-    hash.update(&warp.0);
-    hash.update(&from.0);
-    hash.update(&edge_type.0);
-    hash.update(&to.0);
-    EdgeId(hash.finalize().into())
+    EdgeId(law::content_edge_id(warp.0, from.0, edge_type.0, to.0))
 }
 
 /// The id of an edge whose source is a mutable node; it names the slot, not
 /// the target.
 #[must_use]
 pub fn slot_edge_id(warp: WarpId, from: NodeId, edge_type: TypeId) -> EdgeId {
-    let mut hash = blake3::Hasher::new();
-    hash.update(SLOT_EDGE_ID_DOMAIN);
-    hash.update(&warp.0);
-    hash.update(&from.0);
-    hash.update(&edge_type.0);
-    EdgeId(hash.finalize().into())
+    EdgeId(law::slot_edge_id(warp.0, from.0, edge_type.0))
 }

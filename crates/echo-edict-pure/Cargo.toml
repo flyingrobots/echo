@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+[package]
+name = "echo-edict-pure"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96.0"
+description = "Echo's pure Core language without I/O: parsing, typing, range proofs and metered evaluation."
+license = "Apache-2.0"
+repository = "https://github.com/flyingrobots/echo"
+readme = "README.md"
+keywords = ["echo", "edict", "deterministic"]
+categories = ["development-tools"]
+
+[dependencies]
+blake3 = "1.0"
+echo-edict-canonical = { workspace = true }
+
+[dev-dependencies]
+proptest = { version = "1.5" }
+
+[lints]
+workspace = true
+
+[features]
+# Test-only accessors on the meter, for `warp-core`'s own unit tests.
+meter_inspection = []

@@ -656,6 +656,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-edict-pure"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "echo-edict-canonical",
+ "proptest",
+]
+
+[[package]]
 name = "echo-edict-semantic-bound"
 version = "0.1.0"
 dependencies = [
@@ -1854,6 +1863,7 @@ dependencies = [
  "echo-cas",
  "echo-dry-tests",
  "echo-edict-canonical",
+ "echo-edict-pure",
  "echo-edict-semantic-bound",
  "echo-registry-api",
  "echo-runtime-schema",

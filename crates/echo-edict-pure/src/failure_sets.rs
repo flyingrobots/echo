@@ -22,7 +22,7 @@ use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The Core capability a module needs once any function declares failures.
-pub(crate) const CAPABILITY: &str = "core.failure/v1";
+pub const CAPABILITY: &str = "core.failure/v1";
 /// Deeper Core is refused rather than walked.
 const DEPTH: usize = 256;
 
@@ -58,7 +58,8 @@ fn exact(value: &Value, keys: &[&str]) -> Check<()> {
 
 /// A source function's declared failures: none when `failures` is absent,
 /// otherwise a nonempty, strictly ascending list of nonempty coordinates.
-pub(crate) fn declared(function: &Value) -> Check<Vec<&str>> {
+#[allow(clippy::result_unit_err, reason = "internal judgment; callers map the refusal")]
+pub fn declared(function: &Value) -> Check<Vec<&str>> {
     let Some(failures) = get(function, "failures") else {
         return Ok(Vec::new());
     };
@@ -76,14 +77,14 @@ pub(crate) fn declared(function: &Value) -> Check<Vec<&str>> {
 }
 
 /// The judged failure sets of one module, keyed by full callee coordinate.
-pub(crate) struct Sets<'a> {
+pub struct Sets<'a> {
     declared: BTreeMap<String, Vec<&'a str>>,
 }
 
 impl<'a> Sets<'a> {
     /// The failures a call to `callee` can end with; none for a total or
     /// non-source callee.
-    pub(crate) fn of(&self, callee: &str) -> &[&'a str] {
+    pub fn of(&self, callee: &str) -> &[&'a str] {
         self.declared.get(callee).map_or(&[], Vec::as_slice)
     }
 
@@ -219,7 +220,8 @@ impl<'a> Sets<'a> {
 /// capability, and returns the module's sets. Pure helpers imported through
 /// `exports` are total: a body that can fail is refused, since no call site
 /// maps an imported helper's failures (flyingrobots/echo#1006).
-pub(crate) fn judge<'a>(core: &'a Value, exports: &Value, coordinate: &str) -> Check<Sets<'a>> {
+#[allow(clippy::result_unit_err, reason = "internal judgment; callers map the refusal")]
+pub fn judge<'a>(core: &'a Value, exports: &Value, coordinate: &str) -> Check<Sets<'a>> {
     let functions = match get(core, "functions") {
         None => &[][..],
         Some(Value::Map(functions)) => functions.as_slice(),

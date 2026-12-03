@@ -15,7 +15,7 @@ use super::{
 use echo_edict_canonical::{CanonicalValueV1 as Value, MAX_CANONICAL_DECODE_NODES_V1};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) struct Definition<'a> {
+pub struct Definition<'a> {
     params: &'a [Value],
     /// Static preconditions over `params`; empty for imported helpers and
     /// for source functions without them.
@@ -27,11 +27,11 @@ pub(crate) struct Definition<'a> {
 }
 
 /// Core capability selecting the shared-read cost schedule, `edict.core-cost/v2`.
-pub(crate) const SHARED_READS_CAPABILITY: &str = "core.cost.shared-reads/v1";
+pub const SHARED_READS_CAPABILITY: &str = "core.cost.shared-reads/v1";
 
 /// The Core work schedule a module requires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CostSchedule {
+pub enum CostSchedule {
     /// `edict.core-cost/v1`: every read is metered as a full copy.
     Copying,
     /// `edict.core-cost/v2`: reads share values; construction pays its shell.
@@ -48,7 +48,7 @@ enum SharedReadAdmission {
 /// Collect the one current source/imported helper signature authority, for
 /// the effect route's typing relation. Typing does not depend on the cost
 /// schedule, so the shared-read capability is admitted here.
-pub(crate) fn definitions<'a>(
+pub fn definitions<'a>(
     core: &'a Value,
     exports: &'a Value,
     coordinate: &str,
@@ -200,7 +200,7 @@ fn admitted_definitions<'a>(
 ///
 /// The read route uses this entry and has no shared-read meter, so it refuses
 /// `core.cost.shared-reads/v1`.
-pub(crate) fn decode(
+pub fn decode(
     core: &Value,
     exports: &Value,
     parser: &mut Parser<'_>,
@@ -216,7 +216,7 @@ pub(crate) fn decode(
 
 /// The pure-package and effect-program entry: also admits the shared-read
 /// schedule and returns the schedule the module requires.
-pub(crate) fn decode_pure(
+pub fn decode_pure(
     core: &Value,
     exports: &Value,
     parser: &mut Parser<'_>,
@@ -476,7 +476,7 @@ fn typed<'v>(
 }
 
 /// Checks the one current complete Core local identity.
-pub(crate) fn local(value: &Value) -> Result<(), Error> {
+pub fn local(value: &Value) -> Result<(), Error> {
     exact_fields(value, &["id", "type", "alphaName"])?;
     for name in ["id", "type", "alphaName"] {
         let value = text_field(value, name)?;
@@ -487,7 +487,7 @@ pub(crate) fn local(value: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn accepts(expected: &RuntimeType, actual: &RuntimeType) -> bool {
+pub fn accepts(expected: &RuntimeType, actual: &RuntimeType) -> bool {
     match (expected, actual) {
         (RuntimeType::Bytes { min, max }, RuntimeType::Bytes { min: a, max: b }) => {
             min <= a && b <= max
@@ -563,7 +563,7 @@ pub(super) type Scope<'a> = BTreeMap<&'a str, &'a Value>;
 /// this point is in, plus signed branch/lazy-prefix truths used only by the
 /// strict lookup judgment.
 #[derive(Clone, Copy)]
-pub(crate) struct Proof<'c, 'v> {
+pub struct Proof<'c, 'v> {
     caps: &'c Caps<'c>,
     facts: &'c [&'v Value],
     /// `then`-arm predicates, outermost first. An addition, subtraction or
@@ -579,7 +579,7 @@ pub(crate) struct Proof<'c, 'v> {
 impl<'c, 'v> Proof<'c, 'v> {
     /// What a caller has proven: binding caps it owns and dominating facts.
     /// The judgment does not read branch facts.
-    pub(crate) const fn new(caps: &'c Caps<'c>, facts: &'c [&'v Value]) -> Self {
+    pub const fn new(caps: &'c Caps<'c>, facts: &'c [&'v Value]) -> Self {
         Self {
             caps,
             facts,
@@ -591,7 +591,7 @@ impl<'c, 'v> Proof<'c, 'v> {
     /// As [`Proof::new`], for a judgment's last attempt: an addition,
     /// subtraction or slice that the facts do not prove also reads the
     /// predicates of its enclosing `then` arms.
-    pub(crate) const fn with_branch_facts(caps: &'c Caps<'c>, facts: &'c [&'v Value]) -> Self {
+    pub const fn with_branch_facts(caps: &'c Caps<'c>, facts: &'c [&'v Value]) -> Self {
         Self {
             reads_branch: true,
             ..Self::new(caps, facts)
@@ -624,11 +624,11 @@ impl<'c, 'v> Proof<'c, 'v> {
 /// names exactly the bound value. Bounds never cross helper results, record
 /// fields or helper frames, and they narrow additions only; an order proof
 /// for a slice or subtraction still needs a fact over the same term.
-pub(crate) type Caps<'a> = BTreeMap<&'a str, u64>;
+pub type Caps<'a> = BTreeMap<&'a str, u64>;
 /// Infers the runtime type of one Core expression. An unsigned addition is
 /// refused unless the proven ceilings of its operands sum within the type's
 /// width.
-pub(crate) fn infer<'v>(
+pub fn infer<'v>(
     value: &'v Value,
     scope: &Scope<'_>,
     proof: Proof<'_, 'v>,
@@ -1101,7 +1101,7 @@ pub(crate) fn infer<'v>(
 /// the term with a constant; every other term has its full declared width.
 /// Fresh helper frames receive no caller facts. The parser's combined
 /// work/depth ceiling covers this walk.
-pub(crate) fn unsigned_ceiling(
+pub fn unsigned_ceiling(
     value: &Value,
     max: u64,
     caps: &Caps<'_>,
@@ -1184,7 +1184,7 @@ fn unsigned_literal(value: &Value) -> Result<u64, Error> {
     }
     number(field(field(value, "value")?, "value")?)
 }
-pub(crate) fn check_predicate<'v>(
+pub fn check_predicate<'v>(
     value: &'v Value,
     scope: &Scope<'_>,
     proof: Proof<'_, 'v>,
@@ -1309,7 +1309,7 @@ pub(crate) fn check_predicate<'v>(
 
 /// Prove the actual combined expression/predicate/call aperture before running
 /// any instruction. Suffix height is intrinsic, independent of traversal order.
-pub(crate) fn check_roots<'a>(
+pub fn check_roots<'a>(
     helpers: &BTreeMap<String, Helper>,
     expressions: impl IntoIterator<Item = &'a Expr>,
     predicates: impl IntoIterator<Item = &'a Predicate>,

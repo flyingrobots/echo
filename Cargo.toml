@@ -16,6 +16,7 @@ members = [
     "crates/echo-wasm-abi",
     "crates/echo-registry-api",
     "crates/echo-edict-canonical",
+    "crates/echo-edict-pure",
     "crates/echo-edict-semantic-bound",
     "crates/echo-edict-provider-lowerer",
     "crates/echo-edict-provider-verifier",
@@ -43,6 +44,7 @@ echo-file-aperture = { version = "0.1.0", path = "crates/echo-file-aperture" }
 echo-runtime-schema = { version = "0.1.0", path = "crates/echo-runtime-schema", default-features = false }
 echo-registry-api = { version = "0.1.0", path = "crates/echo-registry-api" }
 echo-edict-canonical = { version = "0.1.0", path = "crates/echo-edict-canonical" }
+echo-edict-pure = { version = "0.1.0", path = "crates/echo-edict-pure" }
 echo-edict-semantic-bound = { version = "0.1.0", path = "crates/echo-edict-semantic-bound" }
 echo-scene-codec = { version = "0.1.0", path = "crates/echo-scene-codec" }
 echo-scene-port = { version = "0.1.0", path = "crates/echo-scene-port" }

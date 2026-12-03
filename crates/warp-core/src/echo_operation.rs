@@ -46,6 +46,9 @@ mod bounded_read_input_tests;
 mod bounded_read_invocation;
 #[cfg(test)]
 mod bounded_read_tick_tests;
+#[cfg(all(test, feature = "trusted_runtime"))]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod effect_admission_tests;
 #[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
@@ -3664,6 +3667,9 @@ pub struct EchoOperationInvocation {
     application_input_bytes: Option<Vec<u8>>,
     /// Present exactly when `kind` is `BoundedRead`.
     bounded_read: Option<BoundedReadInvocationFieldsV1>,
+    /// The scalar budget `B` of an effect invocation under the Ambyte
+    /// effect profile (ruling C018 rule 2; C022 rule 4).
+    effect_budget: Option<EchoOperationSemanticBudgetV1>,
 }
 
 impl EchoOperationInvocation {
@@ -3694,6 +3700,7 @@ impl EchoOperationInvocation {
             application_input_bytes: None,
             observation: None,
             bounded_read: None,
+            effect_budget: None,
         }
     }
 
@@ -3729,6 +3736,7 @@ impl EchoOperationInvocation {
             application_input_bytes: Some(canonical_application_input_bytes),
             observation: None,
             bounded_read: None,
+            effect_budget: None,
         }
     }
 
@@ -3756,6 +3764,7 @@ impl EchoOperationInvocation {
             application_input_bytes: None,
             observation: None,
             bounded_read: None,
+            effect_budget: None,
         }
     }
 
@@ -3785,6 +3794,7 @@ impl EchoOperationInvocation {
             application_input_bytes: Some(canonical_application_input_bytes),
             observation: None,
             bounded_read: None,
+            effect_budget: None,
         }
     }
 
@@ -3836,10 +3846,14 @@ impl EchoOperationInvocation {
             EchoOperationInvocationKind::BoundedRead => bounded_read::BOUNDED_READ_KIND,
         }
     }
-    /// The scalar semantic budget `B`, present exactly for a bounded read.
+    /// The scalar semantic budget `B`: present for a bounded read, and for
+    /// an effect invocation under the Ambyte effect profile (C018 rule 2).
     #[must_use]
     pub fn semantic_budget(&self) -> Option<&EchoOperationSemanticBudgetV1> {
-        self.bounded_read.as_ref().map(|read| &read.semantic_budget)
+        self.bounded_read
+            .as_ref()
+            .map(|read| &read.semantic_budget)
+            .or(self.effect_budget.as_ref())
     }
     /// The declared read aperture, present exactly for a bounded read.
     #[must_use]
@@ -4012,6 +4026,9 @@ impl EchoOperationInvocation {
                     ));
                 }
                 fields.push(("kind", text_value("edict-effect-program/v1")));
+                if let Some(budget) = &self.effect_budget {
+                    fields.push(("semantic_budget", budget.to_value()));
+                }
             }
             EchoOperationInvocationKind::BoundedRead => {
                 let read = self
@@ -4186,6 +4203,14 @@ impl EchoOperationInvocation {
             Some(CanonicalValueV1::Text(kind))
                 if kind == "edict-effect-program/v1" && projected =>
             {
+                // `B`, present exactly when the package carries
+                // `effect_profile`; admission checks the pairing (C018 rule 2).
+                if entries
+                    .iter()
+                    .any(|(key, _)| key == &text_value("semantic_budget"))
+                {
+                    expected_fields.push("semantic_budget");
+                }
                 false
             }
             Some(CanonicalValueV1::Text(kind)) if kind == bounded_read::BOUNDED_READ_KIND => {
@@ -4229,6 +4254,14 @@ impl EchoOperationInvocation {
         } else {
             None
         };
+        let effect_budget = if kind == EchoOperationInvocationKind::BoundedRead {
+            None
+        } else {
+            fields
+                .remove("semantic_budget")
+                .map(EchoOperationSemanticBudgetV1::from_value)
+                .transpose()?
+        };
         let invocation = Self {
             observation: None,
             package_id: EchoOperationPackageIdV1(take_hash(&mut fields, "package_id")?),
@@ -4262,6 +4295,7 @@ impl EchoOperationInvocation {
                 None
             },
             bounded_read,
+            effect_budget,
         };
         if invocation.operation_coordinate.is_empty() || !invocation.delegated_budget.is_nonzero() {
             return Err(invalid_structure(
@@ -4329,6 +4363,10 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
     /// condition 1). Distinct from [`Self::ExecutionUnavailable`]: this
     /// names a missing contract, not a missing execution path.
     EffectProfileMetadataMissing,
+    /// The effect invocation's declared keys cannot be selected from its
+    /// input (ruling C019 rule 3), so it cannot be reserved before
+    /// evaluation.
+    EffectKeysUnavailable,
     /// The invocation's public operation coordinate disagrees with the package.
     OperationCoordinateMismatch,
     /// The invocation schema does not match the installed program profile.
@@ -4772,11 +4810,75 @@ fn admit_invocation_static_v1<'a>(
     } else {
         None
     };
+    if let Some(effect) = installed.program.as_effect_program() {
+        admit_effect_profile_v1(&invocation, effect.effect_profile())?;
+    }
     Ok(StaticAdmissionV1::Ready {
         invocation: Box::new(invocation),
         installed,
         bounded_read_grant,
     })
+}
+
+/// The effect profile's admission (ruling C018 rule 2; C022 rule 4): `B`
+/// exactly when the package carries `effect_profile`; then the tariff
+/// checks and `U <= B` in C005's order; then the declared keys must be
+/// selectable from the input alone (C019 rule 3), before any evaluation.
+fn admit_effect_profile_v1(
+    invocation: &EchoOperationInvocation,
+    profile: Option<&crate::edict_effects::EffectProfileV1>,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
+    let Some(profile) = profile else {
+        return if invocation.effect_budget.is_some() {
+            Err(invocation_admission_error(
+                EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
+                "an effect invocation carries a semantic budget its package does not profile",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    let budget = invocation.effect_budget.as_ref().ok_or_else(|| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
+            "an effect invocation under the Ambyte profile has no semantic budget",
+        )
+    })?;
+    let crate::edict_effects::EffectBoundV1::Constant { units: bound } = profile.bound();
+    effect_semantic_admission_v1(profile.tariff(), budget.tariff(), budget.units(), bound)
+        .map_err(|kind| invocation_admission_error(kind, "semantic budget refused"))?;
+    let input = invocation.application_input_bytes().ok_or_else(|| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
+            "an effect invocation has no application input",
+        )
+    })?;
+    profile.declaration().select(input).map_err(|_| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::EffectKeysUnavailable,
+            "the declared keys cannot be selected from the invocation input",
+        )
+    })?;
+    Ok(())
+}
+
+/// C005's checks with the effect profile's supported tariffs.
+fn effect_semantic_admission_v1(
+    package_tariff: &str,
+    tariff: &str,
+    units: u64,
+    bound: u64,
+) -> Result<(), EchoOperationInvocationAdmissionErrorKind> {
+    if !crate::edict_effects::EFFECT_PROFILE_TARIFFS_V1.contains(&package_tariff) {
+        return Err(EchoOperationInvocationAdmissionErrorKind::UnsupportedTariff);
+    }
+    if tariff != package_tariff {
+        return Err(EchoOperationInvocationAdmissionErrorKind::TariffMismatch);
+    }
+    if bound > units {
+        return Err(EchoOperationInvocationAdmissionErrorKind::SemanticBudgetExceeded);
+    }
+    Ok(())
 }
 
 /// The checks of ruling C005 that follow step A for a bounded read, in its

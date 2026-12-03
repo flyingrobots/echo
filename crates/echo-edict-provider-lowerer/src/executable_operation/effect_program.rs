@@ -373,6 +373,25 @@ fn binding(intent: &Value, lowered: &Value, trail: &mut Trail) -> Check<()> {
         trail.mark(R::OpticIntent);
         return Err(());
     }
+    // The Ambyte effect profile's carriage (ruling C022 rule 6): both
+    // fields or neither; the publication copies them into the package.
+    match (
+        map_field(intent, "effectBound"),
+        map_field(intent, "effectKeys"),
+    ) {
+        (Some(bound), Some(keys)) => {
+            exact(bound, &["tariff", "form", "units"])?;
+            nonempty(get(bound, "tariff")?)?;
+            if string(get(bound, "form")?)? != "constant" {
+                return Err(());
+            }
+            number(get(bound, "units")?)?;
+            bytes(keys)?;
+            fields.extend(["effectBound", "effectKeys"]);
+        }
+        (None, None) => {}
+        _ => return Err(()),
+    }
     exact(intent, &fields)?;
     nonempty(get(intent, "input")?)?;
     nonempty(get(intent, "output")?)?;

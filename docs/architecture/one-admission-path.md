@@ -1907,6 +1907,8 @@ Ruling C018 left two things open: how an effect program's bound is calculated an
 6. **Carriage from the compiler.** The compiler computes `U` and the key declaration (flyingrobots/echo#1259), and the provider lowerer writes `effect_profile` and `key_declaration` from the intent (flyingrobots/echo#1258). Neither reuses `semanticBound` or `semantic_bound`, so C015 P11 stands.
 7. **Not ruled here.** The `affine` form (flyingrobots/echo#1256); the byte layout of the round-bound entry, which C020's shared crate fixes with its other records.
 
+Status: rules 3, 4 and 6 are implemented (`edict_effects::EffectProfileV1`, effect-profile admission, and the lowerer's carriage; flyingrobots/echo#1258). Rule 2's recompute is flyingrobots/echo#1262.
+
 ### Coverage on failed observations
 
 Under this ruling, Echo must validate coverage on every complete observation, whether its outcome is a value or a list of failures (O2); Echo at `19e34593` has no declared Ambyte keys to check against (O12 and gate G4 add them). For atom dependencies of the typed-atom profile, the specification's rule P7 (Section 1.5 of the specification at `7e8eb3c0`, the revision ruling C014 cites; this section's other claims keep their pin at `f04228df`, which predates P7) requires it: the uncovered dependencies are recorded beside `Failed`, and retained when a peer's violation leaves the candidate `Aborted`. _Amended on 2026-11-30 by ruling C014 (K4); the decision record quotes the earlier text._

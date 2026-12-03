@@ -23,6 +23,18 @@
 
 ### Added
 
+- Effect packages can carry the Ambyte effect profile (rulings C018, C022):
+  `warp-core` decodes `effect_profile` and `key_declaration`
+  (`EffectProfileV1`, tariff `ambyte-tariff/3`, the `constant` bound form)
+  and requires them to equal the compiled intent's `effectBound` and
+  `effectKeys`, which the provider lowerer copies into the package. The
+  provider verifier accepts that carriage on the same terms: its package
+  judgment checks the pair as the runtime decodes it, and its verification
+  route expects the package the lowerer writes for the carried intent. An effect
+  invocation under the profile carries a semantic budget `B`; admission
+  checks the tariff, `U <= B` and that its declared keys select from the input
+  alone (`EffectKeysUnavailable`). Effect Actions still do not execute in a
+  Tick (flyingrobots/echo#1258).
 - The effect-body typing judgment (`instruction_relation`, with the Core and
   Target order correspondence `control_order` it uses) now lives in
   `echo-edict-pure` (flyingrobots/echo#1246). `warp-core` calls it through the

@@ -278,7 +278,9 @@ impl Program {
             run.meter.for_tariff_continuation(),
             &*run.access,
         );
-        continuation.block(rest);
+        // A graph read stops the walk; the result's independent events
+        // are still charged, as before.
+        let _finished = continuation.block(rest);
         if with_result {
             continuation.result(&self.result);
         }
@@ -309,11 +311,10 @@ impl Program {
                     then_body,
                     else_body,
                 } => {
-                    let body = if predicate(condition, &run.locals, &self.helpers, run.meter, 0)? {
-                        then_body
-                    } else {
-                        else_body
-                    };
+                    let selected = predicate(condition, &run.locals, &self.helpers, run.meter, 0)?;
+                    // tariff/3: the branch-selection event touches its Bool.
+                    run.meter.tariff_event(1);
+                    let body = if selected { then_body } else { else_body };
                     self.run_block(body, run, depth + 1)?;
                     forget(body, &mut run.locals);
                 }
@@ -396,6 +397,8 @@ impl Program {
         }
         for value in values {
             run.meter.step(depth + 1)?;
+            // tariff/3: one loop-round event per entered round.
+            run.meter.tariff_event(0);
             validate(&value, item, run.meter, 0)?;
             run.locals.insert(binder, value);
             self.run_block(body, run, depth + 1)?;

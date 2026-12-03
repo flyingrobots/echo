@@ -9,8 +9,13 @@
 //! the block once more, on a copy of the meter whose steps and allocations are
 //! discarded: an expression that does not mention a failed local is evaluated
 //! and charged, one that does is not an event, and its operands that do not
-//! are charged in its place. A binding of a failed value fails too. Nothing
-//! here reads the graph, emits a mutation or changes the outcome.
+//! are charged in its place. A binding of a failed value fails too. An
+//! independent atom read is performed through [`AtomPeek`], which records
+//! no access or footprint, and charged what it delivers (`5 + n`, or 5 if it
+//! fails, which makes its dependents inactive). An independent branch charges
+//! its condition, its selection and the arm it takes; an independent loop
+//! charges each entered round and its body. Nothing here records a read,
+//! emits a mutation or changes the outcome.
 use crate::edict_pure::{
     evaluate::{expression, predicate, Meter},
     model::{Expr, Helper, Predicate},
@@ -56,38 +61,96 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         &self.meter
     }
 
-    #[expect(dead_code, reason = "RED scaffold: atoms is used by the next commit")]
-    fn atoms(&self) -> &'a dyn AtomPeek {
-        self.atoms
-    }
-
-    pub(super) fn block(&mut self, instructions: &'p [Instruction]) {
+    /// Charges a block; `false` when it stopped at a graph read, whose
+    /// delivery is not known here.
+    pub(super) fn block(&mut self, instructions: &'p [Instruction]) -> bool {
         for instruction in instructions {
             match instruction {
-                Instruction::Let(binding) => self.bind(binding.name.as_str(), &binding.value),
+                Instruction::Let(binding) | Instruction::Attempt { binding, .. } => {
+                    self.bind(binding.name.as_str(), &binding.value);
+                }
                 Instruction::Mutation { kind, binding } => {
                     self.mutation(*kind, binding.name.as_str(), &binding.value);
                 }
                 Instruction::Require { condition, .. } => self.condition(condition),
-                // A read, a branch or a loop after a failed read stops the
-                // continuation: what it reads or selects is not known here.
-                // Its operands that do not depend on the failure are charged.
-                Instruction::Read { binding, .. }
-                | Instruction::GraphRead { binding, .. }
-                | Instruction::Attempt { binding, .. } => {
+                Instruction::Read {
+                    binding, max_bytes, ..
+                } => self.read(binding.name.as_str(), &binding.value, *max_bytes),
+                // A graph read after a failed read stops the continuation:
+                // Echo has no non-recording scan. Its operands that do not
+                // depend on the failure are charged.
+                Instruction::GraphRead { binding, .. } => {
                     self.operands_of(&binding.value);
-                    return;
+                    return false;
                 }
-                Instruction::Branch { condition, .. } => {
-                    self.predicate_operands(condition);
-                    return;
+                Instruction::Branch {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    if mentions_predicate(condition, &self.failed) {
+                        // A dependent branch selects nothing: 0 beyond its
+                        // independent operands.
+                        self.predicate_operands(condition);
+                        continue;
+                    }
+                    let Ok(selected) =
+                        predicate(condition, &self.locals, self.helpers, &mut self.meter, 0)
+                    else {
+                        continue;
+                    };
+                    self.meter.tariff_event(1);
+                    if !self.block(if selected { then_body } else { else_body }) {
+                        return false;
+                    }
                 }
-                Instruction::For { iterable, .. } => {
-                    self.operands_of(iterable);
-                    return;
+                Instruction::For {
+                    binder,
+                    iterable,
+                    body,
+                    ..
+                } => {
+                    if !self.for_loop(binder.as_str(), iterable, body) {
+                        return false;
+                    }
                 }
             }
         }
+        true
+    }
+
+    fn read(&mut self, name: &'p str, address: &Expr, max_bytes: u64) {
+        let Some(address) = self.charge(address) else {
+            // A read whose address depends on a failure, or fails, is
+            // inactive.
+            self.failed.insert(name);
+            return;
+        };
+        if let Some(bytes) = self.atoms.peek_atom(&address, max_bytes) {
+            // A typed atom read touches the bytes it delivers.
+            self.meter.tariff_event(bytes.len() as u64);
+            self.locals.insert(name, Value::Bytes(bytes));
+        } else {
+            // A read that delivers nothing costs `a`.
+            self.meter.tariff_event(0);
+            self.failed.insert(name);
+        }
+    }
+
+    fn for_loop(&mut self, binder: &'p str, iterable: &Expr, body: &'p [Instruction]) -> bool {
+        let Some(Value::Array(items)) = self.charge(iterable) else {
+            // A dependent loop enters no round.
+            return true;
+        };
+        for item in items {
+            // One loop-round event per entered round.
+            self.meter.tariff_event(0);
+            self.locals.insert(binder, item);
+            if !self.block(body) {
+                return false;
+            }
+        }
+        true
     }
 
     /// The block's result, after its instructions.

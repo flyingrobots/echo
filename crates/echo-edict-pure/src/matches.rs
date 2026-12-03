@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Exhaustive closed-union dispatch and lexically scoped payloads.
+use super::tariff_size::{scrutinee_size, static_type};
 use super::{
     evaluate::{expression, Meter},
     functions::{accepts, infer, infer_arm, join, local, Definition, Proof, Scope},
@@ -133,6 +134,9 @@ pub(super) fn evaluate_match(
 ) -> Result<Value, Error> {
     let value = expression(scrutinee, locals, helpers, meter, depth + 1)?;
     let tag = text_field(&value, "case")?;
+    // tariff/3: one branch-selection event touching the scrutinee's logical
+    // value, its active case's payload (0 without one), not its tag.
+    meter.tariff_event(scrutinee_size(&value, static_type(scrutinee)));
     for arm in arms {
         meter.step(depth + 1)?;
         if arm.case != tag {

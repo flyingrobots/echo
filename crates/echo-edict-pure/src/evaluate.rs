@@ -204,17 +204,17 @@ impl Meter {
 
     /// Starts collecting operand sizes for one event; returns the outer
     /// collection for [`Meter::end_operands`].
-    fn begin_operands(&mut self) -> u64 {
+    pub fn begin_operands(&mut self) -> u64 {
         std::mem::replace(&mut self.tariff.operands, 0)
     }
 
     /// Ends a collection started by [`Meter::begin_operands`], returning the
     /// operand bytes collected.
-    fn end_operands(&mut self, outer: u64) -> u64 {
+    pub fn end_operands(&mut self, outer: u64) -> u64 {
         std::mem::replace(&mut self.tariff.operands, outer)
     }
 
-    fn produced(&mut self, bytes: u64) {
+    pub fn produced(&mut self, bytes: u64) {
         self.tariff.operands = self.tariff.operands.saturating_add(bytes);
         self.tariff.last_produced = bytes;
     }
@@ -938,23 +938,16 @@ pub fn predicate(
     let (op, left, right) = match predicate {
         Predicate::Compare { op, left, right } => (op, left, right),
         Predicate::Not(value) => {
-            return self::predicate(value, locals, helpers, meter, depth + 1).map(|value| !value);
+            let value = self::predicate(value, locals, helpers, meter, depth + 1)?;
+            // tariff/3: one event touching its operand Bool and its result.
+            meter.tariff_event(2);
+            return Ok(!value);
         }
         Predicate::Any(values) => {
-            for value in values {
-                if self::predicate(value, locals, helpers, meter, depth + 1)? {
-                    return Ok(true);
-                }
-            }
-            return Ok(false);
+            return junction(values, true, locals, helpers, meter, depth);
         }
         Predicate::All(values) => {
-            for value in values {
-                if !self::predicate(value, locals, helpers, meter, depth + 1)? {
-                    return Ok(false);
-                }
-            }
-            return Ok(true);
+            return junction(values, false, locals, helpers, meter, depth);
         }
     };
     let (left_expr, right_expr) = (left, right);
@@ -996,6 +989,31 @@ pub fn predicate(
         }
         _ => Err(Error::UnsupportedProgram),
     }
+}
+
+/// `Any` (`decisive` true) or `All` (`decisive` false): stops at the first
+/// item equal to `decisive`. Under `ambyte-tariff/3` it is one event that
+/// touches the `k` operand Bools it evaluated and its result Bool, `5 + k + 1`;
+/// items after the short-circuit are inactive and cost nothing.
+fn junction(
+    items: &[Predicate],
+    decisive: bool,
+    locals: &BTreeMap<&str, Value>,
+    helpers: &BTreeMap<String, Helper>,
+    meter: &mut Meter,
+    depth: usize,
+) -> Result<bool, Error> {
+    let mut evaluated = 0_u64;
+    let mut result = !decisive;
+    for item in items {
+        evaluated = evaluated.saturating_add(1);
+        if predicate(item, locals, helpers, meter, depth + 1)? == decisive {
+            result = decisive;
+            break;
+        }
+    }
+    meter.tariff_event(evaluated.saturating_add(1));
+    Ok(result)
 }
 
 pub fn validate(

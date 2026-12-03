@@ -7,6 +7,12 @@
 
 ### Added
 
+- Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
+  and an effect Action is now refused at admission as
+  `EffectProfileMetadataMissing` instead of `ExecutionUnavailable`, so a missing
+  contract is distinct from a missing execution path (flyingrobots/echo#1223).
+  The consumer crate's `link` Action witnesses it. No package bytes change.
+
 - Both provider components are promoted from the byte-equal G4 candidates of
   det-gates run 47010770837 at `bf9f0a2d`, which adopts Amblicit's
   `catalog-v3-only-v1` pack: lowerer

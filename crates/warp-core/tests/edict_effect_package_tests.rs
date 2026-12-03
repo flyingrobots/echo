@@ -50,7 +50,7 @@ fn current_package_binds_program_and_executes_its_schema_relations() {
             .identity()
             .expect("program identity")
             .as_hash(),
-        hash(b"echo:operation-program:v1\0", &encoded(&p))
+        hash(b"echo:operation-program:v1\0", &encoded(&certified(&p)))
     );
     assert!(package
         .program()

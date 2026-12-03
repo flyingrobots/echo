@@ -428,7 +428,6 @@ fn a_wrong_ceiling_round_or_call_site_leaf_is_refused() {
             );
         }
     }
-    eprintln!("tampered kinds tried: {tried:?}");
     // Neither the corpus nor the revised ReplaceRange records a `let` cap or
     // a call site; echo-edict-pure's `a_lowered_let_cap_is_refused` and
     // `a_call_site_leaf_naming_another_fact_is_refused` cover those.

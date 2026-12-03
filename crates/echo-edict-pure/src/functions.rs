@@ -1463,7 +1463,7 @@ fn check_operand_ceilings(
             }
             .ok_or(Error::InvalidArtifact)?;
             recorder.borrow_mut().spend(1);
-            if !upper_limit(operand, &[*fact], parser, 0)?.is_some_and(|limit| limit <= claim) {
+            if upper_limit(operand, &[*fact], parser, 0)?.is_none_or(|limit| limit > claim) {
                 return Err(Error::InvalidArtifact);
             }
             ceiling = ceiling.min(claim);

@@ -4,6 +4,8 @@
 //! provider lowerer and verifier must match. warp-core judges every helper
 //! body and every call to a precondition-bearing function in the module when
 //! it decodes the module's helpers.
+#![allow(clippy::expect_used, reason = "test code fails loudly")]
+#![allow(clippy::panic, reason = "test code fails loudly")]
 use super::{
     functions::decode, model::MAX_PROGRAM_NODES, syntax::Parser, values::field,
     EvaluationError as Error,

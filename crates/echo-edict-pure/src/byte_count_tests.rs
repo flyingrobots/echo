@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Raw single-byte counting, its structural needle and its helper-frame bound.
+#![allow(clippy::expect_used, reason = "test code fails loudly")]
+#![allow(clippy::panic, reason = "test code fails loudly")]
 use super::{
     evaluate::{expression, Meter},
     functions::{check_roots, decode},

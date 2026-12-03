@@ -243,6 +243,10 @@ pub fn check<'a>(
 /// Where a recorded judgment writes its certificate, and the intent's name.
 type Recording<'n> = Option<(Rc<RefCell<Recorder>>, &'n str)>;
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The judgment's inputs, its node budget, and the record or check mode."
+)]
 fn validate_recorded<'a>(
     module: &'a Value,
     intent: &'a Value,

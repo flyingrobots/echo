@@ -786,6 +786,7 @@ pub(crate) fn predicate(
     let right = expression(right_expr, locals, helpers, meter, depth + 1)?;
     match (op, left, right) {
         (Comparison::Equal, Value::Bool(left), Value::Bool(right)) => Ok(left == right),
+        (Comparison::NotEqual, Value::Bool(left), Value::Bool(right)) => Ok(left != right),
         (Comparison::Equal, Value::Integer(left), Value::Integer(right)) => Ok(left == right),
         (Comparison::LessOrEqual, Value::Integer(left), Value::Integer(right)) => Ok(left <= right),
         (Comparison::Less, Value::Integer(left), Value::Integer(right)) => Ok(left < right),
@@ -794,7 +795,7 @@ pub(crate) fn predicate(
             Ok(left >= right)
         }
         (Comparison::NotEqual, Value::Integer(left), Value::Integer(right)) => Ok(left != right),
-        (Comparison::Equal, Value::Bytes(left), Value::Bytes(right)) => {
+        (Comparison::Equal | Comparison::NotEqual, Value::Bytes(left), Value::Bytes(right)) => {
             // Charge the full operand aperture before comparing, including unequal
             // lengths. Cost cannot depend on a library's short-circuit behavior.
             // The bounded-read meter drops the per-byte charge only when both
@@ -807,7 +808,7 @@ pub(crate) fn predicate(
                     .map_err(|_| Error::StepBudgetExceeded)?;
                 meter.charge_steps(count)?;
             }
-            Ok(left == right)
+            Ok((left == right) == matches!(op, Comparison::Equal))
         }
         _ => Err(Error::UnsupportedProgram),
     }

@@ -305,6 +305,56 @@ fn link_invocations_with_disjoint_ranges_do_not_interfere() {
     // The same edge written twice defers.
     let d = declared.select(&link_input(0x71, 0x72, 0x66)).unwrap();
     assert!(a.interferes_with(&d));
+    // Two links landing in the same `fromId` range write it both: defer.
+    let e = declared.select(&link_input(0x73, 0x65, 0x74)).unwrap();
+    assert!(a.interferes_with(&e));
+    // The node prefix serializes a link against a node writer in its WARP,
+    // and against nothing in another WARP.
+    let writer = keys(vec![(
+        path(EffectKeyClass::Node, Some([0x99; 32]), None),
+        EffectKeyMode::Write,
+    )]);
+    assert!(a.interferes_with(&writer));
+    let elsewhere = keys(vec![(
+        EffectKeyPath {
+            warp: WarpId([0x01; 32]),
+            ..path(EffectKeyClass::Node, None, None)
+        },
+        EffectKeyMode::Write,
+    )]);
+    assert!(!a.interferes_with(&elsewhere));
+}
+
+#[test]
+fn an_attachment_sub_must_be_a_plane() {
+    let attachment = |sub: [u8; 32]| {
+        declaration(vec![key(
+            0,
+            Some(2),
+            Some(constant([1; 32])),
+            Some(constant(sub)),
+        )])
+    };
+    let mut beta = [0; 32];
+    beta[0] = 1;
+    assert!(EffectKeyDeclaration::from_canonical_bytes(&attachment([0; 32])).is_ok());
+    assert!(EffectKeyDeclaration::from_canonical_bytes(&attachment(beta)).is_ok());
+    let mut other = [0; 32];
+    other[0] = 2;
+    assert_eq!(
+        EffectKeyDeclaration::from_canonical_bytes(&attachment(other)),
+        Err(EffectKeyError::InvalidDeclaration)
+    );
+    // A plane taken from the input could name no plane, so it is refused too.
+    assert_eq!(
+        EffectKeyDeclaration::from_canonical_bytes(&declaration(vec![key(
+            0,
+            Some(2),
+            Some(constant([1; 32])),
+            Some(input(&["fromId"])),
+        )])),
+        Err(EffectKeyError::InvalidDeclaration)
+    );
 }
 
 // A small universe: two WARPs, three locals, two edge types, both planes.

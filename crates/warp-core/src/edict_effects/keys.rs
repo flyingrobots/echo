@@ -356,6 +356,17 @@ fn template(value: &Value) -> Option<Template> {
     {
         return None;
     }
+    // An attachment sub is a plane: a constant naming alpha or beta.
+    if matches!(
+        class,
+        Some(EffectKeyClass::NodeAttachment | EffectKeyClass::EdgeAttachment)
+    ) && sub.as_ref().is_some_and(|sub| {
+        !matches!(sub, Component::Constant(value)
+            if *value == plane_sub(AttachmentPlane::Alpha)
+                || *value == plane_sub(AttachmentPlane::Beta))
+    }) {
+        return None;
+    }
     Some(Template {
         mode: mode?,
         warp: warp?,

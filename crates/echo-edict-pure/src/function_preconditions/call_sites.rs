@@ -4,8 +4,8 @@
 //! position, and the re-proof of every call to a precondition-bearing
 //! function from them. See the parent module for the rules.
 use super::{field, has_exactly, items, text, Contract, Judged, Refusal, MAX_NESTING, MAX_WORK};
-use echo_edict_canonical::CanonicalValueV1 as Value;
 use crate::certificate::Leaf;
+use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::BTreeMap;
 
 /// A fact that dominates a Core position: a predicate known to hold, or one

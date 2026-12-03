@@ -833,7 +833,8 @@ The subsection [Mixed fixed and effect candidates](one-admission-path.md#mixed-f
 - **X1:** one ingress-ordered reservation set: an accepted fixed operation holds its actual footprint as exact C019 keys, a selected effect its declared keys, until the Tick attempt ends.
 - **X2:** each kind keeps its outcome: a blocked fixed operation is terminal `RejectedFootprintConflict` (C002), a blocked effect is deferred (D3); fixed against fixed is unchanged, so fixed-only batches are byte-identical.
 - **X3:** fixed operations take patch-operation capacity in the selection pass; effects settle against the rest (M1 terminal, M2 deferred).
-- **X4:** an effect's invariant violation aborts the whole batch; no terminal conflict is recorded in an aborted unit. The fault witness has a deferred peer (`E2`) and evaluated peers (`E3`, `F2`).
+- **Accepted cost:** in `[E, F]`, `F` is terminally rejected even when `E` later fails or is deferred for capacity.
+- **X4:** an invariant violation of either kind in a batch holding an effect aborts the whole batch; C016's terminal host refusals stay terminal, and no terminal conflict is recorded in an aborted unit. The fault witness has a deferred peer (`E2`) and evaluated peers (`E3`, `F2`).
 - **Rejected:** a fixed operation deferring when an effect blocks it (amends C002 and adds a fixed lifecycle state); comparing fixed operations with effects' actual footprints after evaluation (a selection decision after evaluation, against D3); never mixing kinds in a batch (changes C003's partition).
 - **Not ruled:** the key-processing limit's value, deferral liveness, fixed-operation key declarations, the blocker encoding.
 

@@ -7,6 +7,11 @@
 
 ### Changed
 
+- The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
+  pins Amblicit `bdf320bb` (flyingrobots/amblicit#444), which reads
+  application artifacts up to 4 MiB (amblicit#442). The pinned compiler at
+  `9f6781a6` refused the certificate-carrying lowerer and verifier with
+  `ApplicationArtifactTooLarge`. Component bytes are unchanged.
 - Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
   charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
   The runtime meter, the provider lowerer and the provider verifier all apply

@@ -16,6 +16,12 @@
   with it as `echo_edict_pure::content_address` over raw ids;
   `warp-core::content_address_v1` keeps its typed interface and delegates to
   it.
+  Accepted consequence: the language's internal modules (`evaluate`,
+  `functions`, `model` and the rest), which were private to `warp-core`, are
+  now public but hidden in this crate. With `trusted_runtime` they are reachable
+  as `warp_core::edict_pure::*`, and any crate in this workspace can depend on
+  `echo-edict-pure` directly, outside the `trusted_runtime` gate. The crate is
+  `publish = false`.
 
 - Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
   and an effect Action is now refused at admission as

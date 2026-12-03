@@ -11,6 +11,9 @@ repository = "https://github.com/flyingrobots/echo"
 readme = "README.md"
 keywords = ["echo", "edict", "deterministic"]
 categories = ["development-tools"]
+# Its tests read fixtures from sibling crates, and its hidden modules are
+# not a stable interface: it is a workspace crate, not a published one.
+publish = false
 
 [dependencies]
 blake3 = "1.0"

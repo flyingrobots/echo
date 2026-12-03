@@ -1762,3 +1762,209 @@ fn domain_predicate_agrees_with_the_calculation() {
         Err(SemanticBoundRefusal::UnsupportedTariff)
     );
 }
+
+// ---------------------------------------------------------------------------
+// N typed reads (W9 beyond one read). The oracle is the compiler's formula
+// (flyingrobots/amblicit#411, head `dab33964`):
+// `U = sum(5 + M_i) + 3 * N` over N distinct straight-line reads, each
+// followed by its own `==` comparison and guard. Summed here by hand from
+// the tariff's prices; no expected value comes from the code under test.
+// ---------------------------------------------------------------------------
+
+/// The retained intent widened to a second read of another declared atom,
+/// compared once by a second requirement: order read 0, requirement 0,
+/// read 1, requirement 1; the result is the second read.
+fn two_read_intent() -> Value {
+    let Retained { mut intent, .. } = retained();
+    let mut second = read_step(&mut intent).clone();
+    *entry_mut(&mut second, "id") = text("replaceRange.step.1");
+    let binding = entry_mut(&mut second, "binding");
+    *entry_mut(binding, "id") = text("local.1");
+    *entry_mut(binding, "alphaName") = text("$local1");
+    let binding = binding.clone();
+    *entry_mut(entry_mut(&mut second, "input"), "field") = text("second");
+
+    let mut second_requirement = requirement(&mut intent).clone();
+    *entry_mut(&mut second_requirement, "id") = text("replaceRange.require.1");
+    let read_local = map(&[("kind", text("local")), ("ref", binding)]);
+    let second_predicate = entry_mut(&mut second_requirement, "predicate");
+    *entry_mut(second_predicate, "left") = read_local.clone();
+    *entry_mut(second_predicate, "right") = project(input_local(), "expectedSecond");
+
+    let Value::Array(steps) = entry_mut(&mut intent, "steps") else {
+        panic!("steps");
+    };
+    steps.push(second);
+    let Value::Array(requirements) = entry_mut(&mut intent, "requirements") else {
+        panic!("requirements");
+    };
+    requirements.push(second_requirement);
+    let first_step = text("replaceRange.step.0");
+    let first_requirement = text("replaceRange.require.0");
+    insert(
+        &mut intent,
+        "executionOrder",
+        Value::Array(vec![
+            first_step,
+            first_requirement,
+            text("replaceRange.step.1"),
+            text("replaceRange.require.1"),
+        ]),
+    );
+    insert(&mut intent, "result", read_local);
+    intent
+}
+
+fn two_read_bound(intent: &Value) -> Result<SemanticBound, SemanticBoundRefusal> {
+    let Retained {
+        configuration,
+        core,
+        ..
+    } = retained();
+    bounded_read_semantic_bound(AMBYTE_TARIFF_2, intent, &configuration, &core)
+}
+
+#[test]
+fn two_reads_sum_each_reads_worst_case_and_both_fixed_charges() {
+    // 2 * (5 + 1 * 1,048,576) + 2 * (2 + 1) = 2,097,162 + 6.
+    let expected = 2 * (READ_A + READ_B * RETAINED_M) + 2 * (CMP + REQUIRE);
+    assert_eq!(expected, 2_097_168);
+    assert_eq!(two_read_bound(&two_read_intent()), units(2_097_168));
+}
+
+#[test]
+fn one_read_keeps_the_retained_bound() {
+    // (5 + 1,048,576) + 2 + 1; the fixture's size is a sanity check on the
+    // file read, not evidence of the package bytes (`warp-core`'s fixture
+    // test pins their SHA-256).
+    assert_eq!(bound_at(RETAINED_M), units(1_048_584));
+    assert_eq!(hex::decode(PACKAGE.trim()).expect("hex").len(), 10_572);
+}
+
+#[test]
+fn the_domain_admits_two_distinct_reads() {
+    let Retained {
+        configuration,
+        core,
+        ..
+    } = retained();
+    assert_eq!(
+        bounded_read_domain(&two_read_intent(), &configuration, &core),
+        Ok(())
+    );
+}
+
+#[test]
+fn two_reads_of_one_atom_are_refused() {
+    let mut intent = two_read_intent();
+    let Value::Array(steps) = entry_mut(&mut intent, "steps") else {
+        panic!("steps");
+    };
+    let first_field = entry(entry(&steps[0], "input"), "field").clone();
+    *entry_mut(entry_mut(&mut steps[1], "input"), "field") = first_field;
+    assert_eq!(
+        two_read_bound(&intent),
+        unsupported(BoundDomainRule::D3OneNodeAtomRead)
+    );
+}
+
+#[test]
+fn a_second_read_without_its_own_requirement_is_refused() {
+    let mut intent = two_read_intent();
+    let Value::Array(requirements) = entry_mut(&mut intent, "requirements") else {
+        panic!("requirements");
+    };
+    requirements.pop();
+    insert(
+        &mut intent,
+        "executionOrder",
+        Value::Array(vec![
+            text("replaceRange.step.0"),
+            text("replaceRange.require.0"),
+            text("replaceRange.step.1"),
+        ]),
+    );
+    assert_eq!(
+        two_read_bound(&intent),
+        unsupported(BoundDomainRule::D4OneEqualityRequirement)
+    );
+}
+
+#[test]
+fn reads_under_control_flow_are_refused() {
+    // A branch around the second read has no straight-line shape: the input
+    // of the read, or an order entry, is not the plain form the domain names;
+    // and `pureBindings` (where a `let` or a call would sit) is outside D1.
+    let mut branched_input = two_read_intent();
+    let Value::Array(steps) = entry_mut(&mut branched_input, "steps") else {
+        panic!("steps");
+    };
+    *entry_mut(&mut steps[1], "input") = map(&[
+        ("kind", text("if")),
+        ("condition", constant()),
+        ("then", project(input_local(), "second")),
+        ("else", project(input_local(), "second")),
+    ]);
+    assert_eq!(
+        two_read_bound(&branched_input),
+        unsupported(BoundDomainRule::D5OperandForms)
+    );
+
+    let mut nested_order = two_read_intent();
+    insert(
+        &mut nested_order,
+        "executionOrder",
+        Value::Array(vec![
+            text("replaceRange.step.0"),
+            text("replaceRange.require.0"),
+            map(&[
+                ("kind", text("branch")),
+                ("body", Value::Array(vec![text("replaceRange.step.1")])),
+            ]),
+            text("replaceRange.require.1"),
+        ]),
+    );
+    assert_eq!(
+        two_read_bound(&nested_order),
+        unsupported(BoundDomainRule::D6Order)
+    );
+
+    let mut with_bindings = two_read_intent();
+    insert(&mut with_bindings, "pureBindings", Value::Array(Vec::new()));
+    assert_eq!(
+        two_read_bound(&with_bindings),
+        unsupported(BoundDomainRule::D1ExactIntentFields)
+    );
+}
+
+#[test]
+fn reordering_the_two_reads_is_refused() {
+    let mut intent = two_read_intent();
+    insert(
+        &mut intent,
+        "executionOrder",
+        Value::Array(vec![
+            text("replaceRange.step.0"),
+            text("replaceRange.step.1"),
+            text("replaceRange.require.0"),
+            text("replaceRange.require.1"),
+        ]),
+    );
+    assert_eq!(
+        two_read_bound(&intent),
+        unsupported(BoundDomainRule::D6Order)
+    );
+}
+
+/// The compiler resolves steps and requirements by instruction id, so the
+/// order of the two tables is not part of the domain: the same intent with
+/// its requirement records swapped has the same bound.
+#[test]
+fn the_order_of_the_requirement_table_is_not_part_of_the_domain() {
+    let mut intent = two_read_intent();
+    let Value::Array(requirements) = entry_mut(&mut intent, "requirements") else {
+        panic!("requirements");
+    };
+    requirements.reverse();
+    assert_eq!(two_read_bound(&intent), units(2_097_168));
+}

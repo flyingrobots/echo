@@ -24,6 +24,9 @@ mod graph_reads;
 #[path = "bounded_read/semantic_bound.rs"]
 mod semantic_bound;
 
+#[path = "bounded_read/two_reads.rs"]
+mod two_reads;
+
 const PACKAGE: &str = "echo.operation-package/v1";
 
 fn bound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> BoundArtifact {
@@ -151,6 +154,38 @@ fn pair() -> LoweringRequestV1 {
         ($name:literal) => {
             hex::decode(
                 include_str!(concat!("fixtures/node-atom-read/pair/", $name, ".hex")).trim(),
+            )
+            .expect("pair bytes")
+        };
+    }
+    request.core = bound(
+        "jedit.text.replace_range@1",
+        "edict.core.module/v1",
+        raw!("core"),
+    );
+    for (index, bytes) in [
+        (3, raw!("04-source")),
+        (5, raw!("06-target-ir")),
+        (6, raw!("07-result-projection")),
+    ] {
+        let artifact = &mut request.semantic_inputs[index].artifact;
+        *artifact = bound(
+            &artifact.reference.coordinate,
+            &artifact.artifact.domain,
+            bytes,
+        );
+    }
+    request
+}
+
+/// Two reads of one declared atom: outside the bound's domain (D3), so the
+/// target IR carries no `semanticBound` (ruling C015 rule 1).
+fn outside() -> LoweringRequestV1 {
+    let mut request = fixture();
+    macro_rules! raw {
+        ($name:literal) => {
+            hex::decode(
+                include_str!(concat!("fixtures/node-atom-read/same-atom/", $name, ".hex")).trim(),
             )
             .expect("pair bytes")
         };

@@ -14,7 +14,7 @@ intent replaceRange(input: Input) returns text.FactBytes
       tooLarge(address) => text.FactMalformed,
     };
   require first == input.firstExpected else text.BasisNotCanonical;
-  let second: text.FactBytes = text.readFact(input.secondAddress)
+  let second: text.FactBytes = text.readFact(input.firstAddress)
     else {
       missing(address) => text.FactMissing,
       typeMismatch(address) => text.FactMalformed,
@@ -22,6 +22,5 @@ intent replaceRange(input: Input) returns text.FactBytes
       tooLarge(address) => text.FactMalformed,
     };
   require second == input.secondExpected else text.BasisNotCanonical;
-  require first == input.firstExpected else text.BasisNotCanonical;
   return second;
 }

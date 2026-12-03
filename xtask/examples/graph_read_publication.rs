@@ -226,9 +226,9 @@ fn lawpack_pin(vendor: &Path) -> Result<String> {
 /// compiler and returns the package and report bytes.
 ///
 /// `program` names the authored program under `--control`'s parent: the
-/// two-read `pair/ReplaceRange.edict`, which lies outside the bound's domain,
-/// so the compiler emits no `semanticBound` for it (Echo ruling C015 rule 1)
-/// and the predecessor provider can lower it; or the single read
+/// same-atom `same-atom/ReplaceRange.edict`, which lies outside the bound's
+/// domain, so the compiler emits no `semanticBound` for it (Echo ruling C015
+/// rule 1) and the predecessor provider can lower it; or the single read
 /// `source/ReplaceRange.edict`, which carries the bound.
 fn control_build(
     arguments: &Arguments,
@@ -270,16 +270,15 @@ fn control_build(
 /// a program through its own components with the pinned compiler. The
 /// control must carry no bound, because the predecessor provider refuses the
 /// `semanticBound` the compiler emits for a program inside the bound's
-/// domain. Since amblicit#415 the domain covers N distinct reads each
-/// compared once, so the two-read `pair` program now carries a bound; the
-/// control is `outside-domain`, the same two reads with the first compared
-/// twice, which is outside the domain.
+/// domain. Since flyingrobots/amblicit#411 and #415 the domain covers distinct
+/// reads, so the two-read `pair` program carries a bound; the control is
+/// `same-atom`, whose two reads name one atom, outside the domain.
 fn predecessor_control(arguments: &Arguments) -> Result<()> {
     control_build(
         arguments,
         "old-provider-control",
         &arguments.old_provider,
-        "outside-domain/ReplaceRange.edict",
+        "same-atom/ReplaceRange.edict",
     )?;
     Ok(())
 }

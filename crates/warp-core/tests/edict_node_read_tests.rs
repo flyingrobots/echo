@@ -151,7 +151,7 @@ fn package(pair: bool) -> (Vec<u8>, [u8; 32]) {
         if pair { PAIR } else { SINGLE },
     );
     let pin = if pair {
-        "359f1ff5d5fd82ebbbb8e3e3e2d454014ae66bbf77184f5cc497edfc57abddb5"
+        "b112a87e255922e98ab7e29dbd23605ee9aadd440d6b675f32c8f8c4a961b633"
     } else {
         "8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed"
     };

@@ -6,7 +6,8 @@
 //! (flyingrobots/echo#1246). One judgment can then record and check the
 //! typing certificate (ruling C020).
 //!
-//! Oracle: the retained corpus verdicts. `two-let-control` is accepted and
+//! Oracle: the retained corpus verdicts. `two-let-control` and
+//! `slice-proven` are accepted, and
 //! `slice-unproven` is refused as unsupported (reason
 //! `effect-program.body.expression`): its slice bound is
 //! unproven. Neither body names an effect step, so no lowering
@@ -62,6 +63,11 @@ fn the_lowerer_judges_an_effect_body_with_the_shared_judgment() {
 
 #[test]
 fn the_shared_judgment_refuses_an_unproven_range() {
+    // The accepted sibling differs only by the proof of the slice bound.
+    assert_eq!(
+        judge(include_str!("fixtures/effect-programs/slice-proven.hex")),
+        Ok(())
+    );
     assert_eq!(
         judge(include_str!("fixtures/effect-programs/slice-unproven.hex")),
         Err(EvaluationError::UnsupportedProgram)

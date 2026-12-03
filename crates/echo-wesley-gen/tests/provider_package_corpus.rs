@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest as _, Sha256};
 
 const EXPECTED_PROVIDER_DIGEST: &str =
-    "sha256:b7965cba038c3d767821bb2ca88474fb92a8710ab69db6b25cafefc6fb6150c6";
+    "sha256:77fc74c72a50cde2c7a92e951386b6933c4c79f578c471f6b5dec0bc6c36d83b";
 const EXPECTED_MANIFEST_RAW_SHA256: &str =
-    "c32eadb2de3a85f9fca57f3b2fdd51c247ee8c2b6f7a452bb3afe292e5213a4a";
+    "39d05bfb56a45bdad468115cc23d04d236b4f6d470b2e30261710585c61d10aa";
 
 const PACKAGE_PATHS: [&str; 28] = [
     "components/lowerer.echo-dpo.component.wasm",

@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 871,520 bytes with SHA-256
-`1e5526ce5ebc6aef30ff39a70574f0ac27ac41aea7264c8e95d780cb00166038`.
+The checked component is 871,218 bytes with SHA-256
+`b7d4f776f580faac500551308a9f63d4f2d169b8db0d1498d8d56a8f8c889391`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 908,419 bytes
+`wit-component` version recorded above. Its checked component is 908,555 bytes
 with SHA-256
-`16d399286001196dea17795128da43768315aff7404e92f78a6a46f27d39d14b`.
+`15a4a48551fa674aad6d7af2496d8b6405c401e8bc742f4b27936e54787fcbe9`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -60,14 +60,16 @@ The current component pair implements the bounded read's bound `U` by
 domain (flyingrobots/echo#1052, rulings C008 and C015) and links
 `echo-edict-semantic-bound`; the verifier's judgment also returns the bound it
 recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
-change to the component protocol. It was built from source commit
-`cb077879d9ca45da1959e09ad778887b0f8eb47d` by the two G4 candidate jobs of
-[det-gates run 47024652437](https://github.com/flyingrobots/echo/actions/runs/47024652437);
+change to the component protocol. Since flyingrobots/amblicit#423 and #430
+it charges `len`, `at` and `slice` their byte operand one cell and a
+comparison its shorter operand. It was built from source commit
+`6f7a589fd5a42a404969dcf232bee1efe2a95e64` by the two G4 candidate jobs of
+[det-gates run 47067343888](https://github.com/flyingrobots/echo/actions/runs/47067343888);
 both candidates were byte-identical for each component: lowerer
-`1e5526ce5ebc6aef30ff39a70574f0ac27ac41aea7264c8e95d780cb00166038`
-(871,520 bytes), verifier
-`16d399286001196dea17795128da43768315aff7404e92f78a6a46f27d39d14b`
-(908,419 bytes).
+`b7d4f776f580faac500551308a9f63d4f2d169b8db0d1498d8d56a8f8c889391`
+(871,218 bytes), verifier
+`15a4a48551fa674aad6d7af2496d8b6405c401e8bc742f4b27936e54787fcbe9`
+(908,555 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

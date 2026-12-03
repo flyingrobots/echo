@@ -9,7 +9,7 @@ check. Each judge reads the same Core bytes, so all three are measured
 against one compiler minimum.
 
 The producer `tests/edict-core-cost-v2-corpus` compiles each `.amblicit`
-source with Amblicit `da9d15eb0901f663be54eae53a3bdec9419e855b` under
+source with Amblicit `a0542b53161d6eb7f90e1aa2d61368863630daa1` under
 `CoreCostSchedule::SharedReads`. It searches for the smallest step, allocation
 and output budgets the compiler accepts, and requires native Target's step
 and allocation minimums to be equal. It writes:

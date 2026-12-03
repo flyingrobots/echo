@@ -230,7 +230,8 @@ fn compile(
 const PACKAGE: &str = "application/application-output/executable-operation-package.cbor";
 
 /// A below-minimum control is the compiler's `InvalidBound` refusal of the
-/// shared-read budget: it exits nonzero, every diagnostic is `InvalidBound`,
+/// shared-read budget: it exits nonzero, every diagnostic is `InvalidBound`
+/// (besides the CLI's own `ApplicationCompilationFailed` summary),
 /// one reports exactly the `minimum` work, that work exceeds `budget` on the
 /// lowered axis only, and no package was written.
 fn below_minimum_refusal(
@@ -246,7 +247,10 @@ fn below_minimum_refusal(
             && built
                 .diagnostics
                 .iter()
-                .all(|diagnostic| diagnostic["kind"] == "InvalidBound"),
+                .all(|diagnostic| diagnostic["kind"] == "InvalidBound"
+                    // The CLI's own summary of a failed application build.
+                    || (diagnostic["kind"] == "ApplicationCompilationFailed"
+                        && diagnostic["stage"] == "cli")),
         "the refusal is not InvalidBound alone: {}",
         summary(built)
     );

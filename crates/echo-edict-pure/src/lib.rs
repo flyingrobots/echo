@@ -209,3 +209,6 @@ mod tariff3_tests;
 
 #[cfg(test)]
 mod tariff3_control_tests;
+
+#[cfg(test)]
+mod tariff3_schedule_tests;

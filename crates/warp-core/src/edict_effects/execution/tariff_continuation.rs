@@ -78,9 +78,15 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
     }
 
     /// Charges a block; `false` when it stopped at a graph read that would
-    /// end the frame.
+    /// end the frame or at the frame's ceilings.
     pub(super) fn block(&mut self, instructions: &'p [Instruction]) -> bool {
         for instruction in instructions {
+            // The walk is bounded by the frame's ceilings, with a step per
+            // instruction as on the recording path.
+            let _ = self.meter.charge_steps(1);
+            if self.meter.exceeded() {
+                return false;
+            }
             match instruction {
                 Instruction::Let(binding) | Instruction::Attempt { binding, .. } => {
                     self.bind(binding.name.as_str(), &binding.value);
@@ -130,7 +136,8 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                 }
             }
         }
-        true
+        // An instruction may itself have crossed a ceiling.
+        !self.meter.exceeded()
     }
 
     fn read(&mut self, name: &'p str, address: &Expr, max_bytes: u64) {
@@ -200,6 +207,11 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         body: &'p [Instruction],
     ) -> bool {
         for item in items {
+            // A step per round, as on the recording path.
+            let _ = self.meter.charge_steps(1);
+            if self.meter.exceeded() {
+                return false;
+            }
             // One loop-round event per entered round.
             self.meter.tariff_event(0);
             self.failed.remove(binder);

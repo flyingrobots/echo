@@ -246,12 +246,14 @@ impl Program {
                 };
                 if let Some(failed) = failed {
                     run.failed_read = Some(failed);
-                    self.charge_independent(
+                    if self.charge_independent(
                         failed,
                         instructions.get(index + 1..).unwrap_or_default(),
                         depth == 0,
                         run,
-                    );
+                    ) {
+                        return Err(Error::StepBudgetExceeded.into());
+                    }
                 }
                 return Err(error.clone());
             }
@@ -269,7 +271,7 @@ impl Program {
         rest: &'p [Instruction],
         with_result: bool,
         run: &mut Run<'p, '_, '_, '_>,
-    ) {
+    ) -> bool {
         let mut peeks = ContinuationReads {
             access: &*run.access,
             program: self,
@@ -289,6 +291,12 @@ impl Program {
             continuation.result(&self.result);
         }
         run.meter.adopt_tariff(continuation.meter());
+        // The specified events past the frame's ceilings make it over budget.
+        let exceeded = continuation.meter().exceeded();
+        // One scan allowance per evaluation: the next continuation of this
+        // failure starts from what this one used.
+        run.usage = peeks.usage;
+        exceeded
     }
     /// As `charge_independent`, for the rounds of a loop that remain after a
     /// read failed in its body.
@@ -299,7 +307,7 @@ impl Program {
         items: Vec<Value>,
         body: &'p [Instruction],
         run: &mut Run<'p, '_, '_, '_>,
-    ) {
+    ) -> bool {
         let mut peeks = ContinuationReads {
             access: &*run.access,
             program: self,
@@ -314,6 +322,12 @@ impl Program {
         );
         let _finished = continuation.rounds(binder, items, body);
         run.meter.adopt_tariff(continuation.meter());
+        // The specified events past the frame's ceilings make it over budget.
+        let exceeded = continuation.meter().exceeded();
+        // One scan allowance per evaluation: the next continuation of this
+        // failure starts from what this one used.
+        run.usage = peeks.usage;
+        exceeded
     }
     fn run_instruction<'p>(
         &'p self,
@@ -438,7 +452,9 @@ impl Program {
                 if let Some(failed) = run.failed_read {
                     // The remaining rounds still run in the specified
                     // semantics.
-                    self.charge_rounds(failed, binder, values.collect(), body, run);
+                    if self.charge_rounds(failed, binder, values.collect(), body, run) {
+                        return Err(Error::StepBudgetExceeded.into());
+                    }
                 }
                 return Err(error);
             }

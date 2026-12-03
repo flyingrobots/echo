@@ -43,14 +43,18 @@ impl AtomPeek for Atoms {
     }
 }
 
-fn meter() -> Meter {
-    Meter::new(EvaluationLimits {
+fn meter_limits() -> EvaluationLimits {
+    EvaluationLimits {
         max_package_bytes: 1 << 20,
         max_input_bytes: 1 << 20,
         max_steps: 1 << 20,
         max_allocated_bytes: 1 << 24,
         max_output_bytes: 1 << 20,
-    })
+    }
+}
+
+fn meter() -> Meter {
+    Meter::new(meter_limits())
 }
 
 fn binding(name: &str, value: Expr) -> Binding {
@@ -262,4 +266,38 @@ fn remaining_rounds_charge_each_round_and_rebind_the_failed_name() {
     // Per round: the round 5, the address 5 + 5, the u64-sized read 5 + 8,
     // and the now-independent local (no event): 28.
     assert_eq!(continuation.meter().tariff_charge().unwrap(), 2 * 28);
+}
+
+/// The continuation runs under the frame's step ceiling (safety review of
+/// #1268): an authored program cannot fail a read on purpose and then spend
+/// unbounded host work. The walk stops at the ceiling and reports it, so the
+/// frame refuses as over budget.
+#[test]
+fn the_continuation_stops_at_the_frames_step_ceiling() {
+    let helpers = BTreeMap::new();
+    let mut atoms = Atoms { bytes: vec![0; 8] };
+    let tight = Meter::new(EvaluationLimits {
+        max_steps: 16,
+        ..meter_limits()
+    })
+    .for_tariff_continuation();
+    let items = Value::Array(vec![Value::Bool(true); 1000]);
+    let mut continuation = Continuation::new(
+        &helpers,
+        BTreeMap::from([("items", items)]),
+        "failed",
+        tight,
+        &mut atoms,
+    );
+    let rest = [Instruction::For {
+        binder: "item".into(),
+        item: RuntimeType::Bool,
+        iterable: Expr::local("items".into()),
+        bound: 1000,
+        body: vec![Instruction::Let(binding("y", constant_bool()))],
+    }];
+    assert!(!continuation.block(&rest));
+    assert!(continuation.meter().exceeded());
+    // Far fewer than the 1000 rounds' 11 each were charged.
+    assert!(continuation.meter().tariff_charge().unwrap() < 11 * 100);
 }

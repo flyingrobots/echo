@@ -55,6 +55,10 @@
     remaining rounds, the enclosing blocks' independent rest and the result.
   - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
     charges it.
+  - The charge-only walk runs under the frame's step and allocation
+    ceilings, from zero usage, and shares the evaluation's one scan
+    allowance. A walk that crosses a ceiling refuses the frame as over
+    budget.
   - The shared-read schedule meters tariff/3 with the same events and gives
     the copying schedule's charge.
   - An effect receipt's `{tariff, units}` is final: `units` is the frame's

@@ -176,16 +176,26 @@ impl Meter {
         }
     }
 
-    /// A copy for a charge-only continuation (echo#1263): its step and
-    /// allocation ceilings are lifted, since its usage is discarded and only
-    /// its tariff charge is adopted back.
+    /// A copy for a charge-only continuation (echo#1263). It keeps the
+    /// frame's step and allocation ceilings but starts from zero usage: the
+    /// continuation evaluates a subset of the events the rest of the program
+    /// would, so an admitted program never reaches them, while any program's
+    /// continuation is bounded by one more evaluation's work. Only its tariff
+    /// charge is adopted back. Its charges are recorded past a ceiling, so
+    /// [`Meter::exceeded`] reports one crossed.
     #[must_use]
     pub const fn for_tariff_continuation(&self) -> Self {
         let mut copy = *self;
-        copy.limits.max_steps = u64::MAX;
-        copy.limits.max_allocated_bytes = u64::MAX;
+        copy.steps = 0;
+        copy.allocated = 0;
         copy.atomic_charges = false;
         copy
+    }
+
+    /// Whether the steps or allocations charged exceed their ceilings.
+    #[must_use]
+    pub const fn exceeded(&self) -> bool {
+        self.steps > self.limits.max_steps || self.allocated > self.limits.max_allocated_bytes
     }
 
     /// Takes the tariff/3 charge another meter accumulated from this one, so a

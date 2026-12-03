@@ -204,13 +204,15 @@ fn block<'p>(
             };
             if let Some(failed) = failed {
                 run.failed_read = Some(failed);
-                charge_independent(
+                if charge_independent(
                     program,
                     failed,
                     instructions.get(index + 1..).unwrap_or_default(),
                     depth == 0,
                     run,
-                );
+                ) {
+                    return Err(Error::StepBudgetExceeded.into());
+                }
             }
             return Err(error.clone());
         }
@@ -228,7 +230,7 @@ fn charge_independent<'p>(
     rest: &'p [Instruction],
     with_result: bool,
     run: &mut Run<'p, '_, '_, '_>,
-) {
+) -> bool {
     let locals = run
         .locals
         .iter()
@@ -251,6 +253,12 @@ fn charge_independent<'p>(
         continuation.result(&program.result);
     }
     run.meter.adopt_tariff(continuation.meter());
+    // The specified events past the frame's ceilings make it over budget.
+    let exceeded = continuation.meter().exceeded();
+    // One scan allowance per evaluation: the next continuation of this
+    // failure starts from what this one used.
+    run.usage = peeks.usage;
+    exceeded
 }
 
 /// As `charge_independent`, for the rounds of a loop that remain after a
@@ -262,7 +270,7 @@ fn charge_rounds<'p>(
     items: Vec<echo_edict_canonical::CanonicalValueV1>,
     body: &'p [Instruction],
     run: &mut Run<'p, '_, '_, '_>,
-) {
+) -> bool {
     let locals = run
         .locals
         .iter()
@@ -282,6 +290,12 @@ fn charge_rounds<'p>(
     );
     let _finished = continuation.rounds(binder, items, body);
     run.meter.adopt_tariff(continuation.meter());
+    // The specified events past the frame's ceilings make it over budget.
+    let exceeded = continuation.meter().exceeded();
+    // One scan allowance per evaluation: the next continuation of this
+    // failure starts from what this one used.
+    run.usage = peeks.usage;
+    exceeded
 }
 
 fn run_instruction<'p>(
@@ -316,7 +330,9 @@ fn run_instruction<'p>(
                     if let Err(error) = block(program, body, run, depth + 1) {
                         if let Some(failed) = run.failed_read {
                             let rest = items.iter().skip(index + 1).map(Shared::to_value);
-                            charge_rounds(program, failed, binder, rest.collect(), body, run);
+                            if charge_rounds(program, failed, binder, rest.collect(), body, run) {
+                                return Err(Error::StepBudgetExceeded.into());
+                            }
                         }
                         return Err(error);
                     }

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+[package]
+name = "replace-range-cost-experimental"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.96.0"
+publish = false
+license = "Apache-2.0"
+description = "echo#1124 measurement harness: run a ReplaceRange package through Echo's metered effect evaluator and attribute its charge"
+
+# A separate workspace keeps the measurement features out of Echo's builds.
+[workspace]
+
+[dependencies]
+blake3 = "1"
+echo-edict-canonical = { path = "../../crates/echo-edict-canonical" }
+hex = "0.4"
+serde_json = "1"
+warp-core = { path = "../../crates/warp-core", features = ["trusted_runtime", "cost_profile", "measurement_ceilings"] }

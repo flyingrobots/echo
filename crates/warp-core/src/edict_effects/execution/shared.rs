@@ -129,11 +129,14 @@ pub(super) fn run_body(
 ) -> Result<Evaluation, EffectFrameError> {
     // The intent boundary converts and validates the input at full size, as
     // a pure shared-read program's does: two steps per cell and its bytes.
+    echo_edict_pure::cost_profile::enter(|| "intent.input".to_owned(), meter.usage());
     let shared = Evaluator {
         helpers: &program.helpers,
         meter: &mut *meter,
     }
-    .input(&input, &program.input)?;
+    .input(&input, &program.input);
+    echo_edict_pure::cost_profile::exit(meter.usage());
+    let shared = shared?;
     let mut run = Run {
         locals: Locals::from([("arg.0", shared)]),
         mutations: Vec::new(),
@@ -156,13 +159,19 @@ pub(super) fn run_body(
         }
     }
     block(program, &program.instructions, &mut run, 0)?;
-    let result = run.value(program, &program.result)?;
-    // The output crosses the same boundary.
-    Evaluator {
-        helpers: &program.helpers,
-        meter: &mut *run.meter,
-    }
-    .boundary(result.full_size()?)?;
+    echo_edict_pure::cost_profile::enter(|| "intent.output".to_owned(), run.meter.usage());
+    let output_charge = (|| {
+        let result = run.value(program, &program.result)?;
+        // The output crosses the same boundary.
+        Evaluator {
+            helpers: &program.helpers,
+            meter: &mut *run.meter,
+        }
+        .boundary(result.full_size()?)?;
+        Ok::<_, Error>(result)
+    })();
+    echo_edict_pure::cost_profile::exit(run.meter.usage());
+    let result = output_charge?;
     let output =
         encode(&to_canonical(&result, &program.output, 0)?).map_err(|_| Error::InvalidArtifact)?;
     if output.len() as u64 > program.limits.max_output_bytes {
@@ -184,6 +193,36 @@ fn block<'p>(
     depth: usize,
 ) -> Result<(), EffectFrameError> {
     for instruction in instructions {
+        echo_edict_pure::cost_profile::enter(|| profile_label(instruction), run.meter.usage());
+        let result = one_instruction(program, instruction, run, depth);
+        echo_edict_pure::cost_profile::exit(run.meter.usage());
+        result?;
+    }
+    Ok(())
+}
+
+/// The cost-profile scope of one effect instruction (echo#1124 harness).
+#[cfg_attr(not(feature = "cost_profile"), allow(dead_code))]
+fn profile_label(instruction: &Instruction) -> String {
+    match instruction {
+        Instruction::For { binder, .. } => format!("effect.for:{binder}"),
+        Instruction::Branch { .. } => "effect.branch".to_owned(),
+        Instruction::Let(binding) => format!("effect.let:{}", binding.name),
+        Instruction::Mutation { binding, .. } => format!("effect.emit:{}", binding.name),
+        Instruction::Read { binding, .. } => format!("effect.read:{}", binding.name),
+        Instruction::GraphRead { binding, .. } => format!("effect.graph-read:{}", binding.name),
+        Instruction::Attempt { binding, .. } => format!("effect.attempt:{}", binding.name),
+        Instruction::Require { reason, .. } => format!("effect.require:{}", reason.name),
+    }
+}
+
+fn one_instruction<'p>(
+    program: &'p Program,
+    instruction: &'p Instruction,
+    run: &mut Run<'p, '_, '_, '_>,
+    depth: usize,
+) -> Result<(), EffectFrameError> {
+    {
         if !matches!(instruction, Instruction::Mutation { .. }) {
             run.meter.step(depth)?;
         }

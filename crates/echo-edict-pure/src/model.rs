@@ -7,7 +7,11 @@ use echo_edict_canonical::CanonicalValueV1 as Value;
 use super::EvaluationLimits;
 
 pub const MAX_DEPTH: usize = 64;
+#[cfg(not(feature = "measurement_ceilings"))]
 pub const MAX_PROGRAM_NODES: usize = 65_536;
+/// Measurement harness only (echo#1124).
+#[cfg(feature = "measurement_ceilings")]
+pub const MAX_PROGRAM_NODES: usize = 1 << 22;
 pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]

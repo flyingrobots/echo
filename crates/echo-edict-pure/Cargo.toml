@@ -28,3 +28,6 @@ workspace = true
 [features]
 # Test-only accessors on the meter, for `warp-core`'s own unit tests.
 meter_inspection = []
+# MEASUREMENT HARNESS ONLY (echo#1124).
+cost_profile = []
+measurement_ceilings = []

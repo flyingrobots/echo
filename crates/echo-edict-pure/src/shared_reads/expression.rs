@@ -173,7 +173,11 @@ impl<'p> Evaluator<'p, '_> {
                     for argument in args {
                         values.push(this.expression(argument, locals, depth + 1)?);
                     }
-                    this.call(helper, values, depth + 1)
+                    let start = this.meter.usage();
+                    super::super::cost_profile::enter(|| format!("call:{name}"), start);
+                    let result = this.call(helper, values, depth + 1);
+                    super::super::cost_profile::exit(this.meter.usage());
+                    result
                 })
             }
             Expr::UnsignedAdd { max, left, right }
@@ -595,11 +599,16 @@ impl<'p> Evaluator<'p, '_> {
             return Err(Error::InvalidArtifact);
         }
         let mut value = self.expression(initial, locals, depth + 1)?;
-        for _ in 0..bound {
-            self.meter.step(depth + 1)?;
-            value = self.call(helper, std::iter::once(value), depth + 1)?;
-        }
-        Ok(value)
+        super::super::cost_profile::enter(|| format!("fold:{step}"), self.meter.usage());
+        let result = (|| {
+            for _ in 0..bound {
+                self.meter.step(depth + 1)?;
+                value = self.call(helper, std::iter::once(value), depth + 1)?;
+            }
+            Ok(value)
+        })();
+        super::super::cost_profile::exit(self.meter.usage());
+        result
     }
 
     /// Runs a helper body in a fresh frame. Arguments and the result are passed

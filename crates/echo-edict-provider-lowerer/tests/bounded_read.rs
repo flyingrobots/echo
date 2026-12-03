@@ -311,14 +311,46 @@ fn exact_response_ceiling_includes_the_output_role_and_artifact_domain() {
     );
 }
 
-/// The compiler-authored two-read program: outside the bound's domain (D3,
-/// D4), so its target IR carries no `semanticBound` (ruling C015 rule 1).
+/// The compiler-authored two-read program of distinct atoms: inside the
+/// bound's domain, U = 2,097,168 (flyingrobots/amblicit#411).
 fn pair() -> LoweringRequestV1 {
     let mut request = fixture();
     macro_rules! pair {
         ($name:literal) => {
             hex::decode(
                 include_str!(concat!("fixtures/node-atom-read/pair/", $name, ".hex")).trim(),
+            )
+            .expect("captured two-read compiler bytes")
+        };
+    }
+    request.core = bound(
+        "jedit.text.replace_range@1",
+        "edict.core.module/v1",
+        pair!("core"),
+    );
+    for (index, bytes) in [
+        (3, pair!("04-source")),
+        (5, pair!("06-target-ir")),
+        (6, pair!("07-result-projection")),
+    ] {
+        let artifact = &mut request.semantic_inputs[index].artifact;
+        *artifact = bound(
+            &artifact.reference.coordinate,
+            &artifact.artifact.domain,
+            bytes,
+        );
+    }
+    request
+}
+
+/// Two reads of one declared atom: outside the bound's domain (D3), so the
+/// target IR carries no `semanticBound` (ruling C015 rule 1).
+fn outside() -> LoweringRequestV1 {
+    let mut request = fixture();
+    macro_rules! pair {
+        ($name:literal) => {
+            hex::decode(
+                include_str!(concat!("fixtures/node-atom-read/same-atom/", $name, ".hex")).trim(),
             )
             .expect("captured two-read compiler bytes")
         };

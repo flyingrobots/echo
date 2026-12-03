@@ -211,7 +211,7 @@ fn row_9_embedded_units_wrong_is_a_mismatch() {
 /// keeps its relation checks.
 #[test]
 fn row_12_outside_without_fields_lowers_without_a_bound() {
-    let fields = lowered_fields(super::pair());
+    let fields = lowered_fields(super::outside());
     assert_eq!(fields.len(), 10, "the ten fields of C006 Table 29");
     assert!(!fields
         .iter()
@@ -222,7 +222,7 @@ fn row_12_outside_without_fields_lowers_without_a_bound() {
 /// refused at step 6.
 #[test]
 fn row_13_outside_with_a_field_is_an_unsupported_construct() {
-    let mut request = super::pair();
+    let mut request = super::outside();
     set_bound(&mut request, Some(supported(RETAINED_U)));
     assert_refusal(
         &refused(request),

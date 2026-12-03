@@ -361,16 +361,48 @@ pub(super) fn render_batch() -> String {
     let create = create_installation();
     let present = node("present");
     let absent = node("absent");
-    let mut state = state_with(&[present]);
+    let state = state_with(&[present]);
     let budget = package_budget();
     let commit = compare_and_set_invocation(&cas, &state, present, b"before", b"after", budget);
     let mismatch = compare_and_set_invocation(&cas, &state, present, b"other", b"x", budget);
     let created = create_invocation(&create, &state, absent, b"created", budget);
-    let preparations = [
-        (&cas, commit, present),
-        (&cas, mismatch, present),
-        (&create, created, absent),
-    ]
+    render_batch_of(
+        state,
+        vec![
+            (&cas, commit, present),
+            (&cas, mismatch, present),
+            (&create, created, absent),
+        ],
+    )
+}
+
+/// A fixed-only batch in which the second write of one node conflicts with
+/// the first (ruling C021 rule 5: fixed-only batches are unchanged).
+pub(super) fn render_conflict_batch() -> String {
+    let cas = compare_and_set_installation();
+    let create = create_installation();
+    let present = node("present");
+    let absent = node("absent");
+    let state = state_with(&[present]);
+    let budget = package_budget();
+    let first = compare_and_set_invocation(&cas, &state, present, b"before", b"after", budget);
+    let second = compare_and_set_invocation(&cas, &state, present, b"before", b"later", budget);
+    let created = create_invocation(&create, &state, absent, b"created", budget);
+    render_batch_of(
+        state,
+        vec![
+            (&cas, first, present),
+            (&cas, second, present),
+            (&create, created, absent),
+        ],
+    )
+}
+
+fn render_batch_of(
+    mut state: WorldlineState,
+    candidates: Vec<(&InstalledEchoOperation, EchoOperationInvocation, NodeKey)>,
+) -> String {
+    let preparations = candidates
     .into_iter()
     .enumerate()
     .map(|(ordinal, (installed, invocation, scope))| {
@@ -419,7 +451,17 @@ pub(super) fn render_batch() -> String {
                 obstruction.kind(),
                 obstruction.decision_coordinate()
             ),
-            EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => "conflict".to_owned(),
+            EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
+                if conflict.blocked_by().is_empty() {
+                    "conflict".to_owned()
+                } else {
+                    format!(
+                        "conflict blocked_by={:?} preparation={}",
+                        conflict.blocked_by(),
+                        hex(&conflict.preparation_id().as_hash())
+                    )
+                }
+            }
             EchoOperationActionOutcomeV1::BoundedRead(_) => "bounded read".to_owned(),
             EchoOperationActionOutcomeV1::Violated(_) => "violated".to_owned(),
         };
@@ -443,6 +485,12 @@ pub(super) const PINNED_BATCH: &str = r"batch: commit=7e05524ffdd11cb5f59ade0798
   66: committed receipt_bytes=3d5df9fd69f0eab2acee3e57f4a05dfd89bcd0d945922d908328e15284a759bc
 ";
 
+pub(super) const PINNED_CONFLICT_BATCH: &str = r"batch: commit=777655d83c293a20c93159c08e23fb4e94cdef76e79b8203d5955edd56d8af1e state_root=98f36e538036c5590f1b05eba5eb01891a28edba7e1f785de31d2ef1e695bed7 tick_receipt=8a35b9c66a3e1d4f429fb762fe803d93b1db6be766512446d1c77fd79d0552f2 patch=a3df20ec400305de310d497237ebd754ce3dd91bfbf6804b4b95900c5b482862
+  64: committed receipt_bytes=015a1af0c0234bb24e01d25d439a6eb4d2673ac94874058a08f28dcf02e6525a
+  65: conflict blocked_by=[0] preparation=d3938c3c99d4d4d6ced9d1f0224305a1baee8baca229461b4cab1b809bda9288
+  66: committed receipt_bytes=74f48d7f6326acd2392baddf00acbd25744d792ba77df7bcf977ce73e4364ebf
+";
+
 /// Characterization (change detection): each fixed-operation preparation
 /// outcome is byte-identical to the one captured before the refactoring.
 #[test]
@@ -455,6 +503,13 @@ fn fixed_operation_preparations_are_unchanged() {
 #[test]
 fn fixed_operation_batch_settlement_is_unchanged() {
     assert_eq!(render_batch(), PINNED_BATCH);
+}
+
+/// Characterization (change detection): a fixed-only batch with a footprint
+/// conflict decides, records and blocks exactly as before ruling C021.
+#[test]
+fn fixed_only_conflict_batch_is_unchanged() {
+    assert_eq!(render_conflict_batch(), PINNED_CONFLICT_BATCH);
 }
 
 /// Characterization (change detection): recovery rebuilds, from a recorded

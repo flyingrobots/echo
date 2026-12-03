@@ -277,3 +277,80 @@ fn a_corrupted_effect_record_is_refused_by_recovery() {
         );
     }
 }
+
+/// Commits one effect on a fresh filesystem WAL with `fault` injected for
+/// its invocation, then reopens the WAL in a fresh host. Returns the
+/// writer's outcome, the reopened host's, and both bases.
+fn recover_with_fault(
+    label: &str,
+    fault: fn(Hash),
+) -> (
+    crate::EchoOperationEffectResultV1,
+    crate::EchoOperationEffectResultV1,
+    EchoOperationEvaluationBasisV1,
+    EchoOperationEvaluationBasisV1,
+) {
+    let dir = wal_dir(label);
+    let (outcome, before, submission, head) = {
+        let (mut host, head, installed) =
+            host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+        let bytes = invocation(&host, head, &installed);
+        let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+        fault(invocation_id);
+        let before = host
+            .echo_operation_evaluation_basis_v1(head, application_basis())
+            .expect("basis");
+        let envelope =
+            echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes)
+                .unwrap();
+        let submission = host
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("durably submitted")
+            .submission_id;
+        host.tick_once().expect("the Tick runs");
+        (*effect_outcome(&host, &submission), before, submission, head)
+    };
+    let (fresh, _) = reopen(&dir);
+    let recovered = *effect_outcome(&fresh, &submission);
+    let after = fresh
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    (outcome, recovered, before, after)
+}
+
+/// A derived footprint outside the selected keys (C019 rule 4) is refused
+/// `RefusedOutsideKeys`; the refusal and its charge recover in a fresh
+/// host by re-derivation, and nothing is applied.
+#[test]
+fn an_outside_keys_refusal_recovers_in_a_fresh_host() {
+    let (outcome, recovered, before, after) =
+        recover_with_fault("outside-keys", inject_outside_keys_for_test);
+    assert!(
+        matches!(
+            outcome.arm(),
+            EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(recovered, outcome);
+    assert_eq!(after.state_root(), before.state_root(), "nothing applied");
+}
+
+/// A patch above the Tick's operation limit even alone (C021 rule 6, M1)
+/// is refused `BudgetExceeded`; the refusal, its counts and its charge
+/// recover in a fresh host, and nothing is applied.
+#[test]
+fn an_over_budget_refusal_recovers_in_a_fresh_host() {
+    let (outcome, recovered, before, after) =
+        recover_with_fault("over-budget", inject_oversized_patch_for_test);
+    assert!(
+        matches!(
+            outcome.arm(),
+            EchoOperationEffectArmV1::BudgetExceeded { .. }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(recovered, outcome);
+    assert_eq!(after.state_root(), before.state_root(), "nothing applied");
+}

@@ -2772,7 +2772,7 @@ budget of 1,048,576 and an allocation budget of 1.
 
 #### Measurement: the revised ReplaceRange's runtime charge by source (echo#1124)
 
-Dated measurement of 2026-12-02. It runs the same package through Echo's
+Dated measurement of 2026-12-02. It runs the same rope source through Echo's
 metered evaluator and attributes the charge to its source. Harness and
 reproducing command: `experiments/replace-range-cost/` on branch
 `measure/replace-range-runtime-1124` (Echo `4db7fd00`, based on #1235 at
@@ -2783,7 +2783,10 @@ Inputs: jedit `67a85dc4`, re-pinned as above; compiler Amblicit `fcf54590`
 the lowerer, provider components and runtime of Echo `fc3fae38`. The compiler
 does not complete the build: its call to the lowerer component stops with
 `FuelExhausted during Lower`. The request it writes, lowered natively by Echo's
-lowerer, gives a 778,198-byte package.
+lowerer, gives a 778,198-byte package. This compiler reports the same exact
+static minimums for it as the build above: 422,569,326 steps and 266,680,880
+bytes (`InvalidBound` at a budget of 1,048,576 steps and 1 byte; the build
+passes its bound check at exactly those minimums).
 
 Echo's runtime does not admit that package: typing its pure helpers needs
 176,081 program nodes, and the runtime's budget (`MAX_PROGRAM_NODES`) is
@@ -2797,7 +2800,7 @@ ceilings, 48 run out of steps; the other 6 end in an authored obstruction
 early. With the limits lifted, the 9 cases that complete charge between 11,269,184 and 16,277,855
 steps and between 30,580,508 and 32,890,811 allocated bytes. The largest
 charge of any case is 16,945,133 steps and 35,856,341 bytes. Read and write
-bytes stay under 20,000 and 7,000.
+bytes, as the frame metered them, stay under 20,000 and 7,000.
 
 A fold always runs its full literal bound, so the charge hardly depends on the
 edit. For `middle-ascii-insert` (11,812,643 steps, 30,902,227 bytes):

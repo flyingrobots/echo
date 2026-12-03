@@ -8,6 +8,7 @@ use super::functions::CostSchedule;
 use super::model::{
     Comparison, Expr, Helper, Predicate, Program, RuntimeType, MAX_DEPTH, MAX_PROGRAM_NODES,
 };
+use super::tariff_size::{event_touched, produced_size, typed_size};
 use super::{EvaluationError as Error, EvaluationLimits, EvaluationResult};
 
 // Fixed interpreter storage units; Rust layout and pointer width cannot alter cost.
@@ -46,11 +47,12 @@ pub enum ByteStepMeter {
 /// The lookup fee `a` of `ambyte-tariff/3`; the byte price `b` is 1.
 const TARIFF3_LOOKUP: u64 = 5;
 
-/// The logical size of a value under `ambyte-tariff/3` (Table 1 of the
-/// decision): Bool 1, an integer 8 (its width when the site knows it is
-/// narrower, see [`unsigned_width`]), bytes and text their length, a list or
-/// record the sum of its elements or field values. Keys, framing and
-/// encodings never count.
+/// The untyped logical size of a value under `ambyte-tariff/3` (Table 1 of
+/// the decision): Bool 1, an integer 8, bytes and text their length, a list
+/// or record the sum of its elements or field values. Keys, framing and
+/// encodings never count. Where a value's static type is known, the
+/// evaluator sizes it with [`super::tariff_size`] instead: an integer is then
+/// its type's width.
 #[must_use]
 pub fn logical_size(value: &Value) -> u64 {
     match value {
@@ -89,6 +91,8 @@ struct Tariff3 {
     /// Logical bytes of the values the current expression's operands
     /// produced, collected as each operand returns.
     operands: u64,
+    /// Logical bytes of the value the last evaluated expression produced.
+    last_produced: u64,
 }
 
 impl Tariff3 {
@@ -96,6 +100,7 @@ impl Tariff3 {
         charge: 0,
         overflowed: false,
         operands: 0,
+        last_produced: 0,
     };
 }
 
@@ -211,6 +216,15 @@ impl Meter {
 
     fn produced(&mut self, bytes: u64) {
         self.tariff.operands = self.tariff.operands.saturating_add(bytes);
+        self.tariff.last_produced = bytes;
+    }
+
+    /// The `ambyte-tariff/3` logical size of the value the last evaluated
+    /// expression produced, by its static type where known (Table 1). A
+    /// graph write sizes its payload with it.
+    #[must_use]
+    pub const fn last_produced(&self) -> u64 {
+        self.tariff.last_produced
     }
 
     pub fn new_atomic(limits: EvaluationLimits) -> Self {
@@ -468,12 +482,9 @@ fn run_body(program: &Program, input: Value, meter: &mut Meter) -> Result<Evalua
 }
 
 /// Evaluates one expression and charges its `ambyte-tariff/3` event: `5 + t`
-/// for the logical bytes `t` it touches (Table 2 of the decision). A local
-/// reference is no event; a constant, list, record or variant counts only the
-/// value built; a list length only its result; a list index the `u64` index
-/// and the element; a branch its selection (charged where the condition is
-/// decided); a call its overhead (its body is charged as its own events);
-/// anything else its operands and its result.
+/// for the logical bytes `t` it touches (Table 2 of the decision), as
+/// [`event_touched`] states, with values sized by
+/// [`super::tariff_size::produced_size`].
 pub fn expression(
     expr: &Expr,
     locals: &BTreeMap<&str, Value>,
@@ -493,23 +504,13 @@ pub fn expression(
             return Err(error);
         }
     };
-    let size = logical_size(&value);
-    let touched = match expr {
-        Expr::Local(..) | Expr::If(..) | Expr::Match(..) | Expr::Fold { .. } => None,
-        Expr::Constant(..)
-        | Expr::Record(_)
-        | Expr::OrderedRecord(_)
-        | Expr::List(_)
-        | Expr::Variant { .. }
-        | Expr::ListLength { .. } => Some(size),
-        Expr::ListAt { .. } => Some(size.saturating_add(8)),
-        Expr::Call(..) => Some(0),
-        Expr::UnsignedAdd { max, .. }
-        | Expr::UnsignedSubtract { max, .. }
-        | Expr::Integer { max, .. } => Some(unsigned_width(*max).saturating_mul(3)),
-        _ => Some(operands.saturating_add(size)),
-    };
-    if let Some(touched) = touched {
+    let size = produced_size(
+        expr,
+        operands,
+        |ty| typed_size(&value, ty),
+        || logical_size(&value),
+    );
+    if let Some(touched) = event_touched(expr, size, operands) {
         meter.tariff_event(touched);
     }
     meter.produced(size);

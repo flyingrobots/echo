@@ -72,6 +72,8 @@ mod shared_reads_tests;
 #[doc(hidden)]
 pub mod syntax;
 #[doc(hidden)]
+pub mod tariff_size;
+#[doc(hidden)]
 pub mod values;
 #[cfg(test)]
 mod variant_tests;

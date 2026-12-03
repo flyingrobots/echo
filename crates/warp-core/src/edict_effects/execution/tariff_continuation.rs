@@ -12,7 +12,7 @@
 //! are charged in its place. A binding of a failed value fails too. Nothing
 //! here reads the graph, emits a mutation or changes the outcome.
 use crate::edict_pure::{
-    evaluate::{expression, logical_size, predicate, Meter},
+    evaluate::{expression, predicate, Meter},
     model::{Expr, Helper, Predicate},
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -94,9 +94,10 @@ impl<'p, 'h> Continuation<'p, 'h> {
 
     fn mutation(&mut self, _kind: MutationKind, name: &'p str, value: &Expr) {
         match self.charge(value) {
-            Some(value) => {
+            Some(_) => {
                 // A graph write touches the payload it writes.
-                self.meter.tariff_event(logical_size(&value));
+                let payload_size = self.meter.last_produced();
+                self.meter.tariff_event(payload_size);
                 self.locals.insert(name, Value::Map(Vec::new()));
             }
             None => {

@@ -8,7 +8,8 @@ mod shared;
 mod tariff_continuation;
 
 use crate::edict_pure::{
-    evaluate::{expression, logical_size, predicate, validate, Meter, VALUE_CELL_BYTES},
+    evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
+    tariff_size::typed_size,
     functions::{self, CostSchedule},
     model::{Expr, Helper, Predicate, RuntimeType, MAX_PROGRAM_NODES},
     syntax::Parser,
@@ -407,10 +408,11 @@ impl Program {
         run: &mut Run<'p, '_, '_, '_>,
     ) -> Result<(), EffectFrameError> {
         let value = expression(&binding.value, &run.locals, &self.helpers, run.meter, 0)?;
+        // tariff/3: the payload's logical size by its static type (Table 1).
+        let payload_size = run.meter.last_produced();
         if run.mutations.len() >= super::EFFECT_COUNT_CEILING_V1 {
             return Err(EffectFrameError::BudgetExceeded);
         }
-        let value_size_source = value.clone();
         let mutation = kind.emit(value)?;
         let write_bytes = mutation
             .emission_write_bytes()
@@ -421,7 +423,7 @@ impl Program {
             .map_err(|_| Error::HostAllocationFailed)?;
         run.mutations.push(mutation);
         // tariff/3: a graph write touches the payload it writes.
-        run.meter.tariff_event(logical_size(&value_size_source));
+        run.meter.tariff_event(payload_size);
         let result = Value::Map(Vec::new());
         run.meter.charge(&result, 0)?;
         validate(&result, &binding.ty, run.meter, 0)?;
@@ -509,8 +511,9 @@ impl Program {
         };
         let value = match outcome {
             Ok(value) => {
-                // tariff/3: a scan touches the list it delivers.
-                run.meter.tariff_event(logical_size(&value));
+                // tariff/3: a scan touches the list it delivers, sized by
+                // the binding's type (Table 1).
+                run.meter.tariff_event(typed_size(&value, &binding.ty));
                 value
             }
             Err(cause) => {

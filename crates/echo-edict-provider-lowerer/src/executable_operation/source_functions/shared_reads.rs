@@ -136,9 +136,10 @@ const BYTE_OPERATIONS: [&str; 6] = [
     "core.bytes.concat",
 ];
 
-/// The byte operations that read their byte operand in place and charge it
-/// one cell (amblicit#423): `len` reads a stored length, `at` one octet.
-const READS_IN_PLACE: [&str; 2] = ["core.bytes.length", "core.bytes.at"];
+/// The byte operations that do not scan their byte operand and charge it one
+/// cell: `len` reads a stored length, `at` one octet (amblicit#423), and
+/// `slice` copies only its result, charged in full (amblicit#430).
+const READS_IN_PLACE: [&str; 3] = ["core.bytes.length", "core.bytes.at", "core.bytes.slice"];
 
 /// The prelude calls Echo admits under the shared-read schedule that build a
 /// new value (amblicit#340): integer, `Option` and byte operations.
@@ -805,8 +806,9 @@ impl<'a> Judgment<'a> {
             "compare" => {
                 let left = get(value, "left")?;
                 let right = get(value, "right")?;
-                // Both operands are scanned in full.
-                let scan = self.size(left)?.bytes.max(self.size(right)?.bytes);
+                // At most the shorter operand is scanned: unequal lengths
+                // differ without a scan (amblicit#430).
+                let scan = self.size(left)?.bytes.min(self.size(right)?.bytes);
                 self.shared_expression(left)?
                     .plus(self.shared_expression(right)?)?
                     .plus(steps(scan))?

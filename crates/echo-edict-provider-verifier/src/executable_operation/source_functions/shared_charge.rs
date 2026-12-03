@@ -31,7 +31,8 @@
 //!   `concat`) keeps the same copying charge and is charged the value it
 //!   builds, except that `length` and `at` charge their byte operand one
 //!   cell, not its bytes (amblicit#423);
-//! - a comparison scans both operands at their full static size;
+//! - a comparison scans its shorter operand at its full static size
+//!   (amblicit#430);
 //! - a payload binder costs one tick, and dispatch one per arm plus one;
 //! - the intent's input and output cost two ticks per cell and their bytes;
 //! - an identity intrinsic costs its catalog rule over its operands'
@@ -98,10 +99,14 @@ fn keeps_copying_charge(callee: &str) -> bool {
     )
 }
 
-/// The byte operations that read their byte operand in place and charge it
-/// one cell (amblicit#423): `len` reads a stored length, `at` one octet.
+/// The byte operations that do not scan their byte operand and charge it one
+/// cell: `len` reads a stored length, `at` one octet (amblicit#423), and
+/// `slice` copies only its result, charged in full (amblicit#430).
 fn reads_in_place(callee: &str) -> bool {
-    matches!(callee, "core.bytes.length" | "core.bytes.at")
+    matches!(
+        callee,
+        "core.bytes.length" | "core.bytes.at" | "core.bytes.slice"
+    )
 }
 
 /// An ordered record's entries as (name, value) pairs, in authored order.
@@ -801,11 +806,12 @@ impl<'a> Checker<'a, '_> {
             }
             "compare" => {
                 let (left, right) = (get(predicate, "left")?, get(predicate, "right")?);
-                // A comparison scans both operands in full.
+                // A comparison scans at most its shorter operand: unequal
+                // lengths differ without a scan (amblicit#430).
                 let scan = self
                     .footprint(left)?
                     .bytes
-                    .max(self.footprint(right)?.bytes);
+                    .min(self.footprint(right)?.bytes);
                 let mut charge = self.shared_value(left)?;
                 charge.append(self.shared_value(right)?)?;
                 charge.append(ticks(scan))?;

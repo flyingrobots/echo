@@ -229,7 +229,7 @@ fn shared_byte_length_charges_nothing_per_operand_byte() {
 
 /// At exact width (every byte operand at its declared 64-byte maximum, so the
 /// static sizes are the actual ones) `slice-proven` consumes the lowerer's
-/// shared minimum of 809 steps (`byte_effects_run_within_the_lowerer_minimum`)
+/// shared minimum of 745 steps (`byte_effects_run_within_the_lowerer_minimum`)
 /// less one: its single `let` binding's `Bool` validation. The hosting
 /// document prices `let = (1, 0) + value expression + validations(binding
 /// type)` and states "Under the shared schedule the runtime validates neither
@@ -245,7 +245,7 @@ fn exact_width_byte_program_consumes_the_lowerer_minimum_less_the_let_allowance(
     ]));
     assert_eq!(
         least_shared_steps(&retained("slice-proven"), &input),
-        809 - 1
+        745 - 1
     );
 }
 

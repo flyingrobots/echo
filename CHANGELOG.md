@@ -15,6 +15,11 @@
   each on a 4,352-byte atom. The cost corpus is regenerated with the matching
   compiler and gains `atom-reads`. The `payload-loop-bytes` minimum falls
   from (1134, 3608) to (1086, 3608).
+- Under the same schedule, `slice` charges its byte operand one cell and its
+  result in full, and a comparison is charged its shorter operand's full
+  size instead of its longer one's (flyingrobots/amblicit#430). The corpus
+  gains `atom-slices`, and the `slice-proven` minimum falls from 809 to 745
+  steps.
 
 ### Added
 

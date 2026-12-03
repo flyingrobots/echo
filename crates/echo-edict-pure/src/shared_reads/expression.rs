@@ -372,7 +372,9 @@ impl<'p> Evaluator<'p, '_> {
                     .and_then(|length| length.checked_add(CELL.bytes));
                 self.meter.charge_steps(
                     result
-                        .and_then(|result| work(&[&bytes], 2, result))
+                        // The operand is one cell: only the result is copied
+                        // (amblicit#430).
+                        .and_then(|result| work(&[], 3, result))
                         .ok_or(Error::StepBudgetExceeded)?,
                 )?;
                 return self.fresh_bytes(&[selected]);
@@ -745,8 +747,9 @@ impl<'p> Evaluator<'p, '_> {
         };
         let left = self.expression(left, locals, depth + 1)?;
         let right = self.expression(right, locals, depth + 1)?;
-        // A comparison scans both operands in full, whatever their content.
-        let scanned = left.full_size()?.bytes.max(right.full_size()?.bytes);
+        // A comparison scans at most its shorter operand: unequal lengths
+        // differ without a scan (amblicit#430).
+        let scanned = left.full_size()?.bytes.min(right.full_size()?.bytes);
         self.meter.charge_steps(scanned)?;
         match (op, left, right) {
             (Comparison::Equal, Shared::Bool(left), Shared::Bool(right)) => Ok(left == right),

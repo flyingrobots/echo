@@ -9,7 +9,7 @@ check. Each judge reads the same Core bytes, so all three are measured
 against one compiler minimum.
 
 The producer `tests/edict-core-cost-v2-corpus` compiles each `.amblicit`
-source with Amblicit `37222e4b77eb282d27b777a20cc138b3bb41c860` under
+source with Amblicit `da9d15eb0901f663be54eae53a3bdec9419e855b` under
 `CoreCostSchedule::SharedReads`. It searches for the smallest step, allocation
 and output budgets the compiler accepts, and requires native Target's step
 and allocation minimums to be equal. It writes:
@@ -61,6 +61,11 @@ its byte operand one cell, so the runtime charge is the compiler minimum
 whatever the atom's length. Echo's lowerer and verifier meet its step and
 allocation minimums exactly. Its output bound is Echo's own: 54 bytes, against
 the compiler's 23.
+
+`atom-slices` is also Echo's own (amblicit#430). It compares
+`slice(atom, 0, 4)` with `b"abcd"` on a `Bytes<max=4352>` atom. Both judges
+meet its step and allocation minimums exactly; its output bound is Echo's
+own, 47 bytes, against the compiler's 23.
 
 The rope's intent maps a typed failure with `attempt` (`let … else { … }`).
 Echo admits `attempt` only in effect programs, and the rope is a pure Core

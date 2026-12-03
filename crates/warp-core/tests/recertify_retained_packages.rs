@@ -59,7 +59,10 @@ fn recertified(bytes: &[u8]) -> Option<Vec<u8>> {
 
 #[test]
 #[ignore = "explicit fixture regeneration only"]
-#[allow(clippy::print_stderr, reason = "the regeneration reports the pins to update")]
+#[allow(
+    clippy::print_stderr,
+    reason = "the regeneration reports the pins to update"
+)]
 fn recertify_the_retained_packages() {
     let mut found = Vec::new();
     walk(

@@ -229,7 +229,7 @@ fn a_violated_effect_recovers_in_a_fresh_host() {
 
 /// Recovery does not trust a recorded effect outcome (C014 to C016): a
 /// committed record whose charge, observation or patch digest differs from
-/// its re-derivation at the parent is refused, and the untouched record is
+/// its re-derivation at the parent, or that claims `PackageChanged`, is refused, and the untouched record is
 /// accepted.
 #[test]
 fn a_corrupted_effect_record_is_refused_by_recovery() {
@@ -244,7 +244,9 @@ fn a_corrupted_effect_record_is_refused_by_recovery() {
     recovery
         .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
         .expect("the untouched record is accepted");
-    let corruptions: [fn(&mut crate::EchoOperationEffectResultV1); 3] = [
+    let corruptions: [fn(&mut crate::EchoOperationEffectResultV1); 4] = [
+        // A host refusal the log attests cannot stand in for a commit.
+        |result| result.arm = EchoOperationEffectArmV1::PackageChanged,
         |result| result.charge.units += 1,
         |result| {
             if let EchoOperationEffectArmV1::Committed {

@@ -16,12 +16,16 @@
 //! or closure read likewise, through [`AtomPeek::peek_graph`]. A graph read
 //! that would end the frame stops the walk. An independent branch charges
 //! its condition, its selection and the arm it takes; an independent loop
-//! charges each entered round and its body. Nothing here records a read,
-//! emits a mutation or changes the outcome.
+//! charges each entered round and its body. An independent `match` charges
+//! its scrutinee, its selection and the arm it takes; one whose scrutinee
+//! depends on a failure selects nothing. A guard that is false, or depends on
+//! a failure, blocks the rest of its block, as the oracle gates every later
+//! step of a region on its guards; the enclosing block goes on. Nothing here
+//! records a read, emits a mutation or changes the outcome.
 use crate::edict_pure::{
     evaluate::{expression, predicate, Meter},
-    model::{Expr, Helper, Predicate},
-    tariff_size::typed_size,
+    model::{Expr, Helper, MatchArm, Predicate},
+    tariff_size::{scrutinee_size, static_type, typed_size},
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,12 +53,26 @@ pub(super) trait AtomPeek {
     fn peek_graph(&mut self, read: &GraphRead, input: &Value, meter: &mut Meter) -> GraphPeek;
 }
 
+/// How the walk of one block ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    /// Every instruction was walked.
+    Done,
+    /// A guard was false or depended on a failure: the rest of the block is
+    /// blocked, but the enclosing block goes on.
+    Blocked,
+    /// A read would end the frame, or a ceiling was crossed: the walk stops.
+    Halt,
+}
+
 pub(super) struct Continuation<'p, 'h, 'a> {
     helpers: &'h BTreeMap<String, Helper>,
     locals: BTreeMap<&'p str, Value>,
     failed: BTreeSet<&'p str>,
     meter: Meter,
     atoms: &'a mut dyn AtomPeek,
+    /// The walked block was blocked by a guard, so its result is too.
+    blocked: bool,
 }
 
 impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
@@ -71,6 +89,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
             failed: BTreeSet::from([failed]),
             meter,
             atoms,
+            blocked: false,
         }
     }
 
@@ -80,14 +99,26 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
     }
 
     /// Charges a block; `false` when it stopped at a graph read that would
-    /// end the frame or at the frame's ceilings.
+    /// end the frame or at the frame's ceilings. A block a guard blocked
+    /// returns `true`, and its result is not charged.
     pub(super) fn block(&mut self, instructions: &'p [Instruction]) -> bool {
+        match self.region(instructions) {
+            Flow::Done => true,
+            Flow::Blocked => {
+                self.blocked = true;
+                true
+            }
+            Flow::Halt => false,
+        }
+    }
+
+    fn region(&mut self, instructions: &'p [Instruction]) -> Flow {
         for instruction in instructions {
             // The walk is bounded by the frame's ceilings, with a step per
             // instruction as on the recording path.
             let _ = self.meter.charge_steps(1);
             if self.meter.exceeded() {
-                return false;
+                return Flow::Halt;
             }
             match instruction {
                 Instruction::Let(binding) | Instruction::Attempt { binding, .. } => {
@@ -96,17 +127,21 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                 Instruction::Mutation { kind, binding } => {
                     self.mutation(*kind, binding.name.as_str(), &binding.value);
                 }
-                Instruction::Require { condition, .. } => self.guard(condition),
+                Instruction::Require { condition, .. } => {
+                    if !self.guard(condition) {
+                        return Flow::Blocked;
+                    }
+                }
                 Instruction::Read {
                     binding, max_bytes, ..
                 } => {
                     if !self.read(binding.name.as_str(), &binding.value, *max_bytes) {
-                        return false;
+                        return Flow::Halt;
                     }
                 }
                 Instruction::GraphRead { binding, read, .. } => {
                     if !self.graph_read(binding.name.as_str(), &binding.value, &binding.ty, read) {
-                        return false;
+                        return Flow::Halt;
                     }
                 }
                 Instruction::Branch {
@@ -126,8 +161,9 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                         continue;
                     };
                     self.meter.tariff_event(1);
-                    if !self.block(if selected { then_body } else { else_body }) {
-                        return false;
+                    // A guard in the arm blocks only the arm.
+                    if self.region(if selected { then_body } else { else_body }) == Flow::Halt {
+                        return Flow::Halt;
                     }
                 }
                 Instruction::For {
@@ -137,18 +173,22 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                     ..
                 } => {
                     if !self.for_loop(binder.as_str(), iterable, body) {
-                        return false;
+                        return Flow::Halt;
                     }
                 }
             }
         }
         // An instruction may itself have crossed a ceiling.
-        !self.meter.exceeded()
+        if self.meter.exceeded() {
+            Flow::Halt
+        } else {
+            Flow::Done
+        }
     }
 
     /// An independent atom read; `false` when the recording read would end
     /// the frame.
-    fn read(&mut self, name: &'p str, address: &Expr, max_bytes: u64) -> bool {
+    fn read(&mut self, name: &'p str, address: &'p Expr, max_bytes: u64) -> bool {
         let Some(address) = self.charge(address) else {
             // A read whose address depends on a failure, or fails, is
             // inactive.
@@ -183,7 +223,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
     fn graph_read(
         &mut self,
         name: &'p str,
-        input: &Expr,
+        input: &'p Expr,
         ty: &crate::edict_pure::model::RuntimeType,
         read: &GraphRead,
     ) -> bool {
@@ -208,7 +248,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         }
     }
 
-    fn for_loop(&mut self, binder: &'p str, iterable: &Expr, body: &'p [Instruction]) -> bool {
+    fn for_loop(&mut self, binder: &'p str, iterable: &'p Expr, body: &'p [Instruction]) -> bool {
         let Some(Value::Array(items)) = self.charge(iterable) else {
             // A dependent loop enters no round.
             return true;
@@ -234,19 +274,24 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
             self.meter.tariff_event(0);
             self.failed.remove(binder);
             self.locals.insert(binder, item);
-            if !self.block(body) {
+            // A guard in a round blocks only that round.
+            if self.region(body) == Flow::Halt {
                 return false;
             }
         }
         true
     }
 
-    /// The block's result, after its instructions.
-    pub(super) fn result(&mut self, result: &Expr) {
-        self.charge(result);
+    /// The block's result, after its instructions; nothing when a guard
+    /// blocked the block, as the oracle gates a region's result on its
+    /// guards.
+    pub(super) fn result(&mut self, result: &'p Expr) {
+        if !self.blocked {
+            self.charge(result);
+        }
     }
 
-    fn bind(&mut self, name: &'p str, value: &Expr) {
+    fn bind(&mut self, name: &'p str, value: &'p Expr) {
         match self.charge(value) {
             Some(value) => {
                 self.failed.remove(name);
@@ -258,7 +303,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         }
     }
 
-    fn mutation(&mut self, _kind: MutationKind, name: &'p str, value: &Expr) {
+    fn mutation(&mut self, _kind: MutationKind, name: &'p str, value: &'p Expr) {
         match self.charge(value) {
             Some(_) => {
                 // A graph write touches the payload it writes.
@@ -274,16 +319,24 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
     }
 
     /// A guard: its condition, and the guard event touching its Bool when
-    /// the condition is independent (`5 + 1`).
-    fn guard(&mut self, condition: &Predicate) {
+    /// the condition is independent (`5 + 1`). `false` when the guard does
+    /// not hold: it is false, fails, or depends on a failure (R3-F3 of
+    /// #1268).
+    fn guard(&mut self, condition: &'p Predicate) -> bool {
         if mentions_predicate(condition, &self.failed) {
             self.predicate_operands(condition);
-        } else if predicate(condition, &self.locals, self.helpers, &mut self.meter, 0).is_ok() {
-            self.meter.tariff_event(1);
+            return false;
+        }
+        match predicate(condition, &self.locals, self.helpers, &mut self.meter, 0) {
+            Ok(held) => {
+                self.meter.tariff_event(1);
+                held
+            }
+            Err(_) => false,
         }
     }
 
-    fn condition(&mut self, condition: &Predicate) {
+    fn condition(&mut self, condition: &'p Predicate) {
         if mentions_predicate(condition, &self.failed) {
             self.predicate_operands(condition);
         } else {
@@ -293,7 +346,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
 
     /// Evaluates and charges `expr` if it does not depend on a failure;
     /// otherwise charges its independent operands and returns `None`.
-    fn charge(&mut self, expr: &Expr) -> Option<Value> {
+    fn charge(&mut self, expr: &'p Expr) -> Option<Value> {
         if mentions(expr, &self.failed) {
             self.operands_of(expr);
             None
@@ -302,7 +355,11 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         }
     }
 
-    fn operands_of(&mut self, expr: &Expr) {
+    fn operands_of(&mut self, expr: &'p Expr) {
+        if let Expr::Match(scrutinee, arms) = expr {
+            self.match_operands(scrutinee, arms);
+            return;
+        }
         if let Expr::If(condition, yes, no) = expr {
             // A branch whose condition fails selects nothing: both arms are
             // inactive. One whose arm fails still selects, and only the
@@ -325,7 +382,45 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         }
     }
 
-    fn predicate_operands(&mut self, condition: &Predicate) {
+    /// A `match` that depends on a failure (R3-F1 of #1268). One whose
+    /// scrutinee depends on it selects nothing: 0 beyond the scrutinee's
+    /// independent operands. Otherwise it charges the scrutinee and its
+    /// selection, as `evaluate_match` does, and only the arm it takes.
+    fn match_operands(&mut self, scrutinee: &'p Expr, arms: &'p [MatchArm]) {
+        let Some(value) = self.charge(scrutinee) else {
+            return;
+        };
+        let Some(tag) = case_of(&value) else {
+            return;
+        };
+        self.meter.tariff_event(scrutinee_size(
+            &value,
+            static_type(scrutinee, self.helpers),
+        ));
+        let Some(arm) = arms.iter().find(|arm| arm.case == tag) else {
+            return;
+        };
+        let Some(binder) = arm.binder.as_deref() else {
+            self.charge(&arm.body);
+            return;
+        };
+        // The arm's binder holds the payload for the arm only.
+        let shadowed = self.locals.remove(binder);
+        let was_failed = self.failed.remove(binder);
+        if let Some(payload) = field_of(&value, "payload") {
+            self.locals.insert(binder, payload.clone());
+        }
+        self.charge(&arm.body);
+        self.locals.remove(binder);
+        if let Some(previous) = shadowed {
+            self.locals.insert(binder, previous);
+        }
+        if was_failed {
+            self.failed.insert(binder);
+        }
+    }
+
+    fn predicate_operands(&mut self, condition: &'p Predicate) {
         match condition {
             Predicate::Compare { left, right, .. } => {
                 self.charge(left);
@@ -338,6 +433,22 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
             }
             Predicate::Not(item) => self.condition(item),
         }
+    }
+}
+
+fn field_of<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
+    let Value::Map(fields) = value else {
+        return None;
+    };
+    fields
+        .iter()
+        .find_map(|(key, value)| matches!(key, Value::Text(key) if key == name).then_some(value))
+}
+
+fn case_of(value: &Value) -> Option<&str> {
+    match field_of(value, "case")? {
+        Value::Text(tag) => Some(tag),
+        _ => None,
     }
 }
 

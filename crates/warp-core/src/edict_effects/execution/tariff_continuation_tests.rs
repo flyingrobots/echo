@@ -318,3 +318,118 @@ fn the_continuation_stops_at_the_frames_step_ceiling() {
     // Far fewer than the 1000 rounds' 11 each were charged.
     assert!(continuation.meter().tariff_charge().unwrap() < 11 * 100);
 }
+
+fn u64c(value: i128) -> Expr {
+    Expr::Constant(Value::Integer(value), Some(8))
+}
+
+/// `match V.a { a => yes, b => no }`, where `V.a` has no payload.
+fn match_on(scrutinee: Expr, yes: Expr, no: Expr) -> Expr {
+    use crate::edict_pure::model::MatchArm;
+    Expr::Match(
+        Box::new(scrutinee),
+        vec![
+            MatchArm {
+                case: "a".into(),
+                binder: None,
+                body: yes,
+            },
+            MatchArm {
+                case: "b".into(),
+                binder: None,
+                body: no,
+            },
+        ],
+    )
+}
+
+fn variant_a() -> Expr {
+    Expr::Variant {
+        identity: "V".into(),
+        case: "a".into(),
+        payload: None,
+    }
+}
+
+#[test]
+fn a_match_on_the_failed_value_costs_nothing() {
+    // R3-F1 of #1268. Oracle: a branch whose scrutinee depends on the
+    // failure is inactive, and so are both its arms: 0.
+    let rest = [Instruction::Let(binding(
+        "y",
+        match_on(Expr::local("failed".into()), u64c(1), u64c(2)),
+    ))];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 0);
+}
+
+#[test]
+fn a_match_whose_taken_arm_depends_on_the_failure_charges_only_its_selection() {
+    // R3-F1 of #1268. Oracle: the variant 5, the selection 5 (no payload),
+    // the dependent taken arm 0; the untaken arm is not charged: 10.
+    let rest = [Instruction::Let(binding(
+        "y",
+        match_on(variant_a(), Expr::local("failed".into()), u64c(2)),
+    ))];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 10);
+}
+
+fn require(left: Expr, right: Expr) -> Instruction {
+    Instruction::Require {
+        condition: Predicate::Compare {
+            op: Comparison::Equal,
+            left,
+            right,
+        },
+        reason: super::Reason {
+            name: "text.Guard".into(),
+            payload: Expr::constant(Value::Map(Vec::new())),
+        },
+    }
+}
+
+#[test]
+fn a_false_guard_stops_the_rest_of_its_region() {
+    // R3-F3 of #1268. Oracle (`evaluator/structure.rs`, `instantiate`):
+    // every later step of the region waits on the guard, and a blocked
+    // step is not charged. The guard: two Bool constants 6 + 6, the
+    // compare 8, the guard event 6: 26. The read after it: 0.
+    let rest = [
+        require(constant_bool(), Expr::constant(Value::Bool(false))),
+        read("x", address("node1")),
+    ];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 26);
+}
+
+#[test]
+fn a_dependent_guard_stops_the_rest_of_its_region() {
+    // R3-F3 of #1268. Oracle: the guard is inactive, so every later step of
+    // its region is too. Only its independent operand is charged: 6.
+    let rest = [
+        require(Expr::local("failed".into()), constant_bool()),
+        read("x", address("node1")),
+    ];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 6);
+}
+
+#[test]
+fn a_false_guard_in_a_branch_stops_only_that_branch() {
+    // Oracle: a guard gates the steps of its own region. The branch: its
+    // condition 20 and selection 6, the false guard 26, and not the `let`
+    // after it; the read after the branch, 10 + 13: 75.
+    let rest = [
+        Instruction::Branch {
+            condition: Predicate::Compare {
+                op: Comparison::Equal,
+                left: constant_bool(),
+                right: constant_bool(),
+            },
+            then_body: vec![
+                require(constant_bool(), Expr::constant(Value::Bool(false))),
+                Instruction::Let(binding("z", u64c(1))),
+            ],
+            else_body: Vec::new(),
+        },
+        read("x", address("node1")),
+    ];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 75);
+}

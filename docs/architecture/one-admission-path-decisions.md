@@ -850,14 +850,24 @@ Text that C021 replaces in the design, as at `e4a79c76`:
 
 ## Effect bound and `effect_profile` layout (ruling C022)
 
-The subsection [Effect bound and the `effect_profile` layout](one-admission-path.md#effect-bound-and-the-effect_profile-layout-ruling-c022) of the design is ruling C022 of 2026-12-03, for flyingrobots/echo#1257. Claude ruled it as coordinator under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It settles what C018 left open (rule 1's calculation, rule 5's layout), and changes no adopted decision or earlier ruling.
+The subsection [Effect bound and the `effect_profile` layout](one-admission-path.md#effect-bound-and-the-effect_profile-layout-ruling-c022) of the design is ruling C022 of 2026-12-02, for flyingrobots/echo#1257. Claude ruled it as coordinator under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It settles what C018 left open (rule 1's calculation, rule 5's layout). It amends C018 rule 1 (the field's place and the bound's shape) and extends C020 T3 and T5 (a round-bound entry; the cost calculation in the shared crate). It changes no adopted decision.
 
 - **B1:** `U` is the compiler's static bound under the tariff: reads at `M`, loops and folds at their certified round bounds, branches at their most expensive arm. The runtime charges exactly `C_specified` under the cost standard of 2026-11-29.
-- **B2:** installation recomputes `U` in the certificate check's single pass (C020 T5, T6) and refuses a mismatch (`effect-program.bound-mismatch`) or a bound over the ceilings.
+- **B2:** the certificate certifies each loop's round bound, and the cost calculation lives once in C020's shared crate (`echo_edict_semantic_bound` moves there). Installation recomputes `U` in the certificate pass and refuses a mismatch (`effect-program.bound-mismatch`) or a `U` over the policy's maximum `B`.
 - **B3:** `effect_profile = {profile, tariff, bound: {form: "constant", units}, keys}` sits in the program envelope beside `typing_certificate`, with the declaration bytes in `key_declaration`. Unknown fields or forms are refused.
-- **B4:** admission requires `B` and `U <= B`. A later `form` (flyingrobots/echo#1256, input-length affine) adds a tag without changing any field.
+- **B4:** admission requires `B` and `U <= B`. A later `form` (flyingrobots/echo#1256, input-length affine) adds a tag without changing any field. The extension is version-gated: an older Echo refuses the new form.
 - **Rejected:** trusting the carried bound unchecked (Echo checks bytes, never a compiler identity, C020 T2); a separate bound calculator in Echo (two implementations of one judgment); a reference-only `keys` field with out-of-band declarations (the reference might not resolve before evaluation, C018 rule 1); a bare integer bound (adding #1256's affine form would then break the format).
-- **Not ruled:** the affine form; how the certificate records a loop's round bound.
+- **Not ruled:** the affine form; the round-bound entry's byte layout.
+
+Text that C022 amends in the design, as at `25d2c6d1`:
+
+- C018 rule 1 (the note added after it is the only change):
+
+    > 1\. **Content.** An effect package under the Ambyte profile carries, in a package-level field named `effect_profile`: the profile identifier `ambyte.effect/v1`; the verified bound as a tagged value `{tariff, units}`, a compiler-computed and independently verifiable bound of the kind C008 carries for bounded reads. C008's proof domain excludes effect programs, so its calculation does not carry over: what is carried over is only that the compiler computes the bound, that installation checks it against pinned bytes without a second calculator, and that the tariff is one Echo implements. The effect-specific calculation is not ruled here and belongs to the follow-up that specifies the bound; and a reference (a 32-byte identity) to the declared-key declaration of the key-selection contract (flyingrobots/echo#1224). A reference is not availability: an effect Action whose reference does not resolve to a declaration Echo holds before evaluation does not execute, because C002's R2 requires key selection before execution and C017 requires keys available before evaluation. The field does not reuse `semanticBound` (an intent field) or `semantic_bound` (a bounded-read package field), so C015's P11 is neither amended nor weakened.
+
+- C018 rule 5:
+
+    > 5\. **Not fixed here.** The byte layout and its decoder (they arrive with the compiler's emission, a change to flyingrobots/amblicit and a generated contract pack, under the version policy); a sound bound and tariff for `link`; the key-declaration shape (#1224).
 
 ## What changed in the Ambyte oracle
 

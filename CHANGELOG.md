@@ -9,7 +9,8 @@
 
 - Ruling C022 fixes the effect bound and the `effect_profile` layout (C018's
   open items): the compiler's static bound, recomputed and checked at
-  installation on the typing-certificate path (C020); a tagged `bound` form
+  installation on the typing-certificate path, which C022 extends to
+  certify loop round bounds and share one cost calculation (C020); a tagged `bound` form
   that leaves room for input-length admission (flyingrobots/echo#1256); the
   key declaration carried beside it. Documentation only
   (flyingrobots/echo#1257).

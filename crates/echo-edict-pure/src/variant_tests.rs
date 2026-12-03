@@ -170,7 +170,7 @@ fn variant_constructors_execute_exact_metadata_and_copy_charges() -> Result<(), 
         let before = meter.usage();
         assert_eq!(
             expression(
-                &Expr::Local("copied".into()),
+                &Expr::local("copied".into()),
                 &locals,
                 &helpers,
                 &mut meter,
@@ -399,7 +399,7 @@ fn variant_imports_and_nominal_payloads_keep_original_static_identities() -> Res
             let result = expression(
                 &Expr::Call(
                     "choices.example@1.make".into(),
-                    vec![Expr::Constant(Value::Integer(7))],
+                    vec![Expr::constant(Value::Integer(7))],
                 ),
                 &BTreeMap::new(),
                 &helpers,
@@ -670,7 +670,7 @@ fn match_populated_frame_accounting() -> Result<(), Error> {
             for id in locals.keys() {
                 let mut m = Meter::new(limits());
                 expression(
-                    &Expr::Local((*id).into()),
+                    &Expr::local((*id).into()),
                     &locals,
                     &BTreeMap::new(),
                     &mut m,

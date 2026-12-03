@@ -789,3 +789,74 @@ fn a_host_allocation_failure_leaves_the_effect_undecided() {
     assert_eq!(after, before, "nothing commits");
     assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
 }
+
+/// The tariff/3 charge the frame reports for the link, evaluated as
+/// [`oracle`] does.
+fn oracle_tariff(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+) -> u64 {
+    let program = installed
+        .program()
+        .as_effect_program()
+        .expect("an effect program")
+        .clone();
+    let parent = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let mut frame = host
+        .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], MAX_RANGE_EDGES, budget(), limits())
+        .expect("frame")
+        .with_footprint_law(program.footprint_law().clone())
+        .expect("law");
+    frame
+        .evaluate_effect(
+            &program,
+            &input(),
+            &[TypedNodeRead {
+                node: NodeKey {
+                    warp_id: ROOT_WARP,
+                    local_id: SOURCE,
+                },
+                absent_node_type: NODE_TYPE,
+            }],
+        )
+        .expect("the link evaluates");
+    frame.tariff_charge().expect("no overflow")
+}
+
+/// The receipt's charge is the frame's `ambyte-tariff/3` charge, labelled
+/// with the admitted tariff (echo#1263), not the step reading.
+#[test]
+fn a_committed_effect_records_its_tariff_charge() {
+    let (mut host, head, installed) = host();
+    let bytes = invocation(&host, head, &installed);
+    let tariff = oracle_tariff(&host, head, &installed);
+    let submission = submit(&mut host, head, bytes);
+    host.tick_once().expect("the Tick runs");
+    let result = effect_outcome(&host, &submission);
+    assert_eq!(result.charge().tariff(), "ambyte-tariff/3");
+    assert_eq!(result.charge().units(), tariff);
+}
+
+/// A tariff/3 charge that overflowed `u64` is above every ceiling: the
+/// effect is refused as over budget, and its units are the saturated
+/// reading, never a smaller made-up charge (echo#1263).
+#[test]
+fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
+    let crate::echo_operation::effect_tick::EffectTickResultV1::Refused { arm, units, .. } =
+        crate::echo_operation::effect_tick::overflowed_tariff_refusal()
+    else {
+        panic!("an overflow is refused");
+    };
+    assert_eq!(units, u64::MAX);
+    let EchoOperationEffectArmV1::EvaluationRefused(refusal) = arm else {
+        panic!("an evaluation refusal: {arm:?}");
+    };
+    assert!(
+        refusal.detail.contains("BudgetExceeded"),
+        "{}",
+        refusal.detail
+    );
+}

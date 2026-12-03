@@ -286,10 +286,10 @@ fn run(helpers: &BTreeMap<String, Helper>, bytes: &[u8], at: u64) -> Result<Valu
     let call = super::model::Expr::Call(
         format!("{MODULE}.probe"),
         vec![
-            super::model::Expr::Constant(Value::Bytes(bytes.to_vec())),
-            super::model::Expr::Constant(Value::Bytes(vec![])),
-            super::model::Expr::Constant(Value::Integer(i128::from(at))),
-            super::model::Expr::Constant(Value::Integer(0)),
+            super::model::Expr::constant(Value::Bytes(bytes.to_vec())),
+            super::model::Expr::constant(Value::Bytes(vec![])),
+            super::model::Expr::constant(Value::Integer(i128::from(at))),
+            super::model::Expr::constant(Value::Integer(0)),
         ],
     );
     let mut meter = Meter::new(EvaluationLimits {

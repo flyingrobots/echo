@@ -6,18 +6,18 @@
 //! effect's evaluation, derivation and settlement decided, and the charge
 //! it reports.
 //!
-//! The charge is provisional until flyingrobots/echo#1263 lands the
-//! specified meter: today it is Echo's present step reading, labelled with
-//! the tariff the invocation was admitted under. Its place in the record
-//! and its `{tariff, units}` shape are final; only the reading changes.
+//! The charge is the frame's `ambyte-tariff/3` charge of the authored
+//! evaluation (flyingrobots/echo#1263), labelled with the tariff the
+//! invocation was admitted under.
 
 use crate::ident::Hash;
 
 use super::EchoOperationActionCoordinateV1;
 
 /// An effect's charge in tariff units (the cost standard of 2026-11-29:
-/// `C_Echo = C_specified`). Provisional until flyingrobots/echo#1263: the
-/// units are Echo's present step reading.
+/// `C_Echo = C_specified`): the frame's `ambyte-tariff/3` charge
+/// (flyingrobots/echo#1263). An overflowed charge refuses the effect as over
+/// budget with the saturated reading `u64::MAX`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationEffectChargeV1 {
     pub(crate) tariff: String,
@@ -307,7 +307,7 @@ impl EchoOperationEffectResultV1 {
         &self.arm
     }
 
-    /// The charge, provisional until flyingrobots/echo#1263.
+    /// The charge.
     #[must_use]
     pub const fn charge(&self) -> &EchoOperationEffectChargeV1 {
         &self.charge

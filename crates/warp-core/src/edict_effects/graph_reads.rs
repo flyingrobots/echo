@@ -15,6 +15,10 @@ use crate::{
     AttachmentKey, AttachmentValue, NodeKey, OutgoingEdgeRange, SlotId, SlotReading, TypeId,
 };
 
+#[cfg(test)]
+#[path = "peek_tests.rs"]
+mod peek_tests;
+
 /// Absence carries no type; an empty alpha slot is retained under this one.
 const NO_TYPE: TypeId = TypeId([0; 32]);
 

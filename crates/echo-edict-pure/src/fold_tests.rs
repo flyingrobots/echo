@@ -339,7 +339,7 @@ fn source_fold_main_expression_requires_the_retained_capability(
     *get_mut(&mut core, "requiredCoreCapabilities") = Value::Array(vec![]);
     let helpers = checked(&core, &exports)?;
     let expr = Expr::Fold {
-        initial: Box::new(Expr::Constant(Value::Bool(true))),
+        initial: Box::new(Expr::constant(Value::Bool(true))),
         step: "iteration.example@1.toggle".into(),
         bound: 0,
         state: super::model::RuntimeType::Bool,

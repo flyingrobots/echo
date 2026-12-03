@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+//! The charge-only continuation after a failed read (echo#1263, gap 3 of
+//! #1268): later independent reads, branches and loops are charged as the
+//! specified semantics run them.
+//!
+//! Oracle: Tables 1 and 2 of amblicit `docs/design/ambyte-tariff-3-decision.md`
+//! and the Ambyte oracle's cases in `crates/ambyte-oracle/src/tests/tariff3.rs`
+//! (amblicit#436, a154e7e8): after a failed read (5), an independent u64 read
+//! adds 5 + 8, a loop of three rounds with a Bool body adds 3 * (5 + 6), and a
+//! dependent read adds 0. Each case below starts the continuation from a zero
+//! meter, so it asserts only what the continuation adds. An independent
+//! graph read is charged as a typed atom read is: what it delivers, `5 + n`,
+//! or 5 when it fails (Table 1).
+#![allow(clippy::unwrap_used, reason = "test code fails loudly")]
+use super::tariff_continuation::{AtomPeek, Continuation, GraphPeek};
+use super::{Binding, GraphRead, Instruction};
+use crate::edict_pure::{
+    evaluate::Meter,
+    model::{Comparison, Expr, Predicate, RuntimeType},
+    EvaluationLimits,
+};
+use echo_edict_canonical::CanonicalValueV1 as Value;
+use std::collections::BTreeMap;
+
+/// Delivers `bytes` for any address but `missing`, which delivers nothing,
+/// and `refused`, which would end the frame.
+struct Atoms {
+    bytes: Vec<u8>,
+}
+
+impl AtomPeek for Atoms {
+    fn peek_atom(&mut self, address: &Value, _max_bytes: u64, _meter: &mut Meter) -> GraphPeek {
+        match address {
+            Value::Text(text) if text == "missing" => GraphPeek::Failed,
+            Value::Text(text) if text == "refused" => GraphPeek::Unknown,
+            _ => GraphPeek::Delivered(Value::Bytes(self.bytes.clone())),
+        }
+    }
+    /// Delivers two Bools for any input but `missing`, which fails, and
+    /// `refused`, which would end the frame.
+    fn peek_graph(&mut self, _read: &GraphRead, input: &Value, _meter: &mut Meter) -> GraphPeek {
+        match input {
+            Value::Text(text) if text == "missing" => GraphPeek::Failed,
+            Value::Text(text) if text == "refused" => GraphPeek::Unknown,
+            _ => GraphPeek::Delivered(Value::Array(vec![Value::Bool(true); 2])),
+        }
+    }
+}
+
+fn meter_limits() -> EvaluationLimits {
+    EvaluationLimits {
+        max_package_bytes: 1 << 20,
+        max_input_bytes: 1 << 20,
+        max_steps: 1 << 20,
+        max_allocated_bytes: 1 << 24,
+        max_output_bytes: 1 << 20,
+    }
+}
+
+fn meter() -> Meter {
+    Meter::new(meter_limits())
+}
+
+fn binding(name: &str, value: Expr) -> Binding {
+    Binding {
+        name: name.into(),
+        ty: RuntimeType::Bool,
+        value,
+    }
+}
+
+fn read(name: &str, address: Expr) -> Instruction {
+    Instruction::Read {
+        binding: binding(name, address),
+        failures: BTreeMap::new(),
+        max_bytes: 64,
+    }
+}
+
+fn address(text: &str) -> Expr {
+    Expr::constant(Value::Text(text.into()))
+}
+
+fn constant_bool() -> Expr {
+    Expr::constant(Value::Bool(true))
+}
+
+/// The tariff charge the continuation adds after `failed` failed.
+fn continuation_charge(rest: &[Instruction], locals: BTreeMap<&str, Value>) -> u64 {
+    let helpers = BTreeMap::new();
+    let mut atoms = Atoms { bytes: vec![0; 8] };
+    let mut continuation = Continuation::new(&helpers, locals, "failed", meter(), &mut atoms);
+    continuation.block(rest);
+    continuation.meter().tariff_charge().unwrap()
+}
+
+#[test]
+fn an_independent_read_is_charged_what_it_delivers() {
+    // Oracle (tariff3.rs): an independent u64 read 5 + 8. The address is a
+    // text constant here, 5 + 5 ("node1").
+    assert_eq!(
+        continuation_charge(&[read("x", address("node1"))], BTreeMap::new()),
+        10 + 13
+    );
+}
+
+#[test]
+fn a_dependent_read_costs_nothing() {
+    // Oracle (tariff3.rs): a read whose address depends on the failure is
+    // inactive, 0.
+    assert_eq!(
+        continuation_charge(&[read("x", Expr::local("failed".into()))], BTreeMap::new()),
+        0
+    );
+}
+
+#[test]
+fn a_nested_failed_read_costs_the_lookup_and_disables_its_dependents() {
+    let rest = [
+        read("x", address("missing")),
+        Instruction::Let(binding("y", Expr::local("x".into()))),
+        read("z", Expr::local("x".into())),
+    ];
+    // Address 5 + 7 ("missing"); the failed read 5; its dependents 0.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12 + 5);
+}
+
+#[test]
+fn an_independent_branch_charges_condition_selection_and_taken_arm() {
+    let rest = [Instruction::Branch {
+        condition: Predicate::Compare {
+            op: Comparison::Equal,
+            left: constant_bool(),
+            right: constant_bool(),
+        },
+        then_body: vec![Instruction::Let(binding(
+            "y",
+            Expr::Constant(Value::Integer(1), Some(8)),
+        ))],
+        else_body: vec![read("z", address("node1"))],
+    }];
+    // Condition: two Bool constants 6 + 6 and the compare 5 + 1 + 1 + 1;
+    // selection 5 + 1; the taken arm's u64 constant 5 + 8 (oracle: selection
+    // 6, a const u64 arm 13). The untaken arm costs 0.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 20 + 6 + 13);
+}
+
+#[test]
+fn a_dependent_branch_costs_nothing() {
+    let rest = [Instruction::Branch {
+        condition: Predicate::Compare {
+            op: Comparison::Equal,
+            left: Expr::local("failed".into()),
+            right: Expr::local("failed".into()),
+        },
+        then_body: vec![Instruction::Let(binding("y", constant_bool()))],
+        else_body: vec![Instruction::Let(binding("y", constant_bool()))],
+    }];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 0);
+}
+
+#[test]
+fn an_independent_loop_charges_each_round_and_its_body() {
+    let rest = [Instruction::For {
+        binder: "item".into(),
+        item: RuntimeType::Bool,
+        iterable: Expr::local("items".into()),
+        bound: 3,
+        body: vec![Instruction::Let(binding("y", constant_bool()))],
+    }];
+    let items = Value::Array(vec![Value::Bool(true); 3]);
+    // Oracle (tariff3.rs): 3 * (5 + 6): a round event and a Bool constant
+    // per round; the local iterable is no event.
+    assert_eq!(
+        continuation_charge(&rest, BTreeMap::from([("items", items)])),
+        33
+    );
+}
+
+fn graph_read(name: &str, input: Expr) -> Instruction {
+    Instruction::GraphRead {
+        binding: Binding {
+            name: name.into(),
+            ty: RuntimeType::List {
+                item: Some(Box::new(RuntimeType::Bool)),
+                max: 2,
+            },
+            value: input,
+        },
+        failures: BTreeMap::new(),
+        read: GraphRead::Edges { max_edges: 2 },
+    }
+}
+
+#[test]
+fn an_independent_graph_read_is_charged_what_it_delivers_and_the_walk_goes_on() {
+    let rest = [
+        graph_read("edges", address("node1")),
+        Instruction::Let(binding("y", constant_bool())),
+    ];
+    // Input 5 + 5 ("node1"); the scan delivers two Bools, 5 + 2; the later
+    // Bool constant 5 + 1.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 10 + 7 + 6);
+}
+
+#[test]
+fn a_failed_independent_graph_read_costs_the_lookup_and_disables_its_dependents() {
+    let rest = [
+        graph_read("edges", address("missing")),
+        Instruction::Let(binding("y", Expr::local("edges".into()))),
+        Instruction::Let(binding("z", constant_bool())),
+    ];
+    // Input 5 + 7 ("missing"); the failed scan 5; its dependent 0; the
+    // independent Bool constant 6.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12 + 5 + 6);
+}
+
+#[test]
+fn a_dependent_graph_read_costs_nothing() {
+    let rest = [
+        graph_read("edges", Expr::local("failed".into())),
+        Instruction::Let(binding("y", Expr::local("edges".into()))),
+    ];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 0);
+}
+
+#[test]
+fn a_graph_read_that_would_end_the_frame_stops_the_walk() {
+    let rest = [
+        graph_read("edges", address("refused")),
+        Instruction::Let(binding("y", constant_bool())),
+    ];
+    // Only the input, 5 + 7 ("refused"), is charged.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12);
+}
+
+#[test]
+fn an_atom_read_that_would_end_the_frame_stops_the_walk() {
+    // F5 of #1268: a read the footprint law or schema refuses ends the
+    // frame on the recording path, so the walk charges nothing after it.
+    let rest = [
+        read("x", address("refused")),
+        Instruction::Let(binding("y", constant_bool())),
+    ];
+    // Only the address, 5 + 7 ("refused"), is charged.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12);
+}
+
+#[test]
+fn an_independent_guard_charges_its_condition_and_the_guard_event() {
+    let rest = [Instruction::Require {
+        condition: Predicate::Compare {
+            op: Comparison::Equal,
+            left: constant_bool(),
+            right: constant_bool(),
+        },
+        reason: super::Reason {
+            name: "text.Guard".into(),
+            payload: Expr::constant(Value::Map(Vec::new())),
+        },
+    }];
+    // Oracle (tariff3.rs, a_comparison_and_guard_charge_operands_and_condition):
+    // the guard is 5 + 1 beyond its condition. Condition: two Bool constants
+    // 6 + 6 and the compare 5 + 1 + 1 + 1.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 20 + 6);
+}
+
+/// The rounds that remain after a read failed in a loop body still run in
+/// the specified semantics; a later round's rebinding of the failed name
+/// is independent again.
+#[test]
+fn remaining_rounds_charge_each_round_and_rebind_the_failed_name() {
+    let helpers = BTreeMap::new();
+    let mut atoms = Atoms { bytes: vec![0; 8] };
+    let mut continuation =
+        Continuation::new(&helpers, BTreeMap::new(), "failed", meter(), &mut atoms);
+    let body = [
+        read("failed", address("node1")),
+        Instruction::Let(binding("y", Expr::local("failed".into()))),
+    ];
+    assert!(continuation.rounds("item", vec![Value::Bool(true); 2], &body));
+    // Per round: the round 5, the address 5 + 5, the u64-sized read 5 + 8,
+    // and the now-independent local (no event): 28.
+    assert_eq!(continuation.meter().tariff_charge().unwrap(), 2 * 28);
+}
+
+/// The continuation runs under the frame's step ceiling (safety review of
+/// #1268): an authored program cannot fail a read on purpose and then spend
+/// unbounded host work. The walk stops at the ceiling and reports it, so the
+/// frame refuses as over budget.
+#[test]
+fn the_continuation_stops_at_the_frames_step_ceiling() {
+    let helpers = BTreeMap::new();
+    let mut atoms = Atoms { bytes: vec![0; 8] };
+    let tight = Meter::new(EvaluationLimits {
+        max_steps: 16,
+        ..meter_limits()
+    })
+    .for_tariff_continuation();
+    let items = Value::Array(vec![Value::Bool(true); 1000]);
+    let mut continuation = Continuation::new(
+        &helpers,
+        BTreeMap::from([("items", items)]),
+        "failed",
+        tight,
+        &mut atoms,
+    );
+    let rest = [Instruction::For {
+        binder: "item".into(),
+        item: RuntimeType::Bool,
+        iterable: Expr::local("items".into()),
+        bound: 1000,
+        body: vec![Instruction::Let(binding("y", constant_bool()))],
+    }];
+    assert!(!continuation.block(&rest));
+    assert!(continuation.meter().exceeded());
+    // Far fewer than the 1000 rounds' 11 each were charged.
+    assert!(continuation.meter().tariff_charge().unwrap() < 11 * 100);
+}
+
+fn u64c(value: i128) -> Expr {
+    Expr::Constant(Value::Integer(value), Some(8))
+}
+
+/// `match V.a { a => yes, b => no }`, where `V.a` has no payload.
+fn match_on(scrutinee: Expr, yes: Expr, no: Expr) -> Expr {
+    use crate::edict_pure::model::MatchArm;
+    Expr::Match(
+        Box::new(scrutinee),
+        vec![
+            MatchArm {
+                case: "a".into(),
+                binder: None,
+                body: yes,
+            },
+            MatchArm {
+                case: "b".into(),
+                binder: None,
+                body: no,
+            },
+        ],
+    )
+}
+
+fn variant_a() -> Expr {
+    Expr::Variant {
+        identity: "V".into(),
+        case: "a".into(),
+        payload: None,
+    }
+}
+
+#[test]
+fn a_match_on_the_failed_value_costs_nothing() {
+    // R3-F1 of #1268. Oracle: a branch whose scrutinee depends on the
+    // failure is inactive, and so are both its arms: 0.
+    let rest = [Instruction::Let(binding(
+        "y",
+        match_on(Expr::local("failed".into()), u64c(1), u64c(2)),
+    ))];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 0);
+}
+
+#[test]
+fn a_match_whose_taken_arm_depends_on_the_failure_charges_only_its_selection() {
+    // R3-F1 of #1268. Oracle: the variant 5, the selection 5 (no payload),
+    // the dependent taken arm 0; the untaken arm is not charged: 10.
+    let rest = [Instruction::Let(binding(
+        "y",
+        match_on(variant_a(), Expr::local("failed".into()), u64c(2)),
+    ))];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 10);
+}
+
+fn require(left: Expr, right: Expr) -> Instruction {
+    Instruction::Require {
+        condition: Predicate::Compare {
+            op: Comparison::Equal,
+            left,
+            right,
+        },
+        reason: super::Reason {
+            name: "text.Guard".into(),
+            payload: Expr::constant(Value::Map(Vec::new())),
+        },
+    }
+}
+
+#[test]
+fn a_false_guard_stops_the_rest_of_its_region() {
+    // R3-F3 of #1268. Oracle (`evaluator/structure.rs`, `instantiate`):
+    // every later step of the region waits on the guard, and a blocked
+    // step is not charged. The guard: two Bool constants 6 + 6, the
+    // compare 8, the guard event 6: 26. The read after it: 0.
+    let rest = [
+        require(constant_bool(), Expr::constant(Value::Bool(false))),
+        read("x", address("node1")),
+    ];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 26);
+}
+
+#[test]
+fn a_dependent_guard_stops_the_rest_of_its_region() {
+    // R3-F3 of #1268. Oracle: the guard is inactive, so every later step of
+    // its region is too. Only its independent operand is charged: 6.
+    let rest = [
+        require(Expr::local("failed".into()), constant_bool()),
+        read("x", address("node1")),
+    ];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 6);
+}
+
+#[test]
+fn a_false_guard_in_a_branch_stops_only_that_branch() {
+    // Oracle: a guard gates the steps of its own region. The branch: its
+    // condition 20 and selection 6, the false guard 26, and not the `let`
+    // after it; the read after the branch, 10 + 13: 75.
+    let rest = [
+        Instruction::Branch {
+            condition: Predicate::Compare {
+                op: Comparison::Equal,
+                left: constant_bool(),
+                right: constant_bool(),
+            },
+            then_body: vec![
+                require(constant_bool(), Expr::constant(Value::Bool(false))),
+                Instruction::Let(binding("z", u64c(1))),
+            ],
+            else_body: Vec::new(),
+        },
+        read("x", address("node1")),
+    ];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 75);
+}
+
+#[test]
+fn a_terminal_reasons_payload_is_no_tariff_event() {
+    // R3-F7 of #1268, ruled on the oracle: a failed guard is one guard event
+    // (5 + 1) and a failed call its own events; the reason the run ends
+    // with is no event (`package/translate.rs` admits only an empty
+    // payload and charges nothing for it). An empty payload record: 0.
+    let mut meter = meter();
+    let payload = super::reason_payload(
+        &Expr::constant(Value::Map(Vec::new())),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut meter,
+    );
+    assert!(payload.is_ok());
+    assert_eq!(meter.tariff_charge(), Some(0));
+}

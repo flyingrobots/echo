@@ -43,8 +43,8 @@ fn operands() -> Vec<(&'static str, Value, Value)> {
 fn compare(op: Comparison, left: &Value, right: &Value) -> Predicate {
     Predicate::Compare {
         op,
-        left: Expr::Constant(left.clone()),
-        right: Expr::Constant(right.clone()),
+        left: Expr::constant(left.clone()),
+        right: Expr::constant(right.clone()),
     }
 }
 

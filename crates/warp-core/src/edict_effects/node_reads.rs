@@ -72,7 +72,20 @@ impl NodeAtomAccess for RecordedNodeAccess<'_, '_> {
     }
 }
 
-impl RecordedNodeAccess<'_, '_> {
+impl<'r, 'f> RecordedNodeAccess<'r, 'f> {
+    /// The access the charge-only continuation after a failed read reads
+    /// through (echo#1263): the same reads, recorded on a copy of the
+    /// session. So the continuation's reads are refused, and charged to the
+    /// session's budget, exactly as the recording reads they stand for,
+    /// including the footprint law's `max_reads` (R3-F2 of #1268), while
+    /// nothing reaches the frame's read image.
+    pub(crate) fn peek(&self) -> PeekedNodeAccess<'r, 'f> {
+        PeekedNodeAccess {
+            reads: self.reads.clone(),
+            aperture: self.aperture,
+        }
+    }
+
     /// The type that authorizes a graph-read node's absence: the observed
     /// type that named it, or the host-declared type of a selected node.
     fn graph_absence(
@@ -80,16 +93,99 @@ impl RecordedNodeAccess<'_, '_> {
         node: NodeKey,
         known: Option<TypeId>,
     ) -> Result<TypeId, EffectFrameError> {
-        match (&self.aperture, known) {
+        graph_absence(&self.aperture, node, known)
+    }
+}
+
+/// The type that authorizes a graph-read node's absence under `aperture`.
+fn graph_absence(
+    aperture: &NodeAperture<'_>,
+    node: NodeKey,
+    known: Option<TypeId>,
+) -> Result<TypeId, EffectFrameError> {
+    {
+        match (aperture, known) {
             (NodeAperture::Typed(_), Some(known)) => Ok(known),
-            (NodeAperture::Typed(_), None) => self
-                .aperture
+            (NodeAperture::Typed(_), None) => aperture
                 .absent_type(node)
                 .ok_or_else(|| EffectRangeReadError::FootprintLawViolation.into()),
             (NodeAperture::Untyped(_), _) => {
                 Err(EffectRangeReadError::FootprintLawViolation.into())
             }
         }
+    }
+}
+
+/// [`RecordedNodeAccess`] over a copy of the session, for the charge-only
+/// continuation (echo#1263). Every read is the recording read, so it is
+/// refused, authorized and charged as that read is; the copy and what it
+/// recorded are discarded with the continuation.
+pub(crate) struct PeekedNodeAccess<'r, 'f> {
+    pub(crate) reads: EffectRangeReadSession<'f>,
+    aperture: NodeAperture<'r>,
+}
+
+impl<'f> PeekedNodeAccess<'_, 'f> {
+    fn recording(&mut self) -> RecordedNodeAccess<'_, 'f> {
+        RecordedNodeAccess {
+            reads: &mut self.reads,
+            aperture: self.aperture,
+        }
+    }
+}
+
+impl NodeAtomAccess for PeekedNodeAccess<'_, '_> {
+    type Error = EffectFrameError;
+    fn basis(&self) -> ReadBasis {
+        self.reads.basis()
+    }
+    fn contains(&self, node: NodeKey) -> bool {
+        self.aperture.absent_type(node).is_some()
+    }
+    fn atom(
+        &mut self,
+        node: NodeKey,
+        expected: TypeId,
+        max_bytes: u64,
+        meter: &mut Meter,
+    ) -> Result<Result<&[u8], ReadObstruction>, Self::Error> {
+        let aperture = self.aperture;
+        match aperture {
+            NodeAperture::Untyped(_) => self.reads.record_atom(node, expected, max_bytes, meter),
+            NodeAperture::Typed(_) => {
+                let absent_type = aperture
+                    .absent_type(node)
+                    .ok_or(EffectRangeReadError::FootprintLawViolation)?;
+                self.reads
+                    .record_typed_atom(node, absent_type, expected, max_bytes, meter)
+            }
+        }
+    }
+    fn scan_ceiling(&self) -> u64 {
+        match self.aperture {
+            NodeAperture::Typed(_) => self.reads.graph_scan_ceiling(),
+            NodeAperture::Untyped(_) => 0,
+        }
+    }
+    fn outgoing(
+        &mut self,
+        range: crate::OutgoingEdgeRange,
+        source_type: Option<TypeId>,
+        allowance: u64,
+        meter: &mut Meter,
+    ) -> Result<Outgoing, Self::Error> {
+        self.recording()
+            .outgoing(range, source_type, allowance, meter)
+    }
+    fn material(
+        &mut self,
+        node: NodeKey,
+        referrer: Option<TypeId>,
+        max_bytes: u64,
+        meter: &mut Meter,
+    ) -> Result<Material<'_>, Self::Error> {
+        let absent = graph_absence(&self.aperture, node, referrer)?;
+        self.reads.record_material(node, absent, max_bytes, meter)
     }
 }
 
@@ -150,6 +246,7 @@ impl EffectRangeReadSession<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum NodeAperture<'a> {
     Untyped(&'a [NodeKey]),
     Typed(&'a [super::TypedNodeRead]),
@@ -179,7 +276,7 @@ impl NodeAperture<'_> {
 }
 
 impl EffectRangeReadSession<'_> {
-    fn record_typed_atom(
+    pub(super) fn record_typed_atom(
         &mut self,
         key: NodeKey,
         absent_type: TypeId,

@@ -51,7 +51,7 @@ const ID: RuntimeType = RuntimeType::Bytes { min: 32, max: 32 };
 const WORD: RuntimeType = RuntimeType::Unsigned(u64::MAX);
 
 /// Running totals shared by every read step of one evaluation.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Usage {
     pub reads: u64,
     pub read_bytes: u64,
@@ -653,7 +653,7 @@ pub(crate) fn closure_guided<A: NodeAtomAccess>(
         max_depth: number(field(input, "maxDepth")?)?.min(graph.max_closure_depth),
         decide: Expr::Call(
             selector.to_owned(),
-            vec![Expr::Local("candidate".to_owned())],
+            vec![Expr::local("candidate".to_owned())],
         ),
         known: BTreeMap::new(),
         keys: Vec::new(),

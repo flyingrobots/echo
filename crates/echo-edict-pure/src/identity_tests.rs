@@ -688,8 +688,8 @@ fn a_failing_later_operand_is_charged_the_earlier_operands_validations() -> Resu
     use super::model::{Expr, IdentityIntrinsic};
     let intrinsic = IdentityIntrinsic::SlotEdgeId;
     let operands = vec![
-        Expr::Constant(Value::Bytes(WARP.to_vec())),
-        Expr::Constant(Value::Bytes(TO_LOW.to_vec())),
+        Expr::constant(Value::Bytes(WARP.to_vec())),
+        Expr::constant(Value::Bytes(TO_LOW.to_vec())),
         Expr::Fail("ids.example@1.Refused".to_owned()),
     ];
     let types = intrinsic.parameter_types();

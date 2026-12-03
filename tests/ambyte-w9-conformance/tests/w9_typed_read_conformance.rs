@@ -23,6 +23,8 @@
 //! Expected numbers come from the published tariff `ambyte-tariff/2` and the
 //! specification's Section 7.3, never from running code.
 
+#[path = "support/two_reads.rs"]
+mod two_reads;
 #[path = "support/verifier_run.rs"]
 mod verifier_run;
 
@@ -192,7 +194,50 @@ struct Frontier {
 
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
-const FRONTIERS: &[Frontier] = &[];
+const FRONTIERS: &[Frontier] = &[
+    Frontier {
+        part: "two_both_succeed",
+        at: Step::EchoAdmission,
+        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
+        task: "R (flyingrobots/echo#1080, Table 31g) is derived only for the one-read shape; a two-read shape needs its own derivation",
+    },
+    Frontier {
+        part: "two_both_empty",
+        at: Step::EchoAdmission,
+        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
+        task: "R for the two-read shape",
+    },
+    Frontier {
+        part: "two_second_missing",
+        at: Step::EchoAdmission,
+        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
+        task: "R for the two-read shape",
+    },
+    Frontier {
+        part: "two_second_wrong_type",
+        at: Step::EchoAdmission,
+        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
+        task: "R for the two-read shape",
+    },
+    Frontier {
+        part: "two_first_guard_fails",
+        at: Step::EchoAdmission,
+        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
+        task: "R for the two-read shape",
+    },
+    Frontier {
+        part: "two_admits_at_b_equal_u",
+        at: Step::EchoAdmission,
+        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
+        task: "R for the two-read shape",
+    },
+    Frontier {
+        part: "two_both_at_the_maximum",
+        at: Step::EchoEnvelope,
+        error: "EchoOperationArtifactErrorV1 { kind: InvalidStructure, detail: \"application input exceeds the projected invocation byte ceiling\", reason: None }",
+        task: "MAX_APPLICATION_INPUT_BYTES is 64 KiB; the guards compare 1 MiB expectations, so a charge of U cannot be submitted",
+    },
+];
 
 /// Every part, by name.
 /// A part: its name and its function.
@@ -215,6 +260,30 @@ const PARTS: &[NamedPart] = &[
     ("commit_and_reopen", commit_and_reopen),
 ];
 
+/// The two-read parts (flyingrobots/amblicit#411). They are not in [`PARTS`]
+/// because the runtime stops them at recorded frontiers, so the aggregate
+/// `w9_two_read_conformance` is ignored until `FRONTIERS` is empty of them.
+const TWO_PARTS: &[NamedPart] = &[
+    ("two_both_succeed", two_reads::two_both_succeed),
+    ("two_both_empty", two_reads::two_both_empty),
+    ("two_second_missing", two_reads::two_second_missing),
+    ("two_second_wrong_type", two_reads::two_second_wrong_type),
+    ("two_first_guard_fails", two_reads::two_first_guard_fails),
+    (
+        "two_both_at_the_maximum",
+        two_reads::two_both_at_the_maximum,
+    ),
+    (
+        "two_admits_at_b_equal_u",
+        two_reads::two_admits_at_b_equal_u,
+    ),
+    (
+        "two_refuses_at_b_below_u",
+        two_reads::two_refuses_at_b_below_u,
+    ),
+    ("two_u_agreement", two_reads::two_u_agreement),
+];
+
 fn frontier_of(part: &str) -> Option<&'static Frontier> {
     FRONTIERS.iter().find(|f| f.part == part)
 }
@@ -234,6 +303,7 @@ fn is_recorded(frontier: &Frontier, stop: &Stop) -> bool {
 fn check(part: &str) {
     let (_, run) = PARTS
         .iter()
+        .chain(TWO_PARTS)
         .find(|(name, _)| *name == part)
         .unwrap_or_else(|| panic!("no part {part}"));
     match (run(), frontier_of(part)) {
@@ -2191,7 +2261,27 @@ mod part {
         refuses_at_b_below_u,
         u_agreement,
         commit_and_reopen,
+        two_both_succeed,
+        two_both_empty,
+        two_second_missing,
+        two_second_wrong_type,
+        two_first_guard_fails,
+        two_both_at_the_maximum,
+        two_admits_at_b_equal_u,
+        two_refuses_at_b_below_u,
+        two_u_agreement,
     );
+}
+
+/// W9, two reads: passes only when every two-read part finishes for real.
+#[test]
+#[ignore = "the runtime derives no R for two reads and caps application input at 64 KiB: see FRONTIERS"]
+fn w9_two_read_conformance() {
+    let stopped: Vec<String> = TWO_PARTS
+        .iter()
+        .filter_map(|(name, run)| run().err().map(|stop| format!("{name}: {stop}")))
+        .collect();
+    assert!(stopped.is_empty(), "{}", stopped.join("\n"));
 }
 
 /// W9: passes only when every part finishes for real.

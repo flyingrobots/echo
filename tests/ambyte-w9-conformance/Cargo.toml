@@ -24,7 +24,7 @@ resolver = "2"
 # merge of flyingrobots/amblicit#402, whose translator reads the eleven-field
 # package and reports its claimed bound beside its own. Never an unmerged
 # branch.
-ambyte-oracle = { git = "https://github.com/flyingrobots/amblicit", rev = "49da8e3b40abb4ea06a9d3dd43f008c1c339a7d4" }
+ambyte-oracle = { git = "https://github.com/flyingrobots/amblicit", rev = "fecb1e6fb16d27cced83e3e4151e061fb8b4f9d4" }
 echo-edict-canonical = { path = "../../crates/echo-edict-canonical" }
 echo-edict-semantic-bound = { path = "../../crates/echo-edict-semantic-bound" }
 echo-edict-provider-lowerer = { path = "../../crates/echo-edict-provider-lowerer" }

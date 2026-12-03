@@ -7,7 +7,7 @@
 
 ### Added
 
-- Ruling C020 states how one Action batch mixes `FixedOperation` and
+- Ruling C021 states how one Action batch mixes `FixedOperation` and
   effect candidates (C017 condition 3): one ingress-ordered reservation set in
   C019 keys, terminal conflict for fixed operations and D3 deferral for
   effects, fixed operations first for patch capacity, and a whole-batch abort

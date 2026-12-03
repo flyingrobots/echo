@@ -826,9 +826,9 @@ The subsection [Declared-key selection](one-admission-path.md#declared-key-selec
 - **Rejected:** keys computed by the footprint closure or a state view (B7: not graph-independent); one path class for nodes and their ranges (a node-record read would then block every range write of that node, and a range would need a node spelling); a richer resource algebra (O12 asks for the smallest representation that covers node, attachment, edge, absence and range).
 - **Not ruled:** declaration storage and resolution from `effect_profile`, compiler emission, Tick reservation and liveness.
 
-## Mixed fixed and effect candidates (ruling C020)
+## Mixed fixed and effect candidates (ruling C021)
 
-The subsection [Mixed fixed and effect candidates](one-admission-path.md#mixed-fixed-and-effect-candidates-ruling-c020) of the design is ruling C020 of 2026-12-02, for flyingrobots/echo#1225. Claude ruled it as coordinator under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It implements C017 condition 3 and changes no adopted decision or earlier ruling; it closes open item 6 of C007.
+The subsection [Mixed fixed and effect candidates](one-admission-path.md#mixed-fixed-and-effect-candidates-ruling-c021) of the design is ruling C021 of 2026-12-02, for flyingrobots/echo#1225. Claude ruled it as coordinator under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It implements C017 condition 3 and changes no adopted decision or earlier ruling; it closes open item 6 of C007.
 
 - **X1:** one ingress-ordered reservation set: an accepted fixed operation holds its actual footprint as exact C019 keys, a selected effect its declared keys, until the Tick attempt ends.
 - **X2:** each kind keeps its outcome: a blocked fixed operation is terminal `RejectedFootprintConflict` (C002), a blocked effect is deferred (D3); fixed against fixed is unchanged, so fixed-only batches are byte-identical.
@@ -838,7 +838,7 @@ The subsection [Mixed fixed and effect candidates](one-admission-path.md#mixed-f
 - **Rejected:** a fixed operation deferring when an effect blocks it (amends C002 and adds a fixed lifecycle state); comparing fixed operations with effects' actual footprints after evaluation (a selection decision after evaluation, against D3); never mixing kinds in a batch (changes C003's partition).
 - **Not ruled:** the key-processing limit's value, deferral liveness, fixed-operation key declarations, the blocker encoding.
 
-Text that C020 replaces in the design, as at `e4a79c76`:
+Text that C021 replaces in the design, as at `e4a79c76`:
 
 - "Mixed kinds" paragraph, last sentence before the amendment note:
 

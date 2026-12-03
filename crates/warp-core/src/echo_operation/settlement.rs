@@ -21,13 +21,6 @@ use super::*;
 
 mod abort;
 mod authority;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the effect pass reaches the Tick with effect candidates (flyingrobots/echo#1258)"
-    )
-)]
 mod effects;
 mod selection;
 

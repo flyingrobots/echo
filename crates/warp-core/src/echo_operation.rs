@@ -49,6 +49,8 @@ mod bounded_read_tick_tests;
 #[cfg(all(test, feature = "trusted_runtime"))]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod effect_admission_tests;
+mod effect_host_policy;
+pub use effect_host_policy::EchoOperationEffectHostPolicyV1;
 #[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
@@ -2784,6 +2786,7 @@ pub struct EchoOperationAdmissionPolicy {
     expected_authority_profile_identity: Hash,
     maximum_budget: EchoOperationBudgetV1,
     bounded_read_host: Option<EchoOperationBoundedReadHostPolicyV1>,
+    effect_host: Option<EchoOperationEffectHostPolicyV1>,
 }
 
 impl EchoOperationAdmissionPolicy {
@@ -2801,7 +2804,23 @@ impl EchoOperationAdmissionPolicy {
             expected_authority_profile_identity,
             maximum_budget,
             bounded_read_host: None,
+            effect_host: None,
         }
+    }
+
+    /// Adds the effect host policy (ruling C023): the range-edge cap, the
+    /// absent-node type and the evaluation limits of an effect evaluation in
+    /// a Tick. Without it, an installed effect is refused in the Tick.
+    #[must_use]
+    pub fn with_effect_host_policy(mut self, host: EchoOperationEffectHostPolicyV1) -> Self {
+        self.effect_host = Some(host);
+        self
+    }
+
+    /// The effect host policy, if any (ruling C023).
+    #[must_use]
+    pub const fn effect_host_policy(&self) -> Option<&EchoOperationEffectHostPolicyV1> {
+        self.effect_host.as_ref()
     }
 
     /// Adds the host policy a bounded-read package is installed under: the
@@ -2830,6 +2849,10 @@ impl EchoOperationAdmissionPolicy {
         // identity; the fields before this point are fixed-width or
         // length-prefixed, so the suffix is unambiguous.
         if let Some(host) = &self.bounded_read_host {
+            host.hash_into(&mut hasher);
+        }
+        // Domain-tagged, so it cannot be read as a bounded-read suffix.
+        if let Some(host) = &self.effect_host {
             host.hash_into(&mut hasher);
         }
         hasher.finalize().into()
@@ -2888,6 +2911,9 @@ impl EchoOperationAdmissionPolicy {
         if let Some(host) = &self.bounded_read_host {
             fields.push(("bounded_read_host_policy", host.to_value()));
         }
+        if let Some(host) = &self.effect_host {
+            fields.push(("effect_host_policy", host.to_value()));
+        }
         CanonicalValueV1::Map(
             fields
                 .into_iter()
@@ -2899,7 +2925,9 @@ impl EchoOperationAdmissionPolicy {
     pub(crate) fn from_value(
         value: CanonicalValueV1,
     ) -> Result<Self, EchoOperationArtifactErrorV1> {
-        let has_host = text_map(value.clone())?.contains_key("bounded_read_host_policy");
+        let present = text_map(value.clone())?;
+        let has_host = present.contains_key("bounded_read_host_policy");
+        let has_effect_host = present.contains_key("effect_host_policy");
         let mut names = vec![
             "expected_authority_profile_identity",
             "expected_operation_coordinate",
@@ -2909,6 +2937,9 @@ impl EchoOperationAdmissionPolicy {
         if has_host {
             names.push("bounded_read_host_policy");
         }
+        if has_effect_host {
+            names.push("effect_host_policy");
+        }
         let mut fields = exact_text_map(value, &names)?;
         let bounded_read_host = if has_host {
             Some(EchoOperationBoundedReadHostPolicyV1::from_value(
@@ -2917,8 +2948,17 @@ impl EchoOperationAdmissionPolicy {
         } else {
             None
         };
+        let effect_host = if has_effect_host {
+            Some(EchoOperationEffectHostPolicyV1::from_value(take_field(
+                &mut fields,
+                "effect_host_policy",
+            )?)?)
+        } else {
+            None
+        };
         let policy = Self {
             bounded_read_host,
+            effect_host,
             expected_package_id: take_hash(&mut fields, "expected_package_id")?,
             expected_operation_coordinate: take_text(&mut fields, "expected_operation_coordinate")?,
             expected_authority_profile_identity: take_hash(

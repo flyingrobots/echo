@@ -869,6 +869,14 @@ Text that C022 amends in the design, as at `25d2c6d1`:
 
     > 5\. **Not fixed here.** The byte layout and its decoder (they arrive with the compiler's emission, a change to flyingrobots/amblicit and a generated contract pack, under the version policy); a sound bound and tariff for `link`; the key-declaration shape (#1224).
 
+## Effect evaluation parameters in a Tick (ruling C023)
+
+The subsection [Effect evaluation parameters in a Tick](one-admission-path.md#effect-evaluation-parameters-in-a-tick-ruling-c023) of the design is ruling C023 of 2026-12-03, for flyingrobots/echo#1258. The coordinator ruled it under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It extends C019 (what the selected keys feed) and changes no adopted decision.
+
+- **P1:** the aperture and the range edge types come from the selected C019 keys.
+- **P2:** the edge cap, the absent-node type and the evaluation limits come from the installed admission policy's `effect_host_policy`; without one, the effect is refused before evaluation.
+- **Rejected:** parameters in the invocation (caller-chosen limits); a fixed Echo-wide constant (no per-installation ceiling); refusing every absent node (a `link` source may legitimately be absent).
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

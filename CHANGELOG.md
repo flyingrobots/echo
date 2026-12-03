@@ -7,6 +7,11 @@
 
 ### Added
 
+- An admission policy can carry an effect host policy (ruling C023,
+  `EchoOperationEffectHostPolicyV1`): the range-edge cap, absent-node type and
+  evaluation limits of an effect evaluation in a Tick. Its aperture and range
+  edge types come from the selected keys (`DeclaredEffectKeys::node_aperture`,
+  `range_edge_types`).
 - Effect packages can carry the Ambyte effect profile (rulings C018, C022):
   `warp-core` decodes `effect_profile` and `key_declaration`
   (`EffectProfileV1`, tariff `ambyte-tariff/3`, the `constant` bound form)

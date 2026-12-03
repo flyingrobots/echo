@@ -1909,6 +1909,17 @@ Ruling C018 left two things open: how an effect program's bound is calculated an
 
 Status: rules 3, 4 and 6 are implemented (`edict_effects::EffectProfileV1`, effect-profile admission, and the lowerer's carriage; flyingrobots/echo#1258). Rule 2's recompute is flyingrobots/echo#1262.
 
+### Effect evaluation parameters in a Tick (ruling C023)
+
+An effect evaluation frame takes host-selected parameters (`EffectEvaluationFrame::evaluate_effect` and `EffectRangeReadSession`): a typed node aperture, the outgoing-range edge types it may read, a cap on edges per range read, and evaluation limits. Before this ruling only tests supplied them. This rules where a Tick takes them from, for flyingrobots/echo#1258.
+
+1. **From the selected keys.** The aperture is one typed node read per full node key of the invocation's selected C019 keys, in canonical path order (`DeclaredEffectKeys::node_aperture`); a node prefix adds no entry. The allowed edge types are the edge types of the range keys that name one, distinct and ascending (`DeclaredEffectKeys::range_edge_types`); a range prefix without an edge type grants no range read.
+2. **From the installed admission policy.** The edge cap per range read, the type that authorizes an absent aperture node, and the `EvaluationLimits` come from the policy's optional `effect_host_policy` (`EchoOperationEffectHostPolicyV1`). A policy without it keeps its encoding and identity; with it, the field joins both.
+3. **Missing policy.** An installed effect whose admission policy has no effect host policy does not execute in a Tick: it is refused before evaluation.
+4. **Not ruled here.** Per-node absent types; a range read under a key without an edge type.
+
+Status: rules 1 and 2 are implemented in `warp-core`; rule 3 reaches the Tick with flyingrobots/echo#1258.
+
 ### Coverage on failed observations
 
 Under this ruling, Echo must validate coverage on every complete observation, whether its outcome is a value or a list of failures (O2); Echo at `19e34593` has no declared Ambyte keys to check against (O12 and gate G4 add them). For atom dependencies of the typed-atom profile, the specification's rule P7 (Section 1.5 of the specification at `7e8eb3c0`, the revision ruling C014 cites; this section's other claims keep their pin at `f04228df`, which predates P7) requires it: the uncovered dependencies are recorded beside `Failed`, and retained when a peer's violation leaves the candidate `Aborted`. _Amended on 2026-11-30 by ruling C014 (K4); the decision record quotes the earlier text._

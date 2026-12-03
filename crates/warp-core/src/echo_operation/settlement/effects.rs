@@ -18,6 +18,14 @@
 //!    `DeferredCapacity` (M2): pending, with its observation retained;
 //! 4. otherwise it commits and takes its operations from the allowance.
 
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the effect pass reaches the Tick with effect candidates (flyingrobots/echo#1258)"
+    )
+)]
+
 use crate::edict_effects::{DeclaredEffectKeys, EffectKeyCoverageError};
 use crate::Footprint;
 

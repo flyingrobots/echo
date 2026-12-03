@@ -98,6 +98,26 @@ fn path(class: EffectKeyClass, local: Option<[u8; 32]>, sub: Option<[u8; 32]>) -
     }
 }
 
+// Ruling C023: the aperture and range types come from the selected keys.
+#[test]
+fn link_keys_give_the_tick_its_aperture_and_range_types() {
+    let declared = EffectKeyDeclaration::from_canonical_bytes(&link_declaration()).unwrap();
+    let keys = declared.select(&link_input(0x63, 0x65, 0x66)).unwrap();
+    let absent = TypeId([0x44; 32]);
+    assert_eq!(
+        keys.node_aperture(absent),
+        vec![crate::edict_effects::TypedNodeRead {
+            node: NodeKey {
+                warp_id: WarpId(WARP),
+                local_id: NodeId([0x63; 32]),
+            },
+            absent_node_type: absent,
+        }],
+        "the node prefix adds no aperture entry"
+    );
+    assert_eq!(keys.range_edge_types(), vec![TypeId([0x6d; 32])]);
+}
+
 // Acceptance 1: selection has no graph parameter; it runs with no store,
 // state or host in scope.
 #[test]

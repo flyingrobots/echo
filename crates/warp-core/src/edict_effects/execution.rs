@@ -212,6 +212,7 @@ impl Program {
             schema,
             meter,
             usage: GraphReadUsage::default(),
+            failed_read: None,
         };
         self.run_block(&self.instructions, &mut run, 0)?;
         let value = expression(&self.result, &run.locals, helpers, run.meter, 0)?;
@@ -238,9 +239,13 @@ impl Program {
                     Instruction::Read { binding, .. }
                     | Instruction::GraphRead { binding, .. }
                     | Instruction::Attempt { binding, .. } => Some(binding.name.as_str()),
+                    // A read failed inside the branch or loop: the rest of
+                    // this block still runs in the specified semantics.
+                    Instruction::Branch { .. } | Instruction::For { .. } => run.failed_read,
                     _ => None,
                 };
                 if let Some(failed) = failed {
+                    run.failed_read = Some(failed);
                     self.charge_independent(
                         failed,
                         instructions.get(index + 1..).unwrap_or_default(),
@@ -283,6 +288,31 @@ impl Program {
         if with_result {
             continuation.result(&self.result);
         }
+        run.meter.adopt_tariff(continuation.meter());
+    }
+    /// As `charge_independent`, for the rounds of a loop that remain after a
+    /// read failed in its body.
+    fn charge_rounds<'p>(
+        &'p self,
+        failed: &'p str,
+        binder: &'p str,
+        items: Vec<Value>,
+        body: &'p [Instruction],
+        run: &mut Run<'p, '_, '_, '_>,
+    ) {
+        let mut peeks = ContinuationReads {
+            access: &*run.access,
+            program: self,
+            usage: run.usage.clone(),
+        };
+        let mut continuation = tariff_continuation::Continuation::new(
+            &self.helpers,
+            run.locals.clone(),
+            failed,
+            run.meter.for_tariff_continuation(),
+            &mut peeks,
+        );
+        let _finished = continuation.rounds(binder, items, body);
         run.meter.adopt_tariff(continuation.meter());
     }
     fn run_instruction<'p>(
@@ -360,7 +390,10 @@ impl Program {
                     run.locals.insert(binding.name.as_str(), value);
                 }
                 Instruction::Require { condition, reason } => {
-                    if !predicate(condition, &run.locals, &self.helpers, run.meter, 0)? {
+                    let held = predicate(condition, &run.locals, &self.helpers, run.meter, 0)?;
+                    // tariff/3: the guard event touches its Bool.
+                    run.meter.tariff_event(1);
+                    if !held {
                         let payload =
                             expression(&reason.payload, &run.locals, &self.helpers, run.meter, 0)?;
                         return Err(self.obstruct(&reason.name, payload, run.meter)?);
@@ -394,13 +427,21 @@ impl Program {
         if u64::try_from(values.len()).map_err(|_| Error::InvalidArtifact)? > bound {
             return Err(Error::InvalidArtifact.into());
         }
-        for value in values {
+        let mut values = values.into_iter();
+        while let Some(value) = values.next() {
             run.meter.step(depth + 1)?;
             // tariff/3: one loop-round event per entered round.
             run.meter.tariff_event(0);
             validate(&value, item, run.meter, 0)?;
             run.locals.insert(binder, value);
-            self.run_block(body, run, depth + 1)?;
+            if let Err(error) = self.run_block(body, run, depth + 1) {
+                if let Some(failed) = run.failed_read {
+                    // The remaining rounds still run in the specified
+                    // semantics.
+                    self.charge_rounds(failed, binder, values.collect(), body, run);
+                }
+                return Err(error);
+            }
             forget(body, &mut run.locals);
             run.locals.remove(binder);
         }
@@ -634,6 +675,9 @@ struct Run<'p, 'm, 'a, 'b> {
     meter: &'m mut Meter,
     /// Graph reads share one scan allowance per evaluation.
     usage: GraphReadUsage,
+    /// The binding of the read whose failure ends the evaluation, once one
+    /// has failed; enclosing blocks charge their independent rest.
+    failed_read: Option<&'p str>,
 }
 /// Removes the locals `instructions` bound, so none outlives its block.
 /// Nested blocks have already forgotten their own.

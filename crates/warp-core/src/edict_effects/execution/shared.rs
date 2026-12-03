@@ -92,6 +92,8 @@ struct Run<'p, 'm, 'a, 'b> {
     schema: &'m EffectGraphSchema,
     meter: &'m mut Meter,
     usage: GraphReadUsage,
+    /// The binding of the read whose failure ends the evaluation.
+    failed_read: Option<&'p str>,
 }
 
 impl<'p> Run<'p, '_, '_, '_> {
@@ -142,6 +144,7 @@ pub(super) fn run_body(
         schema,
         meter,
         usage: GraphReadUsage::default(),
+        failed_read: None,
     };
     // The basis and the input constraints are admission checks, not events
     // of the authored body, so they are not tariff/3 charges.
@@ -191,13 +194,19 @@ fn block<'p>(
     for (index, instruction) in instructions.iter().enumerate() {
         let outcome = run_instruction(program, instruction, run, depth);
         if let Err(error @ EffectFrameError::AuthoredObstruction { .. }) = &outcome {
-            if let Instruction::Read { binding, .. }
-            | Instruction::GraphRead { binding, .. }
-            | Instruction::Attempt { binding, .. } = instruction
-            {
+            let failed = match instruction {
+                Instruction::Read { binding, .. }
+                | Instruction::GraphRead { binding, .. }
+                | Instruction::Attempt { binding, .. } => Some(binding.name.as_str()),
+                // A read failed inside the branch or loop.
+                Instruction::Branch { .. } | Instruction::For { .. } => run.failed_read,
+                _ => None,
+            };
+            if let Some(failed) = failed {
+                run.failed_read = Some(failed);
                 charge_independent(
                     program,
-                    binding.name.as_str(),
+                    failed,
                     instructions.get(index + 1..).unwrap_or_default(),
                     depth == 0,
                     run,
@@ -244,6 +253,37 @@ fn charge_independent<'p>(
     run.meter.adopt_tariff(continuation.meter());
 }
 
+/// As `charge_independent`, for the rounds of a loop that remain after a
+/// read failed in its body.
+fn charge_rounds<'p>(
+    program: &'p Program,
+    failed: &'p str,
+    binder: &'p str,
+    items: Vec<echo_edict_canonical::CanonicalValueV1>,
+    body: &'p [Instruction],
+    run: &mut Run<'p, '_, '_, '_>,
+) {
+    let locals = run
+        .locals
+        .iter()
+        .map(|(name, value)| (*name, value.to_value()))
+        .collect();
+    let mut peeks = super::ContinuationReads {
+        access: &*run.access,
+        program,
+        usage: run.usage.clone(),
+    };
+    let mut continuation = super::tariff_continuation::Continuation::new(
+        &program.helpers,
+        locals,
+        failed,
+        run.meter.for_tariff_continuation(),
+        &mut peeks,
+    );
+    let _finished = continuation.rounds(binder, items, body);
+    run.meter.adopt_tariff(continuation.meter());
+}
+
 fn run_instruction<'p>(
     program: &'p Program,
     instruction: &'p Instruction,
@@ -268,12 +308,18 @@ fn run_instruction<'p>(
                 if u64::try_from(items.len()).map_err(|_| Error::InvalidArtifact)? > *bound {
                     return Err(Error::InvalidArtifact.into());
                 }
-                for item in items.iter() {
+                for (index, item) in items.iter().enumerate() {
                     run.meter.step(depth + 1)?;
                     // tariff/3: one loop-round event per entered round.
                     run.meter.tariff_event(0);
                     run.locals.insert(binder, item.clone());
-                    block(program, body, run, depth + 1)?;
+                    if let Err(error) = block(program, body, run, depth + 1) {
+                        if let Some(failed) = run.failed_read {
+                            let rest = items.iter().skip(index + 1).map(Shared::to_value);
+                            charge_rounds(program, failed, binder, rest.collect(), body, run);
+                        }
+                        return Err(error);
+                    }
                     forget(body, &mut run.locals);
                     run.locals.remove(binder.as_str());
                 }
@@ -320,7 +366,10 @@ fn run_instruction<'p>(
                 run.locals.insert(binding.name.as_str(), value);
             }
             Instruction::Require { condition, reason } => {
-                if !run.holds(program, condition)? {
+                let held = run.holds(program, condition)?;
+                // tariff/3: the guard event touches its Bool.
+                run.meter.tariff_event(1);
+                if !held {
                     // The encoding copy is admitted before it is materialized.
                     let payload = run.value(program, &reason.payload)?;
                     payload.charge_canonical(run.meter, 0)?;

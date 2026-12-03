@@ -88,7 +88,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                 Instruction::Mutation { kind, binding } => {
                     self.mutation(*kind, binding.name.as_str(), &binding.value);
                 }
-                Instruction::Require { condition, .. } => self.condition(condition),
+                Instruction::Require { condition, .. } => self.guard(condition),
                 Instruction::Read {
                     binding, max_bytes, ..
                 } => self.read(binding.name.as_str(), &binding.value, *max_bytes),
@@ -143,6 +143,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         if let Some(bytes) = self.atoms.peek_atom(&address, max_bytes) {
             // A typed atom read touches the bytes it delivers.
             self.meter.tariff_event(bytes.len() as u64);
+            self.failed.remove(name);
             self.locals.insert(name, Value::Bytes(bytes));
         } else {
             // A read that delivers nothing costs `a`.
@@ -169,6 +170,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
             GraphPeek::Delivered(value) => {
                 // A scan touches the list it delivers, sized by its type.
                 self.meter.tariff_event(typed_size(&value, ty));
+                self.failed.remove(name);
                 self.locals.insert(name, value);
                 true
             }
@@ -186,9 +188,21 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
             // A dependent loop enters no round.
             return true;
         };
+        self.rounds(binder, items, body)
+    }
+
+    /// Charges the rounds of a loop over `items`: one loop-round event and
+    /// the body per round. `false` as for [`Self::block`].
+    pub(super) fn rounds(
+        &mut self,
+        binder: &'p str,
+        items: Vec<Value>,
+        body: &'p [Instruction],
+    ) -> bool {
         for item in items {
             // One loop-round event per entered round.
             self.meter.tariff_event(0);
+            self.failed.remove(binder);
             self.locals.insert(binder, item);
             if !self.block(body) {
                 return false;
@@ -205,6 +219,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
     fn bind(&mut self, name: &'p str, value: &Expr) {
         match self.charge(value) {
             Some(value) => {
+                self.failed.remove(name);
                 self.locals.insert(name, value);
             }
             None => {
@@ -219,11 +234,22 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                 // A graph write touches the payload it writes.
                 let payload_size = self.meter.last_produced();
                 self.meter.tariff_event(payload_size);
+                self.failed.remove(name);
                 self.locals.insert(name, Value::Map(Vec::new()));
             }
             None => {
                 self.failed.insert(name);
             }
+        }
+    }
+
+    /// A guard: its condition, and the guard event touching its Bool when
+    /// the condition is independent (`5 + 1`).
+    fn guard(&mut self, condition: &Predicate) {
+        if mentions_predicate(condition, &self.failed) {
+            self.predicate_operands(condition);
+        } else if predicate(condition, &self.locals, self.helpers, &mut self.meter, 0).is_ok() {
+            self.meter.tariff_event(1);
         }
     }
 

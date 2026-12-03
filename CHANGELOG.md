@@ -51,6 +51,10 @@
     outgoing-edge and closure reads are performed the same way, through a
     graph access that records nothing; only a graph read that would end the
     frame (a footprint-law or budget refusal) ends that walk.
+    A read that fails inside a branch or loop also charges the loop's
+    remaining rounds, the enclosing blocks' independent rest and the result.
+  - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
+    charges it.
   - The shared-read schedule meters tariff/3 with the same events and gives
     the copying schedule's charge.
   - An effect receipt's `{tariff, units}` is final: `units` is the frame's

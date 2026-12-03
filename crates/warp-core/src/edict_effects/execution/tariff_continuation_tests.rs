@@ -225,3 +225,41 @@ fn a_graph_read_that_would_end_the_frame_stops_the_walk() {
     // Only the input, 5 + 7 ("refused"), is charged.
     assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12);
 }
+
+#[test]
+fn an_independent_guard_charges_its_condition_and_the_guard_event() {
+    let rest = [Instruction::Require {
+        condition: Predicate::Compare {
+            op: Comparison::Equal,
+            left: constant_bool(),
+            right: constant_bool(),
+        },
+        reason: super::Reason {
+            name: "text.Guard".into(),
+            payload: Expr::constant(Value::Map(Vec::new())),
+        },
+    }];
+    // Oracle (tariff3.rs, a_comparison_and_guard_charge_operands_and_condition):
+    // the guard is 5 + 1 beyond its condition. Condition: two Bool constants
+    // 6 + 6 and the compare 5 + 1 + 1 + 1.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 20 + 6);
+}
+
+/// The rounds that remain after a read failed in a loop body still run in
+/// the specified semantics; a later round's rebinding of the failed name
+/// is independent again.
+#[test]
+fn remaining_rounds_charge_each_round_and_rebind_the_failed_name() {
+    let helpers = BTreeMap::new();
+    let mut atoms = Atoms { bytes: vec![0; 8] };
+    let mut continuation =
+        Continuation::new(&helpers, BTreeMap::new(), "failed", meter(), &mut atoms);
+    let body = [
+        read("failed", address("node1")),
+        Instruction::Let(binding("y", Expr::local("failed".into()))),
+    ];
+    assert!(continuation.rounds("item", vec![Value::Bool(true); 2], &body));
+    // Per round: the round 5, the address 5 + 5, the u64-sized read 5 + 8,
+    // and the now-independent local (no event): 28.
+    assert_eq!(continuation.meter().tariff_charge().unwrap(), 2 * 28);
+}

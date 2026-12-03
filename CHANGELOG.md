@@ -31,6 +31,9 @@
   `EOACT004` tag 11 arm now also carries the digest of the evaluation's
   observation (#1266 review, deferred item). This changes the record format;
   no WAL holding effect records existed before.
+  Recovery needs the package each recorded effect names, as installed by the
+  log. It copies the parent state once per recovered effect (follow-up
+  flyingrobots/echo#1280).
 
 - The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
   meter (flyingrobots/echo#1263): `EffectEvaluationFrameV1::tariff_charge`.

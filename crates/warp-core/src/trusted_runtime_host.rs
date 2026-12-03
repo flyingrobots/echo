@@ -5973,8 +5973,9 @@ fn validate_recovered_echo_operation_parent_states(
                     // parent by the function the writer's Tick calls, then
                     // settled with the Tick's other members below; a record
                     // that differs is refused. A stale refusal is re-derived
-                    // from the basis posture above; a changed package is a
-                    // host refusal the log attests.
+                    // from the basis posture above. A recorded
+                    // `PackageChanged` contradicts the log, which shows the
+                    // package installed before this Tick, so it is refused.
                     EchoOperationActionOutcomeV1::Effect(result) => {
                         let refused = match result.arm() {
                             crate::EchoOperationEffectArmV1::RefusedStale {
@@ -5992,9 +5993,18 @@ fn validate_recovered_echo_operation_parent_states(
                                 ))
                             }
                             crate::EchoOperationEffectArmV1::PackageChanged => {
-                                Some(crate::echo_operation::EffectTickResultV1::package_changed())
+                                return Err(
+                                    TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                        detail: "a recorded PackageChanged contradicts the installation log",
+                                    },
+                                );
                             }
-                            _ => None,
+                            crate::EchoOperationEffectArmV1::Committed { .. }
+                            | crate::EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
+                            | crate::EchoOperationEffectArmV1::EvaluationRefused(_)
+                            | crate::EchoOperationEffectArmV1::DerivationRefused(_)
+                            | crate::EchoOperationEffectArmV1::BudgetExceeded { .. }
+                            | crate::EchoOperationEffectArmV1::Violated(_) => None,
                         };
                         let mut frontier = crate::WorldlineFrontier::new(
                             correlation.head_key.worldline_id,
@@ -7695,7 +7705,8 @@ fn validate_recovered_action_attempts(
                 // refusal (C021 rule 7). The violation and its charge are
                 // re-derived at the parent by the writer's function; a
                 // stale refusal names the member's basis, which is not the
-                // parent's; a changed package is attested by the log.
+                // parent's. A recorded `PackageChanged` contradicts the
+                // log, which shows the package installed (Baker Street F-1).
                 crate::echo_operation::TerminalArmV1::Effect(recorded) => {
                     if invocation.kind
                         != crate::echo_operation::EchoOperationInvocationKind::EdictEffect
@@ -7728,7 +7739,17 @@ fn validate_recovered_action_attempts(
                         {
                             return Err(refuse("a stale effect's basis is the parent's"));
                         }
-                        _ => {}
+                        crate::EchoOperationEffectArmV1::RefusedStale { .. } => {}
+                        crate::EchoOperationEffectArmV1::PackageChanged
+                        | crate::EchoOperationEffectArmV1::Committed { .. }
+                        | crate::EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
+                        | crate::EchoOperationEffectArmV1::EvaluationRefused(_)
+                        | crate::EchoOperationEffectArmV1::DerivationRefused(_)
+                        | crate::EchoOperationEffectArmV1::BudgetExceeded { .. } => {
+                            return Err(refuse(
+                                "an abort record keeps no such effect arm, or one that contradicts the installation log",
+                            ));
+                        }
                     }
                     let mut result = (**recorded).clone();
                     result.coordinate = Some(coordinate);

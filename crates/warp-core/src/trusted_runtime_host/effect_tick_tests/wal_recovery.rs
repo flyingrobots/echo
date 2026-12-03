@@ -390,7 +390,7 @@ fn a_refusal_rewritten_to_package_changed_is_refused() {
     recovery
         .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
         .expect("the untouched record is accepted");
-    let mut forged = recovery.clone();
+    let mut forged = recovery;
     for (id, _, outcome) in &mut forged.echo_operation_action_outcomes {
         if *id == submission {
             let EchoOperationActionOutcomeV1::Effect(result) = outcome else {
@@ -428,7 +428,7 @@ fn an_abort_violator_rewritten_to_package_changed_is_refused() {
     recovery
         .validate_action_attempts_for_test(&host)
         .expect("the untouched abort record is accepted");
-    let mut forged = recovery.clone();
+    let mut forged = recovery;
     for attempt in &mut forged.action_attempts {
         for member in &mut attempt.record.members {
             if let crate::echo_operation::AttemptArmV1::Terminal {

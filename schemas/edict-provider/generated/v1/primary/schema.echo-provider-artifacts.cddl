@@ -1814,7 +1814,8 @@ echo-authored-effect-lowering-configuration = {
   footprintLaw: bstr .size (1..16777216),
   maxInputBytes: 0..65536,
   maxResultBytes: 0..65536,
-  maxAllocatedBytes: 0..16777216,
+  ; 256 MiB of cumulative logical allocation, ruled on flyingrobots/echo#1123.
+  maxAllocatedBytes: 0..268435456,
   budgetCeiling: {
     steps: 1..18446744073709551615,
     readBytes: uint,

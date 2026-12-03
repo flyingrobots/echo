@@ -270,7 +270,7 @@ fn source_session_ceilings_bind_computation_as_well_as_reads() {
 fn the_fixed_effect_ceilings_are_checked_before_a_frame_starts() {
     let (frontier, key) = fixture();
     for budget in [
-        EchoOperationBudgetV1::new(1_048_577, 1024, 0),
+        EchoOperationBudgetV1::new(536_870_913, 1024, 0),
         EchoOperationBudgetV1::new(10000, 67_108_865, 0),
         EchoOperationBudgetV1::new(10000, 1024, 16_777_217),
     ] {
@@ -284,7 +284,7 @@ fn the_fixed_effect_ceilings_are_checked_before_a_frame_starts() {
         EffectEvaluationFrame::new(
             session(&frontier, key),
             EvaluationLimits {
-                max_allocated_bytes: 16_777_217,
+                max_allocated_bytes: 268_435_457,
                 ..limits()
             }
         ),
@@ -294,9 +294,17 @@ fn the_fixed_effect_ceilings_are_checked_before_a_frame_starts() {
         &frontier,
         &[key.edge_type],
         0,
-        EchoOperationBudgetV1::new(1_048_576, 67_108_864, 16_777_216),
+        EchoOperationBudgetV1::new(536_870_912, 67_108_864, 16_777_216),
     );
-    let mut frame = EffectEvaluationFrame::new(exact, limits()).expect("exact ceilings");
+    // The authored-effect allocation ceiling (flyingrobots/echo#1123) is admitted exactly.
+    let mut frame = EffectEvaluationFrame::new(
+        exact,
+        EvaluationLimits {
+            max_allocated_bytes: 268_435_456,
+            ..limits()
+        },
+    )
+    .expect("exact ceilings");
     assert_eq!(
         frame
             .evaluate_pure(&package(), pin(), &input())

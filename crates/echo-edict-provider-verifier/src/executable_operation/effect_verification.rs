@@ -320,7 +320,11 @@ fn configuration<'a>(
         footprint_law: policy(value, "footprintLaw")?,
         max_input: number(value, "maxInputBytes", 65_536)?,
         max_result: number(value, "maxResultBytes", 65_536)?,
-        max_allocated: number(value, "maxAllocatedBytes", 16 * 1024 * 1024)?,
+        max_allocated: number(
+            value,
+            "maxAllocatedBytes",
+            crate::effect_package::MAX_ALLOCATED_BYTES,
+        )?,
         steps: number(budget, "steps", u64::MAX)?,
         read_bytes: number(budget, "readBytes", u64::MAX)?,
         write_bytes: number(budget, "writeBytes", u64::MAX)?,

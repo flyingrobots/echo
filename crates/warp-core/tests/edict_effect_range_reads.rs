@@ -341,10 +341,18 @@ fn allocation_declarations_above_the_fixed_ceiling_are_refused() {
             &allowed,
             0,
             EchoOperationBudgetV1::new(1, 64, 0),
-            16_777_217,
+            268_435_457,
         ),
         Err(warp_core::edict_effects::EffectReadSetupError::AllocationLimitTooLarge)
     ));
+    EffectRangeReadSession::with_allocation_limit(
+        &frontier,
+        &allowed,
+        0,
+        EchoOperationBudgetV1::new(1, 64, 0),
+        268_435_456,
+    )
+    .expect("the authored-effect allocation ceiling (echo#1123) is admitted");
     let mut zero = EffectRangeReadSession::with_allocation_limit(
         &frontier,
         &allowed,

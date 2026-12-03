@@ -33,6 +33,18 @@
 - The public compiler witness pins Amblicit `11dcb097`. Its predecessor
   control is `link` with adapter key templates, which the provider at
   `fe06a8ef` refuses at request validation.
+- An authored effect program may declare up to 256 MiB (268,435,456 bytes) of
+  cumulative logical allocation and run a frame of up to 2^29 steps, the
+  ceilings ruled on flyingrobots/echo#1123 (flyingrobots/echo#1275, part of
+  flyingrobots/echo#1013). The provider configuration schema
+  (`maxAllocatedBytes`), the lowerer, the verifier, runtime package
+  preparation, the range-read session and the effect frame all apply them,
+  as the named constants `EFFECT_ALLOCATION_CEILING_V1` and
+  `EFFECT_STEP_CEILING_V1`. They used to stop at 16 MiB and 1,048,576 steps.
+  One stored or read value stays capped at 16 MiB. Exhaustion is still a
+  deterministic budget refusal. The provider package is regenerated, and the
+  lowerer and verifier components are promoted together with the
+  `effect-bound-v1` pack (flyingrobots/echo#1277) in one round.
 - Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
   charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
   The runtime meter, the provider lowerer and the provider verifier all apply

@@ -509,7 +509,8 @@ pub fn expression(
     };
     let size = produced_size(
         expr,
-        operands,
+        helpers,
+        (operands, meter.last_produced()),
         |ty| typed_size(&value, ty),
         || logical_size(&value),
     );
@@ -700,8 +701,13 @@ fn evaluate_expression(
             } else {
                 left.checked_sub(right)
             }
-            .filter(|value| *value >= 0)
-            .ok_or(Error::InvalidArtifact)?;
+            .filter(|value| *value >= 0);
+            let Some(difference) = difference else {
+                // tariff/3: a failed arithmetic event touches its two
+                // operands and delivers nothing (F4 of #1268).
+                meter.tariff_event(unsigned_width(*max).saturating_mul(2));
+                return Err(Error::InvalidArtifact);
+            };
             meter.copy(&Value::Integer(difference))
         }
         Expr::ByteUtf8 { min, max, value } => {

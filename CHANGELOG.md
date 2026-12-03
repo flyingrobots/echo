@@ -39,7 +39,13 @@
     `StaticType`, which never affects structural equality), a field by its
     record field's type, an integer literal by its width, integer arithmetic
     by its width. A constructed record, list, variant or option is the sum
-    of its operands. Untyped values still count an integer as 8.
+    of its operands. A call's result is sized by its helper's declared
+    type, a fold's by its state type, an option's `unwrap` or `default` by
+    its item type, and a `match` by what its taken arm produced. Untyped
+    values still count an integer as 8.
+  - A failed `core.integer.add` or `subtract` charges `5 +` its two
+    operands at their width, as the oracle charges a failed arithmetic
+    event.
   - A `match` selection costs `5 +` its active payload's size (a variant's
     labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
     `5 + k + 1` for the `k` items evaluated before the short-circuit.
@@ -50,7 +56,11 @@
     independent branches and loops are charged as they run. Independent
     outgoing-edge and closure reads are performed the same way, through a
     graph access that records nothing; only a graph read that would end the
-    frame (a footprint-law or budget refusal) ends that walk.
+    frame (a footprint-law or budget refusal) ends that walk. The walk's
+    atom read refuses what the recording typed atom read refuses (a warp no
+    permitted portal reaches, a node, portal or atom type the footprint law
+    does not grant, a node outside the aperture or a schema violation) and
+    stops there.
     A read that fails inside a branch or loop also charges the loop's
     remaining rounds, the enclosing blocks' independent rest and the result.
   - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle

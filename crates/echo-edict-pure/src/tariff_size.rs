@@ -10,7 +10,8 @@
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
 use super::evaluate::{logical_size, unsigned_width};
-use super::model::{Expr, OptionOperation, RuntimeType};
+use super::model::{Expr, Helper, OptionOperation, RuntimeType};
+use std::collections::BTreeMap;
 
 /// The logical size of `value` read as `ty`.
 #[must_use]
@@ -65,12 +66,17 @@ pub fn scrutinee_size(value: &Value, ty: Option<&RuntimeType>) -> u64 {
 }
 
 /// The static type of `expr`'s result, where the program states it: a typed
-/// local, a field of a typed record, or a list element.
+/// local, a field of a typed record, a list element, a call's declared
+/// result (`helpers`), a fold's state, or an option's item where `unwrap` or
+/// `default` returns it (F3 of #1268).
 #[must_use]
-pub fn static_type(expr: &Expr) -> Option<&RuntimeType> {
+pub fn static_type<'e>(
+    expr: &'e Expr,
+    helpers: &'e BTreeMap<String, Helper>,
+) -> Option<&'e RuntimeType> {
     match expr {
         Expr::Local(_, ty) => ty.0.as_ref(),
-        Expr::Field(base, name) => match static_type(base)?.representation() {
+        Expr::Field(base, name) => match static_type(base, helpers)?.representation() {
             RuntimeType::Record(fields) => fields
                 .iter()
                 .find_map(|(field, ty)| (field == name).then_some(ty)),
@@ -80,30 +86,43 @@ pub fn static_type(expr: &Expr) -> Option<&RuntimeType> {
             RuntimeType::List { item, .. } => item.as_deref(),
             _ => None,
         },
+        Expr::Call(name, _) => helpers.get(name).map(|helper| &helper.ty),
+        Expr::Fold { state, .. } => Some(state),
+        Expr::Option {
+            operation: OptionOperation::Unwrap | OptionOperation::Default,
+            item,
+            ..
+        } => Some(item),
         _ => None,
     }
 }
 
 /// The size of the value `expr` produced, from its static type or literal
 /// width; `None` where neither is known. `typed` sizes the value as a type.
-pub fn static_size(expr: &Expr, typed: impl Fn(&RuntimeType) -> u64) -> Option<u64> {
+pub fn static_size(
+    expr: &Expr,
+    helpers: &BTreeMap<String, Helper>,
+    typed: impl Fn(&RuntimeType) -> u64,
+) -> Option<u64> {
     match expr {
         Expr::Constant(Value::Integer(_), Some(width)) => Some(*width),
         Expr::UnsignedAdd { max, .. }
         | Expr::UnsignedSubtract { max, .. }
         | Expr::Integer { max, .. } => Some(typed(&RuntimeType::Unsigned(*max))),
-        _ => static_type(expr).map(typed),
+        _ => static_type(expr, helpers).map(typed),
     }
 }
 
 /// The logical size of the value `expr` produced (Table 1): a constructed
 /// record, list, variant or present option is the sum of the sizes its
-/// operands produced (`operands`), a branch the size its taken arm produced;
-/// any other result is sized by its static type or literal width where
-/// known, else `untyped`.
+/// operands produced (`operands`), a branch the size its taken arm produced,
+/// a `match` the size its taken arm produced (`taken`, the last value
+/// produced before the match ended); any other result is sized by its
+/// static type or literal width where known, else `untyped`.
 pub fn produced_size(
     expr: &Expr,
-    operands: u64,
+    helpers: &BTreeMap<String, Helper>,
+    (operands, taken): (u64, u64),
     typed: impl Fn(&RuntimeType) -> u64,
     untyped: impl FnOnce() -> u64,
 ) -> u64 {
@@ -117,7 +136,8 @@ pub fn produced_size(
             operation: OptionOperation::Some,
             ..
         } => operands,
-        _ => static_size(expr, typed).unwrap_or_else(untyped),
+        Expr::Match(..) => taken,
+        _ => static_size(expr, helpers, typed).unwrap_or_else(untyped),
     }
 }
 

@@ -100,7 +100,8 @@ impl<'p> Evaluator<'p, '_> {
         };
         let size = produced_size(
             expr,
-            operands,
+            self.helpers,
+            (operands, self.meter.last_produced()),
             |ty| logical_size::typed(&value, ty),
             || logical_size::untyped(&value),
         );
@@ -231,6 +232,12 @@ impl<'p> Evaluator<'p, '_> {
                 } else {
                     left.checked_sub(right).filter(|value| *value >= 0)
                 };
+                if result.is_none() {
+                    // tariff/3: a failed arithmetic event touches its two
+                    // operands and delivers nothing (F4 of #1268).
+                    self.meter
+                        .tariff_event(crate::evaluate::unsigned_width(*max).saturating_mul(2));
+                }
                 result.map(Shared::Integer).ok_or(Error::InvalidArtifact)
             }
             Expr::ListLength { .. }
@@ -589,7 +596,7 @@ impl<'p> Evaluator<'p, '_> {
         let value = self.expression(scrutinee, locals, depth + 1)?;
         // tariff/3: one branch-selection event touching the scrutinee's
         // active payload (0 without one), not its tag.
-        let selection = static_type(scrutinee).map_or_else(
+        let selection = static_type(scrutinee, self.helpers).map_or_else(
             || logical_size::untyped(&value),
             |ty| logical_size::typed(&value, ty),
         );

@@ -136,7 +136,7 @@ pub(super) fn evaluate_match(
     let tag = text_field(&value, "case")?;
     // tariff/3: one branch-selection event touching the scrutinee's logical
     // value, its active case's payload (0 without one), not its tag.
-    meter.tariff_event(scrutinee_size(&value, static_type(scrutinee)));
+    meter.tariff_event(scrutinee_size(&value, static_type(scrutinee, helpers)));
     for arm in arms {
         meter.step(depth + 1)?;
         if arm.case != tag {

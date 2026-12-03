@@ -474,17 +474,19 @@ fn a_carried_let_ceiling_and_the_operand_ceilings_are_recorded() {
             &Value::Null,
             &Value::Null,
             &Value::Null,
-            &Value::Integer(32),
-            &Value::Integer(7)
-        ]
+            &Value::Array(vec![Value::Integer(32), Value::Null]),
+            &Value::Array(vec![Value::Integer(7), Value::Null])
+        ],
+        "each operand's [cap, witness]; its shape bounds it, so no fact is cited"
     );
     assert_eq!(
         body[3],
         Value::Array(vec![Value::Array(vec![
             Value::Integer(0),
-            Value::Integer(32)
+            Value::Integer(32),
+            Value::Null
         ])]),
-        "the let's value is node 0 and carries 32"
+        "the let's value is node 0 and carries 32, bounded by its shape"
     );
 }
 

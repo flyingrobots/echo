@@ -214,7 +214,7 @@ fn the_revised_replace_range_carries_a_typing_certificate() {
 
 /// C020 T6: the certificate grows with the Core artifact, not with type
 /// references times expanded type size. The bound is the Core's own size;
-/// measured at this commit, the certificate is 90,380 bytes against a Core
+/// measured at this commit, the certificate is 100,284 bytes against a Core
 /// artifact of 598,007.
 #[test]
 fn the_typing_certificate_is_linear_in_the_core_artifact() {
@@ -225,7 +225,8 @@ fn the_typing_certificate_is_linear_in_the_core_artifact() {
 }
 
 /// The certificate's records, gathered over every body: each node's
-/// `[type, proofs, ceiling]` and each body's carried `let` ceilings.
+/// `[type, proofs, ceiling]` and each body's carried `let` ceilings
+/// (`[node, cap]`, without their witness).
 struct Records {
     proofs: Vec<(i128, i128)>,
     nodes: Vec<Vec<V>>,
@@ -269,7 +270,13 @@ fn records(certificate: &V) -> Records {
         let V::Array(ceilings) = &body[3] else {
             panic!("ceilings")
         };
-        records.ceilings.extend(ceilings.iter().map(pair));
+        records.ceilings.extend(ceilings.iter().map(|ceiling| {
+            let V::Array(ceiling) = ceiling else {
+                panic!("ceiling")
+            };
+            assert_eq!(ceiling.len(), 3, "[node, cap, witness]");
+            pair(&V::Array(ceiling[..2].to_vec()))
+        }));
     }
     records
 }
@@ -299,8 +306,12 @@ fn the_certificate_records_path_facts_operand_ceilings_and_let_ceilings() {
         records
             .nodes
             .iter()
-            .any(|node| matches!(node[2], V::Integer(_))),
-        "an addition operand carries its ceiling"
+            .any(|node| matches!(&node[2], V::Array(ceiling) if ceiling.len() == 2)),
+        "an addition operand carries its ceiling as [cap, witness]"
+    );
+    assert!(
+        matches!(field(&certificate, "calls"), V::Array(_)),
+        "the certificate carries the call-site table"
     );
     // Each carried `let` ceiling names a node of its body's range.
     let nodes = i128::try_from(records.nodes.len()).expect("count");

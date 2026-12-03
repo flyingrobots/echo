@@ -112,7 +112,7 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # #432, which this provider's lowerer and verifier charge. Moved to the merge
   # of flyingrobots/amblicit#444, which adds #440, #441 and #442's 4 MiB
   # application-artifact read limit: the certificate-carrying lowerer
-  # (1,180,486 bytes) and verifier (1,234,483 bytes) exceed the former 1 MiB.
+  # (1,181,031 bytes) and verifier (1,235,028 bytes) exceed the former 1 MiB.
   readonly AMBLICIT_REVISION=bdf320bb5fa1aea75157877a31c0a5c43fcf3735
   # The predecessor provider: Echo's provider one generation behind this one,
   # main's at the merge of flyingrobots/echo#1248, before #1265 promoted the

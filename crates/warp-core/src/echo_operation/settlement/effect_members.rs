@@ -17,16 +17,23 @@ use super::*;
 /// A conflict's blockers as receipt entries: each plan position of a holder
 /// that took an entry. A holder that stayed pending (an effect deferred for
 /// capacity) has none and is left out.
-pub(super) fn entry_blockers(positions: &[u32], entry_of_position: &[Option<u32>]) -> Vec<u32> {
+pub(super) fn entry_blockers(
+    mut positions: Vec<u32>,
+    entry_of_position: &[Option<u32>],
+) -> Vec<u32> {
+    // Translated in place: the selection pass already owns the vector.
+    let mut kept = 0;
+    for index in 0..positions.len() {
+        let entry = usize::try_from(positions[index])
+            .ok()
+            .and_then(|position| entry_of_position.get(position).copied().flatten());
+        if let Some(entry) = entry {
+            positions[kept] = entry;
+            kept += 1;
+        }
+    }
+    positions.truncate(kept);
     positions
-        .iter()
-        .filter_map(|position| {
-            entry_of_position
-                .get(usize::try_from(*position).ok()?)
-                .copied()
-                .flatten()
-        })
-        .collect()
 }
 
 /// Settles one effect member. `None` keeps it pending with no receipt

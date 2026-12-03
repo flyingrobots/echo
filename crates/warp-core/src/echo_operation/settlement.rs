@@ -184,7 +184,7 @@ fn commit_scheduler_action_batch_to_state_v1(
             .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)?;
         let selected = match selected {
             selection::SelectionDecisionV1::FixedConflict(blockers) => {
-                let blockers = effect_members::entry_blockers(&blockers, &entry_of_position);
+                let blockers = effect_members::entry_blockers(blockers, &entry_of_position);
                 if blockers.is_empty() {
                     // Every holder stayed pending: so does this candidate.
                     entry_of_position.push(None);

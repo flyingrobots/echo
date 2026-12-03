@@ -295,7 +295,7 @@ pub use echo_operation::{
     EchoOperationCoverageEntryV1, EchoOperationEffectArmV1, EchoOperationEffectChargeV1,
     EchoOperationEffectDerivationKindV1, EchoOperationEffectDerivationRefusalV1,
     EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
-    EchoOperationEffectPreparationV1, EchoOperationEffectResultV1,
+    EchoOperationEffectHostPolicyV1, EchoOperationEffectPreparationV1, EchoOperationEffectResultV1,
     EchoOperationEvaluationBasisIdV1, EchoOperationEvaluationBasisV1,
     EchoOperationExecutionEvidenceV1, EchoOperationFootprintConflictV1,
     EchoOperationFootprintContractV1, EchoOperationInstallationErrorKindV1,

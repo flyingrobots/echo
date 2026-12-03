@@ -79,6 +79,9 @@ pub(crate) fn push_effect_arm(
             push_derivation(out, refusal);
         }
         Arm::BudgetExceeded { operations, limit } => {
+            if operations <= limit {
+                return Err(RecordError("an M1 patch exceeds the limit"));
+            }
             out.push(5);
             out.extend_from_slice(&operations.to_le_bytes());
             out.extend_from_slice(&limit.to_le_bytes());
@@ -154,10 +157,13 @@ pub(super) fn read_effect_body(
             }
             Arm::DerivationRefused(refusal)
         }
-        5 => Arm::BudgetExceeded {
-            operations: reader.u64()?,
-            limit: reader.u64()?,
-        },
+        5 => {
+            let (operations, limit) = (reader.u64()?, reader.u64()?);
+            if operations <= limit {
+                return Err(RecordError("an M1 patch exceeds the limit"));
+            }
+            Arm::BudgetExceeded { operations, limit }
+        }
         6 => Arm::PackageChanged,
         7 => {
             let refusal = read_derivation(reader)?;

@@ -15,7 +15,8 @@
 //! 2. a patch that cannot fit under the limit even alone is terminal
 //!    `BudgetExceeded` (M1);
 //! 3. a patch that fits alone but not in what earlier accepted work left is
-//!    `DeferredCapacity` (M2): pending, with its observation retained;
+//!    `DeferredCapacity` (M2): pending, with no evaluation retained (ruling
+//!    R15: its Tick commits, so it is refused stale when next considered);
 //! 4. otherwise it commits and takes its operations from the allowance.
 
 #![cfg_attr(

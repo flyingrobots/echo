@@ -330,3 +330,36 @@ fn the_outcome_reader_refuses_tag_130() {
         Err(RecordError("the outcome reader refuses a pending arm"))
     );
 }
+
+/// An M1 record whose patch does not exceed the limit contradicts M1: the
+/// writer refuses it and the reader refuses its bytes.
+#[test]
+fn a_budget_exceeded_record_within_the_limit_is_refused() {
+    let within = outcome(
+        EchoOperationEffectArmV1::BudgetExceeded {
+            operations: 128,
+            limit: 128,
+        },
+        commit(),
+    );
+    assert!(encode_outcome_record(SUBMISSION, INGRESS, &within, None).is_err());
+    let valid = outcome(
+        EchoOperationEffectArmV1::BudgetExceeded {
+            operations: 129,
+            limit: 128,
+        },
+        commit(),
+    );
+    let mut bytes = encode_outcome_record(SUBMISSION, INGRESS, &valid, None).expect("M1 writes");
+    let at = bytes
+        .windows(16)
+        .position(|window| {
+            window[..8] == 129_u64.to_le_bytes() && window[8..] == 128_u64.to_le_bytes()
+        })
+        .expect("the M1 fields");
+    bytes[at..at + 8].copy_from_slice(&0_u64.to_le_bytes());
+    assert!(
+        decode(&bytes).is_err(),
+        "operations 0 under limit 128 is refused"
+    );
+}

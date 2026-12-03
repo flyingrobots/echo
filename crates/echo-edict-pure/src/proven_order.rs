@@ -18,7 +18,7 @@ use super::values::{array, field, number, text_field};
 use super::EvaluationError as Error;
 
 /// Whether `left >= right` is established at this evaluation point.
-pub(crate) fn proven(
+pub fn proven(
     left: &Value,
     right: &Value,
     facts: &[&Value],
@@ -48,7 +48,7 @@ pub(crate) fn proven(
 /// cannot hold. Conjunctions contribute every conjunct. A lower bound gives
 /// nothing. Native Target, the checked lowerer and the verifier read the same
 /// six forms (#1010).
-pub(crate) fn upper_limit(
+pub fn upper_limit(
     term: &Value,
     facts: &[&Value],
     parser: &mut Parser<'_>,
@@ -121,7 +121,7 @@ fn limit_from(
 }
 
 /// The Core term `core.bytes.length<coordinate>(bytes)`, for slice end proofs.
-pub(crate) fn length_of(coordinate: &Value, bytes: &Value) -> Value {
+pub fn length_of(coordinate: &Value, bytes: &Value) -> Value {
     Value::Map(vec![
         (Value::Text("kind".into()), Value::Text("call".into())),
         (
@@ -192,7 +192,7 @@ fn constant(value: &Value) -> Option<u64> {
 }
 
 /// Strict proof for a byte lookup, including signed branch/lazy-path facts.
-pub(crate) fn strict_index(
+pub fn strict_index(
     coordinate: &Value,
     args: &[Value],
     minimum: u64,

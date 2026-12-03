@@ -43,6 +43,10 @@ crates:
     class: DET_CRITICAL
     owner_role: "Tooling Engineer"
     paths: ["crates/echo-edict-canonical/**"]
+  echo-edict-pure:
+    class: DET_CRITICAL
+    owner_role: "Tooling Engineer"
+    paths: ["crates/echo-edict-pure/**"]
   echo-edict-semantic-bound:
     class: DET_CRITICAL
     owner_role: "Tooling Engineer"

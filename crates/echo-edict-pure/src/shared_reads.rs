@@ -22,8 +22,8 @@
 mod expression;
 mod value;
 
-pub(crate) use expression::{Evaluator, Locals};
-pub(crate) use value::{conforms, from_canonical, to_canonical, Shared};
+pub use expression::{Evaluator, Locals};
+pub use value::{conforms, from_canonical, to_canonical, Shared};
 
 use super::{
     evaluate::Meter,
@@ -79,7 +79,7 @@ pub(super) fn run(
 impl Evaluator<'_, '_> {
     /// The intent boundary converts and validates a value at full size: two
     /// steps per cell and the value's bytes.
-    pub(crate) fn boundary(&mut self, size: Size) -> Result<(), Error> {
+    pub fn boundary(&mut self, size: Size) -> Result<(), Error> {
         self.build(Size {
             cells: size.cells.checked_mul(2).ok_or(Error::StepBudgetExceeded)?,
             bytes: size.bytes,
@@ -91,11 +91,7 @@ impl<'p> Evaluator<'p, '_> {
     /// Converts the intent's canonical input to a shared value, admitting
     /// the boundary charge for its full size before the conversion
     /// allocates. A malformed input is refused first, as `InvalidInput`.
-    pub(crate) fn input(
-        &mut self,
-        input: &Value,
-        ty: &'p RuntimeType,
-    ) -> Result<Shared<'p>, Error> {
+    pub fn input(&mut self, input: &Value, ty: &'p RuntimeType) -> Result<Shared<'p>, Error> {
         let invalid = |error| {
             if error == Error::InvalidArtifact {
                 Error::InvalidInput
@@ -124,7 +120,7 @@ fn admit(program: &Program) -> Result<(), Error> {
 
 /// Refuses any helper without a shared-read rule, used or not: an imported
 /// helper, or a body using an operation without one.
-pub(crate) fn admit_helpers(
+pub fn admit_helpers(
     helpers: &std::collections::BTreeMap<String, super::model::Helper>,
 ) -> Result<(), Error> {
     for helper in helpers.values() {
@@ -139,7 +135,7 @@ pub(crate) fn admit_helpers(
     Ok(())
 }
 
-pub(crate) fn admit_expression(expr: &Expr) -> Result<(), Error> {
+pub fn admit_expression(expr: &Expr) -> Result<(), Error> {
     match expr {
         Expr::Constant(Value::Bool(_) | Value::Integer(_) | Value::Bytes(_))
         | Expr::Local(_)
@@ -205,7 +201,7 @@ pub(crate) fn admit_expression(expr: &Expr) -> Result<(), Error> {
     }
 }
 
-pub(crate) fn admit_predicate(predicate: &Predicate) -> Result<(), Error> {
+pub fn admit_predicate(predicate: &Predicate) -> Result<(), Error> {
     match predicate {
         Predicate::Compare { left, right, .. } => {
             admit_expression(left)?;

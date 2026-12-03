@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 876,996 bytes with SHA-256
-`8ca51669a71a4cb016e35c2b1dad99d1a9af4ec6aca0b50a02e5a134db6cae71`.
+The checked component is 876,556 bytes with SHA-256
+`bb6965df1a053c47cd2747417cb9af57e3456e31d389bf805f0d352544c43468`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -60,12 +60,16 @@ The current component pair implements the bounded read's bound `U` by
 domain (flyingrobots/echo#1052, rulings C008 and C015) and links
 `echo-edict-semantic-bound`; the verifier's judgment also returns the bound it
 recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
-change to the component protocol. It was built from source commit
+change to the component protocol. The lowerer also links `echo-edict-pure`
+(flyingrobots/echo#1245). The lowerer was built from source commit
+`64075dfee0b9f0296bd22ac2782db55bcbaa5276` by the two G4 candidate jobs of
+[det-gates run 47072653546](https://github.com/flyingrobots/echo/actions/runs/47072653546),
+and the verifier, unchanged, from source commit
 `580f9d701a7bf726e0060b0bb3e711d27c3c22dc` (merge of main into the two-read branch, linking the widened shared bound) by the two G4 candidate jobs of
 [det-gates run 47048635311](https://github.com/flyingrobots/echo/actions/runs/47048635311);
 both candidates were byte-identical for each component: lowerer
-`8ca51669a71a4cb016e35c2b1dad99d1a9af4ec6aca0b50a02e5a134db6cae71`
-(876,996 bytes), verifier
+`bb6965df1a053c47cd2747417cb9af57e3456e31d389bf805f0d352544c43468`
+(876,556 bytes), verifier
 `f273ff75309bbf86a4a54cd1279efbf13d464762c0586b96726e833866031bfc`
 (913,516 bytes).
 

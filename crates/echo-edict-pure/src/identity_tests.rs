@@ -23,15 +23,17 @@ const SLOT_EDGE_ID: &str = "echo.dpo@2.slotEdgeId";
 const ATTACHMENT_VALUE_DIGEST: &str = "echo.dpo@2.attachmentValueDigest";
 
 const NODE_ZERO_EDGES: &str =
-    include_str!("../../tests/fixtures/content-address-v1/node-zero-edges.hex");
+    include_str!("../../warp-core/tests/fixtures/content-address-v1/node-zero-edges.hex");
 const NODE_ONE_EDGE: &str =
-    include_str!("../../tests/fixtures/content-address-v1/node-one-edge.hex");
+    include_str!("../../warp-core/tests/fixtures/content-address-v1/node-one-edge.hex");
 const NODE_TWO_EDGES: &str =
-    include_str!("../../tests/fixtures/content-address-v1/node-two-edges.hex");
-const CONTENT_EDGE: &str = include_str!("../../tests/fixtures/content-address-v1/content-edge.hex");
-const SLOT_EDGE: &str = include_str!("../../tests/fixtures/content-address-v1/slot-edge.hex");
+    include_str!("../../warp-core/tests/fixtures/content-address-v1/node-two-edges.hex");
+const CONTENT_EDGE: &str =
+    include_str!("../../warp-core/tests/fixtures/content-address-v1/content-edge.hex");
+const SLOT_EDGE: &str =
+    include_str!("../../warp-core/tests/fixtures/content-address-v1/slot-edge.hex");
 const ATTACHMENT_NEW: &str =
-    include_str!("../../tests/fixtures/content-address-v1/attachment-new.hex");
+    include_str!("../../warp-core/tests/fixtures/content-address-v1/attachment-new.hex");
 
 // The fixture README's inputs: 32 repetitions of the named byte.
 const WARP: [u8; 32] = [3; 32];

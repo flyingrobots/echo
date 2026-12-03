@@ -634,6 +634,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "echo-edict-canonical",
+ "echo-edict-pure",
  "echo-edict-semantic-bound",
  "hex",
  "sha2",
@@ -653,6 +654,15 @@ dependencies = [
  "sha2",
  "warp-core",
  "wit-bindgen 0.58.0",
+]
+
+[[package]]
+name = "echo-edict-pure"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "echo-edict-canonical",
+ "proptest",
 ]
 
 [[package]]
@@ -1854,6 +1864,7 @@ dependencies = [
  "echo-cas",
  "echo-dry-tests",
  "echo-edict-canonical",
+ "echo-edict-pure",
  "echo-edict-semantic-bound",
  "echo-registry-api",
  "echo-runtime-schema",

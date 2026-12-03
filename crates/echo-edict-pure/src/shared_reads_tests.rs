@@ -26,13 +26,18 @@ use echo_edict_canonical::{
     decode_canonical_cbor_v1, encode_canonical_cbor_v1, CanonicalValueV1 as Value,
 };
 
-const READS: &str = include_str!("../../tests/fixtures/edict-core-cost-v2/reads.core.cbor.hex");
-const FILL: &str = include_str!("../../tests/fixtures/edict-core-cost-v2/fill.core.cbor.hex");
-const NESTED: &str = include_str!("../../tests/fixtures/edict-core-cost-v2/nested.core.cbor.hex");
-const MATCHES: &str = include_str!("../../tests/fixtures/edict-core-cost-v2/matches.core.cbor.hex");
+const READS: &str =
+    include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/reads.core.cbor.hex");
+const FILL: &str =
+    include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/fill.core.cbor.hex");
+const NESTED: &str =
+    include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/nested.core.cbor.hex");
+const MATCHES: &str =
+    include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/matches.core.cbor.hex");
 const INTEGERS: &str =
-    include_str!("../../tests/fixtures/edict-core-cost-v2/integers.core.cbor.hex");
-const BYTES: &str = include_str!("../../tests/fixtures/edict-core-cost-v2/bytes.core.cbor.hex");
+    include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/integers.core.cbor.hex");
+const BYTES: &str =
+    include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/bytes.core.cbor.hex");
 const SHARED: &str = "core.cost.shared-reads/v1";
 
 fn core(hex: &str) -> Value {

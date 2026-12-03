@@ -107,6 +107,19 @@ impl<'p> Run<'p, '_, '_, '_> {
         .expression(expr, &mut self.locals, 0)
     }
 
+    /// A terminal reason's payload: metered, but no tariff/3 event, as in
+    /// the copying schedule (`reason_payload`, R3-F7 of #1268).
+    fn reason_payload(
+        &mut self,
+        program: &'p Program,
+        payload: &'p Expr,
+    ) -> Result<Shared<'p>, Error> {
+        let tariff = *self.meter;
+        let value = self.value(program, payload)?;
+        self.meter.adopt_tariff(&tariff);
+        Ok(value)
+    }
+
     fn holds(&mut self, program: &'p Program, condition: &'p Predicate) -> Result<bool, Error> {
         Evaluator {
             helpers: &program.helpers,
@@ -380,7 +393,7 @@ fn run_instruction<'p>(
                         // Only the selected arm's payload is evaluated.
                         let reason = arms.get(&failure).ok_or(Error::InvalidArtifact)?;
                         // The encoding copy is admitted before it is materialized.
-                        let payload = run.value(program, &reason.payload)?;
+                        let payload = run.reason_payload(program, &reason.payload)?;
                         payload.charge_canonical(run.meter, 0)?;
                         return Err(program.obstruct_charged(&reason.name, &payload.to_value())?);
                     }
@@ -394,7 +407,7 @@ fn run_instruction<'p>(
                 run.meter.tariff_event(1);
                 if !held {
                     // The encoding copy is admitted before it is materialized.
-                    let payload = run.value(program, &reason.payload)?;
+                    let payload = run.reason_payload(program, &reason.payload)?;
                     payload.charge_canonical(run.meter, 0)?;
                     return Err(program.obstruct_charged(&reason.name, &payload.to_value())?);
                 }

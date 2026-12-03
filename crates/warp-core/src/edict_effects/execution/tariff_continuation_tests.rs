@@ -433,3 +433,20 @@ fn a_false_guard_in_a_branch_stops_only_that_branch() {
     ];
     assert_eq!(continuation_charge(&rest, BTreeMap::new()), 75);
 }
+
+#[test]
+fn a_terminal_reasons_payload_is_no_tariff_event() {
+    // R3-F7 of #1268, ruled on the oracle: a failed guard is one guard event
+    // (5 + 1) and a failed call its own events; the reason the run ends
+    // with is no event (`package/translate.rs` admits only an empty
+    // payload and charges nothing for it). An empty payload record: 0.
+    let mut meter = meter();
+    let payload = super::reason_payload(
+        &Expr::constant(Value::Map(Vec::new())),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut meter,
+    );
+    assert!(payload.is_ok());
+    assert_eq!(meter.tariff_charge(), Some(0));
+}

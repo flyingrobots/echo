@@ -394,12 +394,11 @@ impl Program {
                         Err(Error::UnmappedFailure(failure)) => {
                             // Only the selected arm's payload is evaluated.
                             let reason = arms.get(&failure).ok_or(Error::InvalidArtifact)?;
-                            let payload = expression(
+                            let payload = reason_payload(
                                 &reason.payload,
                                 &run.locals,
                                 &self.helpers,
                                 run.meter,
-                                0,
                             )?;
                             return Err(self.obstruct(&reason.name, payload, run.meter)?);
                         }
@@ -414,7 +413,7 @@ impl Program {
                     run.meter.tariff_event(1);
                     if !held {
                         let payload =
-                            expression(&reason.payload, &run.locals, &self.helpers, run.meter, 0)?;
+                            reason_payload(&reason.payload, &run.locals, &self.helpers, run.meter)?;
                         return Err(self.obstruct(&reason.name, payload, run.meter)?);
                     }
                 }
@@ -914,6 +913,21 @@ impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
             Err(_) => GraphPeek::Unknown,
         }
     }
+}
+
+/// A terminal reason's payload. It is evaluated and metered, but it is no
+/// `ambyte-tariff/3` event: the oracle charges a failed guard or call and
+/// no event for the reason it ends with (R3-F7 of #1268).
+fn reason_payload(
+    payload: &Expr,
+    locals: &BTreeMap<&str, Value>,
+    helpers: &BTreeMap<String, Helper>,
+    meter: &mut Meter,
+) -> Result<Value, Error> {
+    let tariff = *meter;
+    let value = expression(payload, locals, helpers, meter, 0)?;
+    meter.adopt_tariff(&tariff);
+    Ok(value)
 }
 
 fn address_value(value: &Value) -> Result<(NodeKey, TypeId), Error> {

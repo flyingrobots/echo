@@ -8,7 +8,7 @@
 //! way every instruction of the Target tables appears exactly once, at the
 //! position of a Core node of the same kind, and control ids are nonempty,
 //! unique and distinct from instruction ids.
-use crate::edict_pure::{
+use crate::{
     model::{MAX_DEPTH, MAX_PROGRAM_NODES},
     values::{array, exact_fields, field, require_text, text_field},
     EvaluationError as Error,
@@ -17,11 +17,11 @@ use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The structured Target IR contract.
-pub(super) const STRUCTURED_TARGET_IR: &str = "echo.span-ir/v3";
+pub const STRUCTURED_TARGET_IR: &str = "echo.span-ir/v3";
 
 /// Each Core instruction node paired with its Target instruction, in
 /// pre-order: a loop's or branch's nodes follow the control node itself.
-pub(super) fn instructions<'a>(
+pub fn instructions<'a>(
     intent: &'a Value,
     target: &'a Value,
 ) -> Result<Vec<(&'a Value, &'a Value)>, Error> {

@@ -7,6 +7,12 @@
 
 ### Added
 
+- Ruling C021 states how one Action batch mixes `FixedOperation` and
+  effect candidates (C017 condition 3): one ingress-ordered reservation set in
+  C019 keys, terminal conflict for fixed operations and D3 deferral for
+  effects, fixed operations first for patch capacity, and a whole-batch abort
+  with a specified fault witness. Documentation only
+  (flyingrobots/echo#1225).
 - Ruling C019 specifies declared-key selection for effect programs (O12, G4;
   C017 condition 2), and `warp-core` implements it in `edict_effects::keys`:
   `EffectKeyDeclaration` selects slot-path prefix keys from the invocation

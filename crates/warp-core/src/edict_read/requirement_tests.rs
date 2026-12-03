@@ -15,15 +15,22 @@ use echo_edict_canonical::CanonicalValueV1 as Value;
 /// `M = E = 1,048,576`, the retained package's `jedit.text@1.FactBytes`.
 const M: u64 = 1_048_576;
 
-fn input_fields(program: &mut super::Program) -> &mut Vec<(String, RuntimeType)> {
+/// Applies `change` to the retained input record's fields, under any
+/// nominal wrappers.
+fn with_input_fields(
+    program: &mut super::Program,
+    change: impl FnOnce(&mut Vec<(String, RuntimeType)>),
+) {
     let mut ty = &mut program.input_type;
     while let RuntimeType::Nominal(_, inner) = ty {
-        ty = inner;
+        ty = std::sync::Arc::make_mut(inner);
     }
     let RuntimeType::Record(fields) = ty else {
         panic!("the retained input is a record")
     };
-    fields
+    let mut changed = fields.to_vec();
+    change(&mut changed);
+    *fields = changed.into();
 }
 
 #[test]
@@ -60,7 +67,9 @@ fn a_different_read_maximum_keeps_the_shape() {
 /// The reviewer's variant: one unused one-character bounded-bytes field.
 fn with_extra_field() -> super::Program {
     let mut program = program();
-    input_fields(&mut program).push(("z".to_owned(), RuntimeType::Bytes { min: 0, max: 1 }));
+    with_input_fields(&mut program, |fields| {
+        fields.push(("z".to_owned(), RuntimeType::Bytes { min: 0, max: 1 }));
+    });
     program
 }
 
@@ -74,11 +83,13 @@ fn an_extra_input_field_leaves_the_shape() {
 #[test]
 fn a_renamed_input_field_leaves_the_shape() {
     let mut program = program();
-    for field in input_fields(&mut program).iter_mut() {
-        if field.0 == "expected" {
-            field.0 = "expect".to_owned();
+    with_input_fields(&mut program, |fields| {
+        for field in fields.iter_mut() {
+            if field.0 == "expected" {
+                field.0 = "expect".to_owned();
+            }
         }
-    }
+    });
     let Some(Instruction::Require {
         predicate: Predicate::Compare { right, .. },
         ..
@@ -329,12 +340,12 @@ mod straight_line {
         let super::super::RuntimeType::Record(fields) = program.input_type.clone() else {
             panic!("record")
         };
-        let mut fields = fields;
+        let mut fields = fields.to_vec();
         fields.push((
             "z".to_owned(),
             super::super::RuntimeType::Bytes { min: 0, max: 1 },
         ));
-        program.input_type = super::super::RuntimeType::Record(fields);
+        program.input_type = super::super::RuntimeType::Record(fields.into());
         assert_eq!(straight_line_shape(&program), None);
         let _ = input;
     }

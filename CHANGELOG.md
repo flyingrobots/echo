@@ -7,6 +7,14 @@
 
 ### Added
 
+- Ruling C019 specifies declared-key selection for effect programs (O12, G4;
+  C017 condition 2), and `warp-core` implements it in `edict_effects::keys`:
+  `EffectKeyDeclaration` selects slot-path prefix keys from the invocation
+  input alone, `DeclaredEffectKeys::check_coverage` refuses a derived read or
+  write outside the keys, and `interferes_with` decides key overlap. The
+  consumer crate witnesses the `link` keys against its derived footprint; a
+  property test checks that disjoint keys imply independent footprints. No
+  caller is on the Tick path yet (flyingrobots/echo#1224).
 - Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
   and an effect Action is now refused at admission as
   `EffectProfileMetadataMissing` instead of `ExecutionUnavailable`, so a missing

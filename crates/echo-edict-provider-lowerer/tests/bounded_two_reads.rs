@@ -5,7 +5,7 @@
 
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
-    encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value,
+    CanonicalValueV1 as Value,
 };
 use echo_edict_provider_lowerer::{
     lower, Artifact, BoundArtifact, Digest, DigestAlgorithm, LoweringOutputKind,

@@ -75,6 +75,16 @@ impl EffectTickResultV1 {
         )
     }
 
+    /// The refusal of an effect whose installed package changed or left
+    /// since admission.
+    pub(crate) const fn package_changed() -> Self {
+        Self::Refused {
+            arm: EchoOperationEffectArmV1::PackageChanged,
+            units: 0,
+            output: Vec::new(),
+        }
+    }
+
     /// The refusal of an effect whose claimed basis is not the deciding
     /// parent.
     pub(crate) const fn stale(evaluation_basis_id: Hash) -> Self {
@@ -159,11 +169,7 @@ pub(crate) fn evaluate_tick_effect_v1(
 ) -> Result<EffectTickResultV1, super::EchoOperationCommitErrorV1> {
     use crate::edict_effects::{EffectEvaluationFrame, EffectRangeReadSession};
     use EchoOperationEffectEvaluationStageV1 as Stage;
-    let changed = EffectTickResultV1::Refused {
-        arm: EchoOperationEffectArmV1::PackageChanged,
-        units: 0,
-        output: Vec::new(),
-    };
+    let changed = EffectTickResultV1::package_changed();
     let host_fault = || super::EchoOperationCommitErrorV1::EffectHostAllocationFailed {
         invocation_id: admitted.invocation_id.as_hash(),
     };

@@ -4924,25 +4924,16 @@ pub(crate) fn run_tick_effect_pass_v1(
         .into_iter()
         .zip(results)
         .filter_map(|(effect, result)| {
-            let tariff = effect
-                .admitted
-                .invocation
-                .effect_budget
-                .as_ref()
-                .map_or_else(String::new, |budget| budget.tariff().to_owned());
             Some(SchedulerEchoOperationCandidateV1 {
                 submission_id: effect.submission_id,
                 ingress_id: effect.ingress_id,
                 scope: effect.scope,
                 rule_id: effect.admitted.installed_operation_id().as_hash(),
-                preparation: EchoOperationPreparationV1::Effect(Box::new(
-                    EchoOperationEffectPreparationV1 {
-                        keys: effect.keys.unwrap_or_default(),
-                        invocation_id: effect.admitted.invocation_id.as_hash(),
-                        tariff,
-                        result: result?,
-                    },
-                )),
+                preparation: EchoOperationPreparationV1::Effect(Box::new(effect_preparation_v1(
+                    effect.admitted,
+                    effect.keys.unwrap_or_default(),
+                    result?,
+                ))),
             })
         })
         .collect())
@@ -6102,6 +6093,85 @@ pub(crate) fn rederive_bounded_read_v1(
         &authority,
         false,
     ))
+}
+
+/// The member settlement receives for an effect: its keys, identity, the
+/// tariff its semantic budget names, and what its effect pass produced.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn effect_preparation_v1(
+    admitted: &AdmittedEchoOperationInvocation,
+    keys: crate::edict_effects::DeclaredEffectKeys,
+    result: EffectTickResultV1,
+) -> EchoOperationEffectPreparationV1 {
+    EchoOperationEffectPreparationV1 {
+        keys,
+        invocation_id: admitted.invocation_id.as_hash(),
+        tariff: admitted
+            .invocation
+            .effect_budget
+            .as_ref()
+            .map_or_else(String::new, |budget| budget.tariff().to_owned()),
+        result,
+    }
+}
+
+/// Re-derives a recorded effect Action's outcome at its deciding parent
+/// (ruling C016 N4 rule 1; flyingrobots/echo#1227). The effect is admitted
+/// again from its retained invocation, its keys are selected again from the
+/// installed profile, and it is evaluated and derived on `frontier` at
+/// `deciding_basis` by the function the writer's Tick calls; recovery then
+/// settles it with the Tick's other members as the writer did and compares
+/// the outcome. A recorded stale or changed-package refusal is re-derived
+/// with `refused` in place of evaluation. The admission
+/// policy is not retained with an effect's outcome; evaluation depends on it
+/// only through the delegated budget, which the invocation carries, so the
+/// policy is rebuilt with that budget as its maximum. `None` when the
+/// invocation cannot be admitted again, its keys cannot be selected, or the
+/// host failed while re-deriving (which never decides an Action).
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn rederive_effect_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    deciding_basis: EchoOperationEvaluationBasisV1,
+    frontier: &crate::WorldlineFrontier,
+    policy_id: u32,
+    refused: Option<EffectTickResultV1>,
+) -> Option<EchoOperationEffectPreparationV1> {
+    let invocation =
+        EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes).ok()?;
+    if invocation.kind != EchoOperationInvocationKind::EdictEffect {
+        return None;
+    }
+    let policy = EchoOperationInvocationAdmissionPolicy::new(
+        installed.authority_profile_identity,
+        invocation.authority_grant_identity,
+        invocation.delegated_budget,
+    );
+    let EchoOperationActionAdmissionV1::Admitted(admitted) = admit_action_invocation_v1(
+        Some(installed),
+        policy,
+        canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+        None,
+    )
+    .ok()?
+    else {
+        return None;
+    };
+    let keys = tick_effect_keys_v1(Some(installed), &admitted)?;
+    if let Some(refused) = refused {
+        return Some(effect_preparation_v1(&admitted, keys, refused));
+    }
+    let result = effect_tick::evaluate_tick_effect_v1(
+        frontier,
+        Some(installed),
+        &admitted,
+        &keys,
+        deciding_basis,
+        policy_id,
+    )
+    .ok()?;
+    Some(effect_preparation_v1(&admitted, keys, result))
 }
 
 /// A recorded bounded read admitted again from its retained invocation under
@@ -9354,6 +9424,12 @@ pub(crate) fn effect_input_basis(input: &[u8]) -> EchoOperationApplicationBasisV
         domain_hash(b"echo:operation-edict-effect-basis:v1\0", input),
     )
 }
+/// The digest a committed effect's arm retains for its observation, the
+/// completed evaluation's output bytes (flyingrobots/echo#1227).
+pub(crate) fn effect_observation_digest_v1(output: &[u8]) -> Hash {
+    domain_hash(b"echo:effect-observation:v1\0", output)
+}
+
 fn domain_hash(domain: &[u8], bytes: &[u8]) -> Hash {
     let mut hasher = Hasher::new();
     hasher.update(domain);

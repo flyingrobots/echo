@@ -69,6 +69,7 @@ fn every_arm() -> [EchoOperationEffectArmV1; 8] {
         EchoOperationEffectArmV1::Committed {
             patch_digest: [0xd1; 32],
             footprint_digest: [0xd2; 32],
+            observation_digest: [0xd3; 32],
         },
         EchoOperationEffectArmV1::RefusedOutsideKeys {
             detail: "slot outside the keys".to_owned(),
@@ -195,6 +196,7 @@ fn a_budget_exceeded_vector_matches_the_stated_layout() {
 fn a_committed_effect_under_an_attempt_coordinate_is_refused() {
     let mut fields = [0xd1; 32].to_vec();
     fields.extend_from_slice(&[0xd2; 32]);
+    fields.extend_from_slice(&[0xd3; 32]);
     assert!(
         decode(&outer(&tag_11(1, &fields), commit())).is_ok(),
         "control"

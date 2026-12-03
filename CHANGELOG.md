@@ -23,6 +23,15 @@
 
 ### Added
 
+- A host with a runtime WAL now admits and records authored-effect Actions
+  (flyingrobots/echo#1227). The WAL refusal of #1267 is lifted. A fresh host
+  reopening the WAL re-derives each recorded effect outcome at its parent, and
+  refuses a record whose arm, digests, observation or charge differ. It
+  recovers the committed state without applying it twice. A committed effect's
+  `EOACT004` tag 11 arm now also carries the digest of the evaluation's
+  observation (#1266 review, deferred item). This changes the record format;
+  no WAL holding effect records existed before.
+
 - The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
   meter (flyingrobots/echo#1263): `EffectEvaluationFrameV1::tariff_charge`.
   Each authored source event costs `5 + t` for the `t` logical bytes it touches

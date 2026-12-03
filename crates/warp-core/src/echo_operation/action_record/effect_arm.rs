@@ -57,10 +57,12 @@ pub(crate) fn push_effect_arm(
         Arm::Committed {
             patch_digest,
             footprint_digest,
+            observation_digest,
         } => {
             out.push(1);
             out.extend_from_slice(patch_digest);
             out.extend_from_slice(footprint_digest);
+            out.extend_from_slice(observation_digest);
         }
         Arm::RefusedOutsideKeys { detail } => {
             out.push(2);
@@ -141,6 +143,7 @@ pub(super) fn read_effect_body(
         1 => Arm::Committed {
             patch_digest: reader.h32()?,
             footprint_digest: reader.h32()?,
+            observation_digest: reader.h32()?,
         },
         2 => Arm::RefusedOutsideKeys {
             detail: reader.bounded_string_u64()?,

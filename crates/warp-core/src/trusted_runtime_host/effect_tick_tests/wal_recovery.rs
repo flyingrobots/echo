@@ -109,7 +109,9 @@ fn an_accepted_effect_commits_once_after_a_restart() {
     };
 
     let (mut fresh, _) = reopen(&dir);
-    assert!(fresh.echo_operation_action_outcome_v1(&submission).is_none());
+    assert!(fresh
+        .echo_operation_action_outcome_v1(&submission)
+        .is_none());
     fresh.tick_once().expect("the Tick runs");
     let outcome = effect_outcome(&fresh, &submission);
     assert_eq!(outcome.arm(), reference.arm());
@@ -130,8 +132,7 @@ fn an_accepted_effect_commits_once_after_a_restart() {
 fn a_refused_stale_effect_recovers_terminal() {
     let dir = wal_dir("stale");
     let (first, second, head) = {
-        let (mut host, head, installed) =
-            host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+        let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
         let one = invocation_with_steps(&host, head, &installed, 16_384);
         let two = invocation_with_steps(&host, head, &installed, 16_383);
         let mut ids = Vec::new();
@@ -160,4 +161,119 @@ fn a_refused_stale_effect_recovers_terminal() {
     assert_eq!(effect_outcome(&fresh, &first.0), first.1);
     assert_eq!(effect_outcome(&fresh, &second.0), second.1);
     assert_eq!(link_count(&fresh, head), 1);
+}
+
+/// A committed effect's arm retains its observation's digest: the
+/// completed evaluation's output, as the oracle evaluates it (#1266 review,
+/// deferred item). Recovery re-derives the observation and compares it.
+#[test]
+fn a_committed_effect_retains_its_observation() {
+    let (mut host, head, installed) = host();
+    let bytes = invocation(&host, head, &installed);
+    let output = oracle_output(&host, head, &installed);
+    let submission = submit(&mut host, head, bytes);
+    host.tick_once().expect("the Tick runs");
+    let EchoOperationEffectArmV1::Committed {
+        observation_digest, ..
+    } = *effect_outcome(&host, &submission).arm()
+    else {
+        panic!("the effect commits");
+    };
+    assert_eq!(
+        observation_digest,
+        crate::echo_operation::effect_observation_digest_v1(&output)
+    );
+}
+
+/// A violated effect aborts its unit and is recorded in an attempt record;
+/// the fresh host recovers the violation terminal, and nothing committed.
+#[test]
+fn a_violated_effect_recovers_in_a_fresh_host() {
+    let dir = wal_dir("violated");
+    let (outcome, before, submission, head) = {
+        let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+        let bytes = invocation(&host, head, &installed);
+        let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+        inject_footprint_mismatch_for_test(invocation_id);
+        let before = host
+            .echo_operation_evaluation_basis_v1(head, application_basis())
+            .expect("basis");
+        let envelope =
+            echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes)
+                .unwrap();
+        let submission = host
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("durably submitted")
+            .submission_id;
+        host.tick_once().expect("the Tick runs");
+        let outcome = effect_outcome(&host, &submission);
+        assert!(matches!(
+            outcome.arm(),
+            EchoOperationEffectArmV1::Violated(_)
+        ));
+        (outcome, before, submission, head)
+    };
+    let (fresh, _) = reopen(&dir);
+    assert_eq!(effect_outcome(&fresh, &submission), outcome);
+    assert_eq!(
+        fresh
+            .echo_operation_evaluation_basis_v1(head, application_basis())
+            .expect("basis"),
+        before,
+        "nothing committed"
+    );
+    assert_eq!(link_count(&fresh, head), 0);
+}
+
+/// Recovery does not trust a recorded effect outcome (C014 to C016): a
+/// committed record whose charge, observation or patch digest differs from
+/// its re-derivation at the parent is refused, and the untouched record is
+/// accepted.
+#[test]
+fn a_corrupted_effect_record_is_refused_by_recovery() {
+    let dir = wal_dir("corrupted");
+    let (mut host, _, submission) = accepted(&dir);
+    host.tick_once().expect("the Tick runs");
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    recovery
+        .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
+        .expect("the untouched record is accepted");
+    let corruptions: [fn(&mut crate::EchoOperationEffectResultV1); 3] = [
+        |result| result.charge.units += 1,
+        |result| {
+            if let EchoOperationEffectArmV1::Committed {
+                observation_digest, ..
+            } = &mut result.arm
+            {
+                observation_digest[0] ^= 1;
+            }
+        },
+        |result| {
+            if let EchoOperationEffectArmV1::Committed { patch_digest, .. } = &mut result.arm {
+                patch_digest[0] ^= 1;
+            }
+        },
+    ];
+    for corrupt in corruptions {
+        let mut forged = recovery.clone();
+        for (id, _, outcome) in &mut forged.echo_operation_action_outcomes {
+            if *id == submission {
+                let EchoOperationActionOutcomeV1::Effect(result) = outcome else {
+                    panic!("an effect outcome");
+                };
+                corrupt(result);
+            }
+        }
+        assert!(
+            forged
+                .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
+                .is_err(),
+            "a corrupted effect record is refused"
+        );
+    }
 }

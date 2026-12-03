@@ -238,6 +238,11 @@ pub enum EchoOperationEffectArmV1 {
         patch_digest: Hash,
         /// The digest of its derived footprint.
         footprint_digest: Hash,
+        /// The digest of the completed evaluation's observation (its output
+        /// bytes), retained internally so recovery can compare the
+        /// re-derived observation (flyingrobots/echo#1227). It is not
+        /// returned to the submitter.
+        observation_digest: Hash,
     },
     /// The derived footprint left the selected keys (ruling C019 rule 4).
     RefusedOutsideKeys {

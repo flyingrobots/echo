@@ -82,7 +82,7 @@ pub(super) fn settle_effect(
                 patch,
                 footprint,
                 units,
-                ..
+                output,
             },
         ) => {
             let settled = allowance.settle(
@@ -97,6 +97,7 @@ pub(super) fn settle_effect(
                     EchoOperationEffectArmV1::Committed {
                         patch_digest: patch.digest(),
                         footprint_digest: footprint_digest(&footprint),
+                        observation_digest: super::super::effect_observation_digest_v1(&output),
                     },
                     units,
                     Some(patch),

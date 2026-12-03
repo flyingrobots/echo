@@ -2457,19 +2457,6 @@ impl TrustedRuntimeHost {
                     continue;
                 }
             };
-            // Recovery cannot yet replay an effect's evaluation and
-            // derivation (flyingrobots/echo#1227): a host with a WAL refuses
-            // an effect Action at admission rather than write records it
-            // could not recover (#1258).
-            if self.runtime_wal.is_some() && admitted.is_edict_effect() {
-                self.echo_operation_action_admission_obstructions.insert(
-                    submission.submission_id,
-                    crate::echo_operation::EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
-                );
-                self.pending_echo_operation_actions
-                    .remove(&submission.submission_id);
-                continue;
-            }
             // The grant a bounded read was admitted under is durable before
             // its admission is (C009 "Recovery"; C016 V8).
             if let (Some(runtime_wal), Some(grant)) =
@@ -5662,6 +5649,7 @@ fn validate_recovered_echo_operation_parent_states(
     let mut reconstructed_preparations = BTreeMap::new();
     let mut reconstructed_evaluations = BTreeMap::new();
     let mut bounded_read_rule_ids = BTreeMap::new();
+    let mut effect_rule_ids = BTreeMap::new();
     let mut action_scopes = BTreeMap::new();
     let mut action_tick_members = BTreeMap::<
         (
@@ -5922,6 +5910,10 @@ fn validate_recovered_echo_operation_parent_states(
                     outcome,
                     EchoOperationActionOutcomeV1::BoundedRead(result)
                         if matches!(result.arm(), crate::EchoOperationBoundedReadArmV1::RefusedStale { .. })
+                ) || matches!(
+                    outcome,
+                    EchoOperationActionOutcomeV1::Effect(result)
+                        if matches!(result.arm(), crate::EchoOperationEffectArmV1::RefusedStale { .. })
                 );
                 // An Action decided after its origin tick commits only under
                 // dependency-scoped validity (#837). Recovery recomputes that
@@ -5977,10 +5969,58 @@ fn validate_recovered_echo_operation_parent_states(
                         detail: "Action outcome scheduler transition has no retained patch",
                     })?;
                 let reconstructed = match outcome {
-                    EchoOperationActionOutcomeV1::Effect(_) => {
-                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                            detail: "an effect outcome is never written to the WAL until #1227",
-                        })
+                    // flyingrobots/echo#1227: re-derived at the commit's
+                    // parent by the function the writer's Tick calls, then
+                    // settled with the Tick's other members below; a record
+                    // that differs is refused. A stale refusal is re-derived
+                    // from the basis posture above; a changed package is a
+                    // host refusal the log attests.
+                    EchoOperationActionOutcomeV1::Effect(result) => {
+                        let refused = match result.arm() {
+                            crate::EchoOperationEffectArmV1::RefusedStale {
+                                evaluation_basis_id,
+                            } => {
+                                if *evaluation_basis_id != basis.identity().as_hash() {
+                                    return Err(
+                                        TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                            detail: "stale effect names another basis",
+                                        },
+                                    );
+                                }
+                                Some(crate::echo_operation::EffectTickResultV1::stale(
+                                    *evaluation_basis_id,
+                                ))
+                            }
+                            crate::EchoOperationEffectArmV1::PackageChanged => {
+                                Some(crate::echo_operation::EffectTickResultV1::package_changed())
+                            }
+                            _ => None,
+                        };
+                        let mut frontier = crate::WorldlineFrontier::new(
+                            correlation.head_key.worldline_id,
+                            parent_state.clone(),
+                        );
+                        frontier.frontier_tick = tick_before;
+                        let preparation = crate::echo_operation::rederive_effect_v1(
+                            installed,
+                            invocation_bytes,
+                            basis,
+                            &frontier,
+                            policy_id,
+                            refused,
+                        )
+                        .ok_or(
+                            TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "effect cannot be re-derived at its parent",
+                            },
+                        )?;
+                        effect_rule_ids
+                            .insert(*submission_id, installed.installed_operation_id().as_hash());
+                        reconstructed_evaluations.insert(
+                            *submission_id,
+                            EchoOperationPreparationV1::Effect(Box::new(preparation)),
+                        );
+                        None
                     }
                     // C016 N4 rule 1: re-derived at the commit's parent by
                     // the function the writer calls; a record that differs
@@ -6180,16 +6220,22 @@ fn validate_recovered_echo_operation_parent_states(
                             })
                         }
                     }
-                            let prepared = match &evaluation {
-                                EchoOperationPreparationV1::Effect(_) => return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch { detail: "an effect outcome is never written to the WAL until #1227" }),
-                                EchoOperationPreparationV1::Prepared(prepared) => {
-                                    Some(prepared.clone())
-                                }
-                                EchoOperationPreparationV1::Obstructed(_)
-                                | EchoOperationPreparationV1::Violated(_)
-                                | EchoOperationPreparationV1::BoundedRead(_)
-                                | EchoOperationPreparationV1::Void(_) => None,
-                            };
+                            let prepared =
+                                match &evaluation {
+                                    EchoOperationPreparationV1::Effect(_) => return Err(
+                                        TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                            detail:
+                                                "a fixed obstruction never re-derives as an effect",
+                                        },
+                                    ),
+                                    EchoOperationPreparationV1::Prepared(prepared) => {
+                                        Some(prepared.clone())
+                                    }
+                                    EchoOperationPreparationV1::Obstructed(_)
+                                    | EchoOperationPreparationV1::Violated(_)
+                                    | EchoOperationPreparationV1::BoundedRead(_)
+                                    | EchoOperationPreparationV1::Void(_) => None,
+                                };
                             reconstructed_evaluations.insert(*submission_id, evaluation);
                             prepared
                         }
@@ -6265,11 +6311,11 @@ fn validate_recovered_echo_operation_parent_states(
                         },
                     )?;
                     let rule_id = match outcome {
-                        EchoOperationActionOutcomeV1::Effect(_) => {
-                            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                                detail: "an effect outcome is never written to the WAL until #1227",
-                            })
-                        }
+                        EchoOperationActionOutcomeV1::Effect(_) => *effect_rule_ids
+                            .get(submission_id)
+                            .ok_or(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "Action Tick member has no reconstructed evaluation",
+                            })?,
                         EchoOperationActionOutcomeV1::Committed(receipt) => {
                             receipt.installed_operation_id().as_hash()
                         }
@@ -6339,6 +6385,7 @@ fn validate_recovered_echo_operation_parent_states(
                 .map(|(_, state)| state)
                 .chain(std::iter::once(&reconstructed_state)),
         );
+        let replayed_patch_digest = reconstructed_batch.patch.digest();
         let member_positions = reconstructed_batch
             .outcomes
             .iter()
@@ -6369,11 +6416,12 @@ fn validate_recovered_echo_operation_parent_states(
         let ordered_rule_ids = members
             .iter()
             .map(|(_, submission_id)| match outcomes.get(submission_id) {
-                Some(EchoOperationActionOutcomeV1::Effect(_)) => {
-                    Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                        detail: "an effect outcome is never written to the WAL until #1227",
-                    })
-                }
+                Some(EchoOperationActionOutcomeV1::Effect(_)) => effect_rule_ids
+                    .get(submission_id)
+                    .copied()
+                    .ok_or(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                        detail: "Action Tick member has no reconstructed evaluation",
+                    }),
                 Some(EchoOperationActionOutcomeV1::Committed(receipt)) => {
                     Ok(receipt.installed_operation_id().as_hash())
                 }
@@ -6419,7 +6467,21 @@ fn validate_recovered_echo_operation_parent_states(
             &ordered_rule_ids,
             &applied_preparations,
         );
-        if reconstructed_patch.digest() != transition.expected.patch_digest {
+        // A Tick holding an effect is checked against the composite patch
+        // its replayed settlement produced, which composes effect patches
+        // too (flyingrobots/echo#1227).
+        let holds_effect = members.iter().any(|(_, submission_id)| {
+            matches!(
+                outcomes.get(submission_id),
+                Some(EchoOperationActionOutcomeV1::Effect(_))
+            )
+        });
+        let reconstructed_digest = if holds_effect {
+            replayed_patch_digest
+        } else {
+            reconstructed_patch.digest()
+        };
+        if reconstructed_digest != transition.expected.patch_digest {
             return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
                 detail: "Action Tick patch omits or alters a reconstructed applied member",
             });
@@ -6961,15 +7023,18 @@ fn validate_recovered_echo_operation_action_outcomes(
             EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
                 Some(obstruction.invocation_admission_id())
             }
-            EchoOperationActionOutcomeV1::Violated(_) | EchoOperationActionOutcomeV1::Effect(_) => {
+            EchoOperationActionOutcomeV1::Violated(_) => {
                 return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             }
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                 Some(conflict.invocation_admission_id)
             }
-            // A bounded read's non-committing arm carries no admission
-            // evidence (C016 Table 66); its ticket is the correlation's.
-            EchoOperationActionOutcomeV1::BoundedRead(_) => None,
+            // A bounded read's non-committing arm, and an effect's outcome,
+            // carry no admission evidence (C016 Table 66); the ticket is
+            // the correlation's, and parent-state validation re-derives the
+            // outcome (flyingrobots/echo#1227).
+            EchoOperationActionOutcomeV1::BoundedRead(_)
+            | EchoOperationActionOutcomeV1::Effect(_) => None,
         };
         if correlation.ticket_digest != correlation.causal_receipt_ref.ticket_digest
             || invocation_admission_id.is_some_and(|admission_id| {
@@ -7019,7 +7084,7 @@ fn validate_recovered_echo_operation_action_outcomes(
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                 }
             }
-            EchoOperationActionOutcomeV1::Violated(_) | EchoOperationActionOutcomeV1::Effect(_) => {
+            EchoOperationActionOutcomeV1::Violated(_) => {
                 return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             }
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
@@ -7056,6 +7121,21 @@ fn validate_recovered_echo_operation_action_outcomes(
                 if invocation.kind
                     != crate::echo_operation::EchoOperationInvocationKind::BoundedRead
                     || !bounded_read_arm_binds_invocation_v1(result.arm(), &invocation)
+                    || !matches!(
+                        result.coordinate(),
+                        Some(crate::EchoOperationActionCoordinateV1::Commit(_))
+                    )
+                {
+                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
+                }
+            }
+            // An effect's outcome binds its invocation and was decided in
+            // this commit; its arm is re-derived at the commit's parent
+            // (parent-state validation, flyingrobots/echo#1227).
+            EchoOperationActionOutcomeV1::Effect(result) => {
+                if invocation.kind
+                    != crate::echo_operation::EchoOperationInvocationKind::EdictEffect
+                    || result.invocation_id() != invocation.invocation_id.as_hash()
                     || !matches!(
                         result.coordinate(),
                         Some(crate::EchoOperationActionCoordinateV1::Commit(_))
@@ -7214,9 +7294,36 @@ fn validate_recovered_echo_operation_action_outcomes(
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                     }
                 }
-                EchoOperationActionOutcomeV1::Violated(_)
-                | EchoOperationActionOutcomeV1::Effect(_) => {
+                EchoOperationActionOutcomeV1::Violated(_) => {
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+                }
+                EchoOperationActionOutcomeV1::Effect(result) => {
+                    let decision_coordinate_matches = match result.coordinate() {
+                        Some(crate::EchoOperationActionCoordinateV1::Commit(coordinate)) => {
+                            action_decision_coordinate_matches_correlation_v1(
+                                coordinate,
+                                correlation,
+                                index,
+                            )
+                        }
+                        _ => false,
+                    };
+                    let expected = if matches!(
+                        result.arm(),
+                        crate::EchoOperationEffectArmV1::Committed { .. }
+                    ) {
+                        TickReceiptDisposition::Applied
+                    } else {
+                        TickReceiptDisposition::Rejected(
+                            TickReceiptRejection::ExecutableOperationObstruction,
+                        )
+                    };
+                    if tick_entry.disposition != expected
+                        || !blockers.is_empty()
+                        || !decision_coordinate_matches
+                    {
+                        return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
+                    }
                 }
                 EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                     let decision_coordinate_matches =
@@ -7388,9 +7495,20 @@ fn validate_recovered_action_attempts(
                 return Err(refuse("an attempt member was accepted for another head"));
             }
         }
-        // N6-b: only a unit that holds a bounded read aborts, so an abort
-        // record names a bounded-read member.
+        // N6-b: only a unit that holds a bounded read aborts, or one whose
+        // effect member is a violator (ruling C021 rule 7), so an abort
+        // record names a bounded-read member or a violated effect.
+        let names_violated_effect = record.members.iter().any(|member| {
+            matches!(
+                &member.arm,
+                crate::echo_operation::AttemptArmV1::Terminal {
+                    arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                    ..
+                } if matches!(result.arm(), crate::EchoOperationEffectArmV1::Violated(_))
+            )
+        });
         if record.aborts()
+            && !names_violated_effect
             && !record.members.iter().any(|member| {
                 submissions
                     .get(&member.submission_id)
@@ -7536,6 +7654,7 @@ fn validate_recovered_action_attempts(
                 // history, never a current result (N3).
                 if let crate::echo_operation::AttemptArmV1::Pending(pending) = &member.arm {
                     validate_pending_member_v1(
+                        head,
                         pending,
                         is_bounded_read,
                         &invocation,
@@ -7571,10 +7690,49 @@ fn validate_recovered_action_attempts(
             let coordinate =
                 crate::EchoOperationActionCoordinateV1::Attempt(record.coordinate(index));
             let outcome = match terminal {
-                crate::echo_operation::TerminalArmV1::Effect(_) => {
-                    return Err(refuse(
-                        "an effect attempt is never written to the WAL until #1227",
-                    ))
+                // flyingrobots/echo#1227: an effect is terminal in an attempt
+                // record only under an abort, as the violator or a host
+                // refusal (C021 rule 7). The violation and its charge are
+                // re-derived at the parent by the writer's function; a
+                // stale refusal names the member's basis, which is not the
+                // parent's; a changed package is attested by the log.
+                crate::echo_operation::TerminalArmV1::Effect(recorded) => {
+                    if invocation.kind
+                        != crate::echo_operation::EchoOperationInvocationKind::EdictEffect
+                        || recorded.invocation_id() != invocation.invocation_id.as_hash()
+                        || !recorded.arm().is_kept_under_abort()
+                    {
+                        return Err(refuse("an effect arm is not bound to its invocation"));
+                    }
+                    match recorded.arm() {
+                        crate::EchoOperationEffectArmV1::Violated(_) => {
+                            let rederived =
+                                rederive_effect_at_v1(&read_member, head).ok_or_else(|| {
+                                    refuse("an effect cannot be re-derived at its parent")
+                                })?;
+                            if !matches!(
+                                &rederived.result,
+                                crate::echo_operation::EffectTickResultV1::Refused { arm, units, .. }
+                                    if arm == recorded.arm() && *units == recorded.charge().units()
+                            ) || rederived.tariff != recorded.charge().tariff()
+                            {
+                                return Err(refuse(
+                                    "an effect violation differs from its re-derivation",
+                                ));
+                            }
+                        }
+                        crate::EchoOperationEffectArmV1::RefusedStale {
+                            evaluation_basis_id,
+                        } if *evaluation_basis_id != member.evaluation_basis_id
+                            || invocation.evaluation_basis == deciding_basis =>
+                        {
+                            return Err(refuse("a stale effect's basis is the parent's"));
+                        }
+                        _ => {}
+                    }
+                    let mut result = (**recorded).clone();
+                    result.coordinate = Some(coordinate);
+                    EchoOperationActionOutcomeV1::Effect(Box::new(result))
                 }
                 crate::echo_operation::TerminalArmV1::BoundedRead(recorded) => {
                     if !is_bounded_read
@@ -7713,11 +7871,30 @@ fn fixed_evidence_binds_member_v1(
         .is_some()
 }
 
+/// Re-derives a recorded effect member at its attempt's parent by the
+/// writer's function (flyingrobots/echo#1227).
+fn rederive_effect_at_v1(
+    member: &crate::echo_operation::violation_record::RecordedReadMember<'_>,
+    head: crate::WriterHeadKey,
+) -> Option<crate::echo_operation::EchoOperationEffectPreparationV1> {
+    let mut frontier = crate::WorldlineFrontier::new(head.worldline_id, member.state.clone());
+    frontier.frontier_tick = member.deciding_basis.worldline_tick();
+    crate::echo_operation::rederive_effect_v1(
+        member.installed,
+        member.invocation_bytes,
+        member.deciding_basis,
+        &frontier,
+        member.policy_id,
+        None,
+    )
+}
+
 /// Validates a pending member of an abort record (C016 N3, N4 rule 1): an
 /// Ambyte observation (128) is bound to its invocation and re-derived at the
 /// parent; a fixed peer's evidence (129) is bound to its member, and its
 /// language-class result is re-derived as tag 4 is.
 fn validate_pending_member_v1(
+    head: crate::WriterHeadKey,
     pending: &crate::echo_operation::action_record::PendingArmV1,
     is_bounded_read: bool,
     invocation: &crate::echo_operation::EchoOperationActionInvocationEvidenceV1,
@@ -7742,9 +7919,34 @@ fn validate_pending_member_v1(
             )
     };
     match pending {
-        PendingArmV1::AbortedEffect { .. } => Err(RecordError(
-            "an effect attempt is never written to the WAL until #1227",
-        )),
+        // An evaluated effect peer of an aborted unit: its output is
+        // history, never a current result (N3), bound to its invocation and
+        // re-derived at the parent (flyingrobots/echo#1227).
+        PendingArmV1::AbortedEffect {
+            invocation_id,
+            output,
+        } => {
+            if invocation.kind != crate::echo_operation::EchoOperationInvocationKind::EdictEffect
+                || *invocation_id != invocation.invocation_id.as_hash()
+            {
+                return Err(RecordError(
+                    "a pending effect is not bound to its invocation",
+                ));
+            }
+            let rederived = rederive_effect_at_v1(member, head)
+                .ok_or(RecordError("a pending effect cannot be re-derived"))?;
+            match &rederived.result {
+                crate::echo_operation::EffectTickResultV1::Derived {
+                    output: rederived, ..
+                }
+                | crate::echo_operation::EffectTickResultV1::Refused {
+                    output: rederived, ..
+                } if rederived == output => Ok(()),
+                _ => Err(RecordError(
+                    "a pending effect's output differs from its re-derivation",
+                )),
+            }
+        }
         PendingArmV1::AbortedAmbyte {
             invocation_id,
             observation,

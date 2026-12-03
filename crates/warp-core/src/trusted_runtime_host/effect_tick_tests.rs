@@ -27,7 +27,7 @@ use super::*;
 use crate::echo_operation::{
     echo_operation_action_envelope_v1, inject_footprint_mismatch_for_test,
     inject_host_allocation_failure_for_test, recover_action_outcome_v1, retain_action_outcome_v1,
-    EchoOperationEffectHostPolicyV1, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationEffectHostPolicyV1,
 };
 use crate::edict_effects::TypedNodeRead;
 use crate::edict_pure::EvaluationLimits;
@@ -489,6 +489,46 @@ fn oracle(
     )
 }
 
+/// The completed evaluation's output, as the oracle's frame produces it on
+/// the host's current parent.
+fn oracle_output(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+) -> Vec<u8> {
+    let program = installed
+        .program()
+        .as_effect_program()
+        .expect("an effect program")
+        .clone();
+    let parent = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let mut frame = host
+        .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], MAX_RANGE_EDGES, budget(), limits())
+        .expect("frame")
+        .with_footprint_law(program.footprint_law().clone())
+        .expect("law");
+    frame
+        .evaluate_effect(
+            &program,
+            &input(),
+            &[TypedNodeRead {
+                node: NodeKey {
+                    warp_id: ROOT_WARP,
+                    local_id: SOURCE,
+                },
+                absent_node_type: NODE_TYPE,
+            }],
+        )
+        .expect("the link evaluates");
+    frame
+        .into_effect_evaluation(1 << 20)
+        .expect("completed")
+        .output()
+        .to_vec()
+}
+
 fn root_store(host: &TrustedRuntimeHost, head: WriterHeadKey) -> GraphStore {
     host.runtime()
         .worldlines()
@@ -655,49 +695,6 @@ fn an_effect_whose_package_left_after_admission_is_package_changed() {
     let result = effect_outcome(&host, &submission);
     assert_eq!(result.arm(), &EchoOperationEffectArmV1::PackageChanged);
     assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
-}
-
-/// Until recovery can replay an effect (flyingrobots/echo#1227), a host
-/// with a runtime WAL refuses an admitted effect Action as
-/// `ExecutionUnavailable`: it never reaches a Tick, so nothing is
-/// evaluated, recorded or committed.
-#[test]
-fn a_host_with_a_wal_refuses_an_effect_action() {
-    let (mut host, head, installed) = host_with(true);
-    let bytes = invocation(&host, head, &installed);
-    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
-    // Were it evaluated, the fault would make it a violator with an
-    // outcome; refusal at admission leaves none.
-    inject_footprint_mismatch_for_test(invocation_id);
-    let before = host
-        .echo_operation_evaluation_basis_v1(head, application_basis())
-        .expect("basis");
-    let envelope =
-        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
-    let submission = host
-        .app()
-        .submit_intent_with_runtime_wal_ack(envelope)
-        .expect("durably submitted")
-        .submission_id;
-    host.tick_once().expect("the Tick runs");
-    assert_eq!(
-        host.echo_operation_action_admission_obstruction_v1(&submission),
-        Some(EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable)
-    );
-    assert!(host.echo_operation_action_outcome_v1(&submission).is_none());
-    assert_eq!(
-        host.runtime_wal()
-            .expect("the WAL")
-            .recover_read_only()
-            .expect("recovers")
-            .action_attempt_count_for_test(),
-        0,
-        "no attempt is recorded"
-    );
-    let after = host
-        .echo_operation_evaluation_basis_v1(head, application_basis())
-        .expect("basis");
-    assert_eq!(after, before, "nothing commits");
 }
 
 /// #1258 review, P1: two effects of one input on one parent hold the same

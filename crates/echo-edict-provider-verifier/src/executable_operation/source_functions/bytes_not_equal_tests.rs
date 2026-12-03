@@ -115,7 +115,8 @@ fn not_equal_is_charged_what_equal_is_charged() {
         ("Bytes<max=8>", "Bytes<max=300>"),
         ("Bool", "Bool"),
     ] {
-        let equal = charge("==", ty, other).expect("== is audited");
-        assert_eq!(charge("!=", ty, other), Some(equal), "{ty} against {other}");
+        let equal = charge("==", ty, other);
+        assert!(equal.is_some(), "== on {ty} against {other} is audited");
+        assert_eq!(charge("!=", ty, other), equal, "{ty} against {other}");
     }
 }

@@ -103,8 +103,9 @@ fn not_equal_costs_what_equal_costs() {
         ("Bytes<max=8>", "Bytes<max=300>"),
         ("Bool", "Bool"),
     ] {
-        let equal = cost("==", ty, other).expect("== is judged");
-        assert_eq!(cost("!=", ty, other), Some(equal), "{ty} against {other}");
+        let equal = cost("==", ty, other);
+        assert!(equal.is_some(), "== on {ty} against {other} is judged");
+        assert_eq!(cost("!=", ty, other), equal, "{ty} against {other}");
     }
 }
 #[test]

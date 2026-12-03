@@ -225,12 +225,17 @@ fn charge_independent<'p>(
         .iter()
         .map(|(name, value)| (*name, value.to_value()))
         .collect();
+    let mut peeks = super::ContinuationReads {
+        access: &*run.access,
+        program,
+        usage: run.usage.clone(),
+    };
     let mut continuation = super::tariff_continuation::Continuation::new(
         &program.helpers,
         locals,
         failed,
         run.meter.for_tariff_continuation(),
-        &*run.access,
+        &mut peeks,
     );
     let _finished = continuation.block(rest);
     if with_result {

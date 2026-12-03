@@ -47,8 +47,10 @@
     round. After a failed read, independent later atom reads are performed
     through a read that records no access or footprint and are charged what
     they deliver (5 if they fail, making their dependents inactive);
-    independent branches and loops are charged as they run. A graph read
-    after a failed read still ends that walk.
+    independent branches and loops are charged as they run. Independent
+    outgoing-edge and closure reads are performed the same way, through a
+    graph access that records nothing; only a graph read that would end the
+    frame (a footprint-law or budget refusal) ends that walk.
   - The shared-read schedule meters tariff/3 with the same events and gives
     the copying schedule's charge.
   - An effect receipt's `{tariff, units}` is final: `units` is the frame's

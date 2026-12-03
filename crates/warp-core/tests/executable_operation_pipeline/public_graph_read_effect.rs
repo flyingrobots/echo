@@ -265,6 +265,8 @@ struct Run {
     charged: (u64, u64),
     /// The `ambyte-tariff/3` charge the frame reported.
     tariff: Option<u64>,
+    /// The slots the frame read and the footprint it recorded.
+    recorded: (Vec<warp_core::SlotId>, warp_core::Footprint),
     completed: Option<(
         warp_core::AdmittedEchoOperationInvocation,
         warp_core::edict_effects::CompletedEffectEvaluation,
@@ -352,7 +354,7 @@ fn run_package(bytes: Vec<u8>, identity: [u8; 32], shape: &Shape, source: NodeId
         )
         .expect("invocation");
     // The frame borrows the host, so it ends inside this block.
-    let (output, charged, tariff, completed) = {
+    let (output, charged, tariff, recorded, completed) = {
         let mut frame = host
             .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], 8, budget(), limits())
             .expect("frame")
@@ -370,6 +372,10 @@ fn run_package(bytes: Vec<u8>, identity: [u8; 32], shape: &Shape, source: NodeId
             .map(<[u8]>::to_vec);
         let charged = (frame.consumed().steps(), frame.allocated_bytes());
         let tariff = frame.tariff_charge();
+        let recorded = (
+            frame.readings().keys().copied().collect(),
+            frame.footprint().clone(),
+        );
         let completed = if output.is_ok() {
             Some(
                 frame
@@ -379,13 +385,14 @@ fn run_package(bytes: Vec<u8>, identity: [u8; 32], shape: &Shape, source: NodeId
         } else {
             None
         };
-        (output, charged, tariff, completed)
+        (output, charged, tariff, recorded, completed)
     };
     Run {
         host,
         output,
         charged,
         tariff,
+        recorded,
         completed: completed.map(|completed| (invocation, completed)),
     }
 }
@@ -835,6 +842,34 @@ fn link_with_a_missing_source_charges_what_the_oracle_charges() {
     let run = run(&Shape::root(vec![TARGET]), NodeId([0x70; 32]));
     assert!(run.output.is_err());
     assert_eq!(run.tariff, Some(1_621));
+}
+
+/// After the failed scan the charge-only continuation charges the events
+/// that do not depend on it (1,621 above) but records nothing: the frame's
+/// readings and footprint are exactly what the failed scan itself recorded:
+/// the missing source node and its outgoing range (echo#1263).
+#[test]
+fn the_charge_only_continuation_records_no_access() {
+    let shape = Shape::root(vec![TARGET]);
+    let missing = shape.key(NodeId([0x70; 32]));
+    let run = run(&shape, missing.local_id);
+    assert!(run.output.is_err());
+    let (readings, footprint) = run.recorded;
+    let range = warp_core::OutgoingEdgeRange {
+        source: missing,
+        edge_type: EDGE_TYPE,
+    };
+    assert_eq!(
+        readings,
+        vec![
+            warp_core::SlotId::Node(missing),
+            warp_core::SlotId::OutgoingEdges(range)
+        ]
+    );
+    let mut expected = warp_core::Footprint::default();
+    expected.n_read.insert(missing);
+    expected.r_read.insert(range);
+    assert_eq!(footprint, expected);
 }
 
 /// The shared-read schedule meters tariff/3 with the copying schedule's

@@ -12,23 +12,39 @@
 //! are charged in its place. A binding of a failed value fails too. An
 //! independent atom read is performed through [`AtomPeek`], which records
 //! no access or footprint, and charged what it delivers (`5 + n`, or 5 if it
-//! fails, which makes its dependents inactive). An independent branch charges
+//! fails, which makes its dependents inactive); an independent outgoing-edge
+//! or closure read likewise, through [`AtomPeek::peek_graph`]. A graph read
+//! that would end the frame stops the walk. An independent branch charges
 //! its condition, its selection and the arm it takes; an independent loop
 //! charges each entered round and its body. Nothing here records a read,
 //! emits a mutation or changes the outcome.
 use crate::edict_pure::{
     evaluate::{expression, predicate, Meter},
     model::{Expr, Helper, Predicate},
+    tariff_size::typed_size,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Instruction, MutationKind};
+use super::{GraphRead, Instruction, MutationKind};
 
-/// A read of one typed atom that records nothing: no node access, no
-/// footprint, no reading. `None` when the read would deliver nothing.
+/// What a non-recording graph read found.
+pub(super) enum GraphPeek {
+    /// The value the recording read would deliver.
+    Delivered(Value),
+    /// The recording read would deliver nothing (an authored obstruction).
+    Failed,
+    /// The recording read would end the frame; the walk stops here.
+    Unknown,
+}
+
+/// Reads that record nothing: no node access, no footprint, no reading.
 pub(super) trait AtomPeek {
+    /// A typed atom read; `None` when it would deliver nothing.
     fn peek_atom(&self, address: &Value, max_bytes: u64) -> Option<Vec<u8>>;
+    /// An outgoing-edge or closure read of `input`. Its selector's events
+    /// are charged to `meter`, as on the recording path.
+    fn peek_graph(&mut self, read: &GraphRead, input: &Value, meter: &mut Meter) -> GraphPeek;
 }
 
 pub(super) struct Continuation<'p, 'h, 'a> {
@@ -36,7 +52,7 @@ pub(super) struct Continuation<'p, 'h, 'a> {
     locals: BTreeMap<&'p str, Value>,
     failed: BTreeSet<&'p str>,
     meter: Meter,
-    atoms: &'a dyn AtomPeek,
+    atoms: &'a mut dyn AtomPeek,
 }
 
 impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
@@ -45,7 +61,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         locals: BTreeMap<&'p str, Value>,
         failed: &'p str,
         meter: Meter,
-        atoms: &'a dyn AtomPeek,
+        atoms: &'a mut dyn AtomPeek,
     ) -> Self {
         Self {
             helpers,
@@ -61,8 +77,8 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         &self.meter
     }
 
-    /// Charges a block; `false` when it stopped at a graph read, whose
-    /// delivery is not known here.
+    /// Charges a block; `false` when it stopped at a graph read that would
+    /// end the frame.
     pub(super) fn block(&mut self, instructions: &'p [Instruction]) -> bool {
         for instruction in instructions {
             match instruction {
@@ -76,12 +92,10 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                 Instruction::Read {
                     binding, max_bytes, ..
                 } => self.read(binding.name.as_str(), &binding.value, *max_bytes),
-                // A graph read after a failed read stops the continuation:
-                // Echo has no non-recording scan. Its operands that do not
-                // depend on the failure are charged.
-                Instruction::GraphRead { binding, .. } => {
-                    self.operands_of(&binding.value);
-                    return false;
+                Instruction::GraphRead { binding, read, .. } => {
+                    if !self.graph_read(binding.name.as_str(), &binding.value, &binding.ty, read) {
+                        return false;
+                    }
                 }
                 Instruction::Branch {
                     condition,
@@ -134,6 +148,36 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
             // A read that delivers nothing costs `a`.
             self.meter.tariff_event(0);
             self.failed.insert(name);
+        }
+    }
+
+    /// An independent graph read, performed through [`AtomPeek::peek_graph`]
+    /// and charged what it delivers (`5 + n`, or 5 if it fails). `false`
+    /// when the recording read would end the frame.
+    fn graph_read(
+        &mut self,
+        name: &'p str,
+        input: &Expr,
+        ty: &crate::edict_pure::model::RuntimeType,
+        read: &GraphRead,
+    ) -> bool {
+        let Some(input) = self.charge(input) else {
+            self.failed.insert(name);
+            return true;
+        };
+        match self.atoms.peek_graph(read, &input, &mut self.meter) {
+            GraphPeek::Delivered(value) => {
+                // A scan touches the list it delivers, sized by its type.
+                self.meter.tariff_event(typed_size(&value, ty));
+                self.locals.insert(name, value);
+                true
+            }
+            GraphPeek::Failed => {
+                self.meter.tariff_event(0);
+                self.failed.insert(name);
+                true
+            }
+            GraphPeek::Unknown => false,
         }
     }
 

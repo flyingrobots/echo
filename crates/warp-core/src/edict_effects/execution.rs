@@ -265,15 +265,20 @@ impl Program {
         with_result: bool,
         run: &mut Run<'p, '_, '_, '_>,
     ) {
+        let mut peeks = ContinuationReads {
+            access: &*run.access,
+            program: self,
+            usage: run.usage.clone(),
+        };
         let mut continuation = tariff_continuation::Continuation::new(
             &self.helpers,
             run.locals.clone(),
             failed,
             run.meter.for_tariff_continuation(),
-            &*run.access,
+            &mut peeks,
         );
-        // A graph read stops the walk; the result's independent events
-        // are still charged, as before.
+        // A graph read that would end the frame stops the walk; the
+        // result's independent events are still charged.
         let _finished = continuation.block(rest);
         if with_result {
             continuation.result(&self.result);
@@ -765,16 +770,61 @@ fn binding(node: &Value, key: &str, parser: &mut Parser<'_>) -> Result<Binding, 
         value: parser.expr(field(node, key)?, 0)?,
     })
 }
-/// The continuation's atom reads record nothing (echo#1263).
-impl tariff_continuation::AtomPeek for RecordedNodeAccess<'_, '_> {
+/// The reads of the charge-only continuation (echo#1263): none records a
+/// node access, a footprint entry or a reading.
+/// A graph read starts from the evaluation's scan usage so far, on a copy.
+pub(super) struct ContinuationReads<'x, 'r, 'f> {
+    pub(super) access: &'x RecordedNodeAccess<'r, 'f>,
+    pub(super) program: &'x Program,
+    pub(super) usage: GraphReadUsage,
+}
+
+impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
     fn peek_atom(&self, address: &Value, max_bytes: u64) -> Option<Vec<u8>> {
         let (node, expected) = address_value(address).ok()?;
-        if !self.contains(node) {
+        if !self.access.contains(node) {
             return None;
         }
-        self.reads
+        self.access
+            .reads
             .peek_atom(node, expected, max_bytes)
             .map(<[u8]>::to_vec)
+    }
+    fn peek_graph(
+        &mut self,
+        read: &GraphRead,
+        input: &Value,
+        meter: &mut Meter,
+    ) -> tariff_continuation::GraphPeek {
+        use tariff_continuation::GraphPeek;
+        let Some(graph) = self.program.graph_reads.as_ref() else {
+            return GraphPeek::Unknown;
+        };
+        // As on the recording path (`graph_read`).
+        let limits = ReadLimits {
+            evaluation: self.program.limits,
+            max_reads: u64::MAX,
+            max_read_bytes: u64::MAX,
+        };
+        let mut view = self.access.peek();
+        let mut session = GraphReadSession {
+            graph,
+            helpers: &self.program.helpers,
+            view: &mut view,
+            meter,
+            usage: &mut self.usage,
+            limits: &limits,
+            shared: false,
+        };
+        let outcome = match read {
+            GraphRead::Edges { max_edges } => edge_read(*max_edges, input, &mut session),
+            GraphRead::Closure(shape) => closure_read(shape, input, &mut session),
+        };
+        match outcome {
+            Ok(Ok(value)) => GraphPeek::Delivered(value),
+            Ok(Err(_)) => GraphPeek::Failed,
+            Err(_) => GraphPeek::Unknown,
+        }
     }
 }
 

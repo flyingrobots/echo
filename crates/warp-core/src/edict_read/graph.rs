@@ -51,7 +51,7 @@ const ID: RuntimeType = RuntimeType::Bytes { min: 32, max: 32 };
 const WORD: RuntimeType = RuntimeType::Unsigned(u64::MAX);
 
 /// Running totals shared by every read step of one evaluation.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Usage {
     pub reads: u64,
     pub read_bytes: u64,

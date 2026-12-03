@@ -9,10 +9,12 @@
 //! (amblicit#436, a154e7e8): after a failed read (5), an independent u64 read
 //! adds 5 + 8, a loop of three rounds with a Bool body adds 3 * (5 + 6), and a
 //! dependent read adds 0. Each case below starts the continuation from a zero
-//! meter, so it asserts only what the continuation adds.
+//! meter, so it asserts only what the continuation adds. An independent
+//! graph read is charged as a typed atom read is: what it delivers, `5 + n`,
+//! or 5 when it fails (Table 1).
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
-use super::tariff_continuation::{AtomPeek, Continuation};
-use super::{Binding, Instruction};
+use super::tariff_continuation::{AtomPeek, Continuation, GraphPeek};
+use super::{Binding, GraphRead, Instruction};
 use crate::edict_pure::{
     evaluate::Meter,
     model::{Comparison, Expr, Predicate, RuntimeType},
@@ -29,6 +31,15 @@ struct Atoms {
 impl AtomPeek for Atoms {
     fn peek_atom(&self, address: &Value, _max_bytes: u64) -> Option<Vec<u8>> {
         (*address != Value::Text("missing".into())).then(|| self.bytes.clone())
+    }
+    /// Delivers two Bools for any input but `missing`, which fails, and
+    /// `refused`, which would end the frame.
+    fn peek_graph(&mut self, _read: &GraphRead, input: &Value, _meter: &mut Meter) -> GraphPeek {
+        match input {
+            Value::Text(text) if text == "missing" => GraphPeek::Failed,
+            Value::Text(text) if text == "refused" => GraphPeek::Unknown,
+            _ => GraphPeek::Delivered(Value::Array(vec![Value::Bool(true); 2])),
+        }
     }
 }
 
@@ -69,8 +80,8 @@ fn constant_bool() -> Expr {
 /// The tariff charge the continuation adds after `failed` failed.
 fn continuation_charge(rest: &[Instruction], locals: BTreeMap<&str, Value>) -> u64 {
     let helpers = BTreeMap::new();
-    let atoms = Atoms { bytes: vec![0; 8] };
-    let mut continuation = Continuation::new(&helpers, locals, "failed", meter(), &atoms);
+    let mut atoms = Atoms { bytes: vec![0; 8] };
+    let mut continuation = Continuation::new(&helpers, locals, "failed", meter(), &mut atoms);
     continuation.block(rest);
     continuation.meter().tariff_charge().unwrap()
 }
@@ -156,4 +167,61 @@ fn an_independent_loop_charges_each_round_and_its_body() {
         continuation_charge(&rest, BTreeMap::from([("items", items)])),
         33
     );
+}
+
+fn graph_read(name: &str, input: Expr) -> Instruction {
+    Instruction::GraphRead {
+        binding: Binding {
+            name: name.into(),
+            ty: RuntimeType::List {
+                item: Some(Box::new(RuntimeType::Bool)),
+                max: 2,
+            },
+            value: input,
+        },
+        failures: BTreeMap::new(),
+        read: GraphRead::Edges { max_edges: 2 },
+    }
+}
+
+#[test]
+fn an_independent_graph_read_is_charged_what_it_delivers_and_the_walk_goes_on() {
+    let rest = [
+        graph_read("edges", address("node1")),
+        Instruction::Let(binding("y", constant_bool())),
+    ];
+    // Input 5 + 5 ("node1"); the scan delivers two Bools, 5 + 2; the later
+    // Bool constant 5 + 1.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 10 + 7 + 6);
+}
+
+#[test]
+fn a_failed_independent_graph_read_costs_the_lookup_and_disables_its_dependents() {
+    let rest = [
+        graph_read("edges", address("missing")),
+        Instruction::Let(binding("y", Expr::local("edges".into()))),
+        Instruction::Let(binding("z", constant_bool())),
+    ];
+    // Input 5 + 7 ("missing"); the failed scan 5; its dependent 0; the
+    // independent Bool constant 6.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12 + 5 + 6);
+}
+
+#[test]
+fn a_dependent_graph_read_costs_nothing() {
+    let rest = [
+        graph_read("edges", Expr::local("failed".into())),
+        Instruction::Let(binding("y", Expr::local("edges".into()))),
+    ];
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 0);
+}
+
+#[test]
+fn a_graph_read_that_would_end_the_frame_stops_the_walk() {
+    let rest = [
+        graph_read("edges", address("refused")),
+        Instruction::Let(binding("y", constant_bool())),
+    ];
+    // Only the input, 5 + 7 ("refused"), is charged.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12);
 }

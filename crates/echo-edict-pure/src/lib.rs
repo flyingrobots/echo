@@ -204,3 +204,6 @@ mod ordered_record_tests;
 
 #[cfg(test)]
 mod tariff3_tests;
+
+#[cfg(test)]
+mod tariff3_control_tests;

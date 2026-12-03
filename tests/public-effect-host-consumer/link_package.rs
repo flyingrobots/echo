@@ -18,7 +18,8 @@
 
 use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
 use warp_core::edict_effects::{
-    CompletedEffectEvaluation, EffectDerivationKind, EffectMutation, TypedNodeRead,
+    CompletedEffectEvaluation, EffectDerivationKind, EffectKeyClass, EffectKeyCoverageError,
+    EffectKeyDeclaration, EffectKeyMode, EffectMutation, TypedNodeRead,
 };
 use warp_core::edict_pure::EvaluationLimits;
 use warp_core::{
@@ -388,5 +389,84 @@ fn a_link_action_is_refused_for_its_missing_profile_metadata() {
     assert_eq!(
         owner.echo_operation_action_admission_obstruction_v1(&submission_id),
         Some(EchoOperationInvocationAdmissionErrorKind::EffectProfileMetadataMissing)
+    );
+}
+
+fn component(path: &[&str]) -> Value {
+    map([(
+        "input",
+        Value::Array(path.iter().map(|s| Value::Text((*s).into())).collect()),
+    )])
+}
+
+fn key_template(mode: u8, class: u8, local: Option<&[&str]>, sub: Option<&[&str]>) -> Value {
+    let mut fields = vec![
+        (Value::Text("mode".into()), Value::Integer(mode.into())),
+        (Value::Text("warp".into()), component(&["read", "warpId"])),
+        (Value::Text("class".into()), Value::Integer(class.into())),
+    ];
+    if let Some(local) = local {
+        fields.push((Value::Text("local".into()), component(local)));
+    }
+    if let Some(sub) = sub {
+        fields.push((Value::Text("sub".into()), component(sub)));
+    }
+    Value::Map(fields)
+}
+
+/// The `link` key declaration, written by hand until the compiler emits one
+/// (ruling C019): read the source node and its outgoing range of the read
+/// edge type; read every node of the WARP, because the link target is graph
+/// data; write the link edge and the `fromId` range it lands in.
+fn link_keys(with_node_prefix: bool) -> EffectKeyDeclaration {
+    let mut keys = vec![
+        key_template(0, 0, Some(&["read", "nodeId"]), None),
+        key_template(0, 4, Some(&["read", "nodeId"]), Some(&["read", "edgeType"])),
+        key_template(1, 1, Some(&["edgeId"]), None),
+        key_template(1, 4, Some(&["fromId"]), Some(&["read", "edgeType"])),
+    ];
+    if with_node_prefix {
+        keys.push(key_template(0, 0, None, None));
+    }
+    let bytes = encode(&map([("keys", Value::Array(keys))])).expect("canonical declaration");
+    EffectKeyDeclaration::from_canonical_bytes(&bytes).expect("declaration")
+}
+
+/// echo#1224: the `link` invocation's keys are selected from its input with
+/// no host in scope, and they cover the derived footprint: the recorded
+/// source and range reads, the validation reads and the proposal targets.
+#[test]
+fn link_declared_keys_cover_the_derived_footprint() {
+    let keys = link_keys(true)
+        .select(&input())
+        .expect("selection needs only the input");
+    let (mut host, head) = host();
+    let (admitted_invocation, completed) = evaluate_link(&mut host, head);
+    let derived = host
+        .derive_echo_operation_effects(&admitted_invocation, completed)
+        .expect("derivation");
+    assert_eq!(keys.check_coverage(derived.footprint()), Ok(()));
+}
+
+/// An under-declared `link` key set (no key over the link target, which the
+/// program learns from the graph) is refused at coverage, never conflicted.
+#[test]
+fn an_undeclared_link_dependency_is_refused() {
+    let keys = link_keys(false).select(&input()).expect("selection");
+    let (mut host, head) = host();
+    let (admitted_invocation, completed) = evaluate_link(&mut host, head);
+    let derived = host
+        .derive_echo_operation_effects(&admitted_invocation, completed)
+        .expect("derivation");
+    let Err(EffectKeyCoverageError::Uncovered { slot, mode }) =
+        keys.check_coverage(derived.footprint())
+    else {
+        panic!("an undeclared read is refused");
+    };
+    assert_eq!(mode, EffectKeyMode::Read);
+    assert_eq!(slot.class, Some(EffectKeyClass::Node));
+    assert!(
+        [FROM.0, TARGET.0].contains(&slot.local.expect("a node")),
+        "the uncovered read is an endpoint the input does not name: {slot:?}"
     );
 }

@@ -815,6 +815,39 @@ The subsection [Effect profile metadata](one-admission-path.md#effect-profile-me
 - **Rejected:** carrying the bound in `semanticBound` (amends P11); a host-supplied bound at install (the profile would come from outside the package); a default tariff for packages without one (guessing).
 - **Not ruled:** the byte layout, the `link` package's bound and tariff, the key declaration shape (flyingrobots/echo#1224).
 
+## Declared-key selection contract (ruling C019)
+
+The subsection [Declared-key selection](one-admission-path.md#declared-key-selection-ruling-c019) of the design is ruling C019 of 2026-12-02, for flyingrobots/echo#1224. Claude ruled it as coordinator under the owner's delegation, without counsel: independent counsel (codex) is unavailable until 2026-12-08, and a codex re-review is queued. The owner may overrule it. It implements C017 condition 2 and changes no adopted decision or earlier ruling.
+
+- **K1:** keys are prefixes of injective slot paths `warp / class / local / sub`; overlap is prefix containment with a write on either side.
+- **K2:** a declaration is canonical templates whose components are constants or invocation-input paths; selection takes no graph.
+- **K3:** coverage checks the derived footprint; an uncovered slot is `RefusedOutsideKeys`, not a conflict.
+- **K4:** graph-derived selectors use a prefix key (the `link` target: every node of the WARP).
+- **Rejected:** keys computed by the footprint closure or a state view (B7: not graph-independent); one path class for nodes and their ranges (a node-record read would then block every range write of that node, and a range would need a node spelling); a richer resource algebra (O12 asks for the smallest representation that covers node, attachment, edge, absence and range).
+- **Not ruled:** declaration storage and resolution from `effect_profile`, compiler emission, Tick reservation and liveness.
+
+## Mixed fixed and effect candidates (ruling C021)
+
+The subsection [Mixed fixed and effect candidates](one-admission-path.md#mixed-fixed-and-effect-candidates-ruling-c021) of the design is ruling C021 of 2026-12-02, for flyingrobots/echo#1225. Claude ruled it as coordinator under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It implements C017 condition 3 and changes no adopted decision or earlier ruling; it closes open item 6 of C007.
+
+- **X1:** one ingress-ordered reservation set: an accepted fixed operation holds its actual footprint as exact C019 keys, a selected effect its declared keys, until the Tick attempt ends.
+- **X2:** each kind keeps its outcome: a blocked fixed operation is terminal `RejectedFootprintConflict` (C002), a blocked effect is deferred (D3); fixed against fixed is unchanged, so fixed-only batches are byte-identical.
+- **X3:** fixed operations take patch-operation capacity in the selection pass; effects settle against the rest (M1 terminal, M2 deferred).
+- **Accepted cost:** in `[E, F]`, `F` is terminally rejected even when `E` later fails or is deferred for capacity.
+- **X4:** an invariant violation of either kind in a batch holding an effect aborts the whole batch; C016's terminal host refusals stay terminal, and no terminal conflict is recorded in an aborted unit. The fault witness has a deferred peer (`E2`) and evaluated peers (`E3`, `F2`).
+- **Rejected:** a fixed operation deferring when an effect blocks it (amends C002 and adds a fixed lifecycle state); comparing fixed operations with effects' actual footprints after evaluation (a selection decision after evaluation, against D3); never mixing kinds in a batch (changes C003's partition).
+- **Not ruled:** the key-processing limit's value, deferral liveness, fixed-operation key declarations, the blocker encoding.
+
+Text that C021 replaces in the design, as at `e4a79c76`:
+
+- "Mixed kinds" paragraph, last sentence before the amendment note:
+
+    > This section does not settle how D3 key reservations of `EffectProgram` candidates interact with the actual-footprint conflict check of `FixedOperation` candidates in the same batch, because `FixedOperation` candidates declare no keys.
+
+- C007 "Not ruled" item 6:
+
+    > 6\. How D3 key deferral meets `FixedOperation`'s actual-footprint conflict in a batch that mixes kinds: open.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

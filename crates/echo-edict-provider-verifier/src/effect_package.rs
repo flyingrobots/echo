@@ -248,6 +248,19 @@ fn envelope(program: &Value) -> Result<(), EffectPackageRefusal> {
         bytes(certificate, E)?;
         fields.push("typing_certificate");
     }
+    // The Ambyte effect profile travels with its key declaration, both or
+    // neither (ruling C022 rule 3), checked as the runtime decodes them.
+    match (
+        get(program, "effect_profile", E),
+        get(program, "key_declaration", E),
+    ) {
+        (Err(_), Err(_)) => {}
+        (Ok(profile), Ok(declaration)) => {
+            effect_profile(profile, bytes(declaration, E)?)?;
+            fields.extend(["effect_profile", "key_declaration"]);
+        }
+        _ => return Err(E),
+    }
     exact_fields(program, &fields)?;
     if text(get(program, "schema", E)?, E)? != "echo.operation-program/v1"
         || text(get(program, "kind", E)?, E)? != "edict-effect-program/v1"
@@ -282,6 +295,38 @@ fn envelope(program: &Value) -> Result<(), EffectPackageRefusal> {
         .map_err(EffectPackageRefusal::Contract)?;
     Ok(())
 }
+/// The effect profiles and tariffs the runtime decodes (C022 rule 3).
+const EFFECT_PROFILE_ID: &str = "ambyte.effect/v1";
+const EFFECT_PROFILE_TARIFFS: [&str; 1] = ["ambyte-tariff/3"];
+const EFFECT_KEY_BYTES_LIMIT: usize = 65_536;
+
+/// Checks an `effect_profile` against its `key_declaration` as the runtime's
+/// `EffectProfileV1::decode` does: exact fields, a known profile, tariff and
+/// bound form, and `keys` naming the declaration's identity. The template
+/// contents are judged by the runtime's key selection.
+fn effect_profile(profile: &Value, declaration: &[u8]) -> Result<(), EffectPackageRefusal> {
+    use EffectPackageRefusal::InvalidEnvelope as E;
+    exact_fields(profile, &["profile", "tariff", "bound", "keys"])?;
+    let bound = get(profile, "bound", E)?;
+    exact_fields(bound, &["form", "units"])?;
+    if text(get(profile, "profile", E)?, E)? != EFFECT_PROFILE_ID
+        || !EFFECT_PROFILE_TARIFFS.contains(&text(get(profile, "tariff", E)?, E)?)
+        || text(get(bound, "form", E)?, E)? != "constant"
+        || declaration.len() > EFFECT_KEY_BYTES_LIMIT
+    {
+        return Err(E);
+    }
+    unsigned(get(bound, "units", E)?)?;
+    canonical(declaration)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo:effect-key-declaration:v1\0");
+    hasher.update(declaration);
+    if bytes(get(profile, "keys", E)?, E)? != hasher.finalize().as_bytes() {
+        return Err(E);
+    }
+    Ok(())
+}
+
 /// The runtime's identity for a named operation profile.
 fn profile_identity(label: &str) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();

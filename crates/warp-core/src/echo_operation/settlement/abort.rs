@@ -23,21 +23,31 @@
 
 use super::super::action_record::{self, FixedEvidenceV1, PendingArmV1};
 use super::super::admitted_evaluator::OutcomeClass;
+use super::super::effect_outcome::EchoOperationEffectChargeV1;
 use super::*;
 
 /// Whether the unit aborts: it holds a bounded read (decided from the
-/// frozen admitted unit, C016 N6-b) and a violator.
+/// frozen admitted unit, C016 N6-b) or an effect (ruling C021 rule 7), and
+/// a violator: a fixed or bounded-read violator, or an effect whose
+/// derivation reported an invariant violation.
 pub(super) fn aborts(
-    unit_holds_bounded_read: bool,
+    unit_holds_bounded_read_or_effect: bool,
     candidates: &[SchedulerEchoOperationCandidateV1],
 ) -> bool {
-    unit_holds_bounded_read
-        && candidates.iter().any(|candidate| {
-            matches!(
-                candidate.preparation,
-                EchoOperationPreparationV1::Violated(_)
-            )
-        })
+    unit_holds_bounded_read_or_effect
+        && candidates
+            .iter()
+            .any(|candidate| match &candidate.preparation {
+                EchoOperationPreparationV1::Violated(_) => true,
+                EchoOperationPreparationV1::Effect(effect) => matches!(
+                    &effect.result,
+                    EffectTickResultV1::Refused {
+                        arm: EchoOperationEffectArmV1::Violated(_),
+                        ..
+                    }
+                ),
+                _ => false,
+            })
 }
 
 /// Each candidate's arm in the abort record, in the candidates' order
@@ -111,7 +121,37 @@ fn abort_decision(
             }
         }
         EchoOperationPreparationV1::Prepared(prepared) => would_commit(&prepared)?,
+        EchoOperationPreparationV1::Effect(effect) => effect_under_abort(*effect),
     })
+}
+
+/// An effect member's arm under an abort (ruling C021 rule 7): the
+/// violator and a changed package stay terminal; a deferred effect is a key
+/// deferral; every evaluated effect is pending with its completed output.
+fn effect_under_abort(effect: EchoOperationEffectPreparationV1) -> EchoOperationNoCommitDecisionV1 {
+    let EchoOperationEffectPreparationV1 {
+        invocation_id,
+        tariff,
+        result,
+        ..
+    } = effect;
+    match result {
+        EffectTickResultV1::Deferred => EchoOperationNoCommitDecisionV1::KeyDeferral,
+        EffectTickResultV1::Refused { arm, units, .. } if arm.is_kept_under_abort() => {
+            EchoOperationNoCommitDecisionV1::Effect(Box::new(EchoOperationEffectResultV1 {
+                invocation_id,
+                arm,
+                charge: EchoOperationEffectChargeV1 { tariff, units },
+                coordinate: None,
+            }))
+        }
+        EffectTickResultV1::Refused { output, .. } | EffectTickResultV1::Derived { output, .. } => {
+            EchoOperationNoCommitDecisionV1::Pending(PendingArmV1::AbortedEffect {
+                invocation_id,
+                output,
+            })
+        }
+    }
 }
 
 /// A candidate that would have committed: a bounded read's observation (128,

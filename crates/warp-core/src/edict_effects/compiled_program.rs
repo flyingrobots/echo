@@ -208,6 +208,16 @@ impl CompiledProgram {
                     .is_ok_and(|functions| field(functions, name).is_ok())
             })
     }
+    /// The intent's `effectBound` and `effectKeys` bytes, when it carries
+    /// them (ruling C022 rule 6).
+    pub(super) fn effect_carriage(&self) -> Result<Option<(&Value, &[u8])>, Error> {
+        let intent = field(field(&self.module, "intents")?, &self.intent)?;
+        match (field(intent, "effectBound"), field(intent, "effectKeys")) {
+            (Ok(bound), Ok(keys)) => Ok(Some((bound, crate::edict_pure::values::bytes(keys)?))),
+            (Err(_), Err(_)) => Ok(None),
+            _ => Err(Error::InvalidArtifact),
+        }
+    }
     pub(super) fn validate_binding(
         &self,
         operation: &str,
@@ -261,6 +271,13 @@ impl CompiledProgram {
         }
         if field(intent, "optic").is_ok() {
             fields.push("optic");
+        }
+        // The Ambyte effect profile's carriage (ruling C022 rule 6): both
+        // fields or neither.
+        match (field(intent, "effectBound"), field(intent, "effectKeys")) {
+            (Ok(_), Ok(_)) => fields.extend(["effectBound", "effectKeys"]),
+            (Err(_), Err(_)) => {}
+            _ => return Err(Error::InvalidArtifact),
         }
         exact_fields(intent, &fields)?;
         if text_field(intent, "input")?.is_empty()

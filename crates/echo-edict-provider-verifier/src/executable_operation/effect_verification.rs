@@ -165,8 +165,7 @@ pub(super) fn verify(
         request,
         closure,
         source_domain,
-        intent_name,
-        text_field(intent, "output").ok_or_else(|| unsupported("intent has no output type"))?,
+        (intent_name, intent),
         has_steps,
         &configuration,
         certificate.as_deref(),
@@ -461,6 +460,46 @@ fn integer(value: u64) -> Value {
     Value::Integer(i128::from(value))
 }
 
+/// The program envelope with the intent's `effectBound` and `effectKeys`
+/// carried as `effect_profile` and `key_declaration`, exactly as the lowerer
+/// writes them (ruling C022 rules 3 and 6). An intent without the carriage
+/// leaves the envelope unchanged.
+fn with_effect_profile(program: Value, intent: &Value) -> Result<Value, ProviderRefusalV1> {
+    let refuse = || unsupported("the intent's effect carriage is malformed");
+    let field = |value: &Value, key: &str| match value {
+        Value::Map(fields) => fields
+            .iter()
+            .find_map(|(k, v)| (k == &canonical_text(key)).then_some(v.clone())),
+        _ => None,
+    };
+    let (bound, keys) = match (field(intent, "effectBound"), field(intent, "effectKeys")) {
+        (None, None) => return Ok(program),
+        (Some(bound), Some(Value::Bytes(keys))) => (bound, keys),
+        _ => return Err(refuse()),
+    };
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo:effect-key-declaration:v1\0");
+    hasher.update(&keys);
+    let profile = canonical_map([
+        ("profile", canonical_text("ambyte.effect/v1")),
+        ("tariff", field(&bound, "tariff").ok_or_else(refuse)?),
+        (
+            "bound",
+            canonical_map([
+                ("form", field(&bound, "form").ok_or_else(refuse)?),
+                ("units", field(&bound, "units").ok_or_else(refuse)?),
+            ]),
+        ),
+        ("keys", Value::Bytes(hasher.finalize().as_bytes().to_vec())),
+    ]);
+    let Value::Map(mut fields) = program else {
+        return Err(refuse());
+    };
+    fields.push((canonical_text("effect_profile"), profile));
+    fields.push((canonical_text("key_declaration"), Value::Bytes(keys)));
+    Ok(Value::Map(fields))
+}
+
 /// The typing certificate (ruling C020) the submitted package's program
 /// carries, if it decodes to one. [`verify_effect_package`] checks it with the
 /// shared judgment that records it, so the expected package carries the same
@@ -503,12 +542,13 @@ fn expected_package(
     request: &VerificationRequestV1,
     closure: &ClosureInputs<'_>,
     source_domain: &str,
-    intent: &str,
-    output: &str,
+    (intent, carriage): (&str, &Value),
     has_steps: bool,
     configuration: &Configuration<'_>,
     certificate: Option<&[u8]>,
 ) -> Result<Vec<u8>, ProviderRefusalV1> {
+    let output =
+        text_field(carriage, "output").ok_or_else(|| unsupported("intent has no output type"))?;
     let encode = |value: &Value| {
         encode_canonical_cbor_v1(value)
             .map_err(|_| unsupported("the expected package cannot be encoded"))
@@ -575,6 +615,7 @@ fn expected_package(
         }
         (program, _) => program,
     };
+    let program = with_effect_profile(program, carriage)?;
     let program = match (program, certificate) {
         (Value::Map(mut fields), Some(certificate)) => {
             fields.push((

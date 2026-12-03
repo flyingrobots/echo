@@ -46,6 +46,10 @@ pub enum EffectProgramRefusal {
     /// own effect-program judgment.
     #[error("effect-program.compiled-binding")]
     CompiledBinding,
+    /// `effect_profile` or `key_declaration` is malformed, unsupported or
+    /// inconsistent, or only one of them is present (ruling C022 rule 3).
+    #[error("effect-program.effect-profile")]
+    EffectProfile,
 }
 
 impl EffectProgramRefusal {
@@ -63,6 +67,7 @@ impl EffectProgramRefusal {
             Self::CompiledProgram => "effect-program.compiled-program",
             Self::GraphReadDeclaration => "effect-program.graph-read-declaration",
             Self::CompiledBinding => "effect-program.compiled-binding",
+            Self::EffectProfile => "effect-program.effect-profile",
         }
     }
 }

@@ -400,6 +400,10 @@ impl Session {
                 result["outcome"] = json!("RefusedViolation");
                 result["violation"] = json!(format!("{:?}", violated.violation()));
             }
+            EchoOperationActionOutcomeV1::Effect(effect) => {
+                result["outcome"] = json!("Effect");
+                result["effect_arm"] = json!(format!("{:?}", effect.arm()));
+            }
         }
         Ok(result)
     }

@@ -66,6 +66,7 @@ fn check(expected: &[u8], claimed: Hash) -> Result<(), EchoOperationInvocationAd
         replacement_bytes: Vec::new(),
         application_input_bytes: Some(input(address(), document(), expected)),
         bounded_read: None,
+        effect_budget: None,
     };
     let open =
         EchoOperationBoundedReadCeilingsV1::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX);

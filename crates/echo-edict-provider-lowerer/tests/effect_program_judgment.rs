@@ -641,8 +641,8 @@ fn byte_operation_minimums_under_each_schedule() {
     assert_eq!(
         measured,
         [
-            ("slice-proven", (195, 3383), (873, 971)),
-            ("typed-failure-control", (74, 3312), (374, 1231)),
+            ("slice-proven", (195, 3383), (745, 971)),
+            ("typed-failure-control", (74, 3312), (310, 1231)),
         ]
     );
 }
@@ -900,7 +900,7 @@ const COMPILER_V2_MINIMUMS: [(&str, (u64, u64)); 16] = [
     ("payload-loop-record-v2-admission", (318, 4_190)),
     ("payload-loop-nested-v2-admission", (783, 5_144)),
     ("payload-loop-entry-v2-admission", (336, 3_998)),
-    ("payload-loop-bytes-v2-admission", (1_134, 3_608)),
+    ("payload-loop-bytes-v2-admission", (1_086, 3_608)),
     ("payload-loop-mixed-v2-admission", (339, 4_232)),
 ];
 
@@ -1075,3 +1075,135 @@ const FAMILY_FOUR_MINIMUMS: [(&str, (u64, u64), (u64, u64)); 5] = [
     ("ordered-record-guarded-a-first", (71, 3177), (251, 1681)),
     ("option-value-witness", (88, 2936), (831, 942)),
 ];
+
+// Ruling C022 rule 6: the lowerer carries the intent's `effectBound` and
+// `effectKeys` into the package as `effect_profile` and `key_declaration`.
+
+const CARRIAGE_WITNESS: &str = "outgoing-edge-read-v2-admission";
+
+fn key_declaration() -> Vec<u8> {
+    let template = V::Map(vec![
+        (V::Text("mode".into()), V::Integer(1)),
+        (
+            V::Text("warp".into()),
+            V::Map(vec![(V::Text("const".into()), V::Bytes(vec![7; 32]))]),
+        ),
+    ]);
+    echo_edict_canonical::encode_canonical_cbor_v1(&V::Map(vec![(
+        V::Text("keys".into()),
+        V::Array(vec![template]),
+    )]))
+    .expect("declaration")
+}
+
+fn effect_bound(units: i128) -> V {
+    V::Map(vec![
+        (V::Text("tariff".into()), V::Text("ambyte-tariff/3".into())),
+        (V::Text("form".into()), V::Text("constant".into())),
+        (V::Text("units".into()), V::Integer(units)),
+    ])
+}
+
+/// The witness with `carriage` added to its Core intent, repinned.
+fn with_carriage(carriage: &[(&str, V)]) -> Vec<u8> {
+    use echo_edict_canonical::{
+        digest_canonical_value_bytes_v1 as digest, encode_canonical_cbor_v1 as encode,
+    };
+    let mut bundle = decode(&compiled_program(CARRIAGE_WITNESS)).expect("bundle");
+    let V::Text(intent) = get(&bundle, "intent").clone() else {
+        panic!("intent")
+    };
+    let mut module = decode(bytes(get(&bundle, "core_artifact"))).expect("core");
+    let V::Map(fields) = entry(entry(&mut module, "intents"), &intent) else {
+        panic!("intent map")
+    };
+    for (key, value) in carriage {
+        fields.push((V::Text((*key).into()), value.clone()));
+    }
+    let mut target = decode(bytes(get(&bundle, "target_ir_artifact"))).expect("target");
+    let pin = digest("edict.core.module/v1", &module).expect("core digest");
+    *entry(
+        entry(entry(&mut target, "semanticClosure"), "sourceCore"),
+        "digest",
+    ) = V::Array(vec![V::Text("sha256".into()), V::Bytes(pin.to_vec())]);
+    *entry(&mut bundle, "core_artifact") = V::Bytes(encode(&module).expect("core bytes"));
+    *entry(&mut bundle, "target_ir_artifact") = V::Bytes(encode(&target).expect("target bytes"));
+    encode(&bundle).expect("bundle bytes")
+}
+
+fn publish_witness(program: &[u8]) -> Result<Vec<u8>, EffectPublicationError> {
+    let context = context(CARRIAGE_WITNESS);
+    let configuration = hex::decode(context.configuration.trim()).expect("hex");
+    let source =
+        echo_edict_canonical::encode_canonical_cbor_v1(&V::Bytes(context.package.to_vec()))
+            .expect("source");
+    encode_effect_publication(EffectPublicationInput {
+        compiler_program: program,
+        application_schema_coordinate: context.schema,
+        source_artifact: &source,
+        source_domain: "edict.source/v1",
+        configuration: &configuration,
+    })
+}
+
+fn prepare_runtime(
+    package: &[u8],
+) -> Result<warp_core::ExecutableOperationPackage, warp_core::edict_effects::EffectPackageError> {
+    let expected = warp_core::echo_operation_package_id_v1(package).as_hash();
+    warp_core::ExecutableOperationPackage::prepare(package, expected)
+}
+
+#[test]
+fn the_intent_carriage_becomes_the_package_effect_profile() {
+    let declaration = key_declaration();
+    let program = with_carriage(&[
+        ("effectBound", effect_bound(4_096)),
+        ("effectKeys", V::Bytes(declaration.clone())),
+    ]);
+    let package = publish_witness(&program).expect("publication");
+    let runtime = prepare_runtime(&package).expect("the runtime prepares the package");
+    let profile = runtime
+        .program()
+        .as_effect_program()
+        .expect("an effect program")
+        .effect_profile()
+        .expect("the package carries an effect profile");
+    assert_eq!(profile.tariff(), "ambyte-tariff/3");
+    assert_eq!(
+        profile.bound(),
+        warp_core::edict_effects::EffectBoundV1::Constant { units: 4_096 }
+    );
+    assert_eq!(profile.declaration_bytes(), declaration.as_slice());
+}
+
+#[test]
+fn an_intent_with_only_one_carriage_field_is_refused() {
+    for carriage in [
+        vec![("effectBound", effect_bound(4_096))],
+        vec![("effectKeys", V::Bytes(key_declaration()))],
+    ] {
+        assert!(
+            publish_witness(&with_carriage(&carriage)).is_err(),
+            "{:?}",
+            carriage.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_package_profile_that_differs_from_its_intent_is_refused_by_the_runtime() {
+    use echo_edict_canonical::encode_canonical_cbor_v1 as encode;
+    let program = with_carriage(&[
+        ("effectBound", effect_bound(4_096)),
+        ("effectKeys", V::Bytes(key_declaration())),
+    ]);
+    let mut package = decode(&publish_witness(&program).expect("publication")).expect("package");
+    let mut envelope = decode(bytes(get(&package, "program"))).expect("program");
+    *entry(
+        entry(entry(&mut envelope, "effect_profile"), "bound"),
+        "units",
+    ) = V::Integer(4_097);
+    *entry(&mut package, "program") = V::Bytes(encode(&envelope).expect("program bytes"));
+    let tampered = encode(&package).expect("package bytes");
+    assert!(prepare_runtime(&tampered).is_err());
+}

@@ -277,6 +277,7 @@ fn render_preparation(label: &str, preparation: &EchoOperationPreparationV1) -> 
             format!("{label}: obstructed {:?}\n", obstruction.kind())
         }
         EchoOperationPreparationV1::Void(_) => format!("{label}: void\n"),
+        EchoOperationPreparationV1::Effect(_) => format!("{label}: effect\n"),
         EchoOperationPreparationV1::Violated(violator) => {
             format!("{label}: violated {:?}\n", violator.obstruction.kind())
         }
@@ -464,6 +465,7 @@ fn render_batch_of(
             }
             EchoOperationActionOutcomeV1::BoundedRead(_) => "bounded read".to_owned(),
             EchoOperationActionOutcomeV1::Violated(_) => "violated".to_owned(),
+            EchoOperationActionOutcomeV1::Effect(_) => "effect".to_owned(),
         };
         let _ = writeln!(out, "  {}: {line}", hex(&submission[..1]));
     }

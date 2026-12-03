@@ -817,7 +817,7 @@ The subsection [Effect profile metadata](one-admission-path.md#effect-profile-me
 
 ## Declared-key selection contract (ruling C019)
 
-The subsection [Declared-key selection](one-admission-path.md#declared-key-selection-ruling-c019) of the design is ruling C019 of 2026-12-02, for flyingrobots/echo#1224. Claude made it under the owner's delegation. Independent counsel (codex) could not be consulted: its usage limit runs until 2026-12-08, so this ruling stands without counsel and is open to that review and to the owner. It implements C017 condition 2 and changes no adopted decision or earlier ruling.
+The subsection [Declared-key selection](one-admission-path.md#declared-key-selection-ruling-c019) of the design is ruling C019 of 2026-12-02, for flyingrobots/echo#1224. Claude drafted it under the owner's delegation, and the owner adopted it without counsel: independent counsel (codex) is unavailable until 2026-12-08, and a codex re-review is queued. It implements C017 condition 2 and changes no adopted decision or earlier ruling.
 
 - **K1:** keys are prefixes of injective slot paths `warp / class / local / sub`; overlap is prefix containment with a write on either side.
 - **K2:** a declaration is canonical templates whose components are constants or invocation-input paths; selection takes no graph.

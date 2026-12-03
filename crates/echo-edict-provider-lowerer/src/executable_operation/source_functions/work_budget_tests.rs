@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! The helper judgment's work budget (flyingrobots/echo#1231).
-use super::{judged, Trail, Value, WORK};
+use super::{judged, Judgment, Trail, Value, BUDGET, WORK};
+use crate::refusal_reason::RefusalReason;
 fn map(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Map(
         fields
@@ -82,4 +83,47 @@ fn a_judgment_over_the_old_budget_and_under_the_new_one_is_admitted() {
 fn a_judgment_over_the_new_budget_is_still_refused() {
     // 3,000 helpers need about 2,300,000 units, over the budget.
     assert!(!fits(3_000));
+}
+/// [`judged`] under `budget` instead of [`WORK`], on this thread only.
+fn judged_within<'a>(
+    core: &'a Value,
+    exports: &'a Value,
+    trail: &mut Trail,
+    budget: usize,
+) -> Result<Judgment<'a>, ()> {
+    let previous = BUDGET.with(|cell| cell.replace(budget));
+    let outcome = judged(core, exports, 0, false, trail);
+    BUDGET.with(|cell| cell.set(previous));
+    outcome
+}
+/// The exact work the judgment of `count` helpers spends.
+fn need(count: usize) -> usize {
+    let (core, exports) = fixture(count);
+    // Zero if the judgment refuses even without a budget; the tests then fail.
+    judged_within(&core, &exports, &mut Trail::new(), usize::MAX)
+        .map_or(0, |proof| usize::MAX - proof.work)
+}
+/// The refusal reason of `count` helpers under `budget`, or `None` if admitted.
+fn refusal(count: usize, budget: usize) -> Option<RefusalReason> {
+    let (core, exports) = fixture(count);
+    let mut trail = Trail::new();
+    match judged_within(&core, &exports, &mut trail, budget) {
+        Ok(_) => None,
+        Err(()) => Some(trail.refusal().reason()),
+    }
+}
+#[test]
+fn a_need_equal_to_the_budget_passes_and_one_unit_more_refuses() {
+    let need = need(100);
+    assert!(need > 65_536, "100 helpers need more than the old budget");
+    assert_eq!(refusal(100, need), None);
+    assert_eq!(refusal(100, need - 1), refusal(3_000, WORK));
+    assert!(refusal(3_000, WORK).is_some());
+}
+#[test]
+fn exhausting_the_budget_refuses_at_the_helper_function() {
+    assert_eq!(
+        refusal(3_000, WORK).map(RefusalReason::code),
+        Some("effect-program.helpers.function")
+    );
 }

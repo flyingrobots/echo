@@ -20,7 +20,11 @@
   largest measured need of the whole revised ReplaceRange (645,516 in the
   lowerer, 697,971 in the verifier, helpers and effect body), rounded up to a
   power of two. A package that needs more is still refused with the same
-  reason code.
+  reason code. The lowerer's test `revised_replace_range` lowers the retained
+  compiler request of the revised ReplaceRange
+  (`tests/fixtures/replace-range-revised`), which the old budget refused at
+  `effect-program.helpers.function`, and both judges' tests pin the exact
+  edge: a need equal to the budget passes and one unit more refuses.
 - The checked effect and pure profile admits `!=` on `Bytes` and `Bool`
   (flyingrobots/echo#1232). The lowerer, the verifier, the copying evaluator
   and the shared-read evaluator treat it as the negation of `==` at the same

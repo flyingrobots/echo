@@ -238,6 +238,20 @@ impl<'a> Types<'a> {
             shared_helpers: super::shared_charge::Lengths::default(),
         }
     }
+    /// An audit under an explicit proof-work budget, so tests can find a
+    /// package's exact need.
+    #[cfg(test)]
+    pub(super) fn with_budget(module: &'a Value, budget: usize) -> Self {
+        Self {
+            remaining: budget,
+            ..Self::new(module)
+        }
+    }
+    /// The proof work left unspent.
+    #[cfg(test)]
+    pub(super) const fn remaining(&self) -> usize {
+        self.remaining
+    }
     pub(super) fn proof_work(&mut self, bytes: usize) -> Check<()> {
         self.remaining = self.remaining.checked_sub(bytes).ok_or(())?;
         Ok(())

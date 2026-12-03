@@ -63,6 +63,20 @@ const DEPTH: usize = 64;
 /// largest measured need (the whole revised ReplaceRange, helpers and effect
 /// body, needs 645,516), rounded up to a power of two.
 const WORK: usize = 2_097_152;
+/// The budget a judgment starts with: [`WORK`], which tests may lower on their
+/// own thread to find a package's exact need.
+#[cfg(not(test))]
+const fn budget() -> usize {
+    WORK
+}
+#[cfg(test)]
+thread_local! {
+    static BUDGET: std::cell::Cell<usize> = const { std::cell::Cell::new(WORK) };
+}
+#[cfg(test)]
+fn budget() -> usize {
+    BUDGET.with(std::cell::Cell::get)
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Bool,
@@ -308,7 +322,7 @@ fn judged<'a>(
         functions,
         completed: BTreeMap::new(),
         active: BTreeSet::new(),
-        work: WORK,
+        work: budget(),
         proven: Vec::new(),
         branch: Vec::new(),
         path: Vec::new(),

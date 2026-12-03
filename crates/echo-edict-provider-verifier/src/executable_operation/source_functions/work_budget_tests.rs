@@ -84,3 +84,19 @@ fn a_judgment_over_the_new_budget_is_still_refused() {
     // 3,000 helpers need about 2,300,000 units, over the budget.
     assert!(!fits(3_000));
 }
+/// Whether `count` helpers are judged under `budget`, and the work left.
+fn judged_under(count: usize, budget: usize) -> Option<usize> {
+    let (core, exports) = fixture(count);
+    let mut types = Types::with_budget(&core, budget);
+    prepare(&core, &exports, &mut types, 0, false, &mut Trail::new())
+        .ok()
+        .map(|_| types.remaining())
+}
+#[test]
+fn a_need_equal_to_the_budget_passes_and_one_unit_more_refuses() {
+    let left = judged_under(100, PROOF_WORK);
+    assert!(left.is_some(), "100 helpers are judged");
+    let need = PROOF_WORK - left.unwrap_or(PROOF_WORK);
+    assert_eq!(judged_under(100, need), Some(0));
+    assert_eq!(judged_under(100, need - 1), None);
+}

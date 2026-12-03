@@ -157,9 +157,12 @@ fn the_verifier_refuses_a_tampered_certificate_with_the_runtime_reason() {
         let mut variants = vec![
             // One wrong type index on a node.
             tampered(&certificate, "bodies", &mut |value| match value {
-                V::Array(node) if node.len() == 2 && matches!(node[0], V::Integer(_)) => {
+                // Layout v1 node: `[type, proofs, ceiling]` (c1e5a408).
+                V::Array(node) if node.len() == 3 && matches!(node[0], V::Integer(_)) => {
                     let V::Integer(ty) = node[0] else { return None };
-                    Some(V::Array(vec![V::Integer(ty + 1), node[1].clone()]))
+                    let mut node = node.clone();
+                    node[0] = V::Integer(ty + 1);
+                    Some(V::Array(node))
                 }
                 _ => None,
             }),

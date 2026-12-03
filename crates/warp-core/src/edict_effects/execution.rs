@@ -213,6 +213,7 @@ impl Program {
             meter,
             usage: GraphReadUsage::default(),
             failed_read: None,
+            peeked: None,
         };
         self.run_block(&self.instructions, &mut run, 0)?;
         let value = expression(&self.result, &run.locals, helpers, run.meter, 0)?;
@@ -273,7 +274,7 @@ impl Program {
         run: &mut Run<'p, '_, '_, '_>,
     ) -> bool {
         let mut peeks = ContinuationReads {
-            access: &*run.access,
+            reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
             program: self,
             schema: run.schema,
             usage: run.usage.clone(),
@@ -297,6 +298,7 @@ impl Program {
         // One scan allowance per evaluation: the next continuation of this
         // failure starts from what this one used.
         run.usage = peeks.usage;
+        run.peeked = Some(peeks.reads);
         exceeded
     }
     /// As `charge_independent`, for the rounds of a loop that remain after a
@@ -310,7 +312,7 @@ impl Program {
         run: &mut Run<'p, '_, '_, '_>,
     ) -> bool {
         let mut peeks = ContinuationReads {
-            access: &*run.access,
+            reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
             program: self,
             schema: run.schema,
             usage: run.usage.clone(),
@@ -329,6 +331,7 @@ impl Program {
         // One scan allowance per evaluation: the next continuation of this
         // failure starts from what this one used.
         run.usage = peeks.usage;
+        run.peeked = Some(peeks.reads);
         exceeded
     }
     fn run_instruction<'p>(
@@ -696,6 +699,8 @@ struct Run<'p, 'm, 'a, 'b> {
     /// The binding of the read whose failure ends the evaluation, once one
     /// has failed; enclosing blocks charge their independent rest.
     failed_read: Option<&'p str>,
+    /// The continuations' reads of that failure, on a copy of the session.
+    peeked: Option<super::node_reads::PeekedNodeAccess<'a, 'b>>,
 }
 /// Removes the locals `instructions` bound, so none outlives its block.
 /// Nested blocks have already forgotten their own.
@@ -836,47 +841,42 @@ fn binding(node: &Value, key: &str, parser: &mut Parser<'_>) -> Result<Binding, 
 /// node access, a footprint entry or a reading.
 /// A graph read starts from the evaluation's scan usage so far, on a copy.
 pub(super) struct ContinuationReads<'x, 'r, 'f> {
-    pub(super) access: &'x RecordedNodeAccess<'r, 'f>,
+    /// The recording reads over a copy of the session, carried from one
+    /// continuation of a failure to the next, so their authorizations and
+    /// budget accumulate as the specified run's do (R3-F2 of #1268).
+    pub(super) reads: super::node_reads::PeekedNodeAccess<'r, 'f>,
     pub(super) program: &'x Program,
     pub(super) schema: &'x EffectGraphSchema,
     pub(super) usage: GraphReadUsage,
 }
 
 impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
-    fn peek_atom(&self, address: &Value, max_bytes: u64) -> tariff_continuation::GraphPeek {
+    fn peek_atom(
+        &mut self,
+        address: &Value,
+        max_bytes: u64,
+        meter: &mut Meter,
+    ) -> tariff_continuation::GraphPeek {
         use tariff_continuation::GraphPeek;
         // As on the recording path (`read`): a malformed address, a node
-        // outside the aperture, a refusal of the footprint law and a schema
-        // violation end the frame.
+        // outside the aperture, a refusal of the footprint law or the
+        // session's budget and a schema violation end the frame.
         let Ok((node, expected)) = address_value(address) else {
             return GraphPeek::Unknown;
         };
-        if !self.access.contains(node) {
+        if !self.reads.contains(node) {
             return GraphPeek::Unknown;
         }
-        let absent = self.access.typed_absent(node);
-        match self
-            .access
-            .reads
-            .peek_typed_atom(node, absent, expected, max_bytes)
+        let bytes = match self.reads.atom(node, expected, max_bytes, meter) {
+            Ok(Ok(bytes)) => bytes.to_vec(),
+            Ok(Err(_)) => return GraphPeek::Failed,
+            Err(_) => return GraphPeek::Unknown,
+        };
+        if matches!(self.reads.reads.readings.get(&SlotId::Node(node)), Some(SlotReading::Node(Some(record))) if self.schema.allows_atom(record.ty, expected))
         {
-            Ok(Some(bytes)) => {
-                let allowed = self
-                    .access
-                    .reads
-                    .frontier
-                    .state()
-                    .store(&node.warp_id)
-                    .and_then(|store| store.node(&node.local_id))
-                    .is_some_and(|record| self.schema.allows_atom(record.ty, expected));
-                if allowed {
-                    GraphPeek::Delivered(Value::Bytes(bytes.to_vec()))
-                } else {
-                    GraphPeek::Unknown
-                }
-            }
-            Ok(None) => GraphPeek::Failed,
-            Err(_) => GraphPeek::Unknown,
+            GraphPeek::Delivered(Value::Bytes(bytes))
+        } else {
+            GraphPeek::Unknown
         }
     }
     fn peek_graph(
@@ -895,11 +895,10 @@ impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
             max_reads: u64::MAX,
             max_read_bytes: u64::MAX,
         };
-        let mut view = self.access.peek();
         let mut session = GraphReadSession {
             graph,
             helpers: &self.program.helpers,
-            view: &mut view,
+            view: &mut self.reads,
             meter,
             usage: &mut self.usage,
             limits: &limits,

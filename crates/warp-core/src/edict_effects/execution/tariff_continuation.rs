@@ -13,8 +13,10 @@
 //! independent atom read is performed through [`AtomPeek`], which records
 //! no access or footprint, and charged what it delivers (`5 + n`, or 5 if it
 //! fails, which makes its dependents inactive); an independent outgoing-edge
-//! or closure read likewise, through [`AtomPeek::peek_graph`]. A graph read
-//! that would end the frame stops the walk. An independent branch charges
+//! or closure read likewise, through [`AtomPeek::peek_graph`]. Both are the
+//! recording reads, on a copy of the session, so they count toward the
+//! footprint law's `max_reads` and the session's budget. A read that would
+//! end the frame stops the walk. An independent branch charges
 //! its condition, its selection and the arm it takes; an independent loop
 //! charges each entered round and its body. An independent `match` charges
 //! its scrutinee, its selection and the arm it takes; one whose scrutinee
@@ -42,12 +44,15 @@ pub(super) enum GraphPeek {
     Unknown,
 }
 
-/// Reads that record nothing: no node access, no footprint, no reading.
+/// Reads that reach nothing the frame keeps: no node access, footprint or
+/// reading of the evaluation.
 pub(super) trait AtomPeek {
     /// A typed atom read: its bytes, an authored obstruction, or
     /// [`GraphPeek::Unknown`] where the recording read would end the frame
     /// (outside the aperture, or refused by the footprint law or schema).
-    fn peek_atom(&self, address: &Value, max_bytes: u64) -> GraphPeek;
+    /// Its own steps and allocations are charged to `meter`, as on the
+    /// recording path.
+    fn peek_atom(&mut self, address: &Value, max_bytes: u64, meter: &mut Meter) -> GraphPeek;
     /// An outgoing-edge or closure read of `input`. Its selector's events
     /// are charged to `meter`, as on the recording path.
     fn peek_graph(&mut self, read: &GraphRead, input: &Value, meter: &mut Meter) -> GraphPeek;
@@ -195,7 +200,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
             self.failed.insert(name);
             return true;
         };
-        match self.atoms.peek_atom(&address, max_bytes) {
+        match self.atoms.peek_atom(&address, max_bytes, &mut self.meter) {
             GraphPeek::Delivered(value) => {
                 // A typed atom read touches the bytes it delivers.
                 let count = match &value {
@@ -393,10 +398,8 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         let Some(tag) = case_of(&value) else {
             return;
         };
-        self.meter.tariff_event(scrutinee_size(
-            &value,
-            static_type(scrutinee, self.helpers),
-        ));
+        self.meter
+            .tariff_event(scrutinee_size(&value, static_type(scrutinee, self.helpers)));
         let Some(arm) = arms.iter().find(|arm| arm.case == tag) else {
             return;
         };

@@ -30,7 +30,7 @@ struct Atoms {
 }
 
 impl AtomPeek for Atoms {
-    fn peek_atom(&self, address: &Value, _max_bytes: u64) -> GraphPeek {
+    fn peek_atom(&mut self, address: &Value, _max_bytes: u64, _meter: &mut Meter) -> GraphPeek {
         match address {
             Value::Text(text) if text == "missing" => GraphPeek::Failed,
             Value::Text(text) if text == "refused" => GraphPeek::Unknown,

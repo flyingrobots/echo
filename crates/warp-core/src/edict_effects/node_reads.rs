@@ -13,17 +13,6 @@ pub(crate) struct RecordedNodeAccess<'r, 'f> {
     pub(crate) aperture: NodeAperture<'r>,
 }
 
-impl RecordedNodeAccess<'_, '_> {
-    /// The absent-node type of `node` under a typed aperture; `None` under
-    /// an untyped one or outside the aperture.
-    pub(crate) fn typed_absent(&self, node: NodeKey) -> Option<TypeId> {
-        match self.aperture {
-            NodeAperture::Typed(_) => self.aperture.absent_type(node),
-            NodeAperture::Untyped(_) => None,
-        }
-    }
-}
-
 impl NodeAtomAccess for RecordedNodeAccess<'_, '_> {
     type Error = EffectFrameError;
     fn basis(&self) -> ReadBasis {
@@ -83,13 +72,17 @@ impl NodeAtomAccess for RecordedNodeAccess<'_, '_> {
     }
 }
 
-impl<'f> RecordedNodeAccess<'_, 'f> {
-    /// The same access without recording, for the charge-only continuation
-    /// after a failed read (echo#1263).
-    pub(crate) fn peek(&self) -> PeekedNodeAccess<'_, 'f> {
+impl<'r, 'f> RecordedNodeAccess<'r, 'f> {
+    /// The access the charge-only continuation after a failed read reads
+    /// through (echo#1263): the same reads, recorded on a copy of the
+    /// session. So the continuation's reads are refused, and charged to the
+    /// session's budget, exactly as the recording reads they stand for,
+    /// including the footprint law's `max_reads` (R3-F2 of #1268), while
+    /// nothing reaches the frame's read image.
+    pub(crate) fn peek(&self) -> PeekedNodeAccess<'r, 'f> {
         PeekedNodeAccess {
-            reads: self.reads,
-            aperture: &self.aperture,
+            reads: self.reads.clone(),
+            aperture: self.aperture,
         }
     }
 
@@ -123,14 +116,22 @@ fn graph_absence(
     }
 }
 
-/// [`RecordedNodeAccess`] without recording: it resolves what the recording
-/// access would deliver, and refuses what it would refuse under the frame's
-/// footprint law, but records no reading, footprint entry, authorization or
-/// charge. Steps and allocations it charges go to the continuation's meter,
-/// which is discarded.
+/// [`RecordedNodeAccess`] over a copy of the session, for the charge-only
+/// continuation (echo#1263). Every read is the recording read, so it is
+/// refused, authorized and charged as that read is; the copy and what it
+/// recorded are discarded with the continuation.
 pub(crate) struct PeekedNodeAccess<'r, 'f> {
-    reads: &'r EffectRangeReadSession<'f>,
-    aperture: &'r NodeAperture<'r>,
+    pub(crate) reads: EffectRangeReadSession<'f>,
+    aperture: NodeAperture<'r>,
+}
+
+impl<'f> PeekedNodeAccess<'_, 'f> {
+    fn recording(&mut self) -> RecordedNodeAccess<'_, 'f> {
+        RecordedNodeAccess {
+            reads: &mut self.reads,
+            aperture: self.aperture,
+        }
+    }
 }
 
 impl NodeAtomAccess for PeekedNodeAccess<'_, '_> {
@@ -146,23 +147,19 @@ impl NodeAtomAccess for PeekedNodeAccess<'_, '_> {
         node: NodeKey,
         expected: TypeId,
         max_bytes: u64,
-        _meter: &mut Meter,
+        meter: &mut Meter,
     ) -> Result<Result<&[u8], ReadObstruction>, Self::Error> {
-        if matches!(self.aperture, NodeAperture::Typed(_))
-            && self.aperture.absent_type(node).is_none()
-        {
-            return Err(EffectRangeReadError::FootprintLawViolation.into());
+        let aperture = self.aperture;
+        match aperture {
+            NodeAperture::Untyped(_) => self.reads.record_atom(node, expected, max_bytes, meter),
+            NodeAperture::Typed(_) => {
+                let absent_type = aperture
+                    .absent_type(node)
+                    .ok_or(EffectRangeReadError::FootprintLawViolation)?;
+                self.reads
+                    .record_typed_atom(node, absent_type, expected, max_bytes, meter)
+            }
         }
-        let absent = match self.aperture {
-            NodeAperture::Typed(_) => self.aperture.absent_type(node),
-            NodeAperture::Untyped(_) => None,
-        };
-        // Any obstruction stands for all: the continuation needs only
-        // whether a value is delivered.
-        Ok(self
-            .reads
-            .peek_typed_atom(node, absent, expected, max_bytes)?
-            .ok_or(ReadObstruction::Missing))
     }
     fn scan_ceiling(&self) -> u64 {
         match self.aperture {
@@ -175,96 +172,24 @@ impl NodeAtomAccess for PeekedNodeAccess<'_, '_> {
         range: crate::OutgoingEdgeRange,
         source_type: Option<TypeId>,
         allowance: u64,
-        _meter: &mut Meter,
+        meter: &mut Meter,
     ) -> Result<Outgoing, Self::Error> {
-        let absent = graph_absence(self.aperture, range.source, source_type)?;
-        self.reads.peek_graph_range(range, absent, allowance)
+        self.recording()
+            .outgoing(range, source_type, allowance, meter)
     }
     fn material(
         &mut self,
         node: NodeKey,
         referrer: Option<TypeId>,
         max_bytes: u64,
-        _meter: &mut Meter,
+        meter: &mut Meter,
     ) -> Result<Material<'_>, Self::Error> {
-        let absent = graph_absence(self.aperture, node, referrer)?;
-        self.reads.peek_material(node, absent, max_bytes)
+        let absent = graph_absence(&self.aperture, node, referrer)?;
+        self.reads.record_material(node, absent, max_bytes, meter)
     }
 }
 
 impl EffectRangeReadSession<'_> {
-    /// The bytes [`Self::record_atom`] would deliver for `key`, recording
-    /// nothing: no reading, footprint, authorization or charge. It is the
-    /// read of the charge-only continuation after a failed read (echo#1263),
-    /// which charges what a later independent read delivers without making
-    /// it part of the evaluation. It decides presence, kind, type and length
-    /// as the recording read does.
-    pub(super) fn peek_atom(
-        &self,
-        key: NodeKey,
-        expected: TypeId,
-        max_bytes: u64,
-    ) -> Option<&[u8]> {
-        let store = self.frontier.state().store(&key.warp_id)?;
-        store.node(&key.local_id)?;
-        match store.node_attachment(&key.local_id)? {
-            AttachmentValue::Atom(atom)
-                if atom.type_id == expected
-                    && u64::try_from(atom.bytes.len()).is_ok_and(|length| length <= max_bytes) =>
-            {
-                Some(&atom.bytes)
-            }
-            _ => None,
-        }
-    }
-
-    /// What the recording atom read for `key` would deliver, recording
-    /// nothing, for the charge-only continuation (echo#1263, F5 of #1268).
-    /// Under a typed aperture (`absent` is the key's absent-node type) it
-    /// refuses what [`Self::record_typed_atom`] refuses: a warp no permitted
-    /// portal reaches, and a node, portal or atom type the footprint law
-    /// does not grant. `Ok(None)` is an authored obstruction.
-    pub(super) fn peek_typed_atom(
-        &self,
-        key: NodeKey,
-        absent: Option<TypeId>,
-        expected: TypeId,
-        max_bytes: u64,
-    ) -> Result<Option<&[u8]>, EffectFrameError> {
-        use super::typed_reads::ReadPermission;
-        let Some(absent_type) = absent else {
-            return Ok(self.peek_atom(key, expected, max_bytes));
-        };
-        self.peek_reachable(key.warp_id)?;
-        let store = self.frontier.state().store(&key.warp_id);
-        let Some(node) = store.and_then(|store| store.node(&key.local_id)) else {
-            self.peek_authorize(SlotId::Node(key), absent_type, ReadPermission::Node)?;
-            return Ok(None);
-        };
-        let value = store.and_then(|store| store.node_attachment(&key.local_id));
-        let portal = matches!(value, Some(AttachmentValue::Descend(_)));
-        self.peek_authorize(
-            SlotId::Node(key),
-            node.ty,
-            if portal {
-                ReadPermission::Portal
-            } else {
-                ReadPermission::Node
-            },
-        )?;
-        let (ty, permission) = match value {
-            Some(AttachmentValue::Descend(_)) => (node.ty, ReadPermission::Portal),
-            Some(AttachmentValue::Atom(atom)) => (atom.type_id, ReadPermission::Atom),
-            None => (expected, ReadPermission::Atom),
-        };
-        self.peek_authorize(
-            SlotId::Attachment(AttachmentKey::node_alpha(key)),
-            ty,
-            permission,
-        )?;
-        Ok(self.peek_atom(key, expected, max_bytes))
-    }
-
     fn record_atom(
         &mut self,
         key: NodeKey,
@@ -321,6 +246,7 @@ impl EffectRangeReadSession<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum NodeAperture<'a> {
     Untyped(&'a [NodeKey]),
     Typed(&'a [super::TypedNodeRead]),

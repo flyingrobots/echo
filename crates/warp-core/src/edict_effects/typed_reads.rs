@@ -44,31 +44,6 @@ impl EffectRangeReadSession<'_> {
         self.retain_authorization(slot, ty, meter)
     }
 
-    /// What [`Self::authorize`] decides, recording and charging nothing,
-    /// for the charge-only continuation (echo#1263). The continuation
-    /// records no authorization, so the read count it checks is the one the
-    /// evaluation reached before the walk.
-    pub(super) fn peek_authorize(
-        &self,
-        slot: SlotId,
-        ty: TypeId,
-        permission: ReadPermission,
-    ) -> Result<(), Error> {
-        let law = self.law.as_ref().ok_or(Error::FootprintLawViolation)?;
-        let allowed = match permission {
-            ReadPermission::Node => law.nodes.contains(&ty),
-            ReadPermission::Atom => law.atoms.contains(&ty),
-            ReadPermission::Portal => law.portals.contains(&ty),
-        };
-        if !allowed
-            || (!self.authorized_reads.contains(&(slot, ty))
-                && self.authorized_reads.len() as u64 >= law.max_reads)
-        {
-            return Err(Error::FootprintLawViolation);
-        }
-        Ok(())
-    }
-
     pub(super) fn retain_authorization(
         &mut self,
         slot: SlotId,
@@ -152,50 +127,6 @@ impl EffectRangeReadSession<'_> {
         for (child, owner) in chain.into_iter().rev() {
             self.portal(owner, child, meter)?;
             self.validated_warps.insert(child);
-        }
-        Ok(())
-    }
-
-    /// What [`Self::reachable`] decides, recording and charging nothing,
-    /// for the charge-only continuation (echo#1263): each portal from the
-    /// root to `target` must exist, descend into the next warp and be
-    /// permitted by the law.
-    pub(super) fn peek_reachable(&self, target: WarpId) -> Result<(), Error> {
-        let root = self.frontier.state().root().warp_id;
-        let law = self.law.as_ref().ok_or(Error::FootprintLawViolation)?;
-        let mut current = target;
-        let mut seen = BTreeSet::new();
-        while current != root && !self.validated_warps.contains(&current) {
-            if !seen.insert(current) {
-                return Err(Error::UnreachableWarp);
-            }
-            let parent = self
-                .frontier
-                .state()
-                .warp_state()
-                .instance(&current)
-                .and_then(|instance| instance.parent)
-                .ok_or(Error::UnreachableWarp)?;
-            let AttachmentOwner::Node(owner) = parent.owner else {
-                return Err(Error::FootprintLawViolation);
-            };
-            if parent.plane != AttachmentPlane::Alpha {
-                return Err(Error::FootprintLawViolation);
-            }
-            let store = self.frontier.state().store(&owner.warp_id);
-            let ty = store
-                .and_then(|store| store.node(&owner.local_id))
-                .ok_or(Error::UnreachableWarp)?
-                .ty;
-            if !law.portals.contains(&ty) {
-                return Err(Error::FootprintLawViolation);
-            }
-            if store.and_then(|store| store.node_attachment(&owner.local_id))
-                != Some(&AttachmentValue::Descend(current))
-            {
-                return Err(Error::UnreachableWarp);
-            }
-            current = owner.warp_id;
         }
         Ok(())
     }

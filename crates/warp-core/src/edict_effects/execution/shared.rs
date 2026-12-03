@@ -94,6 +94,8 @@ struct Run<'p, 'm, 'a, 'b> {
     usage: GraphReadUsage,
     /// The binding of the read whose failure ends the evaluation.
     failed_read: Option<&'p str>,
+    /// The continuations' reads of that failure, on a copy of the session.
+    peeked: Option<super::super::node_reads::PeekedNodeAccess<'a, 'b>>,
 }
 
 impl<'p> Run<'p, '_, '_, '_> {
@@ -145,6 +147,7 @@ pub(super) fn run_body(
         meter,
         usage: GraphReadUsage::default(),
         failed_read: None,
+        peeked: None,
     };
     // The basis and the input constraints are admission checks, not events
     // of the authored body, so they are not tariff/3 charges.
@@ -237,7 +240,7 @@ fn charge_independent<'p>(
         .map(|(name, value)| (*name, value.to_value()))
         .collect();
     let mut peeks = super::ContinuationReads {
-        access: &*run.access,
+        reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
         program,
         schema: run.schema,
         usage: run.usage.clone(),
@@ -259,6 +262,7 @@ fn charge_independent<'p>(
     // One scan allowance per evaluation: the next continuation of this
     // failure starts from what this one used.
     run.usage = peeks.usage;
+    run.peeked = Some(peeks.reads);
     exceeded
 }
 
@@ -278,7 +282,7 @@ fn charge_rounds<'p>(
         .map(|(name, value)| (*name, value.to_value()))
         .collect();
     let mut peeks = super::ContinuationReads {
-        access: &*run.access,
+        reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
         program,
         schema: run.schema,
         usage: run.usage.clone(),
@@ -297,6 +301,7 @@ fn charge_rounds<'p>(
     // One scan allowance per evaluation: the next continuation of this
     // failure starts from what this one used.
     run.usage = peeks.usage;
+    run.peeked = Some(peeks.reads);
     exceeded
 }
 

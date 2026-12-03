@@ -892,8 +892,8 @@ fn byte_operation_minimums_equal_the_lowerer_minimums() {
     assert_eq!(
         measured,
         [
-            ("slice-proven", (195, 3383), (873, 971)),
-            ("typed-failure-control", (74, 3312), (374, 1231)),
+            ("slice-proven", (195, 3383), (745, 971)),
+            ("typed-failure-control", (74, 3312), (310, 1231)),
         ]
     );
 }
@@ -1088,7 +1088,7 @@ fn loop_minimums_equal_the_compiler_minimum() {
             (318, 4_190),
             (783, 5_144),
             (336, 3_998),
-            (1_134, 3_608),
+            (1_086, 3_608),
             (339, 4_232),
         ]
     );

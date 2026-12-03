@@ -411,6 +411,11 @@ fn an_unneeded_conjunct_guard_leaves_a_deep_sum_its_depth() {
 
 /// The certificate of one helper: its single body's `[label, nodes, rounds,
 /// ceilings]`.
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test fixture that fails loudly on an unexpected shape"
+)]
 fn certified_body(helper: Value) -> Vec<Value> {
     let core = map([
         ("functions", map([("lines", helper)])),
@@ -449,6 +454,7 @@ fn certified_body(helper: Value) -> Vec<Value> {
 /// its body, and each operand of the later addition records its ceiling on
 /// its own node, so the linear check reads each bound with one lookup.
 #[test]
+#[allow(clippy::panic, reason = "a test fails loudly on an unexpected shape")]
 fn a_carried_let_ceiling_and_the_operand_ceilings_are_recorded() {
     let text_bytes = reference(&local("arg.0", "Bytes<max=32>"));
     let breaks = local("local.0", "U64");

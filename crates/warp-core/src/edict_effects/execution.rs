@@ -5,12 +5,16 @@
 use super::mutations::{EffectMutation, MutationKind};
 use super::{EffectFrameError, EffectGraphSchema, RecordedNodeAccess};
 mod shared;
+mod tariff_continuation;
+#[cfg(test)]
+mod tariff_continuation_tests;
 
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
     functions::CostSchedule,
     model::{Expr, Helper, Predicate, RuntimeType, MAX_PROGRAM_NODES},
     syntax::Parser,
+    tariff_size::typed_size,
     values::{array, bytes, field, map, number, text, text_field},
     EvaluationError as Error, EvaluationLimits,
 };
@@ -225,6 +229,9 @@ impl Program {
         meter.charge(&input, 0)?;
         let locals = BTreeMap::from([("arg.0", input)]);
         let helpers = &self.helpers;
+        // The basis and the input constraints are admission checks, not
+        // events of the authored body, so they are not tariff/3 charges.
+        let before_admission = *meter;
         if let Some(basis) = &self.basis {
             let basis = expression(basis, &locals, helpers, meter, 0)?;
             if bytes(&basis)?.len() != 32 {
@@ -236,6 +243,7 @@ impl Program {
                 return Err(Error::InputConstraintFailed(name.clone()).into());
             }
         }
+        meter.adopt_tariff(&before_admission);
         let mut run = Run {
             locals,
             mutations: Vec::new(),
@@ -243,6 +251,8 @@ impl Program {
             schema,
             meter,
             usage: GraphReadUsage::default(),
+            failed_read: None,
+            peeked: None,
         };
         self.run_block(&self.instructions, &mut run, 0)?;
         let value = expression(&self.result, &run.locals, helpers, run.meter, 0)?;
@@ -262,7 +272,114 @@ impl Program {
         run: &mut Run<'p, '_, '_, '_>,
         depth: usize,
     ) -> Result<(), EffectFrameError> {
-        for instruction in instructions {
+        for (index, instruction) in instructions.iter().enumerate() {
+            let outcome = self.run_instruction(instruction, run, depth);
+            if let Err(error @ EffectFrameError::AuthoredObstruction { .. }) = &outcome {
+                let failed = match instruction {
+                    Instruction::Read { binding, .. }
+                    | Instruction::GraphRead { binding, .. }
+                    | Instruction::Attempt { binding, .. } => Some(binding.name.as_str()),
+                    // A read failed inside the branch or loop: the rest of
+                    // this block still runs in the specified semantics.
+                    Instruction::Branch { .. } | Instruction::For { .. } => run.failed_read,
+                    _ => None,
+                };
+                if let Some(failed) = failed {
+                    run.failed_read = Some(failed);
+                    if self.charge_independent(
+                        failed,
+                        instructions.get(index + 1..).unwrap_or_default(),
+                        depth == 0,
+                        run,
+                    ) {
+                        return Err(Error::StepBudgetExceeded.into());
+                    }
+                }
+                return Err(error.clone());
+            }
+            outcome?;
+        }
+        Ok(())
+    }
+    /// After a read fails, charges the tariff/3 events of the rest of the
+    /// block that do not depend on it, as the specified semantics run them
+    /// (`tariff_continuation`). Steps and allocations of that walk are
+    /// discarded; only the tariff charge is kept.
+    fn charge_independent<'p>(
+        &'p self,
+        failed: &'p str,
+        rest: &'p [Instruction],
+        with_result: bool,
+        run: &mut Run<'p, '_, '_, '_>,
+    ) -> bool {
+        let mut peeks = ContinuationReads {
+            reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
+            program: self,
+            schema: run.schema,
+            usage: run.usage.clone(),
+        };
+        let mut continuation = tariff_continuation::Continuation::new(
+            &self.helpers,
+            run.locals.clone(),
+            failed,
+            run.meter.for_tariff_continuation(),
+            &mut peeks,
+        );
+        // A graph read that would end the frame stops the walk; the
+        // result's independent events are still charged.
+        let _finished = continuation.block(rest);
+        if with_result {
+            continuation.result(&self.result);
+        }
+        run.meter.adopt_tariff(continuation.meter());
+        // The specified events past the frame's ceilings make it over budget.
+        let exceeded = continuation.meter().exceeded();
+        // One scan allowance per evaluation: the next continuation of this
+        // failure starts from what this one used.
+        run.usage = peeks.usage;
+        run.peeked = Some(peeks.reads);
+        exceeded
+    }
+    /// As `charge_independent`, for the rounds of a loop that remain after a
+    /// read failed in its body.
+    fn charge_rounds<'p>(
+        &'p self,
+        failed: &'p str,
+        binder: &'p str,
+        items: Vec<Value>,
+        body: &'p [Instruction],
+        run: &mut Run<'p, '_, '_, '_>,
+    ) -> bool {
+        let mut peeks = ContinuationReads {
+            reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
+            program: self,
+            schema: run.schema,
+            usage: run.usage.clone(),
+        };
+        let mut continuation = tariff_continuation::Continuation::new(
+            &self.helpers,
+            run.locals.clone(),
+            failed,
+            run.meter.for_tariff_continuation(),
+            &mut peeks,
+        );
+        let _finished = continuation.rounds(binder, items, body);
+        run.meter.adopt_tariff(continuation.meter());
+        // The specified events past the frame's ceilings make it over budget.
+        let exceeded = continuation.meter().exceeded();
+        // One scan allowance per evaluation: the next continuation of this
+        // failure starts from what this one used.
+        run.usage = peeks.usage;
+        run.peeked = Some(peeks.reads);
+        exceeded
+    }
+    fn run_instruction<'p>(
+        &'p self,
+        instruction: &'p Instruction,
+        run: &mut Run<'p, '_, '_, '_>,
+        depth: usize,
+    ) -> Result<(), EffectFrameError> {
+        {
             // Mutation's fixed step is admitted atomically with its write
             // bytes and row reservation after evaluating its argument.
             if !matches!(instruction, Instruction::Mutation { .. }) {
@@ -281,11 +398,10 @@ impl Program {
                     then_body,
                     else_body,
                 } => {
-                    let body = if predicate(condition, &run.locals, &self.helpers, run.meter, 0)? {
-                        then_body
-                    } else {
-                        else_body
-                    };
+                    let selected = predicate(condition, &run.locals, &self.helpers, run.meter, 0)?;
+                    // tariff/3: the branch-selection event touches its Bool.
+                    run.meter.tariff_event(1);
+                    let body = if selected { then_body } else { else_body };
                     self.run_block(body, run, depth + 1)?;
                     forget(body, &mut run.locals);
                 }
@@ -317,12 +433,11 @@ impl Program {
                         Err(Error::UnmappedFailure(failure)) => {
                             // Only the selected arm's payload is evaluated.
                             let reason = arms.get(&failure).ok_or(Error::InvalidArtifact)?;
-                            let payload = expression(
+                            let payload = reason_payload(
                                 &reason.payload,
                                 &run.locals,
                                 &self.helpers,
                                 run.meter,
-                                0,
                             )?;
                             return Err(self.obstruct(&reason.name, payload, run.meter)?);
                         }
@@ -332,9 +447,12 @@ impl Program {
                     run.locals.insert(binding.name.as_str(), value);
                 }
                 Instruction::Require { condition, reason } => {
-                    if !predicate(condition, &run.locals, &self.helpers, run.meter, 0)? {
+                    let held = predicate(condition, &run.locals, &self.helpers, run.meter, 0)?;
+                    // tariff/3: the guard event touches its Bool.
+                    run.meter.tariff_event(1);
+                    if !held {
                         let payload =
-                            expression(&reason.payload, &run.locals, &self.helpers, run.meter, 0)?;
+                            reason_payload(&reason.payload, &run.locals, &self.helpers, run.meter)?;
                         return Err(self.obstruct(&reason.name, payload, run.meter)?);
                     }
                 }
@@ -366,11 +484,23 @@ impl Program {
         if u64::try_from(values.len()).map_err(|_| Error::InvalidArtifact)? > bound {
             return Err(Error::InvalidArtifact.into());
         }
-        for value in values {
+        let mut values = values.into_iter();
+        while let Some(value) = values.next() {
             run.meter.step(depth + 1)?;
+            // tariff/3: one loop-round event per entered round.
+            run.meter.tariff_event(0);
             validate(&value, item, run.meter, 0)?;
             run.locals.insert(binder, value);
-            self.run_block(body, run, depth + 1)?;
+            if let Err(error) = self.run_block(body, run, depth + 1) {
+                if let Some(failed) = run.failed_read {
+                    // The remaining rounds still run in the specified
+                    // semantics.
+                    if self.charge_rounds(failed, binder, values.collect(), body, run) {
+                        return Err(Error::StepBudgetExceeded.into());
+                    }
+                }
+                return Err(error);
+            }
             forget(body, &mut run.locals);
             run.locals.remove(binder);
         }
@@ -383,6 +513,8 @@ impl Program {
         run: &mut Run<'p, '_, '_, '_>,
     ) -> Result<(), EffectFrameError> {
         let value = expression(&binding.value, &run.locals, &self.helpers, run.meter, 0)?;
+        // tariff/3: the payload's logical size by its static type (Table 1).
+        let payload_size = run.meter.last_produced();
         if run.mutations.len() >= super::EFFECT_COUNT_CEILING_V1 {
             return Err(EffectFrameError::BudgetExceeded);
         }
@@ -395,6 +527,8 @@ impl Program {
             .try_reserve(1)
             .map_err(|_| Error::HostAllocationFailed)?;
         run.mutations.push(mutation);
+        // tariff/3: a graph write touches the payload it writes.
+        run.meter.tariff_event(payload_size);
         let result = Value::Map(Vec::new());
         run.meter.charge(&result, 0)?;
         validate(&result, &binding.ty, run.meter, 0)?;
@@ -416,6 +550,8 @@ impl Program {
         let value = match run.access.atom(node, expected, max_bytes, run.meter)? {
             Ok(value) => {
                 let count = value.len() as u64;
+                // tariff/3: a typed atom read touches the bytes it delivers.
+                run.meter.tariff_event(count);
                 run.meter.charge_steps(count)?;
                 run.meter.allocate(
                     VALUE_CELL_BYTES
@@ -425,6 +561,7 @@ impl Program {
                 run.meter.copy_precharged_read_bytes(value)?
             }
             Err(cause) => {
+                run.meter.tariff_event(0);
                 let tag = match cause {
                     ReadObstruction::Missing => "echo.atom-missing/v1",
                     ReadObstruction::AtomRequired => "echo.atom-required/v1",
@@ -478,8 +615,15 @@ impl Program {
             GraphRead::Closure(shape) => closure_read(shape, &input, &mut session)?,
         };
         let value = match outcome {
-            Ok(value) => value,
+            Ok(value) => {
+                // tariff/3: a scan touches the list it delivers, sized by
+                // the binding's type (Table 1).
+                run.meter.tariff_event(typed_size(&value, &binding.ty));
+                value
+            }
             Err(cause) => {
+                // tariff/3: an attempt that delivers nothing costs `a`.
+                run.meter.tariff_event(0);
                 return Err(self.obstruct(
                     failures
                         .get(cause.runtime_tag())
@@ -590,6 +734,11 @@ struct Run<'p, 'm, 'a, 'b> {
     meter: &'m mut Meter,
     /// Graph reads share one scan allowance per evaluation.
     usage: GraphReadUsage,
+    /// The binding of the read whose failure ends the evaluation, once one
+    /// has failed; enclosing blocks charge their independent rest.
+    failed_read: Option<&'p str>,
+    /// The continuations' reads of that failure, on a copy of the session.
+    peeked: Option<super::node_reads::PeekedNodeAccess<'a, 'b>>,
 }
 /// Removes the locals `instructions` bound, so none outlives its block.
 /// Nested blocks have already forgotten their own.
@@ -726,6 +875,100 @@ fn binding(node: &Value, key: &str, parser: &mut Parser<'_>) -> Result<Binding, 
         value: parser.expr(field(node, key)?, 0)?,
     })
 }
+/// The reads of the charge-only continuation (echo#1263): none records a
+/// node access, a footprint entry or a reading.
+/// A graph read starts from the evaluation's scan usage so far, on a copy.
+pub(super) struct ContinuationReads<'x, 'r, 'f> {
+    /// The recording reads over a copy of the session, carried from one
+    /// continuation of a failure to the next, so their authorizations and
+    /// budget accumulate as the specified run's do (R3-F2 of #1268).
+    pub(super) reads: super::node_reads::PeekedNodeAccess<'r, 'f>,
+    pub(super) program: &'x Program,
+    pub(super) schema: &'x EffectGraphSchema,
+    pub(super) usage: GraphReadUsage,
+}
+
+impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
+    fn peek_atom(
+        &mut self,
+        address: &Value,
+        max_bytes: u64,
+        meter: &mut Meter,
+    ) -> tariff_continuation::GraphPeek {
+        use tariff_continuation::GraphPeek;
+        // As on the recording path (`read`): a malformed address, a node
+        // outside the aperture, a refusal of the footprint law or the
+        // session's budget and a schema violation end the frame.
+        let Ok((node, expected)) = address_value(address) else {
+            return GraphPeek::Unknown;
+        };
+        if !self.reads.contains(node) {
+            return GraphPeek::Unknown;
+        }
+        let bytes = match self.reads.atom(node, expected, max_bytes, meter) {
+            Ok(Ok(bytes)) => bytes.to_vec(),
+            Ok(Err(_)) => return GraphPeek::Failed,
+            Err(_) => return GraphPeek::Unknown,
+        };
+        if matches!(self.reads.reads.readings.get(&SlotId::Node(node)), Some(SlotReading::Node(Some(record))) if self.schema.allows_atom(record.ty, expected))
+        {
+            GraphPeek::Delivered(Value::Bytes(bytes))
+        } else {
+            GraphPeek::Unknown
+        }
+    }
+    fn peek_graph(
+        &mut self,
+        read: &GraphRead,
+        input: &Value,
+        meter: &mut Meter,
+    ) -> tariff_continuation::GraphPeek {
+        use tariff_continuation::GraphPeek;
+        let Some(graph) = self.program.graph_reads.as_ref() else {
+            return GraphPeek::Unknown;
+        };
+        // As on the recording path (`graph_read`).
+        let limits = ReadLimits {
+            evaluation: self.program.limits,
+            max_reads: u64::MAX,
+            max_read_bytes: u64::MAX,
+        };
+        let mut session = GraphReadSession {
+            graph,
+            helpers: &self.program.helpers,
+            view: &mut self.reads,
+            meter,
+            usage: &mut self.usage,
+            limits: &limits,
+            shared: false,
+        };
+        let outcome = match read {
+            GraphRead::Edges { max_edges } => edge_read(*max_edges, input, &mut session),
+            GraphRead::Closure(shape) => closure_read(shape, input, &mut session),
+        };
+        match outcome {
+            Ok(Ok(value)) => GraphPeek::Delivered(value),
+            Ok(Err(_)) => GraphPeek::Failed,
+            Err(_) => GraphPeek::Unknown,
+        }
+    }
+}
+
+/// A terminal reason's payload. It is evaluated and metered, but it is no
+/// `ambyte-tariff/3` event: the oracle charges a failed guard or call and
+/// no event for the reason it ends with (R3-F7 of #1268).
+fn reason_payload(
+    payload: &Expr,
+    locals: &BTreeMap<&str, Value>,
+    helpers: &BTreeMap<String, Helper>,
+    meter: &mut Meter,
+) -> Result<Value, Error> {
+    let tariff = *meter;
+    let value = expression(payload, locals, helpers, meter, 0)?;
+    meter.adopt_tariff(&tariff);
+    Ok(value)
+}
+
 fn address_value(value: &Value) -> Result<(NodeKey, TypeId), Error> {
     let id = |key| {
         bytes(field(value, key)?)?

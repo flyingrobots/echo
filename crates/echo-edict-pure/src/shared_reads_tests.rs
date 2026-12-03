@@ -38,6 +38,10 @@ const INTEGERS: &str =
     include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/integers.core.cbor.hex");
 const BYTES: &str =
     include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/bytes.core.cbor.hex");
+const ATOM_READS: &str =
+    include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/atom-reads.core.cbor.hex");
+const ATOM_SLICES: &str =
+    include_str!("../../warp-core/tests/fixtures/edict-core-cost-v2/atom-slices.core.cbor.hex");
 const SHARED: &str = "core.cost.shared-reads/v1";
 
 fn core(hex: &str) -> Value {
@@ -538,4 +542,44 @@ fn byte_operations_run_within_the_compiler_minimum() {
 #[test]
 fn byte_operations_meter_refuses_one_below_its_metered_work() {
     assert_metered_work_is_enforced(BYTES, &bytes_input(b"a\nb", b"c", 0, 2));
+}
+
+/// An atom of `length` bytes and the index of its last octet.
+fn atom_input(length: usize) -> Value {
+    record(&[
+        ("atom", Value::Bytes(vec![7; length])),
+        ("index", Value::Integer(length as i128 - 1)),
+    ])
+}
+
+/// `len` and `at` charge a constant (amblicit#423): the runtime charge is
+/// the same on every atom length, from one octet to the 4,352-byte bound,
+/// and within the compiler minimum. (This harness runs the body without the
+/// intent's `where` constraint, so it does not meet the minimum exactly.)
+#[test]
+fn byte_reads_charge_the_same_on_every_atom_length() {
+    let core = core(ATOM_READS);
+    let minimum = minimum(&core);
+    let steps: Vec<u64> = [1, 57, 4352]
+        .into_iter()
+        .map(|length| run(&core, minimum, &atom_input(length)).unwrap().steps)
+        .collect();
+    assert_eq!(steps, vec![steps[0]; 3], "steps by atom length");
+}
+
+/// `slice` and equality charge what they touch (amblicit#430): a 4-byte
+/// slice of an atom compared with a 4-byte literal costs the same on every
+/// atom length, within the compiler minimum.
+#[test]
+fn slice_and_equality_charge_the_same_on_every_atom_length() {
+    let core = core(ATOM_SLICES);
+    let minimum = minimum(&core);
+    let steps: Vec<u64> = [4, 57, 4352]
+        .into_iter()
+        .map(|length| {
+            let input = record(&[("atom", Value::Bytes(vec![7; length]))]);
+            run(&core, minimum, &input).unwrap().steps
+        })
+        .collect();
+    assert_eq!(steps, vec![steps[0]; 3], "steps by atom length");
 }

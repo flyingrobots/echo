@@ -7,7 +7,9 @@
 //! pays one step per parameter plus two, and a fold pays one step per
 //! iteration plus the call. Each charge is admitted before the work it pays
 //! for, and none exceeds the schedule's static rule for the same node.
+use super::logical_size;
 use super::value::{Shared, Size, Tagged, CELL};
+use crate::tariff_size::{event_touched, produced_size, static_type};
 use crate::{
     evaluate::Meter,
     integer_operations,
@@ -75,7 +77,42 @@ impl<'p> Evaluator<'p, '_> {
         Shared::Present(Rc::new(item))
     }
 
+    /// Evaluates one expression and charges its `ambyte-tariff/3` event as
+    /// the copying schedule does (`crate::evaluate::expression`): the same
+    /// events, with values sized by [`logical_size`].
     pub fn expression(
+        &mut self,
+        expr: &'p Expr,
+        locals: &mut Locals<'p>,
+        depth: usize,
+    ) -> Result<Shared<'p>, Error> {
+        let outer = self.meter.begin_operands();
+        let result = self.evaluate_expression(expr, locals, depth);
+        let operands = self.meter.end_operands(outer);
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                if matches!(expr, Expr::Fail(_)) {
+                    self.meter.tariff_event(0);
+                }
+                return Err(error);
+            }
+        };
+        let size = produced_size(
+            expr,
+            self.helpers,
+            (operands, self.meter.last_produced()),
+            |ty| logical_size::typed(&value, ty),
+            || logical_size::untyped(&value),
+        );
+        if let Some(touched) = event_touched(expr, size, operands) {
+            self.meter.tariff_event(touched);
+        }
+        self.meter.produced(size);
+        Ok(value)
+    }
+
+    fn evaluate_expression(
         &mut self,
         expr: &'p Expr,
         locals: &mut Locals<'p>,
@@ -83,8 +120,8 @@ impl<'p> Evaluator<'p, '_> {
     ) -> Result<Shared<'p>, Error> {
         self.meter.step(depth)?;
         match expr {
-            Expr::Constant(value) => self.constant(value),
-            Expr::Local(id) => locals
+            Expr::Constant(value, _) => self.constant(value),
+            Expr::Local(id, _) => locals
                 .get(id.as_str())
                 .cloned()
                 .ok_or(Error::InvalidArtifact),
@@ -151,11 +188,10 @@ impl<'p> Evaluator<'p, '_> {
             }
             Expr::Match(scrutinee, arms) => self.dispatch(scrutinee, arms, locals, depth),
             Expr::If(condition, yes, no) => {
-                let branch = if self.predicate(condition, locals, depth + 1)? {
-                    yes
-                } else {
-                    no
-                };
+                let selected = self.predicate(condition, locals, depth + 1)?;
+                // The branch-selection event touches its Bool condition.
+                self.meter.tariff_event(1);
+                let branch = if selected { yes } else { no };
                 self.expression(branch, locals, depth + 1)
             }
             Expr::Fold {
@@ -173,7 +209,11 @@ impl<'p> Evaluator<'p, '_> {
                     for argument in args {
                         values.push(this.expression(argument, locals, depth + 1)?);
                     }
-                    this.call(helper, values, depth + 1)
+                    // tariff/3: the call keeps its `a` when its body fails
+                    // (R3-F4 of #1268; oracle `Op::Call`).
+                    this.call(helper, values, depth + 1).inspect_err(|_| {
+                        this.meter.tariff_event(0);
+                    })
                 })
             }
             Expr::UnsignedAdd { max, left, right }
@@ -196,6 +236,12 @@ impl<'p> Evaluator<'p, '_> {
                 } else {
                     left.checked_sub(right).filter(|value| *value >= 0)
                 };
+                if result.is_none() {
+                    // tariff/3: a failed arithmetic event touches its two
+                    // operands and delivers nothing (F4 of #1268).
+                    self.meter
+                        .tariff_event(crate::evaluate::unsigned_width(*max).saturating_mul(2));
+                }
                 result.map(Shared::Integer).ok_or(Error::InvalidArtifact)
             }
             Expr::ListLength { .. }
@@ -321,11 +367,12 @@ impl<'p> Evaluator<'p, '_> {
                 )?;
                 Shared::Bool(std::str::from_utf8(&bytes).is_ok())
             }
+            // `len` and `at` read a stored length or one octet, so their byte
+            // operand is charged one cell, not its bytes (amblicit#423).
             Expr::ByteLength { min, max, value } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
-                self.meter.charge_steps(
-                    work(&[&bytes], 0, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
-                )?;
+                self.meter
+                    .charge_steps(work(&[], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?)?;
                 Shared::Integer(i128::try_from(bytes.len()).map_err(|_| Error::InvalidArtifact)?)
             }
             Expr::ByteCount {
@@ -351,9 +398,8 @@ impl<'p> Evaluator<'p, '_> {
             } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
                 let index = self.index(index, locals, depth)?;
-                self.meter.charge_steps(
-                    work(&[&bytes], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
-                )?;
+                self.meter
+                    .charge_steps(work(&[], 2, CELL.bytes).ok_or(Error::StepBudgetExceeded)?)?;
                 Shared::Integer(i128::from(*bytes.get(index).ok_or(Error::InvalidArtifact)?))
             }
             Expr::ByteSlice {
@@ -372,7 +418,9 @@ impl<'p> Evaluator<'p, '_> {
                     .and_then(|length| length.checked_add(CELL.bytes));
                 self.meter.charge_steps(
                     result
-                        .and_then(|result| work(&[&bytes], 2, result))
+                        // The operand is one cell: only the result is copied
+                        // (amblicit#430).
+                        .and_then(|result| work(&[], 3, result))
                         .ok_or(Error::StepBudgetExceeded)?,
                 )?;
                 return self.fresh_bytes(&[selected]);
@@ -549,7 +597,15 @@ impl<'p> Evaluator<'p, '_> {
         locals: &mut Locals<'p>,
         depth: usize,
     ) -> Result<Shared<'p>, Error> {
-        let Shared::Variant(tagged) = self.expression(scrutinee, locals, depth + 1)? else {
+        let value = self.expression(scrutinee, locals, depth + 1)?;
+        // tariff/3: one branch-selection event touching the scrutinee's
+        // active payload (0 without one), not its tag.
+        let selection = static_type(scrutinee, self.helpers).map_or_else(
+            || logical_size::untyped(&value),
+            |ty| logical_size::typed(&value, ty),
+        );
+        self.meter.tariff_event(selection);
+        let Shared::Variant(tagged) = value else {
             return Err(Error::InvalidArtifact);
         };
         // Dispatch scans at most every arm.
@@ -595,6 +651,8 @@ impl<'p> Evaluator<'p, '_> {
         let mut value = self.expression(initial, locals, depth + 1)?;
         for _ in 0..bound {
             self.meter.step(depth + 1)?;
+            // One loop-round event per entered round.
+            self.meter.tariff_event(0);
             value = self.call(helper, std::iter::once(value), depth + 1)?;
         }
         Ok(value)
@@ -725,28 +783,28 @@ impl<'p> Evaluator<'p, '_> {
         self.meter.step(depth)?;
         let (op, left, right) = match predicate {
             Predicate::Compare { op, left, right } => (op, left, right),
-            Predicate::Not(value) => return self.predicate(value, locals, depth + 1).map(|v| !v),
-            Predicate::Any(values) => {
-                for value in values {
-                    if self.predicate(value, locals, depth + 1)? {
-                        return Ok(true);
-                    }
-                }
-                return Ok(false);
+            Predicate::Not(value) => {
+                let value = self.predicate(value, locals, depth + 1)?;
+                // tariff/3: one event touching its operand and result Bools.
+                self.meter.tariff_event(2);
+                return Ok(!value);
             }
-            Predicate::All(values) => {
-                for value in values {
-                    if !self.predicate(value, locals, depth + 1)? {
-                        return Ok(false);
-                    }
-                }
-                return Ok(true);
-            }
+            Predicate::Any(values) => return self.junction(values, true, locals, depth),
+            Predicate::All(values) => return self.junction(values, false, locals, depth),
         };
-        let left = self.expression(left, locals, depth + 1)?;
-        let right = self.expression(right, locals, depth + 1)?;
-        // A comparison scans both operands in full, whatever their content.
-        let scanned = left.full_size()?.bytes.max(right.full_size()?.bytes);
+        let outer = self.meter.begin_operands();
+        let operands = (|| {
+            let left = self.expression(left, locals, depth + 1)?;
+            let right = self.expression(right, locals, depth + 1)?;
+            Ok::<_, Error>((left, right))
+        })();
+        let touched = self.meter.end_operands(outer);
+        let (left, right) = operands?;
+        // A comparison touches both operands and its Bool result.
+        self.meter.tariff_event(touched.saturating_add(1));
+        // A comparison scans at most its shorter operand: unequal lengths
+        // differ without a scan (amblicit#430).
+        let scanned = left.full_size()?.bytes.min(right.full_size()?.bytes);
         self.meter.charge_steps(scanned)?;
         match (op, left, right) {
             (Comparison::Equal, Shared::Bool(left), Shared::Bool(right)) => Ok(left == right),
@@ -769,6 +827,31 @@ impl<'p> Evaluator<'p, '_> {
             (Comparison::NotEqual, Shared::Bytes(left), Shared::Bytes(right)) => Ok(left != right),
             _ => Err(Error::UnsupportedProgram),
         }
+    }
+}
+
+impl<'p> Evaluator<'p, '_> {
+    /// `Any` (`decisive` true) or `All` (`decisive` false), as the copying
+    /// schedule charges it: one event touching the `k` operand Bools it
+    /// evaluated before the short-circuit and its result, `5 + k + 1`.
+    fn junction(
+        &mut self,
+        items: &'p [Predicate],
+        decisive: bool,
+        locals: &mut Locals<'p>,
+        depth: usize,
+    ) -> Result<bool, Error> {
+        let mut evaluated = 0_u64;
+        let mut result = !decisive;
+        for item in items {
+            evaluated = evaluated.saturating_add(1);
+            if self.predicate(item, locals, depth + 1)? == decisive {
+                result = decisive;
+                break;
+            }
+        }
+        self.meter.tariff_event(evaluated.saturating_add(1));
+        Ok(result)
     }
 }
 
@@ -795,7 +878,7 @@ mod tests {
     }
 
     fn integer(value: i128) -> Expr {
-        Expr::Constant(echo_edict_canonical::CanonicalValueV1::Integer(value))
+        Expr::constant(echo_edict_canonical::CanonicalValueV1::Integer(value))
     }
 
     /// Allocation the meter recorded for evaluating `expr` with no locals.
@@ -885,7 +968,7 @@ mod tests {
             item: RuntimeType::Bytes { min: 0, max: 64 },
             args: args
                 .iter()
-                .map(|name| Expr::Local((*name).into()))
+                .map(|name| Expr::local((*name).into()))
                 .collect(),
         };
         let helpers = BTreeMap::new();
@@ -930,7 +1013,7 @@ mod tests {
         let expr = Expr::Option {
             operation: OptionOperation::Some,
             item: RuntimeType::Bytes { min: 0, max: 64 },
-            args: vec![Expr::Local("x".into())],
+            args: vec![Expr::local("x".into())],
         };
         let run = |bytes: u64| {
             let mut meter = Meter::new(EvaluationLimits {
@@ -1098,12 +1181,12 @@ mod tests {
             meter: &mut meter,
         };
         let mut locals = Locals::from([("r", record), ("e", element)]);
-        let local = Expr::Local("r".into());
-        let field = Expr::Field(Box::new(Expr::Local("r".into())), "items".into());
+        let local = Expr::local("r".into());
+        let field = Expr::Field(Box::new(Expr::local("r".into())), "items".into());
         let at = Expr::ListAt {
             ty: crate::model::RuntimeType::List { item: None, max: 1 },
-            value: Box::new(Expr::Local("e".into())),
-            index: Box::new(Expr::Constant(
+            value: Box::new(Expr::local("e".into())),
+            index: Box::new(Expr::constant(
                 echo_edict_canonical::CanonicalValueV1::Integer(0),
             )),
         };

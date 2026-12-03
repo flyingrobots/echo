@@ -335,6 +335,7 @@ pub fn encode_effect_publication(
         }
         (program, _) => program,
     };
+    let program = with_effect_profile(program, intent)?;
     let program = encode(&program).map_err(|_| A)?;
     let mut package = vec![
         ("schema", text("echo.operation-package/v1")),
@@ -417,6 +418,41 @@ use echo_edict_canonical::{
     encode_canonical_cbor_v1 as encode, CanonicalValueV1 as V,
 };
 use EffectPublicationError as E;
+/// Copies the intent's `effectBound` and `effectKeys` into the program
+/// envelope as `effect_profile` and `key_declaration` (ruling C022 rules 3
+/// and 6). The judgment has already required both or neither.
+fn with_effect_profile(program: V, intent: &V) -> Result<V, E> {
+    use EffectPublicationError::InvalidArtifact as A;
+    let (Ok(bound), Ok(keys)) = (
+        field(intent, "effectBound", A),
+        field(intent, "effectKeys", A),
+    ) else {
+        return Ok(program);
+    };
+    let keys = bytes(keys, A)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo:effect-key-declaration:v1\0");
+    hasher.update(keys);
+    let profile = map([
+        ("profile", text("ambyte.effect/v1")),
+        ("tariff", field(bound, "tariff", A)?.clone()),
+        (
+            "bound",
+            map([
+                ("form", field(bound, "form", A)?.clone()),
+                ("units", field(bound, "units", A)?.clone()),
+            ]),
+        ),
+        ("keys", V::Bytes(hasher.finalize().as_bytes().to_vec())),
+    ]);
+    let V::Map(mut fields) = program else {
+        return Err(A);
+    };
+    fields.push((text("effect_profile"), profile));
+    fields.push((text("key_declaration"), V::Bytes(keys.to_vec())));
+    Ok(V::Map(fields))
+}
+
 fn text(s: &str) -> V {
     V::Text(s.to_owned())
 }

@@ -452,6 +452,19 @@ fn binding(intent: &Value, lowered: &Value, trail: &mut Trail) -> Check<()> {
     if map_field(intent, "basis").is_some() {
         fields.push("basis");
     }
+    // The Ambyte effect carriage, both or neither (ruling C022 rule 6); the
+    // package envelope check judges its contents.
+    match (
+        map_field(intent, "effectBound"),
+        map_field(intent, "effectKeys"),
+    ) {
+        (None, None) => {}
+        (Some(_), Some(keys)) => {
+            bytes(keys)?;
+            fields.extend(["effectBound", "effectKeys"]);
+        }
+        _ => return Err(()),
+    }
     if map_field(intent, "optic").is_some() {
         // Optic-scoped programs are outside the authored-effect route.
         trail.mark(R::OpticIntent);

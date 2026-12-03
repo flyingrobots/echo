@@ -22,8 +22,8 @@ fn limits(steps: u64) -> EvaluationLimits {
 fn compare(left: i128, right: i128) -> Predicate {
     Predicate::Compare {
         op: Comparison::Equal,
-        left: Expr::Constant(Value::Integer(left)),
-        right: Expr::Constant(Value::Integer(right)),
+        left: Expr::constant(Value::Integer(left)),
+        right: Expr::constant(Value::Integer(right)),
     }
 }
 fn map(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {

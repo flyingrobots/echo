@@ -50,6 +50,10 @@ pub enum EffectProgramRefusal {
     /// the one the shared judgment records for its program (C020 T6).
     #[error("effect-program.typing-certificate")]
     TypingCertificate,
+    /// `effect_profile` or `key_declaration` is malformed, unsupported or
+    /// inconsistent, or only one of them is present (ruling C022 rule 3).
+    #[error("effect-program.effect-profile")]
+    EffectProfile,
 }
 
 impl EffectProgramRefusal {
@@ -68,6 +72,7 @@ impl EffectProgramRefusal {
             Self::GraphReadDeclaration => "effect-program.graph-read-declaration",
             Self::CompiledBinding => "effect-program.compiled-binding",
             Self::TypingCertificate => "effect-program.typing-certificate",
+            Self::EffectProfile => "effect-program.effect-profile",
         }
     }
 }

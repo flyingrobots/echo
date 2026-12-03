@@ -40,6 +40,8 @@ pub struct EffectProgram {
     /// The executable program, prepared once when admission validates the
     /// compiled binding (C020 T6). Derived from the fields above.
     prepared: PreparedProgram,
+    /// The Ambyte effect profile (C022), present with its key declaration.
+    profile: Option<super::EffectProfileV1>,
 }
 /// The admitted program's executable form. Equality and identity come from
 /// the package bytes it was prepared from, so it compares equal always.
@@ -60,18 +62,17 @@ impl std::fmt::Debug for PreparedProgram {
 }
 impl EffectProgram {
     /// Whether the package carries the Ambyte effect profile metadata of
-    /// ruling C017, condition 1: the profile's verified bound and tariff and
-    /// the declared-keys reference, in a field that is not `semanticBound`
-    /// (C015 P11). The compiler emits no such field yet, so no package has
-    /// it; the field's contract is `one-admission-path.md`, "Effect profile
-    /// metadata". Execution must not begin without it.
+    /// ruling C017, condition 1, in the layout of ruling C022 rule 3.
+    /// Execution must not begin without it.
     #[must_use]
-    #[allow(
-        clippy::unused_self,
-        reason = "the package format has no `effect_profile` field yet; the receiver is the future field's owner"
-    )]
     pub(crate) const fn has_profile_metadata(&self) -> bool {
-        false
+        self.profile.is_some()
+    }
+
+    /// The decoded effect profile, when the package carries one.
+    #[must_use]
+    pub const fn effect_profile(&self) -> Option<&super::EffectProfileV1> {
+        self.profile.as_ref()
     }
 
     /// Prepares the program payload, naming the check that refuses it.
@@ -117,7 +118,19 @@ impl EffectProgram {
             })
             .transpose()
             .map_err(|_| R::GraphReadDeclaration)?;
+        let profile = match (
+            field(value, "effect_profile"),
+            field(value, "key_declaration"),
+        ) {
+            (Err(_), Err(_)) => None,
+            (Ok(profile), Ok(declaration)) => Some(super::EffectProfileV1::decode(
+                profile,
+                bytes(declaration).map_err(|_| R::EffectProfile)?,
+            )?),
+            _ => return Err(R::EffectProfile),
+        };
         Ok(Self {
+            profile,
             value: value.clone(),
             identity: crate::echo_operation::program_identity_bytes(
                 &echo_edict_canonical::encode_canonical_cbor_v1(value)
@@ -184,6 +197,27 @@ impl EffectProgram {
         };
         if !admitted {
             return Err(EvaluationError::UnsupportedProgram);
+        }
+        // The package's effect profile is the compiled intent's carriage,
+        // copied by the lowerer (ruling C022 rule 6): neither without the
+        // other, and the same bound, tariff and declaration bytes.
+        match (self.compiled_contract.effect_carriage()?, &self.profile) {
+            (None, None) => {}
+            (Some((bound, keys)), Some(profile)) => {
+                let tariff = text(field(bound, "tariff")?)?;
+                let form = text(field(bound, "form")?)?;
+                let units = number(field(bound, "units")?)?;
+                exact_fields(bound, &["tariff", "form", "units"])?;
+                let super::EffectBoundV1::Constant { units: declared } = profile.bound();
+                if !(tariff == profile.tariff()
+                    && form == "constant"
+                    && units == declared
+                    && keys == profile.declaration_bytes())
+                {
+                    return Err(EvaluationError::InvalidArtifact);
+                }
+            }
+            _ => return Err(EvaluationError::InvalidArtifact),
         }
         // Prepare the executable program once, here at admission; every
         // evaluation shares it and types nothing (C020 T6).
@@ -312,6 +346,13 @@ fn program_envelope(value: &Value) -> Result<(), EvaluationError> {
     if let Ok(certificate) = field(value, "typing_certificate") {
         bytes(certificate)?;
         fields.push("typing_certificate");
+    }
+    // The Ambyte effect profile and its key declaration (ruling C022 rule 3).
+    // Their pairing and contents are checked by `EffectProfileV1::decode`.
+    for optional in ["effect_profile", "key_declaration"] {
+        if field(value, optional).is_ok() {
+            fields.push(optional);
+        }
     }
     exact_fields(value, &fields)?;
     require_text(value, "schema", "echo.operation-program/v1")?;

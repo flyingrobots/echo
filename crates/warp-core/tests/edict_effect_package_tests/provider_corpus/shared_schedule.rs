@@ -194,17 +194,13 @@ fn is_utf8(value: V) -> V {
     ])
 }
 
-/// `core.bytes.length` under the shared schedule keeps its copying call
-/// charge. Amblicit's `edict.core-cost/v2` (`fold_work/shared_reads.rs` at
-/// the pinned compiler): "every operation without a rule here keeps its
-/// copying (`v1`) charge"; `core.bytes.length` has no shared rule, and the
-/// v1 `call` rule (`fold_work.rs`) charges one step per operand cell plus
-/// the bytes of each operand and of the result. So the input constraint
-/// `at <= len(text)` costs exactly one more step per byte of `text`: the
-/// runtime's least step allowance for the program with that constraint,
-/// less that of the same program without it, grows by one per byte.
+/// `core.bytes.length` under the shared schedule reads a stored length, so
+/// its byte operand is charged one cell, not its bytes (amblicit#423). So the
+/// input constraint `at <= len(text)` costs the same on every width of
+/// `text`: the runtime's least step allowance for the program with that
+/// constraint, less that of the same program without it, does not grow.
 #[test]
-fn shared_byte_length_charges_one_step_per_operand_byte() {
+fn shared_byte_length_charges_nothing_per_operand_byte() {
     let measured = |constraints: Vec<V>, width: usize| {
         let bytes = encoded(&map([
             ("at", V::Integer(0)),
@@ -225,15 +221,15 @@ fn shared_byte_length_charges_one_step_per_operand_byte() {
     for (narrow, wide) in [(8_usize, 16_usize), (0, 64)] {
         assert_eq!(
             extra(wide) - extra(narrow),
-            u64::try_from(wide - narrow).expect("width"),
-            "one step per operand byte between widths {narrow} and {wide}"
+            0,
+            "no step per operand byte between widths {narrow} and {wide}"
         );
     }
 }
 
 /// At exact width (every byte operand at its declared 64-byte maximum, so the
 /// static sizes are the actual ones) `slice-proven` consumes the lowerer's
-/// shared minimum of 873 steps (`byte_effects_run_within_the_lowerer_minimum`)
+/// shared minimum of 745 steps (`byte_effects_run_within_the_lowerer_minimum`)
 /// less one: its single `let` binding's `Bool` validation. The hosting
 /// document prices `let = (1, 0) + value expression + validations(binding
 /// type)` and states "Under the shared schedule the runtime validates neither
@@ -249,7 +245,7 @@ fn exact_width_byte_program_consumes_the_lowerer_minimum_less_the_let_allowance(
     ]));
     assert_eq!(
         least_shared_steps(&retained("slice-proven"), &input),
-        873 - 1
+        745 - 1
     );
 }
 

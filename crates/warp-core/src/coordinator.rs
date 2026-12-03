@@ -5887,6 +5887,8 @@ impl SchedulerCoordinator {
                         // member's binding fields for an attempt record (N1).
                         let mut unit_holds_bounded_read = false;
                         let mut unit_members = BTreeMap::new();
+                        // Admitted effects with their selected keys (#1258).
+                        let mut effects = Vec::new();
                         for envelope in &admitted {
                             let ingress_id = envelope.ingress_id();
                             let submission_id = runtime
@@ -5898,18 +5900,54 @@ impl SchedulerCoordinator {
                                 RuntimeError::EchoOperationActionAdmissionMissing(ingress_id),
                             )?;
                             unit_holds_bounded_read |= admitted_action.is_bounded_read();
-                            #[cfg(any(test, feature = "host_test"))]
-                            let injected_void = admitted_action.is_bounded_read()
-                                && runtime.take_bounded_read_void_for_test();
-                            unit_members.insert(
-                                ingress_id,
+                            let member_binding =
                                 crate::echo_operation::SchedulerActionAttemptMemberV1::bind(
                                     submission_id,
                                     ingress_id,
                                     admitted_action,
                                     runtime.ticketed_runtime_ingress_for_target(*key, ingress_id),
-                                ),
-                            );
+                                );
+                            // An effect is not prepared here: the selection
+                            // pass below decides whether it is evaluated. Its
+                            // keys were selected at admission; a package that
+                            // changed since yields no keys, and the effect is
+                            // refused alone as `PackageChanged` (#1258).
+                            if admitted_action.is_edict_effect() {
+                                unit_members.insert(ingress_id, member_binding);
+                                effects.push(crate::echo_operation::TickEffectMemberV1 {
+                                    submission_id,
+                                    ingress_id,
+                                    scope: admitted_action
+                                        .settlement_scope(
+                                            runtime
+                                                .worldlines
+                                                .get(&key.worldline_id)
+                                                .ok_or(RuntimeError::UnknownWorldline(
+                                                    key.worldline_id,
+                                                ))?
+                                                .state()
+                                                .root()
+                                                .warp_id,
+                                        )
+                                        .ok_or(RuntimeError::Strand(
+                                            StrandError::InvariantViolation(
+                                                "an effect settles under its synthetic scope",
+                                            ),
+                                        ))?,
+                                    admitted: admitted_action,
+                                    keys: crate::echo_operation::tick_effect_keys_v1(
+                                        engine.installed_echo_operation_package(
+                                            admitted_action.package_id(),
+                                        ),
+                                        admitted_action,
+                                    ),
+                                });
+                                continue;
+                            }
+                            #[cfg(any(test, feature = "host_test"))]
+                            let injected_void = admitted_action.is_bounded_read()
+                                && runtime.take_bounded_read_void_for_test();
+                            unit_members.insert(ingress_id, member_binding);
                             let frontier_basis = match frontier_basis {
                                 Some(frontier_basis) => frontier_basis,
                                 None => *frontier_basis.insert(
@@ -5985,6 +6023,32 @@ impl SchedulerCoordinator {
                             crate::echo_operation::settlement::carry_void_forward_v1(candidates);
                         void_ingress = carried.iter().map(|(ingress, _)| *ingress).collect();
                         let void_causes = carried.into_iter().collect::<BTreeMap<_, _>>();
+                        // Ruling C021 (#1258): the selection pass over the
+                        // fixed candidates and the effects, then the
+                        // evaluation of exactly the selected effects on the
+                        // frozen parent. Settlement decides each effect.
+                        let mut candidates = candidates;
+                        if !effects.is_empty() {
+                            let frontier = runtime
+                                .worldlines
+                                .get(&key.worldline_id)
+                                .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?;
+                            let parent = match frontier_basis {
+                                Some(parent) => parent,
+                                None => resolve_echo_operation_frontier_basis_v1(
+                                    runtime, provenance, *key,
+                                )?,
+                            };
+                            frontier_basis = Some(parent);
+                            let effect_candidates = crate::echo_operation::run_tick_effect_pass_v1(
+                                engine,
+                                frontier,
+                                &parent,
+                                &candidates,
+                                effects,
+                            )?;
+                            candidates.extend(effect_candidates);
+                        }
                         // C003: a unit in which nothing is settled is not a commit:
                         // no patch, and neither the parent nor the frontier
                         // position advances. Its void attempts stay pending, and
@@ -6071,6 +6135,8 @@ impl SchedulerCoordinator {
                                 return Ok(None);
                             }
                         };
+                        // Effects deferred in a committing unit stay pending.
+                        void_ingress.extend(material.pending.iter().copied());
                         let mut observations = material.observations;
                         operation_outcomes.extend(material.outcomes.into_iter().map(
                             |(submission_id, outcome)| {

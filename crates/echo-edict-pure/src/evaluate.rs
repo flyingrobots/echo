@@ -8,6 +8,7 @@ use super::functions::CostSchedule;
 use super::model::{
     Comparison, Expr, Helper, Predicate, Program, RuntimeType, MAX_DEPTH, MAX_PROGRAM_NODES,
 };
+use super::tariff_size::{event_touched, produced_size, typed_size};
 use super::{EvaluationError as Error, EvaluationLimits, EvaluationResult};
 
 // Fixed interpreter storage units; Rust layout and pointer width cannot alter cost.
@@ -43,6 +44,66 @@ pub enum ByteStepMeter {
     BoundedRead,
 }
 
+/// The lookup fee `a` of `ambyte-tariff/3`; the byte price `b` is 1.
+const TARIFF3_LOOKUP: u64 = 5;
+
+/// The untyped logical size of a value under `ambyte-tariff/3` (Table 1 of
+/// the decision): Bool 1, an integer 8, bytes and text their length, a list
+/// or record the sum of its elements or field values. Keys, framing and
+/// encodings never count. Where a value's static type is known, the
+/// evaluator sizes it with [`super::tariff_size`] instead: an integer is then
+/// its type's width.
+#[must_use]
+pub fn logical_size(value: &Value) -> u64 {
+    match value {
+        Value::Bool(_) => 1,
+        Value::Integer(_) => 8,
+        Value::Bytes(bytes) => bytes.len() as u64,
+        Value::Text(text) => text.len() as u64,
+        Value::Array(items) => items.iter().map(logical_size).fold(0, u64::saturating_add),
+        Value::Map(fields) => fields
+            .iter()
+            .map(|(_, value)| logical_size(value))
+            .fold(0, u64::saturating_add),
+        Value::Null => 0,
+    }
+}
+
+/// The byte width of an unsigned integer whose maximum is `max`.
+#[must_use]
+pub const fn unsigned_width(max: u64) -> u64 {
+    if max <= u8::MAX as u64 {
+        1
+    } else if max <= u16::MAX as u64 {
+        2
+    } else if max <= u32::MAX as u64 {
+        4
+    } else {
+        8
+    }
+}
+
+/// The `ambyte-tariff/3` counter (amblicit `docs/design/ambyte-tariff-3-decision.md`).
+#[derive(Debug, Clone, Copy)]
+struct Tariff3 {
+    charge: u64,
+    overflowed: bool,
+    /// Logical bytes of the values the current expression's operands
+    /// produced, collected as each operand returns.
+    operands: u64,
+    /// Logical bytes of the value the last evaluated expression produced.
+    last_produced: u64,
+}
+
+impl Tariff3 {
+    const ZERO: Self = Self {
+        charge: 0,
+        overflowed: false,
+        operands: 0,
+        last_produced: 0,
+    };
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Meter {
     limits: EvaluationLimits,
@@ -55,6 +116,8 @@ pub struct Meter {
     #[cfg(any(test, feature = "meter_inspection"))]
     scratch_peak: usize,
     byte_steps: ByteStepMeter,
+    /// The `ambyte-tariff/3` charge, beside the step meter (echo#1263).
+    tariff: Tariff3,
     /// Test-only record of the order of result admissions and allocations.
     #[cfg(any(test, feature = "meter_inspection"))]
     pub order: AdmissionOrder,
@@ -85,7 +148,86 @@ impl Meter {
             #[cfg(any(test, feature = "meter_inspection"))]
             order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
+            tariff: Tariff3::ZERO,
         }
+    }
+
+    /// The `ambyte-tariff/3` charge so far, in tariff units: each source event
+    /// costs `5 + t` for the `t` logical bytes it touches. `None` once the
+    /// charge has overflowed a `u64`. It runs beside the step meter and never
+    /// decides a step, allocation or output ceiling.
+    #[must_use]
+    pub const fn tariff_charge(&self) -> Option<u64> {
+        if self.tariff.overflowed {
+            None
+        } else {
+            Some(self.tariff.charge)
+        }
+    }
+
+    /// Charges one source event that touches `touched` logical bytes.
+    pub fn tariff_event(&mut self, touched: u64) {
+        match touched
+            .checked_add(TARIFF3_LOOKUP)
+            .and_then(|price| self.tariff.charge.checked_add(price))
+        {
+            Some(charge) => self.tariff.charge = charge,
+            None => self.tariff.overflowed = true,
+        }
+    }
+
+    /// A copy for a charge-only continuation (echo#1263). It keeps the
+    /// frame's step and allocation ceilings but starts from zero usage: the
+    /// continuation evaluates a subset of the events the rest of the program
+    /// would, so an admitted program never reaches them, while any program's
+    /// continuation is bounded by one more evaluation's work. Only its tariff
+    /// charge is adopted back. Its charges are recorded past a ceiling, so
+    /// [`Meter::exceeded`] reports one crossed.
+    #[must_use]
+    pub const fn for_tariff_continuation(&self) -> Self {
+        let mut copy = *self;
+        copy.steps = 0;
+        copy.allocated = 0;
+        copy.atomic_charges = false;
+        copy
+    }
+
+    /// Whether the steps or allocations charged exceed their ceilings.
+    #[must_use]
+    pub const fn exceeded(&self) -> bool {
+        self.steps > self.limits.max_steps || self.allocated > self.limits.max_allocated_bytes
+    }
+
+    /// Takes the tariff/3 charge another meter accumulated from this one, so a
+    /// charge-only continuation can run on a copy whose steps are discarded.
+    pub fn adopt_tariff(&mut self, other: &Self) {
+        self.tariff.charge = other.tariff.charge;
+        self.tariff.overflowed = other.tariff.overflowed;
+    }
+
+    /// Starts collecting operand sizes for one event; returns the outer
+    /// collection for [`Meter::end_operands`].
+    pub fn begin_operands(&mut self) -> u64 {
+        std::mem::replace(&mut self.tariff.operands, 0)
+    }
+
+    /// Ends a collection started by [`Meter::begin_operands`], returning the
+    /// operand bytes collected.
+    pub fn end_operands(&mut self, outer: u64) -> u64 {
+        std::mem::replace(&mut self.tariff.operands, outer)
+    }
+
+    pub fn produced(&mut self, bytes: u64) {
+        self.tariff.operands = self.tariff.operands.saturating_add(bytes);
+        self.tariff.last_produced = bytes;
+    }
+
+    /// The `ambyte-tariff/3` logical size of the value the last evaluated
+    /// expression produced, by its static type where known (Table 1). A
+    /// graph write sizes its payload with it.
+    #[must_use]
+    pub const fn last_produced(&self) -> u64 {
+        self.tariff.last_produced
     }
 
     pub fn new_atomic(limits: EvaluationLimits) -> Self {
@@ -342,7 +484,44 @@ fn run_body(program: &Program, input: Value, meter: &mut Meter) -> Result<Evalua
     })
 }
 
+/// Evaluates one expression and charges its `ambyte-tariff/3` event: `5 + t`
+/// for the logical bytes `t` it touches (Table 2 of the decision), as
+/// [`event_touched`] states, with values sized by
+/// [`super::tariff_size::produced_size`].
 pub fn expression(
+    expr: &Expr,
+    locals: &BTreeMap<&str, Value>,
+    helpers: &BTreeMap<String, Helper>,
+    meter: &mut Meter,
+    depth: usize,
+) -> Result<Value, Error> {
+    let outer = meter.begin_operands();
+    let result = evaluate_expression(expr, locals, helpers, meter, depth);
+    let operands = meter.end_operands(outer);
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => {
+            if matches!(expr, Expr::Fail(_)) {
+                meter.tariff_event(0);
+            }
+            return Err(error);
+        }
+    };
+    let size = produced_size(
+        expr,
+        helpers,
+        (operands, meter.last_produced()),
+        |ty| typed_size(&value, ty),
+        || logical_size(&value),
+    );
+    if let Some(touched) = event_touched(expr, size, operands) {
+        meter.tariff_event(touched);
+    }
+    meter.produced(size);
+    Ok(value)
+}
+
+fn evaluate_expression(
     expr: &Expr,
     locals: &BTreeMap<&str, Value>,
     helpers: &BTreeMap<String, Helper>,
@@ -375,7 +554,7 @@ pub fn expression(
         Expr::Identity(intrinsic, args) => {
             super::identity::evaluate(*intrinsic, args, locals, helpers, meter, depth)
         }
-        Expr::Constant(value) => meter.copy(value),
+        Expr::Constant(value, _) => meter.copy(value),
         // A failure returns no value; its step is already charged.
         Expr::Fail(failure) => Err(Error::UnmappedFailure(failure.clone())),
         Expr::Variant {
@@ -393,7 +572,7 @@ pub fn expression(
         Expr::Match(scrutinee, arms) => {
             super::matches::evaluate_match(scrutinee, arms, locals, helpers, meter, depth)
         }
-        Expr::Local(id) => meter.copy(locals.get(id.as_str()).ok_or(Error::InvalidArtifact)?),
+        Expr::Local(id, _) => meter.copy(locals.get(id.as_str()).ok_or(Error::InvalidArtifact)?),
         Expr::Field(base, name) => {
             let record = expression(base, locals, helpers, meter, depth + 1)?;
             let Value::Map(fields) = record else {
@@ -459,11 +638,10 @@ pub fn expression(
             Ok(Value::Map(values))
         }
         Expr::If(condition, yes, no) => {
-            let branch = if predicate(condition, locals, helpers, meter, depth + 1)? {
-                yes
-            } else {
-                no
-            };
+            let selected = predicate(condition, locals, helpers, meter, depth + 1)?;
+            // The branch-selection event touches its Bool condition.
+            meter.tariff_event(1);
+            let branch = if selected { yes } else { no };
             expression(branch, locals, helpers, meter, depth + 1)
         }
         Expr::Fold {
@@ -485,6 +663,8 @@ pub fn expression(
             validate(&value, state, meter, depth + 1)?;
             for _ in 0..*bound {
                 meter.step(depth + 1)?;
+                // One loop-round event per entered round.
+                meter.tariff_event(0);
                 validate(&value, &helper.params[0].ty, meter, depth + 1)?;
                 let frame = BTreeMap::from([(helper.params[0].id.as_str(), value)]);
                 value = helper_body(helper, frame, helpers, meter, depth + 1)?;
@@ -504,7 +684,11 @@ pub fn expression(
                 validate(&value, &parameter.ty, meter, depth + 1)?;
                 frame.insert(parameter.id.as_str(), value);
             }
-            helper_body(helper, frame, helpers, meter, depth + 1)
+            // tariff/3: the call is charged when it starts, so it keeps its
+            // `a` when its body fails (R3-F4 of #1268; oracle `Op::Call`).
+            helper_body(helper, frame, helpers, meter, depth + 1).inspect_err(|_| {
+                meter.tariff_event(0);
+            })
         }
         Expr::UnsignedSubtract { max, left, right } | Expr::UnsignedAdd { max, left, right } => {
             let left = expression(left, locals, helpers, meter, depth + 1)?;
@@ -521,8 +705,13 @@ pub fn expression(
             } else {
                 left.checked_sub(right)
             }
-            .filter(|value| *value >= 0)
-            .ok_or(Error::InvalidArtifact)?;
+            .filter(|value| *value >= 0);
+            let Some(difference) = difference else {
+                // tariff/3: a failed arithmetic event touches its two
+                // operands and delivers nothing (F4 of #1268).
+                meter.tariff_event(unsigned_width(*max).saturating_mul(2));
+                return Err(Error::InvalidArtifact);
+            };
             meter.copy(&Value::Integer(difference))
         }
         Expr::ByteUtf8 { min, max, value } => {
@@ -712,8 +901,8 @@ fn byte_slice(
 /// | `Fail` | no value | not applicable: retained |
 pub fn allocates_operand_length(expr: &Expr) -> bool {
     match expr {
-        Expr::Constant(_)
-        | Expr::Local(_)
+        Expr::Constant(..)
+        | Expr::Local(..)
         | Expr::ByteSlice { .. }
         | Expr::ByteConcat { .. }
         | Expr::Identity(..) => true,
@@ -745,7 +934,7 @@ pub fn allocates_operand_length(expr: &Expr) -> bool {
 /// A base whose whole value is copied, and so charged recursively.
 fn fully_charged_base(base: &Expr) -> bool {
     match base {
-        Expr::Constant(_) | Expr::Local(_) => true,
+        Expr::Constant(..) | Expr::Local(..) => true,
         Expr::Field(inner, _) => fully_charged_base(inner),
         _ => false,
     }
@@ -762,28 +951,29 @@ pub fn predicate(
     let (op, left, right) = match predicate {
         Predicate::Compare { op, left, right } => (op, left, right),
         Predicate::Not(value) => {
-            return self::predicate(value, locals, helpers, meter, depth + 1).map(|value| !value);
+            let value = self::predicate(value, locals, helpers, meter, depth + 1)?;
+            // tariff/3: one event touching its operand Bool and its result.
+            meter.tariff_event(2);
+            return Ok(!value);
         }
         Predicate::Any(values) => {
-            for value in values {
-                if self::predicate(value, locals, helpers, meter, depth + 1)? {
-                    return Ok(true);
-                }
-            }
-            return Ok(false);
+            return junction(values, true, locals, helpers, meter, depth);
         }
         Predicate::All(values) => {
-            for value in values {
-                if !self::predicate(value, locals, helpers, meter, depth + 1)? {
-                    return Ok(false);
-                }
-            }
-            return Ok(true);
+            return junction(values, false, locals, helpers, meter, depth);
         }
     };
     let (left_expr, right_expr) = (left, right);
-    let left = expression(left_expr, locals, helpers, meter, depth + 1)?;
-    let right = expression(right_expr, locals, helpers, meter, depth + 1)?;
+    let outer = meter.begin_operands();
+    let operands = (|| {
+        let left = expression(left_expr, locals, helpers, meter, depth + 1)?;
+        let right = expression(right_expr, locals, helpers, meter, depth + 1)?;
+        Ok::<_, Error>((left, right))
+    })();
+    let touched = meter.end_operands(outer);
+    let (left, right) = operands?;
+    // A comparison touches both operands and its Bool result.
+    meter.tariff_event(touched.saturating_add(1));
     match (op, left, right) {
         (Comparison::Equal, Value::Bool(left), Value::Bool(right)) => Ok(left == right),
         (Comparison::NotEqual, Value::Bool(left), Value::Bool(right)) => Ok(left != right),
@@ -812,6 +1002,31 @@ pub fn predicate(
         }
         _ => Err(Error::UnsupportedProgram),
     }
+}
+
+/// `Any` (`decisive` true) or `All` (`decisive` false): stops at the first
+/// item equal to `decisive`. Under `ambyte-tariff/3` it is one event that
+/// touches the `k` operand Bools it evaluated and its result Bool, `5 + k + 1`;
+/// items after the short-circuit are inactive and cost nothing.
+fn junction(
+    items: &[Predicate],
+    decisive: bool,
+    locals: &BTreeMap<&str, Value>,
+    helpers: &BTreeMap<String, Helper>,
+    meter: &mut Meter,
+    depth: usize,
+) -> Result<bool, Error> {
+    let mut evaluated = 0_u64;
+    let mut result = !decisive;
+    for item in items {
+        evaluated = evaluated.saturating_add(1);
+        if predicate(item, locals, helpers, meter, depth + 1)? == decisive {
+            result = decisive;
+            break;
+        }
+    }
+    meter.tariff_event(evaluated.saturating_add(1));
+    Ok(result)
 }
 
 pub fn validate(
@@ -904,8 +1119,8 @@ mod tests {
         };
         let sum = |max, left, right| Expr::UnsignedAdd {
             max,
-            left: Box::new(Expr::Constant(Value::Integer(left))),
-            right: Box::new(Expr::Constant(Value::Integer(right))),
+            left: Box::new(Expr::constant(Value::Integer(left))),
+            right: Box::new(Expr::constant(Value::Integer(right))),
         };
         for max in [u64::from(u32::MAX), u64::MAX] {
             let expr = sum(max, i128::from(max), 0);
@@ -1009,6 +1224,7 @@ mod tests {
             max_output_bytes: 1024,
         };
         let mut meter = Meter {
+            tariff: Tariff3::ZERO,
             limits,
             steps: 0,
             allocated: 0,
@@ -1024,6 +1240,7 @@ mod tests {
         );
         assert_eq!((meter.steps, meter.allocated), (4, 67));
         let mut work = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_steps: 2,
                 ..limits
@@ -1042,6 +1259,7 @@ mod tests {
         );
         assert_eq!(work.allocated, 0);
         let mut storage = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_allocated_bytes: 66,
                 ..limits
@@ -1064,6 +1282,7 @@ mod tests {
     #[test]
     fn byte_length_charges_operand_validation_and_u64_result() -> Result<(), Error> {
         let mut meter = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_package_bytes: 1024,
                 max_input_bytes: 1024,
@@ -1082,7 +1301,7 @@ mod tests {
         let length = Expr::ByteLength {
             min: 0,
             max: 32,
-            value: Box::new(Expr::Constant(Value::Bytes(vec![0, 1, 255]))),
+            value: Box::new(Expr::constant(Value::Bytes(vec![0, 1, 255]))),
         };
         assert_eq!(
             expression(&length, &BTreeMap::new(), &BTreeMap::new(), &mut meter, 0)?,
@@ -1097,6 +1316,7 @@ mod tests {
     #[test]
     fn unsigned_subtraction_charges_operands_validation_and_result() -> Result<(), Error> {
         let mut meter = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_package_bytes: 1024,
                 max_input_bytes: 1024,
@@ -1114,8 +1334,8 @@ mod tests {
         };
         let subtract = Expr::UnsignedSubtract {
             max: u64::MAX,
-            left: Box::new(Expr::Constant(Value::Integer(9))),
-            right: Box::new(Expr::Constant(Value::Integer(4))),
+            left: Box::new(Expr::constant(Value::Integer(9))),
+            right: Box::new(Expr::constant(Value::Integer(4))),
         };
         assert_eq!(
             expression(&subtract, &BTreeMap::new(), &BTreeMap::new(), &mut meter, 0)?,
@@ -1130,6 +1350,7 @@ mod tests {
     #[test]
     fn value_storage_meter_uses_architecture_independent_units() -> Result<(), Error> {
         let mut meter = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_package_bytes: 1024,
                 max_input_bytes: 1024,

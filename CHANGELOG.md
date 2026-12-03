@@ -5,6 +5,27 @@
 
 ## Unreleased
 
+### Changed
+
+- The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
+  pins Amblicit `bdf320bb` (flyingrobots/amblicit#444), which reads
+  application artifacts up to 4 MiB (amblicit#442). The pinned compiler at
+  `9f6781a6` refused the certificate-carrying lowerer and verifier with
+  `ApplicationArtifactTooLarge`. Component bytes are unchanged.
+- Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
+  charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
+  The runtime meter, the provider lowerer and the provider verifier all apply
+  this rule. `len` costs 129 call steps and `at` 194, each plus the integer it
+  builds, whatever the operand's length. They used to cost about 4,500 steps
+  each on a 4,352-byte atom. The cost corpus is regenerated with the matching
+  compiler and gains `atom-reads`. The `payload-loop-bytes` minimum falls
+  from (1134, 3608) to (1086, 3608).
+- Under the same schedule, `slice` charges its byte operand one cell and its
+  result in full, and a comparison is charged its shorter operand's full
+  size instead of its longer one's (flyingrobots/amblicit#430). The corpus
+  gains `atom-slices`, and the `slice-proven` minimum falls from 809 to 745
+  steps.
+
 ### Added
 
 - The provider verifier checks the typing certificate (ruling C020,
@@ -37,6 +58,116 @@
   controls are regenerated. The lowerer now refuses a program that the shared
   judgment refuses (`effect-program.typing-certificate`).
 
+- The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
+  meter (flyingrobots/echo#1263): `EffectEvaluationFrameV1::tariff_charge`.
+  Each authored source event costs `5 + t` for the `t` logical bytes it touches
+  (the operands and result it uses). A local reference or a key that only
+  locates a slot is not counted. A read that delivers nothing costs 5, and a
+  fold costs 5 for each round it enters. After a read fails, the events that do
+  not depend on it are still charged, as the specified semantics run them. The
+  basis and the input constraints are admission checks and are not charged. For
+  `link`, the charges equal the Ambyte oracle's: 2,247 with one edge, 2,418
+  with no edges and 1,621 with a missing source. The step meter still enforces
+  the frame's ceilings.
+  - An integer is its type's width (Table 1): a local is sized by the static
+    type its Target IR `ref` carries (`Expr::Local` keeps it as a
+    `StaticType`, which never affects structural equality), a field by its
+    record field's type, an integer literal by its width, integer arithmetic
+    by its width. A constructed record, list, variant or option is the sum
+    of its operands. A call's result is sized by its helper's declared
+    type, a fold's by its state type, an option's `unwrap` or `default` by
+    its item type, and a `match` by what its taken arm produced. Untyped
+    values still count an integer as 8.
+  - A failed `core.integer.add` or `subtract` charges `5 +` its two
+    operands at their width, as the oracle charges a failed arithmetic
+    event.
+  - A `match` selection costs `5 +` its active payload's size (a variant's
+    labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
+    `5 + k + 1` for the `k` items evaluated before the short-circuit.
+  - A statement branch charges its selection (6) and a loop 5 per entered
+    round. After a failed read, independent later atom reads are performed
+    through a read whose access and footprint the frame does not keep, and
+    are charged what they deliver (5 if they fail, making their dependents inactive);
+    independent branches and loops are charged as they run. Independent
+    outgoing-edge and closure reads are performed the same way; only a graph read that would end the
+    frame (a footprint-law or budget refusal) ends that walk. The walk's
+    atom read refuses what the recording typed atom read refuses (a warp no
+    permitted portal reaches, a node, portal or atom type the footprint law
+    does not grant, a node outside the aperture or a schema violation) and
+    stops there.
+    A read that fails inside a branch or loop also charges the loop's
+    remaining rounds, the enclosing blocks' independent rest and the result.
+    The walk's reads are the recording reads, performed on a copy of the
+    read session, so they count toward the footprint law's `max_reads` and
+    the session's read budget as the run's own reads do.
+    After a failed read, a `match` whose scrutinee depends on it selects
+    nothing (0), and one whose taken arm depends on it charges only its
+    selection. A guard that is false, or depends on the failure, blocks the
+    rest of its block and the block's result, as the oracle gates a
+    region's steps on its guards.
+  - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
+    charges it. The terminal reason a failed `require` or `attempt` ends
+    with is not an event, and its payload is not charged.
+  - A call costs its 5 when it starts, so it keeps it when its helper body
+    fails.
+  - An absent `checked*` result has size 0, so its event costs `5 +` its two
+    operands, as the oracle charges arithmetic that delivers nothing.
+  - The charge-only walk runs under the frame's step and allocation
+    ceilings, from zero usage, and shares the evaluation's one scan
+    allowance. A walk that crosses a ceiling refuses the frame as over
+    budget.
+  - The shared-read schedule meters tariff/3 with the same events and gives
+    the copying schedule's charge.
+  - An effect receipt's `{tariff, units}` is final: `units` is the frame's
+    tariff/3 charge, `tariff` the admitted `ambyte-tariff/3`. A charge that
+    overflows `u64` refuses the effect as over budget with units `u64::MAX`.
+    Receipts and golden digests that include `units` change.
+
+- An effect Action whose claimed basis is not the frozen parent is refused
+  `RefusedStale` before selection; a refused effect's reservation is a valid
+  receipt blocker; a fixed operation blocked by it in a no-commit unit stays
+  pending; and a host allocation failure during effect evaluation fails the
+  Tick instead of refusing the effect (flyingrobots/echo#1258, review of #1266).
+  New public variants: `EchoOperationEffectArmV1::RefusedStale` and
+  `EchoOperationCommitErrorV1::EffectHostAllocationFailed`. A retained receipt
+  now accepts a `Rejected(ExecutableOperationObstruction)` entry as a blocker.
+- Effect Actions commit through the scheduler Tick (flyingrobots/echo#1258,
+  second step). Settlement receives every effect, reruns the one selection
+  plan over the whole unit, and commits a derived patch that passes C019
+  coverage and C021 capacity into the composite patch. New public outcome
+  `EchoOperationActionOutcomeV1::Effect` (`EchoOperationEffectResultV1`) with
+  typed evaluation and derivation refusals, `PackageChanged` and a
+  provisional `{tariff, units}` charge (final reading with #1263), recorded
+  as `EOACT004` tag 11. An effect's invariant violation aborts its unit
+  (C021 rule 7; pending tag 130; tag 0 cause 4 is now legal). A package that
+  changed since admission refuses only its effect. A host with a runtime WAL
+  refuses effect Actions until #1227. Fixed-only receipts are unchanged.
+- Effect Actions reach the Tick's selection pass (flyingrobots/echo#1258,
+  first of two steps). Admission no longer refuses a profiled effect as
+  `ExecutionUnavailable`; it refuses one whose installed admission policy has
+  no effect host policy (ruling C023 rule 3). One pure selection function
+  (`plan_v1`) decides fixed operations and effects in ingress order; the
+  coordinator runs it, evaluates only the selected effects on the frozen
+  parent and settles them against the patch-operation capacity the accepted
+  fixed operations left. An effect settles under the synthetic scope
+  `NodeKey { R, NodeId(I) }`. Fixed-operation receipts are unchanged.
+- An admission policy can carry an effect host policy (ruling C023,
+  `EchoOperationEffectHostPolicyV1`): the range-edge cap, absent-node type and
+  evaluation limits of an effect evaluation in a Tick. Its aperture and range
+  edge types come from the selected keys (`DeclaredEffectKeys::node_aperture`,
+  `range_edge_types`).
+- Effect packages can carry the Ambyte effect profile (rulings C018, C022):
+  `warp-core` decodes `effect_profile` and `key_declaration`
+  (`EffectProfileV1`, tariff `ambyte-tariff/3`, the `constant` bound form)
+  and requires them to equal the compiled intent's `effectBound` and
+  `effectKeys`, which the provider lowerer copies into the package. The
+  provider verifier accepts that carriage on the same terms: its package
+  judgment checks the pair as the runtime decodes it, and its verification
+  route expects the package the lowerer writes for the carried intent. An effect
+  invocation under the profile carries a semantic budget `B`; admission
+  checks the tariff, `U <= B` and that its declared keys select from the input
+  alone (`EffectKeysUnavailable`). Effect Actions still do not execute in a
+  Tick (flyingrobots/echo#1258).
 - The effect-body typing judgment (`instruction_relation`, with the Core and
   Target order correspondence `control_order` it uses) now lives in
   `echo-edict-pure` (flyingrobots/echo#1246). `warp-core` calls it through the

@@ -21,6 +21,7 @@ use super::*;
 
 mod abort;
 mod authority;
+mod selection;
 
 #[cfg(feature = "trusted_runtime")]
 pub(crate) use authority::commit_direct_seam_prepared_until_g6;
@@ -115,7 +116,8 @@ fn commit_scheduler_action_batch_to_state_v1(
     let mut entries = Vec::with_capacity(candidates.len());
     let mut blocked_by = Vec::with_capacity(candidates.len());
     let mut decisions = Vec::with_capacity(candidates.len());
-    let mut accepted_footprints: Vec<(u32, Footprint)> = Vec::new();
+    // Ruling C021: one ingress-ordered reservation set for every kind.
+    let mut reservations = selection::ReservationSetV1::default();
     let mut accepted_operation_count = 0_usize;
     let mut ordered_rule_ids = Vec::with_capacity(candidates.len());
     let mut footprint_comparisons = 0_usize;
@@ -203,7 +205,7 @@ fn commit_scheduler_action_batch_to_state_v1(
                 ));
             }
             EchoOperationPreparationV1::Prepared(prepared) => {
-                let comparison_cost = accepted_footprints.len();
+                let comparison_cost = reservations.fixed_count();
                 let comparison_budget_exceeded = footprint_comparisons
                     .checked_add(comparison_cost)
                     .is_none_or(|total| total > ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1);
@@ -211,16 +213,7 @@ fn commit_scheduler_action_batch_to_state_v1(
                     Vec::new()
                 } else {
                     footprint_comparisons += comparison_cost;
-                    accepted_footprints
-                        .iter()
-                        .filter_map(|(accepted_index, footprint)| {
-                            crate::engine_impl::footprints_conflict(
-                                prepared.actual_footprint(),
-                                footprint,
-                            )
-                            .then_some(*accepted_index)
-                        })
-                        .collect::<Vec<_>>()
+                    reservations.fixed_blockers(prepared.actual_footprint())
                 };
                 let blocker_budget_exceeded = blocker_evidence_count
                     .checked_add(blockers.len())
@@ -258,8 +251,7 @@ fn commit_scheduler_action_batch_to_state_v1(
                         disposition: TickReceiptDisposition::Applied,
                     });
                     blocked_by.push(Vec::new());
-                    accepted_footprints
-                        .push((entry_index_u32, prepared.actual_footprint().clone()));
+                    reservations.hold_fixed(entry_index_u32, prepared.actual_footprint().clone());
                     accepted_operation_count += prepared.patch().ops().len();
                     decisions.push((
                         candidate.submission_id,

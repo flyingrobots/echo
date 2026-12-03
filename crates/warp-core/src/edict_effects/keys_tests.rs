@@ -464,3 +464,43 @@ proptest! {
         prop_assert_eq!(a.interferes_with(&b), b.interferes_with(&a));
     }
 }
+
+// Ruling C021 rule 1: a fixed footprint read as exact keys holds every slot
+// of every class with its strongest mode, and nothing else.
+#[test]
+fn exact_keys_of_a_footprint_cover_it_and_keep_the_strongest_mode() {
+    let edge = EdgeKey {
+        warp_id: WarpId(WARP),
+        local_id: EdgeId([0x71; 32]),
+    };
+    let mut footprint = Footprint::default();
+    footprint.n_read.insert(node(0x61));
+    footprint.n_write.insert(node(0x61));
+    footprint.e_read.insert(edge);
+    footprint.a_write.insert(AttachmentKey {
+        owner: AttachmentOwner::Edge(edge),
+        plane: AttachmentPlane::Beta,
+    });
+    footprint.r_read.insert(range(0x62));
+    let exact = DeclaredEffectKeys::exact_of_footprint(&footprint);
+    assert_eq!(exact.check_coverage(&footprint), Ok(()));
+    assert_eq!(exact.len(), 4, "one key per distinct slot");
+    let mode_of = |slot| {
+        exact
+            .iter()
+            .find(|(path, _)| **path == EffectKeyPath::of_slot(slot).unwrap())
+            .map(|(_, mode)| *mode)
+    };
+    assert_eq!(
+        mode_of(SlotId::Node(node(0x61))),
+        Some(EffectKeyMode::Write)
+    );
+    assert_eq!(mode_of(SlotId::Edge(edge)), Some(EffectKeyMode::Read));
+    assert_eq!(
+        mode_of(SlotId::OutgoingEdges(range(0x62))),
+        Some(EffectKeyMode::Read)
+    );
+    let mut other_range = Footprint::default();
+    other_range.r_write.insert(range(0x63));
+    assert!(!exact.interferes_with(&DeclaredEffectKeys::exact_of_footprint(&other_range)));
+}

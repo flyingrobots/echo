@@ -10,7 +10,7 @@
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
 use super::evaluate::{logical_size, unsigned_width};
-use super::model::{Expr, Helper, OptionOperation, RuntimeType};
+use super::model::{Expr, Helper, IntegerOperation, OptionOperation, RuntimeType};
 use std::collections::BTreeMap;
 
 /// The logical size of `value` read as `ty`.
@@ -108,7 +108,16 @@ pub fn static_size(
         Expr::Constant(Value::Integer(_), Some(width)) => Some(*width),
         Expr::UnsignedAdd { max, .. }
         | Expr::UnsignedSubtract { max, .. }
-        | Expr::Integer { max, .. } => Some(typed(&RuntimeType::Unsigned(*max))),
+        | Expr::Integer {
+            operation: IntegerOperation::Min | IntegerOperation::Max,
+            max,
+            ..
+        } => Some(typed(&RuntimeType::Unsigned(*max))),
+        // A `checked*` result is an option: absent, it has size 0 (R3-F5
+        // of #1268).
+        Expr::Integer { max, .. } => Some(typed(&RuntimeType::Option(Box::new(
+            RuntimeType::Unsigned(*max),
+        )))),
         _ => static_type(expr, helpers).map(typed),
     }
 }
@@ -162,9 +171,15 @@ pub fn event_touched(expr: &Expr, size: u64, operands: u64) -> Option<u64> {
         | Expr::ListLength { .. } => Some(size),
         Expr::ListAt { .. } => Some(size.saturating_add(8)),
         Expr::Call(..) => Some(0),
-        Expr::UnsignedAdd { max, .. }
-        | Expr::UnsignedSubtract { max, .. }
-        | Expr::Integer { max, .. } => Some(unsigned_width(*max).saturating_mul(3)),
+        Expr::UnsignedAdd { max, .. } | Expr::UnsignedSubtract { max, .. } => {
+            Some(unsigned_width(*max).saturating_mul(3))
+        }
+        // Its two operands and what it delivers: an absent `checked*`
+        // result delivers nothing, as failed arithmetic in the oracle
+        // (R3-F5 of #1268).
+        Expr::Integer { max, .. } => {
+            Some(unsigned_width(*max).saturating_mul(2).saturating_add(size))
+        }
         _ => Some(operands.saturating_add(size)),
     }
 }

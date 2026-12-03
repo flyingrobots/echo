@@ -185,3 +185,28 @@ fn a_call_keeps_its_charge_when_its_helper_body_fails() {
     let call = || Expr::Call("bad".into(), Vec::new());
     assert_eq!(charge(call), [10; 2]);
 }
+
+#[test]
+fn an_absent_checked_result_touches_only_its_operands() {
+    // R3-F5 of #1268, ruled on the oracle: arithmetic that delivers nothing
+    // touches its operands only (`touched_bytes`, `Op::Arith`; amblicit#436,
+    // `failed_arithmetic_charges_its_operands_only`), and an absent option
+    // has size 0 (Table 1). `200 + 100` in `u8` overflows: two constants
+    // 6 + 6 and the arithmetic 5 + 1 + 1: 19.
+    use super::model::IntegerOperation;
+    let checked = || Expr::Integer {
+        operation: IntegerOperation::CheckedAdd,
+        max: u8::MAX.into(),
+        left: Box::new(u8c(200)),
+        right: Box::new(u8c(100)),
+    };
+    let charges = [CostSchedule::Copying, CostSchedule::SharedReads].map(|schedule| {
+        let mut program = program(u8c(1), schedule);
+        program.output_type = RuntimeType::Option(Box::new(U8));
+        program.result = checked();
+        let mut meter = Meter::new(limits());
+        let _ = run_with_meter(&program, Value::Map(Vec::new()), &mut meter);
+        meter.tariff_charge().unwrap()
+    });
+    assert_eq!(charges, [19; 2]);
+}

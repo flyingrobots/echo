@@ -7,7 +7,10 @@
 //! than `ambyte-tariff/2`, then check the whole intent against the domain D1
 //! to D8, then add the charged events in `executionOrder` with checked `u64`
 //! arithmetic: the typed atom read's `5 + 1 × M`, the comparison's 2 and the
-//! guard's 1, each as its own addition.
+//! guard's 1, each as its own addition. The domain is `N >= 1` straight-line
+//! reads of distinct declared atoms, each followed by its own comparison and
+//! guard (flyingrobots/amblicit#411), so `U = sum(5 + M_i) + 3N`; for one
+//! read this is C008's `(5 + M) + 2 + 1`.
 //!
 //! This crate depends only on `echo-edict-canonical`, which the lowerer, the
 //! verifier and `warp-core` already depend on, so each can depend on this
@@ -155,19 +158,21 @@ pub enum BoundDomainRule {
     D1ExactIntentFields,
     /// D2: `inputConstraints` is the empty array.
     D2NoInputConstraints,
-    /// D3: exactly one `echo.dpo@1.node-atom-read` step, of the read step's
-    /// shape, bound to a type the Core artifact defines as
+    /// D3: one or more `echo.dpo@1.node-atom-read` steps of distinct input
+    /// fields and distinct bindings, each of the read step's shape, bound to a type the Core artifact defines as
     /// `Bytes { min: 0, max: M }`, whose obstruction arms are argument-free
     /// calls.
     D3OneNodeAtomRead,
-    /// D4: exactly one `==` requirement, terminal with an empty payload.
+    /// D4: exactly one `==` requirement per read, terminal with an empty
+    /// payload.
     D4OneEqualityRequirement,
     /// D5: each operand, and the read's input, is the read binding or one
     /// input field; at least one operand names the read binding.
     D5OperandForms,
-    /// D6: `executionOrder` is the read, then the requirement.
+    /// D6: `executionOrder` is read 1, requirement 1, read 2, requirement 2,
+    /// and so on.
     D6Order,
-    /// D7: the result is the read binding; the basis a nonempty chain of input
+    /// D7: the result is one of the read bindings; the basis a nonempty chain of input
     /// fields.
     D7ResultAndBasis,
     /// D8: the lowering configuration has no `graphReads`.
@@ -270,24 +275,31 @@ const EVENTS: [ChargedEvent; 3] = [
     ChargedEvent::Guard,
 ];
 
-/// The checked sum of the events under `tariff`, for a read maximum `max`.
-fn sum_events(tariff: &PriceTable, max: u64) -> Result<u64, SemanticBoundUnavailable> {
+/// The checked sum of the events under `tariff` for reads of maxima `maxima`,
+/// in `executionOrder`: each read, then its comparison, then its guard.
+///
+/// For `N` reads this is `sum_i (a + b * M_i) + N * (cmp + guard)`, that is
+/// `sum_i (5 + M_i) + 3 * N` under `ambyte-tariff/2`; for one read it is
+/// C008's `(5 + M) + 2 + 1`.
+fn sum_events(tariff: &PriceTable, maxima: &[u64]) -> Result<u64, SemanticBoundUnavailable> {
     let mut sum: u64 = 0;
-    for event in EVENTS {
-        let price = tariff
-            .iter()
-            .find(|(priced, _)| *priced == event)
-            .map(|(_, price)| *price)
-            .ok_or(SemanticBoundUnavailable::MissingPrice { event })?;
-        let contribution = match price {
-            Price::Fixed(units) => Some(units),
-            Price::Read { lookup, per_byte } => per_byte
-                .checked_mul(max)
-                .and_then(|bytes| lookup.checked_add(bytes)),
-        };
-        sum = contribution
-            .and_then(|units| sum.checked_add(units))
-            .ok_or(SemanticBoundUnavailable::Overflow { event })?;
+    for max in maxima {
+        for event in EVENTS {
+            let price = tariff
+                .iter()
+                .find(|(priced, _)| *priced == event)
+                .map(|(_, price)| *price)
+                .ok_or(SemanticBoundUnavailable::MissingPrice { event })?;
+            let contribution = match price {
+                Price::Fixed(units) => Some(units),
+                Price::Read { lookup, per_byte } => per_byte
+                    .checked_mul(*max)
+                    .and_then(|bytes| lookup.checked_add(bytes)),
+            };
+            sum = contribution
+                .and_then(|units| sum.checked_add(units))
+                .ok_or(SemanticBoundUnavailable::Overflow { event })?;
+        }
     }
     Ok(sum)
 }
@@ -323,9 +335,9 @@ pub fn bounded_read_semantic_bound(
         return Err(SemanticBoundRefusal::UnsupportedTariff);
     }
     let unavailable = SemanticBoundRefusal::Unavailable;
-    let max = domain(intent, configuration, core)
+    let maxima = domain(intent, configuration, core)
         .map_err(|rule| unavailable(SemanticBoundUnavailable::UnsupportedConstruct { rule }))?;
-    let units = sum_events(&TARIFF_2, max).map_err(unavailable)?;
+    let units = sum_events(&TARIFF_2, &maxima).map_err(unavailable)?;
     Ok(SemanticBound {
         tariff: AMBYTE_TARIFF_2,
         units,
@@ -354,8 +366,17 @@ pub fn bounded_read_domain(
     domain(intent, configuration, core).map(|_| ())
 }
 
-/// Checks D1 to D8 and returns the read's `M`.
-fn domain(intent: &Value, configuration: &Value, core: &Value) -> Result<u64, BoundDomainRule> {
+/// Checks D1 to D8 and returns each read's `M`, in `executionOrder`.
+///
+/// The domain is a straight-line sequence of `N >= 1` reads of distinct
+/// declared atoms (distinct input fields, distinct bindings), each followed
+/// by its own `==` requirement: read 1, requirement 1, read 2, requirement 2,
+/// and so on (flyingrobots/amblicit#411). With `N = 1` it is C008's domain.
+fn domain(
+    intent: &Value,
+    configuration: &Value,
+    core: &Value,
+) -> Result<Vec<u64>, BoundDomainRule> {
     use BoundDomainRule::{
         D1ExactIntentFields, D2NoInputConstraints, D3OneNodeAtomRead, D4OneEqualityRequirement,
         D5OperandForms, D6Order, D7ResultAndBasis, D8NoGraphReads,
@@ -379,41 +400,67 @@ fn domain(intent: &Value, configuration: &Value, core: &Value) -> Result<u64, Bo
         return Err(D2NoInputConstraints);
     }
 
-    let [step] = array(get("steps")?).ok_or(D3OneNodeAtomRead)? else {
+    let steps = array(get("steps")?).ok_or(D3OneNodeAtomRead)?;
+    if steps.is_empty() {
         return Err(D3OneNodeAtomRead);
-    };
-    let read = read_step(step, core).ok_or(D3OneNodeAtomRead)?;
+    }
+    let reads = steps
+        .iter()
+        .map(|step| read_step(step, core).ok_or(D3OneNodeAtomRead))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Distinct declared atoms and distinct bindings: a repeated one is
+    // outside the domain.
+    for (at, read) in reads.iter().enumerate() {
+        let atom = input_field_name(read.input).ok_or(D5OperandForms)?;
+        let earlier = &reads[..at];
+        if earlier.iter().any(|other| {
+            other.binding == read.binding || input_field_name(other.input) == Some(atom)
+        }) {
+            return Err(D3OneNodeAtomRead);
+        }
+    }
 
-    let [requirement] = array(get("requirements")?).ok_or(D4OneEqualityRequirement)? else {
+    let requirements = array(get("requirements")?).ok_or(D4OneEqualityRequirement)?;
+    if requirements.len() != reads.len() {
         return Err(D4OneEqualityRequirement);
-    };
-    let (requirement_id, left, right) =
-        equality_requirement(requirement).ok_or(D4OneEqualityRequirement)?;
-
-    let is_read = |expr: &Value| local_id(expr) == Some(read.binding);
-    let operand = |expr: &Value| is_read(expr) || input_field_depth(expr) == Some(1);
-    if read.binding == INPUT_LOCAL
-        || !(operand(left) && operand(right) && (is_read(left) || is_read(right)))
-        || input_field_depth(read.input) != Some(1)
-    {
-        return Err(D5OperandForms);
+    }
+    let mut ids: Vec<&str> = Vec::with_capacity(reads.len().saturating_mul(2));
+    for (read, requirement) in reads.iter().zip(requirements) {
+        let (requirement_id, left, right) =
+            equality_requirement(requirement).ok_or(D4OneEqualityRequirement)?;
+        let is_read = |expr: &Value| local_id(expr) == Some(read.binding);
+        let operand = |expr: &Value| is_read(expr) || input_field_depth(expr) == Some(1);
+        if read.binding == INPUT_LOCAL
+            || !(operand(left) && operand(right) && (is_read(left) || is_read(right)))
+            || input_field_depth(read.input) != Some(1)
+        {
+            return Err(D5OperandForms);
+        }
+        ids.push(read.id);
+        ids.push(requirement_id);
     }
 
     let order = array(get("executionOrder")?).ok_or(D6Order)?;
-    let in_order = matches!(order, [first, second]
-        if is_text(first, read.id) && is_text(second, requirement_id));
-    if read.id == requirement_id || !in_order {
+    let in_order = order.len() == ids.len()
+        && order.iter().zip(&ids).all(|(entry, id)| is_text(entry, id))
+        && ids
+            .iter()
+            .enumerate()
+            .all(|(at, id)| !ids[..at].contains(id));
+    if !in_order {
         return Err(D6Order);
     }
 
-    if !is_read(get("result")?) || input_field_depth(get("basis")?).is_none_or(|d| d < 1) {
+    let result_is_a_read =
+        local_id(get("result")?).is_some_and(|id| reads.iter().any(|read| read.binding == id));
+    if !result_is_a_read || input_field_depth(get("basis")?).is_none_or(|d| d < 1) {
         return Err(D7ResultAndBasis);
     }
 
     if keyed(configuration).is_none() || field(configuration, "graphReads").is_some() {
         return Err(D8NoGraphReads);
     }
-    Ok(read.max)
+    Ok(reads.iter().map(|read| read.max).collect())
 }
 
 /// The parts of the one read step the later conditions use.
@@ -700,6 +747,17 @@ fn input_field_depth(expr: &Value) -> Option<usize> {
     }
 }
 
+/// The name of the one input field `expr` projects (`input.name`), or `None`
+/// for any other expression. Names the declared atom a read addresses.
+fn input_field_name(expr: &Value) -> Option<&str> {
+    exact_fields(expr, &["kind", "base", "field"])?;
+    if text(field(expr, "kind")?)? != "field" || input_field_depth(field(expr, "base")?) != Some(0)
+    {
+        return None;
+    }
+    text(field(expr, "field")?)
+}
+
 fn entries(value: &Value) -> Option<&[(Value, Value)]> {
     match value {
         Value::Map(entries) => Some(entries),
@@ -788,12 +846,12 @@ mod tests {
             .filter(|(event, _)| *event != ChargedEvent::Guard)
             .collect();
         assert_eq!(
-            sum_events(&without_guard, 0),
+            sum_events(&without_guard, &[0]),
             Err(SemanticBoundUnavailable::MissingPrice {
                 event: ChargedEvent::Guard
             })
         );
         // The full table prices all three: 5 + 0, then 2, then 1 (C008 Table 53, M = 0).
-        assert_eq!(sum_events(&TARIFF_2, 0), Ok(8));
+        assert_eq!(sum_events(&TARIFF_2, &[0]), Ok(8));
     }
 }

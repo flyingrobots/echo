@@ -7,6 +7,15 @@
 
 ### Added
 
+- The shared bound `U` (`echo-edict-semantic-bound`) widens from one typed
+  read to `N >= 1` straight-line reads of distinct declared atoms, each
+  followed by its own comparison and guard, with the compiler's formula
+  `U = sum(5 + M_i) + 3N` (flyingrobots/amblicit#411, head `dab33964`): two
+  reads of `M` = 1,048,576 give 2,097,168; one read still gives 1,048,584.
+  Two reads of one atom, a read without its own requirement, a reordered
+  sequence and reads under control flow stay refused. The lowerer, the
+  `warp-core` read decoder and the verifier's package path still accept one
+  read step, so no two-read package or W9 two-read case exists yet.
 - W9's two remaining limits are shown through the public API. A bounded-read
   violation reports its charge: `EchoOperationViolationV1::charge` is the
   completed charge for `ChargeExceedsBound` and 0 for every other violation

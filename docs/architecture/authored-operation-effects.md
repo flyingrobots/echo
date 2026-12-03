@@ -603,8 +603,8 @@ cannot define a helper at one of the four coordinates. Synthetic tests in
 the frozen node, edge and attachment vectors and check the refusals, costs and
 one-unit-short budgets above.
 
-**Publication.** The `echo.dpo@2` catalog (`echo.dpo.intrinsics/v2`) is
-catalog API v2. It publishes the four intrinsics as pure entries with
+**Publication.** The `echo.dpo@2` catalog (`echo.dpo.intrinsics/v3`) is
+catalog API v3. It publishes the four intrinsics as pure entries with
 contract version `echo.content-address/v1`, the operand ceilings above, the
 cost rules `contentAddress {base: 71, perArgumentMax: [0, 0, 0, 1, 67]}`,
 `contentEdgeId {base: 70, perArgumentMax: [0, 0, 0, 0]}`,

@@ -139,8 +139,8 @@ proposal constructor supports mutations and refuses a `Query`; authored reads
 remain a separate bounded observer/optic path and must never be represented as
 synthetic mutations.
 
-The refreshed 824,880-byte checked lowerer component has SHA-256
-`53994814def677ae3fb0616f57662c076f0035fe7c383208b1f9f2c637120b01` and has
+The refreshed 871,471-byte checked lowerer component has SHA-256
+`407b4e1d80c33b2c2671a753673d4da3bbc21864b038f9abcdaad761044c6ce8` and has
 crossed the reproducible promotion boundary. The pinned Edict host admits its
 generated envelope under the owning `generated-artifact` CDDL root, and the
 isolated host fixture exercises the exact helper binding, typed codecs, EINT
@@ -320,8 +320,9 @@ the same tolerance the bounded-read route already has.
 The lowerer accepts exactly two target profiles: `echo.dpo@1` and the effect
 profile `echo.dpo@2` (#985). `echo.dpo@2` admits only this route; every other
 route refuses it with `echo.dpo@2 admits only authored effect programs`. Its
-catalog, `echo.dpo.intrinsics/v2`, declares the runtime's effect intrinsics as
-`echo.dpo@2.*` and it names `echo.span-ir/v2`, so effect steps can pass the
-judgment under it. The configuration's catalog must be the one the selected
+catalog, `echo.dpo.intrinsics/v3`, declares the runtime's effect intrinsics as
+`echo.dpo@2.*` and the profile names `echo.span-ir/v3`; the lowerer still accepts
+ordered `echo.span-ir/v2` Target IR, so effect steps can pass the judgment
+under it. The configuration's catalog must be the one the selected
 profile pins, and the judgment keys its intrinsic tables on the operation below
 either namespace.

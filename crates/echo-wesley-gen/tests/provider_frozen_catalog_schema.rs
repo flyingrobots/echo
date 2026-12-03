@@ -66,12 +66,12 @@ fn frozen_root_admits_the_frozen_catalog_and_the_current_root_refuses_it() {
         .expect("the frozen root owns the echo.dpo@1 catalog");
     assert!(
         validate_cbor_bytes("intrinsics-document", GENERATED, FROZEN_CATALOG).is_err(),
-        "the current root admits only catalog v2"
+        "the current root admits only catalog v3"
     );
 }
 
 #[test]
-fn frozen_root_refuses_catalog_v2() {
+fn frozen_and_current_roots_refuse_catalog_v2() {
     let v2 = encode_canonical_cbor_v1(&Value::Map(vec![
         (
             Value::Text("apiVersion".into()),
@@ -81,6 +81,8 @@ fn frozen_root_refuses_catalog_v2() {
     ]))
     .expect("specimen");
     assert!(validate_cbor_bytes(FROZEN_ROOT, GENERATED, &v2).is_err());
-    validate_cbor_bytes("intrinsics-document", GENERATED, &v2)
-        .expect("an empty v2 catalog is a current value");
+    assert!(
+        validate_cbor_bytes("intrinsics-document", GENERATED, &v2).is_err(),
+        "the current root admits only catalog v3"
+    );
 }

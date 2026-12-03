@@ -342,7 +342,7 @@ fn rule_11_semantic_bound_in_an_echo_dpo_1_effect_intent_is_unexpected() {
 fn rule_11_semantic_bound_under_echo_dpo_2() {
     let profile = include_bytes!("../../resources/target-profile.echo-dpo-2.cbor").to_vec();
     let catalog = include_bytes!(
-        "../../../../schemas/edict-provider/generated/v1/resources/resource.target-intrinsics-2.cbor"
+        "../../../../schemas/edict-provider/generated/v1/resources/resource.target-intrinsics-3.cbor"
     )
     .to_vec();
     let mut effect = effect_catalog_request(Some(catalog));

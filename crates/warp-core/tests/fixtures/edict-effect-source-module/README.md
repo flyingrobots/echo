@@ -18,9 +18,12 @@ exact `edict.source/v1` identity.
 
 The five retained `source-module-*.hex` files are public compiler output. The
 `effect_step_publication` example compiles this directory (output name
-`source-module`) through Amblicit `7dbcbc23d72705c5e224fc994a6c767881958912`
-and the promoted provider package (lowerer `4bfd2707`, verifier `e0781877`);
-`scripts/verify-edict-provider-host-v1.sh` reruns it with `--check`. The
+`source-module`) through Amblicit `2b09e4ab1ecf0041b4ff251693dc295ac2b649c2`
+and the promoted provider package. `scripts/verify-edict-provider-host-v1.sh`
+reruns it with `--check` against the current package, whose lowerer and
+verifier component digests are recorded in
+`schemas/edict-provider/package/v1/provider-manifest.echo.json`; this page does
+not repeat them, because they change at every promotion. The
 producer also requires the same program to be refused under `echo.dpo@1` and
 under a substituted `echo.dpo@2` profile. The package is byte-identical to the
 native lowerer's output for the compiler request retained in

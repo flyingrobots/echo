@@ -103,9 +103,11 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # separate verifier; the predecessor package must refuse the same source.
 # Building the compiler is heavy, so a local run must opt in explicitly.
 if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
-  # The merge commit E of flyingrobots/amblicit#401 on design/ambyte-language
-  # (Echo rulings C010 and C015 rule 9; owner amendment A2).
-  readonly AMBLICIT_REVISION=fe87531df8dfc21d6301cb364401cc6189ea8c31
+  # One compiler for every profile: the merge commit of flyingrobots/amblicit#412
+  # on design/ambyte-language, which admits only /v3 catalogs, publishes
+  # catalog-v3-only-v1 and carries #401's semanticBound emission (Echo rulings
+  # C010 and C015 rule 9; owner amendment A2).
+  readonly AMBLICIT_REVISION=3733beda15eaf03017cd8ac3a7c312922c2b0310
   readonly OLD_PROVIDER_REVISION=089c849f766d5331835e7d10148a378cdb1237d5
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"
@@ -264,6 +266,16 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --fixtures "$ROOT/crates/warp-core/tests/fixtures/edict-effect-graph-read" \
     --work-root "$witness_dir/effect-graph-read-run" \
+    --check
+
+  # The same witness for a program that reads a guided closure through
+  # echo.dpo@2.closure-read with a declared selector (echo#1016).
+  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+    --name closure \
+    --compiler "$AMBLICIT_ROOT/bin/amblicit" \
+    --provider "$ROOT/schemas/edict-provider/package/v1" \
+    --fixtures "$ROOT/crates/warp-core/tests/fixtures/edict-effect-closure-read" \
+    --work-root "$witness_dir/effect-closure-read-run" \
     --check
 
   # Public source witness for a helper with a declared typed failure that

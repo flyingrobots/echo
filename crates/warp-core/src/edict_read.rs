@@ -23,8 +23,8 @@ pub(crate) use access::{Material, NodeAtomAccess, Outgoing};
 pub(crate) use decode::graph_declaration;
 pub(crate) use evaluate::InputAdmission;
 pub(crate) use graph::{
-    closure as closure_read, closure_shape, edge_shape, edges as edge_read, selector_conforms,
-    ClosureShape, Session as GraphReadSession, Usage as GraphReadUsage,
+    closure as closure_read, closure_guided, closure_shape, edge_shape, edges as edge_read,
+    selector_conforms, ClosureShape, Guide, Session as GraphReadSession, Usage as GraphReadUsage,
 };
 pub(crate) use model::GraphReads;
 pub use requirement::RetainedReadShape;

@@ -354,11 +354,10 @@ iteration, which the copying evaluator does.
 The schedule changes what the work costs, not what it means. Every iteration
 of the bound still runs, a full list still refuses an append, and both
 evaluators return the same result for a program that both routes admit.
-Selecting shared reads can change admission: Echo refuses byte intrinsics,
-imported helpers, identity intrinsics, `Option` operations, ordered records,
-checked integer operations and `fail` under that schedule, though the copying
-route supports them. Echo admits the capability on the pure
-route only; the stored-read and effect routes keep the copying schedule. The
+Selecting shared reads can change admission: Echo refuses a module that
+imports a helper under that schedule, called or not, though the copying route
+supports imported helpers. Echo admits the capability on the pure and
+effect-program routes; the stored-read and graph-read routes refuse it. The
 [shared-read cost schedule](../architecture/application-contract-hosting.md#shared-read-cost-schedule-edictcore-costv2)
 section has the exact rules.
 

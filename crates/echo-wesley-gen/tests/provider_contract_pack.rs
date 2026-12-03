@@ -49,7 +49,7 @@ fn checked_edict_provider_contract_pack_is_admitted() {
     assert_eq!(pack.license(), "Apache-2.0");
     assert_eq!(
         pack.schema_sha256(),
-        "3eec1bffc4bd1533d25e12cf0bdb1d3a3393c2d402ea66ff5f0ab0d6fa0bfb4d"
+        "25bda7b418c3d839f46c4aebf397092fde1e000824d248b034d5cd15f5030fa3"
     );
     assert_eq!(pack.contract_count(), 12);
     assert_eq!(pack.domain_count(), 8);
@@ -87,7 +87,7 @@ fn tampered_contract_cddl_has_stable_failure_kind() {
         error.to_string(),
         concat!(
             "provider contract pack schema-bytes-mismatch: schema.bytesHex -> ",
-            "3eec1bffc4bd1533d25e12cf0bdb1d3a3393c2d402ea66ff5f0ab0d6fa0bfb4d"
+            "25bda7b418c3d839f46c4aebf397092fde1e000824d248b034d5cd15f5030fa3"
         )
     );
 }

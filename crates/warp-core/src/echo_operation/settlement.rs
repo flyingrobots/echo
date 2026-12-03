@@ -233,7 +233,15 @@ fn commit_scheduler_action_batch_to_state_v1(
                 let blockers = match selected {
                     selection::SelectionDecisionV1::FixedAccepted => Vec::new(),
                     selection::SelectionDecisionV1::FixedConflict(blockers) => blockers,
-                    _ => {
+                    selection::SelectionDecisionV1::EffectSelected
+                    | selection::SelectionDecisionV1::EffectDeferred(_)
+                    | selection::SelectionDecisionV1::Decided => {
+                        return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+                            decided,
+                            entries: entries.len(),
+                        });
+                    }
+                    selection::SelectionDecisionV1::FixedOverBudget => {
                         entries.push(TickReceiptEntry {
                             rule_id: candidate.rule_id,
                             scope_hash,

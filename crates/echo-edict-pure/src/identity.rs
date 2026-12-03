@@ -227,12 +227,7 @@ fn compute(
             .map_err(|_| Error::DuplicateOutgoingEdge)?
         }
         (IdentityIntrinsic::ContentEdgeId, [warp, from, edge_type, to]) => {
-            content_edge_id(
-                id(warp)?,
-                id(from)?,
-                id(edge_type)?,
-                id(to)?,
-            )
+            content_edge_id(id(warp)?, id(from)?, id(edge_type)?, id(to)?)
         }
         (IdentityIntrinsic::SlotEdgeId, [warp, from, edge_type]) => {
             slot_edge_id(id(warp)?, id(from)?, id(edge_type)?)

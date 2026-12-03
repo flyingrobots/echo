@@ -1040,9 +1040,7 @@ mod tests {
         let (outcome, _, scratch) = scratch_run(&ordered);
         assert_eq!(
             outcome,
-            Err(crate::EvaluationError::UnmappedFailure(
-                "Bad".into()
-            )),
+            Err(crate::EvaluationError::UnmappedFailure("Bad".into())),
             "first failure"
         );
         assert_eq!(scratch, (0, 2), "released after the failure");
@@ -1054,9 +1052,7 @@ mod tests {
         ]);
         assert_eq!(
             scratch_run(&reversed).0,
-            Err(crate::EvaluationError::UnmappedFailure(
-                "First".into()
-            ))
+            Err(crate::EvaluationError::UnmappedFailure("First".into()))
         );
     }
 

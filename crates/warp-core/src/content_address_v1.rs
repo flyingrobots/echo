@@ -43,7 +43,6 @@ pub use law::{
     NODE_ID_DOMAIN, SLOT_EDGE_ID_DOMAIN,
 };
 
-
 /// One outgoing edge of a content node, as it enters the node's identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OutgoingEdge {

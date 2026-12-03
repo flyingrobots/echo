@@ -28,8 +28,10 @@ const NODE_ONE_EDGE: &str =
     include_str!("../../warp-core/tests/fixtures/content-address-v1/node-one-edge.hex");
 const NODE_TWO_EDGES: &str =
     include_str!("../../warp-core/tests/fixtures/content-address-v1/node-two-edges.hex");
-const CONTENT_EDGE: &str = include_str!("../../warp-core/tests/fixtures/content-address-v1/content-edge.hex");
-const SLOT_EDGE: &str = include_str!("../../warp-core/tests/fixtures/content-address-v1/slot-edge.hex");
+const CONTENT_EDGE: &str =
+    include_str!("../../warp-core/tests/fixtures/content-address-v1/content-edge.hex");
+const SLOT_EDGE: &str =
+    include_str!("../../warp-core/tests/fixtures/content-address-v1/slot-edge.hex");
 const ATTACHMENT_NEW: &str =
     include_str!("../../warp-core/tests/fixtures/content-address-v1/attachment-new.hex");
 

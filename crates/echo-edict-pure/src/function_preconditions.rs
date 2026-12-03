@@ -100,11 +100,7 @@ pub(super) fn has_exactly(value: &Value, names: &[&str]) -> bool {
 /// and the list holds at most [`MAX_CONJUNCTS`] conjuncts and [`MAX_NODES`]
 /// Core nodes. Typing, totality and the parameters-only scope are judged by
 /// the caller, which knows the types.
-pub fn declared<'v>(
-    function: &'v Value,
-    module: &str,
-    functions: &Value,
-) -> Judged<&'v [Value]> {
+pub fn declared<'v>(function: &'v Value, module: &str, functions: &Value) -> Judged<&'v [Value]> {
     // A declared `failures` set (`core.failure/v1`) is judged by
     // `failure_sets`; it neither adds nor removes a precondition.
     let fails = matches!(function, Value::Map(fields)

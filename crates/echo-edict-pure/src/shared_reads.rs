@@ -91,11 +91,7 @@ impl<'p> Evaluator<'p, '_> {
     /// Converts the intent's canonical input to a shared value, admitting
     /// the boundary charge for its full size before the conversion
     /// allocates. A malformed input is refused first, as `InvalidInput`.
-    pub fn input(
-        &mut self,
-        input: &Value,
-        ty: &'p RuntimeType,
-    ) -> Result<Shared<'p>, Error> {
+    pub fn input(&mut self, input: &Value, ty: &'p RuntimeType) -> Result<Shared<'p>, Error> {
         let invalid = |error| {
             if error == Error::InvalidArtifact {
                 Error::InvalidInput

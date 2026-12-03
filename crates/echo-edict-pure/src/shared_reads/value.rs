@@ -222,12 +222,7 @@ impl Shared<'_> {
     /// `evaluate::validate` validates its canonical form: the same steps at
     /// the same depths, in the same order, and the same refusals, without
     /// materializing it.
-    pub fn validate(
-        &self,
-        ty: &RuntimeType,
-        meter: &mut Meter,
-        depth: usize,
-    ) -> Result<(), Error> {
+    pub fn validate(&self, ty: &RuntimeType, meter: &mut Meter, depth: usize) -> Result<(), Error> {
         meter.step(depth)?;
         // One arm per type constructor and no wildcard over types: a
         // constructor without a rule here is a compile error.
@@ -501,11 +496,7 @@ pub fn canonical_size(value: &Value, ty: &RuntimeType, depth: usize) -> Result<S
 }
 
 /// Validates a result against its type while materializing it canonically.
-pub fn to_canonical(
-    value: &Shared<'_>,
-    ty: &RuntimeType,
-    depth: usize,
-) -> Result<Value, Error> {
+pub fn to_canonical(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Result<Value, Error> {
     if depth > super::super::model::MAX_DEPTH {
         return Err(Error::UnsupportedProgram);
     }
@@ -1139,8 +1130,7 @@ mod charge_tests {
             let shared = super::from_canonical(value, own, 0).unwrap();
             for target in targets.iter().filter(|target| shape(target) == shape(own)) {
                 let mut copying = Meter::new(LIMITS);
-                let expected =
-                    crate::evaluate::validate(value, target, &mut copying, 0);
+                let expected = crate::evaluate::validate(value, target, &mut copying, 0);
                 let mut sharing = Meter::new(LIMITS);
                 let actual = shared.validate(target, &mut sharing, 0);
                 assert_eq!(actual, expected, "{value:?} as {target:?}");
@@ -1156,12 +1146,8 @@ mod charge_tests {
                         max_steps: steps - 1,
                         ..LIMITS
                     };
-                    let expected = crate::evaluate::validate(
-                        value,
-                        target,
-                        &mut Meter::new(short),
-                        0,
-                    );
+                    let expected =
+                        crate::evaluate::validate(value, target, &mut Meter::new(short), 0);
                     let actual = shared.validate(target, &mut Meter::new(short), 0);
                     assert_eq!(actual, expected, "short: {value:?} as {target:?}");
                 }

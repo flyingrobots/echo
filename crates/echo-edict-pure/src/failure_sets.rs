@@ -58,7 +58,10 @@ fn exact(value: &Value, keys: &[&str]) -> Check<()> {
 
 /// A source function's declared failures: none when `failures` is absent,
 /// otherwise a nonempty, strictly ascending list of nonempty coordinates.
-#[allow(clippy::result_unit_err, reason = "internal judgment; callers map the refusal")]
+#[allow(
+    clippy::result_unit_err,
+    reason = "internal judgment; callers map the refusal"
+)]
 pub fn declared(function: &Value) -> Check<Vec<&str>> {
     let Some(failures) = get(function, "failures") else {
         return Ok(Vec::new());
@@ -220,7 +223,10 @@ impl<'a> Sets<'a> {
 /// capability, and returns the module's sets. Pure helpers imported through
 /// `exports` are total: a body that can fail is refused, since no call site
 /// maps an imported helper's failures (flyingrobots/echo#1006).
-#[allow(clippy::result_unit_err, reason = "internal judgment; callers map the refusal")]
+#[allow(
+    clippy::result_unit_err,
+    reason = "internal judgment; callers map the refusal"
+)]
 pub fn judge<'a>(core: &'a Value, exports: &Value, coordinate: &str) -> Check<Sets<'a>> {
     let functions = match get(core, "functions") {
         None => &[][..],

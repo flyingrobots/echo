@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 871,518 bytes with SHA-256
-`e51d33d21314ec028ed1739b815fd30ffe02d04b8c0dad04eca26ecdbd9c411a`.
+The checked component is 871,520 bytes with SHA-256
+`1e5526ce5ebc6aef30ff39a70574f0ac27ac41aea7264c8e95d780cb00166038`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -37,7 +37,7 @@ capability imports.
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
 `wit-component` version recorded above. Its checked component is 908,419 bytes
 with SHA-256
-`3e2cef0187618b3e742fbdd242ed590a93b9a2fb4de4731ed40f2ba7198f1c91`.
+`16d399286001196dea17795128da43768315aff7404e92f78a6a46f27d39d14b`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -61,12 +61,12 @@ domain (flyingrobots/echo#1052, rulings C008 and C015) and links
 `echo-edict-semantic-bound`; the verifier's judgment also returns the bound it
 recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
 change to the component protocol. It was built from source commit
-`93fab65b72e179795fd48b1473fc7871d13cd7b3` by the two G4 candidate jobs of
-[det-gates run 47022599950](https://github.com/flyingrobots/echo/actions/runs/47022599950);
+`cb077879d9ca45da1959e09ad778887b0f8eb47d` by the two G4 candidate jobs of
+[det-gates run 47024652437](https://github.com/flyingrobots/echo/actions/runs/47024652437);
 both candidates were byte-identical for each component: lowerer
-`e51d33d21314ec028ed1739b815fd30ffe02d04b8c0dad04eca26ecdbd9c411a`
-(871,518 bytes), verifier
-`3e2cef0187618b3e742fbdd242ed590a93b9a2fb4de4731ed40f2ba7198f1c91`
+`1e5526ce5ebc6aef30ff39a70574f0ac27ac41aea7264c8e95d780cb00166038`
+(871,520 bytes), verifier
+`16d399286001196dea17795128da43768315aff7404e92f78a6a46f27d39d14b`
 (908,419 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs

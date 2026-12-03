@@ -8,11 +8,11 @@
 ### Added
 
 - Both provider components are promoted from the byte-equal G4 candidates of
-  det-gates run 47022599950 at `93fab65b`, which admits `!=` on bytes and
+  det-gates run 47024652437 at `cb077879`, which admits `!=` on bytes and
   raises the helper judgment's work budget: lowerer
-  `e51d33d21314ec028ed1739b815fd30ffe02d04b8c0dad04eca26ecdbd9c411a`
-  (871,518 bytes), verifier
-  `3e2cef0187618b3e742fbdd242ed590a93b9a2fb4de4731ed40f2ba7198f1c91`
+  `1e5526ce5ebc6aef30ff39a70574f0ac27ac41aea7264c8e95d780cb00166038`
+  (871,520 bytes), verifier
+  `16d399286001196dea17795128da43768315aff7404e92f78a6a46f27d39d14b`
   (908,419 bytes).
 - The helper judgment's work budget is 2,097,152 in the lowerer and in the
   verifier (flyingrobots/echo#1231), from 65,536 in each. It is a host safety

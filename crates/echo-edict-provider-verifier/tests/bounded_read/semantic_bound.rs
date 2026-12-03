@@ -12,7 +12,8 @@
 //! pin mismatch and each boundary is reached on its own.
 
 use super::{
-    bound, change_package, changed_target_named, field, fixture, mutate, outside, request, transport,
+    bound, change_package, changed_target_named, field, fixture, mutate, outside, request,
+    transport,
 };
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, encode_canonical_cbor_v1 as encode,

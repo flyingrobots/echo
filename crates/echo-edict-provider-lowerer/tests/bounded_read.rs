@@ -573,3 +573,76 @@ fn ordered_read_profile_refuses_structured_declarations_and_control_entries() {
         "a control entry was lowered under the flat ordered contract"
     );
 }
+
+/// The package for two reads of one atom, which is outside the bound's
+/// domain and carries neither bound field. The runtime's installation tests
+/// read it as a fixture; this test ties its bytes to the lowerer and to the
+/// compiler's output under `fixtures/node-atom-read/same-atom/`.
+#[test]
+fn the_retained_same_atom_package_is_the_lowerers_output() {
+    let output = lower(outside()).expect("the outside program lowers");
+    let retained = hex::decode(
+        include_str!(
+            "../../warp-core/tests/fixtures/ambyte-two-reads/same-atom-executable-operation-package.hex"
+        )
+        .trim(),
+    )
+    .expect("retained package hex");
+    assert_eq!(output.outputs[0].artifact.bytes, retained);
+}
+
+#[test]
+#[ignore = "writes the retained same-atom package; run once to regenerate"]
+fn write_the_retained_same_atom_package() {
+    let output = lower(outside()).expect("the outside program lowers");
+    let text: String = output.outputs[0]
+        .artifact
+        .bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../warp-core/tests/fixtures/ambyte-two-reads/same-atom-executable-operation-package.hex"
+        ),
+        format!("{text}\n"),
+    )
+    .expect("write");
+}
+
+/// The retained pair package (two reads of distinct atoms, inside the bound's
+/// domain, `U` = 2,097,168) is the lowerer's output for the compiler's pair
+/// request, so the runtime's fixture cannot drift from either.
+#[test]
+fn the_retained_pair_package_is_the_lowerers_output() {
+    let output = lower(pair()).expect("the pair program lowers");
+    let retained = hex::decode(
+        include_str!(
+            "../../warp-core/tests/fixtures/edict-node-read/pair-executable-operation-package.hex"
+        )
+        .trim(),
+    )
+    .expect("retained package hex");
+    assert_eq!(output.outputs[0].artifact.bytes, retained);
+}
+
+#[test]
+#[ignore = "writes the retained pair package; run once to regenerate"]
+fn write_the_retained_pair_package() {
+    let output = lower(pair()).expect("the pair program lowers");
+    let text: String = output.outputs[0]
+        .artifact
+        .bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../warp-core/tests/fixtures/edict-node-read/pair-executable-operation-package.hex"
+        ),
+        format!("{text}\n"),
+    )
+    .expect("write");
+}

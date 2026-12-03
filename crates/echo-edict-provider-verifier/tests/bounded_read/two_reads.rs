@@ -21,8 +21,10 @@ const TWO_READ_U: i128 = 2 * (5 + 1_048_576) + 2 * (2 + 1);
 pub fn two_reads() -> LoweringRequestV1 {
     macro_rules! raw {
         ($name:literal) => {
-            hex::decode(include_str!(concat!("../fixtures/node-atom-two-reads/", $name, ".hex")).trim())
-                .expect("captured compiler bytes")
+            hex::decode(
+                include_str!(concat!("../fixtures/node-atom-two-reads/", $name, ".hex")).trim(),
+            )
+            .expect("captured compiler bytes")
         };
     }
     let inputs = [
@@ -109,7 +111,6 @@ pub fn two_reads() -> LoweringRequestV1 {
     }
 }
 
-
 #[test]
 fn two_read_u_is_the_compilers() {
     assert_eq!(TWO_READ_U, 2_097_168);
@@ -149,4 +150,40 @@ fn the_verifier_refuses_the_two_read_package_at_u_minus_one() {
     let (result, bound) = verifier::verify_reporting_bound(request);
     assert!(result.is_err(), "U - 1 is not the bound: {result:?}");
     assert_eq!(bound, None);
+}
+
+/// The retained verifier report of the pair program (two reads of distinct
+/// atoms, inside the domain) is the verifier's output for the compiler's
+/// pair request, so the runtime's fixture cannot drift from either.
+#[test]
+fn the_retained_pair_report_is_the_verifiers_output() {
+    let response = verifier::verify(request(super::pair())).expect("the pair verifies");
+    let retained = hex::decode(
+        include_str!(
+            "../../../warp-core/tests/fixtures/edict-node-read/pair-verification-report.hex"
+        )
+        .trim(),
+    )
+    .expect("retained report hex");
+    assert_eq!(response.outputs[0].artifact.bytes, retained);
+}
+
+#[test]
+#[ignore = "writes the retained pair report; run once to regenerate"]
+fn write_the_retained_pair_report() {
+    let response = verifier::verify(request(super::pair())).expect("the pair verifies");
+    let text: String = response.outputs[0]
+        .artifact
+        .bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../warp-core/tests/fixtures/edict-node-read/pair-verification-report.hex"
+        ),
+        format!("{text}\n"),
+    )
+    .expect("write");
 }

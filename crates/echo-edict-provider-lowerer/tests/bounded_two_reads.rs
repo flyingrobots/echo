@@ -35,8 +35,10 @@ fn bound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> BoundArtifact {
 fn fixture() -> LoweringRequestV1 {
     macro_rules! raw {
         ($name:literal) => {
-            hex::decode(include_str!(concat!("fixtures/node-atom-two-reads/", $name, ".hex")).trim())
-                .expect("captured compiler bytes")
+            hex::decode(
+                include_str!(concat!("fixtures/node-atom-two-reads/", $name, ".hex")).trim(),
+            )
+            .expect("captured compiler bytes")
         };
     }
     let inputs = [
@@ -156,4 +158,36 @@ fn the_two_read_request_lowers_with_the_compiler_bound() {
         &Value::Text("ambyte-tariff/2".to_owned())
     );
     assert_eq!(field(&bound, "units"), &Value::Integer(2_097_168));
+}
+
+/// The package Echo's lowerer writes for the compiler's two-read request is
+/// the retained two-read package, byte for byte: the runtime's tests read the
+/// fixture, and this test is what ties it to the lowerer and the compiler.
+#[test]
+fn the_retained_two_read_package_is_the_lowerers_output() {
+    let output = lower(fixture()).expect("two typed reads lower");
+    let retained = hex::decode(
+        include_str!(
+            "../../warp-core/tests/fixtures/ambyte-two-reads/executable-operation-package.hex"
+        )
+        .trim(),
+    )
+    .expect("retained package hex");
+    assert_eq!(output.outputs[0].artifact.bytes, retained);
+}
+
+#[test]
+#[ignore = "writes the retained two-read package; run once to regenerate"]
+fn write_the_retained_two_read_package() {
+    let output = lower(fixture()).expect("two typed reads lower");
+    let bytes = &output.outputs[0].artifact.bytes;
+    let text: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    std::fs::write(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../warp-core/tests/fixtures/ambyte-two-reads/executable-operation-package.hex"
+        ),
+        format!("{text}\n"),
+    )
+    .expect("write");
 }

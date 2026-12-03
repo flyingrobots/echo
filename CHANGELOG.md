@@ -13,9 +13,16 @@
   `U = sum(5 + M_i) + 3N` (flyingrobots/amblicit#411, head `dab33964`): two
   reads of `M` = 1,048,576 give 2,097,168; one read still gives 1,048,584.
   Two reads of one atom, a read without its own requirement, a reordered
-  sequence and reads under control flow stay refused. The lowerer, the
-  `warp-core` read decoder and the verifier's package path still accept one
-  read step, so no two-read package or W9 two-read case exists yet.
+  sequence and reads under control flow stay refused. Nothing else changed
+  in the lowerer, the verifier or `warp-core`: they already walk an ordered
+  list of nodes. Tests over the compiler's two-read request
+  (flyingrobots/amblicit#411, `68968f75`/`28cd1e2d`) show the lowerer carries
+  U = 2,097,168, the verifier accepts it, reports it and refuses U - 1,
+  `warp-core` installs the package at U and refuses U - 1, and the standalone
+  evaluator runs both reads. The `pair` program is now inside the domain, so
+  its target IR is the compiler's output with the bound; `same-atom` is the
+  compiler-produced program outside it. The two-read `tick_once` case and
+  component promotion follow after #1029 lands.
 - W9's two remaining limits are shown through the public API. A bounded-read
   violation reports its charge: `EchoOperationViolationV1::charge` is the
   completed charge for `ChargeExceedsBound` and 0 for every other violation

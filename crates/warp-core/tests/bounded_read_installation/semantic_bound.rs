@@ -6,7 +6,7 @@
 //!
 //! "Inside" is the retained eleven-field package (its program satisfies
 //! C008 D1 to D8; `U` = 1,048,584, C008 Table 54). "Outside" is the retained
-//! two-read `pair` package (`edict-node-read`), which the lowerer reproduces
+//! two-read same-atom package (`ambyte-two-reads`), which the lowerer reproduces
 //! byte for byte and which carries neither field. Every mutation recomputes
 //! each identity it touches (`repin`) and the admission pin, so no identity
 //! refusal stands in for the bound check. Admission receives the bytes
@@ -29,7 +29,7 @@ use warp_core::{
 const RETAINED_U: i128 = 1_048_584;
 
 const PAIR_HEX: &str =
-    include_str!("../fixtures/edict-node-read/pair-executable-operation-package.hex");
+    include_str!("../fixtures/ambyte-two-reads/same-atom-executable-operation-package.hex");
 
 fn trusted() -> TrustedRuntimeHost {
     let mut store = GraphStore::default();
@@ -519,4 +519,101 @@ fn whole_envelope_precedes_a_malformed_bound_field() {
         let control = refused(&build(supported_bound(RETAINED_U)));
         assert_eq!(refused(&build(Value::Null)), control, "{unknown}");
     }
+}
+
+/// `U` of the compiler's two-read program (flyingrobots/amblicit#411):
+/// `2 * (5 + 1,048,576) + 2 * (2 + 1)`, summed from the tariff by hand.
+const TWO_READ_U: i128 = 2 * (5 + 1_048_576) + 2 * (2 + 1);
+
+const TWO_READ_HEX: &str =
+    include_str!("../fixtures/ambyte-two-reads/executable-operation-package.hex");
+
+fn two_reads(embedded: Option<Value>, top_level: Option<Value>) -> Vec<u8> {
+    let set_embedded = move |intent: &mut Value| set(intent, "semanticBound", embedded.clone());
+    let set_top = move |package: &mut Value| set(package, "semantic_bound", top_level.clone());
+    repin(
+        &unhex(TWO_READ_HEX),
+        &Edit {
+            package: Some(&set_top),
+            intent: Some(&set_embedded),
+            ..NONE
+        },
+    )
+}
+
+/// The admission policy for the two-read package: `supported`, at the
+/// two-read program's operation coordinate.
+fn two_read_policy(bytes: &[u8]) -> warp_core::EchoOperationAdmissionPolicy {
+    use warp_core::{echo_operation_package_id_v1, EchoOperationAdmissionPolicy};
+    let open = warp_core::EchoOperationBoundedReadCeilingsV1::new(
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+    );
+    EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(bytes).as_hash(),
+        "jedit.text.replace_two_ranges@1.replaceRange",
+        super::profile_digest("echo.operation.authority.explicit-read-view/v1"),
+        warp_core::EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+    )
+    .with_bounded_read_host_policy(
+        warp_core::EchoOperationBoundedReadHostPolicyV1::new(
+            [super::hash32(super::FIXTURE_TARGET)],
+            open,
+        )
+        .expect("one target"),
+    )
+}
+
+fn two_read_refusal(bytes: &[u8]) -> K {
+    trusted()
+        .admit_echo_operation_package(&two_read_policy(bytes), bytes.to_vec())
+        .expect_err("the trusted host refuses")
+        .artifact()
+        .expect("an artifact refusal")
+        .kind()
+}
+
+/// Two typed reads of distinct atoms are inside the domain: the package
+/// installs on the trusted host and records `U` = 2,097,168, and a bound one
+/// less in either field is refused.
+#[test]
+fn two_reads_install_at_u_and_are_refused_at_u_minus_one() {
+    assert_eq!(TWO_READ_U, 2_097_168);
+    let bytes = unhex(TWO_READ_HEX);
+    let mut owner = trusted();
+    let admitted = owner
+        .admit_echo_operation_package(&two_read_policy(&bytes), bytes)
+        .expect("the two-read package is admitted");
+    let installed = owner
+        .install_admitted_echo_operation_package(admitted)
+        .expect("it installs");
+    assert_eq!(
+        installed
+            .program()
+            .as_bounded_read()
+            .expect("a bounded read")
+            .semantic_bound(),
+        2_097_168
+    );
+    assert_eq!(
+        two_read_refusal(&two_reads(
+            Some(supported_bound(TWO_READ_U - 1)),
+            Some(supported_bound(TWO_READ_U))
+        )),
+        K::SemanticBoundMismatch {
+            field: Field::Embedded
+        }
+    );
+    assert_eq!(
+        two_read_refusal(&two_reads(
+            Some(supported_bound(TWO_READ_U)),
+            Some(supported_bound(TWO_READ_U - 1))
+        )),
+        K::SemanticBoundMismatch {
+            field: Field::Package
+        }
+    );
 }

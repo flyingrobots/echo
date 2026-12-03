@@ -312,16 +312,15 @@ impl Recorder {
                     .nodes
                     .into_iter()
                     .map(|node| {
-                        let proofs = node
-                            .proofs
-                            .into_iter()
-                            .map(witness_value)
-                            .collect();
+                        let proofs = node.proofs.into_iter().map(witness_value).collect();
                         Value::Array(vec![
                             node.ty.map_or(Value::Null, int),
                             Value::Array(proofs),
                             node.ceiling.map_or(Value::Null, |(cap, witness)| {
-                                Value::Array(vec![int(cap), witness.map_or(Value::Null, witness_value)])
+                                Value::Array(vec![
+                                    int(cap),
+                                    witness.map_or(Value::Null, witness_value),
+                                ])
                             }),
                         ])
                     })

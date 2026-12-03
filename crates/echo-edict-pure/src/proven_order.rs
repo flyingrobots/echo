@@ -25,21 +25,35 @@ pub fn proven(
     parser: &mut Parser<'_>,
     depth: usize,
 ) -> Result<bool, Error> {
+    Ok(proven_by(left, right, facts, parser, depth)?.is_some())
+}
+
+/// As [`proven`], naming what proves it: `None` when nothing does,
+/// `Some(None)` when it holds without a fact, and `Some(Some(index))` for
+/// the first fact in `facts` that supports it. It does the same work and
+/// spends the same budget as [`proven`].
+pub fn proven_by(
+    left: &Value,
+    right: &Value,
+    facts: &[&Value],
+    parser: &mut Parser<'_>,
+    depth: usize,
+) -> Result<Option<Option<usize>>, Error> {
     parser.enter(depth)?;
     let left_key = key(left, parser)?;
     let right_key = key(right, parser)?;
     if left_key == right_key || constant(right) == Some(0) {
-        return Ok(true);
+        return Ok(Some(None));
     }
     if let (Some(a), Some(b)) = (constant(left), constant(right)) {
-        return Ok(a >= b);
+        return Ok((a >= b).then_some(None));
     }
-    for fact in facts {
+    for (index, fact) in facts.iter().enumerate() {
         if supports(fact, &left_key, &right_key, parser, depth + 1)? {
-            return Ok(true);
+            return Ok(Some(Some(index)));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// The smallest constant upper bound a dominating fact gives `term`:

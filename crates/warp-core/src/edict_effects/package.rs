@@ -251,6 +251,13 @@ fn program_envelope(value: &Value) -> Result<(), EvaluationError> {
     if field(value, "graph_reads").is_ok() {
         fields.push("graph_reads");
     }
+    // The typing certificate (ruling C020) is bytes beside
+    // `compiled_program`. Until flyingrobots/echo#1241 checks it, admission
+    // ignores its content (C020 T7).
+    if let Ok(certificate) = field(value, "typing_certificate") {
+        bytes(certificate)?;
+        fields.push("typing_certificate");
+    }
     exact_fields(value, &fields)?;
     require_text(value, "schema", "echo.operation-program/v1")?;
     require_text(value, "kind", "edict-effect-program/v1")?;

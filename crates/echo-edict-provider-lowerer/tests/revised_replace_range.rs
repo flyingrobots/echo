@@ -12,6 +12,7 @@
 
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
+    CanonicalValueV1 as V,
 };
 use echo_edict_provider_lowerer::{
     lower, Artifact, BoundArtifact, Digest, DigestAlgorithm, LoweringOutputKind,
@@ -156,4 +157,69 @@ fn the_revised_replace_range_lowers() {
             panic!("the revised ReplaceRange is refused: {codes:?}");
         }
     }
+}
+
+fn field<'a>(value: &'a V, key: &str) -> &'a V {
+    let V::Map(fields) = value else { panic!("map") };
+    &fields
+        .iter()
+        .find(|(k, _)| k == &V::Text(key.into()))
+        .unwrap_or_else(|| panic!("field {key}"))
+        .1
+}
+
+fn embedded(value: &V, key: &str) -> Vec<u8> {
+    let V::Bytes(bytes) = field(value, key) else {
+        panic!("bytes {key}")
+    };
+    bytes.clone()
+}
+
+/// The lowered package bytes and its program envelope.
+fn lowered() -> (Vec<u8>, V) {
+    let success = lower(revised_replace_range()).expect("lowered");
+    let package = success.outputs[0].artifact.bytes.clone();
+    let program = decode(&embedded(&decode(&package).expect("package"), "program"))
+        .expect("program envelope");
+    (package, program)
+}
+
+/// C020: the package carries a typing certificate beside `compiled_program`
+/// that decodes against `echo.typing-certificate/v1`, and lowering is
+/// deterministic.
+#[test]
+fn the_revised_replace_range_carries_a_typing_certificate() {
+    let (package, program) = lowered();
+    let certificate = decode(&embedded(&program, "typing_certificate")).expect("canonical");
+    let V::Map(fields) = &certificate else {
+        panic!("map")
+    };
+    let keys: Vec<&V> = fields.iter().map(|(key, _)| key).collect();
+    for key in ["schema", "types", "names", "helpers", "bodies"] {
+        assert!(keys.contains(&&V::Text(key.into())), "{key}");
+    }
+    assert_eq!(
+        field(&certificate, "schema"),
+        &V::Text("echo.typing-certificate/v1".into())
+    );
+    let V::Array(bodies) = field(&certificate, "bodies") else {
+        panic!("bodies")
+    };
+    let V::Array(last) = bodies.last().expect("a body") else {
+        panic!("body")
+    };
+    assert_eq!(last[0], V::Text("intent:replaceRange".into()));
+    assert_eq!(lowered().0, package, "lowering twice gives identical bytes");
+}
+
+/// C020 T6: the certificate grows with the Core artifact, not with type
+/// references times expanded type size. The bound is the Core's own size;
+/// measured at this commit, the certificate is 90,380 bytes against a Core
+/// artifact of 598,007.
+#[test]
+fn the_typing_certificate_is_linear_in_the_core_artifact() {
+    let (_, program) = lowered();
+    let certificate = embedded(&program, "typing_certificate");
+    let core = fixture!("core");
+    assert!(certificate.len() <= core.len());
 }

@@ -14,6 +14,7 @@
 //! internal modules are hidden and are not a stable interface.
 #![forbid(unsafe_code)]
 
+pub mod certificate;
 pub mod content_address;
 
 #[cfg(test)]

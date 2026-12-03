@@ -7,6 +7,20 @@
 
 ### Added
 
+- The provider lowerer emits a typing certificate, `typing_certificate`,
+  beside `compiled_program` in the authored-effect program envelope (ruling
+  C020, flyingrobots/echo#1240). The shared judgment in `echo-edict-pure`
+  records it while it judges (`instruction_relation::certify`): each
+  expression and predicate node's interned type, the fact, branch predicate
+  or carried ceiling that discharged each of its proof obligations, and each
+  loop's and fold's round bound (C022). The package id covers the certificate.
+  Echo's admission accepts the field and ignores it until flyingrobots/echo#1241
+  checks it. The revised ReplaceRange's certificate is 90,380 bytes, against a
+  Core artifact of 598,007 bytes. The lowerer's bytes change, so the lowerer
+  component must be promoted again. The retained current-effect-publication
+  controls are regenerated. The lowerer now refuses a program that the shared
+  judgment refuses (`effect-program.typing-certificate`).
+
 - The effect-body typing judgment (`instruction_relation`, with the Core and
   Target order correspondence `control_order` it uses) now lives in
   `echo-edict-pure` (flyingrobots/echo#1246). `warp-core` calls it through the

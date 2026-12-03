@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Closed source/imported helper authority, lexical scopes, and runtime apertures.
+use super::certificate::{Recorder, Witness};
 use super::function_preconditions;
-use super::proven_order::{length_of, proven, upper_limit};
+use super::proven_order::{length_of, proven_by, upper_limit};
 use super::{
     model::{
         Binding, Expr, Helper, IdentityIntrinsic, IntegerOperation, Parameter, Predicate,
@@ -13,6 +14,7 @@ use super::{
     EvaluationError as Error,
 };
 use echo_edict_canonical::{CanonicalValueV1 as Value, MAX_CANONICAL_DECODE_NODES_V1};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Definition<'a> {
@@ -211,7 +213,7 @@ pub fn decode(
         parser.coordinate,
         SharedReadAdmission::Refuse,
     )?;
-    decode_definitions(core, exports, &definitions, parser)
+    decode_definitions(core, exports, &definitions, parser, None)
 }
 
 /// The pure-package and effect-program entry: also admits the shared-read
@@ -221,10 +223,21 @@ pub fn decode_pure(
     exports: &Value,
     parser: &mut Parser<'_>,
 ) -> Result<(BTreeMap<String, Helper>, CostSchedule), Error> {
+    decode_pure_recorded(core, exports, parser, None)
+}
+
+/// As [`decode_pure`], recording each helper body's typing certificate
+/// records into `recorder` when one is given.
+pub fn decode_pure_recorded(
+    core: &Value,
+    exports: &Value,
+    parser: &mut Parser<'_>,
+    recorder: Option<&RefCell<Recorder>>,
+) -> Result<(BTreeMap<String, Helper>, CostSchedule), Error> {
     let (definitions, schedule) =
         admitted_definitions(core, exports, parser.coordinate, SharedReadAdmission::Admit)?;
     Ok((
-        decode_definitions(core, exports, &definitions, parser)?,
+        decode_definitions(core, exports, &definitions, parser, recorder)?,
         schedule,
     ))
 }
@@ -234,6 +247,7 @@ fn decode_definitions(
     exports: &Value,
     definitions: &BTreeMap<String, Definition<'_>>,
     parser: &mut Parser<'_>,
+    recorder: Option<&RefCell<Recorder>>,
 ) -> Result<BTreeMap<String, Helper>, Error> {
     // Declared failure sets, `fail` and `attempt` are judged over the whole
     // module before any body is typed.
@@ -244,6 +258,9 @@ fn decode_definitions(
     // no execution meaning. Every body is checked, including unused functions.
     for (name, definition) in definitions {
         parser.enter(0)?;
+        if let Some(recorder) = recorder {
+            recorder.borrow_mut().begin_body(format!("helper:{name}"));
+        }
         exact_fields(definition.body, &["locals", "bindings", "result"])?;
         let mut scope = BTreeMap::new();
         let mut caps = Caps::new();
@@ -273,6 +290,7 @@ fn decode_definitions(
                     branch: &[],
                     reads_branch: true,
                     path: &[],
+                    recorder,
                 },
                 definitions,
                 definition.source_owned,
@@ -309,6 +327,7 @@ fn decode_definitions(
                     branch: &[],
                     reads_branch: true,
                     path: &[],
+                    recorder,
                 },
                 definitions,
                 definition.source_owned,
@@ -345,6 +364,7 @@ fn decode_definitions(
                 branch: &[],
                 reads_branch: true,
                 path: &[],
+                recorder,
             },
             definitions,
             definition.source_owned,
@@ -392,6 +412,7 @@ fn decode_definitions(
                     branch: &[],
                     reads_branch: true,
                     path: &[],
+                    recorder: None,
                 },
                 definitions,
                 true,
@@ -575,6 +596,8 @@ pub struct Proof<'c, 'v> {
     /// attempt, so an earlier attempt costs what it cost before branch facts.
     reads_branch: bool,
     path: &'c [(&'v Value, bool)],
+    /// Where the judgment records the typing certificate, if anywhere.
+    recorder: Option<&'c RefCell<Recorder>>,
 }
 impl<'c, 'v> Proof<'c, 'v> {
     /// What a caller has proven: binding caps it owns and dominating facts.
@@ -586,6 +609,17 @@ impl<'c, 'v> Proof<'c, 'v> {
             branch: &[],
             reads_branch: false,
             path: &[],
+            recorder: None,
+        }
+    }
+    /// The same proof, recording the typing certificate into `recorder`.
+    #[must_use]
+    pub const fn recording(self, recorder: Option<&'c RefCell<Recorder>>) -> Self {
+        Self { recorder, ..self }
+    }
+    fn prove(&self, witness: Witness) {
+        if let Some(recorder) = self.recorder {
+            recorder.borrow_mut().prove(witness);
         }
     }
     /// As [`Proof::new`], for a judgment's last attempt: an addition,
@@ -615,8 +649,24 @@ impl<'c, 'v> Proof<'c, 'v> {
         depth: usize,
     ) -> Result<bool, Error> {
         let branch = self.branch_facts();
-        Ok(proven(left, right, self.facts, parser, depth)?
-            || (!branch.is_empty() && proven(left, right, branch, parser, depth)?))
+        if let Some(by) = proven_by(left, right, self.facts, parser, depth)? {
+            if let Some(index) = by {
+                self.prove(Witness::Fact(index));
+            }
+            return Ok(true);
+        }
+        if branch.is_empty() {
+            return Ok(false);
+        }
+        Ok(match proven_by(left, right, branch, parser, depth)? {
+            Some(by) => {
+                if let Some(index) = by {
+                    self.prove(Witness::Branch(index));
+                }
+                true
+            }
+            None => false,
+        })
     }
 }
 /// Proven upper bounds of earlier unsigned bindings in the same helper or
@@ -637,11 +687,36 @@ pub fn infer<'v>(
     parser: &mut Parser<'_>,
     depth: usize,
 ) -> Result<RuntimeType, Error> {
+    let Some(recorder) = proof.recorder else {
+        return infer_node(value, scope, proof, definitions, source, parser, depth);
+    };
+    let mark = recorder.borrow_mut().open();
+    let judged = infer_node(value, scope, proof, definitions, source, parser, depth);
+    match &judged {
+        Ok(ty) => recorder.borrow_mut().close(Some(ty)),
+        Err(_) => recorder.borrow_mut().rollback(mark),
+    }
+    judged
+}
+
+/// One expression node's judgment, without opening its certificate record.
+fn infer_node<'v>(
+    value: &'v Value,
+    scope: &Scope<'_>,
+    proof: Proof<'_, 'v>,
+    definitions: &BTreeMap<String, Definition<'_>>,
+    source: bool,
+    parser: &mut Parser<'_>,
+    depth: usize,
+) -> Result<RuntimeType, Error> {
     parser.enter(depth)?;
     match text_field(value, "kind")? {
         "fold" => {
             exact_fields(value, &["kind", "initial", "step", "bound", "stateType"])?;
-            number(field(value, "bound")?)?;
+            let rounds = number(field(value, "bound")?)?;
+            if let Some(recorder) = proof.recorder {
+                recorder.borrow_mut().fold_round(rounds);
+            }
             let state = text_field(value, "stateType")?;
             let definition = definitions
                 .get(text_field(value, "step")?)
@@ -1039,20 +1114,27 @@ pub fn infer<'v>(
                     // Then with the dominating facts, and only when those do
                     // not suffice, with the `then`-arm predicates as well.
                     let branch = proof.branch_facts();
-                    if !fits_or_not(&[], parser)?
-                        && (proof.facts.is_empty() || !fits_or_not(proof.facts, parser)?)
-                        && (branch.is_empty()
-                            || !fits(
-                                &proof
-                                    .facts
-                                    .iter()
-                                    .chain(branch)
-                                    .copied()
-                                    .collect::<Vec<_>>(),
-                                parser,
-                            )?)
+                    let tier = if fits_or_not(&[], parser)? {
+                        0
+                    } else if !proof.facts.is_empty() && fits_or_not(proof.facts, parser)? {
+                        1
+                    } else if !branch.is_empty()
+                        && fits(
+                            &proof
+                                .facts
+                                .iter()
+                                .chain(branch)
+                                .copied()
+                                .collect::<Vec<_>>(),
+                            parser,
+                        )?
                     {
+                        2
+                    } else {
                         return Err(Error::UnsupportedProgram);
+                    };
+                    if proof.recorder.is_some() {
+                        addition_witnesses(arguments, *max, proof, tier, parser)?;
                     }
                     Ok(expected.clone())
                 }
@@ -1093,6 +1175,57 @@ pub fn infer<'v>(
         }
         _ => Err(Error::UnsupportedProgram),
     }
+}
+
+/// Records, for each operand of an addition proven at `tier` (0: no facts,
+/// 1: dominating facts, 2: and branch predicates), the one carried ceiling,
+/// fact or branch predicate that gives its smallest bound below `max`.
+/// It judges on a scratch parser, so recording spends none of the
+/// judgment's own work budget.
+fn addition_witnesses(
+    arguments: &[Value],
+    max: u64,
+    proof: Proof<'_, '_>,
+    tier: u8,
+    parser: &Parser<'_>,
+) -> Result<(), Error> {
+    let mut scratch = Parser {
+        types: parser.types,
+        coordinate: parser.coordinate,
+        remaining: MAX_PROGRAM_NODES,
+    };
+    for operand in arguments {
+        let mut best: Option<(u64, Witness)> = None;
+        let mut offer = |bound: u64, witness: Witness| {
+            if bound < max && best.is_none_or(|(current, _)| bound < current) {
+                best = Some((bound, witness));
+            }
+        };
+        if text_field(operand, "kind")? == "local" {
+            let id = text_field(field(operand, "ref")?, "id")?;
+            if let Some(index) = proof.caps.keys().position(|key| *key == id) {
+                offer(proof.caps[id], Witness::Ceiling(index));
+            }
+        }
+        if tier >= 1 {
+            for (index, fact) in proof.facts.iter().enumerate() {
+                if let Some(limit) = upper_limit(operand, &[*fact], &mut scratch, 0)? {
+                    offer(limit, Witness::Fact(index));
+                }
+            }
+        }
+        if tier >= 2 {
+            for (index, fact) in proof.branch_facts().iter().enumerate() {
+                if let Some(limit) = upper_limit(operand, &[*fact], &mut scratch, 0)? {
+                    offer(limit, Witness::Branch(index));
+                }
+            }
+        }
+        if let Some((_, witness)) = best {
+            proof.prove(witness);
+        }
+    }
+    Ok(())
 }
 
 /// The proven upper bound of the unsigned term `value`, whose type holds at
@@ -1193,6 +1326,28 @@ pub fn check_predicate<'v>(
     parser: &mut Parser<'_>,
     depth: usize,
 ) -> Result<(), Error> {
+    let Some(recorder) = proof.recorder else {
+        return check_predicate_node(value, scope, proof, definitions, source, parser, depth);
+    };
+    let mark = recorder.borrow_mut().open();
+    let judged = check_predicate_node(value, scope, proof, definitions, source, parser, depth);
+    match &judged {
+        Ok(()) => recorder.borrow_mut().close(None),
+        Err(_) => recorder.borrow_mut().rollback(mark),
+    }
+    judged
+}
+
+/// One predicate node's judgment, without opening its certificate record.
+fn check_predicate_node<'v>(
+    value: &'v Value,
+    scope: &Scope<'_>,
+    proof: Proof<'_, 'v>,
+    definitions: &BTreeMap<String, Definition<'_>>,
+    source: bool,
+    parser: &mut Parser<'_>,
+    depth: usize,
+) -> Result<(), Error> {
     parser.enter(depth)?;
     match text_field(value, "kind")? {
         "any" => {
@@ -1237,6 +1392,7 @@ pub fn check_predicate<'v>(
                         branch: proof.branch,
                         reads_branch: proof.reads_branch,
                         path: proof.path,
+                        recorder: proof.recorder,
                     },
                     definitions,
                     source,
@@ -1658,6 +1814,7 @@ mod predicate_validation_tests {
                 branch: &[],
                 reads_branch: true,
                 path: &[],
+                recorder: None,
             },
             &BTreeMap::new(),
             true,
@@ -1733,6 +1890,7 @@ mod predicate_validation_tests {
                     branch: &[],
                     reads_branch: true,
                     path: &[],
+                    recorder: None,
                 },
                 &BTreeMap::new(),
                 true,
@@ -1795,6 +1953,7 @@ mod predicate_validation_tests {
                         branch: &[],
                         reads_branch: true,
                         path: &[],
+                        recorder: None,
                     },
                     &BTreeMap::new(),
                     true,

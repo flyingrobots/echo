@@ -62,7 +62,7 @@ const DEPTH: usize = 64;
 /// charge derives from it, and exhausting it refuses the package. Twice the
 /// largest measured need (the whole revised ReplaceRange, helpers and effect
 /// body, needs 645,516), rounded up to a power of two.
-const WORK: usize = 2_097_152;
+pub(super) const WORK: usize = 2_097_152;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Bool,

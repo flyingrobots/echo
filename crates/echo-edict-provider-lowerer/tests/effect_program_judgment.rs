@@ -543,7 +543,11 @@ fn edited(
         let V::Array(capabilities) = entry(&mut module, "requiredCoreCapabilities") else {
             panic!("capabilities")
         };
-        capabilities.push(V::Text(capability.into()));
+        // Declared once: Echo refuses a repeated capability, and the shared
+        // judgment that records the typing certificate is Echo's (C020 T5).
+        if !capabilities.contains(&V::Text(capability.into())) {
+            capabilities.push(V::Text(capability.into()));
+        }
     }
     let mut target = decode(bytes(get(&bundle, "target_ir_artifact"))).expect("target");
     for (axis, value) in [("maxSteps", steps), ("maxAllocatedBytes", bytes_)] {

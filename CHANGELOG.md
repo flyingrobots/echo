@@ -33,7 +33,8 @@
   settles 65 arrival orders of a mixed nine-member batch and requires the
   same state root, receipt, outcomes and pending set as ingress order. Through
   a real `tick_once`, four interfering link effects submitted in all 24 orders
-  give the same state root, one commit and three pending key deferrals.
+  give the same state root, one commit and three pending key deferrals (an
+  end-to-end witness: the head inbox orders by ingress before the Tick).
 - The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
   meter (flyingrobots/echo#1263): `EffectEvaluationFrameV1::tariff_charge`.
   Each authored source event costs `5 + t` for the `t` logical bytes it touches

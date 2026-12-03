@@ -864,12 +864,16 @@ fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
 /// flyingrobots/echo#1251, batch-order fuzz through the real Tick: four
 /// distinct link invocations (they differ only in their step budget), all
 /// writing `FROM`'s `E` slot, are submitted to fresh hosts in every arrival
-/// order and settled by one `tick_once` each. Ingress identities are
-/// content hashes, so the Tick's effect pass and settlement must decide the
-/// same batch whatever order the submissions arrived in: the same parent
-/// state root after the Tick, the same single committed member (the first
-/// in ingress order, C021 rule 1), and the same three key deferrals that
-/// stay pending with no outcome (C021 rules 2 and 4).
+/// order and settled by one `tick_once` each. Each order must give the same
+/// parent state root after the Tick, the same single committed member (the
+/// first in ingress order, C021 rule 1), and the same three key deferrals
+/// that stay pending with no outcome (C021 rules 2 and 4).
+///
+/// This is an end-to-end witness, not a test of the effect pass in
+/// isolation: the head inbox is keyed by ingress identity, so arrival order
+/// does not reach the pass, and no single-line break of the pass turns it
+/// RED. The calibrated settlement-order fuzz is
+/// `mixed_batch_decisions_are_independent_of_arrival_order`.
 #[test]
 fn effect_batch_decisions_are_independent_of_submission_order() {
     const STEPS: [i128; 4] = [16_384, 16_385, 16_386, 16_387];

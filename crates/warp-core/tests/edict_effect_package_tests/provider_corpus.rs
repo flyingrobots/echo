@@ -1019,11 +1019,13 @@ fn entries() -> Vec<Entry> {
                 },
             ),
         ),
-        // The runtime names a failed input constraint by its coordinate.
+        // The runtime names a failed input constraint by its coordinate,
+        // so it refuses a constraint without one when it installs the
+        // package and prepares the program (flyingrobots/echo#1241).
         entry(
             "constraint-without-coordinate",
             false,
-            Runtime::Executes,
+            Runtime::Refuses,
             without_constraint_field(&proven_slice(), "coordinate"),
         ),
         // A nominal type may wrap an effect's input; its result must be the
@@ -1730,11 +1732,6 @@ fn the_runtime_refuses_each_executed_entry_when_it_runs() {
         run(&retained("over-budget"), &slice_input),
         evaluation(EvaluationError::StepBudgetExceeded),
         "over-budget"
-    );
-    assert_eq!(
-        run(&retained("constraint-without-coordinate"), &slice_input),
-        evaluation(EvaluationError::InvalidArtifact),
-        "constraint-without-coordinate"
     );
     assert!(
         matches!(

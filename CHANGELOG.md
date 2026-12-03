@@ -1097,6 +1097,16 @@
 
 ### Changed
 
+- Echo prepares an authored effect program once, when admission validates
+  the package's compiled binding, and keeps it with the installed program
+  (ruling C020 T6, flyingrobots/echo#1241, first step). Evaluation shares the
+  prepared program under the tighter of its own limits and the frame's, and
+  never enters the typing parser; `edict_effects/frame.rs` no longer calls
+  `Program::prepare`. A program that fails preparation is now refused at
+  admission rather than on its first evaluation: the provider-corpus entry
+  `constraint-without-coordinate` moves from "refused when it runs" to
+  "refused at preparation". The certificate check itself is not done yet.
+
 - The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
   pins flyingrobots/amblicit `e3924c98` (the merge of amblicit#420 on
   `design/ambyte-language`), which adds amblicit#416 and amblicit#418 to the

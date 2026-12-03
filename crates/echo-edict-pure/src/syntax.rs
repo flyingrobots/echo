@@ -8,6 +8,18 @@ use super::model::{Comparison, Expr, IdentityIntrinsic, Predicate, RuntimeType, 
 use super::values::{array, bytes, exact_fields, field, map, number, text, text_field};
 use super::EvaluationError as Error;
 
+#[cfg(any(test, feature = "parse_probe"))]
+thread_local! {
+    static PARSER_ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many nodes the typing parser has entered on this thread (test only).
+#[cfg(any(test, feature = "parse_probe"))]
+#[must_use]
+pub fn parser_entries() -> u64 {
+    PARSER_ENTRIES.with(std::cell::Cell::get)
+}
+
 pub struct Parser<'a> {
     pub types: &'a Value,
     pub coordinate: &'a str,
@@ -70,6 +82,8 @@ impl Parser<'_> {
     }
 
     pub fn enter(&mut self, depth: usize) -> Result<(), Error> {
+        #[cfg(any(test, feature = "parse_probe"))]
+        PARSER_ENTRIES.with(|entries| entries.set(entries.get() + 1));
         if depth > MAX_DEPTH {
             return Err(Error::UnsupportedProgram);
         }

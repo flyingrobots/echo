@@ -37,7 +37,7 @@ cap-std = "=4.0.3"
 proptest = { version = "1.5" }
 echo-dry-tests = { workspace = true }
 echo-cas = { workspace = true }
-echo-edict-pure = { workspace = true, features = ["meter_inspection"] }
+echo-edict-pure = { workspace = true, features = ["meter_inspection", "parse_probe"] }
 
 [features]
 default = []

@@ -35,6 +35,26 @@ pub struct EffectProgram {
     max_allocated_bytes: u64,
     /// The graph-read declaration, present exactly when a step reads the graph.
     graph_reads: Option<crate::edict_read::GraphReads>,
+    /// The executable program, prepared once when admission validates the
+    /// compiled binding (C020 T6). Derived from the fields above.
+    prepared: PreparedProgram,
+}
+/// The admitted program's executable form. Equality and identity come from
+/// the package bytes it was prepared from, so it compares equal always.
+#[derive(Clone, Default)]
+struct PreparedProgram(std::sync::OnceLock<super::execution::Program>);
+impl PartialEq for PreparedProgram {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for PreparedProgram {}
+impl std::fmt::Debug for PreparedProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PreparedProgram")
+            .field(&self.0.get().is_some())
+            .finish()
+    }
 }
 impl EffectProgram {
     /// Whether the package carries the Ambyte effect profile metadata of
@@ -113,6 +133,7 @@ impl EffectProgram {
             max_input_bytes,
             max_result_bytes,
             max_allocated_bytes,
+            prepared: PreparedProgram::default(),
         })
     }
     pub(crate) fn validate_compiled_binding(
@@ -144,23 +165,40 @@ impl EffectProgram {
                             .is_some_and(|name| self.compiled_contract.declares_helper(name)))
             }
         };
-        if admitted {
-            Ok(())
-        } else {
-            Err(EvaluationError::UnsupportedProgram)
+        if !admitted {
+            return Err(EvaluationError::UnsupportedProgram);
         }
+        // Prepare the executable program once, here at admission; every
+        // evaluation shares it and types nothing (C020 T6).
+        if self.prepared.0.get().is_none() {
+            let unbounded = crate::edict_pure::EvaluationLimits {
+                max_package_bytes: usize::MAX,
+                max_input_bytes: usize::MAX,
+                max_steps: u64::MAX,
+                max_allocated_bytes: self.max_allocated_bytes,
+                max_output_bytes: self.max_result_bytes,
+            };
+            let program = self
+                .compiled_contract
+                .execution(unbounded, self.graph_reads.as_ref())?;
+            let _ = self.prepared.0.set(program);
+        }
+        Ok(())
     }
     pub(super) const fn identity(&self) -> crate::Hash {
         self.identity
     }
+    /// The program prepared at admission, under `limits`. Parses and types
+    /// nothing; a program that admission did not prepare is refused.
     pub(super) fn execution(
         &self,
-        mut limits: crate::edict_pure::EvaluationLimits,
+        limits: crate::edict_pure::EvaluationLimits,
     ) -> Result<super::execution::Program, EvaluationError> {
-        limits.max_allocated_bytes = limits.max_allocated_bytes.min(self.max_allocated_bytes);
-        limits.max_output_bytes = limits.max_output_bytes.min(self.max_result_bytes);
-        self.compiled_contract
-            .execution(limits, self.graph_reads.as_ref())
+        self.prepared
+            .0
+            .get()
+            .map(|program| program.within(limits))
+            .ok_or(EvaluationError::UnsupportedProgram)
     }
     pub(crate) fn to_value(&self) -> Value {
         self.value.clone()

@@ -83,7 +83,26 @@ pub(super) struct Evaluation {
     pub(super) output: Vec<u8>,
     pub(super) mutations: Vec<EffectMutation>,
 }
+/// The executable program, prepared once at installation (C020 T6), and the
+/// limits of one evaluation. Evaluation types nothing: it shares the
+/// prepared body and meets its limits with the frame's.
+#[derive(Clone)]
 pub(super) struct Program {
+    prepared: std::sync::Arc<Prepared>,
+    limits: EvaluationLimits,
+}
+impl std::ops::Deref for Program {
+    type Target = Prepared;
+    fn deref(&self) -> &Prepared {
+        &self.prepared
+    }
+}
+impl std::fmt::Debug for Program {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Program").finish_non_exhaustive()
+    }
+}
+pub(super) struct Prepared {
     input: RuntimeType,
     output: RuntimeType,
     basis: Option<Expr>,
@@ -91,7 +110,6 @@ pub(super) struct Program {
     instructions: Vec<Instruction>,
     helpers: BTreeMap<String, Helper>,
     result: Expr,
-    limits: EvaluationLimits,
     graph_reads: Option<GraphReads>,
     /// The Core cost schedule the module requires.
     schedule: CostSchedule,
@@ -137,7 +155,7 @@ impl Program {
         let body = field(intent, "body")?;
         let instructions = decode_block(body, &steps, &mut parser, 0)?;
         declared_graph_reads(&instructions, &helpers, graph_reads)?;
-        let program = Self {
+        let prepared = Prepared {
             input: parser.ty(text_field(intent, "input")?, 0)?,
             output: parser.ty(text_field(intent, "output")?, 0)?,
             basis: field(intent, "basis")
@@ -148,14 +166,31 @@ impl Program {
             instructions,
             helpers,
             result: parser.expr(field(body, "result")?, 0)?,
-            limits,
             graph_reads: graph_reads.cloned(),
             schedule,
+        };
+        let program = Self {
+            prepared: std::sync::Arc::new(prepared),
+            limits,
         };
         if schedule == CostSchedule::SharedReads {
             shared::admit(&program)?;
         }
         Ok(program)
+    }
+    /// The same prepared program under the tighter of its limits and
+    /// `frame`'s. Shares the prepared body; parses and types nothing.
+    pub(super) fn within(&self, frame: EvaluationLimits) -> Self {
+        let mut limits = self.limits;
+        limits.max_package_bytes = limits.max_package_bytes.min(frame.max_package_bytes);
+        limits.max_input_bytes = limits.max_input_bytes.min(frame.max_input_bytes);
+        limits.max_steps = limits.max_steps.min(frame.max_steps);
+        limits.max_allocated_bytes = limits.max_allocated_bytes.min(frame.max_allocated_bytes);
+        limits.max_output_bytes = limits.max_output_bytes.min(frame.max_output_bytes);
+        Self {
+            prepared: std::sync::Arc::clone(&self.prepared),
+            limits,
+        }
     }
     pub(super) fn run(
         &self,

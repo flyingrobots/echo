@@ -849,6 +849,12 @@ Ruling C020 of 2026-12-03, for flyingrobots/echo#1239 and flyingrobots/echo#1240
 - **Disagreement is a refusal.** A program that the lowerer's own judgment accepts but the shared judgment refuses is refused as `effect-program.typing-certificate` (T5). The only case found was a test helper that declared `core.cost.shared-reads/v1` twice. Echo refuses a repeated capability, and the lowerer used to accept it.
 - **Reference check.** `instruction_relation::check_certificate` records the certificate again and compares the bytes. The linear check must agree with it.
 
+**Installation (flyingrobots/echo#1241).** Ruled without counsel; codex re-review queued.
+
+- **Prepared once.** Admission prepares the executable program when it validates the compiled binding, and keeps it with the installed program. Each evaluation shares it under the tighter of its own limits and the frame's. Evaluation never enters the typing parser (test `evaluation_never_reaches_the_typing_parser`). A program that fails preparation is refused at admission, not on its first evaluation. Nothing that types is left on the evaluation path, so nothing new needs a charge there.
+- **Cut-over.** Echo keeps one admission path. In the change that makes the linear check refuse a wrong certificate, a package without `typing_certificate` is refused with `effect-program.typing-certificate`, and the runtime judgment leaves admission in the same change. There is no period with both paths: a package admitted by the judgment and not by the check would make the check's refusals depend on which path ran (T5). The lowerer has emitted the certificate since flyingrobots/echo#1240, so every retained package is regenerated in that change instead of being grandfathered. Until then T7 holds.
+- **Rejected:** keeping certificate-less packages on the judgment path for a release (two admission rules, and the non-linear work stays); calling `check_certificate` at admission as the check (it repeats the judgment at the lowerer's work limit, which is what T6 removes).
+
 ## Declared-key selection contract (ruling C019)
 
 The subsection [Declared-key selection](one-admission-path.md#declared-key-selection-ruling-c019) of the design is ruling C019 of 2026-12-02, for flyingrobots/echo#1224. Claude ruled it as coordinator under the owner's delegation, without counsel: independent counsel (codex) is unavailable until 2026-12-08, and a codex re-review is queued. The owner may overrule it. It implements C017 condition 2 and changes no adopted decision or earlier ruling.

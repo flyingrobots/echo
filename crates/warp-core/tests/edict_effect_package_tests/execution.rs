@@ -489,3 +489,45 @@ fn authored_reads_enforce_the_prepared_graph_schema() {
     );
     assert_eq!(frame.readings().len(), 2);
 }
+
+/// Echo prepares the executable program once, when it installs the package;
+/// evaluation types nothing (C020 T6, flyingrobots/echo#1241).
+#[test]
+fn evaluation_never_reaches_the_typing_parser() {
+    let package = prepare(&publication()).expect("admitted program");
+    let program = package.program().as_effect_program().expect("effect");
+    let (host, head, node) = host();
+    let basis = host
+        .echo_operation_evaluation_basis_v1(
+            head,
+            warp_core::EchoOperationApplicationBasisV1::new([6; 32], [7; 32]),
+        )
+        .expect("basis");
+    let aperture = [TypedNodeRead {
+        node,
+        absent_node_type: TypeId([1; 32]),
+    }];
+    for _ in 0..2 {
+        let mut frame = host
+            .effect_evaluation_frame_v1(
+                basis,
+                &[],
+                0,
+                EchoOperationBudgetV1::new(10000, 4096, 0),
+                limits(),
+            )
+            .expect("frame")
+            .with_footprint_law(program.footprint_law().clone())
+            .expect("law");
+        let before = warp_core::edict_pure::syntax::parser_entries();
+        let result = frame
+            .evaluate_effect(program, &input(node, b"before"), &aperture)
+            .expect("authored evaluation");
+        assert_eq!(result, encoded(&V::Bytes(b"before".to_vec())));
+        assert_eq!(
+            warp_core::edict_pure::syntax::parser_entries(),
+            before,
+            "evaluation entered the typing parser"
+        );
+    }
+}

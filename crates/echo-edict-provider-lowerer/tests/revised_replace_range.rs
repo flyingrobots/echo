@@ -12,6 +12,7 @@
 
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
+    CanonicalValueV1 as V,
 };
 use echo_edict_provider_lowerer::{
     lower, Artifact, BoundArtifact, Digest, DigestAlgorithm, LoweringOutputKind,
@@ -156,4 +157,163 @@ fn the_revised_replace_range_lowers() {
             panic!("the revised ReplaceRange is refused: {codes:?}");
         }
     }
+}
+
+fn field<'a>(value: &'a V, key: &str) -> &'a V {
+    let V::Map(fields) = value else { panic!("map") };
+    &fields
+        .iter()
+        .find(|(k, _)| k == &V::Text(key.into()))
+        .unwrap_or_else(|| panic!("field {key}"))
+        .1
+}
+
+fn embedded(value: &V, key: &str) -> Vec<u8> {
+    let V::Bytes(bytes) = field(value, key) else {
+        panic!("bytes {key}")
+    };
+    bytes.clone()
+}
+
+/// The lowered package bytes and its program envelope.
+fn lowered() -> (Vec<u8>, V) {
+    let success = lower(revised_replace_range()).expect("lowered");
+    let package = success.outputs[0].artifact.bytes.clone();
+    let program = decode(&embedded(&decode(&package).expect("package"), "program"))
+        .expect("program envelope");
+    (package, program)
+}
+
+/// C020: the package carries a typing certificate beside `compiled_program`
+/// that decodes against `echo.typing-certificate/v1`, and lowering is
+/// deterministic.
+#[test]
+fn the_revised_replace_range_carries_a_typing_certificate() {
+    let (package, program) = lowered();
+    let certificate = decode(&embedded(&program, "typing_certificate")).expect("canonical");
+    let V::Map(fields) = &certificate else {
+        panic!("map")
+    };
+    let keys: Vec<&V> = fields.iter().map(|(key, _)| key).collect();
+    for key in ["schema", "types", "names", "helpers", "bodies"] {
+        assert!(keys.contains(&&V::Text(key.into())), "{key}");
+    }
+    assert_eq!(
+        field(&certificate, "schema"),
+        &V::Text("echo.typing-certificate/v1".into())
+    );
+    let V::Array(bodies) = field(&certificate, "bodies") else {
+        panic!("bodies")
+    };
+    let V::Array(last) = bodies.last().expect("a body") else {
+        panic!("body")
+    };
+    assert_eq!(last[0], V::Text("intent:replaceRange".into()));
+    assert_eq!(lowered().0, package, "lowering twice gives identical bytes");
+}
+
+/// C020 T6: the certificate grows with the Core artifact, not with type
+/// references times expanded type size. The bound is the Core's own size;
+/// measured at this commit, the certificate is 100,471 bytes against a Core
+/// artifact of 598,007.
+#[test]
+fn the_typing_certificate_is_linear_in_the_core_artifact() {
+    let (_, program) = lowered();
+    let certificate = embedded(&program, "typing_certificate");
+    let core = fixture!("core");
+    assert!(certificate.len() <= core.len());
+}
+
+/// The certificate's records, gathered over every body: each node's
+/// `[type, proofs, ceiling]` and each body's carried `let` ceilings
+/// (`[node, cap]`, without their witness).
+struct Records {
+    proofs: Vec<(i128, i128)>,
+    nodes: Vec<Vec<V>>,
+    ceilings: Vec<(i128, i128)>,
+}
+
+fn records(certificate: &V) -> Records {
+    let pair = |value: &V| {
+        let V::Array(pair) = value else {
+            panic!("pair")
+        };
+        let (V::Integer(a), V::Integer(b)) = (&pair[0], &pair[1]) else {
+            panic!("integers")
+        };
+        assert_eq!(pair.len(), 2, "a pair has two entries");
+        (*a, *b)
+    };
+    let mut records = Records {
+        proofs: Vec::new(),
+        nodes: Vec::new(),
+        ceilings: Vec::new(),
+    };
+    let V::Array(bodies) = field(certificate, "bodies") else {
+        panic!("bodies")
+    };
+    for body in bodies {
+        let V::Array(body) = body else { panic!("body") };
+        assert_eq!(body.len(), 4, "[label, nodes, rounds, ceilings]");
+        let V::Array(nodes) = &body[1] else {
+            panic!("nodes")
+        };
+        for node in nodes {
+            let V::Array(node) = node else { panic!("node") };
+            assert_eq!(node.len(), 3, "[type, proofs, ceiling]");
+            let V::Array(proofs) = &node[1] else {
+                panic!("proofs")
+            };
+            records.proofs.extend(proofs.iter().map(pair));
+            records.nodes.push(node.clone());
+        }
+        let V::Array(ceilings) = &body[3] else {
+            panic!("ceilings")
+        };
+        records.ceilings.extend(ceilings.iter().map(|ceiling| {
+            let V::Array(ceiling) = ceiling else {
+                panic!("ceiling")
+            };
+            assert_eq!(ceiling.len(), 3, "[node, cap, witness]");
+            pair(&V::Array(ceiling[..2].to_vec()))
+        }));
+    }
+    records
+}
+
+/// Layout v1 closes the three proof gaps of the linear check (#1241): a
+/// byte lookup, list or option operation names the signed path fact that
+/// proves it (source 3) and each unsigned operand of `+`, `min` or `max`
+/// carries its proven ceiling. The `let` ceilings are pinned in
+/// `echo-edict-pure`'s `byte_count_tests`.
+#[test]
+fn the_certificate_records_path_facts_operand_ceilings_and_let_ceilings() {
+    let (_, program) = lowered();
+    let certificate = decode(&embedded(&program, "typing_certificate")).expect("canonical");
+    let records = records(&certificate);
+    assert!(
+        records
+            .proofs
+            .iter()
+            .all(|(source, _)| (0..=3).contains(source)),
+        "sources are 0 to 3"
+    );
+    assert!(
+        records.proofs.iter().any(|(source, _)| *source == 3),
+        "a path fact discharges an obligation"
+    );
+    assert!(
+        records
+            .nodes
+            .iter()
+            .any(|node| matches!(&node[2], V::Array(ceiling) if ceiling.len() == 2)),
+        "an addition operand carries its ceiling as [cap, witness]"
+    );
+    assert!(
+        matches!(field(&certificate, "calls"), V::Array(_)),
+        "the certificate carries the call-site table"
+    );
+    // Each carried `let` ceiling names a node of its body's range.
+    let nodes = i128::try_from(records.nodes.len()).expect("count");
+    assert!(records.ceilings.iter().all(|(node, _)| *node < nodes));
 }

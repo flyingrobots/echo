@@ -7,6 +7,13 @@
 
 ### Added
 
+- The checked effect and pure profile admits `!=` on `Bytes` and `Bool`
+  (flyingrobots/echo#1232). The lowerer, the verifier, the copying evaluator
+  and the shared-read evaluator treat it as the negation of `==` at the same
+  charge, which is the compiler's tariff (its comparison charge ignores the
+  operator). Ordered operators on bytes and booleans stay refused. The bounded-read
+  judges are unchanged. Provider component bytes change; the promotion follows
+  from the G4 builds of this branch.
 - Both provider components are promoted from the byte-equal G4 candidates of
   det-gates run 47010770837 at `bf9f0a2d`, which adopts Amblicit's
   `catalog-v3-only-v1` pack: lowerer

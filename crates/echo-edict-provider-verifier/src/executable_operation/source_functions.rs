@@ -10,6 +10,8 @@ mod byte_at_tests;
 #[cfg(test)]
 mod byte_literals_tests;
 #[cfg(test)]
+mod bytes_not_equal_tests;
+#[cfg(test)]
 mod checked_integer_tests;
 mod effect_block;
 mod effect_intent;
@@ -1137,8 +1139,8 @@ impl<'a> Checker<'a, '_> {
             left.schema.representation(),
             right.schema.representation(),
         ) {
-            ("==", Schema::Truth, Schema::Truth) => 0,
-            ("==", Schema::Blob { high: a, .. }, Schema::Blob { high: b, .. }) => {
+            ("==" | "!=", Schema::Truth, Schema::Truth) => 0,
+            ("==" | "!=", Schema::Blob { high: a, .. }, Schema::Blob { high: b, .. }) => {
                 u128::from((*a).max(*b))
             }
             ("==" | "!=" | "<" | "<=" | ">" | ">=", Schema::Word(a), Schema::Word(b)) if a == b => {

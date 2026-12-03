@@ -10,6 +10,8 @@ mod byte_at_tests;
 #[cfg(test)]
 mod byte_literals_tests;
 #[cfg(test)]
+mod bytes_not_equal_tests;
+#[cfg(test)]
 mod checked_integer_tests;
 #[cfg(test)]
 mod cost_templates;
@@ -1150,8 +1152,8 @@ impl<'a> Judgment<'a> {
             left.ty.representation(),
             right.ty.representation(),
         ) {
-            ("==", Ty::Bool, Ty::Bool) => 0,
-            ("==", Ty::Bytes(_, a), Ty::Bytes(_, b)) => (*a).max(*b),
+            ("==" | "!=", Ty::Bool, Ty::Bool) => 0,
+            ("==" | "!=", Ty::Bytes(_, a), Ty::Bytes(_, b)) => (*a).max(*b),
             ("==" | "!=" | "<" | "<=" | ">" | ">=", Ty::Word(a), Ty::Word(b)) if a == b => 0,
             _ => return Err(()),
         };

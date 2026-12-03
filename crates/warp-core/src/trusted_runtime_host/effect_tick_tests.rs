@@ -272,6 +272,12 @@ fn host() -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
 /// As [`host`], with an in-memory runtime WAL opened before installation
 /// when `wal` is set.
 fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    host_on(wal.then(TrustedRuntimeWalConfig::in_memory))
+}
+
+/// A host on the link fixture's state and head, before any package is
+/// installed, with `wal` enabled when given.
+fn bare_host(wal: Option<TrustedRuntimeWalConfig>) -> (TrustedRuntimeHost, WriterHeadKey) {
     let state = state();
     let store = state.store(&ROOT_WARP).expect("root store").clone();
     let head = WriterHeadKey {
@@ -293,9 +299,18 @@ fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOper
         .expect("head");
     let engine = EngineBuilder::new(store, ROOT).build();
     let mut host = TrustedRuntimeHost::new(runtime, engine).expect("host");
-    if wal {
-        host.enable_in_memory_runtime_wal().expect("the WAL opens");
+    if let Some(config) = wal {
+        host.enable_runtime_wal(config).expect("the WAL opens");
     }
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    (host, head)
+}
+
+/// As [`host_with`], on the given WAL configuration.
+fn host_on(
+    wal: Option<TrustedRuntimeWalConfig>,
+) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    let (mut host, head) = bare_host(wal);
     let (bytes, identity) = profiled_package();
     let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
         .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
@@ -309,7 +324,6 @@ fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOper
     let installed = host
         .install_admitted_echo_operation_package(admitted)
         .expect("installation");
-    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
     (host, head, installed)
 }
 
@@ -860,3 +874,5 @@ fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
         refusal.detail
     );
 }
+
+mod wal_recovery;

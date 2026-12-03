@@ -27,7 +27,7 @@ pub(crate) use graph::{
     selector_conforms, ClosureShape, Guide, Session as GraphReadSession, Usage as GraphReadUsage,
 };
 pub(crate) use model::GraphReads;
-pub use requirement::RetainedReadShape;
+pub use requirement::{ReadRequirement, RetainedReadShape, StraightLineReadShape};
 pub(crate) use view::stored_atom;
 pub use view::{GraphReadAperture, ReadBasis, ReadView};
 
@@ -169,6 +169,46 @@ impl From<EvaluationError> for ReadError {
     fn from(value: EvaluationError) -> Self {
         Self::Evaluation(value)
     }
+}
+
+/// The head length of a canonical CBOR byte string of `n` bytes (Table 31i).
+pub(crate) const fn bytes_head_len(n: u64) -> u64 {
+    if n < 24 {
+        1
+    } else if n <= 0xff {
+        2
+    } else if n <= 0xffff {
+        3
+    } else if n <= 0xffff_ffff {
+        5
+    } else {
+        9
+    }
+}
+
+/// The straight-line shape of a package whose program reads `N >= 1` atoms,
+/// or `None` for any other program.
+///
+/// # Errors
+///
+/// Refuses a package the read decoder refuses, as [`evaluate`] does.
+pub fn straight_line_read_shape(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+) -> Result<Option<StraightLineReadShape>, ReadError> {
+    let open = ReadLimits {
+        evaluation: EvaluationLimits {
+            max_package_bytes: usize::MAX,
+            max_input_bytes: usize::MAX,
+            max_steps: u64::MAX,
+            max_allocated_bytes: u64::MAX,
+            max_output_bytes: u64::MAX,
+        },
+        max_reads: u64::MAX,
+        max_read_bytes: u64::MAX,
+    };
+    let program = decode::package(package_bytes, verified_package_digest, open)?;
+    Ok(requirement::straight_line_shape(&program))
 }
 
 /// The parameters `M` and `E` of a package whose program has the retained

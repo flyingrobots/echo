@@ -131,21 +131,22 @@ fn two_empty_atoms_succeed() {
 fn a_missing_second_atom_obstructs_after_two_attempts() {
     let error = run((b"alpha", None), (b"alpha", b"abc"), limits()).unwrap_err();
     assert!(
-        matches!(
-            error,
-            ReadError::Obstructed {
-                cause: ReadObstruction::Missing,
-                ..
-            }
-        ),
+        matches!(&error, ReadError::Obstructed { coordinate, cause: ReadObstruction::Missing }
+            if coordinate == "text.FactMissing"),
         "{error:?}"
     );
 }
 
 #[test]
 fn a_failed_first_guard_never_reads_the_second_atom() {
-    let error = run((b"alpha", Some(b"abc")), (b"bravo", b"abc"), limits()).unwrap_err();
-    assert!(matches!(error, ReadError::Obstructed { .. }), "{error:?}");
+    // The second node is absent: were it read first the error would be
+    // `Missing`; the guard's obstruction names the first comparison.
+    let error = run((b"alpha", None), (b"bravo", b"abc"), limits()).unwrap_err();
+    assert!(
+        matches!(&error, ReadError::Obstructed { coordinate, cause: ReadObstruction::Guard }
+            if coordinate == "text.BasisNotCanonical"),
+        "{error:?}"
+    );
 }
 
 #[test]

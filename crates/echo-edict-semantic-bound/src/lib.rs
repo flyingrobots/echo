@@ -424,10 +424,34 @@ fn domain(
     if requirements.len() != reads.len() {
         return Err(D4OneEqualityRequirement);
     }
-    let mut ids: Vec<&str> = Vec::with_capacity(reads.len().saturating_mul(2));
-    for (read, requirement) in reads.iter().zip(requirements) {
-        let (requirement_id, left, right) =
-            equality_requirement(requirement).ok_or(D4OneEqualityRequirement)?;
+    let order = array(get("executionOrder")?).ok_or(D6Order)?;
+    if order.len() != reads.len().saturating_mul(2) {
+        return Err(D6Order);
+    }
+    // `executionOrder` is read 1, requirement 1, read 2, requirement 2, ...;
+    // each entry names its step or requirement by id (as the compiler
+    // resolves them), and every id names exactly one and is used once.
+    let mut seen: Vec<&str> = Vec::with_capacity(order.len());
+    let mut ordered: Vec<&ReadStep<'_>> = Vec::with_capacity(reads.len());
+    for pair in order.chunks_exact(2) {
+        let (Some(read_id), Some(requirement_id)) = (text(&pair[0]), text(&pair[1])) else {
+            return Err(D6Order);
+        };
+        let mut steps = reads.iter().filter(|read| read.id == read_id);
+        let (Some(read), None) = (steps.next(), steps.next()) else {
+            return Err(D6Order);
+        };
+        let mut matching = requirements
+            .iter()
+            .filter(|requirement| field(requirement, "id").and_then(text) == Some(requirement_id));
+        let (Some(requirement), None) = (matching.next(), matching.next()) else {
+            return Err(D6Order);
+        };
+        if seen.contains(&read_id) || seen.contains(&requirement_id) || read_id == requirement_id {
+            return Err(D6Order);
+        }
+        seen.extend([read_id, requirement_id]);
+        let (_, left, right) = equality_requirement(requirement).ok_or(D4OneEqualityRequirement)?;
         let is_read = |expr: &Value| local_id(expr) == Some(read.binding);
         let operand = |expr: &Value| is_read(expr) || input_field_depth(expr) == Some(1);
         if read.binding == INPUT_LOCAL
@@ -436,19 +460,7 @@ fn domain(
         {
             return Err(D5OperandForms);
         }
-        ids.push(read.id);
-        ids.push(requirement_id);
-    }
-
-    let order = array(get("executionOrder")?).ok_or(D6Order)?;
-    let in_order = order.len() == ids.len()
-        && order.iter().zip(&ids).all(|(entry, id)| is_text(entry, id))
-        && ids
-            .iter()
-            .enumerate()
-            .all(|(at, id)| !ids[..at].contains(id));
-    if !in_order {
-        return Err(D6Order);
+        ordered.push(read);
     }
 
     let result_is_a_read =

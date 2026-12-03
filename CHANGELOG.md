@@ -22,15 +22,13 @@
   evaluator runs both reads. The `pair` program is now inside the domain, so
   its target IR is the compiler's output with the bound; `same-atom` is the
   compiler-produced program outside it. The oracle (`ambyte-oracle` at the merged
-  `fecb1e6f`) now runs the two-read program in `w9_typed_read_conformance`
-  (`two_*` parts): observation, digest and charge equal the oracle's for the
-  six cases (24, 16, 18, 18, 13, 2,097,168), the verifier recomputes and
-  reports U and refuses U - 1, installation records U, and `tick_once`
-  refuses B = U - 1. The other `tick_once` parts stop at two recorded
+  `fecb1e6f`) runs the two-read program in `w9_typed_read_conformance` (`two_*`
+  parts) and reproduces the specified charges for the six cases (24, 16, 18,
+  18, 13, 2,097,168); the verifier recomputes and reports U and refuses U - 1,
+  installation records U, and `tick_once` refuses B = U - 1. The other `tick_once` parts stop at two recorded
   frontiers: the runtime derives no operational requirement `R` for a
   two-read shape (`NoProvedBound`), and `MAX_APPLICATION_INPUT_BYTES` (64 KiB)
   refuses the 2 MiB of expectations the charge-U case needs.
-||||||| 1aac89b8
 
 - Both provider components are promoted from the byte-equal G4 candidates of
   det-gates run 47010770837 at `bf9f0a2d`, which adopts Amblicit's

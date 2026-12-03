@@ -7,5 +7,5 @@ The `pair/` program with its second read addressing `firstAddress`, so both
 reads name one declared atom: outside the bound's domain (D3), and its target
 IR carries no `semanticBound`. Compiler output, copied from
 `fixtures/lowering/bounded-same-atom-reads/` in flyingrobots/amblicit at
-`28cd1e2d` (`cargo xtask lowering-capture-goldens --check` regenerates it).
+`28cd1e2d` (`cargo xtask lowering-capture-goldens --write` regenerates it; `--check` verifies).
 The lawpack, adapter, exports, configuration and profile are the parent's.

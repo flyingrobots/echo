@@ -1833,8 +1833,10 @@ fn two_reads_sum_each_reads_worst_case_and_both_fixed_charges() {
 }
 
 #[test]
-fn one_read_keeps_the_retained_bound_and_package() {
-    // (5 + 1,048,576) + 2 + 1, and the retained package's 10,572 bytes.
+fn one_read_keeps_the_retained_bound() {
+    // (5 + 1,048,576) + 2 + 1; the fixture's size is a sanity check on the
+    // file read, not evidence of the package bytes (`warp-core`'s fixture
+    // test pins their SHA-256).
     assert_eq!(bound_at(RETAINED_M), units(1_048_584));
     assert_eq!(hex::decode(PACKAGE.trim()).expect("hex").len(), 10_572);
 }
@@ -1952,4 +1954,17 @@ fn reordering_the_two_reads_is_refused() {
         two_read_bound(&intent),
         unsupported(BoundDomainRule::D6Order)
     );
+}
+
+/// The compiler resolves steps and requirements by instruction id, so the
+/// order of the two tables is not part of the domain: the same intent with
+/// its requirement records swapped has the same bound.
+#[test]
+fn the_order_of_the_requirement_table_is_not_part_of_the_domain() {
+    let mut intent = two_read_intent();
+    let Value::Array(requirements) = entry_mut(&mut intent, "requirements") else {
+        panic!("requirements");
+    };
+    requirements.reverse();
+    assert_eq!(two_read_bound(&intent), units(2_097_168));
 }

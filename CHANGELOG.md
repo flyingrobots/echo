@@ -7,6 +7,17 @@
 
 ### Added
 
+- Effect Actions commit through the scheduler Tick (flyingrobots/echo#1258,
+  second step). Settlement receives every effect, reruns the one selection
+  plan over the whole unit, and commits a derived patch that passes C019
+  coverage and C021 capacity into the composite patch. New public outcome
+  `EchoOperationActionOutcomeV1::Effect` (`EchoOperationEffectResultV1`) with
+  typed evaluation and derivation refusals, `PackageChanged` and a
+  provisional `{tariff, units}` charge (final reading with #1263), recorded
+  as `EOACT004` tag 11. An effect's invariant violation aborts its unit
+  (C021 rule 7; pending tag 130; tag 0 cause 4 is now legal). A package that
+  changed since admission refuses only its effect. A host with a runtime WAL
+  refuses effect Actions until #1227. Fixed-only receipts are unchanged.
 - Effect Actions reach the Tick's selection pass (flyingrobots/echo#1258,
   first of two steps). Admission no longer refuses a profiled effect as
   `ExecutionUnavailable`; it refuses one whose installed admission policy has

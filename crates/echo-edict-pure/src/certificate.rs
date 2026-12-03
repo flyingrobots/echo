@@ -17,18 +17,25 @@
 //! - `helpers`: `[name, [parameter types], result type]` for each helper.
 //! - `bodies`: `[label, nodes, rounds]` for each helper (`helper:<name>`)
 //!   and then the intent (`intent:<name>`).
-//!   - `nodes`: one `[type, proofs]` per expression or predicate node in the
-//!     judgment's pre-order. `type` is a type index, or `null` for a
-//!     predicate. `proofs` holds one `[source, index]` per proof obligation
-//!     that a fact discharged: source 0 is a dominating fact (an input
-//!     constraint, a helper precondition or an earlier conjunct), 1 an
-//!     enclosing `then`-arm predicate, 2 a carried ceiling. Each index names
-//!     one entry of the facts, branch predicates or carried ceilings (in
-//!     local-identity order) visible at that node. An obligation that holds
-//!     without a fact has no entry.
+//!   - `nodes`: one `[type, proofs, ceiling]` per expression or predicate
+//!     node in the judgment's pre-order. `type` is a type index, or `null`
+//!     for a predicate. `proofs` holds one `[source, index]` per proof
+//!     obligation that a fact discharged: source 0 is a dominating fact (an
+//!     input constraint, a helper precondition or an earlier conjunct), 1 an
+//!     enclosing `then`-arm predicate, 2 a carried ceiling, 3 a signed path
+//!     fact (an enclosing branch or lazy-operand predicate with the truth it
+//!     holds at the node, outermost first). Each index names one entry of the
+//!     facts, branch predicates, carried ceilings (in local-identity order)
+//!     or path facts visible at that node. An obligation that holds without
+//!     a fact has no entry. `ceiling` is the node's proven unsigned upper
+//!     bound when the node is an unsigned operand of `+`, `min` or `max`,
+//!     and `null` otherwise, so each operand bound is checked from its own
+//!     children's ceilings or one cited fact.
 //!   - `rounds`: one `[bound, node]` per loop or fold (C022 rule 2): its
 //!     certified round bound and the node that certifies it, the loop's
 //!     iterable (whose list maximum the bound covers) or the fold itself.
+//!   - `ceilings`: one `[node, cap]` per `let` whose unsigned value carries a
+//!     ceiling below its width to later nodes: the value's node and the cap.
 use crate::model::RuntimeType;
 use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
 use std::collections::BTreeMap;
@@ -45,17 +52,36 @@ pub enum Witness {
     Branch(usize),
     /// A carried ceiling, by index in local-identity order.
     Ceiling(usize),
+    /// A signed path fact, by index, outermost first.
+    Path(usize),
+}
+
+/// How a judgment discharged an obligation it proved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discharge {
+    /// The obligation holds without a fact.
+    Free,
+    /// One fact discharged it.
+    By(Witness),
 }
 
 struct Node {
     ty: Option<u64>,
     proofs: Vec<Witness>,
+    ceiling: Option<u64>,
 }
 
 struct Body {
     label: String,
     nodes: Vec<Node>,
     rounds: Vec<(u64, usize)>,
+    ceilings: Vec<(usize, u64)>,
+}
+
+/// An open node and the nodes opened directly inside it, in order.
+struct Open {
+    node: usize,
+    children: Vec<usize>,
 }
 
 /// Collects the certificate while the judgment runs.
@@ -64,7 +90,7 @@ pub struct Recorder {
     types: Vec<Value>,
     interned: BTreeMap<Vec<u8>, u64>,
     bodies: Vec<Body>,
-    open: Vec<usize>,
+    open: Vec<Open>,
 }
 
 /// A point to which a refused judgment attempt rolls its records back.
@@ -78,6 +104,7 @@ impl Recorder {
             label,
             nodes: Vec::new(),
             rounds: Vec::new(),
+            ceilings: Vec::new(),
         });
         self.open.clear();
     }
@@ -96,8 +123,12 @@ impl Recorder {
         if let Some(body) = self.body() {
             body.nodes.truncate(mark.0);
             body.rounds.retain(|&(_, node)| node < mark.0);
+            body.ceilings.retain(|&(node, _)| node < mark.0);
         }
-        self.open.retain(|&node| node < mark.0);
+        self.open.retain(|open| open.node < mark.0);
+        for open in &mut self.open {
+            open.children.retain(|&node| node < mark.0);
+        }
     }
 
     /// Opens a node record in pre-order and returns where it began.
@@ -107,26 +138,56 @@ impl Recorder {
             body.nodes.push(Node {
                 ty: None,
                 proofs: Vec::new(),
+                ceiling: None,
             });
         }
-        self.open.push(mark.0);
+        if let Some(parent) = self.open.last_mut() {
+            parent.children.push(mark.0);
+        }
+        self.open.push(Open {
+            node: mark.0,
+            children: Vec::new(),
+        });
         mark
     }
 
     /// Closes the innermost node with its type, `None` for a predicate.
     pub(crate) fn close(&mut self, ty: Option<&RuntimeType>) {
         let ty = ty.map(|ty| self.intern(ty));
-        if let (Some(node), Some(body)) = (self.open.pop(), self.bodies.last_mut()) {
-            if let Some(record) = body.nodes.get_mut(node) {
+        if let (Some(open), Some(body)) = (self.open.pop(), self.bodies.last_mut()) {
+            if let Some(record) = body.nodes.get_mut(open.node) {
                 record.ty = ty;
             }
         }
     }
 
+    /// The nodes opened directly inside the innermost open node, in order.
+    pub(crate) fn children(&self) -> Vec<Mark> {
+        self.open
+            .last()
+            .map(|open| open.children.iter().map(|&node| Mark(node)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Records the proven unsigned ceiling of the node at `node`.
+    pub(crate) fn ceiling(&mut self, node: Mark, bound: u64) {
+        if let Some(record) = self.body().and_then(|body| body.nodes.get_mut(node.0)) {
+            record.ceiling = Some(bound);
+        }
+    }
+
+    /// Records that the `let` whose value is the node at `value` carries
+    /// `cap` to later nodes.
+    pub fn carried(&mut self, value: Mark, cap: u64) {
+        if let Some(body) = self.body() {
+            body.ceilings.push((value.0, cap));
+        }
+    }
+
     /// Records that `witness` discharged an obligation of the innermost node.
     pub(crate) fn prove(&mut self, witness: Witness) {
-        if let (Some(&node), Some(body)) = (self.open.last(), self.bodies.last_mut()) {
-            if let Some(record) = body.nodes.get_mut(node) {
+        if let (Some(open), Some(body)) = (self.open.last(), self.bodies.last_mut()) {
+            if let Some(record) = body.nodes.get_mut(open.node) {
                 record.proofs.push(witness);
             }
         }
@@ -134,8 +195,8 @@ impl Recorder {
 
     /// Records a fold's round bound, certified by the innermost node.
     pub(crate) fn fold_round(&mut self, bound: u64) {
-        if let (Some(&node), Some(body)) = (self.open.last(), self.bodies.last_mut()) {
-            body.rounds.push((bound, node));
+        if let (Some(open), Some(body)) = (self.open.last(), self.bodies.last_mut()) {
+            body.rounds.push((bound, open.node));
         }
     }
 
@@ -232,11 +293,16 @@ impl Recorder {
                                     Witness::Fact(index) => (0, index),
                                     Witness::Branch(index) => (1, index),
                                     Witness::Ceiling(index) => (2, index),
+                                    Witness::Path(index) => (3, index),
                                 };
                                 Value::Array(vec![int(source), int(index as u64)])
                             })
                             .collect();
-                        Value::Array(vec![node.ty.map_or(Value::Null, int), Value::Array(proofs)])
+                        Value::Array(vec![
+                            node.ty.map_or(Value::Null, int),
+                            Value::Array(proofs),
+                            node.ceiling.map_or(Value::Null, int),
+                        ])
                     })
                     .collect();
                 let rounds = body
@@ -244,10 +310,16 @@ impl Recorder {
                     .into_iter()
                     .map(|(bound, node)| Value::Array(vec![int(bound), int(node as u64)]))
                     .collect();
+                let ceilings = body
+                    .ceilings
+                    .into_iter()
+                    .map(|(node, cap)| Value::Array(vec![int(node as u64), int(cap)]))
+                    .collect();
                 Value::Array(vec![
                     text(&body.label),
                     Value::Array(nodes),
                     Value::Array(rounds),
+                    Value::Array(ceilings),
                 ])
             })
             .collect();

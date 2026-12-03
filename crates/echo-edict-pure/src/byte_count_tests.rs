@@ -403,3 +403,84 @@ fn an_unneeded_conjunct_guard_leaves_a_deep_sum_its_depth() {
         "an unneeded guard cut the nesting from {guard_after} to {guard_first}"
     );
 }
+
+/// The certificate of one helper: its single body's `[label, nodes, rounds,
+/// ceilings]`.
+fn certified_body(helper: Value) -> Vec<Value> {
+    let core = map([
+        ("functions", map([("lines", helper)])),
+        ("intents", Value::Map(vec![])),
+        ("types", Value::Map(vec![])),
+    ]);
+    let exports = map([
+        ("pureFunctions", Value::Array(vec![])),
+        ("effects", Value::Array(vec![])),
+    ]);
+    let types = Value::Map(vec![]);
+    let mut parser = Parser {
+        types: &types,
+        coordinate: "count.example@1",
+        remaining: MAX_PROGRAM_NODES,
+    };
+    let recorder = std::cell::RefCell::new(crate::certificate::Recorder::default());
+    super::functions::decode_pure_recorded(&core, &exports, &mut parser, Some(&recorder))
+        .expect("accepted");
+    let certificate = recorder.into_inner().finish(Vec::new(), Vec::new());
+    let Value::Map(fields) = certificate else {
+        panic!("map")
+    };
+    let Some((_, Value::Array(bodies))) = fields.into_iter().find(|(k, _)| k == &text("bodies"))
+    else {
+        panic!("bodies")
+    };
+    let [Value::Array(body)] = bodies.as_slice() else {
+        panic!("one body")
+    };
+    body.clone()
+}
+
+/// Layout v1 (#1241): a `let` whose value carries a ceiling records it on
+/// its body, and each operand of the later addition records its ceiling on
+/// its own node, so the linear check reads each bound with one lookup.
+#[test]
+fn a_carried_let_ceiling_and_the_operand_ceilings_are_recorded() {
+    let text_bytes = reference(&local("arg.0", "Bytes<max=32>"));
+    let breaks = local("local.0", "U64");
+    let body = certified_body(function(
+        vec![(breaks.clone(), count(text_bytes))],
+        add(reference(&breaks), integer(7)),
+    ));
+    let Value::Array(nodes) = &body[1] else {
+        panic!("nodes")
+    };
+    // Pre-order: the let's count, its operand, then the addition and its
+    // two operands.
+    let ceilings: Vec<&Value> = nodes
+        .iter()
+        .map(|node| {
+            let Value::Array(node) = node else {
+                panic!("node")
+            };
+            assert_eq!(node.len(), 3, "[type, proofs, ceiling]");
+            &node[2]
+        })
+        .collect();
+    assert_eq!(
+        ceilings,
+        [
+            &Value::Null,
+            &Value::Null,
+            &Value::Null,
+            &Value::Integer(32),
+            &Value::Integer(7)
+        ]
+    );
+    assert_eq!(
+        body[3],
+        Value::Array(vec![Value::Array(vec![
+            Value::Integer(0),
+            Value::Integer(32)
+        ])]),
+        "the let's value is node 0 and carries 32"
+    );
+}

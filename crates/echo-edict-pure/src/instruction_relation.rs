@@ -3,7 +3,7 @@
 //! Ordered or structured Core/Target correspondence and exact lexical local
 //! identities, with nested loop and branch scopes.
 use crate::{
-    certificate::Recorder,
+    certificate::{Mark, Recorder},
     functions,
     model::{Expr, Helper, Predicate, RuntimeType, MAX_DEPTH, MAX_PROGRAM_NODES},
     syntax::Parser,
@@ -339,13 +339,14 @@ fn validate_instruction<'a>(
                 exact_fields(target, &["id", "binding", "value"])?;
                 equal(node, target, "binding")?;
                 equal(node, target, "value")?;
+                let value_node = scope.recorder.as_ref().map(|r| r.borrow().mark());
                 scope.typed_expression(
                     field(node, "value")?,
                     text_field(field(node, "binding")?, "type")?,
                 )?;
                 scope
                     .lets
-                    .push((field(node, "binding")?, field(node, "value")?));
+                    .push((field(node, "binding")?, field(node, "value")?, value_node));
                 scope.introduce(field(node, "binding")?)?;
             }
             // Deliberately pushed to neither `facts` nor `caps`: a require ends
@@ -460,7 +461,7 @@ struct Scope<'a> {
     facts: Vec<&'a Value>,
     /// Earlier `let` bindings and their values, in body order. Their
     /// ceilings are carried into `caps` only when a judgment needs them.
-    lets: Vec<(&'a Value, &'a Value)>,
+    lets: Vec<(&'a Value, &'a Value, Option<Mark>)>,
     /// How many of `lets` have been carried into `caps`.
     carried: usize,
     /// Proven ceilings of earlier unsigned bindings.
@@ -602,7 +603,7 @@ impl<'a> Scope<'a> {
     /// carries that ceiling to later nodes. Local identities are unique and
     /// immutable, so the cap names exactly the bound value.
     fn carry_ceilings(&mut self) -> Result<(), Error> {
-        while let Some(&(binding, value)) = self.lets.get(self.carried) {
+        while let Some(&(binding, value, node)) = self.lets.get(self.carried) {
             self.carried += 1;
             let RuntimeType::Unsigned(max) = self.parser.ty(text_field(binding, "type")?, 0)?
             else {
@@ -618,6 +619,9 @@ impl<'a> Scope<'a> {
             )?;
             if cap < max {
                 self.caps.insert(text_field(binding, "id")?, cap);
+                if let (Some(recorder), Some(node)) = (&self.recorder, node) {
+                    recorder.borrow_mut().carried(node, cap);
+                }
             }
         }
         Ok(())

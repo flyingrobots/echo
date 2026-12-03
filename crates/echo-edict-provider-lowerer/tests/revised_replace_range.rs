@@ -223,3 +223,86 @@ fn the_typing_certificate_is_linear_in_the_core_artifact() {
     let core = fixture!("core");
     assert!(certificate.len() <= core.len());
 }
+
+/// The certificate's records, gathered over every body: each node's
+/// `[type, proofs, ceiling]` and each body's carried `let` ceilings.
+struct Records {
+    proofs: Vec<(i128, i128)>,
+    nodes: Vec<Vec<V>>,
+    ceilings: Vec<(i128, i128)>,
+}
+
+fn records(certificate: &V) -> Records {
+    let pair = |value: &V| {
+        let V::Array(pair) = value else {
+            panic!("pair")
+        };
+        let (V::Integer(a), V::Integer(b)) = (&pair[0], &pair[1]) else {
+            panic!("integers")
+        };
+        assert_eq!(pair.len(), 2, "a pair has two entries");
+        (*a, *b)
+    };
+    let mut records = Records {
+        proofs: Vec::new(),
+        nodes: Vec::new(),
+        ceilings: Vec::new(),
+    };
+    let V::Array(bodies) = field(certificate, "bodies") else {
+        panic!("bodies")
+    };
+    for body in bodies {
+        let V::Array(body) = body else { panic!("body") };
+        assert_eq!(body.len(), 4, "[label, nodes, rounds, ceilings]");
+        let V::Array(nodes) = &body[1] else {
+            panic!("nodes")
+        };
+        for node in nodes {
+            let V::Array(node) = node else { panic!("node") };
+            assert_eq!(node.len(), 3, "[type, proofs, ceiling]");
+            let V::Array(proofs) = &node[1] else {
+                panic!("proofs")
+            };
+            records.proofs.extend(proofs.iter().map(pair));
+            records.nodes.push(node.clone());
+        }
+        let V::Array(ceilings) = &body[3] else {
+            panic!("ceilings")
+        };
+        records.ceilings.extend(ceilings.iter().map(pair));
+    }
+    records
+}
+
+/// Layout v1 closes the three proof gaps of the linear check (#1241): a
+/// byte lookup, list or option operation names the signed path fact that
+/// proves it (source 3) and each unsigned operand of `+`, `min` or `max`
+/// carries its proven ceiling. The `let` ceilings are pinned in
+/// `echo-edict-pure`'s `byte_count_tests`.
+#[test]
+fn the_certificate_records_path_facts_operand_ceilings_and_let_ceilings() {
+    let (_, program) = lowered();
+    let certificate = decode(&embedded(&program, "typing_certificate")).expect("canonical");
+    let records = records(&certificate);
+    assert!(
+        records
+            .proofs
+            .iter()
+            .all(|(source, _)| (0..=3).contains(source)),
+        "sources are 0 to 3"
+    );
+    assert!(
+        records.proofs.iter().any(|(source, _)| *source == 3),
+        "a path fact discharges an obligation"
+    );
+    assert!(
+        records
+            .nodes
+            .iter()
+            .any(|node| matches!(node[2], V::Integer(_))),
+        "an addition operand carries its ceiling"
+    );
+    // Each carried `let` ceiling names a node of its body's range.
+    let nodes = i128::try_from(records.nodes.len()).expect("count");
+    assert!(records.ceilings.iter().all(|(node, _)| *node < nodes));
+}

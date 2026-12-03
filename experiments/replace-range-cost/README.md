@@ -39,8 +39,28 @@ natively. The package is 778,198 bytes, identity
 ## Reproduce
 
 ```sh
-experiments/replace-range-cost/reproduce.sh <jedit worktree> <amblicit binary> <out dir>
+experiments/replace-range-cost/reproduce.sh <jedit worktree> <amblicit binary> <out dir> <steps> <bytes>
 ```
+
+`<steps>` and `<bytes>` are the package's exact static minimums. The
+compiler prints them (`shared-read Core work steps=…, allocatedBytes=…
+exceeds operation budget`) when `build-request.sh` runs with a lower
+budget. Each case also records its proposed effects in canonical order and
+whether Echo derives a patch from them.
+
+## Re-measure after jedit#296 cuts (2026-12-02)
+
+jedit `0c41ce4` (PR #410) has exact static minimums of 316,539,102 steps and
+190,891,987 allocated bytes, down from 422,569,326 and 266,680,880 (-25.1%
+and -28.4%; 71% of 256 MiB). Over the 61 cases (59 executed), its outcomes, sorted effect
+sets and derivation results equal those of jedit `16cce51` (the old sources
+with the same two new equal-content rows). With the repeat check simply
+removed, Echo refuses those two rows (DuplicateEffectTarget and
+ContentIdentityConflict). The largest runtime charge falls to 9,861,535
+steps and 16,488,595 bytes (`middle-ascii-insert`: 11,812,643 to 4,630,459
+steps). Derivation in this harness ends in `SchemaViolation` for every
+completed case, before and after; that is the harness's setup, not the
+package.
 
 ## Results (2026-12-02)
 

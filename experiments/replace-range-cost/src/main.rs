@@ -13,9 +13,11 @@
 //!   the `measurement_ceilings` feature, so the case runs to completion and
 //!   its whole charge is attributed by `cost_profile`.
 //!
-//! Usage: `replace-range-cost <package.cbor> <cases.json> <out.json>`.
+//! Usage: `replace-range-cost <package.cbor> <cases.json> <out.json> <bound steps> <bound bytes>`.
 //! The output holds, per case, the outcome under each budget, the total
-//! charge, and the charge per scope (helper call, fold, effect instruction).
+//! charge, the charge per scope (helper call, fold, effect instruction), the
+//! proposed effects in canonical order, and whether Echo derives a patch from
+//! them.
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
@@ -40,9 +42,6 @@ const READ_WRITE: u64 = 4_194_304;
 /// Today's effect frame ceilings (`frame.rs`, `EFFECT_READ_STORAGE_CEILING_V1`).
 const TODAY_STEPS: u64 = 1_048_576;
 const TODAY_ALLOCATION: u64 = 16_777_216;
-/// The compiler's exact static minimums for this package (echo#1124).
-const BOUND_STEPS: u64 = 422_569_326;
-const BOUND_ALLOCATION: u64 = 266_680_880;
 
 fn hash(domain: &[u8], data: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
@@ -270,11 +269,12 @@ fn run(
         ),
     ]))
     .expect("canonical invocation");
-    host.admit_echo_operation_invocation(
-        &EchoOperationInvocationAdmissionPolicy::new(authority, AUTHORITY_GRANT, delegated),
-        &invocation,
-    )
-    .expect("invocation admission");
+    let admitted_invocation = host
+        .admit_echo_operation_invocation(
+            &EchoOperationInvocationAdmissionPolicy::new(authority, AUTHORITY_GRANT, delegated),
+            &invocation,
+        )
+        .expect("invocation admission");
     let limits = EvaluationLimits {
         max_package_bytes: 4_194_304,
         max_input_bytes: 65_536,
@@ -295,18 +295,38 @@ fn run(
             absent_node_type: *ty,
         })
         .collect();
-    let mut frame = host
-        .effect_evaluation_frame_v1(parent, edge_types, 64, delegated, limits)
-        .expect("frame")
-        .with_footprint_law(program.footprint_law().clone())
-        .expect("footprint law");
-    let _ = cost_profile::take((0, 0));
-    let outcome = frame
-        .evaluate_effect(&program, input, &reads)
-        .map(<[u8]>::to_vec);
-    let consumed = frame.consumed();
-    let allocated = frame.allocated_bytes();
-    let profile = cost_profile::take((consumed.steps(), allocated));
+    let (outcome, consumed, allocated, profile, completed) = {
+        let mut frame = host
+            .effect_evaluation_frame_v1(parent, edge_types, 64, delegated, limits)
+            .expect("frame")
+            .with_footprint_law(program.footprint_law().clone())
+            .expect("footprint law");
+        let _ = cost_profile::take((0, 0));
+        let outcome = frame
+            .evaluate_effect(&program, input, &reads)
+            .map(<[u8]>::to_vec);
+        let consumed = frame.consumed();
+        let allocated = frame.allocated_bytes();
+        let profile = cost_profile::take((consumed.steps(), allocated));
+        let completed = outcome
+            .is_ok()
+            .then(|| frame.into_effect_evaluation(1 << 20).expect("completed evidence"));
+        (outcome, consumed, allocated, profile, completed)
+    };
+    // The proposed effects in Echo's canonical order (the order the program
+    // emits them in is not observable: derivation sorts them), and whether
+    // Echo derives a patch from them, with its operation count.
+    let mut effects: Vec<String> = completed
+        .as_ref()
+        .map(|completed| completed.mutations().iter().map(|m| format!("{m:?}")).collect())
+        .unwrap_or_default();
+    effects.sort();
+    let derived = completed.map(|completed| {
+        match host.derive_echo_operation_effects(&admitted_invocation, completed) {
+            Ok(derived) => json!({ "operations": derived.patch().ops().len() }),
+            Err(error) => json!({ "refused": format!("{error:?}") }),
+        }
+    });
     let scopes: serde_json::Map<String, Json> = profile
         .into_iter()
         .map(|(label, charge)| {
@@ -332,14 +352,19 @@ fn run(
         "readBytes": consumed.read_bytes(),
         "writeBytes": consumed.write_bytes(),
         "scopes": scopes,
+        "effects": effects,
+        "derived": derived,
     })
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let [_, package, cases, out] = args.as_slice() else {
-        panic!("usage: replace-range-cost <package.cbor> <cases.json> <out.json>");
+    let [_, package, cases, out, bound_steps, bound_allocation] = args.as_slice() else {
+        panic!("usage: replace-range-cost <package.cbor> <cases.json> <out.json> <bound steps> <bound bytes>");
     };
+    // The package's exact static minimums, which the compiler reports.
+    let bound_steps: u64 = bound_steps.parse().expect("bound steps");
+    let bound_allocation: u64 = bound_allocation.parse().expect("bound bytes");
     let package = fs::read(package).expect("package");
     let cases: Vec<Json> =
         serde_json::from_str(&fs::read_to_string(cases).expect("cases")).expect("cases json");
@@ -374,8 +399,8 @@ fn main() {
             &typed_input,
             &edge_types,
             &Budget {
-                steps: BOUND_STEPS,
-                allocation: BOUND_ALLOCATION,
+                steps: bound_steps,
+                allocation: bound_allocation,
             },
         );
         println!(

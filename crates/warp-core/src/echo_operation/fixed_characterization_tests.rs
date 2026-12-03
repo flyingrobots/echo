@@ -403,19 +403,19 @@ fn render_batch_of(
     candidates: Vec<(&InstalledEchoOperation, EchoOperationInvocation, NodeKey)>,
 ) -> String {
     let preparations = candidates
-    .into_iter()
-    .enumerate()
-    .map(|(ordinal, (installed, invocation, scope))| {
-        let ordinal = u8::try_from(ordinal).expect("three candidates");
-        SchedulerEchoOperationCandidateV1 {
-            submission_id: digest(100 + ordinal),
-            ingress_id: digest(110 + ordinal),
-            scope,
-            rule_id: installed.installed_operation_id().as_hash(),
-            preparation: prepare(installed, &invocation, &state, &state),
-        }
-    })
-    .collect();
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (installed, invocation, scope))| {
+            let ordinal = u8::try_from(ordinal).expect("three candidates");
+            SchedulerEchoOperationCandidateV1 {
+                submission_id: digest(100 + ordinal),
+                ingress_id: digest(110 + ordinal),
+                scope,
+                rule_id: installed.installed_operation_id().as_hash(),
+                preparation: prepare(installed, &invocation, &state, &state),
+            }
+        })
+        .collect();
     let state_root_before = state.state_root();
     let material = settlement::settle_action_batch_v1(
         preparations,

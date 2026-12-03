@@ -12,7 +12,8 @@
 //! pin mismatch and each boundary is reached on its own.
 
 use super::{
-    bound, change_package, changed_target_named, field, fixture, mutate, pair, request, transport,
+    bound, change_package, changed_target_named, field, fixture, mutate, outside, request,
+    transport,
 };
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, encode_canonical_cbor_v1 as encode,
@@ -35,11 +36,11 @@ fn bound_value(tariff: &str, units: Value) -> Value {
     ])
 }
 
-fn supported(units: i128) -> Value {
+pub(super) fn supported(units: i128) -> Value {
     bound_value("ambyte-tariff/2", Value::Integer(units))
 }
 
-fn set_field(map: &mut Value, key: &str, value: Option<Value>) {
+pub(super) fn set_field(map: &mut Value, key: &str, value: Option<Value>) {
     let Value::Map(entries) = map else {
         panic!("map")
     };
@@ -134,7 +135,7 @@ fn reporting_bound_is_the_bound_verify_recomputed() {
             units: u64::try_from(RETAINED_U).expect("U fits"),
         })
     );
-    let (result, bound) = verifier::verify_reporting_bound(request(pair()));
+    let (result, bound) = verifier::verify_reporting_bound(request(outside()));
     assert!(result.is_ok());
     assert_eq!(bound, None, "outside the domain no bound is compared");
     let (result, bound) = verifier::verify_reporting_bound(inside_wrong());
@@ -258,7 +259,7 @@ fn row_9_and_10_wrong_units_are_mismatches() {
 /// keeps its report checks.
 #[test]
 fn row_12_outside_without_fields_is_accepted() {
-    let request = request(pair());
+    let request = request(outside());
     let package = decode(&request.semantic_inputs[6].artifact.artifact.bytes).expect("package");
     let Value::Map(fields) = &package else {
         panic!("package")
@@ -270,7 +271,7 @@ fn row_12_outside_without_fields_is_accepted() {
 /// Row 13: outside the domain with both fields is refused (step 6).
 #[test]
 fn row_13_outside_with_fields_is_an_unsupported_construct() {
-    let mut request = request(pair());
+    let mut request = request(outside());
     with_fields(
         &mut request,
         "replaceRange",
@@ -447,7 +448,7 @@ fn rebind_core(request: &mut verifier::VerificationRequestV1, read_type: &str, m
 /// field or with both well formed.
 #[test]
 fn row_17_and_18_read_maximum_out_of_range_is_rejected() {
-    for source in [fixture as fn() -> LoweringRequestV1, pair] {
+    for source in [fixture as fn() -> LoweringRequestV1, outside] {
         for max in [0, 67_108_865] {
             for fields in [None, Some(supported(RETAINED_U))] {
                 let mut verification = request(source());

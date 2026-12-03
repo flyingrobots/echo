@@ -158,6 +158,10 @@ name = "bounded_read_invocation_tests"
 required-features = ["trusted_runtime"]
 
 [[test]]
+name = "ambyte_two_reads_evaluation"
+required-features = ["trusted_runtime"]
+
+[[test]]
 name = "edict_pure_evaluation_tests"
 required-features = ["trusted_runtime"]
 

@@ -311,14 +311,46 @@ fn exact_response_ceiling_includes_the_output_role_and_artifact_domain() {
     );
 }
 
-/// The compiler-authored two-read program: outside the bound's domain (D3,
-/// D4), so its target IR carries no `semanticBound` (ruling C015 rule 1).
+/// The compiler-authored two-read program of distinct atoms: inside the
+/// bound's domain, U = 2,097,168 (flyingrobots/amblicit#411).
 fn pair() -> LoweringRequestV1 {
     let mut request = fixture();
     macro_rules! pair {
         ($name:literal) => {
             hex::decode(
                 include_str!(concat!("fixtures/node-atom-read/pair/", $name, ".hex")).trim(),
+            )
+            .expect("captured two-read compiler bytes")
+        };
+    }
+    request.core = bound(
+        "jedit.text.replace_range@1",
+        "edict.core.module/v1",
+        pair!("core"),
+    );
+    for (index, bytes) in [
+        (3, pair!("04-source")),
+        (5, pair!("06-target-ir")),
+        (6, pair!("07-result-projection")),
+    ] {
+        let artifact = &mut request.semantic_inputs[index].artifact;
+        *artifact = bound(
+            &artifact.reference.coordinate,
+            &artifact.artifact.domain,
+            bytes,
+        );
+    }
+    request
+}
+
+/// Two reads of one declared atom: outside the bound's domain (D3), so the
+/// target IR carries no `semanticBound` (ruling C015 rule 1).
+fn outside() -> LoweringRequestV1 {
+    let mut request = fixture();
+    macro_rules! pair {
+        ($name:literal) => {
+            hex::decode(
+                include_str!(concat!("fixtures/node-atom-read/same-atom/", $name, ".hex")).trim(),
             )
             .expect("captured two-read compiler bytes")
         };
@@ -540,4 +572,37 @@ fn ordered_read_profile_refuses_structured_declarations_and_control_entries() {
         lower(request).is_err(),
         "a control entry was lowered under the flat ordered contract"
     );
+}
+
+/// The package for two reads of one atom, which is outside the bound's
+/// domain and carries neither bound field. The runtime's installation tests
+/// read it as a fixture; this test ties its bytes to the lowerer and to the
+/// compiler's output under `fixtures/node-atom-read/same-atom/`.
+#[test]
+fn the_retained_same_atom_package_is_the_lowerers_output() {
+    let output = lower(outside()).expect("the outside program lowers");
+    let retained = hex::decode(
+        include_str!(
+            "../../warp-core/tests/fixtures/ambyte-two-reads/same-atom-executable-operation-package.hex"
+        )
+        .trim(),
+    )
+    .expect("retained package hex");
+    assert_eq!(output.outputs[0].artifact.bytes, retained);
+}
+
+/// The retained pair package (two reads of distinct atoms, inside the bound's
+/// domain, `U` = 2,097,168) is the lowerer's output for the compiler's pair
+/// request, so the runtime's fixture cannot drift from either.
+#[test]
+fn the_retained_pair_package_is_the_lowerers_output() {
+    let output = lower(pair()).expect("the pair program lowers");
+    let retained = hex::decode(
+        include_str!(
+            "../../warp-core/tests/fixtures/edict-node-read/pair-executable-operation-package.hex"
+        )
+        .trim(),
+    )
+    .expect("retained package hex");
+    assert_eq!(output.outputs[0].artifact.bytes, retained);
 }

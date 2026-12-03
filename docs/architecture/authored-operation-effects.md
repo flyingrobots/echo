@@ -2717,6 +2717,115 @@ from the ceilings alone.
   check._ The check is cheap at installation and turns an application
   obligation into an Echo guarantee for every bridge writer.
 
+#### Measurement: the revised ReplaceRange against these ceilings (echo#1124)
+
+Dated measurement, not a decision. It answers which of the limits above the
+rope `ReplaceRange` of flyingrobots/jedit#410 exceeds under the v2
+(shared-read) schedule, and does not choose or raise any ceiling
+(flyingrobots/echo#1123, flyingrobots/echo#1013).
+
+Inputs: jedit `67a85dc4` (`feat/authored-replace-range`, the height-14,
+4,201-byte envelope, flat prefix/suffix candidate), built by the public
+compiler at Amblicit `b9e79c9c` (`main`, with #354 effect cost templates,
+#413 cumulative logical allocation and #414 tighter fold bounds), under
+`edict.core-cost/v2`, against Echo `210bb77e`'s provider package. The
+lawpack was re-pinned only as far as the build needs: the `echo.dpo@2`
+profile `4e60b129…` and the packaged `/v3` intrinsics catalog, which the
+checked-in lawpack (profile `7cadb97e…`, `/v2` catalog) predates.
+
+| Dimension                            |     Static bound (compiler) |                                                                                                                                                                           Ceiling today | Fits                                                                                           |
+| ------------------------------------ | --------------------------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | ---------------------------------------------------------------------------------------------- |
+| Steps                                |                 422,569,326 |                                                                                                                                                              1,048,576 (`frame.rs:128`) | no, 403 times over                                                                             |
+| Allocated bytes (cumulative logical) |                 266,680,880 | 16,777,216 (`effect_package.rs:228`, `effect_verification.rs:324`, `effect_publication.rs:264`, `edict_effects.rs:68`, and the configuration schema's `maxAllocatedBytes: 0..16777216`) | no, 15.9 times over; 1,754,576 bytes (0.65%) under 256 MiB                                     |
+| Read bytes                           | not bounded by the compiler |                                                                                                                                                             67,108,864 (`frame.rs:129`) | declared 4,194,304; the closure read's declared field payload is about 1.16 MB                   |
+| Write bytes                          | not bounded by the compiler |                                                                                                                                                             16,777,216 (`frame.rs:130`) | declared 4,194,304; the payload of up to 144 proposal nodes is about 1.88 MB (the head, edges and buffer atom add more) |
+
+The compiler's figures are exact: its `InvalidBound` refusal reports
+`steps=422569326, allocatedBytes=266680880`, and the build refuses one step
+below and one byte below with the same report. The read and write rows are
+derived from the lawpack's declared types and envelope, not reported by the
+compiler or metered by Echo.
+
+Echo does not admit the package at either budget. With the lawpack's budget
+set to the compiler minimum and the configuration left at the schema's
+16 MiB, the provider lowerer refuses it at the helper `Plan.construct`
+(`echo.provider.unsupported-semantics.effect-program.helpers.function`). The
+cause was not established, so no runtime charge or peak resident memory of
+the package exists to report; the compiler process peaks at about 40 MB
+resident. With the configuration's `maxAllocatedBytes` set to the minimum,
+the provider refuses the configuration artifact itself
+(`ArtifactSchemaMismatch`), because the schema caps it at 16 MiB.
+
+Against the owner's conditional allowance of 2026-11-19 (256 MiB of
+cumulative logical allocation): the allocation bound fits it, but the step
+bound does not fit its ceiling, the public effect path enforces 16 MiB in
+four places and the provider configuration schema, and no configuration
+names a larger policy. The allowance is not satisfied.
+
+Reproduce (illustrative paths; the driver is not checked in): build the
+compiler at the commit above, re-pin `rope/echo-dpo-2-profile.json` and
+point `rope/edict.application.json` at `resource.target-intrinsics-3.cbor`,
+regenerate `rope/edict.lawpack.json` with `tests/rope-lawpack.mjs`, build the
+lawpack, pin the sources with `tests/rope-modules.mjs`, then run the
+application build with `coreCostSchedule: edict.core-cost/v2` and a step
+budget of 1,048,576 and an allocation budget of 1.
+
+#### Measurement: the revised ReplaceRange's runtime charge by source (echo#1124)
+
+Dated measurement of 2026-12-02. It runs the same rope source through Echo's
+metered evaluator and attributes the charge to its source. Harness and
+reproducing command: `experiments/replace-range-cost/` on branch
+`measure/replace-range-runtime-1124` (Echo `4db7fd00`, based on #1235 at
+`fc3fae38`).
+
+Inputs: jedit `67a85dc4`, re-pinned as above; compiler Amblicit `fcf54590`
+(#416 at `b92a9a7d` plus a hook that writes the provider lowering request);
+the lowerer, provider components and runtime of Echo `fc3fae38`. The compiler
+does not complete the build: its call to the lowerer component stops with
+`FuelExhausted during Lower`. The request it writes, lowered natively by Echo's
+lowerer, gives a 778,198-byte package. This compiler reports the same exact
+static minimums for it as the build above: 422,569,326 steps and 266,680,880
+bytes (`InvalidBound` at a budget of 1,048,576 steps and 1 byte; the build
+passes its bound check at exactly those minimums).
+
+Echo's runtime does not admit that package: typing its pure helpers needs
+176,081 program nodes, and the runtime's budget (`MAX_PROGRAM_NODES`) is
+65,536, so admission refuses it as `effect-program.compiled-binding`. The
+harness lifts this budget and the frame, read-session and declared-allocation
+limits under a measurement-only feature, then runs jedit's 58 schema-2 cases on
+the public `EffectPackageHost`.
+
+All 54 cases that reach evaluation fit within the static bound. Under today's
+ceilings, 48 run out of steps; the other 6 end in an authored obstruction
+early. With the limits lifted, the 9 cases that complete charge between 11,269,184 and 16,277,855
+steps and between 30,580,508 and 32,890,811 allocated bytes. The largest
+charge of any case is 16,945,133 steps and 35,856,341 bytes. Read and write
+bytes, as the frame metered them, stay under 20,000 and 7,000.
+
+A fold always runs its full literal bound, so the charge hardly depends on the
+edit. For `middle-ascii-insert` (11,812,643 steps, 30,902,227 bytes):
+
+| Source | Steps | Allocated bytes |
+| ------ | ----: | --------------: |
+| `seenStep` fold, the duplicate check in `emitStep` (Proposal.edict:124), 144 runs of 144 iterations | 6,416,328 (54.3%) | 17,625,600 (57.0%) |
+| `branchIdStep` fold (Proposal.edict:80) | 1,916,098 (16.2%) | 3,911,713 (12.7%) |
+| `compareStep` fold (Build.edict:185) | 1,672,320 (14.2%) | 3,953,152 (12.8%) |
+| Everything else | 1,807,897 (15.3%) | 5,411,762 (17.5%) |
+
+Each row is a fold's loop, its calls included; the evaluation of the fold's
+initial state is charged to the enclosing scope, under "everything else". The
+rows do not overlap. The `findStep` fold (Rope.edict:278) runs 68 times for 916,696 steps,
+64 of them inside `compareStep`.
+
+Removing the duplicate check lowers the static bound by 8,649,360 steps (2.0%)
+and 23,028,768 bytes (8.6%), to 413,919,966 steps and 243,652,112 bytes. The
+evaluator runs about 118 million steps a second on the workstation, so the
+static bound is about 3.6 s of evaluation per invocation.
+
+These are runtime charges over small fixture texts, not peak resident memory
+and not the worst case; the static bound covers the worst case. The ceilings
+derived from this measurement are ruled on flyingrobots/echo#1123.
+
 ### Decision 7: interaction with #837 and #819
 
 - **#837 (Actions waiting for a later Tick obstruct with `BasisChanged`).**

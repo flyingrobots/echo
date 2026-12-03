@@ -7,6 +7,10 @@
 
 ### Added
 
+- `authored-operation-effects.md` records the revised ReplaceRange against
+  the effect ceilings (echo#1124): its exact static minimums under v2, and its
+  runtime charge on jedit's schema-2 cases broken down by source, measured by
+  the harness on branch `measure/replace-range-runtime-1124`.
 - The Action batch's selection pass keeps one ingress-ordered reservation
   set (ruling C021 rules 1 to 3): accepted fixed operations hold their actual
   footprint, and an effect holding, once one exists, is compared by C019 key

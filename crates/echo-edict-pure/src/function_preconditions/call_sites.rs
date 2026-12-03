@@ -5,6 +5,7 @@
 //! function from them. See the parent module for the rules.
 use super::{field, has_exactly, items, text, Contract, Judged, Refusal, MAX_NESTING, MAX_WORK};
 use echo_edict_canonical::CanonicalValueV1 as Value;
+use crate::certificate::Leaf;
 use std::collections::BTreeMap;
 
 /// A fact that dominates a Core position: a predicate known to hold, or one
@@ -19,9 +20,15 @@ enum Fact<'v> {
 /// precondition-bearing fold step. `contracts` holds, by callee coordinate,
 /// exactly the functions whose preconditions are nonempty; with none, nothing
 /// is walked and nothing is spent.
-pub fn check_calls(core: &Value, contracts: &BTreeMap<String, Contract<'_>>) -> Judged<()> {
+///
+/// Returns, per call in walk order, how each leaf obligation was discharged
+/// (the typing certificate's `calls` table).
+pub fn check_calls(
+    core: &Value,
+    contracts: &BTreeMap<String, Contract<'_>>,
+) -> Judged<Vec<Vec<Leaf>>> {
     if contracts.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let coordinate = text(core, "coordinate").ok_or(Refusal::Malformed)?;
     let mut walk = Walk {
@@ -29,6 +36,8 @@ pub fn check_calls(core: &Value, contracts: &BTreeMap<String, Contract<'_>>) -> 
         work: MAX_WORK,
         params: &[],
         args: &[],
+        leaves: Vec::new(),
+        calls: Vec::new(),
     };
     if let Some(Value::Map(functions)) = field(core, "functions") {
         for (name, function) in functions {
@@ -69,7 +78,7 @@ pub fn check_calls(core: &Value, contracts: &BTreeMap<String, Contract<'_>>) -> 
             0,
         )?;
     }
-    Ok(())
+    Ok(walk.calls)
 }
 
 /// One module's call-site walk, and the substitution of the call being
@@ -79,6 +88,10 @@ struct Walk<'c, 'v> {
     work: usize,
     params: &'v [Value],
     args: &'v [Value],
+    /// The leaves of the call being re-proven.
+    leaves: Vec<Leaf>,
+    /// The leaves of each call re-proven so far.
+    calls: Vec<Vec<Leaf>>,
 }
 
 /// A Core value read either as written or, inside a callee's precondition,
@@ -215,6 +228,8 @@ impl<'v> Walk<'_, 'v> {
             }
         }
         (self.params, self.args) = (&[], &[]);
+        let leaves = std::mem::take(&mut self.leaves);
+        self.calls.push(leaves);
         judged
     }
 
@@ -273,7 +288,10 @@ impl<'v> Walk<'_, 'v> {
     fn discharged(&mut self, obligation: View<'v>, facts: &[Fact<'v>]) -> Judged<bool> {
         let value = obligation.value;
         match (text(value, "kind"), text(value, "op")) {
-            (Some("true"), _) => Ok(true),
+            (Some("true"), _) => {
+                self.leaves.push(None);
+                Ok(true)
+            }
             (Some("all"), _) => {
                 for item in items(value, "values")? {
                     if !self.discharged(obligation.inside(item), facts)? {
@@ -288,15 +306,18 @@ impl<'v> Walk<'_, 'v> {
                     return Err(Refusal::Malformed);
                 };
                 let (left, right) = (obligation.inside(left), obligation.inside(right));
-                if op == "<=" {
-                    self.ordered(right, left, facts)
+                let leaf = if op == "<=" {
+                    self.ordered(right, left, facts)?
                 } else {
-                    self.ordered(left, right, facts)
-                }
+                    self.ordered(left, right, facts)?
+                };
+                Ok(leaf.map(|leaf| self.leaves.push(leaf)).is_some())
             }
             _ => {
-                for fact in facts {
-                    if self.contains(*fact, obligation)? {
+                for (index, fact) in facts.iter().enumerate() {
+                    let mut path = Vec::new();
+                    if self.contains(*fact, obligation, &mut path)? {
+                        self.leaves.push(Some((index, path)));
                         return Ok(true);
                     }
                 }
@@ -306,34 +327,50 @@ impl<'v> Walk<'_, 'v> {
     }
 
     /// The order proof of unsigned subtraction and `slice`: `big >= small`.
-    fn ordered(&mut self, big: View<'v>, small: View<'v>, facts: &[Fact<'v>]) -> Judged<bool> {
+    /// Returns its leaf, or `None` when nothing proves it.
+    fn ordered(
+        &mut self,
+        big: View<'v>,
+        small: View<'v>,
+        facts: &[Fact<'v>],
+    ) -> Judged<Option<Leaf>> {
         if self.equal(big, small)? {
-            return Ok(true);
+            return Ok(Some(None));
         }
         let (high, low) = (self.literal(big), self.literal(small));
         if low == Some(0) || matches!((high, low), (Some(a), Some(b)) if a >= b) {
-            return Ok(true);
+            return Ok(Some(None));
         }
-        for fact in facts {
+        for (index, fact) in facts.iter().enumerate() {
             self.spend(1)?;
             if let Fact::Holds(fact) = fact {
-                if self.orders(fact, big, small)? {
-                    return Ok(true);
+                let mut path = Vec::new();
+                if self.orders(fact, big, small, &mut path)? {
+                    return Ok(Some(Some((index, path))));
                 }
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
-    /// Whether the fact, or a conjunct of it at any depth, orders `big >= small`.
-    fn orders(&mut self, fact: &'v Value, big: View<'v>, small: View<'v>) -> Judged<bool> {
+    /// Whether the fact, or a conjunct of it at any depth, orders
+    /// `big >= small`; `path` receives the conjunct indices that lead there.
+    fn orders(
+        &mut self,
+        fact: &'v Value,
+        big: View<'v>,
+        small: View<'v>,
+        path: &mut Vec<usize>,
+    ) -> Judged<bool> {
         self.spend(1)?;
         match (text(fact, "kind"), text(fact, "op")) {
             (Some("all"), _) => {
-                for item in items(fact, "values")? {
-                    if self.orders(item, big, small)? {
+                for (at, item) in items(fact, "values")?.iter().enumerate() {
+                    path.push(at);
+                    if self.orders(item, big, small, path)? {
                         return Ok(true);
                     }
+                    path.pop();
                 }
                 Ok(false)
             }
@@ -359,7 +396,13 @@ impl<'v> Walk<'_, 'v> {
     /// Whether `fact` proves the non-order `wanted`: it is the same predicate,
     /// the same comparison mirrored, or, for a holding `all`, a conjunct of it
     /// does at any depth. A negated fact proves only the identical negation.
-    fn contains(&mut self, fact: Fact<'v>, wanted: View<'v>) -> Judged<bool> {
+    /// `path` receives the conjunct indices that lead to the proving one.
+    fn contains(
+        &mut self,
+        fact: Fact<'v>,
+        wanted: View<'v>,
+        path: &mut Vec<usize>,
+    ) -> Judged<bool> {
         self.spend(1)?;
         match fact {
             Fact::Negated(fact) => {
@@ -375,10 +418,12 @@ impl<'v> Walk<'_, 'v> {
                     return Ok(true);
                 }
                 if text(fact, "kind") == Some("all") {
-                    for item in items(fact, "values")? {
-                        if self.contains(Fact::Holds(item), wanted)? {
+                    for (at, item) in items(fact, "values")?.iter().enumerate() {
+                        path.push(at);
+                        if self.contains(Fact::Holds(item), wanted, path)? {
                             return Ok(true);
                         }
+                        path.pop();
                     }
                 }
                 Ok(false)

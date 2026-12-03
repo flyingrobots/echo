@@ -141,7 +141,8 @@ fn run(cells: usize, actions: usize, overlap_percent: usize, frames: usize) -> R
                 }
                 Some(
                     EchoOperationActionOutcomeV1::BoundedRead(_)
-                    | EchoOperationActionOutcomeV1::Violated(_),
+                    | EchoOperationActionOutcomeV1::Violated(_)
+                    | EchoOperationActionOutcomeV1::Effect(_),
                 ) => {
                     panic!("this bench submits fixed operations only")
                 }

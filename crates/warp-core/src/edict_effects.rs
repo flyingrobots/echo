@@ -13,11 +13,9 @@
 //! one exact full parent. Physical arena guarantees, scheduler integration and
 //! Action/receipt/WAL decision recovery remain unfinished.
 mod compiled_program;
-mod control_order;
 mod execution;
 mod failure_names;
 mod imported_types;
-mod instruction_relation;
 mod intrinsic_contract;
 mod intrinsic_names;
 mod lowering_relation;
@@ -44,10 +42,14 @@ pub use read_image::{
 mod schema;
 pub use schema::{EffectGraphSchema, EffectGraphSchemaError, EffectNodeAddressing};
 mod keys;
+mod profile;
 pub use keys::{
     DeclaredEffectKeys, EffectKeyClass, EffectKeyCoverageError, EffectKeyDeclaration,
     EffectKeyError, EffectKeyMode, EffectKeyPath, EFFECT_KEY_BYTES_LIMIT_V1,
     EFFECT_KEY_INPUT_PATH_LIMIT_V1, EFFECT_KEY_TEMPLATE_LIMIT_V1,
+};
+pub use profile::{
+    EffectBoundV1, EffectProfileV1, EFFECT_PROFILE_ID_V1, EFFECT_PROFILE_TARIFFS_V1,
 };
 mod law;
 mod typed_reads;

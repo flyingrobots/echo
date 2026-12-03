@@ -8,7 +8,7 @@
 //! unmodified Amblicit compiler binary and a selected provider package. It
 //! never constructs Core or Target IR. With `--check` it also requires the
 //! fresh package, report and source bytes to equal the retained fixtures.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
@@ -32,7 +32,6 @@ const MAX_COMPILER_BYTES: u64 = 256 * 1024 * 1024;
 struct Arguments {
     compiler: PathBuf,
     provider: PathBuf,
-    old_provider: PathBuf,
     fixtures: PathBuf,
     control: PathBuf,
     work_root: PathBuf,
@@ -64,7 +63,6 @@ fn arguments() -> Result<Arguments> {
     let parsed = Arguments {
         compiler: take("--compiler")?,
         provider: take("--provider")?,
-        old_provider: take("--old-provider")?,
         fixtures: take("--fixtures")?,
         control: take("--control")?,
         work_root: take("--work-root")?,
@@ -219,17 +217,14 @@ fn lawpack_pin(vendor: &Path) -> Result<String> {
     Ok(pin)
 }
 
-/// Positive control: the predecessor provider still compiles an existing
-/// node-read program, so its refusal of the closure program is about the
-/// graph-read configuration rather than a provider that refuses everything.
 /// Builds the retained read source through `provider` with the pinned
-/// compiler and returns the package and report bytes.
+/// compiler and returns the package and report bytes. (The predecessor
+/// control of C010 requirement 3 moved to `effect_v2_admission` on
+/// 2026-12-03, where it uses a program that exercises the changed rule.)
 ///
-/// `program` names the authored program under `--control`'s parent: the
-/// same-atom `same-atom/ReplaceRange.edict`, which lies outside the bound's
-/// domain, so the compiler emits no `semanticBound` for it (Echo ruling C015
-/// rule 1) and the predecessor provider can lower it; or the single read
-/// `source/ReplaceRange.edict`, which carries the bound.
+/// `program` names the authored program under `--control`'s parent; its one
+/// caller passes the single read `source/ReplaceRange.edict`, which carries
+/// the bound.
 fn control_build(
     arguments: &Arguments,
     name: &str,
@@ -264,23 +259,6 @@ fn control_build(
     )?;
     accepted(&build(&arguments.compiler, &root, "application")?, name)?;
     outputs(&root)
-}
-
-/// Echo ruling C010 requirement 3: the predecessor provider still compiles
-/// a program through its own components with the pinned compiler. The
-/// control must carry no bound, because the predecessor provider refuses the
-/// `semanticBound` the compiler emits for a program inside the bound's
-/// domain. Since flyingrobots/amblicit#411 the compiler's domain covers distinct
-/// reads, so the two-read `pair` program carries a bound; the control is
-/// `same-atom`, whose two reads name one atom, outside the domain.
-fn predecessor_control(arguments: &Arguments) -> Result<()> {
-    control_build(
-        arguments,
-        "old-provider-control",
-        &arguments.old_provider,
-        "same-atom/ReplaceRange.edict",
-    )?;
-    Ok(())
 }
 
 /// Echo ruling C010 requirement 5: the pinned compiler compiles the retained
@@ -438,25 +416,8 @@ fn main() -> Result<()> {
         println!("PUBLIC_GRAPH_READ_COMPILE_OK {name}");
     }
 
-    predecessor_control(&arguments)?;
-    println!("PUBLIC_GRAPH_READ_CONTROL_OK old-provider");
     generation_evidence(&arguments)?;
     println!("PUBLIC_NODE_ATOM_READ_GENERATION_OK current-provider");
-    // The predecessor provider must refuse the new configuration explicitly.
-    let (_, closure) = PROGRAMS[1];
-    let program = pinned_source(&String::from_utf8(read(&source.join(closure))?)?, &pin)?;
-    let root = application_root(&arguments, "old-provider", &arguments.old_provider)?;
-    fs::write(root.join("src/Program.edict"), program)?;
-    let refused = build(&arguments.compiler, &root, "application")?;
-    let kinds: Vec<_> = refused
-        .diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic["kind"].as_str().unwrap_or_default().to_owned())
-        .collect();
-    receipt["oldProviderRefusal"] = serde_json::json!({
-        "exitCode": refused.exit_code,
-        "diagnostics": refused.diagnostics,
-    });
     fs::write(
         evidence.join("evidence.json"),
         format!("{}\n", serde_json::to_string_pretty(&receipt)?),
@@ -468,17 +429,6 @@ fn main() -> Result<()> {
     } else {
         Ok(())
     };
-    println!(
-        "PUBLIC_GRAPH_READ_REFUSAL exit={} kinds={kinds:?}",
-        refused.exit_code
-    );
-    if refused.exit_code != 2
-        || kinds.first().map(String::as_str) != Some("InvalidProviderInvocation")
-        || root.join("application-output").exists()
-    {
-        bail!("predecessor provider did not refuse at its schema boundary: {kinds:?}");
-    }
-    println!("PUBLIC_GRAPH_READ_REFUSAL_OK old-provider");
     retained?;
     if arguments.check {
         println!("PUBLIC_GRAPH_READ_RETAINED_OK");

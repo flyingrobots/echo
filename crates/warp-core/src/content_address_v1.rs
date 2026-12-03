@@ -90,23 +90,21 @@ pub fn content_node_id(
     atom_bytes: &[u8],
     outgoing: &[OutgoingEdge],
 ) -> Result<NodeId, ContentAddressError> {
-    let raw: Vec<law::OutgoingEdge> = outgoing
-        .iter()
-        .map(|edge| law::OutgoingEdge {
-            edge_type: edge.edge_type.0,
-            to: edge.to.0,
-        })
-        .collect();
-    law::content_node_id(warp.0, node_type.0, atom_type.0, atom_bytes, &raw)
-        .map(NodeId)
-        .map_err(
-            |law::ContentAddressError::DuplicateOutgoingEdge { edge_type, to }| {
-                ContentAddressError::DuplicateOutgoingEdge {
-                    edge_type: TypeId(edge_type),
-                    to: NodeId(to),
-                }
-            },
-        )
+    // Typed edges order as their raw parts do, so the law hashes them in
+    // place: no raw copy for an already canonical edge set.
+    law::content_node_id_of(
+        warp.0,
+        node_type.0,
+        atom_type.0,
+        atom_bytes,
+        outgoing,
+        |edge| (edge.edge_type.0, edge.to.0),
+    )
+    .map(NodeId)
+    .map_err(|edge| ContentAddressError::DuplicateOutgoingEdge {
+        edge_type: edge.edge_type,
+        to: edge.to,
+    })
 }
 
 /// The id of an edge whose source is a content node.

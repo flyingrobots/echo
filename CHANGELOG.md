@@ -5,6 +5,22 @@
 
 ## Unreleased
 
+### Changed
+
+- Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
+  charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
+  The runtime meter, the provider lowerer and the provider verifier all apply
+  this rule. `len` costs 129 call steps and `at` 194, each plus the integer it
+  builds, whatever the operand's length. They used to cost about 4,500 steps
+  each on a 4,352-byte atom. The cost corpus is regenerated with the matching
+  compiler and gains `atom-reads`. The `payload-loop-bytes` minimum falls
+  from (1134, 3608) to (1086, 3608).
+- Under the same schedule, `slice` charges its byte operand one cell and its
+  result in full, and a comparison is charged its shorter operand's full
+  size instead of its longer one's (flyingrobots/amblicit#430). The corpus
+  gains `atom-slices`, and the `slice-proven` minimum falls from 809 to 745
+  steps.
+
 ### Added
 
 - The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
@@ -20,6 +36,57 @@
   the frame's ceilings. The shared-read schedule does not meter tariff/3 yet
   and reports `None`.
 
+- An effect Action whose claimed basis is not the frozen parent is refused
+  `RefusedStale` before selection; a refused effect's reservation is a valid
+  receipt blocker; a fixed operation blocked by it in a no-commit unit stays
+  pending; and a host allocation failure during effect evaluation fails the
+  Tick instead of refusing the effect (flyingrobots/echo#1258, review of #1266).
+  New public variants: `EchoOperationEffectArmV1::RefusedStale` and
+  `EchoOperationCommitErrorV1::EffectHostAllocationFailed`. A retained receipt
+  now accepts a `Rejected(ExecutableOperationObstruction)` entry as a blocker.
+- Effect Actions commit through the scheduler Tick (flyingrobots/echo#1258,
+  second step). Settlement receives every effect, reruns the one selection
+  plan over the whole unit, and commits a derived patch that passes C019
+  coverage and C021 capacity into the composite patch. New public outcome
+  `EchoOperationActionOutcomeV1::Effect` (`EchoOperationEffectResultV1`) with
+  typed evaluation and derivation refusals, `PackageChanged` and a
+  provisional `{tariff, units}` charge (final reading with #1263), recorded
+  as `EOACT004` tag 11. An effect's invariant violation aborts its unit
+  (C021 rule 7; pending tag 130; tag 0 cause 4 is now legal). A package that
+  changed since admission refuses only its effect. A host with a runtime WAL
+  refuses effect Actions until #1227. Fixed-only receipts are unchanged.
+- Effect Actions reach the Tick's selection pass (flyingrobots/echo#1258,
+  first of two steps). Admission no longer refuses a profiled effect as
+  `ExecutionUnavailable`; it refuses one whose installed admission policy has
+  no effect host policy (ruling C023 rule 3). One pure selection function
+  (`plan_v1`) decides fixed operations and effects in ingress order; the
+  coordinator runs it, evaluates only the selected effects on the frozen
+  parent and settles them against the patch-operation capacity the accepted
+  fixed operations left. An effect settles under the synthetic scope
+  `NodeKey { R, NodeId(I) }`. Fixed-operation receipts are unchanged.
+- An admission policy can carry an effect host policy (ruling C023,
+  `EchoOperationEffectHostPolicyV1`): the range-edge cap, absent-node type and
+  evaluation limits of an effect evaluation in a Tick. Its aperture and range
+  edge types come from the selected keys (`DeclaredEffectKeys::node_aperture`,
+  `range_edge_types`).
+- Effect packages can carry the Ambyte effect profile (rulings C018, C022):
+  `warp-core` decodes `effect_profile` and `key_declaration`
+  (`EffectProfileV1`, tariff `ambyte-tariff/3`, the `constant` bound form)
+  and requires them to equal the compiled intent's `effectBound` and
+  `effectKeys`, which the provider lowerer copies into the package. The
+  provider verifier accepts that carriage on the same terms: its package
+  judgment checks the pair as the runtime decodes it, and its verification
+  route expects the package the lowerer writes for the carried intent. An effect
+  invocation under the profile carries a semantic budget `B`; admission
+  checks the tariff, `U <= B` and that its declared keys select from the input
+  alone (`EffectKeysUnavailable`). Effect Actions still do not execute in a
+  Tick (flyingrobots/echo#1258).
+- The effect-body typing judgment (`instruction_relation`, with the Core and
+  Target order correspondence `control_order` it uses) now lives in
+  `echo-edict-pure` (flyingrobots/echo#1246). `warp-core` calls it through the
+  crate; behaviour, paths and reason codes are unchanged, and the lowerer
+  component's bytes are unchanged because it does not yet call it. The
+  decoding half of `Program::prepare` stays in `warp-core` (ruling R1246-1).
 - Echo's pure Core language (parsing, typing, range proofs and metered
   evaluation) is now the crate `echo-edict-pure`, which does no I/O. It used
   to be `warp-core::edict_pure` (flyingrobots/echo#1245). `warp-core`
@@ -35,7 +102,19 @@
   as `warp_core::edict_pure::*`, and any crate in this workspace can depend on
   `echo-edict-pure` directly, outside the `trusted_runtime` gate. The crate is
   `publish = false`.
+- The provider lowerer component is promoted from the byte-equal G4
+  candidates of det-gates run 47072653546 at `64075dfe`, which links
+  `echo-edict-pure`: lowerer
+  `bb6965df1a053c47cd2747417cb9af57e3456e31d389bf805f0d352544c43468`
+  (876,556 bytes). The verifier is unchanged.
 
+- Ruling C022 fixes the effect bound and the `effect_profile` layout (C018's
+  open items): the compiler's static bound, recomputed and checked at
+  installation on the typing-certificate path, which C022 extends to
+  certify loop round bounds and share one cost calculation (C020); a tagged `bound` form
+  that leaves room for input-length admission (flyingrobots/echo#1256); the
+  key declaration carried beside it. Documentation only
+  (flyingrobots/echo#1257).
 - `authored-operation-effects.md` records the revised ReplaceRange against
   the effect ceilings (echo#1124): its exact static minimums under v2, and its
   runtime charge on jedit's schema-2 cases broken down by source, measured by

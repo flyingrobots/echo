@@ -29,8 +29,10 @@
 //!   cell plus its operand and result bytes;
 //! - a byte operation (`length`, `slice`, `at`, `count`, `isUtf8`,
 //!   `concat`) keeps the same copying charge and is charged the value it
-//!   builds;
-//! - a comparison scans both operands at their full static size;
+//!   builds, except that `length` and `at` charge their byte operand one
+//!   cell, not its bytes (amblicit#423);
+//! - a comparison scans its shorter operand at its full static size
+//!   (amblicit#430);
 //! - a payload binder costs one tick, and dispatch one per arm plus one;
 //! - the intent's input and output cost two ticks per cell and their bytes;
 //! - an identity intrinsic costs its catalog rule over its operands'
@@ -94,6 +96,16 @@ fn keeps_copying_charge(callee: &str) -> bool {
             | "core.option.isSome"
             | "core.option.unwrap"
             | "core.option.default"
+    )
+}
+
+/// The byte operations that do not scan their byte operand and charge it one
+/// cell: `len` reads a stored length, `at` one octet (amblicit#423), and
+/// `slice` copies only its result, charged in full (amblicit#430).
+fn reads_in_place(callee: &str) -> bool {
+    matches!(
+        callee,
+        "core.bytes.length" | "core.bytes.at" | "core.bytes.slice"
     )
 }
 
@@ -655,8 +667,15 @@ impl<'a> Checker<'a, '_> {
             // result.
             _ if keeps_copying_charge(callee) => {
                 let mut charge = self.footprint(node)?.bytes;
-                for argument in arguments {
-                    let footprint = self.footprint(argument)?;
+                for (position, argument) in arguments.iter().enumerate() {
+                    // `len` and `at` read a stored length or one octet, so
+                    // their byte operand is one cell, not its bytes
+                    // (amblicit#423).
+                    let footprint = if position == 0 && reads_in_place(callee) {
+                        Footprint::CELL
+                    } else {
+                        self.footprint(argument)?
+                    };
                     charge = charge
                         .checked_add(footprint.cells)
                         .and_then(|charge| charge.checked_add(footprint.bytes))
@@ -787,11 +806,12 @@ impl<'a> Checker<'a, '_> {
             }
             "compare" => {
                 let (left, right) = (get(predicate, "left")?, get(predicate, "right")?);
-                // A comparison scans both operands in full.
+                // A comparison scans at most its shorter operand: unequal
+                // lengths differ without a scan (amblicit#430).
                 let scan = self
                     .footprint(left)?
                     .bytes
-                    .max(self.footprint(right)?.bytes);
+                    .min(self.footprint(right)?.bytes);
                 let mut charge = self.shared_value(left)?;
                 charge.append(self.shared_value(right)?)?;
                 charge.append(ticks(scan))?;

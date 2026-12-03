@@ -82,3 +82,94 @@ fn only_fixed_holdings_count_toward_the_fixed_comparison_limit() {
     set.hold_effect(1, effect_keys(&writes(2)));
     assert_eq!(set.fixed_count(), 1);
 }
+
+const LIMITS: (usize, usize, usize) = (1_024, 1_024, 8);
+
+fn plan(inputs: &[SelectionInputV1<'_>]) -> SelectionPlanV1 {
+    plan_v1(inputs, LIMITS.0, LIMITS.1, LIMITS.2)
+}
+
+#[test]
+fn the_plan_selects_a_disjoint_effect_and_defers_an_interfering_one() {
+    let f = writes(1);
+    let first = effect_keys(&writes(2));
+    let second = effect_keys(&writes(1));
+    let plan = plan(&[
+        SelectionInputV1::Fixed {
+            footprint: &f,
+            operations: 3,
+        },
+        SelectionInputV1::Effect(&first),
+        SelectionInputV1::Decided,
+        SelectionInputV1::Effect(&second),
+    ]);
+    assert_eq!(
+        plan.decisions,
+        vec![
+            SelectionDecisionV1::FixedAccepted,
+            SelectionDecisionV1::EffectSelected,
+            SelectionDecisionV1::Decided,
+            SelectionDecisionV1::EffectDeferred(vec![0]),
+        ]
+    );
+    assert_eq!(plan.fixed_operations, 3);
+}
+
+#[test]
+fn the_plan_blocks_a_fixed_operation_behind_a_selected_effect() {
+    let e = effect_keys(&writes(1));
+    let f = writes(1);
+    let plan = plan(&[
+        SelectionInputV1::Effect(&e),
+        SelectionInputV1::Fixed {
+            footprint: &f,
+            operations: 1,
+        },
+    ]);
+    assert_eq!(
+        plan.decisions,
+        vec![
+            SelectionDecisionV1::EffectSelected,
+            SelectionDecisionV1::FixedConflict(vec![0]),
+        ]
+    );
+    assert_eq!(plan.fixed_operations, 0);
+}
+
+#[test]
+fn the_plan_refuses_a_fixed_operation_over_the_operation_limit() {
+    let a = writes(1);
+    let b = writes(2);
+    let plan = plan(&[
+        SelectionInputV1::Fixed {
+            footprint: &a,
+            operations: 6,
+        },
+        SelectionInputV1::Fixed {
+            footprint: &b,
+            operations: 3,
+        },
+    ]);
+    assert_eq!(
+        plan.decisions,
+        vec![
+            SelectionDecisionV1::FixedAccepted,
+            SelectionDecisionV1::FixedOverBudget,
+        ]
+    );
+    assert_eq!(plan.fixed_operations, 6);
+}
+
+#[test]
+fn the_plan_is_a_pure_function_of_its_inputs() {
+    let f = writes(1);
+    let e = effect_keys(&reads(1));
+    let inputs = [
+        SelectionInputV1::Fixed {
+            footprint: &f,
+            operations: 1,
+        },
+        SelectionInputV1::Effect(&e),
+    ];
+    assert_eq!(plan(&inputs), plan(&inputs));
+}

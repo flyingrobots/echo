@@ -1,0 +1,791 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! An effect Action through the trusted runtime host's Tick
+//! (flyingrobots/echo#1258, second step): package admission and
+//! installation under an effect host policy, Action submission, one
+//! `tick_once`, and the outcome the host retains.
+//!
+//! The package is the retained public `link` program
+//! (`tests/fixtures/edict-effect-graph-read`), with an `effect_profile` and
+//! its `key_declaration` added to its program envelope as ruling C022 rule 3
+//! lays them out; the package identity is recomputed over the new bytes.
+//! The link reads `SOURCE`'s `E` edges and links `FROM` to the target of the
+//! first one. Oracles: the host's own evaluation and derivation seam
+//! (`effect_evaluation_frame_v1`, `derive_echo_operation_effects`) on the
+//! same parent for the patch digest; the program's law, written by hand, for
+//! the edge; the profile for the tariff; one-admission-path.md ("Effects in
+//! the Tick, second step") for every disposition.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test fixtures fail loudly"
+)]
+
+use super::*;
+use crate::echo_operation::{
+    echo_operation_action_envelope_v1, inject_footprint_mismatch_for_test,
+    inject_host_allocation_failure_for_test, recover_action_outcome_v1, retain_action_outcome_v1,
+    EchoOperationEffectHostPolicyV1, EchoOperationInvocationAdmissionErrorKind,
+};
+use crate::edict_effects::TypedNodeRead;
+use crate::edict_pure::EvaluationLimits;
+use crate::{
+    make_head_id, EchoOperationActionCoordinateV1, EchoOperationBudgetV1, EchoOperationEffectArmV1,
+    EdgeId, EdgeRecord, EngineBuilder, GraphStore, InboxPolicy, IngressTarget, NodeId, NodeKey,
+    NodeRecord, PlaybackMode, TypeId, WarpId, WorldlineId, WorldlineRuntime, WorldlineState,
+    WriterHead, WriterHeadKey,
+};
+use echo_edict_canonical::{
+    decode_canonical_cbor_v1, encode_canonical_cbor_v1, CanonicalValueV1 as Value,
+};
+
+const PACKAGE: &str = include_str!(
+    "../../tests/fixtures/edict-effect-graph-read/link-executable-operation-package.hex"
+);
+const OPERATION: &str = "consumer.links.program@1.link";
+const AUTHORITY_LABEL: &[u8] = b"consumer.links.authority/v1";
+const GRANT: Hash = [9; 32];
+const TARIFF: &str = "ambyte-tariff/3";
+/// The profile's constant bound `U`, and the invocation's budget `B = U`.
+const BOUND: u64 = 100_000;
+const NODE_TYPE: TypeId = TypeId([0x6b; 32]);
+const PORTAL_TYPE: TypeId = TypeId([0x6c; 32]);
+const EDGE_TYPE: TypeId = TypeId([0x6d; 32]);
+const ROOT_WARP: WarpId = WarpId([0x61; 32]);
+const ROOT: NodeId = NodeId([0x62; 32]);
+const SOURCE: NodeId = NodeId([0x63; 32]);
+const TARGET: NodeId = NodeId([0x64; 32]);
+const FROM: NodeId = NodeId([0x65; 32]);
+const READ_EDGE: EdgeId = EdgeId([0x66; 32]);
+const MAX_RANGE_EDGES: u64 = 8;
+
+fn hash(domain: &[u8], bytes: &[u8]) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain);
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+    hasher.finalize().into()
+}
+
+fn t(value: &str) -> Value {
+    Value::Text(value.to_owned())
+}
+
+fn map(fields: Vec<(&str, Value)>) -> Value {
+    Value::Map(fields.into_iter().map(|(k, v)| (t(k), v)).collect())
+}
+
+fn id(bytes: impl AsRef<[u8]>) -> Value {
+    Value::Bytes(bytes.as_ref().to_vec())
+}
+
+fn input_path(path: &[&str]) -> Value {
+    map(vec![(
+        "input",
+        Value::Array(path.iter().map(|segment| t(segment)).collect()),
+    )])
+}
+
+fn new_edge() -> EdgeId {
+    crate::content_address_v1::slot_edge_id(ROOT_WARP, FROM, EDGE_TYPE)
+}
+
+fn authority() -> Hash {
+    hash(b"echo:operation-profile:v1\0", AUTHORITY_LABEL)
+}
+
+fn budget() -> EchoOperationBudgetV1 {
+    EchoOperationBudgetV1::new(16_384, 4096, 4096)
+}
+
+fn limits() -> EvaluationLimits {
+    EvaluationLimits {
+        max_package_bytes: 1_048_576,
+        max_input_bytes: 65_536,
+        max_steps: 16_384,
+        max_allocated_bytes: 1_048_576,
+        max_output_bytes: 65_536,
+    }
+}
+
+/// The link's keys (ruling C019): a write of the whole warp it reads, the
+/// source node as a read (its aperture entry, C023 rule 1) and the
+/// source's `E` range as a read (its range edge type).
+fn key_declaration() -> Vec<u8> {
+    let warp = input_path(&["read", "warpId"]);
+    let source = input_path(&["read", "nodeId"]);
+    encode_canonical_cbor_v1(&map(vec![(
+        "keys",
+        Value::Array(vec![
+            map(vec![("mode", Value::Integer(1)), ("warp", warp.clone())]),
+            map(vec![
+                ("mode", Value::Integer(0)),
+                ("warp", warp.clone()),
+                ("class", Value::Integer(0)),
+                ("local", source.clone()),
+            ]),
+            map(vec![
+                ("mode", Value::Integer(0)),
+                ("warp", warp),
+                ("class", Value::Integer(4)),
+                ("local", source),
+                ("sub", input_path(&["read", "edgeType"])),
+            ]),
+        ]),
+    )]))
+    .unwrap()
+}
+
+/// The field `name` of a canonical map.
+fn field<'a>(value: &'a mut Value, name: &str) -> &'a mut Value {
+    let Value::Map(fields) = value else {
+        panic!("{name}: not a map");
+    };
+    fields
+        .iter_mut()
+        .find_map(|(key, value)| (*key == t(name)).then_some(value))
+        .unwrap_or_else(|| panic!("no field {name}"))
+}
+
+fn insert(value: &mut Value, name: &str, new: Value) {
+    let Value::Map(fields) = value else {
+        panic!("{name}: not a map");
+    };
+    fields.push((t(name), new));
+}
+
+/// Decodes the embedded canonical bytes at `name`, applies `edit`, and
+/// writes them back.
+fn edit_embedded(value: &mut Value, name: &str, edit: impl FnOnce(&mut Value)) {
+    let slot = field(value, name);
+    let Value::Bytes(bytes) = slot else {
+        panic!("{name}: not bytes");
+    };
+    let mut inner = decode_canonical_cbor_v1(bytes).expect("canonical");
+    edit(&mut inner);
+    *slot = Value::Bytes(encode_canonical_cbor_v1(&inner).unwrap());
+}
+
+fn digest(domain: &str, value: &Value) -> Hash {
+    echo_edict_canonical::digest_canonical_value_bytes_v1(domain, value).unwrap()
+}
+
+/// The retained link package as the lowerer writes a profiled one (ruling
+/// C022 rules 3 and 6): the compiled intent carries `effectBound` and
+/// `effectKeys`, the program envelope carries `effect_profile` and
+/// `key_declaration`, and every identity that binds the changed Core module
+/// and Target IR is recomputed. Returns the bytes and the package identity.
+fn profiled_package() -> (Vec<u8>, Hash) {
+    let bytes = hex::decode(PACKAGE.trim()).expect("retained hex");
+    let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
+    let declaration = key_declaration();
+    let keys = crate::edict_effects::EffectKeyDeclaration::from_canonical_bytes(&declaration)
+        .expect("the declaration decodes")
+        .identity();
+    let mut core_identity = [0; 32];
+    let mut target_identity = [0; 32];
+    edit_embedded(&mut package, "program", |envelope| {
+        edit_embedded(envelope, "compiled_program", |bundle| {
+            let Value::Text(intent) = field(bundle, "intent").clone() else {
+                panic!("the intent is text");
+            };
+            edit_embedded(bundle, "core_artifact", |module| {
+                let carried = field(field(module, "intents"), &intent);
+                insert(
+                    carried,
+                    "effectBound",
+                    map(vec![
+                        ("tariff", t(TARIFF)),
+                        ("form", t("constant")),
+                        ("units", Value::Integer(i128::from(BOUND))),
+                    ]),
+                );
+                insert(carried, "effectKeys", Value::Bytes(declaration.clone()));
+                core_identity = digest("edict.core.module/v1", module);
+            });
+            edit_embedded(bundle, "target_ir_artifact", |target| {
+                *field(
+                    field(field(target, "semanticClosure"), "sourceCore"),
+                    "digest",
+                ) = Value::Array(vec![t("sha256"), id(core_identity)]);
+                target_identity = digest("edict.target-ir.artifact/v1", target);
+            });
+        });
+        *field(envelope, "target_ir_identity") = id(target_identity);
+        insert(
+            envelope,
+            "effect_profile",
+            map(vec![
+                ("profile", t("ambyte.effect/v1")),
+                ("tariff", t(TARIFF)),
+                (
+                    "bound",
+                    map(vec![
+                        ("form", t("constant")),
+                        ("units", Value::Integer(i128::from(BOUND))),
+                    ]),
+                ),
+                ("keys", id(keys)),
+            ]),
+        );
+        insert(
+            envelope,
+            "key_declaration",
+            Value::Bytes(declaration.clone()),
+        );
+    });
+    let closure = field(&mut package, "semantic_closure");
+    *field(closure, "core_identity") = id(core_identity);
+    *field(closure, "target_ir_identity") = id(target_identity);
+    let bytes = encode_canonical_cbor_v1(&package).unwrap();
+    let identity = hash(b"echo:operation-package:v1\0", &bytes);
+    (bytes, identity)
+}
+
+/// `SOURCE` with one `E` edge to `TARGET`, and `FROM` to link from.
+fn state() -> WorldlineState {
+    let mut store = GraphStore::new(ROOT_WARP);
+    store.insert_node(ROOT, NodeRecord { ty: PORTAL_TYPE });
+    for node in [SOURCE, TARGET, FROM] {
+        store.insert_node(node, NodeRecord { ty: NODE_TYPE });
+    }
+    store.insert_edge(
+        SOURCE,
+        EdgeRecord {
+            id: READ_EDGE,
+            from: SOURCE,
+            to: TARGET,
+            ty: EDGE_TYPE,
+        },
+    );
+    WorldlineState::from_root_store(store, ROOT).expect("root state")
+}
+
+/// A host with no WAL, the profiled package installed under an effect host
+/// policy, and the Action admission policy installed.
+fn host() -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    host_with(false)
+}
+
+/// As [`host`], with an in-memory runtime WAL opened before installation
+/// when `wal` is set.
+fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    let state = state();
+    let store = state.store(&ROOT_WARP).expect("root store").clone();
+    let head = WriterHeadKey {
+        worldline_id: WorldlineId::from_bytes([0x6a; 32]),
+        head_id: make_head_id("effect-tick"),
+    };
+    let mut runtime = WorldlineRuntime::new();
+    runtime
+        .register_worldline(head.worldline_id, state)
+        .expect("worldline");
+    runtime
+        .register_writer_head(WriterHead::with_routing(
+            head,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            true,
+        ))
+        .expect("head");
+    let engine = EngineBuilder::new(store, ROOT).build();
+    let mut host = TrustedRuntimeHost::new(runtime, engine).expect("host");
+    if wal {
+        host.enable_in_memory_runtime_wal().expect("the WAL opens");
+    }
+    let (bytes, identity) = profiled_package();
+    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+        .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
+            MAX_RANGE_EDGES,
+            NODE_TYPE,
+            limits(),
+        ));
+    let admitted = host
+        .admit_echo_operation_package(&policy, bytes)
+        .expect("the profiled package is admitted");
+    let installed = host
+        .install_admitted_echo_operation_package(admitted)
+        .expect("installation");
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    (host, head, installed)
+}
+
+fn invocation_policy() -> EchoOperationInvocationAdmissionPolicy {
+    EchoOperationInvocationAdmissionPolicy::new(authority(), GRANT, budget())
+}
+
+/// The link's input: read `SOURCE`'s `E` edges and link `FROM`.
+fn input() -> Vec<u8> {
+    encode_canonical_cbor_v1(&map(vec![
+        ("anchor", Value::Bytes(vec![0x5a; 32])),
+        (
+            "read",
+            map(vec![
+                ("edgeType", id(EDGE_TYPE.0)),
+                ("nodeId", id(SOURCE.0)),
+                ("warpId", id(ROOT_WARP.0)),
+            ]),
+        ),
+        ("edgeId", id(new_edge().0)),
+        ("fromId", id(FROM.0)),
+    ]))
+    .unwrap()
+}
+
+fn application_basis() -> EchoOperationApplicationBasisV1 {
+    EchoOperationApplicationBasisV1::new(
+        hash(
+            b"echo:operation-profile:v1\0",
+            b"echo.operation.basis.edict-effect/v1",
+        ),
+        hash(b"echo:operation-edict-effect-basis:v1\0", &input()),
+    )
+}
+
+/// The canonical effect invocation on the host's current parent, with its
+/// semantic budget `B = U`.
+fn invocation(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+) -> Vec<u8> {
+    invocation_with_steps(host, head, installed, 16_384)
+}
+
+/// As [`invocation`], with `steps` as its delegated step budget, so two
+/// invocations of the same input differ.
+fn invocation_with_steps(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+    steps: i128,
+) -> Vec<u8> {
+    let basis = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let app = basis.application_basis();
+    encode_canonical_cbor_v1(&map(vec![
+        ("schema", t("echo.operation-invocation/v1")),
+        ("kind", t("edict-effect-program/v1")),
+        ("package_id", id(installed.package_identity())),
+        ("operation_coordinate", t(installed.operation_coordinate())),
+        ("authority_grant_identity", id(GRANT)),
+        (
+            "delegated_budget",
+            map(vec![
+                ("steps", Value::Integer(steps)),
+                ("read_bytes", Value::Integer(4096)),
+                ("write_bytes", Value::Integer(4096)),
+            ]),
+        ),
+        (
+            "semantic_budget",
+            map(vec![
+                ("tariff", t(TARIFF)),
+                ("units", Value::Integer(i128::from(BOUND))),
+            ]),
+        ),
+        ("application_input_bytes", Value::Bytes(input())),
+        (
+            "evaluation_basis",
+            map(vec![
+                ("worldline_id", id(head.worldline_id.as_bytes())),
+                ("head_id", id(head.head_id.as_bytes())),
+                (
+                    "worldline_tick",
+                    Value::Integer(i128::from(basis.worldline_tick().as_u64())),
+                ),
+                ("commit_global_tick", Value::Null),
+                ("state_root", id(basis.state_root())),
+                ("commit_id", id(basis.commit_id())),
+                (
+                    "application_basis_schema_identity",
+                    id(app.schema_identity()),
+                ),
+                ("application_basis_value_identity", id(app.value_identity())),
+            ]),
+        ),
+    ]))
+    .unwrap()
+}
+
+fn submit(host: &mut TrustedRuntimeHost, head: WriterHeadKey, bytes: Vec<u8>) -> Hash {
+    let envelope = echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes)
+        .expect("the effect invocation is a canonical Action");
+    host.app()
+        .submit_intent(envelope)
+        .expect("submitted")
+        .submission_id
+}
+
+/// The oracle: the host's own evaluation and derivation seam on the same
+/// parent, with the C023 parameters the keys and policy name. Returns the
+/// invocation's identity and its derived patch digest.
+fn oracle(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+    bytes: &[u8],
+) -> (Hash, Hash) {
+    let admitted = host
+        .admit_echo_operation_invocation(&invocation_policy(), bytes)
+        .expect("the invocation is admitted");
+    let program = installed
+        .program()
+        .as_effect_program()
+        .expect("an effect program")
+        .clone();
+    let parent = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let completed = {
+        let mut frame = host
+            .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], MAX_RANGE_EDGES, budget(), limits())
+            .expect("frame")
+            .with_footprint_law(program.footprint_law().clone())
+            .expect("law");
+        frame
+            .evaluate_effect(
+                &program,
+                &input(),
+                &[TypedNodeRead {
+                    node: NodeKey {
+                        warp_id: ROOT_WARP,
+                        local_id: SOURCE,
+                    },
+                    absent_node_type: NODE_TYPE,
+                }],
+            )
+            .expect("the link evaluates");
+        frame.into_effect_evaluation(1 << 20).expect("completed")
+    };
+    let derived = host
+        .derive_echo_operation_effects(&admitted, completed)
+        .expect("the link derives");
+    (
+        admitted
+            .invocation()
+            .identity()
+            .expect("identity")
+            .as_hash(),
+        derived.patch().digest(),
+    )
+}
+
+fn root_store(host: &TrustedRuntimeHost, head: WriterHeadKey) -> GraphStore {
+    host.runtime()
+        .worldlines()
+        .get(&head.worldline_id)
+        .expect("worldline")
+        .state()
+        .store(&ROOT_WARP)
+        .expect("root store")
+        .clone()
+}
+
+fn effect_outcome(
+    host: &TrustedRuntimeHost,
+    submission: &Hash,
+) -> Box<crate::EchoOperationEffectResultV1> {
+    match host.echo_operation_action_outcome_v1(submission) {
+        Some(EchoOperationActionOutcomeV1::Effect(result)) => result.clone(),
+        other => panic!("an effect outcome, got {other:?}"),
+    }
+}
+
+/// The headline acceptance test: one effect Action, admitted and installed
+/// on a host without a WAL, commits in one real Tick. Its outcome is
+/// `Committed` with the derived patch's digest, its receipt entry is
+/// `Applied`, the graph holds the link, and its `EOACT004` record
+/// round-trips with the profile's tariff.
+#[test]
+fn an_admitted_effect_commits_in_one_tick() {
+    let (mut host, head, installed) = host();
+    let bytes = invocation(&host, head, &installed);
+    let (invocation_id, patch_digest) = oracle(&host, head, &installed, &bytes);
+    let before = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let submission = submit(&mut host, head, bytes);
+    host.tick_once().expect("the Tick runs");
+
+    assert_eq!(
+        host.echo_operation_action_admission_obstruction_v1(&submission),
+        None
+    );
+    let result = effect_outcome(&host, &submission);
+    assert_eq!(result.invocation_id(), invocation_id);
+    let EchoOperationEffectArmV1::Committed {
+        patch_digest: committed,
+        ..
+    } = *result.arm()
+    else {
+        panic!("the effect commits: {result:?}");
+    };
+    assert_eq!(committed, patch_digest, "the derived patch committed");
+    assert_eq!(result.charge().tariff(), TARIFF, "the profile's tariff");
+    let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) = result.coordinate() else {
+        panic!("a Commit coordinate: {result:?}");
+    };
+    let after = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    assert_eq!(coordinate.commit_id(), after.commit_id());
+    assert_eq!(
+        after.worldline_tick().as_u64(),
+        before.worldline_tick().as_u64() + 1
+    );
+
+    let receipt = crate::ProvenanceStore::entry(
+        host.provenance(),
+        head.worldline_id,
+        crate::WorldlineTick::ZERO,
+    )
+    .expect("the Tick is retained")
+    .tick_receipt
+    .expect("a scheduler Tick retains its receipt");
+    let entry = receipt.entries()[coordinate.member_index() as usize];
+    assert_eq!(entry.disposition, crate::TickReceiptDisposition::Applied);
+
+    // The program's law: `FROM`'s `E` slot now links to what it read.
+    let store = root_store(&host, head);
+    assert!(
+        store
+            .edges_from(&FROM)
+            .any(|edge| edge.id == new_edge() && edge.to == TARGET && edge.ty == EDGE_TYPE),
+        "the graph holds the link edge"
+    );
+
+    let ingress = host
+        .runtime()
+        .witnessed_submission(&submission)
+        .expect("witnessed")
+        .ingress_id;
+    let outcome = EchoOperationActionOutcomeV1::Effect(result);
+    let retained =
+        retain_action_outcome_v1(submission, ingress, &outcome, None).expect("the outcome writes");
+    assert_eq!(&retained[..8], b"EOACT004");
+    assert_eq!(retained[72], 11, "tag 11");
+    let (recovered_submission, recovered_ingress, recovered, _) =
+        recover_action_outcome_v1(&retained).expect("the outcome reads");
+    assert_eq!(
+        (recovered_submission, recovered_ingress),
+        (submission, ingress)
+    );
+    assert_eq!(recovered, outcome);
+}
+
+/// C021 rule 7 on the host: with the C021 rule 8 fault injected, the lone
+/// effect's derivation reports `FootprintMismatch`; it is refused
+/// terminally as `Violated` under an Attempt coordinate, no patch settles
+/// and the parent does not advance.
+#[test]
+fn a_faulted_effect_is_violated_and_nothing_commits() {
+    let (mut host, head, installed) = host();
+    let bytes = invocation(&host, head, &installed);
+    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+    let before = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    inject_footprint_mismatch_for_test(invocation_id);
+    let submission = submit(&mut host, head, bytes);
+    host.tick_once().expect("the Tick runs");
+
+    let result = effect_outcome(&host, &submission);
+    assert!(
+        matches!(
+            result.arm(),
+            EchoOperationEffectArmV1::Violated(refusal)
+                if refusal.kind() == crate::EchoOperationEffectDerivationKindV1::FootprintMismatch
+        ),
+        "the violator is refused terminally: {result:?}"
+    );
+    assert!(
+        matches!(
+            result.coordinate(),
+            Some(EchoOperationActionCoordinateV1::Attempt(_))
+        ),
+        "an abort record's coordinate"
+    );
+    let after = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    assert_eq!(after, before, "the parent does not advance");
+    assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
+}
+
+/// #1258 review, finding 2: an effect admitted under its package, whose
+/// package leaves before the Tick, is refused alone as `PackageChanged`;
+/// the Tick does not fail.
+#[test]
+fn an_effect_whose_package_left_after_admission_is_package_changed() {
+    let (mut host, head, installed) = host();
+    let bytes = invocation(&host, head, &installed);
+    let submission = submit(&mut host, head, bytes);
+    let admitted = host
+        .admit_pending_echo_operation_actions_v1(&mut TicketedIngressStagingRollback::default())
+        .expect("admission runs");
+    assert!(
+        admitted.contains_key(&submission),
+        "admitted before the Tick"
+    );
+    assert!(host
+        .engine
+        .remove_echo_operation_package_for_test(installed.package_id())
+        .is_some());
+    host.tick_once()
+        .expect("a changed package is no runtime error");
+    let result = effect_outcome(&host, &submission);
+    assert_eq!(result.arm(), &EchoOperationEffectArmV1::PackageChanged);
+    assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
+}
+
+/// Until recovery can replay an effect (flyingrobots/echo#1227), a host
+/// with a runtime WAL refuses an admitted effect Action as
+/// `ExecutionUnavailable`: it never reaches a Tick, so nothing is
+/// evaluated, recorded or committed.
+#[test]
+fn a_host_with_a_wal_refuses_an_effect_action() {
+    let (mut host, head, installed) = host_with(true);
+    let bytes = invocation(&host, head, &installed);
+    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+    // Were it evaluated, the fault would make it a violator with an
+    // outcome; refusal at admission leaves none.
+    inject_footprint_mismatch_for_test(invocation_id);
+    let before = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
+    let submission = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("durably submitted")
+        .submission_id;
+    host.tick_once().expect("the Tick runs");
+    assert_eq!(
+        host.echo_operation_action_admission_obstruction_v1(&submission),
+        Some(EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable)
+    );
+    assert!(host.echo_operation_action_outcome_v1(&submission).is_none());
+    assert_eq!(
+        host.runtime_wal()
+            .expect("the WAL")
+            .recover_read_only()
+            .expect("recovers")
+            .action_attempt_count_for_test(),
+        0,
+        "no attempt is recorded"
+    );
+    let after = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    assert_eq!(after, before, "nothing commits");
+}
+
+/// #1258 review, P1: two effects of one input on one parent hold the same
+/// keys. The first in ingress order commits; the second is deferred (D3) and
+/// stays pending. At the next Tick it names a parent that is no longer the
+/// frontier, so it is refused `RefusedStale` before it reserves or is
+/// evaluated, never rebased onto the new parent (exact basis, O4).
+#[test]
+fn a_deferred_effect_on_an_old_parent_is_refused_stale() {
+    let (mut host, head, installed) = host();
+    let first = invocation_with_steps(&host, head, &installed, 16_384);
+    let second = invocation_with_steps(&host, head, &installed, 16_383);
+    let named = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let submissions = [
+        submit(&mut host, head, first),
+        submit(&mut host, head, second),
+    ];
+    host.tick_once().expect("the first Tick runs");
+    let decided = submissions
+        .iter()
+        .filter(|submission| host.echo_operation_action_outcome_v1(submission).is_some())
+        .collect::<Vec<_>>();
+    let [committed] = decided[..] else {
+        panic!("exactly one effect is decided in the first Tick: {decided:?}");
+    };
+    assert!(matches!(
+        effect_outcome(&host, committed).arm(),
+        EchoOperationEffectArmV1::Committed { .. }
+    ));
+    let deferred = submissions
+        .iter()
+        .find(|submission| *submission != committed)
+        .expect("the deferred effect");
+    let advanced = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    host.tick_once().expect("the second Tick runs");
+    let result = effect_outcome(&host, deferred);
+    assert_eq!(
+        result.arm(),
+        &EchoOperationEffectArmV1::RefusedStale {
+            evaluation_basis_id: named.identity().as_hash(),
+        },
+        "the deferred effect is refused stale"
+    );
+    assert_eq!(result.charge().units(), 0, "it is never evaluated");
+    let after = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    assert_eq!(
+        after.state_root(),
+        advanced.state_root(),
+        "the stale effect writes nothing"
+    );
+}
+
+/// #1258 review: a host allocation failure during a selected effect's
+/// evaluation is an infrastructure fault, not a terminal effect outcome.
+/// The Tick fails as an infrastructure fault: the pass restores its head,
+/// records a scheduler fault, decides nothing, and the submission stays
+/// pending, as for any other host fault of a pass.
+#[test]
+fn a_host_allocation_failure_leaves_the_effect_undecided() {
+    let (mut host, head, installed) = host();
+    let bytes = invocation(&host, head, &installed);
+    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+    let before = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let submission = submit(&mut host, head, bytes);
+    inject_host_allocation_failure_for_test(invocation_id, true);
+    let failed = host.tick_once();
+    inject_host_allocation_failure_for_test(invocation_id, false);
+    assert!(
+        matches!(
+            &failed,
+            Err(TrustedRuntimeHostError::Runtime(error))
+                if matches!(
+                    error.as_ref(),
+                    RuntimeError::EchoOperationCommit(
+                        crate::EchoOperationCommitErrorV1::EffectHostAllocationFailed {
+                            invocation_id: faulted,
+                        }
+                    ) if *faulted == invocation_id
+                )
+        ),
+        "a host fault fails the Tick: {:?}",
+        failed.map(|_| ())
+    );
+    assert!(matches!(
+        host.runtime().observe_intent_outcome(&submission),
+        crate::IntentOutcomeObservation::Pending { .. }
+    ));
+    assert!(
+        host.echo_operation_action_outcome_v1(&submission).is_none(),
+        "no Action decision is retained"
+    );
+    let after = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    assert_eq!(after, before, "nothing commits");
+    assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
+}

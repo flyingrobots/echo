@@ -107,19 +107,40 @@ pub fn content_node_id(
     atom_bytes: &[u8],
     outgoing: &[OutgoingEdge],
 ) -> Result<Id, ContentAddressError> {
+    content_node_id_of(warp, node_type, atom_type, atom_bytes, outgoing, |edge| {
+        (edge.edge_type, edge.to)
+    })
+    .map_err(|edge| ContentAddressError::DuplicateOutgoingEdge {
+        edge_type: edge.edge_type,
+        to: edge.to,
+    })
+}
+
+/// [`content_node_id`] over any edge representation whose order is the
+/// ascending byte order of its `(edge type id, target node id)` parts, so a
+/// caller's typed edges are hashed without a raw copy.
+///
+/// # Errors
+///
+/// The first repeated edge, when two edges share an (edge type, target).
+pub fn content_node_id_of<E: Copy + Ord>(
+    warp: Id,
+    node_type: Id,
+    atom_type: Id,
+    atom_bytes: &[u8],
+    outgoing: &[E],
+    parts: impl Fn(&E) -> (Id, Id),
+) -> Result<Id, E> {
     // A strictly ascending input is already canonical and duplicate-free, so
     // it is hashed in place; only an unordered input is copied and sorted.
     let sorted;
-    let edges: &[OutgoingEdge] = if outgoing.windows(2).all(|pair| pair[0] < pair[1]) {
+    let edges: &[E] = if outgoing.windows(2).all(|pair| pair[0] < pair[1]) {
         outgoing
     } else {
         let mut copy = outgoing.to_vec();
         copy.sort_unstable();
         if let Some(pair) = copy.windows(2).find(|pair| pair[0] == pair[1]) {
-            return Err(ContentAddressError::DuplicateOutgoingEdge {
-                edge_type: pair[0].edge_type,
-                to: pair[0].to,
-            });
+            return Err(pair[0]);
         }
         sorted = copy;
         &sorted
@@ -131,8 +152,9 @@ pub fn content_node_id(
     hash.update(&attachment_digest(atom_type, atom_bytes));
     hash.update(&(edges.len() as u64).to_le_bytes());
     for edge in edges {
-        hash.update(&edge.edge_type);
-        hash.update(&edge.to);
+        let (edge_type, to) = parts(edge);
+        hash.update(&edge_type);
+        hash.update(&to);
     }
     Ok(hash.finalize().into())
 }

@@ -284,7 +284,7 @@ const LOOPS: [(&str, &str, (u64, u64)); 6] = [
     (
         "loop-bytes",
         include_str!("../../fixtures/edict-effect-v2-admission/payload-loop-bytes-executable-operation-package.hex"),
-        (1_134, 3_608),
+        (1_086, 3_608),
     ),
     (
         "loop-mixed",

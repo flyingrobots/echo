@@ -183,6 +183,27 @@ fn retained_receipt_parts_reject_every_noncanonical_blocker_shape() {
             blocker: 1,
         })
     );
+    // A refused effect's reservation blocks (ruling C021 rules 2 and 4): an
+    // obstruction is a valid blocker. The check is structural; the receipt
+    // names no kinds (#1258, ruling R12).
+    let entries = vec![
+        TickReceiptEntry {
+            rule_id: rule_id("retained-refused-effect-0"),
+            scope_hash: [1; 32],
+            scope,
+            disposition: TickReceiptDisposition::Rejected(
+                TickReceiptRejection::ExecutableOperationObstruction,
+            ),
+        },
+        TickReceiptEntry {
+            rule_id: rule_id("retained-rejected-1"),
+            scope_hash: [2; 32],
+            scope,
+            disposition: TickReceiptDisposition::Rejected(TickReceiptRejection::FootprintConflict),
+        },
+    ];
+    TickReceipt::try_from_retained_parts(tx, entries, vec![vec![], vec![0]])
+        .expect("a refused holder is a retained blocker");
 }
 
 /// Finds three synthetic rule ids (A, B, C) such that when applied to

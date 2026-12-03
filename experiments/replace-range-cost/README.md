@@ -58,9 +58,11 @@ with the same two new equal-content rows). With the repeat check simply
 removed, Echo refuses those two rows (DuplicateEffectTarget and
 ContentIdentityConflict). The largest runtime charge falls to 9,861,535
 steps and 16,488,595 bytes (`middle-ascii-insert`: 11,812,643 to 4,630,459
-steps). Derivation in this harness ends in `SchemaViolation` for every
-completed case, before and after; that is the harness's setup, not the
-package.
+steps). Derivation ended in `SchemaViolation` for every completed case. The cause was
+the package's lawpack, not this harness: it did not declare or read the
+Buffer's `acceptedHostBasis` edge or the anchor's `Import` (jedit#427). At jedit
+`55d56d0` all 11 committed cases derive a patch, and their effect counts equal
+the fixture model's. The static bound is unchanged.
 
 ## Results (2026-12-02)
 

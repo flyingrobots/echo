@@ -578,14 +578,20 @@ pub(super) fn join(left: RuntimeType, right: RuntimeType) -> Result<RuntimeType,
         (RuntimeType::List { item: a, max: n }, RuntimeType::List { item: b, max: m }) => {
             Ok(RuntimeType::List {
                 item: match (a, b) {
-                    (Some(a), Some(b)) => Some(std::sync::Arc::new(join(std::sync::Arc::unwrap_or_clone(a), std::sync::Arc::unwrap_or_clone(b))?)),
+                    (Some(a), Some(b)) => Some(std::sync::Arc::new(join(
+                        std::sync::Arc::unwrap_or_clone(a),
+                        std::sync::Arc::unwrap_or_clone(b),
+                    )?)),
                     (a, b) => a.or(b),
                 },
                 max: n.max(m),
             })
         }
         (RuntimeType::Option(left), RuntimeType::Option(right)) => {
-            Ok(RuntimeType::Option(std::sync::Arc::new(join(std::sync::Arc::unwrap_or_clone(left), std::sync::Arc::unwrap_or_clone(right))?)))
+            Ok(RuntimeType::Option(std::sync::Arc::new(join(
+                std::sync::Arc::unwrap_or_clone(left),
+                std::sync::Arc::unwrap_or_clone(right),
+            )?)))
         }
         (RuntimeType::Record(left), RuntimeType::Record(right)) if left.len() == right.len() => {
             let mut fields = Vec::new();

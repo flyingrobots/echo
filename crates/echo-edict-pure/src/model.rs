@@ -9,6 +9,15 @@ use super::EvaluationLimits;
 
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_PROGRAM_NODES: usize = 65_536;
+/// The typing judgment's node budget when a package's typing certificate is
+/// recorded (by the lowerer) or checked (by Echo at installation): one unit
+/// per node judged, per type-text byte parsed and per type node copied. A
+/// host safety limit, not a tariff: no charge derives from it, and
+/// exhausting it refuses the package. Twice the largest measured need (the
+/// whole revised ReplaceRange, helpers and effect body, needs 645,516),
+/// rounded up to a power of two. Recording and checking share it, so a
+/// certificate the lowerer records is never refused for budget alone.
+pub const CERTIFIED_WORK: usize = 2_097_152;
 pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]

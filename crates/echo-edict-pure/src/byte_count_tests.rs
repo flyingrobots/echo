@@ -6,6 +6,7 @@ use super::{
     functions::{check_roots, decode},
     model::MAX_PROGRAM_NODES,
     syntax::Parser,
+    values::field,
     EvaluationError as Error, EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -511,18 +512,34 @@ fn module(helper: Value, types: Value) -> (Value, Value) {
 /// recording spent, and the parser nodes plus certificate work the check
 /// spent.
 fn record_then_check(helper: Value, types: Value) -> (usize, u64) {
+    let (core, exports) = module(helper, types);
+    let (recorded, checked) = record_and_check(&core, &exports, "count.example@1", |_| {});
+    (recorded, checked.expect("the certificate checks"))
+}
+
+/// Records the module's helper certificate (its bodies and its declared
+/// names), lets `tamper` change the encoded-to-be certificate, then checks
+/// it in check mode as installation does: the names one level each, the
+/// bodies against their records. Returns the parser nodes recording spent,
+/// and the check's verdict: the parser nodes plus certificate work it spent.
+pub(super) fn record_and_check(
+    core: &Value,
+    exports: &Value,
+    coordinate: &str,
+    tamper: impl FnOnce(&mut Value),
+) -> (usize, Result<u64, Error>) {
     use crate::certificate::Recorder;
     use std::cell::RefCell;
-    let (core, exports) = module(helper, types.clone());
+    let types = field(core, "types").expect("types").clone();
     let recording = |certified| Parser {
         types: &types,
-        coordinate: "count.example@1",
+        coordinate,
         remaining: usize::MAX,
         certified,
     };
     let mut parser = recording(None);
     let recorder = RefCell::new(Recorder::default());
-    super::functions::decode_pure_recorded(&core, &exports, &mut parser, Some(&recorder))
+    super::functions::decode_pure_recorded(core, exports, &mut parser, Some(&recorder))
         .expect("accepted");
     let mut recorder = recorder.into_inner();
     let names = super::values::map(&types)
@@ -537,30 +554,79 @@ fn record_then_check(helper: Value, types: Value) -> (usize, u64) {
         })
         .collect();
     let recorded = usize::MAX - parser.remaining;
+    let mut certificate = recorder.finish(names, Vec::new());
+    tamper(&mut certificate);
     let certificate =
-        echo_edict_canonical::encode_canonical_cbor_v1(&recorder.finish(names, Vec::new()))
-            .expect("canonical");
+        echo_edict_canonical::encode_canonical_cbor_v1(&certificate).expect("canonical");
 
-    let checker = Recorder::checking(&certificate).expect("well formed");
-    let certified = std::sync::Arc::new(
-        checker
-            .certified_names()
-            .into_iter()
-            .map(|(name, ty)| (name.to_owned(), ty.clone()))
-            .collect::<BTreeMap<_, _>>(),
+    let checked = (|| {
+        let checker = Recorder::checking(&certificate)?;
+        let certified = std::sync::Arc::new(
+            checker
+                .certified_names()
+                .into_iter()
+                .map(|(name, ty)| (name.to_owned(), ty.clone()))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        let mut parser = recording(Some(std::sync::Arc::clone(&certified)));
+        for (name, ty) in certified.iter() {
+            if &parser.definition(name, 0)? != ty {
+                return Err(Error::InvalidArtifact);
+            }
+        }
+        let checker = RefCell::new(checker);
+        super::functions::decode_pure_recorded(core, exports, &mut parser, Some(&checker))?;
+        let work = checker.into_inner().finish_check()?;
+        Ok((usize::MAX - parser.remaining) as u64 + work)
+    })();
+    (recorded, checked)
+}
+
+/// The certificate's only body, as a mutable `[label, nodes, rounds,
+/// ceilings]`.
+fn only_body(certificate: &mut Value) -> &mut Vec<Value> {
+    let Value::Map(fields) = certificate else {
+        panic!("map")
+    };
+    let Some((_, Value::Array(bodies))) = fields.iter_mut().find(|(k, _)| k == &text("bodies"))
+    else {
+        panic!("bodies")
+    };
+    let [Value::Array(body)] = bodies.as_mut_slice() else {
+        panic!("one body")
+    };
+    body
+}
+
+/// A `let` cap one lower than its value's shape proves is refused (#1241):
+/// the cap has one reading, so the check cannot accept a lowered ceiling.
+#[test]
+fn a_lowered_let_cap_is_refused() {
+    let types = Value::Map(vec![]);
+    let breaks = local("local.0", "U64");
+    let helper = function(
+        vec![(
+            breaks.clone(),
+            count(reference(&local("arg.0", "Bytes<max=32>"))),
+        )],
+        add(reference(&breaks), integer(7)),
     );
-    let mut parser = recording(Some(std::sync::Arc::clone(&certified)));
-    for (name, ty) in certified.iter() {
-        assert_eq!(&parser.definition(name, 0).expect("declared"), ty);
+    let (core, exports) = module(helper, types);
+    let (_, untampered) = record_and_check(&core, &exports, "count.example@1", |_| {});
+    assert!(untampered.is_ok(), "{untampered:?}");
+    for cap in [31, 33] {
+        let (_, checked) = record_and_check(&core, &exports, "count.example@1", |certificate| {
+            let Value::Array(lets) = &mut only_body(certificate)[3] else {
+                panic!("lets")
+            };
+            let Value::Array(entry) = &mut lets[0] else {
+                panic!("let")
+            };
+            assert_eq!(entry[1], Value::Integer(32));
+            entry[1] = Value::Integer(cap);
+        });
+        assert!(checked.is_err(), "a let cap of {cap} was accepted");
     }
-    let checker = RefCell::new(checker);
-    super::functions::decode_pure_recorded(&core, &exports, &mut parser, Some(&checker))
-        .expect("checked");
-    let work = checker
-        .into_inner()
-        .finish_check()
-        .expect("the certificate checks");
-    (recorded, (usize::MAX - parser.remaining) as u64 + work)
 }
 
 /// `n` lets, each one more than the last, from a count: a program whose

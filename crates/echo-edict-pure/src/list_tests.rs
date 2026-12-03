@@ -223,8 +223,14 @@ fn bounded_lists_record_joins_preserve_field_names_and_nominals() -> Result<(), 
     );
     assert_eq!(
         join(
-            row("payload", Ty::Nominal("A".into(), std::sync::Arc::new(bytes(3)))),
-            row("payload", Ty::Nominal("B".into(), std::sync::Arc::new(bytes(3))))
+            row(
+                "payload",
+                Ty::Nominal("A".into(), std::sync::Arc::new(bytes(3)))
+            ),
+            row(
+                "payload",
+                Ty::Nominal("B".into(), std::sync::Arc::new(bytes(3)))
+            )
         ),
         Err(Error::UnsupportedProgram)
     );

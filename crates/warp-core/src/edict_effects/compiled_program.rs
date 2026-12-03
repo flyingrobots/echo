@@ -177,7 +177,7 @@ impl CompiledProgram {
     /// under the lowerer's work limit, as canonical CBOR.
     pub(super) fn certify(&self) -> Result<Vec<u8>, Error> {
         /// The recording pass's node budget (the lowerer's host limit).
-        const WORK: usize = 2_097_152;
+        const WORK: usize = crate::edict_pure::model::CERTIFIED_WORK;
         let intent = field(field(&self.module, "intents")?, &self.intent)?;
         let target = field(field(&self.target, "intents")?, &self.intent)?;
         let signatures = super::lowering_relation::validate(

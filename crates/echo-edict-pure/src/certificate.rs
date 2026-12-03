@@ -866,16 +866,15 @@ impl Recorder {
                     .nodes
                     .into_iter()
                     .map(|node| {
-                        let proofs = node
-                            .proofs
-                            .into_iter()
-                            .map(witness_value)
-                            .collect();
+                        let proofs = node.proofs.into_iter().map(witness_value).collect();
                         Value::Array(vec![
                             node.ty.map_or(Value::Null, int),
                             Value::Array(proofs),
                             node.ceiling.map_or(Value::Null, |(cap, witness)| {
-                                Value::Array(vec![int(cap), witness.map_or(Value::Null, witness_value)])
+                                Value::Array(vec![
+                                    int(cap),
+                                    witness.map_or(Value::Null, witness_value),
+                                ])
                             }),
                         ])
                     })
@@ -980,9 +979,10 @@ fn decode_type(entry: &Value, lower: &[RuntimeType]) -> Result<RuntimeType, Erro
                 .collect::<Result<Vec<_>, _>>()?
                 .into(),
         ),
-        ("nominal", [name, inner]) => {
-            RuntimeType::Nominal(text_of(name)?.to_owned(), std::sync::Arc::new(child(inner)?))
-        }
+        ("nominal", [name, inner]) => RuntimeType::Nominal(
+            text_of(name)?.to_owned(),
+            std::sync::Arc::new(child(inner)?),
+        ),
         ("variant", [identity, cases]) => RuntimeType::Variant {
             identity: text_of(identity)?.to_owned(),
             cases: array(cases)?

@@ -768,28 +768,35 @@ mod charge_tests {
         use echo_edict_canonical::CanonicalValueV1 as V;
         use std::collections::BTreeMap;
         let text = |value: &str| V::Text(value.into());
-        let ty = T::Record(vec![
-            (
-                "items".into(),
-                T::List {
-                    item: Some(std::sync::Arc::new(T::Bytes { min: 0, max: 64 })),
-                    max: 4,
-                },
-            ),
-            ("count".into(), T::Unsigned(255)),
-            ("flag".into(), T::Bool),
-            ("maybe".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
-            (
-                "choice".into(),
-                T::Variant {
-                    identity: "pkg@1.Choice".into(),
-                    cases: BTreeMap::from([
-                        ("some".into(), Some(T::Bytes { min: 0, max: 8 })),
-                        ("none".into(), None),
-                    ]).into(),
-                },
-            ),
-        ].into());
+        let ty = T::Record(
+            vec![
+                (
+                    "items".into(),
+                    T::List {
+                        item: Some(std::sync::Arc::new(T::Bytes { min: 0, max: 64 })),
+                        max: 4,
+                    },
+                ),
+                ("count".into(), T::Unsigned(255)),
+                ("flag".into(), T::Bool),
+                (
+                    "maybe".into(),
+                    T::Option(std::sync::Arc::new(T::Unsigned(9))),
+                ),
+                (
+                    "choice".into(),
+                    T::Variant {
+                        identity: "pkg@1.Choice".into(),
+                        cases: BTreeMap::from([
+                            ("some".into(), Some(T::Bytes { min: 0, max: 8 })),
+                            ("none".into(), None),
+                        ])
+                        .into(),
+                    },
+                ),
+            ]
+            .into(),
+        );
         let value = V::Map(vec![
             (text("flag"), V::Bool(true)),
             (text("count"), V::Integer(7)),
@@ -871,23 +878,27 @@ mod charge_tests {
         let bytes = T::Bytes { min: 0, max: 64 };
         let choice = T::Variant {
             identity: "pkg@1.Choice".into(),
-            cases: BTreeMap::from([("some".into(), Some(bytes.clone())), ("none".into(), None)]).into(),
+            cases: BTreeMap::from([("some".into(), Some(bytes.clone())), ("none".into(), None)])
+                .into(),
         };
-        T::Record(vec![
-            ("a".into(), bytes.clone()),
-            (
-                "bb".into(),
-                T::List {
-                    item: Some(std::sync::Arc::new(bytes)),
-                    max: 2,
-                },
-            ),
-            ("c".into(), choice.clone()),
-            ("d".into(), choice),
-            ("e".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
-            ("f".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
-            ("g".into(), T::Bool),
-        ].into())
+        T::Record(
+            vec![
+                ("a".into(), bytes.clone()),
+                (
+                    "bb".into(),
+                    T::List {
+                        item: Some(std::sync::Arc::new(bytes)),
+                        max: 2,
+                    },
+                ),
+                ("c".into(), choice.clone()),
+                ("d".into(), choice),
+                ("e".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
+                ("f".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
+                ("g".into(), T::Bool),
+            ]
+            .into(),
+        )
     }
 
     /// A guide that shares one payload four times is validated in place
@@ -1013,12 +1024,16 @@ mod charge_tests {
             cases: BTreeMap::from([
                 ("some".into(), Some(opt(word.clone()))),
                 ("none".into(), None),
-            ]).into(),
+            ])
+            .into(),
         };
-        let record = T::Record(vec![
-            ("a".into(), opt(bytes.clone())),
-            ("b".into(), list(opt(word.clone()), 2)),
-        ].into());
+        let record = T::Record(
+            vec![
+                ("a".into(), opt(bytes.clone())),
+                ("b".into(), list(opt(word.clone()), 2)),
+            ]
+            .into(),
+        );
         let variant = |case: &str, payload: Option<V>| {
             let mut entries = vec![
                 (text("type"), text("pkg@1.Choice")),

@@ -80,10 +80,13 @@ impl IdentityIntrinsic {
                 id_type(),
                 atom_type(),
                 RuntimeType::List {
-                    item: Some(std::sync::Arc::new(RuntimeType::Record(vec![
-                        ("to".to_owned(), id_type()),
-                        ("edgeType".to_owned(), id_type()),
-                    ].into()))),
+                    item: Some(std::sync::Arc::new(RuntimeType::Record(
+                        vec![
+                            ("to".to_owned(), id_type()),
+                            ("edgeType".to_owned(), id_type()),
+                        ]
+                        .into(),
+                    ))),
                     max: MAX_OUTGOING_EDGES,
                 },
             ],
@@ -119,7 +122,9 @@ pub(super) fn fits(ceiling: &RuntimeType, actual: &RuntimeType) -> bool {
 fn structural(ty: &RuntimeType) -> RuntimeType {
     match ty.representation() {
         RuntimeType::List { item, max } => RuntimeType::List {
-            item: item.as_deref().map(|item| std::sync::Arc::new(structural(item))),
+            item: item
+                .as_deref()
+                .map(|item| std::sync::Arc::new(structural(item))),
             max: *max,
         },
         RuntimeType::Record(fields) => RuntimeType::Record(

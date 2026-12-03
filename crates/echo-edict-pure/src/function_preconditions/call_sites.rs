@@ -4,8 +4,8 @@
 //! position, and the re-proof of every call to a precondition-bearing
 //! function from them. See the parent module for the rules.
 use super::{field, has_exactly, items, text, Contract, Judged, Refusal, MAX_NESTING, MAX_WORK};
-use echo_edict_canonical::CanonicalValueV1 as Value;
 use crate::certificate::Leaf;
+use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::BTreeMap;
 
 /// A fact that dominates a Core position: a predicate known to hold, or one
@@ -104,7 +104,11 @@ fn walk_calls(
             0,
         )?;
     }
-    if walk.cited.as_mut().is_some_and(|cited| cited.next().is_some()) {
+    if walk
+        .cited
+        .as_mut()
+        .is_some_and(|cited| cited.next().is_some())
+    {
         return Err(Refusal::Unproven);
     }
     Ok(walk.calls)
@@ -348,7 +352,11 @@ impl<'v> Walk<'_, 'v> {
                     return Err(Refusal::Malformed);
                 };
                 let (left, right) = (obligation.inside(left), obligation.inside(right));
-                let (big, small) = if op == "<=" { (right, left) } else { (left, right) };
+                let (big, small) = if op == "<=" {
+                    (right, left)
+                } else {
+                    (left, right)
+                };
                 if self.cited.is_some() {
                     let leaf = self.current.next().ok_or(Refusal::Unproven)?;
                     return self.ordered_cited(big, small, facts, leaf);

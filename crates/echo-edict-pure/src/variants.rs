@@ -50,7 +50,10 @@ impl Parser<'_> {
         } else {
             format!("{}.{key}", self.coordinate)
         };
-        let ty = RuntimeType::Variant { identity, cases: cases.into() };
+        let ty = RuntimeType::Variant {
+            identity,
+            cases: cases.into(),
+        };
         storage_bound(&ty).ok_or(Error::UnsupportedProgram)?;
         Ok(ty)
     }

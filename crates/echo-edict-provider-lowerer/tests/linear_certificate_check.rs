@@ -15,6 +15,8 @@ use echo_edict_canonical::{
 use echo_edict_pure::{instruction_relation, EvaluationError};
 use std::collections::BTreeMap;
 
+mod replace_range_request;
+
 fn get<'a>(value: &'a V, key: &str) -> &'a V {
     let V::Map(fields) = value else { panic!("map") };
     &fields
@@ -61,15 +63,47 @@ fn certify(hex: &str) -> Result<V, EvaluationError> {
 
 fn check(hex: &str, certificate: &V) -> Result<u64, EvaluationError> {
     let (module, target, exports, name) = program(hex);
+    let lowered = get(get(&target, "intents"), &name);
+    let signatures = signatures(get(get(&module, "intents"), &name), lowered, &exports);
     instruction_relation::check(
         &module,
         &name,
-        get(get(&target, "intents"), &name),
+        lowered,
         &exports,
-        &BTreeMap::new(),
+        &signatures,
         &encode(certificate).expect("canonical"),
     )
     .map(|checked| checked.work)
+}
+
+/// Each effect step's declared effect, by step id: the export whose
+/// coordinate ends in the Core effect's member name. A test stand-in for
+/// warp-core's lowering relation, which resolves the name exactly.
+fn signatures<'a>(intent: &'a V, lowered: &'a V, exports: &'a V) -> BTreeMap<&'a str, &'a V> {
+    let V::Array(effects) = get(exports, "effects") else {
+        panic!("effects")
+    };
+    let mut signatures = BTreeMap::new();
+    for (core, step) in
+        echo_edict_pure::control_order::instructions(intent, lowered).expect("pairs")
+    {
+        if get(core, "kind") != &V::Text("effect".into()) {
+            continue;
+        }
+        let (V::Text(id), V::Text(effect)) = (get(step, "id"), get(core, "effect")) else {
+            panic!("effect step")
+        };
+        let member = format!(".{}", effect.rsplit('.').next().expect("member"));
+        let declared: Vec<&V> = effects
+            .iter()
+            .filter(|declared| {
+                matches!(get(declared, "coordinate"), V::Text(c) if c.ends_with(&member))
+            })
+            .collect();
+        assert_eq!(declared.len(), 1, "{effect}");
+        signatures.insert(id.as_str(), declared[0]);
+    }
+    signatures
 }
 
 /// Every retained effect program fixture, by name.
@@ -241,6 +275,27 @@ fn in_part(certificate: &V, part: usize, change: &mut dyn FnMut(&V) -> Option<V>
     changed.then_some(tampered)
 }
 
+/// The revised ReplaceRange's package, as hex, and the typing certificate
+/// the lowerer embedded in it.
+fn replace_range() -> (String, V) {
+    let success =
+        echo_edict_provider_lowerer::lower(replace_range_request::revised_replace_range())
+            .expect("lowered");
+    let package = success.outputs[0].artifact.bytes.clone();
+    let package_value = decode(&package).expect("package");
+    let V::Bytes(program) = get(&package_value, "program") else {
+        panic!("program bytes")
+    };
+    let program = decode(program).expect("program");
+    let V::Bytes(certificate) = get(&program, "typing_certificate") else {
+        panic!("certificate bytes")
+    };
+    (
+        hex::encode(&package),
+        decode(certificate).expect("certificate"),
+    )
+}
+
 /// The ceiling, round and call-site records each have one reading, so any
 /// one changed entry is refused (#1241): a lower operand ceiling or `let`
 /// cap than its shape or cited fact proves, a cited ceiling witness that
@@ -250,10 +305,20 @@ fn in_part(certificate: &V, part: usize, change: &mut dyn FnMut(&V) -> Option<V>
 #[test]
 fn a_wrong_ceiling_round_or_call_site_leaf_is_refused() {
     let mut tried: BTreeMap<&str, usize> = BTreeMap::new();
-    for (name, hex) in corpus() {
-        let Ok(Ok(certificate)) = std::panic::catch_unwind(|| certify(&hex)) else {
-            continue;
-        };
+    let mut programs: Vec<(String, String, V)> = corpus()
+        .into_iter()
+        .filter_map(|(name, hex)| {
+            let certificate = std::panic::catch_unwind(|| certify(&hex)).ok()?.ok()?;
+            Some((name, hex, certificate))
+        })
+        .collect();
+    // The revised ReplaceRange records operand ceilings and rounds, which
+    // none of the retained corpus programs does.
+    let (hex, certificate) = replace_range();
+    let accepted = check(&hex, &certificate);
+    assert!(accepted.is_ok(), "the untampered certificate: {accepted:?}");
+    programs.push(("replace-range-revised".into(), hex, certificate));
+    for (name, hex, certificate) in programs {
         let lower = |value: &V| match value {
             V::Integer(cap) if *cap > 0 => Some(V::Integer(cap - 1)),
             _ => None,
@@ -327,36 +392,32 @@ fn a_wrong_ceiling_round_or_call_site_leaf_is_refused() {
             (
                 "round bound down",
                 in_part(&certificate, 2, &mut |value| match value {
-                    V::Array(round) if round.len() == 2 => Some(V::Array(vec![
-                        lower(&round[0])?,
-                        round[1].clone(),
-                    ])),
+                    V::Array(round) if round.len() == 2 => {
+                        Some(V::Array(vec![lower(&round[0])?, round[1].clone()]))
+                    }
                     _ => None,
                 }),
             ),
-            (
-                "call-site leaf",
-                {
-                    let mut tampered = certificate.clone();
-                    let V::Map(entries) = &mut tampered else {
-                        panic!("map")
-                    };
-                    let (_, calls) = entries
-                        .iter_mut()
-                        .find(|(k, _)| k == &V::Text("calls".into()))
-                        .expect("calls");
-                    tamper(calls, &mut |value| match value {
-                        V::Array(leaf) if leaf.len() == 2 && matches!(leaf[1], V::Array(_)) => {
-                            let V::Integer(fact) = leaf[0] else {
-                                return None;
-                            };
-                            Some(V::Array(vec![V::Integer(fact + 1), leaf[1].clone()]))
-                        }
-                        _ => None,
-                    })
-                    .then_some(tampered)
-                },
-            ),
+            ("call-site leaf", {
+                let mut tampered = certificate.clone();
+                let V::Map(entries) = &mut tampered else {
+                    panic!("map")
+                };
+                let (_, calls) = entries
+                    .iter_mut()
+                    .find(|(k, _)| k == &V::Text("calls".into()))
+                    .expect("calls");
+                tamper(calls, &mut |value| match value {
+                    V::Array(leaf) if leaf.len() == 2 && matches!(leaf[1], V::Array(_)) => {
+                        let V::Integer(fact) = leaf[0] else {
+                            return None;
+                        };
+                        Some(V::Array(vec![V::Integer(fact + 1), leaf[1].clone()]))
+                    }
+                    _ => None,
+                })
+                .then_some(tampered)
+            }),
         ];
         for (kind, tampered) in cases {
             let Some(tampered) = tampered else { continue };
@@ -368,7 +429,18 @@ fn a_wrong_ceiling_round_or_call_site_leaf_is_refused() {
         }
     }
     eprintln!("tampered kinds tried: {tried:?}");
-    for kind in ["operand ceiling", "let cap", "round bound up", "round bound down"] {
-        assert!(tried.get(kind).is_some_and(|n| *n > 0), "no program records a {kind}");
+    // Neither the corpus nor the revised ReplaceRange records a `let` cap or
+    // a call site; echo-edict-pure's `a_lowered_let_cap_is_refused` and
+    // `a_call_site_leaf_naming_another_fact_is_refused` cover those.
+    for kind in [
+        "operand ceiling",
+        "ceiling witness",
+        "round bound up",
+        "round bound down",
+    ] {
+        assert!(
+            tried.get(kind).is_some_and(|n| *n > 0),
+            "no program records a {kind}"
+        );
     }
 }

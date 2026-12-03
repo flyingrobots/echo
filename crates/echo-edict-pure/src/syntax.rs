@@ -130,7 +130,9 @@ impl Parser<'_> {
             .strip_prefix("Option<")
             .and_then(|s| s.strip_suffix('>'))
         {
-            return Ok(RuntimeType::Option(std::sync::Arc::new(self.ty(item, depth + 1)?)));
+            return Ok(RuntimeType::Option(std::sync::Arc::new(
+                self.ty(item, depth + 1)?,
+            )));
         }
         if let Some(spec) = name
             .strip_prefix("Record<")
@@ -177,7 +179,9 @@ impl Parser<'_> {
                 }
                 Ok(RuntimeType::Nominal(
                     contract.to_owned(),
-                    std::sync::Arc::new(self.ty(text_field(definition, "representation")?, depth + 1)?),
+                    std::sync::Arc::new(
+                        self.ty(text_field(definition, "representation")?, depth + 1)?,
+                    ),
                 ))
             }
             "Bytes" => {

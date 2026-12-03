@@ -5,7 +5,7 @@
 use crate::{
     certificate::{Mark, Recorder},
     functions,
-    model::{Expr, Helper, Predicate, RuntimeType, MAX_DEPTH, MAX_PROGRAM_NODES},
+    model::{Expr, Helper, Predicate, RuntimeType, CERTIFIED_WORK, MAX_DEPTH, MAX_PROGRAM_NODES},
     syntax::Parser,
     values::{array, exact_fields, field, map, number, require_text, text, text_field},
     EvaluationError as Error,
@@ -158,7 +158,8 @@ impl std::fmt::Debug for Checked {
 ///
 /// Returns what preparation needs ([`Checked`]): the check's work, one unit
 /// per certificate entry and comparison, and the judgment's node budget
-/// spent, charged as for [`validate`].
+/// spent. The judgment runs under [`CERTIFIED_WORK`], the budget the
+/// certificate was recorded under, not the runtime's [`MAX_PROGRAM_NODES`].
 ///
 /// # Errors
 /// [`Error::InvalidArtifact`] when the certificate is malformed or is not the
@@ -207,7 +208,7 @@ pub fn check<'a>(
         target,
         exports,
         signatures,
-        MAX_PROGRAM_NODES,
+        CERTIFIED_WORK,
         Some((Rc::clone(&recorder), intent_name)),
         Some(std::sync::Arc::clone(&certified)),
     )?;
@@ -232,7 +233,7 @@ pub fn check<'a>(
     let work = recorder.finish_check()?;
     Ok(Checked {
         work,
-        nodes: MAX_PROGRAM_NODES - scope.parser.remaining,
+        nodes: CERTIFIED_WORK - scope.parser.remaining,
         helpers: scope.helpers,
         schedule: scope.schedule,
         types: certified,
@@ -769,9 +770,8 @@ impl<'a> Scope<'a> {
             if cap < max {
                 self.caps.insert(text_field(binding, "id")?, cap);
                 if let (Some(recorder), Some(node)) = (&self.recorder, node) {
-                    let witness =
-                        functions::bound_witness(value, cap, &self.facts, &self.parser)?
-                            .map(crate::certificate::Witness::Fact);
+                    let witness = functions::bound_witness(value, cap, &self.facts, &self.parser)?
+                        .map(crate::certificate::Witness::Fact);
                     recorder.borrow_mut().carried(node, cap, witness);
                 }
             }

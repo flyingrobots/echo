@@ -495,6 +495,10 @@ fn carried_certificate(package: &[u8]) -> Option<Vec<u8>> {
     clippy::too_many_lines,
     reason = "The expected wire projection is kept in one place, field for field."
 )]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The package inputs plus the submitted typing certificate it carries."
+)]
 fn expected_package(
     request: &VerificationRequestV1,
     closure: &ClosureInputs<'_>,

@@ -14,6 +14,7 @@ use super::{
 use crate::edict_pure::{
     evaluate::{expression, validate, Meter, VALUE_CELL_BYTES},
     model::{Expr, Helper, RuntimeType},
+    shared_reads::{conforms, from_canonical, Evaluator, Locals, Shared},
     values::{array, bytes, exact_fields, field, number},
     EvaluationError as Error,
 };
@@ -248,6 +249,10 @@ pub(crate) struct Session<'a, A> {
     pub meter: &'a mut Meter,
     pub usage: &'a mut Usage,
     pub limits: &'a ReadLimits,
+    /// The shared-read schedule (`edict.core-cost/v2`) runs a closure's
+    /// selector on the shared evaluator; the copying schedule copies its
+    /// argument into the call.
+    pub shared: bool,
 }
 
 impl<A: NodeAtomAccess> Session<'_, A> {
@@ -444,6 +449,7 @@ impl Walk<'_> {
         at: &Position,
         helpers: &BTreeMap<String, Helper>,
         meter: &mut Meter,
+        shared: bool,
     ) -> Result<Result<(), Obstruction>, Error> {
         let (Some(current), Some(child_row)) =
             (self.pending.get(at.from), self.nodes.get(at.child))
@@ -452,6 +458,9 @@ impl Walk<'_> {
         };
         let parent_row = self.nodes.get(current.node).ok_or(Error::InvalidArtifact)?;
         let depth = current.depth.checked_add(1).ok_or(Error::InvalidArtifact)?;
+        if shared {
+            return self.offer_shared(at, depth, helpers, meter);
+        }
         let candidate = record([
             ("guide", meter.copy(&current.guide)?),
             ("depth", word(depth)),
@@ -478,6 +487,89 @@ impl Walk<'_> {
     }
 }
 
+impl Walk<'_> {
+    /// `offer` on the shared-read schedule. The candidate's parts are charged
+    /// exactly as the copying schedule's copies of them, then built once as
+    /// shared values and passed by reference. The decision is type-checked
+    /// in place, and its guide is copied out only after that copy is charged.
+    fn offer_shared(
+        &mut self,
+        at: &Position,
+        depth: u64,
+        helpers: &BTreeMap<String, Helper>,
+        meter: &mut Meter,
+    ) -> Result<Result<(), Obstruction>, Error> {
+        let (Some(current), Some(child_row)) =
+            (self.pending.get(at.from), self.nodes.get(at.child))
+        else {
+            return Err(Error::InvalidArtifact);
+        };
+        let parent_row = self.nodes.get(current.node).ok_or(Error::InvalidArtifact)?;
+        // The copying schedule's candidate charges, in its order.
+        meter.charge(&current.guide, 0)?;
+        let (depth_word, slot_word) = (word(depth), word(index(at.slot)?));
+        meter.charge(parent_row, 0)?;
+        meter.charge(child_row, 0)?;
+        let Expr::Call(name, _) = &self.decide else {
+            return Err(Error::InvalidArtifact);
+        };
+        let helper = helpers.get(name).ok_or(Error::InvalidArtifact)?;
+        let [parameter] = helper.params.as_slice() else {
+            return Err(Error::InvalidArtifact);
+        };
+        let RuntimeType::Record(types) = parameter.ty.representation() else {
+            return Err(Error::InvalidArtifact);
+        };
+        if types.len() != 5 {
+            return Err(Error::InvalidArtifact);
+        }
+        let mut fields = Vec::new();
+        for (name, ty) in types {
+            let value = match name.as_str() {
+                "guide" => &current.guide,
+                "depth" => &depth_word,
+                "slot" => &slot_word,
+                "parent" => parent_row,
+                "child" => child_row,
+                _ => return Err(Error::InvalidArtifact),
+            };
+            fields.push((name.as_str(), from_canonical(value, ty, 1)?));
+        }
+        let mut locals = Locals::from([("candidate", Shared::Record(fields.into()))]);
+        let decision = Evaluator { helpers, meter }.expression(&self.decide, &mut locals, 0)?;
+        conforms(&decision, &helper.ty, 0)?;
+        let Shared::Record(fields) = &decision else {
+            return Err(Error::InvalidArtifact);
+        };
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find_map(|(key, value)| (*key == name).then_some(value))
+                .ok_or(Error::InvalidArtifact)
+        };
+        let flag = |name: &str| match field(name)? {
+            Shared::Bool(value) => Ok(*value),
+            _ => Err(Error::InvalidArtifact),
+        };
+        if !flag("wellFormed")? {
+            return Ok(Err(Obstruction::ClosureStorageMalformed));
+        }
+        if !flag("sufficient")? {
+            return Ok(Err(Obstruction::ClosureSelectorInsufficient));
+        }
+        if !flag("expand")? {
+            return Ok(Ok(()));
+        }
+        if depth > self.max_depth {
+            return Ok(Err(Obstruction::ClosureDepthBoundExceeded));
+        }
+        let guide = field("guide")?;
+        guide.charge_canonical(meter, 0)?;
+        let guide = guide.to_value();
+        self.occupy(at.child, at.via, depth, guide, meter)
+    }
+}
+
 /// Reads the closure an authored selector asks for from one start node.
 ///
 /// Occurrences are expanded breadth-first in selection order. For each
@@ -489,6 +581,27 @@ impl Walk<'_> {
 pub(crate) fn closure<A: NodeAtomAccess>(
     shape: &ClosureShape,
     input: &Value,
+    session: &mut Session<'_, A>,
+) -> Result<Result<Value, Obstruction>, A::Error> {
+    let guide = Guide::Canonical(field(input, "guide")?);
+    closure_guided(shape, input, guide, session)
+}
+
+/// A closure read's guide: canonical on the copying schedule, or shared on
+/// the shared-read schedule, where it is validated in place and copied
+/// out only when the copying schedule would copy it, after that copy is
+/// charged.
+pub(crate) enum Guide<'g, 'p> {
+    Canonical(&'g Value),
+    Shared(&'g Shared<'p>),
+}
+
+/// As `closure`, with the guide supplied separately; `input["guide"]` is
+/// then a placeholder and is not read.
+pub(crate) fn closure_guided<A: NodeAtomAccess>(
+    shape: &ClosureShape,
+    input: &Value,
+    guide: Guide<'_, '_>,
     session: &mut Session<'_, A>,
 ) -> Result<Result<Value, Obstruction>, A::Error> {
     exact_fields(
@@ -520,8 +633,10 @@ pub(crate) fn closure<A: NodeAtomAccess>(
     if session.view.scan_ceiling() == 0 {
         return Err(ReadError::OutsideGraphAperture(first).into());
     }
-    let guide = field(input, "guide")?;
-    validate(guide, &shape.guide, session.meter, 0)?;
+    match guide {
+        Guide::Canonical(guide) => validate(guide, &shape.guide, session.meter, 0)?,
+        Guide::Shared(guide) => guide.validate(&shape.guide, session.meter, 0)?,
+    }
     let key = NodeKey {
         warp_id: warp,
         local_id: start,
@@ -551,7 +666,14 @@ pub(crate) fn closure<A: NodeAtomAccess>(
         Ok(root) => root,
         Err(obstruction) => return Ok(Err(obstruction)),
     };
-    let guide = session.meter.copy(guide)?;
+    let guide = match guide {
+        Guide::Canonical(guide) => session.meter.copy(guide)?,
+        // The same charge as copying the canonical guide, before the copy.
+        Guide::Shared(guide) => {
+            guide.charge_canonical(session.meter, 0)?;
+            guide.to_value()
+        }
+    };
     if let Err(obstruction) = walk.occupy(root, 0, 0, guide, session.meter)? {
         return Ok(Err(obstruction));
     }
@@ -600,7 +722,9 @@ pub(crate) fn closure<A: NodeAtomAccess>(
                     via,
                     child,
                 };
-                if let Err(obstruction) = walk.offer(&at, session.helpers, session.meter)? {
+                if let Err(obstruction) =
+                    walk.offer(&at, session.helpers, session.meter, session.shared)?
+                {
                     return Ok(Err(obstruction));
                 }
             }

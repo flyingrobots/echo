@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest as _, Sha256};
 
 const EXPECTED_PROVIDER_DIGEST: &str =
-    "sha256:47bcf3178b421aa07615f9eaccc475d98679d2691c06f25e842152487c402de2";
+    "sha256:1655714f0fb77cd4aca4c2ae465d7d44e1e7372972523702271c9392378d3925";
 const EXPECTED_MANIFEST_RAW_SHA256: &str =
-    "f79676a3779bec4cd26ec43ae2edf95089f9e45dd513dbe58d59bab9cad5682e";
+    "0d0cb2c7c955d5caa35e0bba4fe38199057bea43ce94f1733006274b5332ec8b";
 
 const PACKAGE_PATHS: [&str; 28] = [
     "components/lowerer.echo-dpo.component.wasm",
@@ -35,7 +35,7 @@ const PACKAGE_PATHS: [&str; 28] = [
     "generated/resources/resource.target-bundle-profile.cbor",
     "generated/resources/resource.target-cost-algebra.cbor",
     "generated/resources/resource.target-footprint-algebra.cbor",
-    "generated/resources/resource.target-intrinsics-2.cbor",
+    "generated/resources/resource.target-intrinsics-3.cbor",
     "generated/resources/resource.target-intrinsics.cbor",
     "generated/resources/resource.target-ir-2.cbor",
     "generated/resources/resource.target-ir.cbor",

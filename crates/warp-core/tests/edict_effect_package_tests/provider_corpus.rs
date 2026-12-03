@@ -511,6 +511,21 @@ fn run_metered(
     input: &[u8],
     frame: &Frame,
 ) -> (Result<Vec<u8>, EffectFrameError>, u64, u64) {
+    let (result, _, steps, bytes) = run_traced(package, input, frame);
+    (result, steps, bytes)
+}
+
+/// Runs as `run_metered` does and also returns the mutations it buffered.
+fn run_traced(
+    package: &V,
+    input: &[u8],
+    frame: &Frame,
+) -> (
+    Result<Vec<u8>, EffectFrameError>,
+    Vec<warp_core::edict_effects::EffectMutation>,
+    u64,
+    u64,
+) {
     use warp_core::edict_effects::TypedNodeRead;
     use warp_core::{
         AtomPayload, AttachmentValue, GraphStore, NodeId, NodeKey, NodeRecord, WarpId,
@@ -566,8 +581,17 @@ fn run_metered(
     let result = evaluation
         .evaluate_effect(program, input, reads)
         .map(<[u8]>::to_vec);
+    // The frame's buffer as it stands after every outcome: a refused run
+    // must expose no mutation, whatever it emitted before it was refused.
+    let mutations = evaluation.buffered_mutations().to_vec();
+    assert!(
+        result.is_ok() || mutations.is_empty(),
+        "a refused run exposes {} buffered mutations: {result:?}",
+        mutations.len()
+    );
     (
         result,
+        mutations,
         evaluation.consumed().steps(),
         evaluation.allocated_bytes(),
     )
@@ -575,6 +599,21 @@ fn run_metered(
 
 fn run_on(package: &V, input: &[u8], frame: &Frame) -> Result<Vec<u8>, EffectFrameError> {
     run_metered(package, input, frame).0
+}
+
+/// Soundness of the providers' published figure for one run: the run
+/// reached the program (it charged something), and its charge on each axis
+/// is at most the published minimum budget, so a package admitted at that
+/// minimum cannot exhaust on this input.
+fn assert_sound(name: &str, runtime: (u64, u64), published: (u64, u64)) {
+    assert!(
+        runtime.0 > 0,
+        "{name}: the run charged nothing, so it never reached the program"
+    );
+    assert!(
+        runtime.0 <= published.0 && runtime.1 <= published.1,
+        "{name}: runtime {runtime:?} exceeds the published minimum {published:?}"
+    );
 }
 
 /// The captured read's input naming the witness node, expecting one byte, so
@@ -1580,6 +1619,17 @@ fn manifest(entries: &[Entry]) -> String {
     }
     manifest
 }
+
+#[path = "provider_corpus/closure_witness.rs"]
+mod closure_witness;
+#[path = "provider_corpus/family_four.rs"]
+mod family_four;
+#[path = "provider_corpus/identity_witness.rs"]
+mod identity_witness;
+#[path = "provider_corpus/shared_schedule.rs"]
+mod shared_schedule;
+#[path = "provider_corpus/v2_admission.rs"]
+mod v2_admission;
 
 #[test]
 fn the_retained_provider_corpus_matches_the_runtime_verdicts() {

@@ -3,7 +3,7 @@
   "providerAbi": "edict:target-provider@1.0.0",
   "provider": {
     "coordinate": "echo.edict-provider@1",
-    "digest": "sha256:47bcf3178b421aa07615f9eaccc475d98679d2691c06f25e842152487c402de2"
+    "digest": "sha256:1655714f0fb77cd4aca4c2ae465d7d44e1e7372972523702271c9392378d3925"
   },
   "artifacts": [
     {
@@ -17,11 +17,11 @@
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -36,11 +36,11 @@
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -55,11 +55,11 @@
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -74,11 +74,11 @@
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -87,13 +87,13 @@
       "artifactKind": "lowerer",
       "resource": {
         "coordinate": "echo.dpo.lowerer/component@1",
-        "digest": "sha256:53994814def677ae3fb0616f57662c076f0035fe7c383208b1f9f2c637120b01"
+        "digest": "sha256:407b4e1d80c33b2c2671a753673d4da3bbc21864b038f9abcdaad761044c6ce8"
       },
       "source": {
         "kind": "component",
         "component": {
           "coordinate": "echo.dpo.lowerer/component@1",
-          "digest": "sha256:53994814def677ae3fb0616f57662c076f0035fe7c383208b1f9f2c637120b01"
+          "digest": "sha256:407b4e1d80c33b2c2671a753673d4da3bbc21864b038f9abcdaad761044c6ce8"
         }
       }
     },
@@ -102,17 +102,17 @@
       "artifactKind": "generationProvenance",
       "resource": {
         "coordinate": "echo.edict-provider-generation-provenance@1",
-        "digest": "sha256:9de9444e9849be41c030cafc59ba0c8ccaab1d278f0ffcc0ec5dbdf9c0c6d99f"
+        "digest": "sha256:9d97d385dcda82624589a595f5c9579b09b1f57796998d420115aeed290a24ab"
       },
       "source": {
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -121,17 +121,17 @@
       "artifactKind": "reviewArtifact",
       "resource": {
         "coordinate": "echo.edict-provider-generation-review@1",
-        "digest": "sha256:fcc6edc9dfa10e83dbc57c91eec54614e62187c5a3374fddb8a4f3b709d8af21"
+        "digest": "sha256:eb8baa2eda8ef77d96c597f0f0b81f418f660091e82252d4e88b74da5e8ff0d0"
       },
       "source": {
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -140,17 +140,17 @@
       "artifactKind": "artifactSchema",
       "resource": {
         "coordinate": "echo.provider-artifacts.cddl@1",
-        "digest": "sha256:6ae6046e025829cde9d4ddb068480a8971487dd91152c600a2243c9cee27b0f3"
+        "digest": "sha256:a04886892ef5fcf22e442c0a32b1b20dd00525822cc48c78fd97f0bd2cc22c24"
       },
       "source": {
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -165,11 +165,11 @@
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -178,17 +178,17 @@
       "artifactKind": "targetProfile",
       "resource": {
         "coordinate": "echo.dpo@2",
-        "digest": "sha256:7cadb97e7e2d3f586f3e16ebfe5b357346a33a4e27f3beeb63f0b8889835cc50"
+        "digest": "sha256:4e60b1297d4d5e38bb9029d225a7074c9e0a7932792cb8644276cdf7ceeb173c"
       },
       "source": {
         "kind": "generated",
         "semanticSource": {
           "coordinate": "echo.semantic-schema@1",
-          "digest": "sha256:c3742f60c3cdc94cbe95478079ba2ed68a435d4221b3ad9746d0266e45d957c2"
+          "digest": "sha256:a70d2b7a9258fd0ec722ed5d95464a96357980d9f94ad5537d2befc42e29cc22"
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:6db2065317565f5e4e0a060b6765060d4ba095976a26be56f210b3b7128a3884"
+          "digest": "sha256:001501cbf3df89ef38968738be15477134df7b04909170599318e36021433462"
         }
       }
     },
@@ -197,13 +197,13 @@
       "artifactKind": "verifier",
       "resource": {
         "coordinate": "echo.dpo.verifier/component@1",
-        "digest": "sha256:876399a453afa423becb9379d7f3fd4cd8f9472ff797b8e3709b4d5d043447ec"
+        "digest": "sha256:18b2315e7a618f527522e0f23f28c6088e6493dbf3833c4fe8dc1d180d2cc46e"
       },
       "source": {
         "kind": "component",
         "component": {
           "coordinate": "echo.dpo.verifier/component@1",
-          "digest": "sha256:876399a453afa423becb9379d7f3fd4cd8f9472ff797b8e3709b4d5d043447ec"
+          "digest": "sha256:18b2315e7a618f527522e0f23f28c6088e6493dbf3833c4fe8dc1d180d2cc46e"
         }
       }
     }
@@ -264,7 +264,7 @@
       "rootRule": "echo-frozen-catalog-v1-intrinsics-document"
     },
     {
-      "domain": "echo.dpo.intrinsics/v2",
+      "domain": "echo.dpo.intrinsics/v3",
       "schemaRole": "schema.echo-provider-artifacts",
       "format": "selfContainedCddlV1",
       "rootRule": "intrinsics-document"

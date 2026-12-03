@@ -674,3 +674,49 @@ fn digest_operands_outside_the_contract_refuse_or_do_not_parse() {
         assert_eq!(parsed(&wire), Err(Error::UnsupportedProgram), "{name}");
     }
 }
+
+/// Under the copying schedule each identity operand is evaluated and then
+/// validated before the next is evaluated, so a later operand that fails
+/// has already paid for the earlier operands' validations. The reference
+/// meter below replays exactly that order (the call's own step, then each
+/// operand's evaluation and validation, then the failing operand), as
+/// `identity::evaluate` on `main` at `ecde3487` does.
+#[test]
+fn a_failing_later_operand_is_charged_the_earlier_operands_validations() -> Result<(), Error> {
+    use super::model::{Expr, IdentityIntrinsic};
+    let intrinsic = IdentityIntrinsic::SlotEdgeId;
+    let operands = vec![
+        Expr::Constant(Value::Bytes(WARP.to_vec())),
+        Expr::Constant(Value::Bytes(TO_LOW.to_vec())),
+        Expr::Fail("ids.example@1.Refused".to_owned()),
+    ];
+    let types = intrinsic.parameter_types();
+    let none = BTreeMap::new();
+    let helpers = BTreeMap::new();
+    let mut reference = Meter::new(limits(AMPLE.0, AMPLE.1));
+    reference.step(0)?;
+    for (operand, ty) in operands.iter().zip(&types).take(2) {
+        let value = expression(operand, &none, &helpers, &mut reference, 1)?;
+        super::evaluate::validate(&value, ty, &mut reference, 2)?;
+    }
+    assert_eq!(
+        expression(&operands[2], &none, &helpers, &mut reference, 1),
+        Err(Error::UnmappedFailure("ids.example@1.Refused".to_owned()))
+    );
+    let (steps, allocated) = reference.usage();
+    let call = Expr::Identity(intrinsic, operands);
+    let run = |limits| {
+        let mut meter = Meter::new(limits);
+        let result = expression(&call, &none, &helpers, &mut meter, 0);
+        (result, meter.usage())
+    };
+    let (result, usage) = run(limits(AMPLE.0, AMPLE.1));
+    assert_eq!(
+        result,
+        Err(Error::UnmappedFailure("ids.example@1.Refused".to_owned()))
+    );
+    assert_eq!(usage, (steps, allocated), "failure-path charge");
+    let (result, _) = run(limits(steps - 1, AMPLE.1));
+    assert_eq!(result, Err(Error::StepBudgetExceeded), "one step short");
+    Ok(())
+}

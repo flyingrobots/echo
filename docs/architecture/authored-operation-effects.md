@@ -603,8 +603,8 @@ cannot define a helper at one of the four coordinates. Synthetic tests in
 the frozen node, edge and attachment vectors and check the refusals, costs and
 one-unit-short budgets above.
 
-**Publication.** The `echo.dpo@2` catalog (`echo.dpo.intrinsics/v2`) is
-catalog API v2. It publishes the four intrinsics as pure entries with
+**Publication.** The `echo.dpo@2` catalog (`echo.dpo.intrinsics/v3`) is
+catalog API v3. It publishes the four intrinsics as pure entries with
 contract version `echo.content-address/v1`, the operand ceilings above, the
 cost rules `contentAddress {base: 71, perArgumentMax: [0, 0, 0, 1, 67]}`,
 `contentEdgeId {base: 70, perArgumentMax: [0, 0, 0, 0]}`,
@@ -1950,14 +1950,15 @@ propose `ReplaceEdge B -canonicalHead-> expected H1`.
 
 ## Executing bridge Actions on generic Echo
 
-- **Status:** Proposal for
-  [flyingrobots/echo#1026](https://github.com/flyingrobots/echo/issues/1026),
-  awaiting owner approval. Nothing here is implemented except Decision 0,
+- **Status:** Approved on 2026-12-02 by ruling C017
+  ([flyingrobots/echo#1122](https://github.com/flyingrobots/echo/issues/1122)),
+  with the dispositions of ruling C002 governing where this text differs, for
+  [flyingrobots/echo#1026](https://github.com/flyingrobots/echo/issues/1026).
+  Nothing here is implemented except Decision 0,
   which [flyingrobots/echo#1030](https://github.com/flyingrobots/echo/pull/1030)
   delivered (commit `90a55286`) after this revision was written; Decisions 1
-  to 7 remain unapproved and unimplemented. It refines how the
-  accepted architecture above maps onto today's code, and it governs only after
-  the owner approves it. Revised in phase 4 against the owner's brief and
+  to 7 are unimplemented. It refines how the
+  accepted architecture above maps onto today's code, and it governs as approved. Revised in phase 4 against the owner's brief and
   the two reviews on
   [flyingrobots/echo#1027](https://github.com/flyingrobots/echo/pull/1027).
   This revision was written against Echo commit `53c78e8a` (the base of

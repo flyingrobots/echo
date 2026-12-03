@@ -6,7 +6,7 @@ use echo_wesley_gen::provider_contract_pack::admit_provider_contract_pack_v1;
 use sha2::{Digest as _, Sha256};
 
 #[test]
-fn current_admission_accepts_the_upstream_typed_failure_publication() {
+fn current_admission_accepts_the_upstream_effect_cost_catalog_publication() {
     let schema =
         include_bytes!("../assets/v1/edict-provider/contracts/v1/edict-provider-contracts.cddl");
     let manifest = include_bytes!("../assets/v1/edict-provider/contracts/v1/manifest.json");

@@ -1049,6 +1049,18 @@
 
 ### Changed
 
+- The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
+  pins flyingrobots/amblicit `e3924c98` (the merge of amblicit#420 on
+  `design/ambyte-language`), which adds amblicit#416 and amblicit#418 to the
+  previous pin `3733beda`. Echo's pinned artifacts are unchanged: the contract
+  pack `catalog-v3-only-v1` (CDDL `sha256:25bda7b4…0fa3`, manifest
+  `sha256:8a4ce5c8…598c`) and the retained `node-atom-read` package
+  (`sha256:a38f1b66…0e84`, 10,572 bytes), which the pinned compiler
+  reproduces byte for byte. The witness's predecessor control now builds
+  `node-atom-read/same-atom` (its source added beside its captures), because
+  the pinned compiler emits a `semanticBound` for the two-read `pair`
+  program, which the predecessor provider refuses.
+
 - One settlement function is the only commit authority for executable-operation
   Action batches (#1044, gate G2). The settlement module owns module-private
   commit authorizations; `settle_action_batch_v1` alone authorizes Action

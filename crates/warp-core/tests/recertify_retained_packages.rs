@@ -45,14 +45,13 @@ fn recertified(bytes: &[u8]) -> Option<Vec<u8>> {
     };
     let certificate = V::Bytes(warp_core::edict_effects::typing_certificate(&compiled).ok()?);
     // A package retained before certificates were required gains one.
-    match slot(&mut program, "typing_certificate") {
-        Some(current) => *current = certificate,
-        None => {
-            let V::Map(fields) = &mut program else {
-                return None;
-            };
-            fields.push((V::Text("typing_certificate".into()), certificate));
-        }
+    if let Some(current) = slot(&mut program, "typing_certificate") {
+        *current = certificate;
+    } else {
+        let V::Map(fields) = &mut program else {
+            return None;
+        };
+        fields.push((V::Text("typing_certificate".into()), certificate));
     }
     *slot(&mut package, "program")? = V::Bytes(encode(&program).ok()?);
     encode(&package).ok()
@@ -60,6 +59,7 @@ fn recertified(bytes: &[u8]) -> Option<Vec<u8>> {
 
 #[test]
 #[ignore = "explicit fixture regeneration only"]
+#[allow(clippy::print_stderr, reason = "the regeneration reports the pins to update")]
 fn recertify_the_retained_packages() {
     let mut found = Vec::new();
     walk(
@@ -79,7 +79,8 @@ fn recertify_the_retained_packages() {
             continue;
         }
         let id = |b: &[u8]| hex::encode(warp_core::echo_operation_package_id_v1(b).as_hash());
-        println!("PIN {} {} {}", id(&bytes), id(&fresh), path.display());
+        // The old and new identities, for updating the pins by hand.
+        eprintln!("PIN {} {} {}", id(&bytes), id(&fresh), path.display());
         std::fs::write(&path, format!("{}\n", hex::encode(&fresh))).expect("written");
     }
 }

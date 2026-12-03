@@ -474,7 +474,7 @@ fn admission_forgeries() -> [fn(&mut crate::echo_operation::EchoOperationEffectA
 
 /// #1279 Baker Street F-6: recovery re-admits a recorded effect against
 /// the admission evidence its record retains, as it does a fixed
-/// obstruction, and binds the ticket to it. A committed effect record
+/// obstruction. A committed effect record
 /// whose policy, grant, maximum budget or admission identity is forged is
 /// refused; the untouched record is accepted.
 #[test]

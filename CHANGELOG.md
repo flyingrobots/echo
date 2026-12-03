@@ -31,9 +31,13 @@
   `EOACT004` tag 11 arm now also carries the digest of the evaluation's
   observation (#1266 review, deferred item). Tag 11 and the pending tag 130
   also carry the effect's admission evidence (policy id, maximum budget,
-  admission id), and recovery re-admits the effect against it and binds the
-  ticket to it, as for a fixed obstruction; a record naming a grant, policy or
-  budget the host never admitted it under is refused (#1279 Baker Street F-6).
+  admission id), and recovery re-admits the effect against it, as for a fixed
+  obstruction (#1279 Baker Street F-6). A committed or terminal effect's
+  admission is also bound to its ticket, which is anchored to the ticketed
+  ingress, so its recorded grant, policy or budget cannot be rewritten. A
+  pending tag 130 member has no ticket, as a fixed tag 129 member has none:
+  its evidence is checked only for self-consistency, and it never decides a
+  result.
   This changes the record format; no WAL holding effect records existed
   before. Tests cover a torn tail inside the deciding Tick and on-disk byte
   forgeries of an effect record.

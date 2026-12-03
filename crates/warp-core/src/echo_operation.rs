@@ -6132,9 +6132,9 @@ pub(crate) fn effect_preparation_v1(
 /// the outcome. A recorded stale or changed-package refusal is re-derived
 /// with `refused` in place of evaluation. The effect is re-admitted against
 /// the admission evidence its record retains, by the function that
-/// re-admits a fixed obstruction ([`readmit_recorded_action_v1`]), so a
-/// record naming a grant, a policy or a maximum budget the host never
-/// admitted it under is refused (#1279 Baker Street F-6). `None` when the
+/// re-admits a fixed obstruction ([`readmit_recorded_action_v1`]), which
+/// checks that evidence's self-consistency; the caller binds a terminal
+/// effect's admission to its ticket (#1279 Baker Street F-6). `None` when the
 /// invocation cannot be admitted again under that evidence, its keys cannot
 /// be selected, or the host failed while re-deriving (which never decides
 /// an Action).

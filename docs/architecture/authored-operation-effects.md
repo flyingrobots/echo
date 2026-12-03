@@ -2737,8 +2737,8 @@ checked-in lawpack (profile `7cadb97e…`, `/v2` catalog) predates.
 | ------------------------------------ | --------------------------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | ---------------------------------------------------------------------------------------------- |
 | Steps                                |                 422,569,326 |                                                                                                                                                              1,048,576 (`frame.rs:128`) | no, 403 times over                                                                             |
 | Allocated bytes (cumulative logical) |                 266,680,880 | 16,777,216 (`effect_package.rs:228`, `effect_verification.rs:324`, `effect_publication.rs:264`, `edict_effects.rs:68`, and the configuration schema's `maxAllocatedBytes: 0..16777216`) | no, 15.9 times over; 1,754,576 bytes (0.65%) under 256 MiB                                     |
-| Read bytes                           | not bounded by the compiler |                                                                                                                                                             67,108,864 (`frame.rs:129`) | declared 4,194,304; the declared closure types bound a read at about 1.16 MB                   |
-| Write bytes                          | not bounded by the compiler |                                                                                                                                                             16,777,216 (`frame.rs:130`) | declared 4,194,304; the declared node-write types bound the 144 emitted nodes at about 1.88 MB |
+| Read bytes                           | not bounded by the compiler |                                                                                                                                                             67,108,864 (`frame.rs:129`) | declared 4,194,304; the closure read's declared field payload is about 1.16 MB                   |
+| Write bytes                          | not bounded by the compiler |                                                                                                                                                             16,777,216 (`frame.rs:130`) | declared 4,194,304; the payload of up to 144 proposal nodes is about 1.88 MB (the head, edges and buffer atom add more) |
 
 The compiler's figures are exact: its `InvalidBound` refusal reports
 `steps=422569326, allocatedBytes=266680880`, and the build refuses one step
@@ -2764,6 +2764,7 @@ names a larger policy. The allowance is not satisfied.
 
 Reproduce (illustrative paths; the driver is not checked in): build the
 compiler at the commit above, re-pin `rope/echo-dpo-2-profile.json` and
+point `rope/edict.application.json` at `resource.target-intrinsics-3.cbor`,
 regenerate `rope/edict.lawpack.json` with `tests/rope-lawpack.mjs`, build the
 lawpack, pin the sources with `tests/rope-modules.mjs`, then run the
 application build with `coreCostSchedule: edict.core-cost/v2` and a step

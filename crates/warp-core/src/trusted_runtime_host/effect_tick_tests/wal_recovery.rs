@@ -9,12 +9,14 @@
 use super::*;
 use crate::echo_operation::{inject_outside_keys_for_test, inject_oversized_patch_for_test};
 
-/// A fresh filesystem WAL directory under the system temporary directory.
-/// Each test passes its own `label`, and the process id keeps runs apart.
-fn wal_dir(label: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("echo-effect-wal-{}-{label}", std::process::id()));
-    std::fs::create_dir_all(&path).expect("the WAL directory is creatable");
-    path
+/// An exclusive filesystem WAL directory for one test, named after
+/// `label`. The guard removes it and its segments when it drops (`tempfile`'s
+/// own `Drop`), so each test keeps it alive past every host reopen.
+fn wal_dir(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("echo-effect-wal-{label}-"))
+        .tempdir()
+        .expect("the WAL directory is creatable")
 }
 
 /// The writer before the kill: the profiled link package installed on a
@@ -52,7 +54,7 @@ fn link_count(host: &TrustedRuntimeHost, head: WriterHeadKey) -> usize {
 fn a_committed_effect_recovers_in_a_fresh_host() {
     let dir = wal_dir("committed");
     let (outcome, after, submission, head) = {
-        let (mut host, head, submission) = accepted(&dir);
+        let (mut host, head, submission) = accepted(dir.path());
         host.tick_once().expect("the Tick runs");
         let outcome = effect_outcome(&host, &submission);
         assert!(
@@ -65,7 +67,7 @@ fn a_committed_effect_recovers_in_a_fresh_host() {
         (outcome, after, submission, head)
     };
 
-    let (mut fresh, fresh_head) = reopen(&dir);
+    let (mut fresh, fresh_head) = reopen(dir.path());
     assert_eq!(fresh_head, head);
     assert_eq!(effect_outcome(&fresh, &submission), outcome);
     let basis = fresh
@@ -94,16 +96,17 @@ fn a_committed_effect_recovers_in_a_fresh_host() {
 fn an_accepted_effect_commits_once_after_a_restart() {
     let dir = wal_dir("accepted");
     let (submission, head) = {
-        let (_host, head, submission) = accepted(&dir);
+        let (_host, head, submission) = accepted(dir.path());
         (submission, head)
     };
     let reference = {
-        let (mut host, _, submission) = accepted(&wal_dir("reference"));
+        let reference_dir = wal_dir("reference");
+        let (mut host, _, submission) = accepted(reference_dir.path());
         host.tick_once().expect("the Tick runs");
         effect_outcome(&host, &submission)
     };
 
-    let (mut fresh, _) = reopen(&dir);
+    let (mut fresh, _) = reopen(dir.path());
     assert!(fresh
         .echo_operation_action_outcome_v1(&submission)
         .is_none());
@@ -115,7 +118,7 @@ fn an_accepted_effect_commits_once_after_a_restart() {
     drop(fresh);
 
     // And that commit itself survives a second restart.
-    let (again, _) = reopen(&dir);
+    let (again, _) = reopen(dir.path());
     assert_eq!(effect_outcome(&again, &submission), outcome);
     assert_eq!(link_count(&again, head), 1);
 }
@@ -127,7 +130,8 @@ fn an_accepted_effect_commits_once_after_a_restart() {
 fn a_refused_stale_effect_recovers_terminal() {
     let dir = wal_dir("stale");
     let (first, second, head) = {
-        let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+        let (mut host, head, installed) =
+            host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
         let one = invocation_with_steps(&host, head, &installed, 16_384);
         let two = invocation_with_steps(&host, head, &installed, 16_383);
         let mut ids = Vec::new();
@@ -152,7 +156,7 @@ fn a_refused_stale_effect_recovers_terminal() {
         ));
         ((ids[0], first), (ids[1], second), head)
     };
-    let (fresh, _) = reopen(&dir);
+    let (fresh, _) = reopen(dir.path());
     assert_eq!(effect_outcome(&fresh, &first.0), first.1);
     assert_eq!(effect_outcome(&fresh, &second.0), second.1);
     assert_eq!(link_count(&fresh, head), 1);
@@ -186,7 +190,8 @@ fn a_committed_effect_retains_its_observation() {
 fn a_violated_effect_recovers_in_a_fresh_host() {
     let dir = wal_dir("violated");
     let (outcome, before, submission, head) = {
-        let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+        let (mut host, head, installed) =
+            host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
         let bytes = invocation(&host, head, &installed);
         let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
         inject_footprint_mismatch_for_test(invocation_id);
@@ -209,7 +214,7 @@ fn a_violated_effect_recovers_in_a_fresh_host() {
         ));
         (outcome, before, submission, head)
     };
-    let (fresh, _) = reopen(&dir);
+    let (fresh, _) = reopen(dir.path());
     assert_eq!(effect_outcome(&fresh, &submission), outcome);
     assert_eq!(
         fresh
@@ -228,7 +233,7 @@ fn a_violated_effect_recovers_in_a_fresh_host() {
 #[test]
 fn a_corrupted_effect_record_is_refused_by_recovery() {
     let dir = wal_dir("corrupted");
-    let (mut host, _, submission) = accepted(&dir);
+    let (mut host, _, submission) = accepted(dir.path());
     host.tick_once().expect("the Tick runs");
     let recovery = host
         .runtime_wal()
@@ -289,7 +294,8 @@ fn recover_with_fault(
 ) {
     let dir = wal_dir(label);
     let (outcome, before, submission, head) = {
-        let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+        let (mut host, head, installed) =
+            host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
         let bytes = invocation(&host, head, &installed);
         let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
         fault(invocation_id);
@@ -312,7 +318,7 @@ fn recover_with_fault(
             head,
         )
     };
-    let (fresh, _) = reopen(&dir);
+    let (fresh, _) = reopen(dir.path());
     let recovered = *effect_outcome(&fresh, &submission);
     let after = fresh
         .echo_operation_evaluation_basis_v1(head, application_basis())
@@ -364,7 +370,8 @@ fn an_over_budget_refusal_recovers_in_a_fresh_host() {
 #[test]
 fn a_refusal_rewritten_to_package_changed_is_refused() {
     let dir = wal_dir("swapped-refusal");
-    let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+    let (mut host, head, installed) =
+        host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
     let bytes = invocation(&host, head, &installed);
     let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
     inject_outside_keys_for_test(invocation_id);
@@ -404,7 +411,8 @@ fn a_refusal_rewritten_to_package_changed_is_refused() {
 #[test]
 fn an_abort_violator_rewritten_to_package_changed_is_refused() {
     let dir = wal_dir("swapped-abort");
-    let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+    let (mut host, head, installed) =
+        host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
     let bytes = invocation(&host, head, &installed);
     let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
     inject_footprint_mismatch_for_test(invocation_id);
@@ -474,7 +482,7 @@ fn admission_forgeries() -> [fn(&mut crate::echo_operation::EchoOperationEffectA
 #[test]
 fn a_committed_effect_with_forged_admission_evidence_is_refused() {
     let dir = wal_dir("forged-admission");
-    let (mut host, _, submission) = accepted(&dir);
+    let (mut host, _, submission) = accepted(dir.path());
     host.tick_once().expect("the Tick runs");
     let recovery = host
         .runtime_wal()
@@ -507,7 +515,8 @@ fn a_committed_effect_with_forged_admission_evidence_is_refused() {
 #[test]
 fn an_abort_violator_with_forged_admission_evidence_is_refused() {
     let dir = wal_dir("forged-abort-admission");
-    let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+    let (mut host, head, installed) =
+        host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
     let bytes = invocation(&host, head, &installed);
     let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
     inject_footprint_mismatch_for_test(invocation_id);
@@ -615,11 +624,11 @@ fn effect_record_at(bytes: &[u8]) -> usize {
 fn a_torn_effect_record_tail_recovers_the_accepted_action() {
     let dir = wal_dir("torn-tail");
     let (reference, submission, head) = {
-        let (mut host, head, submission) = accepted(&dir);
+        let (mut host, head, submission) = accepted(dir.path());
         host.tick_once().expect("the Tick runs");
         (effect_outcome(&host, &submission), submission, head)
     };
-    let path = segment(&dir);
+    let path = segment(dir.path());
     let bytes = std::fs::read(&path).expect("the segment reads");
     let records = disk_records(&bytes);
     let effect = effect_record_at(&bytes);
@@ -638,7 +647,7 @@ fn a_torn_effect_record_tail_recovers_the_accepted_action() {
         .set_len(torn as u64)
         .expect("the segment truncates");
 
-    let (mut fresh, _) = reopen(&dir);
+    let (mut fresh, _) = reopen(dir.path());
     assert!(
         fresh
             .echo_operation_action_outcome_v1(&submission)
@@ -664,10 +673,10 @@ fn a_torn_effect_record_tail_recovers_the_accepted_action() {
 fn an_on_disk_forged_effect_record_is_refused() {
     let dir = wal_dir("disk-forgery");
     {
-        let (mut host, _, _) = accepted(&dir);
+        let (mut host, _, _) = accepted(dir.path());
         host.tick_once().expect("the Tick runs");
     }
-    let path = segment(&dir);
+    let path = segment(dir.path());
     let original = std::fs::read(&path).expect("the segment reads");
     let effect = effect_record_at(&original);
     // `EOACT004`, submission, ingress, tag 11, invocation: then the policy.
@@ -681,7 +690,7 @@ fn an_on_disk_forged_effect_record_is_refused() {
     flipped[policy_byte] ^= 1;
     std::fs::write(&path, &flipped).expect("the segment writes");
     assert!(
-        try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(&dir))).is_err(),
+        try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path()))).is_err(),
         "a flipped byte under the disk digest is refused"
     );
 
@@ -689,10 +698,10 @@ fn an_on_disk_forged_effect_record_is_refused() {
     flipped[payload.end..payload.end + 32].copy_from_slice(&digest);
     std::fs::write(&path, &flipped).expect("the segment writes");
     assert!(
-        try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(&dir))).is_err(),
+        try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path()))).is_err(),
         "a re-digested forgery is refused by the embedded frame check"
     );
 
     std::fs::write(&path, &original).expect("the segment writes");
-    let _ = reopen(&dir);
+    let _ = reopen(dir.path());
 }

@@ -74,3 +74,19 @@ pub(crate) fn inject_oversized_patch_for_test(invocation: Hash) {
 pub(super) fn injected_oversized_patch(invocation: Hash) -> bool {
     OVERSIZED_PATCH_FAULTS.with(|faults| faults.borrow().contains(&invocation))
 }
+
+thread_local! {
+    /// Fixed invocations whose preparation reports an invariant cause, so
+    /// they are violators (C016 N2 rule 5a), as no honest fixed input is
+    /// (#1279 review: an effect-bearing unit aborted by a fixed violator).
+    static FIXED_INVARIANT_FAULTS: core::cell::RefCell<std::collections::BTreeSet<Hash>> =
+        const { core::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+pub(crate) fn inject_fixed_invariant_for_test(invocation: Hash) {
+    FIXED_INVARIANT_FAULTS.with(|faults| faults.borrow_mut().insert(invocation));
+}
+
+pub(crate) fn injected_fixed_invariant(invocation: Hash) -> bool {
+    FIXED_INVARIANT_FAULTS.with(|faults| faults.borrow().contains(&invocation))
+}

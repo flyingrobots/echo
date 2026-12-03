@@ -64,8 +64,9 @@ pub use effect_tick::EchoOperationEffectPreparationV1;
 pub(crate) use effect_tick::EffectTickResultV1;
 #[cfg(all(test, feature = "trusted_runtime"))]
 pub(crate) use effect_tick::{
-    inject_footprint_mismatch_for_test, inject_host_allocation_failure_for_test,
-    inject_outside_keys_for_test, inject_oversized_patch_for_test,
+    inject_fixed_invariant_for_test, inject_footprint_mismatch_for_test,
+    inject_host_allocation_failure_for_test, inject_outside_keys_for_test,
+    inject_oversized_patch_for_test,
 };
 #[cfg(test)]
 mod effect_settlement_tests;
@@ -7202,6 +7203,10 @@ pub(crate) fn prepare_operation_through_v1(
         }
         EchoOperationPreparationV1::Obstructed(refused)
     };
+    // The fault witness's fixed violator (test builds only; #1279 review).
+    if effect_tick::injected_fixed_invariant(invocation_id.as_hash()) {
+        return obstruction(EchoOperationObstructionKindV1::EvaluationAuthorityMismatch);
+    }
     let Some(installed) = installed else {
         return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
     };

@@ -1,0 +1,712 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+//! flyingrobots/echo#1279 review: units that hold an effect beside other
+//! members, written by the real Tick to a filesystem WAL and reopened in a
+//! fresh host. Each record here is one the writer produces for a lawful
+//! unit; recovery must accept it, and must refuse the forgeries beside it.
+//!
+//! The members: the profiled link effect, and a fixed compare-and-set on
+//! `DOC`'s `document` atom in the same warp. The link's keys write that
+//! whole warp, so the two always interfere (C021 rule 2). Ingress identities
+//! are content hashes, so a test that needs one member first varies the
+//! other's bytes until it sorts after.
+
+use super::*;
+use crate::echo_operation::{
+    inject_fixed_invariant_for_test, inject_footprint_mismatch_for_test,
+    inspect_action_invocation_v1,
+};
+
+/// The node the fixed compare-and-set writes.
+const DOC: NodeId = NodeId([0x67; 32]);
+const FIXED_COORDINATE: &str = "echo.fixture.EffectWal.CompareAndSet.v1";
+
+fn document() -> TypeId {
+    crate::make_type_id("document")
+}
+
+fn doc() -> NodeKey {
+    NodeKey {
+        warp_id: ROOT_WARP,
+        local_id: DOC,
+    }
+}
+
+/// An exclusive WAL directory for one test, removed with everything in it
+/// when the guard drops (`tempfile`'s own `Drop`), after every host on it.
+fn wal_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("echo-effect-wal-mixed-")
+        .tempdir()
+        .expect("the WAL directory is creatable")
+}
+
+/// The link fixture's state, with `DOC` holding the `document` atom `hello`.
+fn mixed_state() -> WorldlineState {
+    let mut store = state().store(&ROOT_WARP).expect("root store").clone();
+    store.insert_node(DOC, NodeRecord { ty: NODE_TYPE });
+    store.set_node_attachment(
+        DOC,
+        Some(crate::AttachmentValue::Atom(crate::AtomPayload::new(
+            document(),
+            bytes::Bytes::from_static(b"hello"),
+        ))),
+    );
+    WorldlineState::from_root_store(store, ROOT).expect("root state")
+}
+
+/// A host on [`mixed_state`] with the link and the fixed compare-and-set
+/// installed. With `install` unset, nothing is installed: the fresh host
+/// that reopens the WAL.
+fn mixed_host(
+    dir: &std::path::Path,
+    install: bool,
+) -> (
+    TrustedRuntimeHost,
+    WriterHeadKey,
+    Option<(InstalledEchoOperation, InstalledEchoOperation)>,
+) {
+    let (mut host, head) = try_bare_host_on(
+        Some(TrustedRuntimeWalConfig::filesystem(dir)),
+        mixed_state(),
+    )
+    .expect("the WAL opens");
+    if !install {
+        return (host, head, None);
+    }
+    let link = install_link(&mut host, authority(), budget());
+    let package = crate::ExecutableOperationPackage::new(
+        FIXED_COORDINATE,
+        "echo.fixture.EffectWal.Obstruction/v1",
+        crate::EchoOperationSemanticClosure::new(
+            [0x71; 32],
+            [0x72; 32],
+            [0x73; 32],
+            [0x74; 32],
+            "echo.fixture.EffectWalSchema.v1",
+            [0x75; 32],
+            "echo.fixture.EffectWalLawpack.v1",
+            [0x76; 32],
+        ),
+        crate::echo_operation_target_profile_identity_v1(),
+        authority(),
+        budget(),
+        crate::EchoOperationProgram::anchored_node_attachment_compare_and_set(
+            NODE_TYPE,
+            document(),
+            1_024,
+        ),
+    )
+    .to_canonical_bytes()
+    .expect("the fixed package encodes");
+    let admitted = host
+        .admit_echo_operation_package(
+            &EchoOperationAdmissionPolicy::exact(
+                crate::echo_operation_package_id_v1(&package).as_hash(),
+                FIXED_COORDINATE,
+                authority(),
+                budget(),
+            ),
+            package,
+        )
+        .expect("the fixed package is admitted");
+    let fixed = host
+        .install_admitted_echo_operation_package(admitted)
+        .expect("the fixed package installs");
+    (host, head, Some((link, fixed)))
+}
+
+/// A fixed compare-and-set of `DOC`'s `hello` to `replacement`, on the
+/// host's current parent.
+fn fixed_invocation(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    fixed: &InstalledEchoOperation,
+    replacement: &[u8],
+) -> Vec<u8> {
+    let basis = host
+        .echo_operation_evaluation_basis_v1(
+            head,
+            crate::echo_operation_anchored_node_application_basis_v1(doc(), document(), b"hello"),
+        )
+        .expect("basis");
+    crate::EchoOperationInvocation::anchored_node_attachment_compare_and_set(
+        fixed.package_id(),
+        fixed.operation_coordinate(),
+        basis,
+        GRANT,
+        EchoOperationBudgetV1::new(16, 4_096, 4_096),
+        doc(),
+        crate::echo_operation_atom_value_digest_v1(document(), b"hello"),
+        replacement.to_vec(),
+    )
+    .to_canonical_bytes()
+    .expect("the fixed invocation encodes")
+}
+
+fn ingress(head: WriterHeadKey, bytes: &[u8]) -> Hash {
+    echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes.to_vec())
+        .unwrap()
+        .ingress_id()
+}
+
+fn invocation_id(bytes: &[u8]) -> Hash {
+    inspect_action_invocation_v1(bytes)
+        .expect("an Action invocation")
+        .invocation_id
+        .as_hash()
+}
+
+fn durable(host: &mut TrustedRuntimeHost, head: WriterHeadKey, bytes: Vec<u8>) -> Hash {
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
+    host.app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("durably submitted")
+        .submission_id
+}
+
+/// A fixed invocation that sorts after `first` in ingress order.
+fn fixed_after(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    fixed: &InstalledEchoOperation,
+    first: &[u8],
+) -> Vec<u8> {
+    let first = ingress(head, first);
+    (0_u8..=255)
+        .map(|byte| fixed_invocation(host, head, fixed, &[b'w', byte]))
+        .find(|bytes| ingress(head, bytes) > first)
+        .expect("some replacement sorts after the effect")
+}
+
+/// Codex P1 (blockers): a selected effect before an interfering fixed
+/// Action in one committing Tick blocks it; the fixed Action is recorded
+/// `RejectedFootprintConflict` with the effect as its blocker. A fresh host
+/// reopens that WAL and recovers both outcomes.
+#[test]
+fn a_fixed_action_blocked_by_an_effect_recovers() {
+    let dir = wal_dir();
+    let (effect, conflict, outcomes) = {
+        let (mut host, head, installed) = mixed_host(dir.path(), true);
+        let (link, fixed) = installed.unwrap();
+        let effect_bytes = invocation_with_steps(&host, head, &link, 16_384);
+        let fixed_bytes = fixed_after(&host, head, &fixed, &effect_bytes);
+        let effect = durable(&mut host, head, effect_bytes);
+        let conflict = durable(&mut host, head, fixed_bytes);
+        host.tick_once().expect("the Tick runs");
+        assert!(matches!(
+            effect_outcome(&host, &effect).arm(),
+            EchoOperationEffectArmV1::Committed { .. }
+        ));
+        let Some(EchoOperationActionOutcomeV1::RejectedFootprintConflict(rejected)) =
+            host.echo_operation_action_outcome_v1(&conflict).cloned()
+        else {
+            panic!("the fixed Action is blocked");
+        };
+        assert_eq!(
+            rejected.blocked_by,
+            vec![0],
+            "blocked by the effect's entry"
+        );
+        let outcomes = (
+            host.echo_operation_action_outcome_v1(&effect).cloned(),
+            host.echo_operation_action_outcome_v1(&conflict).cloned(),
+        );
+        (effect, conflict, outcomes)
+    };
+    let (fresh, _, _) = mixed_host(dir.path(), false);
+    assert_eq!(
+        (
+            fresh.echo_operation_action_outcome_v1(&effect).cloned(),
+            fresh.echo_operation_action_outcome_v1(&conflict).cloned(),
+        ),
+        outcomes
+    );
+}
+
+/// The abort record of a unit holding a fixed violator and an effect, and
+/// the host that wrote it. With `violated_effect`, the effect is a violator
+/// too.
+fn fixed_violator_abort(
+    dir: &std::path::Path,
+    violated_effect: bool,
+) -> (
+    TrustedRuntimeHost,
+    WriterHeadKey,
+    InstalledEchoOperation,
+    Hash,
+    Hash,
+) {
+    let (mut host, head, installed) = mixed_host(dir, true);
+    let (link, fixed) = installed.unwrap();
+    let effect_bytes = invocation_with_steps(&host, head, &link, 16_384);
+    let fixed_bytes = fixed_invocation(&host, head, &fixed, b"world");
+    inject_fixed_invariant_for_test(invocation_id(&fixed_bytes));
+    if violated_effect {
+        inject_footprint_mismatch_for_test(invocation_id(&effect_bytes));
+    }
+    let effect = durable(&mut host, head, effect_bytes);
+    let violator = durable(&mut host, head, fixed_bytes);
+    host.tick_once().expect("the Tick runs");
+    assert!(
+        matches!(
+            host.echo_operation_action_outcome_v1(&violator).cloned(),
+            Some(EchoOperationActionOutcomeV1::Violated(_))
+        ),
+        "the fixed violator is terminal"
+    );
+    (host, head, link, effect, violator)
+}
+
+/// Codex P1 (fixed violator): a unit holding an effect and a fixed
+/// violator, with no bounded read, aborts (C021 rule 7); the effect stays
+/// pending (tag 130). A fresh host reopens that abort record.
+#[test]
+fn an_effect_unit_aborted_by_a_fixed_violator_recovers() {
+    let dir = wal_dir();
+    let (effect, violator, outcome) = {
+        let (host, _, _, effect, violator) = fixed_violator_abort(dir.path(), false);
+        assert!(host.echo_operation_action_outcome_v1(&effect).is_none());
+        (
+            effect,
+            violator,
+            host.echo_operation_action_outcome_v1(&violator).cloned(),
+        )
+    };
+    let (fresh, _, _) = mixed_host(dir.path(), false);
+    assert_eq!(
+        fresh.echo_operation_action_outcome_v1(&violator).cloned(),
+        outcome
+    );
+    assert!(fresh.echo_operation_action_outcome_v1(&effect).is_none());
+}
+
+/// Codex P2 and CodeRabbit (pending violator): in an abort a fixed
+/// violator keeps, a violated effect rewritten as a pending tag 130 peer
+/// with its completed output is refused. A violation is terminal under an
+/// abort (`abort::effect_under_abort`).
+#[test]
+fn a_violated_effect_rewritten_as_pending_is_refused() {
+    let dir = wal_dir();
+    let (host, head, link, effect, _) = fixed_violator_abort(dir.path(), true);
+    let output = oracle_output(&host, head, &link);
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    recovery
+        .validate_action_attempts_for_test(&host)
+        .expect("the untouched abort record is accepted");
+    let mut forged = recovery;
+    let mut rewritten = 0;
+    for attempt in &mut forged.action_attempts {
+        for member in &mut attempt.record.members {
+            if member.submission_id != effect {
+                continue;
+            }
+            let crate::echo_operation::AttemptArmV1::Terminal {
+                arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                ..
+            } = &member.arm
+            else {
+                panic!("the violated effect is terminal: {:?}", member.arm);
+            };
+            assert!(matches!(
+                result.arm(),
+                EchoOperationEffectArmV1::Violated(_)
+            ));
+            member.arm = crate::echo_operation::AttemptArmV1::Pending(
+                crate::echo_operation::action_record::PendingArmV1::AbortedEffect {
+                    invocation_id: result.invocation_id(),
+                    admission: result.admission,
+                    output: output.clone(),
+                },
+            );
+            rewritten += 1;
+        }
+    }
+    assert_eq!(rewritten, 1);
+    let error = forged
+        .validate_action_attempts_for_test(&host)
+        .expect_err("a violation recorded as pending is refused");
+    assert!(error.to_string().contains("pending effect"), "{error}");
+}
+
+/// Two link effects of one input on one parent: the first in ingress
+/// order is selected, the second deferred behind its keys (D3). With the
+/// fault on both, the selected one violates, so the unit aborts, and the
+/// deferred effect is recorded as a key deferral (tag 0 cause 4).
+#[test]
+fn a_key_deferred_effect_in_an_abort_recovers() {
+    let dir = wal_dir();
+    let (ids, outcomes) = {
+        let (mut host, head, installed) =
+            host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
+        let mut ids = Vec::new();
+        for steps in [16_384, 16_383] {
+            let bytes = invocation_with_steps(&host, head, &installed, steps);
+            inject_footprint_mismatch_for_test(invocation_id(&bytes));
+            ids.push(durable(&mut host, head, bytes));
+        }
+        host.tick_once().expect("the Tick runs");
+        let record = host
+            .runtime_wal()
+            .expect("the WAL")
+            .recover_read_only()
+            .expect("recovers")
+            .action_attempts;
+        let [attempt] = &record[..] else {
+            panic!("one abort record");
+        };
+        assert!(
+            attempt.record.members.iter().any(|member| matches!(
+                member.arm,
+                crate::echo_operation::AttemptArmV1::NoArm(
+                    crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL
+                )
+            )),
+            "the deferred effect is a key deferral: {:?}",
+            attempt.record.members
+        );
+        let outcomes = ids
+            .iter()
+            .map(|id| host.echo_operation_action_outcome_v1(id).cloned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            outcomes.iter().filter(|outcome| outcome.is_some()).count(),
+            1
+        );
+        (ids, outcomes)
+    };
+    let (fresh, _) = reopen_link(dir.path());
+    assert_eq!(
+        ids.iter()
+            .map(|id| fresh.echo_operation_action_outcome_v1(id).cloned())
+            .collect::<Vec<_>>(),
+        outcomes
+    );
+}
+
+fn reopen_link(dir: &std::path::Path) -> (TrustedRuntimeHost, WriterHeadKey) {
+    bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir)))
+}
+
+/// Codex and CodeRabbit P2 (stale charge): two effects of one input on one
+/// parent; the first commits and the second, deferred, is stale at the next
+/// Tick. A third effect on the new parent violates there, so that unit
+/// aborts and keeps the stale refusal terminal with no units and the
+/// invocation's tariff. A fresh host reopens it; a record whose stale
+/// charge differs is refused.
+#[test]
+fn a_stale_effect_in_an_abort_keeps_its_exact_charge() {
+    let dir = wal_dir();
+    let (mut host, head, installed) =
+        host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
+    let ids = [16_384, 16_383].map(|steps| {
+        let bytes = invocation_with_steps(&host, head, &installed, steps);
+        durable(&mut host, head, bytes)
+    });
+    host.tick_once().expect("the first Tick");
+    let stale = *ids
+        .iter()
+        .find(|id| host.echo_operation_action_outcome_v1(id).is_none())
+        .expect("one effect is deferred");
+    let violator = invocation_with_steps(&host, head, &installed, 16_382);
+    inject_footprint_mismatch_for_test(invocation_id(&violator));
+    durable(&mut host, head, violator);
+    host.tick_once().expect("the second Tick");
+    let outcome = effect_outcome(&host, &stale);
+    assert!(matches!(
+        outcome.arm(),
+        EchoOperationEffectArmV1::RefusedStale { .. }
+    ));
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    recovery
+        .validate_action_attempts_for_test(&host)
+        .expect("the untouched abort record is accepted");
+    let forgeries: [fn(&mut crate::EchoOperationEffectResultV1); 2] = [
+        |result| result.charge.units += 1,
+        |result| result.charge.tariff = "ambyte-tariff/2".to_owned(),
+    ];
+    for forge in forgeries {
+        let mut forged = recovery.clone();
+        for attempt in &mut forged.action_attempts {
+            for member in &mut attempt.record.members {
+                if let crate::echo_operation::AttemptArmV1::Terminal {
+                    arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                    ..
+                } = &mut member.arm
+                {
+                    if member.submission_id == stale {
+                        forge(result);
+                    }
+                }
+            }
+        }
+        assert!(
+            forged.validate_action_attempts_for_test(&host).is_err(),
+            "a stale effect's forged charge is refused"
+        );
+    }
+    drop(host);
+    let (fresh, _) = reopen_link(dir.path());
+    assert_eq!(effect_outcome(&fresh, &stale), outcome);
+}
+
+const READ_PACKAGE: &str =
+    include_str!("../../../tests/fixtures/ambyte-node-atom-read/executable-operation-package.hex");
+const READ_COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
+const READ_TARGET: &str = "2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04";
+
+/// The authority profile the retained bounded-read package names.
+fn read_authority() -> Hash {
+    hash(
+        b"echo:operation-profile:v1\0",
+        b"echo.operation.authority.explicit-read-view/v1",
+    )
+}
+
+/// Grant A′ of ruling C009 Table 61: `ReadAtoms` over the whole worldline.
+fn read_grant(head: WriterHeadKey) -> crate::EchoBoundedReadGrantV1 {
+    crate::EchoBoundedReadGrantV1::new(
+        vec![crate::EchoBoundedReadCapabilityV1::ReadAtoms],
+        vec![crate::EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: head.worldline_id,
+        }],
+    )
+    .expect("grant A′ is valid")
+}
+
+/// A host on [`mixed_state`] with the link and the retained bounded-read
+/// package installed under the read package's authority, and one Action
+/// policy naming grant A′ for both.
+fn read_host(dir: &std::path::Path) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    let (mut host, head) = try_bare_host_on(
+        Some(TrustedRuntimeWalConfig::filesystem(dir)),
+        mixed_state(),
+    )
+    .expect("the WAL opens");
+    let open = EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX);
+    let link = install_link(&mut host, read_authority(), open);
+    let package = hex::decode(READ_PACKAGE.trim()).expect("fixture hex");
+    let policy = EchoOperationAdmissionPolicy::exact(
+        hash(b"echo:operation-package:v1\0", &package),
+        READ_COORDINATE,
+        read_authority(),
+        open,
+    )
+    .with_bounded_read_host_policy(
+        crate::EchoOperationBoundedReadHostPolicyV1::new(
+            [hex::decode(READ_TARGET)
+                .unwrap()
+                .try_into()
+                .expect("32 bytes")],
+            crate::EchoOperationBoundedReadCeilingsV1::new(
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+            ),
+        )
+        .expect("one target"),
+    );
+    let admitted = host
+        .admit_echo_operation_package(&policy, package)
+        .expect("the bounded-read package is admitted");
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("the bounded-read package installs");
+    let grant = read_grant(head);
+    host.install_bounded_read_admission_v1(
+        EchoOperationInvocationAdmissionPolicy::new(read_authority(), grant.identity(), open),
+        grant,
+    )
+    .expect("the policy and grant agree");
+    (host, head, link)
+}
+
+/// A bounded read of `DOC`'s `document` atom expecting `nope`: the atom
+/// holds `hello`, so the read fails (an Ambyte failure, tag 7).
+fn failing_read(host: &TrustedRuntimeHost, head: WriterHeadKey) -> Vec<u8> {
+    let package = hex::decode(READ_PACKAGE.trim()).expect("fixture hex");
+    let input = encode_canonical_cbor_v1(&map(vec![
+        (
+            "address",
+            map(vec![
+                ("nodeId", id(DOC.0)),
+                ("typeId", id(document().0)),
+                ("warpId", id(ROOT_WARP.0)),
+            ]),
+        ),
+        ("expected", Value::Bytes(b"nope".to_vec())),
+    ]))
+    .unwrap();
+    let schema = hash(
+        b"echo:operation-profile:v1\0",
+        b"echo.operation.basis.compiler-produced-bounded-read/v1",
+    );
+    let basis = host
+        .echo_operation_evaluation_basis_v1(
+            head,
+            EchoOperationApplicationBasisV1::new(schema, DOC.0),
+        )
+        .expect("basis");
+    let tick = basis
+        .commit_global_tick()
+        .map_or(Value::Null, |tick| Value::Integer(tick.as_u64().into()));
+    encode_canonical_cbor_v1(&map(vec![
+        ("kind", t("compiler-produced-bounded-read/v1")),
+        ("schema", t("echo.operation-invocation/v1")),
+        (
+            "package_id",
+            id(hash(b"echo:operation-package:v1\0", &package)),
+        ),
+        (
+            "read_aperture",
+            Value::Array(vec![map(vec![
+                ("node_id", id(DOC.0)),
+                ("warp_id", id(ROOT_WARP.0)),
+            ])]),
+        ),
+        (
+            "semantic_budget",
+            map(vec![
+                ("units", Value::Integer(1_048_584)),
+                ("tariff", t("ambyte-tariff/2")),
+            ]),
+        ),
+        (
+            "delegated_budget",
+            map(vec![
+                ("steps", Value::Integer(1_048_576)),
+                ("read_bytes", Value::Integer(1_048_576)),
+                ("write_bytes", Value::Integer(0)),
+            ]),
+        ),
+        (
+            "evaluation_basis",
+            map(vec![
+                ("head_id", id(head.head_id.as_bytes())),
+                ("commit_id", id(basis.commit_id())),
+                ("state_root", id(basis.state_root())),
+                ("worldline_id", id(head.worldline_id.as_bytes())),
+                (
+                    "worldline_tick",
+                    Value::Integer(basis.worldline_tick().as_u64().into()),
+                ),
+                ("commit_global_tick", tick),
+                ("application_basis_value_identity", id(DOC.0)),
+                ("application_basis_schema_identity", id(schema)),
+            ]),
+        ),
+        ("operation_coordinate", t(READ_COORDINATE)),
+        ("application_input_bytes", Value::Bytes(input)),
+        ("authority_grant_identity", id(read_grant(head).identity())),
+    ]))
+    .unwrap()
+}
+
+/// `bytes` with its authority grant identity replaced by `identity`.
+fn naming(bytes: &[u8], identity: Hash) -> Vec<u8> {
+    let Value::Map(mut fields) = decode_canonical_cbor_v1(bytes).expect("canonical") else {
+        panic!("an invocation is a map");
+    };
+    for (key, value) in &mut fields {
+        if *key == t("authority_grant_identity") {
+            *value = id(identity);
+        }
+    }
+    encode_canonical_cbor_v1(&Value::Map(fields)).unwrap()
+}
+
+/// Codex P1 (no-commit attempt): a failed bounded read beside an effect
+/// refused outside its keys makes no commit and does not abort (C016 N6-b);
+/// the refusal is terminal in that attempt record, as settlement decided
+/// it. A fresh host reopens the record and recovers the refusal; a record
+/// whose refusal arm or charge differs from its re-derivation is refused.
+#[test]
+fn an_effect_refusal_in_a_no_commit_attempt_recovers() {
+    let dir = wal_dir();
+    let (mut host, head, link) = read_host(dir.path());
+    let read = failing_read(&host, head);
+    let effect_bytes = naming(
+        &invocation_with_steps(&host, head, &link, 16_384),
+        read_grant(head).identity(),
+    );
+    crate::echo_operation::inject_outside_keys_for_test(invocation_id(&effect_bytes));
+    let read = durable(&mut host, head, read);
+    let effect = durable(&mut host, head, effect_bytes);
+    host.tick_once().expect("the Tick runs");
+    let outcome = effect_outcome(&host, &effect);
+    assert!(
+        matches!(
+            outcome.arm(),
+            EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
+        ),
+        "{outcome:?}"
+    );
+    let read_outcome = host.echo_operation_action_outcome_v1(&read).cloned();
+    assert!(
+        matches!(
+            read_outcome,
+            Some(EchoOperationActionOutcomeV1::BoundedRead(_))
+        ),
+        "{read_outcome:?}"
+    );
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    let [attempt] = &recovery.action_attempts[..] else {
+        panic!("one attempt record");
+    };
+    assert!(!attempt.record.aborts(), "the unit does not abort");
+    recovery
+        .validate_action_attempts_for_test(&host)
+        .expect("the untouched attempt record is accepted");
+    let forgeries: [fn(&mut crate::EchoOperationEffectResultV1); 3] = [
+        |result| result.charge.units += 1,
+        |result| {
+            result.arm = EchoOperationEffectArmV1::RefusedOutsideKeys {
+                detail: "forged".to_owned(),
+            }
+        },
+        |result| result.arm = EchoOperationEffectArmV1::PackageChanged,
+    ];
+    for forge in forgeries {
+        let mut forged = recovery.clone();
+        for attempt in &mut forged.action_attempts {
+            for member in &mut attempt.record.members {
+                if let crate::echo_operation::AttemptArmV1::Terminal {
+                    arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                    ..
+                } = &mut member.arm
+                {
+                    forge(result);
+                }
+            }
+        }
+        assert!(
+            forged.validate_action_attempts_for_test(&host).is_err(),
+            "a forged effect refusal is refused"
+        );
+    }
+    drop(host);
+    let (fresh, _) = try_bare_host_on(
+        Some(TrustedRuntimeWalConfig::filesystem(dir.path())),
+        mixed_state(),
+    )
+    .expect("the WAL reopens");
+    assert_eq!(effect_outcome(&fresh, &effect), outcome);
+    assert_eq!(
+        fresh.echo_operation_action_outcome_v1(&read).cloned(),
+        read_outcome
+    );
+}

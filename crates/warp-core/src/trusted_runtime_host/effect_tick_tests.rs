@@ -176,8 +176,10 @@ fn digest(domain: &str, value: &Value) -> Hash {
 /// C022 rules 3 and 6): the compiled intent carries `effectBound` and
 /// `effectKeys`, the program envelope carries `effect_profile` and
 /// `key_declaration`, and every identity that binds the changed Core module
-/// and Target IR is recomputed. Returns the bytes and the package identity.
-fn profiled_package() -> (Vec<u8>, Hash) {
+/// and Target IR is recomputed. `authority` is its authority profile, so one
+/// Action admission policy admits it beside another package. Returns the
+/// bytes and the package identity.
+fn profiled_package_under(authority: Hash) -> (Vec<u8>, Hash) {
     let bytes = hex::decode(PACKAGE.trim()).expect("retained hex");
     let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
     let declaration = key_declaration();
@@ -236,6 +238,7 @@ fn profiled_package() -> (Vec<u8>, Hash) {
             Value::Bytes(declaration.clone()),
         );
     });
+    *field(&mut package, "authority_profile_identity") = id(authority);
     let closure = field(&mut package, "semantic_closure");
     *field(closure, "core_identity") = id(core_identity);
     *field(closure, "target_ir_identity") = id(target_identity);
@@ -285,7 +288,14 @@ fn bare_host(wal: Option<TrustedRuntimeWalConfig>) -> (TrustedRuntimeHost, Write
 fn try_bare_host(
     wal: Option<TrustedRuntimeWalConfig>,
 ) -> Result<(TrustedRuntimeHost, WriterHeadKey), TrustedRuntimeHostError> {
-    let state = state();
+    try_bare_host_on(wal, state())
+}
+
+/// As [`try_bare_host`], on `state`.
+fn try_bare_host_on(
+    wal: Option<TrustedRuntimeWalConfig>,
+    state: WorldlineState,
+) -> Result<(TrustedRuntimeHost, WriterHeadKey), TrustedRuntimeHostError> {
     let store = state.store(&ROOT_WARP).expect("root store").clone();
     let head = WriterHeadKey {
         worldline_id: WorldlineId::from_bytes([0x6a; 32]),
@@ -318,8 +328,19 @@ fn host_on(
     wal: Option<TrustedRuntimeWalConfig>,
 ) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
     let (mut host, head) = bare_host(wal);
-    let (bytes, identity) = profiled_package();
-    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+    let installed = install_link(&mut host, authority(), budget());
+    (host, head, installed)
+}
+
+/// Admits and installs the profiled link package under `authority`, with
+/// `maximum` as its admission policy's budget.
+fn install_link(
+    host: &mut TrustedRuntimeHost,
+    authority: Hash,
+    maximum: EchoOperationBudgetV1,
+) -> InstalledEchoOperation {
+    let (bytes, identity) = profiled_package_under(authority);
+    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority, maximum)
         .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
             MAX_RANGE_EDGES,
             NODE_TYPE,
@@ -328,10 +349,8 @@ fn host_on(
     let admitted = host
         .admit_echo_operation_package(&policy, bytes)
         .expect("the profiled package is admitted");
-    let installed = host
-        .install_admitted_echo_operation_package(admitted)
-        .expect("installation");
-    (host, head, installed)
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("installation")
 }
 
 fn invocation_policy() -> EchoOperationInvocationAdmissionPolicy {
@@ -419,7 +438,12 @@ fn invocation_with_steps(
                     "worldline_tick",
                     Value::Integer(i128::from(basis.worldline_tick().as_u64())),
                 ),
-                ("commit_global_tick", Value::Null),
+                (
+                    "commit_global_tick",
+                    basis
+                        .commit_global_tick()
+                        .map_or(Value::Null, |tick| Value::Integer(tick.as_u64().into())),
+                ),
                 ("state_root", id(basis.state_root())),
                 ("commit_id", id(basis.commit_id())),
                 (
@@ -880,3 +904,4 @@ fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
 }
 
 mod wal_recovery;
+mod wal_recovery_mixed;

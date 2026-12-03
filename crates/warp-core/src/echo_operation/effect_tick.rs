@@ -115,6 +115,15 @@ use faults::{
     injected_oversized_patch,
 };
 
+#[cfg(all(test, feature = "trusted_runtime"))]
+pub(crate) use faults::{inject_fixed_invariant_for_test, injected_fixed_invariant};
+
+/// No fixed invariant fault outside the fault witness's tests.
+#[cfg(not(all(test, feature = "trusted_runtime")))]
+pub(crate) const fn injected_fixed_invariant(_invocation: Hash) -> bool {
+    false
+}
+
 #[cfg(all(not(test), feature = "trusted_runtime"))]
 const fn injected_footprint_mismatch(_invocation: Hash) -> bool {
     false

@@ -169,7 +169,7 @@ fn the_retained_pair_report_is_the_verifiers_output() {
 }
 
 #[test]
-#[ignore = "writes the retained pair report; run once to regenerate"]
+#[ignore = "prints the retained pair report; redirect it to regenerate the fixture"]
 fn write_the_retained_pair_report() {
     let response = verifier::verify(request(super::pair())).expect("the pair verifies");
     let text: String = response.outputs[0]
@@ -178,12 +178,7 @@ fn write_the_retained_pair_report() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    std::fs::write(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../warp-core/tests/fixtures/edict-node-read/pair-verification-report.hex"
-        ),
-        format!("{text}\n"),
-    )
-    .expect("write");
+    // Regenerate with `cargo test ... -- --ignored --nocapture <name> > warp-core/tests/fixtures/edict-node-read/pair-verification-report.hex`
+    // (the determinism guard bans file writes in tests).
+    println!("{text}");
 }

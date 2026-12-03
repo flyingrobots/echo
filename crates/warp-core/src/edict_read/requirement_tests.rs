@@ -166,7 +166,7 @@ mod straight_line {
     #[test]
     fn the_rule_reproduces_the_one_read_requirement() {
         let shape = straight_line_shape(&program()).unwrap();
-        assert_eq!(shape.reads, vec![(M, M)]);
+        assert_eq!(shape.reads(), [(M, M)]);
         assert_eq!(
             shape.requirement(),
             Some(ReadRequirement {
@@ -263,8 +263,8 @@ mod straight_line {
     #[test]
     fn the_two_read_requirement_follows_the_rule() {
         let shape = straight_line_shape(&two_program()).unwrap();
-        assert_eq!(shape.reads, vec![(M, M), (M, M)]);
-        assert_eq!(shape.result, 1);
+        assert_eq!(shape.reads(), [(M, M), (M, M)]);
+        assert_eq!(shape.result(), 1);
         // 6 copies of (1,610 + 2E), delivery and left copies 2 (64 + M) per
         // read, the result's two charges 2 (64 + M).
         let allocated = 6 * (1_610 + 2 * M) + 2 * (64 + M) + 2 * (64 + M) + 2 * (64 + M);

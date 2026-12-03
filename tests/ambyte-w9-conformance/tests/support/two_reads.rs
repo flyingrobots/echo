@@ -524,7 +524,7 @@ fn value(bytes: &[u8]) -> impl Fn(&Outcome) -> bool {
 
 /// The dependencies of two successful reads: a set, so in address order.
 fn both(a: &TypedAddress, b: &TypedAddress) -> Vec<ReadDep> {
-    let mut addresses = [a.clone(), b.clone()];
+    let mut addresses = [*a, *b];
     addresses.sort_by_key(|address| address.node.0);
     addresses.into_iter().map(ReadDep::Atom).collect()
 }

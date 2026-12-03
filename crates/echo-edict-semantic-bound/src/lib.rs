@@ -432,9 +432,8 @@ fn domain(
     // each entry names its step or requirement by id (as the compiler
     // resolves them), and every id names exactly one and is used once.
     let mut seen: Vec<&str> = Vec::with_capacity(order.len());
-    let mut ordered: Vec<&ReadStep<'_>> = Vec::with_capacity(reads.len());
-    for pair in order.chunks_exact(2) {
-        let (Some(read_id), Some(requirement_id)) = (text(&pair[0]), text(&pair[1])) else {
+    for (first, second) in order.iter().step_by(2).zip(order.iter().skip(1).step_by(2)) {
+        let (Some(read_id), Some(requirement_id)) = (text(first), text(second)) else {
             return Err(D6Order);
         };
         let mut steps = reads.iter().filter(|read| read.id == read_id);
@@ -460,7 +459,6 @@ fn domain(
         {
             return Err(D5OperandForms);
         }
-        ordered.push(read);
     }
 
     let result_is_a_read =

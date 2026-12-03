@@ -124,9 +124,9 @@ pub struct ReadRequirement {
 pub struct StraightLineReadShape {
     /// `(M_k, E_k)` of each read, in execution order: the read binding's byte
     /// maximum and the byte maximum of the input field it is compared with.
-    pub reads: Vec<(u64, u64)>,
+    reads: Vec<(u64, u64)>,
     /// The index of the read the program returns.
-    pub result: usize,
+    result: usize,
     /// The total length of the input record's top-level field names.
     key_bytes: u64,
 }
@@ -232,6 +232,18 @@ pub(super) fn straight_line_shape(program: &Program) -> Option<StraightLineReadS
 }
 
 impl StraightLineReadShape {
+    /// `(M_k, E_k)` of each read, in execution order.
+    #[must_use]
+    pub fn reads(&self) -> &[(u64, u64)] {
+        &self.reads
+    }
+
+    /// The index of the read the program returns.
+    #[must_use]
+    pub fn result(&self) -> usize {
+        self.result
+    }
+
     /// `R`, from the meter's own charging rule rather than from a fitted
     /// number: `None` when a component overflows.
     ///
@@ -279,19 +291,18 @@ impl StraightLineReadShape {
             .checked_add(4)?;
         let copies = 2 + 2 * n;
         let (result_max, read_bytes) = (
-            self.reads[self.result].0,
+            self.reads.get(self.result)?.0,
             self.reads
                 .iter()
                 .try_fold(0_u64, |sum, (m, _)| sum.checked_add(*m))?,
         );
-        let delivery = self
-            .reads
-            .iter()
-            .try_fold(0_u64, |sum, (m, _)| sum.checked_add(2 * (64 + m)))?;
+        let delivery = self.reads.iter().try_fold(0_u64, |sum, (m, _)| {
+            sum.checked_add(m.checked_add(64)?.checked_mul(2)?)
+        })?;
         let allocated = copies
             .checked_mul(copy_bytes)?
             .checked_add(delivery)?
-            .checked_add(2 * (64 + result_max))?;
+            .checked_add(result_max.checked_add(64)?.checked_mul(2)?)?;
         Some(ReadRequirement {
             steps,
             allocated_bytes: allocated,

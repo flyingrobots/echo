@@ -128,7 +128,7 @@ fn two_empty_atoms_succeed() {
 }
 
 #[test]
-fn a_missing_second_atom_obstructs_after_two_attempts() {
+fn a_missing_second_atom_obstructs() {
     let error = run((b"alpha", None), (b"alpha", b"abc"), limits()).unwrap_err();
     assert!(
         matches!(&error, ReadError::Obstructed { coordinate, cause: ReadObstruction::Missing }

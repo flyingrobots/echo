@@ -592,7 +592,7 @@ fn the_retained_same_atom_package_is_the_lowerers_output() {
 }
 
 #[test]
-#[ignore = "writes the retained same-atom package; run once to regenerate"]
+#[ignore = "prints the retained same-atom package; redirect it to regenerate the fixture"]
 fn write_the_retained_same_atom_package() {
     let output = lower(outside()).expect("the outside program lowers");
     let text: String = output.outputs[0]
@@ -601,14 +601,9 @@ fn write_the_retained_same_atom_package() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    std::fs::write(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../warp-core/tests/fixtures/ambyte-two-reads/same-atom-executable-operation-package.hex"
-        ),
-        format!("{text}\n"),
-    )
-    .expect("write");
+    // Regenerate with `cargo test ... -- --ignored --nocapture <name> > warp-core/tests/fixtures/ambyte-two-reads/same-atom-executable-operation-package.hex`
+    // (the determinism guard bans file writes in tests).
+    println!("{text}");
 }
 
 /// The retained pair package (two reads of distinct atoms, inside the bound's
@@ -628,7 +623,7 @@ fn the_retained_pair_package_is_the_lowerers_output() {
 }
 
 #[test]
-#[ignore = "writes the retained pair package; run once to regenerate"]
+#[ignore = "prints the retained pair package; redirect it to regenerate the fixture"]
 fn write_the_retained_pair_package() {
     let output = lower(pair()).expect("the pair program lowers");
     let text: String = output.outputs[0]
@@ -637,12 +632,7 @@ fn write_the_retained_pair_package() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    std::fs::write(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../warp-core/tests/fixtures/edict-node-read/pair-executable-operation-package.hex"
-        ),
-        format!("{text}\n"),
-    )
-    .expect("write");
+    // Regenerate with `cargo test ... -- --ignored --nocapture <name> > warp-core/tests/fixtures/edict-node-read/pair-executable-operation-package.hex`
+    // (the determinism guard bans file writes in tests).
+    println!("{text}");
 }

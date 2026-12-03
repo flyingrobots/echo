@@ -177,17 +177,12 @@ fn the_retained_two_read_package_is_the_lowerers_output() {
 }
 
 #[test]
-#[ignore = "writes the retained two-read package; run once to regenerate"]
+#[ignore = "prints the retained two-read package; redirect it to regenerate the fixture"]
 fn write_the_retained_two_read_package() {
     let output = lower(fixture()).expect("two typed reads lower");
     let bytes = &output.outputs[0].artifact.bytes;
     let text: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    std::fs::write(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../warp-core/tests/fixtures/ambyte-two-reads/executable-operation-package.hex"
-        ),
-        format!("{text}\n"),
-    )
-    .expect("write");
+    // Regenerate with `cargo test ... -- --ignored --nocapture <name> > warp-core/tests/fixtures/ambyte-two-reads/executable-operation-package.hex`
+    // (the determinism guard bans file writes in tests).
+    println!("{text}");
 }

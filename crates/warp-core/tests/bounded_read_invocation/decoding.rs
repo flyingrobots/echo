@@ -193,12 +193,12 @@ fn effect_invocation_is_unchanged() {
 
 malformed! {
     // C005: an invocation under any other profile with `semantic_budget`;
-    // C006: any other field set is refused.
+    // C006: any other field set is refused. An effect invocation may carry
+    // `semantic_budget` since C018 rule 2 (its round trip is a unit test).
     compare_and_set_with_semantic_budget: other_kind_with(unhex(COMPARE_AND_SET_HEX), "semantic_budget") => InvalidStructure, "C005 other kind";
     compare_and_set_with_read_aperture: other_kind_with(unhex(COMPARE_AND_SET_HEX), "read_aperture") => InvalidStructure, "C006 other kind";
     create_if_absent_with_semantic_budget: other_kind_with(unhex(CREATE_IF_ABSENT_HEX), "semantic_budget") => InvalidStructure, "C005 other kind";
     create_if_absent_with_read_aperture: other_kind_with(unhex(CREATE_IF_ABSENT_HEX), "read_aperture") => InvalidStructure, "C006 other kind";
-    effect_with_semantic_budget: other_kind_with(effect_invocation(), "semantic_budget") => InvalidStructure, "C005 other kind";
     effect_with_read_aperture: other_kind_with(effect_invocation(), "read_aperture") => InvalidStructure, "C006 other kind";
 }
 

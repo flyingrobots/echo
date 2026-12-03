@@ -1918,7 +1918,11 @@ An effect evaluation frame takes host-selected parameters (`EffectEvaluationFram
 3. **Missing policy.** An installed effect whose admission policy has no effect host policy does not execute in a Tick: it is refused before evaluation.
 4. **Not ruled here.** Per-node absent types; a range read under a key without an edge type.
 
-Status: rules 1 and 2 are implemented in `warp-core`; rule 3 reaches the Tick with flyingrobots/echo#1258.
+Status: rules 1 to 3 are implemented in `warp-core`. Rule 3 refuses at Action admission, as `ExecutionUnavailable` (the installation has no execution path in a Tick), before any evaluation.
+
+#### Effects in the Tick, first step (flyingrobots/echo#1258)
+
+The Tick runs one pure selection function, `plan_v1`, over a unit's fixed candidates and effects in ingress order (ruling C021). The coordinator runs it after preparing the fixed candidates, evaluates exactly the selected effects on the frozen parent with the C023 parameters, then settles each against the patch-operation capacity that the accepted fixed operations left (C021 rule 6; M1, M2). Settlement runs the same function over the candidates it settles. In this step no effect commits or is recorded: every effect, selected or deferred, stays pending, and settlement does not see effects, so its fixed decisions are those of a unit without them. The second step passes the effects to settlement, commits them, and adds their outcome encoding (`EOACT004`), the abort and its witness, and the WAL refusal.
 
 ### Coverage on failed observations
 

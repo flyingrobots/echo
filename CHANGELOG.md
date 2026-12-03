@@ -7,6 +7,17 @@
 
 ### Added
 
+- Effect Actions reach the Tick's selection pass (flyingrobots/echo#1258,
+  first of two steps). Admission no longer refuses a profiled effect as
+  `ExecutionUnavailable`; it refuses one whose installed admission policy has
+  no effect host policy (ruling C023 rule 3). One pure selection function
+  (`plan_v1`) decides fixed operations and effects in ingress order; the
+  coordinator runs it, evaluates only the selected effects on the frozen
+  parent and settles them against the patch-operation capacity the accepted
+  fixed operations left. An effect still commits nothing and records
+  nothing: it stays pending until the second step adds its commit and
+  outcome encoding. An effect settles under the synthetic scope
+  `NodeKey { R, NodeId(I) }`. Fixed-operation receipts are unchanged.
 - An admission policy can carry an effect host policy (ruling C023,
   `EchoOperationEffectHostPolicyV1`): the range-edge cap, absent-node type and
   evaluation limits of an effect evaluation in a Tick. Its aperture and range

@@ -5887,6 +5887,8 @@ impl SchedulerCoordinator {
                         // member's binding fields for an attempt record (N1).
                         let mut unit_holds_bounded_read = false;
                         let mut unit_members = BTreeMap::new();
+                        // Admitted effects with their selected keys (#1258).
+                        let mut effects = Vec::new();
                         for envelope in &admitted {
                             let ingress_id = envelope.ingress_id();
                             let submission_id = runtime
@@ -5897,6 +5899,21 @@ impl SchedulerCoordinator {
                             let admitted_action = admitted_actions.get(&submission_id).ok_or(
                                 RuntimeError::EchoOperationActionAdmissionMissing(ingress_id),
                             )?;
+                            // An effect is not prepared here: the selection
+                            // pass below decides whether it is evaluated.
+                            if let Some(keys) = crate::echo_operation::tick_effect_keys_v1(
+                                engine
+                                    .installed_echo_operation_package(admitted_action.package_id()),
+                                admitted_action,
+                            ) {
+                                effects.push((ingress_id, admitted_action, keys));
+                                continue;
+                            }
+                            if admitted_action.is_edict_effect() {
+                                return Err(RuntimeError::Strand(StrandError::InvariantViolation(
+                                    "an admitted effect Action has no selectable keys",
+                                )));
+                            }
                             unit_holds_bounded_read |= admitted_action.is_bounded_read();
                             #[cfg(any(test, feature = "host_test"))]
                             let injected_void = admitted_action.is_bounded_read()
@@ -5985,6 +6002,31 @@ impl SchedulerCoordinator {
                             crate::echo_operation::settlement::carry_void_forward_v1(candidates);
                         void_ingress = carried.iter().map(|(ingress, _)| *ingress).collect();
                         let void_causes = carried.into_iter().collect::<BTreeMap<_, _>>();
+                        // Ruling C021 and #1258 PR-A: the selection pass over
+                        // the fixed candidates and the effects, then the
+                        // evaluation of exactly the selected effects on the
+                        // frozen parent. No effect commits or is recorded
+                        // yet: every effect stays pending (PR-B commits).
+                        if !effects.is_empty() {
+                            let frontier = runtime
+                                .worldlines
+                                .get(&key.worldline_id)
+                                .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?;
+                            let parent = match frontier_basis {
+                                Some(parent) => parent,
+                                None => resolve_echo_operation_frontier_basis_v1(
+                                    runtime, provenance, *key,
+                                )?,
+                            };
+                            let _effect_outcomes = crate::echo_operation::run_tick_effect_pass_v1(
+                                engine,
+                                frontier,
+                                &parent,
+                                &candidates,
+                                &effects,
+                            );
+                            void_ingress.extend(effects.iter().map(|(ingress, _, _)| *ingress));
+                        }
                         // C003: a unit in which nothing is settled is not a commit:
                         // no patch, and neither the parent nor the frontier
                         // position advances. Its void attempts stay pending, and

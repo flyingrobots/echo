@@ -25,6 +25,11 @@ mod effects;
 mod selection;
 
 #[cfg(feature = "trusted_runtime")]
+pub(crate) use effects::{effect_pass_v1, EffectPassOutcomeV1};
+#[cfg(feature = "trusted_runtime")]
+pub(crate) use selection::{plan_v1, SelectionInputV1};
+
+#[cfg(feature = "trusted_runtime")]
 pub(crate) use authority::commit_direct_seam_prepared_until_g6;
 #[cfg(test)]
 pub(crate) use authority::commit_prepared_for_test;
@@ -117,12 +122,30 @@ fn commit_scheduler_action_batch_to_state_v1(
     let mut entries = Vec::with_capacity(candidates.len());
     let mut blocked_by = Vec::with_capacity(candidates.len());
     let mut decisions = Vec::with_capacity(candidates.len());
-    // Ruling C021: one ingress-ordered reservation set for every kind.
-    let mut reservations = selection::ReservationSetV1::default();
-    let mut accepted_operation_count = 0_usize;
+    // Ruling C021: one ingress-ordered selection pass for every kind, the
+    // same pure function the coordinator runs before evaluation.
+    let plan = {
+        let inputs = candidates
+            .iter()
+            .map(|candidate| match &candidate.preparation {
+                EchoOperationPreparationV1::Prepared(prepared) => {
+                    selection::SelectionInputV1::Fixed {
+                        footprint: prepared.actual_footprint(),
+                        operations: prepared.patch().ops().len(),
+                    }
+                }
+                _ => selection::SelectionInputV1::Decided,
+            })
+            .collect::<Vec<_>>();
+        selection::plan_v1(
+            &inputs,
+            ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1,
+            ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1,
+            ACTION_BATCH_OPERATION_LIMIT_V1,
+        )
+    };
+    let mut plan_decisions = plan.decisions.into_iter();
     let mut ordered_rule_ids = Vec::with_capacity(candidates.len());
-    let mut footprint_comparisons = 0_usize;
-    let mut blocker_evidence_count = 0_usize;
 
     // The Tick decides every candidate, and each candidate's decision is the
     // receipt entry at its own position. The attribution section records that
@@ -146,9 +169,10 @@ fn commit_scheduler_action_batch_to_state_v1(
         .collect::<Result<Vec<_>, _>>()?;
     attribution.sort_by_key(|record| record.submission_id);
 
-    for (entry_index, candidate) in candidates.into_iter().enumerate() {
-        let entry_index_u32 = u32::try_from(entry_index)
-            .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)?;
+    for candidate in candidates {
+        let selected = plan_decisions
+            .next()
+            .ok_or(EchoOperationCommitErrorV1::TooManyCandidates)?;
         ordered_rule_ids.push(candidate.rule_id);
         let scope_hash = crate::scope_hash(&candidate.rule_id, &candidate.scope);
         match candidate.preparation {
@@ -206,44 +230,28 @@ fn commit_scheduler_action_batch_to_state_v1(
                 ));
             }
             EchoOperationPreparationV1::Prepared(prepared) => {
-                let comparison_cost = reservations.fixed_count();
-                let comparison_budget_exceeded = footprint_comparisons
-                    .checked_add(comparison_cost)
-                    .is_none_or(|total| total > ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1);
-                let blockers = if comparison_budget_exceeded {
-                    Vec::new()
-                } else {
-                    footprint_comparisons += comparison_cost;
-                    reservations.fixed_blockers(prepared.actual_footprint())
+                let blockers = match selected {
+                    selection::SelectionDecisionV1::FixedAccepted => Vec::new(),
+                    selection::SelectionDecisionV1::FixedConflict(blockers) => blockers,
+                    _ => {
+                        entries.push(TickReceiptEntry {
+                            rule_id: candidate.rule_id,
+                            scope_hash,
+                            scope: candidate.scope,
+                            disposition: TickReceiptDisposition::Rejected(
+                                TickReceiptRejection::ExecutableOperationObstruction,
+                            ),
+                        });
+                        blocked_by.push(Vec::new());
+                        decisions.push((
+                            candidate.submission_id,
+                            SchedulerEchoOperationDecisionV1::Obstructed(
+                                scheduler_composition_budget_obstruction_v1(&prepared),
+                            ),
+                        ));
+                        continue;
+                    }
                 };
-                let blocker_budget_exceeded = blocker_evidence_count
-                    .checked_add(blockers.len())
-                    .is_none_or(|total| total > ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1);
-                let operation_budget_exceeded = blockers.is_empty()
-                    && accepted_operation_count
-                        .checked_add(prepared.patch().ops().len())
-                        .is_none_or(|total| total > ACTION_BATCH_OPERATION_LIMIT_V1);
-                if comparison_budget_exceeded
-                    || blocker_budget_exceeded
-                    || operation_budget_exceeded
-                {
-                    entries.push(TickReceiptEntry {
-                        rule_id: candidate.rule_id,
-                        scope_hash,
-                        scope: candidate.scope,
-                        disposition: TickReceiptDisposition::Rejected(
-                            TickReceiptRejection::ExecutableOperationObstruction,
-                        ),
-                    });
-                    blocked_by.push(Vec::new());
-                    decisions.push((
-                        candidate.submission_id,
-                        SchedulerEchoOperationDecisionV1::Obstructed(
-                            scheduler_composition_budget_obstruction_v1(&prepared),
-                        ),
-                    ));
-                    continue;
-                }
                 if blockers.is_empty() {
                     entries.push(TickReceiptEntry {
                         rule_id: candidate.rule_id,
@@ -252,14 +260,11 @@ fn commit_scheduler_action_batch_to_state_v1(
                         disposition: TickReceiptDisposition::Applied,
                     });
                     blocked_by.push(Vec::new());
-                    reservations.hold_fixed(entry_index_u32, prepared.actual_footprint().clone());
-                    accepted_operation_count += prepared.patch().ops().len();
                     decisions.push((
                         candidate.submission_id,
                         SchedulerEchoOperationDecisionV1::Applied(prepared),
                     ));
                 } else {
-                    blocker_evidence_count += blockers.len();
                     entries.push(TickReceiptEntry {
                         rule_id: candidate.rule_id,
                         scope_hash,

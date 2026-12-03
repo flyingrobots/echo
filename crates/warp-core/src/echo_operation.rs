@@ -4535,6 +4535,11 @@ impl AdmittedEchoOperationInvocation {
         self.invocation.kind == EchoOperationInvocationKind::BoundedRead
     }
 
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn is_edict_effect(&self) -> bool {
+        self.invocation.kind == EchoOperationInvocationKind::EdictEffect
+    }
+
     /// The bounded-read grant this invocation was admitted under, decoded.
     pub(crate) fn bounded_read_grant(&self) -> Option<&EchoBoundedReadGrantV1> {
         self.bounded_read_grant.as_ref()
@@ -4725,12 +4730,21 @@ pub(crate) fn admit_action_invocation_v1(
             "the installed effect package carries no Ambyte effect profile metadata",
         ));
     }
-    if invocation.node.is_none() && invocation.kind != EchoOperationInvocationKind::BoundedRead {
-        return Err(invocation_admission_error(
+    effect_tick_execution_v1(
+        invocation.kind,
+        invocation.node.is_some(),
+        installed
+            .program
+            .as_effect_program()
+            .is_some_and(crate::edict_effects::EffectProgram::has_profile_metadata),
+        installed.admission_policy.effect_host_policy().is_some(),
+    )
+    .map_err(|detail| {
+        invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
-            "authored-effect Action execution is not implemented",
-        ));
-    }
+            detail,
+        )
+    })?;
     if invocation
         .evaluation_basis
         .application_basis
@@ -4755,6 +4769,205 @@ pub(crate) fn admit_action_invocation_v1(
             bounded_read_grant,
         ),
     )))
+}
+
+impl EchoOperationInvocationKind {
+    /// Whether this kind settles under the synthetic scope
+    /// `NodeKey { R, NodeId(I) }` rather than an anchor: a bounded read
+    /// (C006) and an effect (#1258).
+    const fn has_synthetic_scope(self) -> bool {
+        match self {
+            Self::BoundedRead => true,
+            #[cfg(feature = "trusted_runtime")]
+            Self::EdictEffect => true,
+            _ => false,
+        }
+    }
+}
+
+/// The keys an admitted effect Action reserves in a Tick (ruling C019 rule
+/// 3), selected from its input; `None` for every other kind. Admission has
+/// already refused an effect whose keys cannot be selected.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn tick_effect_keys_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: &AdmittedEchoOperationInvocation,
+) -> Option<crate::edict_effects::DeclaredEffectKeys> {
+    if admitted.invocation.kind != EchoOperationInvocationKind::EdictEffect {
+        return None;
+    }
+    let profile = installed?.program.as_effect_program()?.effect_profile()?;
+    profile
+        .declaration()
+        .select(admitted.invocation.application_input_bytes()?)
+        .ok()
+}
+
+/// The coordinator's effect pass for one Action unit (ruling C021; #1258):
+/// one selection pass over the fixed candidates and the effects in ingress
+/// order, the same pure `plan_v1` settlement runs, then the evaluation of
+/// exactly the selected effects on the frozen parent and their settlement
+/// against what the accepted fixed operations left. Returns each effect's
+/// outcome by ingress identity.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn run_tick_effect_pass_v1(
+    engine: &crate::Engine,
+    frontier: &crate::WorldlineFrontier,
+    parent: &crate::coordinator::EchoOperationFrontierBasisV1,
+    candidates: &[SchedulerEchoOperationCandidateV1],
+    effects: &[(
+        Hash,
+        &AdmittedEchoOperationInvocation,
+        crate::edict_effects::DeclaredEffectKeys,
+    )],
+) -> Vec<(Hash, settlement::EffectPassOutcomeV1)> {
+    enum Member<'a> {
+        Candidate(&'a SchedulerEchoOperationCandidateV1),
+        Effect(usize),
+    }
+    let mut members = candidates
+        .iter()
+        .map(|candidate| (candidate.ingress_id, Member::Candidate(candidate)))
+        .chain(
+            effects
+                .iter()
+                .enumerate()
+                .map(|(index, (ingress, _, _))| (*ingress, Member::Effect(index))),
+        )
+        .collect::<Vec<_>>();
+    members.sort_by_key(|(ingress, _)| *ingress);
+    let inputs = members
+        .iter()
+        .map(|(_, member)| match member {
+            Member::Candidate(candidate) => match &candidate.preparation {
+                EchoOperationPreparationV1::Prepared(prepared) => {
+                    settlement::SelectionInputV1::Fixed {
+                        footprint: prepared.actual_footprint(),
+                        operations: prepared.patch().ops().len(),
+                    }
+                }
+                _ => settlement::SelectionInputV1::Decided,
+            },
+            Member::Effect(index) => settlement::SelectionInputV1::Effect(&effects[*index].2),
+        })
+        .collect::<Vec<_>>();
+    let plan = settlement::plan_v1(
+        &inputs,
+        ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1,
+        ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1,
+        ACTION_BATCH_OPERATION_LIMIT_V1,
+    );
+    let effect_at = |position: u32| match members.get(usize::try_from(position).ok()?) {
+        Some((_, Member::Effect(index))) => effects.get(*index),
+        _ => None,
+    };
+    let keys = members
+        .iter()
+        .enumerate()
+        .filter_map(|(position, (_, member))| match member {
+            Member::Effect(index) => Some((u32::try_from(position).ok()?, &effects[*index].2)),
+            Member::Candidate(_) => None,
+        })
+        .collect::<Vec<_>>();
+    settlement::effect_pass_v1(&plan, &keys, ACTION_BATCH_OPERATION_LIMIT_V1, |position| {
+        let (_, admitted, keys) = effect_at(position)?;
+        let installed = engine.installed_echo_operation_package(admitted.package_id())?;
+        evaluate_tick_effect_v1(
+            frontier,
+            installed,
+            admitted,
+            keys,
+            parent.evaluation_basis(admitted.evaluation_basis().application_basis()),
+            engine.echo_operation_policy_id(),
+        )
+    })
+    .into_iter()
+    .filter_map(|(position, outcome)| Some((effect_at(position)?.0, outcome)))
+    .collect()
+}
+
+/// Evaluates one selected effect on the frozen parent `frontier` at
+/// `basis` and derives its proposal, with the parameters of ruling C023:
+/// the aperture and range edge types from `keys`, the edge cap, absent-node
+/// type and limits from the installed effect host policy. Returns the
+/// derived footprint and the patch's operation count, or `None` when the
+/// evaluation or the derivation refuses. Nothing is applied.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn evaluate_tick_effect_v1(
+    frontier: &crate::WorldlineFrontier,
+    installed: &InstalledEchoOperation,
+    admitted: &AdmittedEchoOperationInvocation,
+    keys: &crate::edict_effects::DeclaredEffectKeys,
+    basis: EchoOperationEvaluationBasisV1,
+    policy_id: u32,
+) -> Option<(Footprint, usize)> {
+    use crate::edict_effects::{EffectEvaluationFrame, EffectRangeReadSession};
+    let program = installed.program.as_effect_program()?;
+    let host = installed.admission_policy.effect_host_policy()?;
+    let budget = admitted.invocation.delegated_budget();
+    let reads = EffectRangeReadSession::new(
+        frontier,
+        &keys.range_edge_types(),
+        host.max_range_edges(),
+        budget,
+    );
+    let mut frame = EffectEvaluationFrame::at_parent(
+        reads,
+        host.limits(),
+        basis,
+        admitted.evaluation_authority.clone(),
+    )
+    .ok()?
+    .with_footprint_law(program.footprint_law().clone())
+    .ok()?;
+    frame
+        .evaluate_effect(
+            program,
+            admitted.invocation.application_input_bytes()?,
+            &keys.node_aperture(host.absent_node_type()),
+        )
+        .ok()?;
+    let completed = frame
+        .into_effect_evaluation(usize::try_from(host.limits().max_allocated_bytes).ok()?)
+        .ok()?;
+    let invocation = admitted.invocation.identity().ok()?.as_hash();
+    let derived = crate::edict_effects::derive::derive(
+        frontier.state(),
+        program,
+        completed,
+        budget,
+        policy_id,
+        installed.identity(),
+        invocation,
+    )
+    .ok()?;
+    Some((derived.footprint().clone(), derived.patch().ops().len()))
+}
+
+/// Whether an Action of `kind` has an execution path in a Tick. A fixed
+/// operation needs its anchor; a bounded read has none. An effect executes
+/// only when its package carries the effect profile and its installed
+/// admission policy names an effect host policy (ruling C023 rule 3); every
+/// other unanchored Action has no execution path.
+fn effect_tick_execution_v1(
+    kind: EchoOperationInvocationKind,
+    anchored: bool,
+    profiled: bool,
+    has_effect_host_policy: bool,
+) -> Result<(), &'static str> {
+    #[cfg(not(feature = "trusted_runtime"))]
+    let _ = (profiled, has_effect_host_policy);
+    match kind {
+        EchoOperationInvocationKind::BoundedRead => Ok(()),
+        #[cfg(feature = "trusted_runtime")]
+        EchoOperationInvocationKind::EdictEffect if profiled && !has_effect_host_policy => {
+            Err("the installed effect's admission policy has no effect host policy (C023 rule 3)")
+        }
+        #[cfg(feature = "trusted_runtime")]
+        EchoOperationInvocationKind::EdictEffect if profiled => Ok(()),
+        _ if anchored => Ok(()),
+        _ => Err("authored-effect Action execution is not implemented"),
+    }
 }
 
 /// Step A, then for a bounded read the grant skip, the C005 checks and the
@@ -5998,7 +6211,9 @@ pub(crate) fn action_settlement_scope_v1(
     invocation_id: EchoOperationInvocationIdV1,
     root_warp: crate::WarpId,
 ) -> Option<NodeKey> {
-    if kind == EchoOperationInvocationKind::BoundedRead {
+    // An effect has no anchor: like a bounded read, it settles under the
+    // synthetic scope of its invocation (#1258).
+    if kind.has_synthetic_scope() {
         return Some(bounded_read_commit::synthetic_scope(
             root_warp,
             invocation_id,
@@ -6032,7 +6247,7 @@ pub(crate) fn inspect_action_invocation_v1(
         })?;
     Ok(EchoOperationActionInvocationEvidenceV1 {
         package_id: invocation.package_id,
-        anchor: if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+        anchor: if invocation.kind.has_synthetic_scope() {
             None
         } else {
             Some(invocation.node.ok_or_else(|| {

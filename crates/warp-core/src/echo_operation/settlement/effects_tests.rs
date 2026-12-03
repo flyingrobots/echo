@@ -90,3 +90,50 @@ fn a_language_failure_settles_nothing_and_takes_nothing() {
         EffectSettlementV1::Committed
     );
 }
+
+#[test]
+fn the_effect_pass_evaluates_only_selected_effects_after_fixed_capacity() {
+    use super::super::selection::{plan_v1, SelectionInputV1};
+    let fixed = writes(1);
+    let blocked = DeclaredEffectKeys::exact_of_footprint(&writes(1));
+    let fits = DeclaredEffectKeys::exact_of_footprint(&writes(2));
+    let too_big = DeclaredEffectKeys::exact_of_footprint(&writes(3));
+    let failing = DeclaredEffectKeys::exact_of_footprint(&writes(4));
+    let inputs = [
+        SelectionInputV1::Fixed {
+            footprint: &fixed,
+            operations: 2,
+        },
+        SelectionInputV1::Effect(&blocked),
+        SelectionInputV1::Effect(&fits),
+        SelectionInputV1::Effect(&too_big),
+        SelectionInputV1::Effect(&failing),
+    ];
+    let plan = plan_v1(&inputs, 1_024, 1_024, 4);
+    let keys = [(1, &blocked), (2, &fits), (3, &too_big), (4, &failing)];
+    let mut evaluated = Vec::new();
+    let outcomes = effect_pass_v1(&plan, &keys, 4, |index| {
+        evaluated.push(index);
+        match index {
+            2 => Some((writes(2), 2)),
+            3 => Some((writes(3), 1)),
+            _ => None,
+        }
+    });
+    assert_eq!(evaluated, vec![2, 3, 4]);
+    assert_eq!(
+        outcomes,
+        vec![
+            (1, EffectPassOutcomeV1::Deferred(vec![0])),
+            (
+                2,
+                EffectPassOutcomeV1::Settled(EffectSettlementV1::Committed)
+            ),
+            (
+                3,
+                EffectPassOutcomeV1::Settled(EffectSettlementV1::DeferredCapacity)
+            ),
+            (4, EffectPassOutcomeV1::Settled(EffectSettlementV1::Failed)),
+        ]
+    );
+}

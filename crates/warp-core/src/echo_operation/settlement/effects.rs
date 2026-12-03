@@ -19,13 +19,14 @@
 //! 4. otherwise it commits and takes its operations from the allowance.
 
 #![cfg_attr(
-    not(test),
-    expect(
+    not(any(test, feature = "trusted_runtime")),
+    allow(
         dead_code,
-        reason = "the effect pass reaches the Tick with effect candidates (flyingrobots/echo#1258)"
+        reason = "the effect pass runs only in the trusted runtime's Tick"
     )
 )]
 
+use super::selection::{SelectionDecisionV1, SelectionPlanV1};
 use crate::edict_effects::{DeclaredEffectKeys, EffectKeyCoverageError};
 use crate::Footprint;
 
@@ -47,7 +48,7 @@ pub(super) enum EvaluatedEffectV1<'a> {
 
 /// The settlement of one selected effect.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum EffectSettlementV1 {
+pub(crate) enum EffectSettlementV1 {
     /// The patch commits.
     Committed,
     /// The program failed in the language; it is terminal and commits nothing.
@@ -103,6 +104,55 @@ impl OperationAllowanceV1 {
             _ => EffectSettlementV1::DeferredCapacity,
         }
     }
+}
+
+/// What the effect pass decided for one effect of the batch.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EffectPassOutcomeV1 {
+    /// Deferred under D3 by these earlier holdings; never evaluated.
+    Deferred(Vec<u32>),
+    /// Selected, evaluated, and settled.
+    Settled(EffectSettlementV1),
+}
+
+/// The coordinator's effect pass, between the selection pass and
+/// settlement: evaluates exactly the effects `plan` selected, in ingress
+/// order, and settles each against what the accepted fixed operations left
+/// of `operation_limit`. `evaluate` returns the derived footprint and
+/// operation count, or `None` for a language failure. Deferred effects are
+/// never evaluated.
+pub(crate) fn effect_pass_v1(
+    plan: &SelectionPlanV1,
+    keys: &[(u32, &DeclaredEffectKeys)],
+    operation_limit: usize,
+    mut evaluate: impl FnMut(u32) -> Option<(Footprint, usize)>,
+) -> Vec<(u32, EffectPassOutcomeV1)> {
+    let mut allowance = OperationAllowanceV1::after_fixed(operation_limit, plan.fixed_operations);
+    keys.iter()
+        .filter_map(|(index, keys)| {
+            let decision = plan.decisions.get(usize::try_from(*index).ok()?)?;
+            let outcome = match decision {
+                SelectionDecisionV1::EffectDeferred(blockers) => {
+                    EffectPassOutcomeV1::Deferred(blockers.clone())
+                }
+                SelectionDecisionV1::EffectSelected => {
+                    let settled = match evaluate(*index) {
+                        Some((footprint, operations)) => allowance.settle(
+                            keys,
+                            &EvaluatedEffectV1::Derived {
+                                footprint: &footprint,
+                                operations,
+                            },
+                        ),
+                        None => allowance.settle(keys, &EvaluatedEffectV1::Failed),
+                    };
+                    EffectPassOutcomeV1::Settled(settled)
+                }
+                _ => return None,
+            };
+            Some((*index, outcome))
+        })
+        .collect()
 }
 
 #[cfg(test)]

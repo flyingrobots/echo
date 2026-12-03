@@ -234,9 +234,13 @@ fn a_tampered_certificate_is_refused() {
     let cases = [
         // One wrong type index on a node.
         with("bodies", &mut |value| match value {
-            V::Array(node) if node.len() == 2 && matches!(node[0], V::Integer(_)) => {
+            V::Array(node) if node.len() == 3 && matches!(node[0], V::Integer(_)) => {
                 let V::Integer(ty) = node[0] else { return None };
-                Some(V::Array(vec![V::Integer(ty + 1), node[1].clone()]))
+                Some(V::Array(vec![
+                    V::Integer(ty + 1),
+                    node[1].clone(),
+                    node[2].clone(),
+                ]))
             }
             _ => None,
         }),
@@ -244,7 +248,7 @@ fn a_tampered_certificate_is_refused() {
         with("bodies", &mut |value| match value {
             V::Array(proof)
                 if proof.len() == 2
-                    && matches!(proof[0], V::Integer(0..=2))
+                    && matches!(proof[0], V::Integer(0..=3))
                     && matches!(proof[1], V::Integer(_)) =>
             {
                 let V::Integer(index) = proof[1] else {
@@ -257,10 +261,14 @@ fn a_tampered_certificate_is_refused() {
         // A missing witness.
         with("bodies", &mut |value| match value {
             V::Array(node)
-                if node.len() == 2
+                if node.len() == 3
                     && matches!(&node[1], V::Array(proofs) if !proofs.is_empty()) =>
             {
-                Some(V::Array(vec![node[0].clone(), V::Array(Vec::new())]))
+                Some(V::Array(vec![
+                    node[0].clone(),
+                    V::Array(Vec::new()),
+                    node[2].clone(),
+                ]))
             }
             _ => None,
         }),

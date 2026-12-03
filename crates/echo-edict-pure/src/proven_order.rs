@@ -11,6 +11,7 @@
 //! and a `require` adds no fact for the nodes after it.
 //! The separate strict lookup judgment below also uses signed conditional and
 //! lazy-prefix truths. Neither judgment trusts annotations in the artifact.
+use crate::certificate::{Discharge, Witness};
 use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
 
 use super::syntax::Parser;
@@ -205,7 +206,8 @@ fn constant(value: &Value) -> Option<u64> {
     number(field(literal, "value").ok()?).ok()
 }
 
-/// Strict proof for a byte lookup, including signed branch/lazy-path facts.
+/// Strict proof for a byte lookup, including signed branch/lazy-path facts:
+/// how it is discharged, or `None` when nothing proves it.
 pub fn strict_index(
     coordinate: &Value,
     args: &[Value],
@@ -214,27 +216,27 @@ pub fn strict_index(
     path: &[(&Value, bool)],
     parser: &mut Parser<'_>,
     depth: usize,
-) -> Result<bool, Error> {
+) -> Result<Option<Discharge>, Error> {
     let [bytes, index] = args else {
         return Err(Error::InvalidArtifact);
     };
     if constant(index).is_some_and(|i| i < minimum) {
-        return Ok(true);
+        return Ok(Some(Discharge::Free));
     }
     let length = length_of(coordinate, bytes);
     let a = key(index, parser)?;
     let b = key(&length, parser)?;
-    for p in facts {
+    for (at, p) in facts.iter().enumerate() {
         if strict_fact(p, true, &a, &b, parser, depth)? {
-            return Ok(true);
+            return Ok(Some(Discharge::By(Witness::Fact(at))));
         }
     }
-    for (p, truth) in path {
+    for (at, (p, truth)) in path.iter().enumerate() {
         if strict_fact(p, *truth, &a, &b, parser, depth)? {
-            return Ok(true);
+            return Ok(Some(Discharge::By(Witness::Path(at))));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 pub(super) fn strict_fact(
     p: &Value,

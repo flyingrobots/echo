@@ -9,8 +9,8 @@ use super::semantic_bound::{set_field, supported};
 use super::{bound, change_package, changed_target_named, field, request};
 use echo_edict_canonical::{decode_canonical_cbor_v1 as decode, CanonicalValueV1 as Value};
 use echo_edict_provider_lowerer::{
-    Artifact, BoundArtifact, LoweringOutputKind, LoweringOutputRequest, LoweringRequestV1,
-    ProtocolVersionV1, ResponseLimitsV1, SemanticInput, SemanticInputKind,
+    LoweringOutputKind, LoweringOutputRequest, LoweringRequestV1, ProtocolVersionV1,
+    ResponseLimitsV1, SemanticInput, SemanticInputKind,
 };
 use echo_edict_provider_verifier as verifier;
 
@@ -166,19 +166,4 @@ fn the_retained_pair_report_is_the_verifiers_output() {
     )
     .expect("retained report hex");
     assert_eq!(response.outputs[0].artifact.bytes, retained);
-}
-
-#[test]
-#[ignore = "prints the retained pair report; redirect it to regenerate the fixture"]
-fn write_the_retained_pair_report() {
-    let response = verifier::verify(request(super::pair())).expect("the pair verifies");
-    let text: String = response.outputs[0]
-        .artifact
-        .bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    // Regenerate with `cargo test ... -- --ignored --nocapture <name> > warp-core/tests/fixtures/edict-node-read/pair-verification-report.hex`
-    // (the determinism guard bans file writes in tests).
-    println!("{text}");
 }

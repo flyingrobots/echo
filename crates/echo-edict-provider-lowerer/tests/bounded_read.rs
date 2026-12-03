@@ -591,21 +591,6 @@ fn the_retained_same_atom_package_is_the_lowerers_output() {
     assert_eq!(output.outputs[0].artifact.bytes, retained);
 }
 
-#[test]
-#[ignore = "prints the retained same-atom package; redirect it to regenerate the fixture"]
-fn write_the_retained_same_atom_package() {
-    let output = lower(outside()).expect("the outside program lowers");
-    let text: String = output.outputs[0]
-        .artifact
-        .bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    // Regenerate with `cargo test ... -- --ignored --nocapture <name> > warp-core/tests/fixtures/ambyte-two-reads/same-atom-executable-operation-package.hex`
-    // (the determinism guard bans file writes in tests).
-    println!("{text}");
-}
-
 /// The retained pair package (two reads of distinct atoms, inside the bound's
 /// domain, `U` = 2,097,168) is the lowerer's output for the compiler's pair
 /// request, so the runtime's fixture cannot drift from either.
@@ -620,19 +605,4 @@ fn the_retained_pair_package_is_the_lowerers_output() {
     )
     .expect("retained package hex");
     assert_eq!(output.outputs[0].artifact.bytes, retained);
-}
-
-#[test]
-#[ignore = "prints the retained pair package; redirect it to regenerate the fixture"]
-fn write_the_retained_pair_package() {
-    let output = lower(pair()).expect("the pair program lowers");
-    let text: String = output.outputs[0]
-        .artifact
-        .bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    // Regenerate with `cargo test ... -- --ignored --nocapture <name> > warp-core/tests/fixtures/edict-node-read/pair-executable-operation-package.hex`
-    // (the determinism guard bans file writes in tests).
-    println!("{text}");
 }

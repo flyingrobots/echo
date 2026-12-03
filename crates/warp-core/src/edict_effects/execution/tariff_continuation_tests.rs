@@ -23,14 +23,19 @@ use crate::edict_pure::{
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::BTreeMap;
 
-/// Delivers `bytes` for any address but `missing`, which delivers nothing.
+/// Delivers `bytes` for any address but `missing`, which delivers nothing,
+/// and `refused`, which would end the frame.
 struct Atoms {
     bytes: Vec<u8>,
 }
 
 impl AtomPeek for Atoms {
-    fn peek_atom(&self, address: &Value, _max_bytes: u64) -> Option<Vec<u8>> {
-        (*address != Value::Text("missing".into())).then(|| self.bytes.clone())
+    fn peek_atom(&self, address: &Value, _max_bytes: u64) -> GraphPeek {
+        match address {
+            Value::Text(text) if text == "missing" => GraphPeek::Failed,
+            Value::Text(text) if text == "refused" => GraphPeek::Unknown,
+            _ => GraphPeek::Delivered(Value::Bytes(self.bytes.clone())),
+        }
     }
     /// Delivers two Bools for any input but `missing`, which fails, and
     /// `refused`, which would end the frame.
@@ -227,6 +232,18 @@ fn a_graph_read_that_would_end_the_frame_stops_the_walk() {
         Instruction::Let(binding("y", constant_bool())),
     ];
     // Only the input, 5 + 7 ("refused"), is charged.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12);
+}
+
+#[test]
+fn an_atom_read_that_would_end_the_frame_stops_the_walk() {
+    // F5 of #1268: a read the footprint law or schema refuses ends the
+    // frame on the recording path, so the walk charges nothing after it.
+    let rest = [
+        read("x", address("refused")),
+        Instruction::Let(binding("y", constant_bool())),
+    ];
+    // Only the address, 5 + 7 ("refused"), is charged.
     assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12);
 }
 

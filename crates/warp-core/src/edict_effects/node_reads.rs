@@ -13,6 +13,17 @@ pub(crate) struct RecordedNodeAccess<'r, 'f> {
     pub(crate) aperture: NodeAperture<'r>,
 }
 
+impl RecordedNodeAccess<'_, '_> {
+    /// The absent-node type of `node` under a typed aperture; `None` under
+    /// an untyped one or outside the aperture.
+    pub(crate) fn typed_absent(&self, node: NodeKey) -> Option<TypeId> {
+        match self.aperture {
+            NodeAperture::Typed(_) => self.aperture.absent_type(node),
+            NodeAperture::Untyped(_) => None,
+        }
+    }
+}
+
 impl NodeAtomAccess for RecordedNodeAccess<'_, '_> {
     type Error = EffectFrameError;
     fn basis(&self) -> ReadBasis {
@@ -142,11 +153,15 @@ impl NodeAtomAccess for PeekedNodeAccess<'_, '_> {
         {
             return Err(EffectRangeReadError::FootprintLawViolation.into());
         }
+        let absent = match self.aperture {
+            NodeAperture::Typed(_) => self.aperture.absent_type(node),
+            NodeAperture::Untyped(_) => None,
+        };
         // Any obstruction stands for all: the continuation needs only
         // whether a value is delivered.
         Ok(self
             .reads
-            .peek_atom(node, expected, max_bytes)
+            .peek_typed_atom(node, absent, expected, max_bytes)?
             .ok_or(ReadObstruction::Missing))
     }
     fn scan_ceiling(&self) -> u64 {
@@ -201,6 +216,53 @@ impl EffectRangeReadSession<'_> {
             }
             _ => None,
         }
+    }
+
+    /// What the recording atom read for `key` would deliver, recording
+    /// nothing, for the charge-only continuation (echo#1263, F5 of #1268).
+    /// Under a typed aperture (`absent` is the key's absent-node type) it
+    /// refuses what [`Self::record_typed_atom`] refuses: a warp no permitted
+    /// portal reaches, and a node, portal or atom type the footprint law
+    /// does not grant. `Ok(None)` is an authored obstruction.
+    pub(super) fn peek_typed_atom(
+        &self,
+        key: NodeKey,
+        absent: Option<TypeId>,
+        expected: TypeId,
+        max_bytes: u64,
+    ) -> Result<Option<&[u8]>, EffectFrameError> {
+        use super::typed_reads::ReadPermission;
+        let Some(absent_type) = absent else {
+            return Ok(self.peek_atom(key, expected, max_bytes));
+        };
+        self.peek_reachable(key.warp_id)?;
+        let store = self.frontier.state().store(&key.warp_id);
+        let Some(node) = store.and_then(|store| store.node(&key.local_id)) else {
+            self.peek_authorize(SlotId::Node(key), absent_type, ReadPermission::Node)?;
+            return Ok(None);
+        };
+        let value = store.and_then(|store| store.node_attachment(&key.local_id));
+        let portal = matches!(value, Some(AttachmentValue::Descend(_)));
+        self.peek_authorize(
+            SlotId::Node(key),
+            node.ty,
+            if portal {
+                ReadPermission::Portal
+            } else {
+                ReadPermission::Node
+            },
+        )?;
+        let (ty, permission) = match value {
+            Some(AttachmentValue::Descend(_)) => (node.ty, ReadPermission::Portal),
+            Some(AttachmentValue::Atom(atom)) => (atom.type_id, ReadPermission::Atom),
+            None => (expected, ReadPermission::Atom),
+        };
+        self.peek_authorize(
+            SlotId::Attachment(AttachmentKey::node_alpha(key)),
+            ty,
+            permission,
+        )?;
+        Ok(self.peek_atom(key, expected, max_bytes))
     }
 
     fn record_atom(
@@ -288,7 +350,7 @@ impl NodeAperture<'_> {
 }
 
 impl EffectRangeReadSession<'_> {
-    fn record_typed_atom(
+    pub(super) fn record_typed_atom(
         &mut self,
         key: NodeKey,
         absent_type: TypeId,

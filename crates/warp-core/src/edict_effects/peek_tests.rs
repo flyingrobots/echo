@@ -140,3 +140,89 @@ fn a_peeked_range_in_the_root_warp_delivers_what_the_recording_read_delivers() {
     };
     assert_eq!((a, x), (b, y));
 }
+
+fn atom_type() -> TypeId {
+    make_type_id("peek-atom")
+}
+
+/// The root node carries an atom of [`atom_type`].
+fn frontier_with_atom() -> (WorldlineFrontier, NodeKey) {
+    let mut store = GraphStore::default();
+    let root = make_node_id("root");
+    store.insert_node(root, NodeRecord { ty: node_type() });
+    store.set_node_attachment(
+        root,
+        Some(crate::AttachmentValue::Atom(crate::AtomPayload::new(
+            atom_type(),
+            bytes::Bytes::from_static(&[1, 2, 3]),
+        ))),
+    );
+    let key = NodeKey {
+        warp_id: store.warp_id(),
+        local_id: root,
+    };
+    let state = WorldlineState::from_root_store(store, root).unwrap();
+    (
+        WorldlineFrontier::new(WorldlineId::from_bytes([7; 32]), state),
+        key,
+    )
+}
+
+#[test]
+fn a_peeked_atom_of_a_type_the_law_forbids_is_refused_as_the_recording_read_is() {
+    // The law of `session` permits no atom type (F5 of #1268).
+    let (frontier, root) = frontier_with_atom();
+    let recorded = session(&frontier)
+        .record_typed_atom(root, node_type(), atom_type(), 64, &mut meter())
+        .err();
+    let peeked = session(&frontier)
+        .peek_typed_atom(root, Some(node_type()), atom_type(), 64)
+        .err();
+    assert!(
+        matches!(recorded, Some(EffectFrameError::Read(_))),
+        "{recorded:?}"
+    );
+    assert_eq!(peeked, recorded);
+}
+
+#[test]
+fn a_peeked_atom_in_an_unreachable_warp_is_refused_as_the_recording_read_is() {
+    let (frontier, root) = frontier_with_atom();
+    let key = unreachable(root);
+    let recorded = session(&frontier)
+        .record_typed_atom(key, node_type(), atom_type(), 64, &mut meter())
+        .err();
+    let peeked = session(&frontier)
+        .peek_typed_atom(key, Some(node_type()), atom_type(), 64)
+        .err();
+    assert!(
+        matches!(recorded, Some(EffectFrameError::Read(_))),
+        "{recorded:?}"
+    );
+    assert_eq!(peeked, recorded);
+}
+
+#[test]
+fn a_peeked_atom_the_law_permits_delivers_what_the_recording_read_delivers() {
+    let (frontier, root) = frontier_with_atom();
+    let permitted = |frontier| {
+        let mut session = session(frontier);
+        if let Some(law) = session.law.as_mut() {
+            law.atoms.insert(atom_type());
+        }
+        session
+    };
+    let mut recording = permitted(&frontier);
+    let recorded = recording
+        .record_typed_atom(root, node_type(), atom_type(), 64, &mut meter())
+        .unwrap()
+        .unwrap()
+        .to_vec();
+    let peeking = permitted(&frontier);
+    let peeked = peeking
+        .peek_typed_atom(root, Some(node_type()), atom_type(), 64)
+        .unwrap()
+        .unwrap()
+        .to_vec();
+    assert_eq!(peeked, recorded);
+}

@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{GraphRead, Instruction, MutationKind};
 
-/// What a non-recording graph read found.
+/// What a non-recording atom or graph read found.
 pub(super) enum GraphPeek {
     /// The value the recording read would deliver.
     Delivered(Value),
@@ -40,8 +40,10 @@ pub(super) enum GraphPeek {
 
 /// Reads that record nothing: no node access, no footprint, no reading.
 pub(super) trait AtomPeek {
-    /// A typed atom read; `None` when it would deliver nothing.
-    fn peek_atom(&self, address: &Value, max_bytes: u64) -> Option<Vec<u8>>;
+    /// A typed atom read: its bytes, an authored obstruction, or
+    /// [`GraphPeek::Unknown`] where the recording read would end the frame
+    /// (outside the aperture, or refused by the footprint law or schema).
+    fn peek_atom(&self, address: &Value, max_bytes: u64) -> GraphPeek;
     /// An outgoing-edge or closure read of `input`. Its selector's events
     /// are charged to `meter`, as on the recording path.
     fn peek_graph(&mut self, read: &GraphRead, input: &Value, meter: &mut Meter) -> GraphPeek;
@@ -97,7 +99,11 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                 Instruction::Require { condition, .. } => self.guard(condition),
                 Instruction::Read {
                     binding, max_bytes, ..
-                } => self.read(binding.name.as_str(), &binding.value, *max_bytes),
+                } => {
+                    if !self.read(binding.name.as_str(), &binding.value, *max_bytes) {
+                        return false;
+                    }
+                }
                 Instruction::GraphRead { binding, read, .. } => {
                     if !self.graph_read(binding.name.as_str(), &binding.value, &binding.ty, read) {
                         return false;
@@ -140,22 +146,34 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         !self.meter.exceeded()
     }
 
-    fn read(&mut self, name: &'p str, address: &Expr, max_bytes: u64) {
+    /// An independent atom read; `false` when the recording read would end
+    /// the frame.
+    fn read(&mut self, name: &'p str, address: &Expr, max_bytes: u64) -> bool {
         let Some(address) = self.charge(address) else {
             // A read whose address depends on a failure, or fails, is
             // inactive.
             self.failed.insert(name);
-            return;
+            return true;
         };
-        if let Some(bytes) = self.atoms.peek_atom(&address, max_bytes) {
-            // A typed atom read touches the bytes it delivers.
-            self.meter.tariff_event(bytes.len() as u64);
-            self.failed.remove(name);
-            self.locals.insert(name, Value::Bytes(bytes));
-        } else {
-            // A read that delivers nothing costs `a`.
-            self.meter.tariff_event(0);
-            self.failed.insert(name);
+        match self.atoms.peek_atom(&address, max_bytes) {
+            GraphPeek::Delivered(value) => {
+                // A typed atom read touches the bytes it delivers.
+                let count = match &value {
+                    Value::Bytes(bytes) => bytes.len() as u64,
+                    _ => 0,
+                };
+                self.meter.tariff_event(count);
+                self.failed.remove(name);
+                self.locals.insert(name, value);
+                true
+            }
+            GraphPeek::Failed => {
+                // A read that delivers nothing costs `a`.
+                self.meter.tariff_event(0);
+                self.failed.insert(name);
+                true
+            }
+            GraphPeek::Unknown => false,
         }
     }
 

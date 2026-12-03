@@ -239,6 +239,7 @@ fn charge_independent<'p>(
     let mut peeks = super::ContinuationReads {
         access: &*run.access,
         program,
+        schema: run.schema,
         usage: run.usage.clone(),
     };
     let mut continuation = super::tariff_continuation::Continuation::new(
@@ -279,6 +280,7 @@ fn charge_rounds<'p>(
     let mut peeks = super::ContinuationReads {
         access: &*run.access,
         program,
+        schema: run.schema,
         usage: run.usage.clone(),
     };
     let mut continuation = super::tariff_continuation::Continuation::new(

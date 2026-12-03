@@ -275,6 +275,7 @@ impl Program {
         let mut peeks = ContinuationReads {
             access: &*run.access,
             program: self,
+            schema: run.schema,
             usage: run.usage.clone(),
         };
         let mut continuation = tariff_continuation::Continuation::new(
@@ -311,6 +312,7 @@ impl Program {
         let mut peeks = ContinuationReads {
             access: &*run.access,
             program: self,
+            schema: run.schema,
             usage: run.usage.clone(),
         };
         let mut continuation = tariff_continuation::Continuation::new(
@@ -836,19 +838,46 @@ fn binding(node: &Value, key: &str, parser: &mut Parser<'_>) -> Result<Binding, 
 pub(super) struct ContinuationReads<'x, 'r, 'f> {
     pub(super) access: &'x RecordedNodeAccess<'r, 'f>,
     pub(super) program: &'x Program,
+    pub(super) schema: &'x EffectGraphSchema,
     pub(super) usage: GraphReadUsage,
 }
 
 impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
-    fn peek_atom(&self, address: &Value, max_bytes: u64) -> Option<Vec<u8>> {
-        let (node, expected) = address_value(address).ok()?;
+    fn peek_atom(&self, address: &Value, max_bytes: u64) -> tariff_continuation::GraphPeek {
+        use tariff_continuation::GraphPeek;
+        // As on the recording path (`read`): a malformed address, a node
+        // outside the aperture, a refusal of the footprint law and a schema
+        // violation end the frame.
+        let Ok((node, expected)) = address_value(address) else {
+            return GraphPeek::Unknown;
+        };
         if !self.access.contains(node) {
-            return None;
+            return GraphPeek::Unknown;
         }
-        self.access
+        let absent = self.access.typed_absent(node);
+        match self
+            .access
             .reads
-            .peek_atom(node, expected, max_bytes)
-            .map(<[u8]>::to_vec)
+            .peek_typed_atom(node, absent, expected, max_bytes)
+        {
+            Ok(Some(bytes)) => {
+                let allowed = self
+                    .access
+                    .reads
+                    .frontier
+                    .state()
+                    .store(&node.warp_id)
+                    .and_then(|store| store.node(&node.local_id))
+                    .is_some_and(|record| self.schema.allows_atom(record.ty, expected));
+                if allowed {
+                    GraphPeek::Delivered(Value::Bytes(bytes.to_vec()))
+                } else {
+                    GraphPeek::Unknown
+                }
+            }
+            Ok(None) => GraphPeek::Failed,
+            Err(_) => GraphPeek::Unknown,
+        }
     }
     fn peek_graph(
         &mut self,

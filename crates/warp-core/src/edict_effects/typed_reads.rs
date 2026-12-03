@@ -44,6 +44,31 @@ impl EffectRangeReadSession<'_> {
         self.retain_authorization(slot, ty, meter)
     }
 
+    /// What [`Self::authorize`] decides, recording and charging nothing,
+    /// for the charge-only continuation (echo#1263). The continuation
+    /// records no authorization, so the read count it checks is the one the
+    /// evaluation reached before the walk.
+    pub(super) fn peek_authorize(
+        &self,
+        slot: SlotId,
+        ty: TypeId,
+        permission: ReadPermission,
+    ) -> Result<(), Error> {
+        let law = self.law.as_ref().ok_or(Error::FootprintLawViolation)?;
+        let allowed = match permission {
+            ReadPermission::Node => law.nodes.contains(&ty),
+            ReadPermission::Atom => law.atoms.contains(&ty),
+            ReadPermission::Portal => law.portals.contains(&ty),
+        };
+        if !allowed
+            || (!self.authorized_reads.contains(&(slot, ty))
+                && self.authorized_reads.len() as u64 >= law.max_reads)
+        {
+            return Err(Error::FootprintLawViolation);
+        }
+        Ok(())
+    }
+
     pub(super) fn retain_authorization(
         &mut self,
         slot: SlotId,

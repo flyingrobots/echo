@@ -1296,8 +1296,8 @@ pub(crate) fn check_predicate<'v>(
             (left, right)
         };
     match (text_field(value, "op")?, left, right) {
-        ("==", RuntimeType::Bool, RuntimeType::Bool)
-        | ("==", RuntimeType::Bytes { .. }, RuntimeType::Bytes { .. }) => Ok(()),
+        ("==" | "!=", RuntimeType::Bool, RuntimeType::Bool)
+        | ("==" | "!=", RuntimeType::Bytes { .. }, RuntimeType::Bytes { .. }) => Ok(()),
         (
             "==" | "!=" | "<" | "<=" | ">" | ">=",
             RuntimeType::Unsigned(left),

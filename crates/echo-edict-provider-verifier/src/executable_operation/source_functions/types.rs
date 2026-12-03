@@ -209,6 +209,13 @@ impl Schema {
     }
 }
 
+/// The proof-work budget of one module's audit: one unit per node judged, per
+/// type-text byte parsed and per type node copied. A host safety limit, not a
+/// tariff: no charge derives from it, and exhausting it refuses the package.
+/// Twice the largest measured need (the whole revised ReplaceRange, helpers and
+/// effect body, needs 697,971), rounded up to a power of two.
+pub(super) const PROOF_WORK: usize = 2_097_152;
+
 pub(super) struct Types<'a> {
     pub module: &'a Value,
     remaining: usize,
@@ -224,12 +231,26 @@ impl<'a> Types<'a> {
     pub(super) fn new(module: &'a Value) -> Self {
         Self {
             module,
-            remaining: 65_536,
+            remaining: PROOF_WORK,
             // A malformed inventory is refused by the audit itself.
             shared: super::shared_charge::required(module).unwrap_or(false),
             audited: BTreeMap::new(),
             shared_helpers: super::shared_charge::Lengths::default(),
         }
+    }
+    /// An audit under an explicit proof-work budget, so tests can find a
+    /// package's exact need.
+    #[cfg(test)]
+    pub(super) fn with_budget(module: &'a Value, budget: usize) -> Self {
+        Self {
+            remaining: budget,
+            ..Self::new(module)
+        }
+    }
+    /// The proof work left unspent.
+    #[cfg(test)]
+    pub(super) const fn remaining(&self) -> usize {
+        self.remaining
     }
     pub(super) fn proof_work(&mut self, bytes: usize) -> Check<()> {
         self.remaining = self.remaining.checked_sub(bytes).ok_or(())?;

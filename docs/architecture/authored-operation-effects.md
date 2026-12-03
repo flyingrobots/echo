@@ -2794,7 +2794,7 @@ the public `EffectPackageHost`.
 
 All 54 cases that reach evaluation fit within the static bound. Under today's
 ceilings, 48 run out of steps; the other 6 end in an authored obstruction
-early. The 9 cases that complete charge between 11,269,184 and 16,277,855
+early. With the limits lifted, the 9 cases that complete charge between 11,269,184 and 16,277,855
 steps and between 30,580,508 and 32,890,811 allocated bytes. The largest
 charge of any case is 16,945,133 steps and 35,856,341 bytes. Read and write
 bytes stay under 20,000 and 7,000.
@@ -2809,8 +2809,9 @@ edit. For `middle-ascii-insert` (11,812,643 steps, 30,902,227 bytes):
 | `compareStep` fold (Build.edict:185) | 1,672,320 (14.2%) | 3,953,152 (12.8%) |
 | Everything else | 1,807,897 (15.3%) | 5,411,762 (17.5%) |
 
-Each row is a fold's whole charge, its calls included; the rows do not
-overlap. The `findStep` fold (Rope.edict:278) runs 68 times for 916,696 steps,
+Each row is a fold's loop, its calls included; the evaluation of the fold's
+initial state is charged to the enclosing scope, under "everything else". The
+rows do not overlap. The `findStep` fold (Rope.edict:278) runs 68 times for 916,696 steps,
 64 of them inside `compareStep`.
 
 Removing the duplicate check lowers the static bound by 8,649,360 steps (2.0%)

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
-//! `!=` on `Bytes` and `Bool` is audited like `==`, whose operand-width charge it shares (flyingrobots/echo#1232).
+//! `!=` on `Bytes` and `Bool` is audited like `==` and charged the same (flyingrobots/echo#1232).
 //!
 //! Oracle: the compiler accepts `!=` wherever the operands are comparable and
 //! refuses only the ordered operators on unordered shapes
 //! (`amblicit-syntax/src/compiler.rs:4642`), and its tariff for a comparison
 //! ignores the operator (`target_ir/fold_work.rs`, `Compare`).
-use super::{validate, Value};
+use super::{prepare, validate, Trail, Types, Value};
 fn map(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Map(
         fields
@@ -97,5 +97,25 @@ fn ordered_operators_stay_refused_on_bytes_and_bool() {
             let (core, exports) = fixture(op, ty, other);
             assert!(validate(&core, &exports, false, 0).is_err(), "{op} on {ty}");
         }
+    }
+}
+
+/// The audited charge of `same`, as (ticks, storage).
+fn charge(op: &str, ty: &str, other: &str) -> Option<(u128, u128)> {
+    let (core, exports) = fixture(op, ty, other);
+    let mut types = Types::new(&core);
+    let (_, summaries) = prepare(&core, &exports, &mut types, 0, false, &mut Trail::new()).ok()?;
+    let summary = summaries.get("generic.compare@1.same")?;
+    Some((summary.charge.ticks, summary.charge.storage))
+}
+#[test]
+fn not_equal_is_charged_what_equal_is_charged() {
+    for (ty, other) in [
+        ("Bytes<max=8>", "Bytes<max=8>"),
+        ("Bytes<max=8>", "Bytes<max=300>"),
+        ("Bool", "Bool"),
+    ] {
+        let equal = charge("==", ty, other).expect("== is audited");
+        assert_eq!(charge("!=", ty, other), Some(equal), "{ty} against {other}");
     }
 }

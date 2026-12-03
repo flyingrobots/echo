@@ -7,6 +7,18 @@
 
 ### Added
 
+- The runtime's program node budget for typing a compiled effect program is
+  derived from the program: one node per byte of its Core artifact, never
+  fewer than 65,536 and never more than 16 MiB (flyingrobots/echo#1237).
+  Typing work stays linear in the package admission already decoded, and a
+  type expansion that outgrows its source is still refused. Programs within
+  65,536 nodes are typed as before. The revised ReplaceRange (Core artifact
+  598,007 bytes) needs 176,081 nodes and is now admitted; the lowerer's test
+  `revised_replace_range` admits the package it lowers through the public
+  `EffectPackageHost`. Every other use of the fixed 65,536 (pure packages,
+  read programs, runtime ABI, imported types, control order) is unchanged:
+  none of them refuses the revised ReplaceRange.
+
 - Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
   and an effect Action is now refused at admission as
   `EffectProfileMetadataMissing` instead of `ExecutionUnavailable`, so a missing

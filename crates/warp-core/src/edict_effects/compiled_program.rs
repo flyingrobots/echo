@@ -24,6 +24,9 @@ pub(super) struct CompiledProgram {
     intent: String,
     exports: Value,
     lowering: Value,
+    /// The program node budget both typing passes spend, derived from the
+    /// Core artifact's length.
+    node_budget: usize,
 }
 impl CompiledProgram {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, Error> {
@@ -53,6 +56,9 @@ impl CompiledProgram {
                 .map_err(|_| Error::InvalidArtifact)
         };
         let module = embedded("core_artifact")?;
+        let node_budget = crate::edict_pure::model::effect_program_node_budget(
+            crate::edict_pure::values::bytes(field(&bundle, "core_artifact")?)?.len(),
+        );
         let target = embedded("target_ir_artifact")?;
         let exports = embedded("lawpack_exports_artifact")?;
         exact_fields(
@@ -153,6 +159,7 @@ impl CompiledProgram {
             intent,
             exports,
             lowering: field(&bundle, "lowering_artifacts")?.clone(),
+            node_budget,
         })
     }
     pub(super) fn execution(
@@ -167,6 +174,7 @@ impl CompiledProgram {
             &self.exports,
             limits,
             graph_reads,
+            self.node_budget,
         )
     }
     /// The Core module coordinate that qualifies the module's own helpers.
@@ -296,6 +304,7 @@ impl CompiledProgram {
             target,
             &self.exports,
             &signatures,
+            self.node_budget,
         )?;
         Ok(())
     }

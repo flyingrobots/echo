@@ -12,11 +12,18 @@
 
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
+    CanonicalValueV1 as V,
 };
 use echo_edict_provider_lowerer::{
     lower, Artifact, BoundArtifact, Digest, DigestAlgorithm, LoweringOutputKind,
     LoweringOutputRequest, LoweringRequestV1, ProtocolVersionV1, ResourceRef, ResponseLimitsV1,
     SemanticInput, SemanticInputKind,
+};
+use warp_core::{
+    echo_operation_package_id_v1, make_head_id, EchoOperationAdmissionError,
+    EchoOperationAdmissionPolicy, EchoOperationBudgetV1, EffectPackageHost, EngineBuilder,
+    GraphStore, InboxPolicy, NodeId, NodeRecord, PlaybackMode, TypeId, WarpId, WorldlineId,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
 };
 
 macro_rules! fixture {
@@ -156,4 +163,91 @@ fn the_revised_replace_range_lowers() {
             panic!("the revised ReplaceRange is refused: {codes:?}");
         }
     }
+}
+
+/// The one package the lowerer produces for the retained request.
+fn revised_package() -> Vec<u8> {
+    let success = lower(revised_replace_range()).expect("the lowerer admits the request");
+    let [output] = <[_; 1]>::try_from(success.outputs).expect("one output");
+    output.artifact.bytes
+}
+
+fn host() -> EffectPackageHost {
+    let warp = WarpId([0x71; 32]);
+    let root = NodeId([0x72; 32]);
+    let mut store = GraphStore::new(warp);
+    store.insert_node(
+        root,
+        NodeRecord {
+            ty: TypeId([0x73; 32]),
+        },
+    );
+    let state = WorldlineState::from_root_store(store.clone(), root).expect("root state");
+    let head = WriterHeadKey {
+        worldline_id: WorldlineId::from_bytes([0x74; 32]),
+        head_id: make_head_id("revised-replace-range"),
+    };
+    let mut runtime = WorldlineRuntime::new();
+    runtime
+        .register_worldline(head.worldline_id, state)
+        .expect("worldline");
+    runtime
+        .register_writer_head(WriterHead::with_routing(
+            head,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            true,
+        ))
+        .expect("head");
+    EffectPackageHost::new(runtime, EngineBuilder::new(store, root).build()).expect("host")
+}
+
+fn get<'a>(value: &'a V, key: &str) -> &'a V {
+    let V::Map(fields) = value else { panic!("map") };
+    fields
+        .iter()
+        .find_map(|(k, v)| (k == &V::Text(key.into())).then_some(v))
+        .unwrap_or_else(|| panic!("field {key}"))
+}
+
+fn unsigned(value: &V) -> u64 {
+    let V::Integer(n) = value else {
+        panic!("integer")
+    };
+    u64::try_from(*n).expect("unsigned")
+}
+
+/// Admits `bytes` under the exact policy its own pins and ceiling name, so
+/// only the package's contents can refuse it.
+fn admit(bytes: &[u8]) -> Result<(), EchoOperationAdmissionError> {
+    let package = decode(bytes).expect("canonical package");
+    let V::Text(operation) = get(&package, "operation_coordinate") else {
+        panic!("operation")
+    };
+    let V::Bytes(authority) = get(&package, "authority_profile_identity") else {
+        panic!("authority")
+    };
+    let ceiling = get(&package, "budget_ceiling");
+    let budget = EchoOperationBudgetV1::new(
+        unsigned(get(ceiling, "steps")),
+        unsigned(get(ceiling, "read_bytes")),
+        unsigned(get(ceiling, "write_bytes")),
+    );
+    let policy = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(bytes).as_hash(),
+        operation.clone(),
+        authority.as_slice().try_into().expect("32-byte authority"),
+        budget,
+    );
+    host()
+        .admit_echo_operation_package(&policy, bytes.to_vec())
+        .map(drop)
+}
+
+/// Echo's runtime admits the lowered package: typing its pure helpers once
+/// needed 176,081 program nodes against a budget of 65,536 (echo#1237).
+#[test]
+fn the_runtime_admits_the_revised_replace_range() {
+    assert_eq!(admit(&revised_package()), Ok(()));
 }

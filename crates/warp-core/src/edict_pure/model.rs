@@ -10,6 +10,20 @@ pub(crate) const MAX_DEPTH: usize = 64;
 pub(crate) const MAX_PROGRAM_NODES: usize = 65_536;
 pub(crate) const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 
+/// The program node budget for typing a compiled effect program whose Core
+/// artifact is `core_artifact_bytes` long (echo#1237).
+///
+/// Typing materializes a program node for every expression, predicate and
+/// type it reads, and expands a named type again at every reference. One
+/// node per byte of the Core artifact keeps that work linear in the package
+/// the runtime already decoded, while a type expansion that outgrows its
+/// source is still refused. The budget is never below
+/// [`MAX_PROGRAM_NODES`], so a program typed today is typed the same, and
+/// never above [`MAX_ARTIFACT_BYTES`].
+pub(crate) fn effect_program_node_budget(core_artifact_bytes: usize) -> usize {
+    core_artifact_bytes.clamp(MAX_PROGRAM_NODES, MAX_ARTIFACT_BYTES)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Expr {
     Constant(Value),

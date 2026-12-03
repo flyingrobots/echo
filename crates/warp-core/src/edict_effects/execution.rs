@@ -9,7 +9,7 @@ mod shared;
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
     functions::{self, CostSchedule},
-    model::{Expr, Helper, Predicate, RuntimeType, MAX_PROGRAM_NODES},
+    model::{Expr, Helper, Predicate, RuntimeType},
     syntax::Parser,
     values::{array, bytes, field, map, number, text, text_field},
     EvaluationError as Error, EvaluationLimits,
@@ -106,11 +106,12 @@ impl Program {
         exports: &Value,
         mut limits: EvaluationLimits,
         graph_reads: Option<&GraphReads>,
+        node_budget: usize,
     ) -> Result<Self, Error> {
         let mut parser = Parser {
             types: field(module, "types")?,
             coordinate: text_field(module, "coordinate")?,
-            remaining: MAX_PROGRAM_NODES,
+            remaining: node_budget,
         };
         let (helpers, schedule) = functions::decode_pure(module, exports, &mut parser)?;
         let budget = field(intent, "coreEvaluationBudget")?;

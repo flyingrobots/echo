@@ -4,7 +4,7 @@
 //! identities, with nested loop and branch scopes.
 use crate::edict_pure::{
     functions,
-    model::{Expr, Helper, Predicate, RuntimeType, MAX_DEPTH, MAX_PROGRAM_NODES},
+    model::{Expr, Helper, Predicate, RuntimeType, MAX_DEPTH},
     syntax::Parser,
     values::{array, exact_fields, field, map, number, require_text, text, text_field},
     EvaluationError as Error,
@@ -23,6 +23,7 @@ pub(super) fn validate<'a>(
     target: &Value,
     exports: &Value,
     signatures: &BTreeMap<&str, &Value>,
+    node_budget: usize,
 ) -> Result<(), Error> {
     let mut fields = vec![
         "operationProfile",
@@ -48,6 +49,7 @@ pub(super) fn validate<'a>(
         exports,
         array(field(body, "locals")?)?,
         text_field(intent, "input")?,
+        node_budget,
     )?;
     scope.parser.ty(text_field(intent, "output")?, 0)?;
     if let Ok(basis) = field(intent, "basis") {
@@ -358,11 +360,12 @@ impl<'a> Scope<'a> {
         exports: &'a Value,
         locals: &'a [Value],
         input_type: &str,
+        node_budget: usize,
     ) -> Result<Self, Error> {
         let mut parser = Parser {
             types: field(module, "types")?,
             coordinate: text_field(module, "coordinate")?,
-            remaining: MAX_PROGRAM_NODES,
+            remaining: node_budget,
         };
         // Typing is schedule-independent; the executor meters the schedule.
         let (helpers, _) = functions::decode_pure(module, exports, &mut parser)?;
@@ -384,7 +387,7 @@ impl<'a> Scope<'a> {
             available: BTreeMap::from([("arg.0", input)]),
             used: BTreeSet::from(["arg.0"]),
             parser,
-            remaining_references: MAX_PROGRAM_NODES,
+            remaining_references: node_budget,
             definitions,
             helpers,
             expressions: Vec::new(),

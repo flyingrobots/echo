@@ -36,6 +36,8 @@ mod list_tests;
 mod matches;
 pub(crate) mod model;
 #[cfg(test)]
+mod node_budget_tests;
+#[cfg(test)]
 mod not_equal_tests;
 mod option_operations;
 #[cfg(test)]

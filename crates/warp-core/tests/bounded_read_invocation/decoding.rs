@@ -67,6 +67,16 @@ fn golden_reencodes_exactly_and_has_the_recipe_identity() {
     );
 }
 
+/// Ruling C022: an effect invocation under the Ambyte profile carries its
+/// semantic budget `B`, so decoding keeps it instead of refusing it as C005
+/// once did.
+#[test]
+fn effect_invocation_with_semantic_budget_decodes() {
+    let bytes = other_kind_with(effect_invocation(), "semantic_budget");
+    EchoOperationInvocation::from_canonical_bytes(&bytes)
+        .expect("an effect invocation carries its semantic budget (C022)");
+}
+
 malformed! {
     // C006: exactly ten fields; each missing one is refused.
     missing_schema: mutated(|v| remove(v, "schema")) => InvalidStructure, "C006 ten fields";
@@ -192,9 +202,9 @@ fn effect_invocation_is_unchanged() {
 }
 
 malformed! {
-    // C005: an invocation under any other profile with `semantic_budget`;
-    // C006: any other field set is refused. An effect invocation may carry
-    // `semantic_budget` since C018 rule 2 (its round trip is a unit test).
+    // C005: an invocation under any other profile with `semantic_budget`
+    // (an effect invocation carries it under C022; see below);
+    // C006: any other field set is refused.
     compare_and_set_with_semantic_budget: other_kind_with(unhex(COMPARE_AND_SET_HEX), "semantic_budget") => InvalidStructure, "C005 other kind";
     compare_and_set_with_read_aperture: other_kind_with(unhex(COMPARE_AND_SET_HEX), "read_aperture") => InvalidStructure, "C006 other kind";
     create_if_absent_with_semantic_budget: other_kind_with(unhex(CREATE_IF_ABSENT_HEX), "semantic_budget") => InvalidStructure, "C005 other kind";

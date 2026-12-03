@@ -904,6 +904,14 @@ Text that C022 amends in the design, as at `25d2c6d1`:
 
     > 5\. **Not fixed here.** The byte layout and its decoder (they arrive with the compiler's emission, a change to flyingrobots/amblicit and a generated contract pack, under the version policy); a sound bound and tariff for `link`; the key-declaration shape (#1224).
 
+## Effect evaluation parameters in a Tick (ruling C023)
+
+The subsection [Effect evaluation parameters in a Tick](one-admission-path.md#effect-evaluation-parameters-in-a-tick-ruling-c023) of the design is ruling C023 of 2026-12-03, for flyingrobots/echo#1258. The coordinator ruled it under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It extends C019 (what the selected keys feed) and changes no adopted decision.
+
+- **P1:** the aperture and the range edge types come from the selected C019 keys.
+- **P2:** the edge cap, the absent-node type and the evaluation limits come from the installed admission policy's `effect_host_policy`; without one, the effect is refused before evaluation.
+- **Rejected:** parameters in the invocation (caller-chosen limits); a fixed Echo-wide constant (no per-installation ceiling); refusing every absent node (a `link` source may legitimately be absent).
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.
@@ -918,3 +926,35 @@ The oracle defines "the affected settlement unit" as the whole tick, because the
 ## Not done
 
 No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); flyingrobots/echo#1079 implements the kind's step meter at the two existing entry points (C006 rule 1, C011); flyingrobots/echo#1074 decodes its ten-field invocation, which is then refused as the design's [refusal order](one-admission-path.md#bounded-read-refusal-order) states. flyingrobots/echo#1046 implements the kind's admitted evaluator, reachable only through the `AdmittedEvaluator` trait; admission of the kind and dispatch from preparation are not implemented. The calculation of `U` of ruling C008 exists in the crate `echo-edict-semantic-bound` (`bounded_read_semantic_bound`) with no callers. flyingrobots/echo#1043 puts the fixed operations behind the common evaluator of B2, and flyingrobots/echo#1044 makes one settlement function the only commit authority for Action batches, both without changing outcomes or receipts. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.
+
+## Effects in the Tick, second step (rulings R6 to R10 of #1258)
+
+The subsection [Effects in the Tick, second step](one-admission-path.md#effects-in-the-tick-second-step-flyingrobotsecho1258) records rulings made on 2026-12-03 for flyingrobots/echo#1258 (pull request #1267), under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule them. They apply C019, C021 and C023 and change no earlier ruling except C016's V20, as stated.
+
+- **R6 (violations).** `FootprintMismatch`, `OriginMismatch` and `AuthorityMismatch` from derivation are invariant violations and abort the unit (C021 rule 7). Every other derivation kind refuses the effect alone. Rejected: aborting on every derivation refusal (one malformed proposal would stall its peers).
+- **R7 (pending effects and blockers).** A deferred effect takes no receipt entry. `blocked_by` names receipt entries, so a holder without one is left out, and a fixed operation whose only holders stayed pending stays pending. Rejected: an entry for a pending effect (its submission would be attributed to two Ticks).
+- **R7a (pending fixed operations hold nothing).** A fixed operation left pending under R7 holds no footprint in its Tick, so a later fixed operation that overlaps it but not the deferred effect may commit first, and the pending one is prepared next Tick on that state. The result is still a serial order of committed Ticks; ingress order breaks conflicts within one Tick and promises nothing across Ticks. Before R7 the same operation was rejected and resubmitted, which gave the same order. Rejected: a pending operation reserving its footprint, which needs the deferral known inside `plan_v1` before settlement decides it. Ruled without counsel after the Baker Street review of #1266 and #1267 (finding 3); codex re-review queued.
+- **R8 (changed package).** A package that changed between admission and the Tick refuses only its effect, as the terminal host refusal `PackageChanged`, kept under an abort. This replaces the first step's `InvariantViolation`, which failed the whole Tick (#1266 review, finding 2).
+- **R9 (encoding).** `EOACT004` tag 11 and pending tag 130 as the design states. C016 V20 is amended: tag 0 cause 4 marks an effect's key deferral and is legal in any attempt record. The charge is `{tariff, units}`; until #1263 `units` is Echo's step reading.
+- **R10 (digests and WAL).** The rewrites digest appends committed effects only when one commits; the composition digest keeps its fixed-member form. A host with a WAL refuses effect Actions at admission until #1227.
+- **R11 (stale effects).** An effect's exact basis is checked before selection; a stale effect is `RefusedStale` (tag 11 sub-tag 8), reserves nothing and is not evaluated. Rejected: evaluating it on the current parent (it would mutate a parent it did not name). Codex review of #1266, P1.
+- **R12 (refused holders in receipts).** A retained receipt accepts a blocker that is `Applied` or `Rejected(ExecutableOperationObstruction)`, because a refused effect's reservation blocks (C021 rules 2 and 4). Rejected: dropping the refused effect from `blocked_by` (the receipt would hide why the fixed operation lost); a new rejection kind (a receipt format change for one case).
+- **R13 (no-commit blocked fixed operation).** In a unit that makes no commit, a fixed operation blocked by a refused effect stays pending as a key deferral (tag 0 cause 4, which now marks any key deferral). Rejected: a terminal conflict without a receipt to name its blockers.
+- **R14 (host faults).** A host allocation failure in a selected effect's evaluation or read-image export fails the Tick (`EffectHostAllocationFailed`) with nothing decided. Rejected: a terminal `EvaluationRefused` (consumes the Action for a fault that is not its own); voiding only the effect (settlement would rerun selection without its reservation and disagree with the coordinator).
+- **R15 (capacity deferral).** An M2-deferred effect's completed evaluation is not kept: the Tick that deferred it commits, so R11 refuses the effect stale when it is next considered, and the evaluation could never be used. This amends the M2 mapping under Decision 6 ("completed observation and charge retained") and Table 11's capacity evidence; M2 stays pending in its own Tick, as Decision 6 requires. The consequence that an effect deferred in a committing Tick is later refused stale already follows from exact basis (the design's recovery paragraph on capacity-deferred intents, and its row for two bounded reads of one atom, whose deferred read is `RefusedStale` at the next Tick). Rejected: rebasing a deferred effect (forbidden by O4); retaining evidence no later step reads. Raised by the Baker Street review of the fix; this is the conflict codex should re-review first.
+
+R11 to R15 answer the codex review of #1266 and #1267. Ruled without counsel; codex re-review queued.
+
+
+## Amendment of 2026-12-03: C010 requirement 3, the predecessor control
+
+Ruled by the coordinator on 2026-12-03 for flyingrobots/echo#1265, without counsel; codex re-review queued; revised the same day. The witness pin moved to compiler `9f6781a6` (flyingrobots/amblicit#435). The provider at Echo `089c849f` refuses that compiler's Target IR (`ArtifactSchemaMismatch`, role `06-target-ir`), so the old control, which required the predecessor to accept a program, cannot hold for a current compiler. The control is retargeted, not narrowed:
+
+- The predecessor is Echo's provider one generation behind the current one: main's provider before #1265's promotion. That was `a3d7f81a` when the ruling was written; after #1248 merged (`efda4f30`), its provider is the predecessor, so `OLD_PROVIDER_REVISION` follows main to `efda4f30`.
+- The control asserts that the predecessor refuses the pinned compiler's output cleanly: nonzero exit, typed diagnostics, refusal before admission, and no package written. It does not assert which stage refuses.
+- The control program is chosen per pin move to exercise the changed rule; a control the predecessor accepts is not a control. The first revision kept the two-read and closure programs, and `a3d7f81a` accepted both. For this pin the control is `payload-loop-bytes` (`len` on bytes under `edict.core-cost/v2`), built at the compiler's new minimum of (1086, 3608) steps and bytes. The graph-read witness no longer runs a predecessor build.
+
+Earlier text of C010 requirement 3's bullets:
+
+- "the predecessor provider compiles a program through its own components with the pinned compiler;"
+- "the closure program is refused for the graph-read reason."

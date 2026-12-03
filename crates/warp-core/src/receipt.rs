@@ -133,12 +133,15 @@ pub enum TickReceiptPartsError {
         /// Same-position, forward, or out-of-range blocker index.
         blocker: u32,
     },
-    /// A blocker refers to a candidate that was not applied.
-    #[error("tick receipt entry {entry} blocker {blocker} does not name an applied candidate")]
+    /// A blocker refers to a candidate that held nothing: one rejected for
+    /// a footprint conflict. A blocker is applied, or an effect refused
+    /// after it reserved its keys (`ExecutableOperationObstruction`; ruling
+    /// C021 rules 2 and 4, flyingrobots/echo#1258).
+    #[error("tick receipt entry {entry} blocker {blocker} does not name a holding candidate")]
     BlockerNotApplied {
         /// Rejected candidate carrying the invalid blocker.
         entry: usize,
-        /// Earlier candidate whose disposition is not applied.
+        /// Earlier candidate rejected for a footprint conflict.
         blocker: u32,
     },
     /// Applied candidates cannot carry blocking attribution.
@@ -308,7 +311,12 @@ impl TickReceipt {
                         blocker,
                     });
                 }
-                if entries[blocker_index].disposition != TickReceiptDisposition::Applied {
+                // An effect's reservation blocks even when the effect is
+                // refused and commits nothing (C021 rules 2 and 4); the
+                // receipt does not name kinds, so any obstruction may hold.
+                if entries[blocker_index].disposition
+                    == TickReceiptDisposition::Rejected(TickReceiptRejection::FootprintConflict)
+                {
                     return Err(TickReceiptPartsError::BlockerNotApplied {
                         entry: entry_index,
                         blocker,

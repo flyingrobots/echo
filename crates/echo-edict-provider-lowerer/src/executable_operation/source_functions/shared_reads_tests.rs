@@ -26,6 +26,12 @@ const INTEGERS: &str =
     include_str!("../../../../warp-core/tests/fixtures/edict-core-cost-v2/integers.core.cbor.hex");
 const BYTES: &str =
     include_str!("../../../../warp-core/tests/fixtures/edict-core-cost-v2/bytes.core.cbor.hex");
+const ATOM_READS: &str = include_str!(
+    "../../../../warp-core/tests/fixtures/edict-core-cost-v2/atom-reads.core.cbor.hex"
+);
+const ATOM_SLICES: &str = include_str!(
+    "../../../../warp-core/tests/fixtures/edict-core-cost-v2/atom-slices.core.cbor.hex"
+);
 const SHARED: &str = "core.cost.shared-reads/v1";
 
 fn core(hex: &str) -> Value {
@@ -453,5 +459,55 @@ fn a_cycling_fold_state_is_judged_without_walking_its_bound() {
     assert_eq!(
         cyclic_minimum(billion + 1),
         zero + (billion / 2) * (first + second) + first
+    );
+}
+
+/// `len` and `at` on a 4,352-byte atom (amblicit#423): each reads a stored
+/// length or one octet, so each charges its byte operand one cell, not its
+/// bytes, and the step and allocation minimums are exactly the compiler's.
+/// As for `bytes`, the output bound is Echo's own (54 bytes; the
+/// compiler's is 23), pinned here.
+#[test]
+fn byte_reads_on_an_atom_are_judged_at_the_compiler_minimum() {
+    const ECHO_OUTPUT: i128 = 54;
+    let exact = |core: Value| with_output(core, ECHO_OUTPUT);
+    assert!(
+        admitted(&exact(core(ATOM_READS))),
+        "refused at the compiler minimum"
+    );
+    assert!(
+        !admitted(&exact(below(ATOM_READS, "maxSteps"))),
+        "admitted one step less"
+    );
+    assert!(
+        !admitted(&exact(below(ATOM_READS, "maxAllocatedBytes"))),
+        "admitted one byte less"
+    );
+    assert!(
+        !admitted(&with_output(core(ATOM_READS), ECHO_OUTPUT - 1)),
+        "admitted one output byte less than Echo's bound"
+    );
+}
+
+/// `slice(atom, 0, 4) == b"abcd"` on a 4,352-byte atom (amblicit#430):
+/// `slice` charges its operand one cell and its result in full, and the
+/// equality scans the shorter operand. The step and allocation minimums are
+/// exactly the compiler's; the output bound is Echo's own (47 bytes; the
+/// compiler's is 23).
+#[test]
+fn slice_and_equality_on_an_atom_are_judged_at_the_compiler_minimum() {
+    const ECHO_OUTPUT: i128 = 47;
+    let exact = |core: Value| with_output(core, ECHO_OUTPUT);
+    assert!(
+        admitted(&exact(core(ATOM_SLICES))),
+        "refused at the compiler minimum"
+    );
+    assert!(
+        !admitted(&exact(below(ATOM_SLICES, "maxSteps"))),
+        "admitted one step less"
+    );
+    assert!(
+        !admitted(&exact(below(ATOM_SLICES, "maxAllocatedBytes"))),
+        "admitted one byte less"
     );
 }

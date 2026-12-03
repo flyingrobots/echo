@@ -1,0 +1,9 @@
+package cost.adversarial@1;
+type In = { atom: Bytes<max=4352> };
+type Out = { tagged: Bool, head: U64 };
+intent run(input: In) returns Out profile p.read basis none budget <= p.b
+  where 4u64 <= len(input.atom)
+{
+  let head = slice(input.atom, 0u64, 4u64);
+  return { tagged: head == b"abcd", head: len(head) };
+}

@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! `EOACT004` tag 11 and the pending tag 130 (flyingrobots/echo#1258), read
+//! by the production reader.
+//!
+//! Oracle: the layout one-admission-path.md states ("Effects in the Tick,
+//! second step": tag 11 is the invocation, a sub-tag 1 to 7, the sub-tag's
+//! fields and the charge `{tariff, units}`; sub-tag 1 needs a Commit
+//! coordinate and sub-tag 7 an abort record; tag 130 is the invocation and
+//! the completed output). One vector per rule is assembled here byte by
+//! byte; the round trips check the writer and the reader agree on every
+//! sub-tag.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test fixtures fail loudly"
+)]
+
+use super::super::super::effect_outcome::{
+    EchoOperationEffectDerivationKindV1 as Kind, EchoOperationEffectEvaluationStageV1 as Stage,
+};
+use super::super::*;
+
+const SUBMISSION: Hash = [0x11; 32];
+const INGRESS: Hash = [0x22; 32];
+const INVOCATION: Hash = [0x44; 32];
+const TARIFF: &str = "ambyte-tariff/3";
+
+fn head() -> WriterHeadKey {
+    WriterHeadKey {
+        worldline_id: crate::WorldlineId::from_bytes([0x66; 32]),
+        head_id: HeadId::from_bytes([0x77; 32]),
+    }
+}
+
+fn commit() -> EchoOperationActionCoordinateV1 {
+    EchoOperationActionCoordinateV1::Commit(EchoOperationActionDecisionCoordinateV1 {
+        writer_head: head(),
+        worldline_tick_after: WorldlineTick::from_raw(4),
+        commit_global_tick: GlobalTick::from_raw(9),
+        commit_id: [0xc1; 32],
+        tick_receipt_digest: [0xc2; 32],
+        member_index: 1,
+    })
+}
+
+fn attempt() -> EchoOperationActionCoordinateV1 {
+    EchoOperationActionCoordinateV1::Attempt(EchoOperationActionAttemptCoordinateV1 {
+        writer_head: head(),
+        parent_commit_id: [0x88; 32],
+        parent_frontier_tick: WorldlineTick::from_raw(3),
+        attempt_sequence: 7,
+        member_index: 0,
+    })
+}
+
+fn derivation(kind: Kind) -> EchoOperationEffectDerivationRefusalV1 {
+    EchoOperationEffectDerivationRefusalV1 {
+        kind,
+        detail: format!("{kind:?}"),
+    }
+}
+
+/// One arm per sub-tag, 1 to 7, in sub-tag order.
+fn every_arm() -> [EchoOperationEffectArmV1; 8] {
+    [
+        EchoOperationEffectArmV1::Committed {
+            patch_digest: [0xd1; 32],
+            footprint_digest: [0xd2; 32],
+        },
+        EchoOperationEffectArmV1::RefusedOutsideKeys {
+            detail: "slot outside the keys".to_owned(),
+        },
+        EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
+            stage: Stage::Completion,
+            detail: "output too large".to_owned(),
+        }),
+        EchoOperationEffectArmV1::DerivationRefused(derivation(Kind::NodeMissing)),
+        EchoOperationEffectArmV1::BudgetExceeded {
+            operations: 129,
+            limit: 128,
+        },
+        EchoOperationEffectArmV1::PackageChanged,
+        EchoOperationEffectArmV1::Violated(derivation(Kind::FootprintMismatch)),
+        EchoOperationEffectArmV1::RefusedStale {
+            evaluation_basis_id: [0xd3; 32],
+        },
+    ]
+}
+
+fn outcome(
+    arm: EchoOperationEffectArmV1,
+    coordinate: EchoOperationActionCoordinateV1,
+) -> EchoOperationActionOutcomeV1 {
+    EchoOperationActionOutcomeV1::Effect(Box::new(EchoOperationEffectResultV1 {
+        invocation_id: INVOCATION,
+        arm,
+        charge: EchoOperationEffectChargeV1 {
+            tariff: TARIFF.to_owned(),
+            units: 37,
+        },
+        coordinate: Some(coordinate),
+    }))
+}
+
+fn u64le(value: u64) -> [u8; 8] {
+    value.to_le_bytes()
+}
+
+fn string(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&u64le(text.len() as u64));
+    out.extend_from_slice(text.as_bytes());
+}
+
+/// The outer record: magic, submission, ingress, then `body`, then the
+/// coordinate as the production writer emits it.
+fn outer(body: &[u8], coordinate: EchoOperationActionCoordinateV1) -> Vec<u8> {
+    let mut out = b"EOACT004".to_vec();
+    out.extend_from_slice(&SUBMISSION);
+    out.extend_from_slice(&INGRESS);
+    out.extend_from_slice(body);
+    push_coordinate(&mut out, coordinate);
+    out
+}
+
+/// Tag 11 with `sub` and its `fields`, then the charge.
+fn tag_11(sub: u8, fields: &[u8]) -> Vec<u8> {
+    let mut out = vec![11];
+    out.extend_from_slice(&INVOCATION);
+    out.push(sub);
+    out.extend_from_slice(fields);
+    string(&mut out, TARIFF);
+    out.extend_from_slice(&u64le(37));
+    out
+}
+
+fn decode(bytes: &[u8]) -> Result<EchoOperationActionOutcomeV1, RecordError> {
+    decode_outcome_record(bytes).map(|(submission, ingress, outcome, member)| {
+        assert_eq!((submission, ingress, member), (SUBMISSION, INGRESS, None));
+        outcome
+    })
+}
+
+/// Every sub-tag 1 to 7 round-trips at each site where it is legal:
+/// sub-tag 1 under a Commit coordinate, sub-tag 7 under an Attempt
+/// coordinate, and sub-tags 2 to 6 under both.
+#[test]
+fn every_effect_sub_tag_round_trips_where_it_is_legal() {
+    let mut witnesses = 0;
+    for (sub_tag, arm) in (1_u8..).zip(every_arm()) {
+        let sites: &[EchoOperationActionCoordinateV1] = match sub_tag {
+            1 => &[commit()],
+            7 => &[attempt()],
+            _ => &[commit(), attempt()],
+        };
+        for coordinate in sites {
+            let expected = outcome(arm.clone(), *coordinate);
+            let bytes = encode_outcome_record(SUBMISSION, INGRESS, &expected, None)
+                .unwrap_or_else(|error| panic!("sub-tag {sub_tag} writes: {error:?}"));
+            assert_eq!(bytes[72], 11, "tag 11");
+            assert_eq!(bytes[105], sub_tag, "sub-tag {sub_tag}");
+            assert_eq!(decode(&bytes), Ok(expected), "sub-tag {sub_tag}");
+            witnesses += 1;
+        }
+    }
+    assert_eq!(witnesses, 14, "every legal sub-tag and site");
+}
+
+/// The bytes of sub-tag 5, assembled from the stated layout, are what the
+/// writer writes and what the reader reads.
+#[test]
+fn a_budget_exceeded_vector_matches_the_stated_layout() {
+    let mut fields = u64le(129).to_vec();
+    fields.extend_from_slice(&u64le(128));
+    let bytes = outer(&tag_11(5, &fields), commit());
+    let expected = outcome(
+        EchoOperationEffectArmV1::BudgetExceeded {
+            operations: 129,
+            limit: 128,
+        },
+        commit(),
+    );
+    assert_eq!(decode(&bytes), Ok(expected.clone()));
+    assert_eq!(
+        encode_outcome_record(SUBMISSION, INGRESS, &expected, None).unwrap(),
+        bytes
+    );
+}
+
+/// Sub-tag 1 needs a Commit coordinate: under an Attempt coordinate the
+/// reader refuses it.
+#[test]
+fn a_committed_effect_under_an_attempt_coordinate_is_refused() {
+    let mut fields = [0xd1; 32].to_vec();
+    fields.extend_from_slice(&[0xd2; 32]);
+    assert!(
+        decode(&outer(&tag_11(1, &fields), commit())).is_ok(),
+        "control"
+    );
+    assert_eq!(
+        decode(&outer(&tag_11(1, &fields), attempt())),
+        Err(RecordError("an effect arm is illegal at its site"))
+    );
+}
+
+/// Sub-tag 7 appears only in an abort record: under a Commit coordinate the
+/// reader refuses it.
+#[test]
+fn a_violated_effect_under_a_commit_coordinate_is_refused() {
+    let mut fields = vec![15];
+    string(&mut fields, "mismatch");
+    assert!(
+        decode(&outer(&tag_11(7, &fields), attempt())).is_ok(),
+        "control"
+    );
+    assert_eq!(
+        decode(&outer(&tag_11(7, &fields), commit())),
+        Err(RecordError("an effect arm is illegal at its site"))
+    );
+}
+
+/// A derivation refusal (sub-tag 4) never holds a violation kind, and a
+/// violation (sub-tag 7) never holds a refusal kind: the reader refuses
+/// both, and the writer refuses to write either.
+#[test]
+fn a_derivation_refusal_holding_a_violation_kind_is_refused() {
+    let refused = |kind: u8| {
+        let mut fields = vec![kind];
+        string(&mut fields, "detail");
+        fields
+    };
+    // 11 NodeMissing is a refusal; 15 FootprintMismatch, 3 OriginMismatch
+    // and 1 AuthorityMismatch are violations.
+    assert!(
+        decode(&outer(&tag_11(4, &refused(11)), commit())).is_ok(),
+        "control"
+    );
+    for violation in [1, 3, 15] {
+        assert_eq!(
+            decode(&outer(&tag_11(4, &refused(violation)), commit())),
+            Err(RecordError("a violation is not a derivation refusal")),
+            "kind {violation}"
+        );
+    }
+    assert_eq!(
+        decode(&outer(&tag_11(7, &refused(11)), attempt())),
+        Err(RecordError("a derivation refusal is not a violation"))
+    );
+    let mislabelled = outcome(
+        EchoOperationEffectArmV1::DerivationRefused(derivation(Kind::FootprintMismatch)),
+        commit(),
+    );
+    assert!(encode_outcome_record(SUBMISSION, INGRESS, &mislabelled, None).is_err());
+}
+
+fn member(seed: u8, arm: AttemptArmV1) -> AttemptMemberV1 {
+    AttemptMemberV1 {
+        submission_id: [seed; 32],
+        ingress_id: [seed; 32],
+        admission_id: [seed ^ 0x80; 32],
+        grant_digest: [0; 32],
+        evaluation_basis_id: [0x55; 32],
+        arm,
+    }
+}
+
+fn abort_record(peer: AttemptArmV1) -> AttemptRecordV1 {
+    let violator = EchoOperationEffectResultV1 {
+        invocation_id: INVOCATION,
+        arm: EchoOperationEffectArmV1::Violated(derivation(Kind::FootprintMismatch)),
+        charge: EchoOperationEffectChargeV1 {
+            tariff: TARIFF.to_owned(),
+            units: 37,
+        },
+        coordinate: None,
+    };
+    AttemptRecordV1 {
+        writer_head: head(),
+        parent_commit_id: [0x88; 32],
+        parent_frontier_tick: WorldlineTick::from_raw(3),
+        pass_global_tick: GlobalTick::from_raw(4),
+        attempt_sequence: 7,
+        members: vec![
+            member(
+                0x01,
+                AttemptArmV1::Terminal {
+                    arm: TerminalArmV1::Effect(Box::new(violator)),
+                    ticket_digest: [0x99; 32],
+                    contract: None,
+                },
+            ),
+            member(0x02, peer),
+        ],
+    }
+}
+
+/// Tag 130, an evaluated effect held pending by an abort, round-trips
+/// inside an attempt record beside its violator, with its output.
+#[test]
+fn an_aborted_effect_round_trips_inside_an_attempt_record() {
+    let record = abort_record(AttemptArmV1::Pending(PendingArmV1::AbortedEffect {
+        invocation_id: [0x45; 32],
+        output: b"completed output".to_vec(),
+    }));
+    let bytes = record.encode().expect("an abort record writes");
+    // The peer's arm: tag 130, the invocation, then the output's length
+    // and bytes (after the members' fixed 4 + 5 * 32 byte prefix).
+    let mut tail = vec![130];
+    tail.extend_from_slice(&[0x45; 32]);
+    tail.extend_from_slice(&u64le(16));
+    tail.extend_from_slice(b"completed output");
+    assert!(
+        bytes.windows(tail.len()).any(|window| window == tail),
+        "tag 130 is written as stated"
+    );
+    assert_eq!(AttemptRecordV1::decode(&bytes), Ok(record));
+}
+
+/// The outcome reader refuses tag 130: a pending arm is never a terminal
+/// outcome.
+#[test]
+fn the_outcome_reader_refuses_tag_130() {
+    let mut body = vec![130];
+    body.extend_from_slice(&[0x45; 32]);
+    body.extend_from_slice(&u64le(0));
+    assert_eq!(
+        decode(&outer(&body, attempt())),
+        Err(RecordError("the outcome reader refuses a pending arm"))
+    );
+}
+
+/// An M1 record whose patch does not exceed the limit contradicts M1: the
+/// writer refuses it and the reader refuses its bytes.
+#[test]
+fn a_budget_exceeded_record_within_the_limit_is_refused() {
+    let within = outcome(
+        EchoOperationEffectArmV1::BudgetExceeded {
+            operations: 128,
+            limit: 128,
+        },
+        commit(),
+    );
+    assert!(encode_outcome_record(SUBMISSION, INGRESS, &within, None).is_err());
+    let valid = outcome(
+        EchoOperationEffectArmV1::BudgetExceeded {
+            operations: 129,
+            limit: 128,
+        },
+        commit(),
+    );
+    let mut bytes = encode_outcome_record(SUBMISSION, INGRESS, &valid, None).expect("M1 writes");
+    let at = bytes
+        .windows(16)
+        .position(|window| {
+            window[..8] == 129_u64.to_le_bytes() && window[8..] == 128_u64.to_le_bytes()
+        })
+        .expect("the M1 fields");
+    bytes[at..at + 8].copy_from_slice(&0_u64.to_le_bytes());
+    assert!(
+        decode(&bytes).is_err(),
+        "operations 0 under limit 128 is refused"
+    );
+}

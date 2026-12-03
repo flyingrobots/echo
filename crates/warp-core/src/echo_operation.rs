@@ -46,6 +46,26 @@ mod bounded_read_input_tests;
 mod bounded_read_invocation;
 #[cfg(test)]
 mod bounded_read_tick_tests;
+#[cfg(all(test, feature = "trusted_runtime"))]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod effect_admission_tests;
+mod effect_host_policy;
+pub use effect_host_policy::EchoOperationEffectHostPolicyV1;
+mod effect_outcome;
+pub use effect_outcome::{
+    EchoOperationEffectArmV1, EchoOperationEffectChargeV1, EchoOperationEffectDerivationKindV1,
+    EchoOperationEffectDerivationRefusalV1, EchoOperationEffectEvaluationRefusalV1,
+    EchoOperationEffectEvaluationStageV1, EchoOperationEffectResultV1,
+};
+mod effect_tick;
+pub use effect_tick::EchoOperationEffectPreparationV1;
+pub(crate) use effect_tick::EffectTickResultV1;
+#[cfg(all(test, feature = "trusted_runtime"))]
+pub(crate) use effect_tick::{
+    inject_footprint_mismatch_for_test, inject_host_allocation_failure_for_test,
+};
+#[cfg(test)]
+mod effect_settlement_tests;
 #[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
@@ -2781,6 +2801,7 @@ pub struct EchoOperationAdmissionPolicy {
     expected_authority_profile_identity: Hash,
     maximum_budget: EchoOperationBudgetV1,
     bounded_read_host: Option<EchoOperationBoundedReadHostPolicyV1>,
+    effect_host: Option<EchoOperationEffectHostPolicyV1>,
 }
 
 impl EchoOperationAdmissionPolicy {
@@ -2798,7 +2819,23 @@ impl EchoOperationAdmissionPolicy {
             expected_authority_profile_identity,
             maximum_budget,
             bounded_read_host: None,
+            effect_host: None,
         }
+    }
+
+    /// Adds the effect host policy (ruling C023): the range-edge cap, the
+    /// absent-node type and the evaluation limits of an effect evaluation in
+    /// a Tick. Without it, an installed effect is refused in the Tick.
+    #[must_use]
+    pub fn with_effect_host_policy(mut self, host: EchoOperationEffectHostPolicyV1) -> Self {
+        self.effect_host = Some(host);
+        self
+    }
+
+    /// The effect host policy, if any (ruling C023).
+    #[must_use]
+    pub const fn effect_host_policy(&self) -> Option<&EchoOperationEffectHostPolicyV1> {
+        self.effect_host.as_ref()
     }
 
     /// Adds the host policy a bounded-read package is installed under: the
@@ -2827,6 +2864,10 @@ impl EchoOperationAdmissionPolicy {
         // identity; the fields before this point are fixed-width or
         // length-prefixed, so the suffix is unambiguous.
         if let Some(host) = &self.bounded_read_host {
+            host.hash_into(&mut hasher);
+        }
+        // Domain-tagged, so it cannot be read as a bounded-read suffix.
+        if let Some(host) = &self.effect_host {
             host.hash_into(&mut hasher);
         }
         hasher.finalize().into()
@@ -2885,6 +2926,9 @@ impl EchoOperationAdmissionPolicy {
         if let Some(host) = &self.bounded_read_host {
             fields.push(("bounded_read_host_policy", host.to_value()));
         }
+        if let Some(host) = &self.effect_host {
+            fields.push(("effect_host_policy", host.to_value()));
+        }
         CanonicalValueV1::Map(
             fields
                 .into_iter()
@@ -2896,7 +2940,9 @@ impl EchoOperationAdmissionPolicy {
     pub(crate) fn from_value(
         value: CanonicalValueV1,
     ) -> Result<Self, EchoOperationArtifactErrorV1> {
-        let has_host = text_map(value.clone())?.contains_key("bounded_read_host_policy");
+        let present = text_map(value.clone())?;
+        let has_host = present.contains_key("bounded_read_host_policy");
+        let has_effect_host = present.contains_key("effect_host_policy");
         let mut names = vec![
             "expected_authority_profile_identity",
             "expected_operation_coordinate",
@@ -2906,6 +2952,9 @@ impl EchoOperationAdmissionPolicy {
         if has_host {
             names.push("bounded_read_host_policy");
         }
+        if has_effect_host {
+            names.push("effect_host_policy");
+        }
         let mut fields = exact_text_map(value, &names)?;
         let bounded_read_host = if has_host {
             Some(EchoOperationBoundedReadHostPolicyV1::from_value(
@@ -2914,8 +2963,17 @@ impl EchoOperationAdmissionPolicy {
         } else {
             None
         };
+        let effect_host = if has_effect_host {
+            Some(EchoOperationEffectHostPolicyV1::from_value(take_field(
+                &mut fields,
+                "effect_host_policy",
+            )?)?)
+        } else {
+            None
+        };
         let policy = Self {
             bounded_read_host,
+            effect_host,
             expected_package_id: take_hash(&mut fields, "expected_package_id")?,
             expected_operation_coordinate: take_text(&mut fields, "expected_operation_coordinate")?,
             expected_authority_profile_identity: take_hash(
@@ -3664,6 +3722,9 @@ pub struct EchoOperationInvocation {
     application_input_bytes: Option<Vec<u8>>,
     /// Present exactly when `kind` is `BoundedRead`.
     bounded_read: Option<BoundedReadInvocationFieldsV1>,
+    /// The scalar budget `B` of an effect invocation under the Ambyte
+    /// effect profile (ruling C018 rule 2; C022 rule 4).
+    effect_budget: Option<EchoOperationSemanticBudgetV1>,
 }
 
 impl EchoOperationInvocation {
@@ -3694,6 +3755,7 @@ impl EchoOperationInvocation {
             application_input_bytes: None,
             observation: None,
             bounded_read: None,
+            effect_budget: None,
         }
     }
 
@@ -3729,6 +3791,7 @@ impl EchoOperationInvocation {
             application_input_bytes: Some(canonical_application_input_bytes),
             observation: None,
             bounded_read: None,
+            effect_budget: None,
         }
     }
 
@@ -3756,6 +3819,7 @@ impl EchoOperationInvocation {
             application_input_bytes: None,
             observation: None,
             bounded_read: None,
+            effect_budget: None,
         }
     }
 
@@ -3785,6 +3849,7 @@ impl EchoOperationInvocation {
             application_input_bytes: Some(canonical_application_input_bytes),
             observation: None,
             bounded_read: None,
+            effect_budget: None,
         }
     }
 
@@ -3836,10 +3901,14 @@ impl EchoOperationInvocation {
             EchoOperationInvocationKind::BoundedRead => bounded_read::BOUNDED_READ_KIND,
         }
     }
-    /// The scalar semantic budget `B`, present exactly for a bounded read.
+    /// The scalar semantic budget `B`: present for a bounded read, and for
+    /// an effect invocation under the Ambyte effect profile (C018 rule 2).
     #[must_use]
     pub fn semantic_budget(&self) -> Option<&EchoOperationSemanticBudgetV1> {
-        self.bounded_read.as_ref().map(|read| &read.semantic_budget)
+        self.bounded_read
+            .as_ref()
+            .map(|read| &read.semantic_budget)
+            .or(self.effect_budget.as_ref())
     }
     /// The declared read aperture, present exactly for a bounded read.
     #[must_use]
@@ -4012,6 +4081,9 @@ impl EchoOperationInvocation {
                     ));
                 }
                 fields.push(("kind", text_value("edict-effect-program/v1")));
+                if let Some(budget) = &self.effect_budget {
+                    fields.push(("semantic_budget", budget.to_value()));
+                }
             }
             EchoOperationInvocationKind::BoundedRead => {
                 let read = self
@@ -4186,6 +4258,14 @@ impl EchoOperationInvocation {
             Some(CanonicalValueV1::Text(kind))
                 if kind == "edict-effect-program/v1" && projected =>
             {
+                // `B`, present exactly when the package carries
+                // `effect_profile`; admission checks the pairing (C018 rule 2).
+                if entries
+                    .iter()
+                    .any(|(key, _)| key == &text_value("semantic_budget"))
+                {
+                    expected_fields.push("semantic_budget");
+                }
                 false
             }
             Some(CanonicalValueV1::Text(kind)) if kind == bounded_read::BOUNDED_READ_KIND => {
@@ -4229,6 +4309,14 @@ impl EchoOperationInvocation {
         } else {
             None
         };
+        let effect_budget = if kind == EchoOperationInvocationKind::BoundedRead {
+            None
+        } else {
+            fields
+                .remove("semantic_budget")
+                .map(EchoOperationSemanticBudgetV1::from_value)
+                .transpose()?
+        };
         let invocation = Self {
             observation: None,
             package_id: EchoOperationPackageIdV1(take_hash(&mut fields, "package_id")?),
@@ -4262,6 +4350,7 @@ impl EchoOperationInvocation {
                 None
             },
             bounded_read,
+            effect_budget,
         };
         if invocation.operation_coordinate.is_empty() || !invocation.delegated_budget.is_nonzero() {
             return Err(invalid_structure(
@@ -4329,6 +4418,10 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
     /// condition 1). Distinct from [`Self::ExecutionUnavailable`]: this
     /// names a missing contract, not a missing execution path.
     EffectProfileMetadataMissing,
+    /// The effect invocation's declared keys cannot be selected from its
+    /// input (ruling C019 rule 3), so it cannot be reserved before
+    /// evaluation.
+    EffectKeysUnavailable,
     /// The invocation's public operation coordinate disagrees with the package.
     OperationCoordinateMismatch,
     /// The invocation schema does not match the installed program profile.
@@ -4455,6 +4548,11 @@ impl AdmittedEchoOperationInvocation {
     /// Whether this is a bounded read (`compiler-produced-bounded-read/v1`).
     pub(crate) fn is_bounded_read(&self) -> bool {
         self.invocation.kind == EchoOperationInvocationKind::BoundedRead
+    }
+
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn is_edict_effect(&self) -> bool {
+        self.invocation.kind == EchoOperationInvocationKind::EdictEffect
     }
 
     /// The bounded-read grant this invocation was admitted under, decoded.
@@ -4647,12 +4745,21 @@ pub(crate) fn admit_action_invocation_v1(
             "the installed effect package carries no Ambyte effect profile metadata",
         ));
     }
-    if invocation.node.is_none() && invocation.kind != EchoOperationInvocationKind::BoundedRead {
-        return Err(invocation_admission_error(
+    effect_tick_execution_v1(
+        invocation.kind,
+        invocation.node.is_some(),
+        installed
+            .program
+            .as_effect_program()
+            .is_some_and(crate::edict_effects::EffectProgram::has_profile_metadata),
+        installed.admission_policy.effect_host_policy().is_some(),
+    )
+    .map_err(|detail| {
+        invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
-            "authored-effect Action execution is not implemented",
-        ));
-    }
+            detail,
+        )
+    })?;
     if invocation
         .evaluation_basis
         .application_basis
@@ -4677,6 +4784,194 @@ pub(crate) fn admit_action_invocation_v1(
             bounded_read_grant,
         ),
     )))
+}
+
+impl EchoOperationInvocationKind {
+    /// Whether this kind settles under the synthetic scope
+    /// `NodeKey { R, NodeId(I) }` rather than an anchor: a bounded read
+    /// (C006) and an effect (#1258).
+    const fn has_synthetic_scope(self) -> bool {
+        match self {
+            Self::BoundedRead => true,
+            #[cfg(feature = "trusted_runtime")]
+            Self::EdictEffect => true,
+            _ => false,
+        }
+    }
+}
+
+/// The keys an admitted effect Action reserves in a Tick (ruling C019 rule
+/// 3), selected from its input; `None` for every other kind. Admission has
+/// already refused an effect whose keys cannot be selected.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn tick_effect_keys_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: &AdmittedEchoOperationInvocation,
+) -> Option<crate::edict_effects::DeclaredEffectKeys> {
+    if admitted.invocation.kind != EchoOperationInvocationKind::EdictEffect {
+        return None;
+    }
+    let profile = installed?.program.as_effect_program()?.effect_profile()?;
+    profile
+        .declaration()
+        .select(admitted.invocation.application_input_bytes()?)
+        .ok()
+}
+
+/// One admitted effect of a Tick's Action unit, before its effect pass.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) struct TickEffectMemberV1<'a> {
+    pub submission_id: Hash,
+    pub ingress_id: Hash,
+    pub scope: NodeKey,
+    pub admitted: &'a AdmittedEchoOperationInvocation,
+    /// The keys selected from the installed package; `None` when the
+    /// package changed or left since admission.
+    pub keys: Option<crate::edict_effects::DeclaredEffectKeys>,
+}
+
+/// The coordinator's effect pass for one Action unit (ruling C021; #1258):
+/// one selection pass over the fixed candidates and the effects in ingress
+/// order, the same pure `plan_v1` settlement runs, then the evaluation of
+/// exactly the selected effects on the frozen parent. Returns each effect
+/// as a settlement candidate; settlement decides coverage, capacity and the
+/// abort.
+///
+/// # Errors
+///
+/// `EffectHostAllocationFailed` when a selected effect's evaluation hits a
+/// host allocation failure: the Tick stops with nothing decided.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn run_tick_effect_pass_v1(
+    engine: &crate::Engine,
+    frontier: &crate::WorldlineFrontier,
+    parent: &crate::coordinator::EchoOperationFrontierBasisV1,
+    candidates: &[SchedulerEchoOperationCandidateV1],
+    effects: Vec<TickEffectMemberV1<'_>>,
+) -> Result<Vec<SchedulerEchoOperationCandidateV1>, EchoOperationCommitErrorV1> {
+    enum Member<'a> {
+        Candidate(&'a SchedulerEchoOperationCandidateV1),
+        Effect(usize),
+    }
+    let mut members = candidates
+        .iter()
+        .map(|candidate| (candidate.ingress_id, Member::Candidate(candidate)))
+        .chain(
+            effects
+                .iter()
+                .enumerate()
+                .map(|(index, effect)| (effect.ingress_id, Member::Effect(index))),
+        )
+        .collect::<Vec<_>>();
+    members.sort_by_key(|(ingress, _)| *ingress);
+    // A changed package's effect holds nothing and is refused alone.
+    let no_keys = crate::edict_effects::DeclaredEffectKeys::default();
+    // Exact basis (D2, O4): an effect whose claimed basis is not the frozen
+    // parent is refused stale before it reserves keys or is evaluated, as
+    // `prepare_operation_v1` refuses a stale bounded read; it is never
+    // rebased onto the current parent (#1258 review, P1).
+    let stale = effects
+        .iter()
+        .map(|effect| {
+            let claimed = effect.admitted.evaluation_basis();
+            (claimed != parent.evaluation_basis(claimed.application_basis()))
+                .then(|| claimed.identity().as_hash())
+        })
+        .collect::<Vec<_>>();
+    let inputs = members
+        .iter()
+        .map(|(_, member)| match member {
+            Member::Candidate(candidate) => settlement::selection_input_v1(&candidate.preparation),
+            Member::Effect(index) if stale[*index].is_some() => {
+                settlement::SelectionInputV1::Decided
+            }
+            Member::Effect(index) => settlement::SelectionInputV1::Effect(
+                effects[*index].keys.as_ref().unwrap_or(&no_keys),
+            ),
+        })
+        .collect::<Vec<_>>();
+    let plan = settlement::plan_v1(
+        &inputs,
+        ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1,
+        ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1,
+        ACTION_BATCH_OPERATION_LIMIT_V1,
+    );
+    let mut results = vec![None; effects.len()];
+    for ((_, member), decision) in members.iter().zip(&plan.decisions) {
+        let Member::Effect(index) = member else {
+            continue;
+        };
+        let effect = &effects[*index];
+        let result = match (stale[*index], decision) {
+            (Some(claimed), _) => EffectTickResultV1::stale(claimed),
+            (None, settlement::SelectionDecisionV1::EffectDeferred(_)) => {
+                EffectTickResultV1::Deferred
+            }
+            (None, _) => effect_tick::evaluate_tick_effect_v1(
+                frontier,
+                engine
+                    .installed_echo_operation_package(effect.admitted.package_id())
+                    .filter(|_| effect.keys.is_some()),
+                effect.admitted,
+                effect.keys.as_ref().unwrap_or(&no_keys),
+                parent.evaluation_basis(effect.admitted.evaluation_basis().application_basis()),
+                engine.echo_operation_policy_id(),
+            )?,
+        };
+        results[*index] = Some(result);
+    }
+    Ok(effects
+        .into_iter()
+        .zip(results)
+        .filter_map(|(effect, result)| {
+            let tariff = effect
+                .admitted
+                .invocation
+                .effect_budget
+                .as_ref()
+                .map_or_else(String::new, |budget| budget.tariff().to_owned());
+            Some(SchedulerEchoOperationCandidateV1 {
+                submission_id: effect.submission_id,
+                ingress_id: effect.ingress_id,
+                scope: effect.scope,
+                rule_id: effect.admitted.installed_operation_id().as_hash(),
+                preparation: EchoOperationPreparationV1::Effect(Box::new(
+                    EchoOperationEffectPreparationV1 {
+                        keys: effect.keys.unwrap_or_default(),
+                        invocation_id: effect.admitted.invocation_id.as_hash(),
+                        tariff,
+                        result: result?,
+                    },
+                )),
+            })
+        })
+        .collect())
+}
+
+/// Whether an Action of `kind` has an execution path in a Tick. A fixed
+/// operation needs its anchor; a bounded read has none. An effect executes
+/// only when its package carries the effect profile and its installed
+/// admission policy names an effect host policy (ruling C023 rule 3); every
+/// other unanchored Action has no execution path.
+fn effect_tick_execution_v1(
+    kind: EchoOperationInvocationKind,
+    anchored: bool,
+    profiled: bool,
+    has_effect_host_policy: bool,
+) -> Result<(), &'static str> {
+    #[cfg(not(feature = "trusted_runtime"))]
+    let _ = (profiled, has_effect_host_policy);
+    match kind {
+        EchoOperationInvocationKind::BoundedRead => Ok(()),
+        #[cfg(feature = "trusted_runtime")]
+        EchoOperationInvocationKind::EdictEffect if profiled && !has_effect_host_policy => {
+            Err("the installed effect's admission policy has no effect host policy (C023 rule 3)")
+        }
+        #[cfg(feature = "trusted_runtime")]
+        EchoOperationInvocationKind::EdictEffect if profiled => Ok(()),
+        _ if anchored => Ok(()),
+        _ => Err("authored-effect Action execution is not implemented"),
+    }
 }
 
 /// Step A, then for a bounded read the grant skip, the C005 checks and the
@@ -4772,11 +5067,75 @@ fn admit_invocation_static_v1<'a>(
     } else {
         None
     };
+    if let Some(effect) = installed.program.as_effect_program() {
+        admit_effect_profile_v1(&invocation, effect.effect_profile())?;
+    }
     Ok(StaticAdmissionV1::Ready {
         invocation: Box::new(invocation),
         installed,
         bounded_read_grant,
     })
+}
+
+/// The effect profile's admission (ruling C018 rule 2; C022 rule 4): `B`
+/// exactly when the package carries `effect_profile`; then the tariff
+/// checks and `U <= B` in C005's order; then the declared keys must be
+/// selectable from the input alone (C019 rule 3), before any evaluation.
+fn admit_effect_profile_v1(
+    invocation: &EchoOperationInvocation,
+    profile: Option<&crate::edict_effects::EffectProfileV1>,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
+    let Some(profile) = profile else {
+        return if invocation.effect_budget.is_some() {
+            Err(invocation_admission_error(
+                EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
+                "an effect invocation carries a semantic budget its package does not profile",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    let budget = invocation.effect_budget.as_ref().ok_or_else(|| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
+            "an effect invocation under the Ambyte profile has no semantic budget",
+        )
+    })?;
+    let crate::edict_effects::EffectBoundV1::Constant { units: bound } = profile.bound();
+    effect_semantic_admission_v1(profile.tariff(), budget.tariff(), budget.units(), bound)
+        .map_err(|kind| invocation_admission_error(kind, "semantic budget refused"))?;
+    let input = invocation.application_input_bytes().ok_or_else(|| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
+            "an effect invocation has no application input",
+        )
+    })?;
+    profile.declaration().select(input).map_err(|_| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::EffectKeysUnavailable,
+            "the declared keys cannot be selected from the invocation input",
+        )
+    })?;
+    Ok(())
+}
+
+/// C005's checks with the effect profile's supported tariffs.
+fn effect_semantic_admission_v1(
+    package_tariff: &str,
+    tariff: &str,
+    units: u64,
+    bound: u64,
+) -> Result<(), EchoOperationInvocationAdmissionErrorKind> {
+    if !crate::edict_effects::EFFECT_PROFILE_TARIFFS_V1.contains(&package_tariff) {
+        return Err(EchoOperationInvocationAdmissionErrorKind::UnsupportedTariff);
+    }
+    if tariff != package_tariff {
+        return Err(EchoOperationInvocationAdmissionErrorKind::TariffMismatch);
+    }
+    if bound > units {
+        return Err(EchoOperationInvocationAdmissionErrorKind::SemanticBudgetExceeded);
+    }
+    Ok(())
 }
 
 /// The checks of ruling C005 that follow step A for a bounded read, in its
@@ -5808,6 +6167,7 @@ pub(crate) fn reconstruct_action_preparation_v1(
         EchoOperationPreparationV1::Obstructed(_)
         | EchoOperationPreparationV1::Violated(_)
         | EchoOperationPreparationV1::BoundedRead(_)
+        | EchoOperationPreparationV1::Effect(_)
         | EchoOperationPreparationV1::Void(_) => None,
     }
 }
@@ -5856,7 +6216,9 @@ pub(crate) fn action_settlement_scope_v1(
     invocation_id: EchoOperationInvocationIdV1,
     root_warp: crate::WarpId,
 ) -> Option<NodeKey> {
-    if kind == EchoOperationInvocationKind::BoundedRead {
+    // An effect has no anchor: like a bounded read, it settles under the
+    // synthetic scope of its invocation (#1258).
+    if kind.has_synthetic_scope() {
         return Some(bounded_read_commit::synthetic_scope(
             root_warp,
             invocation_id,
@@ -5890,7 +6252,7 @@ pub(crate) fn inspect_action_invocation_v1(
         })?;
     Ok(EchoOperationActionInvocationEvidenceV1 {
         package_id: invocation.package_id,
-        anchor: if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+        anchor: if invocation.kind.has_synthetic_scope() {
             None
         } else {
             Some(invocation.node.ok_or_else(|| {
@@ -6310,6 +6672,8 @@ pub enum EchoOperationActionOutcomeV1 {
     /// `RefusedViolation` (ruling C016 Table 66, tag 9): the Action violated
     /// and its unit aborted (O10), with no commit.
     Violated(Box<EchoOperationViolationResultV1>),
+    /// An effect Action's terminal result (`EOACT004` tag 11; #1258).
+    Effect(Box<EchoOperationEffectResultV1>),
 }
 
 impl EchoOperationActionOutcomeV1 {
@@ -6341,6 +6705,13 @@ impl EchoOperationActionOutcomeV1 {
     pub(crate) fn replace_decision_member_index_for_test(&mut self, replacement: u32) {
         match self {
             Self::Committed(_) | Self::BoundedRead(_) | Self::Violated(_) => {}
+            Self::Effect(result) => {
+                if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
+                    result.coordinate.as_mut()
+                {
+                    coordinate.member_index = replacement;
+                }
+            }
             Self::Obstructed(obstruction) => {
                 if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
                     obstruction.decision_coordinate.as_deref_mut()
@@ -6421,6 +6792,9 @@ pub enum EchoOperationPreparationV1 {
     /// N6-b, Table 67); a fixed-only unit still settles it as its
     /// obstruction in a commit (rule 5a).
     Violated(Box<EchoOperationViolatorV1>),
+    /// An effect member with what the Tick's effect pass produced for it
+    /// (#1258); settlement decides it.
+    Effect(Box<EchoOperationEffectPreparationV1>),
 }
 
 /// Why an attempt is void, as an abort record's tag 0 records it (ruling
@@ -7931,6 +8305,15 @@ pub enum EchoOperationCommitErrorV1 {
     /// (C014 K3 step 6): the scheduler keeps it out of the batch.
     #[error("a void executable-operation attempt reached Action batch settlement")]
     VoidCandidateSettled,
+    /// A selected effect's evaluation hit a host fault: storage the host
+    /// reserved could not be provisioned. This is an infrastructure fault,
+    /// never an Action decision; the Tick stops and the effect stays
+    /// undecided (#1258 review).
+    #[error("an effect's evaluation hit a host allocation failure")]
+    EffectHostAllocationFailed {
+        /// The effect invocation being evaluated.
+        invocation_id: Hash,
+    },
     /// Test-only scheduler fault injected before Action Tick construction.
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     #[error("injected executable-operation Action Tick construction failure")]
@@ -7960,10 +8343,18 @@ pub(crate) struct EchoOperationActionBatchCommitMaterialV1 {
     /// The Ambyte observation of each committed bounded read, by submission,
     /// from the evaluation that committed (flyingrobots/echo#1047).
     pub observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
+    /// Effects that stay pending (a D3 key deferral, M2 capacity, or a peer
+    /// whose holders stayed pending), by ingress: returned to the inbox.
+    pub pending: Vec<Hash>,
 }
 
 enum SchedulerEchoOperationDecisionV1 {
     Applied(Box<PreparedEchoOperationV1>),
+    /// An effect's terminal decision; a committed one carries its patch.
+    Effect {
+        result: Box<EchoOperationEffectResultV1>,
+        patch: Option<WarpTickPatchV1>,
+    },
     Obstructed(EchoOperationObstructionV1),
     BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
     RejectedFootprintConflict(Box<EchoOperationFootprintConflictV1>),
@@ -8007,13 +8398,23 @@ pub(crate) enum EchoOperationNoCommitDecisionV1 {
     /// An aperture stop under an abort: pending, nothing recorded (tag 0,
     /// cause 3).
     ApertureStopAborted,
+    /// An effect's terminal arm, kept in a unit that made no commit (tag 11).
+    Effect(Box<EchoOperationEffectResultV1>),
+    /// A member deferred under D3 by a reservation it does not commit
+    /// against: an effect never evaluated, or a fixed operation blocked by a
+    /// refused effect's keys in a unit that made no commit. Pending (tag 0,
+    /// cause 4).
+    KeyDeferral,
 }
 
 impl EchoOperationNoCommitDecisionV1 {
     /// Whether the member stays pending: it is returned to the inbox and the
     /// next eligible Tick evaluates it again (ruling C016 N3).
     pub(crate) const fn is_pending(&self) -> bool {
-        matches!(self, Self::Pending(_) | Self::ApertureStopAborted)
+        matches!(
+            self,
+            Self::Pending(_) | Self::ApertureStopAborted | Self::KeyDeferral
+        )
     }
 }
 
@@ -8059,13 +8460,27 @@ pub(crate) fn action_batch_patch_from_preparations_v1(
     ordered_rule_ids: &[Hash],
     prepared: &[&PreparedEchoOperationV1],
 ) -> WarpTickPatchV1 {
+    let patches = prepared
+        .iter()
+        .map(|member| member.patch())
+        .collect::<Vec<_>>();
+    action_batch_patch_from_member_patches_v1(policy_id, ordered_rule_ids, &patches)
+}
+
+/// The composite patch of the committing members' own patches, fixed
+/// preparations and derived effects alike, in ingress order (#1258).
+pub(crate) fn action_batch_patch_from_member_patches_v1(
+    policy_id: u32,
+    ordered_rule_ids: &[Hash],
+    patches: &[&WarpTickPatchV1],
+) -> WarpTickPatchV1 {
     let mut in_slots = Vec::new();
     let mut out_slots = Vec::new();
     let mut ops = Vec::new();
-    for member in prepared {
-        in_slots.extend_from_slice(member.patch().in_slots());
-        out_slots.extend_from_slice(member.patch().out_slots());
-        ops.extend_from_slice(member.patch().ops());
+    for member in patches {
+        in_slots.extend_from_slice(member.in_slots());
+        out_slots.extend_from_slice(member.out_slots());
+        ops.extend_from_slice(member.ops());
     }
     WarpTickPatchV1::new(
         policy_id,
@@ -8104,6 +8519,30 @@ fn action_batch_rewrites_digest(prepared: &[&PreparedEchoOperationV1]) -> Hash {
     hasher.update(&(prepared.len() as u64).to_le_bytes());
     for member in prepared {
         hasher.update(&member.preparation_id().as_hash());
+    }
+    hasher.finalize().into()
+}
+
+/// The rewrites digest with committed effects (#1258): a fixed-only Tick
+/// keeps its digest byte for byte; a Tick that commits effects appends
+/// their count and invocation identities, in ingress order.
+fn action_batch_rewrites_digest_with_effects(
+    prepared: &[&PreparedEchoOperationV1],
+    effects: &[Hash],
+) -> Hash {
+    if effects.is_empty() {
+        return action_batch_rewrites_digest(prepared);
+    }
+    let mut hasher = Hasher::new();
+    hasher.update(ACTION_BATCH_REWRITES_DOMAIN);
+    hasher.update(&(prepared.len() as u64).to_le_bytes());
+    for member in prepared {
+        hasher.update(&member.preparation_id().as_hash());
+    }
+    hasher.update(b"effects");
+    hasher.update(&(effects.len() as u64).to_le_bytes());
+    for invocation in effects {
+        hasher.update(invocation);
     }
     hasher.finalize().into()
 }
@@ -8765,7 +9204,7 @@ fn record_node_read(footprint: &mut Footprint, node: NodeKey) {
     footprint.factor_mask |= 1_u64 << (node.local_id.0[0] & 63);
 }
 
-fn footprint_digest(footprint: &Footprint) -> Hash {
+pub(crate) fn footprint_digest(footprint: &Footprint) -> Hash {
     let mut hasher = Hasher::new();
     let has_ranges = !footprint.r_read.is_empty() || !footprint.r_write.is_empty();
     hasher.update(if has_ranges {

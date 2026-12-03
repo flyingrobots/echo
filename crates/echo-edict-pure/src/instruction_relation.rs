@@ -769,7 +769,10 @@ impl<'a> Scope<'a> {
             if cap < max {
                 self.caps.insert(text_field(binding, "id")?, cap);
                 if let (Some(recorder), Some(node)) = (&self.recorder, node) {
-                    recorder.borrow_mut().carried(node, cap);
+                    let witness =
+                        functions::bound_witness(value, cap, &self.facts, &self.parser)?
+                            .map(crate::certificate::Witness::Fact);
+                    recorder.borrow_mut().carried(node, cap, witness);
                 }
             }
         }

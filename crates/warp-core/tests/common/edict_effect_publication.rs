@@ -531,20 +531,19 @@ pub fn program() -> V {
     ])
 }
 /// `program` with the typing certificate the shared judgment records for
-/// its compiled program (C020), unless it already carries one. A program
-/// the judgment refuses, or whose compiled program does not parse, is left
-/// without one, so admission refuses it for its certificate.
+/// its compiled program (C020), replacing any it carries, so a retained
+/// program is recertified under the current layout. A program the judgment
+/// refuses, or whose compiled program does not parse, is left without one,
+/// so admission refuses it for its certificate.
 pub fn certified(program: &V) -> V {
     let mut program = program.clone();
+    let V::Map(fields) = &mut program else {
+        return program;
+    };
+    fields.retain(|(key, _)| key != &text("typing_certificate"));
     let V::Map(fields) = &program else {
         return program;
     };
-    if fields
-        .iter()
-        .any(|(key, _)| key == &text("typing_certificate"))
-    {
-        return program;
-    }
     let Some((_, V::Bytes(compiled))) = fields
         .iter()
         .find(|(key, _)| key == &text("compiled_program"))

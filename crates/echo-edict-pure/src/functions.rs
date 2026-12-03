@@ -352,7 +352,8 @@ fn decode_definitions(
                 if cap < max {
                     caps.insert(id, cap);
                     if let (Some(recorder), Some(node)) = (recorder, value_node) {
-                        recorder.borrow_mut().carried(node, cap);
+                        let witness = bound_witness(value, cap, &facts, parser)?.map(Witness::Fact);
+                        recorder.borrow_mut().carried(node, cap, witness);
                     }
                 }
             }
@@ -449,10 +450,21 @@ fn decode_definitions(
             )
         })
         .collect();
-    function_preconditions::check_calls(core, &contracts).map_err(|refusal| match refusal {
+    let refused = |refusal| match refusal {
         function_preconditions::Refusal::Malformed => Error::InvalidArtifact,
         function_preconditions::Refusal::Unproven => Error::UnsupportedProgram,
-    })?;
+    };
+    let cited = recorder.and_then(|recorder| recorder.borrow_mut().take_calls());
+    if let Some(cited) = cited {
+        // Checking: each call-site obligation tests only its cited fact.
+        function_preconditions::check_calls_cited(core, &contracts, cited)
+            .map_err(|_| Error::InvalidArtifact)?;
+    } else {
+        let calls = function_preconditions::check_calls(core, &contracts).map_err(refused)?;
+        if let Some(recorder) = recorder {
+            recorder.borrow_mut().calls(calls);
+        }
+    }
     check_roots(&helpers, basis_roots.iter(), std::iter::empty())?;
     Ok(helpers)
 }
@@ -1272,6 +1284,31 @@ fn infer_node<'v>(
     }
 }
 
+/// The index of the first of `facts` that alone bounds `value` by `bound`,
+/// `None` when none does (the bound then comes from the value's shape or
+/// its operands' own ceilings). It judges on a scratch parser, so recording
+/// spends none of the judgment's own work budget.
+pub(crate) fn bound_witness(
+    value: &Value,
+    bound: u64,
+    facts: &[&Value],
+    parser: &Parser<'_>,
+) -> Result<Option<usize>, Error> {
+    let mut scratch = Parser {
+        types: parser.types,
+        coordinate: parser.coordinate,
+        remaining: MAX_PROGRAM_NODES,
+    };
+    for (index, fact) in facts.iter().enumerate() {
+        match upper_limit(value, &[*fact], &mut scratch, 0) {
+            Ok(Some(limit)) if limit <= bound => return Ok(Some(index)),
+            Ok(_) | Err(Error::UnsupportedProgram) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 /// Records, when `value` is an unsigned `+`, `min` or `max`, the proven
 /// ceiling of each operand on the operand's own node, from the carried
 /// ceilings and the facts visible here. It judges on a scratch parser, so
@@ -1314,7 +1351,17 @@ fn operand_ceilings(
         .collect::<Vec<_>>();
     for (operand, node) in arguments.iter().zip(children) {
         match unsigned_ceiling(operand, max, proof.caps, &facts, &mut scratch, 0) {
-            Ok(bound) => recorder.borrow_mut().ceiling(node, bound),
+            Ok(bound) => {
+                let local = proof.facts.len();
+                let witness = bound_witness(operand, bound, &facts, &scratch)?.map(|at| {
+                    if at < local {
+                        Witness::Fact(at)
+                    } else {
+                        Witness::Branch(at - local)
+                    }
+                });
+                recorder.borrow_mut().ceiling(node, bound, witness);
+            }
             Err(Error::UnsupportedProgram) => {}
             Err(error) => return Err(error),
         }
@@ -1329,9 +1376,9 @@ fn operand_ceilings(
 /// An operand's ceiling is verified from its shape (a carried cap, a
 /// literal, a count's byte maximum, or a nested `+`, `min` or `max` from its
 /// own verified operands) or from the one witness the node cites for it.
-/// A ceiling the layout does not cite (a fact bound on a nested operand) is
-/// verified by one bounded rescan of the visible facts, charged per fact.
-/// An operand whose claim nothing verifies keeps its shape's ceiling.
+/// A bound neither gives is verified from the one fact or branch predicate
+/// the certificate cites for the operand's ceiling, with no search.
+/// A claim that neither its shape nor its cited witness proves is refused.
 /// Runs once per node; a second call returns the stored result.
 fn check_operand_ceilings(
     value: &Value,
@@ -1359,7 +1406,10 @@ fn check_operand_ceilings(
     let mut ceilings = Vec::with_capacity(arguments.len());
     for (operand, node) in arguments.iter().zip(children) {
         let shape = shape_ceiling(operand, node, max, proof.caps, recorder, parser)?;
-        let claim = recorder.borrow().claimed_ceiling(node).unwrap_or(max);
+        let (claim, bounded_by) = recorder
+            .borrow()
+            .claimed_ceiling(node)
+            .unwrap_or((max, None));
         let mut ceiling = shape;
         // The witness the addition cites for this operand, if it applies.
         if callee == "core.integer.add" {
@@ -1396,18 +1446,23 @@ fn check_operand_ceilings(
                 }
             }
         }
-        if ceiling > claim {
-            // The layout cites no witness for this bound; rescan the facts.
-            let visible = proof.facts.iter().chain(proof.branch_facts());
-            for fact in visible {
-                recorder.borrow_mut().spend(1);
-                if let Some(limit) = upper_limit(operand, &[*fact], parser, 0)? {
-                    if limit <= claim {
-                        ceiling = claim;
-                        break;
-                    }
-                }
+        // The one fact or branch predicate the certificate cites for this
+        // bound, and no other, is read. A cited witness must prove it.
+        if let Some(witness) = bounded_by {
+            let fact = match witness {
+                Witness::Fact(at) => proof.facts.get(at),
+                Witness::Branch(at) => proof.branch_facts().get(at),
+                Witness::Ceiling(_) | Witness::Path(_) => None,
             }
+            .ok_or(Error::InvalidArtifact)?;
+            recorder.borrow_mut().spend(1);
+            if !upper_limit(operand, &[*fact], parser, 0)?.is_some_and(|limit| limit <= claim) {
+                return Err(Error::InvalidArtifact);
+            }
+            ceiling = ceiling.min(claim);
+        } else if ceiling > claim {
+            // Nothing the certificate cites proves the claimed ceiling.
+            return Err(Error::InvalidArtifact);
         }
         recorder.borrow_mut().set_effective(node, ceiling);
         ceilings.push(ceiling);
@@ -1475,20 +1530,27 @@ pub(crate) fn check_carried(
     recorder: &RefCell<Recorder>,
     parser: &mut Parser<'_>,
 ) -> Result<Option<u64>, Error> {
-    let Some(cap) = recorder.borrow_mut().take_carried(node) else {
+    let Some((cap, bounded_by)) = recorder.borrow_mut().take_carried(node) else {
         return Ok(None);
     };
     if cap >= max {
         return Err(Error::InvalidArtifact);
     }
-    if shape_ceiling(value, node, max, caps, recorder, parser)? <= cap {
-        return Ok(Some(cap));
-    }
-    for fact in facts {
-        recorder.borrow_mut().spend(1);
-        if upper_limit(value, &[*fact], parser, 0)?.is_some_and(|limit| limit <= cap) {
+    // The one fact the certificate cites for this cap, and no other, is
+    // read; a cited fact must prove it. Without one, the shape must.
+    let Some(witness) = bounded_by else {
+        if shape_ceiling(value, node, max, caps, recorder, parser)? <= cap {
             return Ok(Some(cap));
         }
+        return Err(Error::InvalidArtifact);
+    };
+    let Witness::Fact(at) = witness else {
+        return Err(Error::InvalidArtifact);
+    };
+    let fact = facts.get(at).ok_or(Error::InvalidArtifact)?;
+    recorder.borrow_mut().spend(1);
+    if upper_limit(value, &[*fact], parser, 0)?.is_some_and(|limit| limit <= cap) {
+        return Ok(Some(cap));
     }
     Err(Error::InvalidArtifact)
 }

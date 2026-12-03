@@ -215,3 +215,160 @@ fn a_certificate_with_one_wrong_entry_is_refused() {
         refused(check(SLICE_PROVEN, &tampered));
     }
 }
+
+/// Changes, in every body of `certificate`, the first entry that `change`
+/// rewrites, looking only at one part (`1` nodes, `2` rounds, `3` let
+/// ceilings) of each body.
+fn in_part(certificate: &V, part: usize, change: &mut dyn FnMut(&V) -> Option<V>) -> Option<V> {
+    let mut tampered = certificate.clone();
+    let V::Map(entries) = &mut tampered else {
+        panic!("map")
+    };
+    let (_, V::Array(bodies)) = entries
+        .iter_mut()
+        .find(|(k, _)| k == &V::Text("bodies".into()))
+        .expect("bodies")
+    else {
+        panic!("bodies")
+    };
+    let changed = bodies.iter_mut().any(|body| {
+        let V::Array(body) = body else { panic!("body") };
+        let V::Array(entries) = &mut body[part] else {
+            panic!("part")
+        };
+        entries.iter_mut().any(|entry| tamper(entry, change))
+    });
+    changed.then_some(tampered)
+}
+
+/// The ceiling, round and call-site records each have one reading, so any
+/// one changed entry is refused (#1241): a lower operand ceiling or `let`
+/// cap than its shape or cited fact proves, a cited ceiling witness that
+/// does not prove it, a round bound one more or one less than the judged
+/// one, and a call-site leaf that names another fact. Each kind is tried on
+/// every retained program that records one.
+#[test]
+fn a_wrong_ceiling_round_or_call_site_leaf_is_refused() {
+    let mut tried: BTreeMap<&str, usize> = BTreeMap::new();
+    for (name, hex) in corpus() {
+        let Ok(Ok(certificate)) = std::panic::catch_unwind(|| certify(&hex)) else {
+            continue;
+        };
+        let lower = |value: &V| match value {
+            V::Integer(cap) if *cap > 0 => Some(V::Integer(cap - 1)),
+            _ => None,
+        };
+        let cases = [
+            (
+                "operand ceiling",
+                in_part(&certificate, 1, &mut |value| match value {
+                    V::Array(node) if node.len() == 3 => {
+                        let V::Array(ceiling) = &node[2] else {
+                            return None;
+                        };
+                        let cap = lower(&ceiling[0])?;
+                        Some(V::Array(vec![
+                            node[0].clone(),
+                            node[1].clone(),
+                            V::Array(vec![cap, ceiling[1].clone()]),
+                        ]))
+                    }
+                    _ => None,
+                }),
+            ),
+            (
+                "ceiling witness",
+                in_part(&certificate, 1, &mut |value| match value {
+                    V::Array(node) if node.len() == 3 => {
+                        let V::Array(ceiling) = &node[2] else {
+                            return None;
+                        };
+                        let V::Array(witness) = &ceiling[1] else {
+                            return None;
+                        };
+                        let V::Integer(at) = witness[1] else {
+                            return None;
+                        };
+                        Some(V::Array(vec![
+                            node[0].clone(),
+                            node[1].clone(),
+                            V::Array(vec![
+                                ceiling[0].clone(),
+                                V::Array(vec![witness[0].clone(), V::Integer(at + 1)]),
+                            ]),
+                        ]))
+                    }
+                    _ => None,
+                }),
+            ),
+            (
+                "let cap",
+                in_part(&certificate, 3, &mut |value| match value {
+                    V::Array(entry) if entry.len() == 3 => Some(V::Array(vec![
+                        entry[0].clone(),
+                        lower(&entry[1])?,
+                        entry[2].clone(),
+                    ])),
+                    _ => None,
+                }),
+            ),
+            (
+                "round bound up",
+                in_part(&certificate, 2, &mut |value| match value {
+                    V::Array(round) if round.len() == 2 => {
+                        let V::Integer(bound) = round[0] else {
+                            return None;
+                        };
+                        Some(V::Array(vec![V::Integer(bound + 1), round[1].clone()]))
+                    }
+                    _ => None,
+                }),
+            ),
+            (
+                "round bound down",
+                in_part(&certificate, 2, &mut |value| match value {
+                    V::Array(round) if round.len() == 2 => Some(V::Array(vec![
+                        lower(&round[0])?,
+                        round[1].clone(),
+                    ])),
+                    _ => None,
+                }),
+            ),
+            (
+                "call-site leaf",
+                {
+                    let mut tampered = certificate.clone();
+                    let V::Map(entries) = &mut tampered else {
+                        panic!("map")
+                    };
+                    let (_, calls) = entries
+                        .iter_mut()
+                        .find(|(k, _)| k == &V::Text("calls".into()))
+                        .expect("calls");
+                    tamper(calls, &mut |value| match value {
+                        V::Array(leaf) if leaf.len() == 2 && matches!(leaf[1], V::Array(_)) => {
+                            let V::Integer(fact) = leaf[0] else {
+                                return None;
+                            };
+                            Some(V::Array(vec![V::Integer(fact + 1), leaf[1].clone()]))
+                        }
+                        _ => None,
+                    })
+                    .then_some(tampered)
+                },
+            ),
+        ];
+        for (kind, tampered) in cases {
+            let Some(tampered) = tampered else { continue };
+            *tried.entry(kind).or_default() += 1;
+            assert!(
+                check(&hex, &tampered).is_err(),
+                "{name}: a wrong {kind} was accepted"
+            );
+        }
+    }
+    eprintln!("tampered kinds tried: {tried:?}");
+    for kind in ["operand ceiling", "let cap", "round bound up", "round bound down"] {
+        assert!(tried.get(kind).is_some_and(|n| *n > 0), "no program records a {kind}");
+    }
+}

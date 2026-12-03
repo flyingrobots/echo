@@ -454,6 +454,39 @@ fn a_stale_effect_in_an_abort_keeps_its_exact_charge() {
             "a stale effect's forged charge is refused"
         );
     }
+    // Codex (freshness): the stale refusal rewritten as a pending tag 130
+    // peer, with the output its evaluation would give at the newer parent,
+    // is refused. The writer compares the basis before evaluating.
+    let output = oracle_output(&host, head, &installed);
+    let mut forged = recovery.clone();
+    let mut rewritten = 0;
+    for attempt in &mut forged.action_attempts {
+        for member in &mut attempt.record.members {
+            if member.submission_id != stale {
+                continue;
+            }
+            let crate::echo_operation::AttemptArmV1::Terminal {
+                arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                ..
+            } = &member.arm
+            else {
+                panic!("the stale effect is terminal");
+            };
+            member.arm = crate::echo_operation::AttemptArmV1::Pending(
+                crate::echo_operation::action_record::PendingArmV1::AbortedEffect {
+                    invocation_id: result.invocation_id(),
+                    admission: result.admission,
+                    output: output.clone(),
+                },
+            );
+            rewritten += 1;
+        }
+    }
+    assert_eq!(rewritten, 1);
+    let error = forged
+        .validate_action_attempts_for_test(&host)
+        .expect_err("a stale effect recorded as pending is refused");
+    assert!(error.to_string().contains("pending effect"), "{error}");
     drop(host);
     let (fresh, _) = reopen_link(dir.path());
     assert_eq!(effect_outcome(&fresh, &stale), outcome);

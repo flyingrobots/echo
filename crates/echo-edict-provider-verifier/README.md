@@ -123,9 +123,9 @@ route's fixed 64 KiB output ceiling.
 
 The `wasm32` guest adapter vendors Edict's exact frozen
 `edict:target-provider/verifier@1.0.0` WIT world and performs only exhaustive
-transport-to-model conversion. Its reproducibly built 872,231-byte checked
+transport-to-model conversion. Its reproducibly built 908,367-byte checked
 component has SHA-256
-`876399a453afa423becb9379d7f3fd4cd8f9472ff797b8e3709b4d5d043447ec`.
+`18b2315e7a618f527522e0f23f28c6088e6493dbf3833c4fe8dc1d180d2cc46e`.
 Component identity and admitted host replay remain separate propositions: the
 pinned Edict host preflights the request artifacts and declared output schema,
 invokes the checked component, then admits and manifests each returned accepted

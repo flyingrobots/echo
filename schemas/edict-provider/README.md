@@ -96,7 +96,7 @@ target profile, two source-partitioned authority-facts documents,
 generated-artifact profile, fourteen manifest subresources, and self-contained
 CDDL schema. Issue #985 adds the effect target profile `echo.dpo@2`
 (`target-profile.echo-dpo-2`), declared under `effectTargetProfiles`, with its
-catalog `echo.dpo.intrinsics/v2` and its current `echo.span-ir/v3` declaration as
+catalog `echo.dpo.intrinsics/v3` and its current `echo.span-ir/v3` declaration as
 two further subresources; `echo.dpo@1` and its subresources are unchanged. Every
 canonical output passes its owning generated root, and every
 Edict-owned output also passes the independently admitted upstream root. The

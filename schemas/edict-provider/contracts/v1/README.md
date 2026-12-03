@@ -4,30 +4,44 @@
 # Current upstream provider contract pack
 
 This is the exact schema/manifest pair from Amblicit merge
-`fe87531df8dfc21d6301cb364401cc6189ea8c31` on `design/ambyte-language`
-([PR #401](https://github.com/flyingrobots/amblicit/pull/401)), published
-upstream as `typed-failures-bound-v1` (Echo ruling C015, rules 9 and 10). It is
-the `typed-failures-v1` pair plus one Target IR arm: the optional
+`3733beda15eaf03017cd8ac3a7c312922c2b0310` on `design/ambyte-language`
+([PR #412](https://github.com/flyingrobots/amblicit/pull/412)), published
+upstream as `catalog-v3-only-v1` (Amblicit #374, stage 2 of the plan in #401).
+It is `effect-cost-catalog-v1` (`aa8c7cbf`, PR #352) with its `intrinsics-document`
+root narrowed to `edict.target-profile.intrinsics/v3` catalogs, plus the Target IR
+arm of `typed-failures-bound-v1` (`fe87531d`, PR #401): the optional
 `? semanticBound: semantic-bound` member of `target-ir-intent-common` and the
-`semantic-bound` rule (Echo rulings C008, C012 and C015). Its catalog root is
-unchanged.
+`semantic-bound` rule (Echo rulings C008, C012 and C015). It replaces
+`effect-cost-catalog-v1`, whose root admitted both catalog versions
+(flyingrobots/echo#1029 review thread), and `typed-failures-bound-v1`, whose
+root had no `/v3` rule; both are now rejection fixtures.
 The API and coordinate remain `edict.provider-contract-pack/v1` and
 `edict.provider-contract-pack.cddl@1`; exact bytes identify this publication.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `edict-provider-contracts.cddl` | `3eec1bffc4bd1533d25e12cf0bdb1d3a3393c2d402ea66ff5f0ab0d6fa0bfb4d` |
-| `manifest.json` | `f81f529c4abaf20e383b7158b049cce918cb933543a4335917d9f6f4c94daaf2` |
+| `edict-provider-contracts.cddl` | `25bda7b418c3d839f46c4aebf397092fde1e000824d248b034d5cd15f5030fa3` |
+| `manifest.json` | `8a4ce5c8e64547946c17426fd7aa99ae3c72a5664c14ebc28351597a9920598c` |
 
 Both files are Apache-2.0 upstream inputs. Replace them together; do not edit
 one independently. The sole production admission API pins this pair, its
-93,976-byte manifest ceiling, twelve contracts, eight domains and five resources.
+114,470-byte manifest ceiling, twelve contracts, eight domains and five resources.
 Earlier pairs are rejected. Historical bytes survive only in Git and test-only
 rejection fixtures, without a production selector or historical decoder.
 
-`typed-failures-v1` (Amblicit `0734b499`, PR #317) is now a rejection fixture.
-Relative to `function-preconditions-v1` (Amblicit `1196396b`, PR #318, also a
-rejection fixture), `typed-failures-v1` added intrinsic catalog v2 and typed
+Relative to `typed-failures-v1` (Amblicit `0734b499`, PR #317, now a
+rejection fixture), the `/v3` lineage changed one root: `intrinsics-document`
+admits `edict.target-profile.intrinsics/v3` catalogs (amblicit#341). A
+`/v3` catalog is the `/v2` shape plus a required `effectCostRule`
+(`{ steps, bytes }` cost expressions) on every effect intrinsic and an
+optional `parameters` map naming where each template parameter lives in the
+operation configuration. Cost rules are written out level by level to a
+nesting depth of 10, the same limit the compiler's decoder enforces; Echo's
+catalog nests to level 6. `echo.dpo@2` pins a `/v3` catalog; Echo publishes no
+`/v2` catalog.
+
+The typed-failures publication, relative to `function-preconditions-v1` (Amblicit `1196396b`, PR #318, also a
+rejection fixture), added intrinsic catalog v2 and typed
 failures. Catalog v2 (`intrinsics-document`) requires API
 `edict.target-profile.intrinsics/v2`, a complete monomorphic contract
 (`contractVersion`, `costRule`) for every pure intrinsic, and an optional

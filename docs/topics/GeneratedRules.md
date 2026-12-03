@@ -150,9 +150,11 @@ required check.
 The authored-effect configuration carries the selected target's canonical
 catalog bytes in the required `intrinsicCatalog` field, bounded to 16 MiB.
 The native lowerer rejects absent, empty, oversized, malformed, or digest-mismatched
-catalogs before body lowering. Catalogs use `edict.target-profile.intrinsics/v1`
-and the selected profile's owner-framed catalog reference: `echo.dpo.intrinsics/v1`
-under `echo.dpo@1` and `echo.dpo.intrinsics/v2` under `echo.dpo@2`.
+catalogs before body lowering. Each catalog uses the selected profile's
+catalog API and owner-framed catalog reference: `echo.dpo.intrinsics/v1`
+(`edict.target-profile.intrinsics/v1`) under `echo.dpo@1` and
+`echo.dpo.intrinsics/v3` (`edict.target-profile.intrinsics/v3`) under
+`echo.dpo@2`.
 This transport check does not validate individual native signatures, authorize
 execution, or replace the effect-program judgment that follows it. Existing exact
 profile admission and catalog-to-export nominal checks remain required.
@@ -1230,7 +1232,7 @@ are published; effect steps fail closed at the judgment.
 `echo.dpo@2` is the second, separately versioned target profile in the checked
 provider package (`target-profile.echo-dpo-2`). It is `echo.dpo@1` with its own
 version, intrinsic namespace, catalog and Target IR declaration: its catalog,
-`echo.dpo.intrinsics/v2`, declares the eight runtime intrinsics as
+`echo.dpo.intrinsics/v3`, declares the eight runtime intrinsics as
 `echo.dpo@2.node-atom-read`, `echo.dpo@2.outgoing-edge-read`,
 `echo.dpo@2.closure-read`, `echo.dpo@2.ensure-node`, `echo.dpo@2.create-node`,
 `echo.dpo@2.replace-atom`, `echo.dpo@2.ensure-edge` and

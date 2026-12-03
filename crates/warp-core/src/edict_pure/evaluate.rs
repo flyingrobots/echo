@@ -5,11 +5,28 @@ use std::collections::BTreeMap;
 use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
 
 use super::functions::CostSchedule;
-use super::model::{Comparison, Expr, Helper, Predicate, Program, RuntimeType, MAX_DEPTH};
+use super::model::{
+    Comparison, Expr, Helper, Predicate, Program, RuntimeType, MAX_DEPTH, MAX_PROGRAM_NODES,
+};
 use super::{EvaluationError as Error, EvaluationLimits, EvaluationResult};
 
 // Fixed interpreter storage units; Rust layout and pointer width cannot alter cost.
 pub(crate) const VALUE_CELL_BYTES: u64 = 64;
+
+/// The most operand slots the shared evaluator holds live at once while it
+/// evaluates the items of literals, calls and intrinsics.
+///
+/// This is host scratch, outside the semantic tariff: no charge depends on
+/// it and no package minimum includes it. Each slot holds the result of one
+/// program node that is being evaluated, and a decoded program has at most
+/// `MAX_PROGRAM_NODES` nodes in all (one parser budget). Helper graphs are
+/// closed and acyclic, so a node is on the evaluation stack at most once, and
+/// the slots live together never exceed the node count. A slot is at most
+/// 48 bytes (a record's `(&str, Shared)`), so the bound is at most 3 MiB of
+/// operand storage. A fold round passes its one argument without a heap
+/// buffer, and the ordered-record sort is in place. It is reserved before the storage
+/// is created, and a request beyond it is a host fault, not an obstruction.
+pub(crate) const MAX_SCRATCH_SLOTS: usize = MAX_PROGRAM_NODES;
 
 /// Which program kind's step meter applies to per-byte delivery and bytes
 /// equality (ruling C011 of `docs/architecture/one-admission-path.md`).
@@ -32,7 +49,27 @@ pub(crate) struct Meter {
     steps: u64,
     allocated: u64,
     atomic_charges: bool,
+    /// Operand slots reserved now, against `MAX_SCRATCH_SLOTS`.
+    scratch_live: usize,
+    /// Test-only: the most slots reserved at once.
+    #[cfg(test)]
+    scratch_peak: usize,
     byte_steps: ByteStepMeter,
+    /// Test-only record of the order of result admissions and allocations.
+    #[cfg(test)]
+    pub(crate) order: AdmissionOrder,
+}
+
+/// Test-only: how many result admissions the shared evaluator had made when
+/// it last created an allocated result, so a test can see whether a result
+/// was admitted before its storage existed.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AdmissionOrder {
+    /// Result admissions so far.
+    pub(crate) admitted: u64,
+    /// `admitted` at the most recent allocated-result construction.
+    pub(crate) admitted_at_last_allocation: Option<u64>,
 }
 
 impl Meter {
@@ -42,6 +79,11 @@ impl Meter {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            scratch_live: 0,
+            #[cfg(test)]
+            scratch_peak: 0,
+            #[cfg(test)]
+            order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
         }
     }
@@ -122,6 +164,33 @@ impl Meter {
             .map_err(|_| Error::HostAllocationFailed)?;
         value.extend_from_slice(bytes);
         Ok(Value::Bytes(value))
+    }
+
+    /// Reserves `slots` operand slots of host scratch before any storage for
+    /// them is created. Beyond the bound, nothing is reserved.
+    pub(crate) fn reserve_scratch(&mut self, slots: usize) -> Result<(), Error> {
+        let live = self
+            .scratch_live
+            .checked_add(slots)
+            .filter(|live| *live <= MAX_SCRATCH_SLOTS)
+            .ok_or(Error::HostAllocationFailed)?;
+        self.scratch_live = live;
+        #[cfg(test)]
+        {
+            self.scratch_peak = self.scratch_peak.max(live);
+        }
+        Ok(())
+    }
+
+    /// Returns slots reserved by `reserve_scratch`.
+    pub(crate) fn release_scratch(&mut self, slots: usize) {
+        self.scratch_live = self.scratch_live.saturating_sub(slots);
+    }
+
+    /// Test-only: slots live now and the most that were live at once.
+    #[cfg(test)]
+    pub(crate) const fn scratch(&self) -> (usize, usize) {
+        (self.scratch_live, self.scratch_peak)
     }
 
     pub(crate) fn step(&mut self, depth: usize) -> Result<(), Error> {
@@ -943,6 +1012,9 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            scratch_live: 0,
+            scratch_peak: 0,
+            order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
         };
         assert_eq!(
@@ -958,6 +1030,9 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            scratch_live: 0,
+            scratch_peak: 0,
+            order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
         };
         assert_eq!(
@@ -973,6 +1048,9 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            scratch_live: 0,
+            scratch_peak: 0,
+            order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
         };
         assert_eq!(
@@ -995,6 +1073,9 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            scratch_live: 0,
+            scratch_peak: 0,
+            order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
         };
         let length = Expr::ByteLength {
@@ -1025,6 +1106,9 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            scratch_live: 0,
+            scratch_peak: 0,
+            order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
         };
         let subtract = Expr::UnsignedSubtract {
@@ -1055,6 +1139,9 @@ mod tests {
             steps: 0,
             allocated: 0,
             atomic_charges: false,
+            scratch_live: 0,
+            scratch_peak: 0,
+            order: AdmissionOrder::default(),
             byte_steps: ByteStepMeter::Shared,
         };
         let value = Value::Map(vec![(

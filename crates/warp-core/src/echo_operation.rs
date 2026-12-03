@@ -4324,6 +4324,11 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
     OperationUnavailable,
     /// The selected program has no scheduler execution implementation yet.
     ExecutionUnavailable,
+    /// The installed effect package carries no Ambyte effect profile
+    /// metadata, so no effect Action under it can be admitted (ruling C017,
+    /// condition 1). Distinct from [`Self::ExecutionUnavailable`]: this
+    /// names a missing contract, not a missing execution path.
+    EffectProfileMetadataMissing,
     /// The invocation's public operation coordinate disagrees with the package.
     OperationCoordinateMismatch,
     /// The invocation schema does not match the installed program profile.
@@ -4630,6 +4635,18 @@ pub(crate) fn admit_action_invocation_v1(
         return Ok(EchoOperationActionAdmissionV1::AwaitingGrant);
     };
     let invocation = *invocation;
+    // An effect package without the profile's metadata names a missing
+    // contract, not a missing execution path (ruling C017, condition 1).
+    if installed
+        .program
+        .as_effect_program()
+        .is_some_and(|effect| !effect.has_profile_metadata())
+    {
+        return Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::EffectProfileMetadataMissing,
+            "the installed effect package carries no Ambyte effect profile metadata",
+        ));
+    }
     if invocation.node.is_none() && invocation.kind != EchoOperationInvocationKind::BoundedRead {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,

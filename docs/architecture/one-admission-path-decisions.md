@@ -805,6 +805,16 @@ Ruling C017 of 2026-12-02, made for flyingrobots/echo#1122. Claude made it under
 
 **Not checked.** No code was run; the answers rest on static reading. Whether G4 has its own tracked issue, and a sound tariff and bound for `link`, are unverified.
 
+## Effect profile metadata contract (ruling C018)
+
+The subsection [Effect profile metadata](one-admission-path.md#effect-profile-metadata-ruling-c018) of the design is ruling C018 of 2026-12-02, for flyingrobots/echo#1223. Claude made it under the owner's delegation, after independent counsel (codex). The owner may overrule it. It implements C017 condition 1 and changes no adopted decision or earlier ruling.
+
+- **M1:** the metadata is a package-level `effect_profile` field (profile id, verified bound `{tariff, units}`, declared-key reference). It never reuses `semanticBound`, so C015's P11 stands.
+- **M2:** the profile comes from the installed package, `B` from the invocation, required exactly when the package carries the field.
+- **M3:** an effect Action without the metadata is refused `EffectProfileMetadataMissing`, distinct from `ExecutionUnavailable`; installation and `EffectPackageHost` evaluation are unchanged.
+- **Rejected:** carrying the bound in `semanticBound` (amends P11); a host-supplied bound at install (the profile would come from outside the package); a default tariff for packages without one (guessing).
+- **Not ruled:** the byte layout, the `link` package's bound and tariff, the key declaration shape (flyingrobots/echo#1224).
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

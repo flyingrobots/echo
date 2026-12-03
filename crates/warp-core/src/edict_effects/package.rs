@@ -37,6 +37,21 @@ pub struct EffectProgram {
     graph_reads: Option<crate::edict_read::GraphReads>,
 }
 impl EffectProgram {
+    /// Whether the package carries the Ambyte effect profile metadata of
+    /// ruling C017, condition 1: the profile's verified bound and tariff and
+    /// the declared-keys reference, in a field that is not `semanticBound`
+    /// (C015 P11). The compiler emits no such field yet, so no package has
+    /// it; the field's contract is `one-admission-path.md`, "Effect profile
+    /// metadata". Execution must not begin without it.
+    #[must_use]
+    #[allow(
+        clippy::unused_self,
+        reason = "the package format has no `effect_profile` field yet; the receiver is the future field's owner"
+    )]
+    pub(crate) const fn has_profile_metadata(&self) -> bool {
+        false
+    }
+
     /// Prepares the program payload, naming the check that refuses it.
     pub(crate) fn from_value(value: &Value) -> Result<Self, super::EffectProgramRefusal> {
         use super::EffectProgramRefusal as R;

@@ -22,6 +22,11 @@
   as `warp_core::edict_pure::*`, and any crate in this workspace can depend on
   `echo-edict-pure` directly, outside the `trusted_runtime` gate. The crate is
   `publish = false`.
+- The provider lowerer component is promoted from the byte-equal G4
+  candidates of det-gates run 47072653546 at `64075dfe`, which links
+  `echo-edict-pure`: lowerer
+  `bb6965df1a053c47cd2747417cb9af57e3456e31d389bf805f0d352544c43468`
+  (876,556 bytes). The verifier is unchanged.
 
 - `authored-operation-effects.md` records the revised ReplaceRange against
   the effect ceilings (echo#1124): its exact static minimums under v2, and its

@@ -221,6 +221,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-edict-pure"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "echo-edict-canonical",
+]
+
+[[package]]
 name = "echo-edict-semantic-bound"
 version = "0.1.0"
 dependencies = [
@@ -571,6 +579,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "echo-edict-canonical",
+ "echo-edict-pure",
  "echo-edict-semantic-bound",
  "echo-registry-api",
  "echo-runtime-schema",

@@ -268,15 +268,18 @@ fn control_build(
 
 /// Echo ruling C010 requirement 3: the predecessor provider still compiles
 /// a program through its own components with the pinned compiler. The
-/// control is the two-read program, which carries no bound, because the
-/// predecessor provider refuses the `semanticBound` the compiler emits for
-/// the single read.
+/// control must carry no bound, because the predecessor provider refuses the
+/// `semanticBound` the compiler emits for a program inside the bound's
+/// domain. Since amblicit#415 the domain covers N distinct reads each
+/// compared once, so the two-read `pair` program now carries a bound; the
+/// control is `outside-domain`, the same two reads with the first compared
+/// twice, which is outside the domain.
 fn predecessor_control(arguments: &Arguments) -> Result<()> {
     control_build(
         arguments,
         "old-provider-control",
         &arguments.old_provider,
-        "pair/ReplaceRange.edict",
+        "outside-domain/ReplaceRange.edict",
     )?;
     Ok(())
 }

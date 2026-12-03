@@ -103,11 +103,13 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # separate verifier; the predecessor package must refuse the same source.
 # Building the compiler is heavy, so a local run must opt in explicitly.
 if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
-  # One compiler for every profile: the merge commit of flyingrobots/amblicit#412
-  # on design/ambyte-language, which admits only /v3 catalogs, publishes
-  # catalog-v3-only-v1 and carries #401's semanticBound emission (Echo rulings
-  # C010 and C015 rule 9; owner amendment A2).
-  readonly AMBLICIT_REVISION=3733beda15eaf03017cd8ac3a7c312922c2b0310
+  # One compiler for every profile: the merge commit of flyingrobots/amblicit#420
+  # on design/ambyte-language, which brings main's #416 (root function names)
+  # and #418 (provider fuel for the revised ReplaceRange) onto #412 (/v3-only
+  # catalogs, catalog-v3-only-v1, #401's semanticBound emission) and #415
+  # (bounds for N reads) (Echo rulings C010 and C015 rule 9; owner amendment
+  # A2). The contract pack it publishes is unchanged.
+  readonly AMBLICIT_REVISION=e3924c98a412e9280431bcf049bbdb27634f89a7
   readonly OLD_PROVIDER_REVISION=089c849f766d5331835e7d10148a378cdb1237d5
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"

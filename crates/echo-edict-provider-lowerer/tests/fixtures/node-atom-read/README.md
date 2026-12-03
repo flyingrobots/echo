@@ -52,3 +52,11 @@ capture with the 49-byte `semanticBound` entry of ruling C008 inserted and the
 intent map header changed from `a8` to `a9`; no other byte differs. The
 `pair/` program is outside the bound's domain, so its target IR carries no
 `semanticBound` (C015 rule 1) and is unchanged.
+
+The public compiler witness's predecessor control
+(`xtask/examples/graph_read_publication.rs`) no longer uses `pair/`: since
+flyingrobots/amblicit#415 the bound's domain covers N distinct reads each
+compared once, so the compiler now emits a bound for `pair/`, which the
+predecessor provider refuses. `outside-domain/ReplaceRange.edict` is `pair/`
+with the first read compared a second time, which is outside the domain and
+carries no bound. The `pair/` captures above are unchanged.

@@ -30,9 +30,7 @@ impl Drop for WalDir {
 /// A fresh [`WalDir`] named after `label`, under the system temporary
 /// directory.
 pub(super) fn wal_dir(label: &str) -> WalDir {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    loop {
-        let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    for ordinal in 0_u64.. {
         let path = std::env::temp_dir().join(format!("echo-effect-wal-{label}-{ordinal}"));
         match std::fs::create_dir(&path) {
             Ok(()) => return WalDir(path),
@@ -40,6 +38,7 @@ pub(super) fn wal_dir(label: &str) -> WalDir {
             Err(error) => panic!("the WAL directory is creatable: {error}"),
         }
     }
+    unreachable!("some ordinal is free")
 }
 
 /// The writer before the kill: the profiled link package installed on a

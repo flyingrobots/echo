@@ -738,3 +738,101 @@ fn an_effect_refusal_in_a_no_commit_attempt_recovers() {
         read_outcome
     );
 }
+
+/// Codex P2 (cause 4): in an abort a fixed violator keeps, a violated effect
+/// rewritten as a key deferral (tag 0, cause 4) is refused. No earlier
+/// member holds keys it interferes with, so the writer evaluated it.
+#[test]
+fn an_undeferred_effect_rewritten_as_a_key_deferral_is_refused() {
+    let dir = wal_dir();
+    let (host, _, _, effect, _) = fixed_violator_abort(dir.path(), true);
+    let mut forged = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    let mut rewritten = 0;
+    for attempt in &mut forged.action_attempts {
+        for member in &mut attempt.record.members {
+            if member.submission_id == effect {
+                member.arm = crate::echo_operation::AttemptArmV1::NoArm(
+                    crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL,
+                );
+                rewritten += 1;
+            }
+        }
+    }
+    assert_eq!(rewritten, 1);
+    assert!(
+        forged.validate_action_attempts_for_test(&host).is_err(),
+        "an evaluated effect recorded as deferred is refused"
+    );
+}
+
+/// Codex P2 (freshness, no-commit attempt): effects A and B of one input
+/// name genesis; A commits and B is deferred. At the next Tick a failed
+/// bounded read, B (now stale) and C (B's input on the new parent, refused
+/// outside its keys) make no commit and do not abort. The record recovers
+/// as written; B's stale refusal rewritten as C's evaluated refusal, which
+/// is what evaluating B at the new parent gives, is refused.
+#[test]
+fn a_stale_effect_rewritten_as_evaluated_in_a_no_commit_attempt_is_refused() {
+    let dir = wal_dir();
+    let (mut host, head, link) = read_host(dir.path());
+    let grant = read_grant(head).identity();
+    let ids = [16_384, 16_383].map(|steps| {
+        let bytes = naming(&invocation_with_steps(&host, head, &link, steps), grant);
+        durable(&mut host, head, bytes)
+    });
+    host.tick_once().expect("the first Tick");
+    let stale = *ids
+        .iter()
+        .find(|id| host.echo_operation_action_outcome_v1(id).is_none())
+        .expect("one effect is deferred");
+    let read = failing_read(&host, head);
+    let c_bytes = naming(&invocation_with_steps(&host, head, &link, 16_382), grant);
+    crate::echo_operation::inject_outside_keys_for_test(invocation_id(&c_bytes));
+    durable(&mut host, head, read);
+    let c = durable(&mut host, head, c_bytes);
+    host.tick_once().expect("the second Tick");
+    assert!(matches!(
+        effect_outcome(&host, &stale).arm(),
+        EchoOperationEffectArmV1::RefusedStale { .. }
+    ));
+    let evaluated = effect_outcome(&host, &c);
+    assert!(matches!(
+        evaluated.arm(),
+        EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
+    ));
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    let [attempt] = &recovery.action_attempts[..] else {
+        panic!("one attempt record");
+    };
+    assert!(!attempt.record.aborts());
+    recovery
+        .validate_action_attempts_for_test(&host)
+        .expect("the untouched attempt record is accepted");
+    let mut forged = recovery;
+    for attempt in &mut forged.action_attempts {
+        for member in &mut attempt.record.members {
+            if let crate::echo_operation::AttemptArmV1::Terminal {
+                arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                ..
+            } = &mut member.arm
+            {
+                if member.submission_id == stale {
+                    result.arm = evaluated.arm().clone();
+                    result.charge = evaluated.charge.clone();
+                }
+            }
+        }
+    }
+    let error = forged
+        .validate_action_attempts_for_test(&host)
+        .expect_err("a stale effect recorded as evaluated is refused");
+    assert!(error.to_string().contains("basis"), "{error}");
+}

@@ -3846,7 +3846,8 @@ impl EchoOperationInvocation {
             EchoOperationInvocationKind::BoundedRead => bounded_read::BOUNDED_READ_KIND,
         }
     }
-    /// The scalar semantic budget `B`, present exactly for a bounded read.
+    /// The scalar semantic budget `B`: present for a bounded read, and for
+    /// an effect invocation under the Ambyte effect profile (C018 rule 2).
     #[must_use]
     pub fn semantic_budget(&self) -> Option<&EchoOperationSemanticBudgetV1> {
         self.bounded_read

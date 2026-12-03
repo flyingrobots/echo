@@ -155,3 +155,45 @@ fn keys_that_cannot_be_selected_from_the_input_are_refused_before_evaluation() {
         Some(EchoOperationInvocationAdmissionErrorKind::EffectKeysUnavailable)
     );
 }
+
+#[test]
+fn an_effect_invocation_round_trips_with_and_without_its_budget() {
+    for budget in [Some(("ambyte-tariff/3", U)), None] {
+        let invocation = invocation(budget, &with_target());
+        let bytes = invocation.to_canonical_bytes().unwrap();
+        let decoded = EchoOperationInvocation::from_canonical_bytes(&bytes).unwrap();
+        assert_eq!(decoded, invocation, "budget {budget:?}");
+        assert_eq!(decoded.to_canonical_bytes().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn a_fixed_invocation_carrying_a_semantic_budget_is_refused() {
+    let fixed = EchoOperationInvocation::anchored_node_attachment_compare_and_set(
+        EchoOperationPackageIdV1([1; 32]),
+        "consumer.fixed@1.cas",
+        invocation(None, &with_target()).evaluation_basis,
+        [8; 32],
+        EchoOperationBudgetV1::new(1, 0, 0),
+        NodeKey {
+            warp_id: crate::WarpId([7; 32]),
+            local_id: crate::NodeId([9; 32]),
+        },
+        [10; 32],
+        b"after".to_vec(),
+    );
+    let value = decode_canonical_cbor_v1(&fixed.to_canonical_bytes().unwrap()).unwrap();
+    let CanonicalValueV1::Map(mut fields) = value else {
+        unreachable!("an invocation is a map")
+    };
+    fields.push((
+        t("semantic_budget"),
+        obj(vec![
+            ("tariff", t("ambyte-tariff/3")),
+            ("units", CanonicalValueV1::Integer(1)),
+        ]),
+    ));
+    fields.sort_by_key(|(key, _)| encode(key).unwrap());
+    let bytes = encode(&CanonicalValueV1::Map(fields)).unwrap();
+    assert!(EchoOperationInvocation::from_canonical_bytes(&bytes).is_err());
+}

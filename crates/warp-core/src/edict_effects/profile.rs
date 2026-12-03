@@ -38,6 +38,7 @@ pub struct EffectProfileV1 {
     tariff: String,
     bound: EffectBoundV1,
     declaration: EffectKeyDeclaration,
+    declaration_bytes: Vec<u8>,
 }
 
 impl EffectProfileV1 {
@@ -80,6 +81,7 @@ impl EffectProfileV1 {
             tariff: tariff.to_owned(),
             bound,
             declaration,
+            declaration_bytes: key_declaration.to_vec(),
         })
     }
 
@@ -93,6 +95,12 @@ impl EffectProfileV1 {
     #[must_use]
     pub const fn bound(&self) -> EffectBoundV1 {
         self.bound
+    }
+
+    /// The canonical bytes of the key declaration.
+    #[must_use]
+    pub fn declaration_bytes(&self) -> &[u8] {
+        &self.declaration_bytes
     }
 
     /// The C019 key declaration `keys` names.

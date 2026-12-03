@@ -157,10 +157,31 @@ impl EffectProgram {
                             .is_some_and(|name| self.compiled_contract.declares_helper(name)))
             }
         };
-        if admitted {
-            Ok(())
-        } else {
-            Err(EvaluationError::UnsupportedProgram)
+        if !admitted {
+            return Err(EvaluationError::UnsupportedProgram);
+        }
+        // The package's effect profile is the compiled intent's carriage,
+        // copied by the lowerer (ruling C022 rule 6): neither without the
+        // other, and the same bound, tariff and declaration bytes.
+        match (self.compiled_contract.effect_carriage()?, &self.profile) {
+            (None, None) => Ok(()),
+            (Some((bound, keys)), Some(profile)) => {
+                let tariff = text(field(bound, "tariff")?)?;
+                let form = text(field(bound, "form")?)?;
+                let units = number(field(bound, "units")?)?;
+                exact_fields(bound, &["tariff", "form", "units"])?;
+                let super::EffectBoundV1::Constant { units: declared } = profile.bound();
+                if tariff == profile.tariff()
+                    && form == "constant"
+                    && units == declared
+                    && keys == profile.declaration_bytes()
+                {
+                    Ok(())
+                } else {
+                    Err(EvaluationError::InvalidArtifact)
+                }
+            }
+            _ => Err(EvaluationError::InvalidArtifact),
         }
     }
     pub(super) const fn identity(&self) -> crate::Hash {

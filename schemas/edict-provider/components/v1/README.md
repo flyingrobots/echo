@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 871,471 bytes with SHA-256
-`407b4e1d80c33b2c2671a753673d4da3bbc21864b038f9abcdaad761044c6ce8`.
+The checked component is 871,518 bytes with SHA-256
+`e51d33d21314ec028ed1739b815fd30ffe02d04b8c0dad04eca26ecdbd9c411a`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 908,367 bytes
+`wit-component` version recorded above. Its checked component is 908,419 bytes
 with SHA-256
-`18b2315e7a618f527522e0f23f28c6088e6493dbf3833c4fe8dc1d180d2cc46e`.
+`3e2cef0187618b3e742fbdd242ed590a93b9a2fb4de4731ed40f2ba7198f1c91`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -61,13 +61,13 @@ domain (flyingrobots/echo#1052, rulings C008 and C015) and links
 `echo-edict-semantic-bound`; the verifier's judgment also returns the bound it
 recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
 change to the component protocol. It was built from source commit
-`bf9f0a2d894ac4525b7f12376817798b0e06f550` by the two G4 candidate jobs of
-[det-gates run 47010770837](https://github.com/flyingrobots/echo/actions/runs/47010770837);
+`93fab65b72e179795fd48b1473fc7871d13cd7b3` by the two G4 candidate jobs of
+[det-gates run 47022599950](https://github.com/flyingrobots/echo/actions/runs/47022599950);
 both candidates were byte-identical for each component: lowerer
-`407b4e1d80c33b2c2671a753673d4da3bbc21864b038f9abcdaad761044c6ce8`
-(871,471 bytes), verifier
-`18b2315e7a618f527522e0f23f28c6088e6493dbf3833c4fe8dc1d180d2cc46e`
-(908,367 bytes).
+`e51d33d21314ec028ed1739b815fd30ffe02d04b8c0dad04eca26ecdbd9c411a`
+(871,518 bytes), verifier
+`3e2cef0187618b3e742fbdd242ed590a93b9a2fb4de4731ed40f2ba7198f1c91`
+(908,419 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

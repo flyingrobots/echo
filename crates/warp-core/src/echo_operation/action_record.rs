@@ -825,6 +825,7 @@ pub(crate) enum PendingArmV1 {
     /// completed evaluation's output (ruling C021 rules 7 and 8).
     AbortedEffect {
         invocation_id: Hash,
+        admission: super::effect_outcome::EchoOperationEffectAdmissionV1,
         output: Vec<u8>,
     },
 }
@@ -1070,8 +1071,9 @@ fn push_pending_arm(out: &mut Vec<u8>, arm: &PendingArmV1) -> Result<(), RecordE
         }
         PendingArmV1::AbortedEffect {
             invocation_id,
+            admission,
             output,
-        } => effect_arm::push_aborted_effect(out, invocation_id, output),
+        } => effect_arm::push_aborted_effect(out, invocation_id, admission, output),
     }
     Ok(())
 }
@@ -1109,9 +1111,10 @@ fn read_pending_arm(tag: u8, reader: &mut Reader<'_>) -> Result<PendingArmV1, Re
             _ => Err(RecordError("unknown tag 129 sub-tag")),
         },
         ABORTED_EFFECT_TAG => {
-            let (invocation_id, output) = effect_arm::read_aborted_effect(reader)?;
+            let (invocation_id, admission, output) = effect_arm::read_aborted_effect(reader)?;
             Ok(PendingArmV1::AbortedEffect {
                 invocation_id,
+                admission,
                 output,
             })
         }

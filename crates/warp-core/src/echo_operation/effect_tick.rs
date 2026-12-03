@@ -32,6 +32,7 @@ use crate::edict_effects::DeclaredEffectKeys;
 pub struct EchoOperationEffectPreparationV1 {
     pub(crate) keys: DeclaredEffectKeys,
     pub(crate) invocation_id: Hash,
+    pub(crate) admission: super::effect_outcome::EchoOperationEffectAdmissionV1,
     pub(crate) tariff: String,
     pub(crate) result: EffectTickResultV1,
 }

@@ -5,10 +5,11 @@
 //! by the production reader.
 //!
 //! Oracle: the layout one-admission-path.md states ("Effects in the Tick,
-//! second step": tag 11 is the invocation, a sub-tag 1 to 7, the sub-tag's
+//! second step": tag 11 is the invocation, the admission evidence (#1279
+//! Baker Street F-6), a sub-tag 1 to 7, the sub-tag's
 //! fields and the charge `{tariff, units}`; sub-tag 1 needs a Commit
-//! coordinate and sub-tag 7 an abort record; tag 130 is the invocation and
-//! the completed output). One vector per rule is assembled here byte by
+//! coordinate and sub-tag 7 an abort record; tag 130 is the invocation, the
+//! admission evidence and the completed output). One vector per rule is assembled here byte by
 //! byte; the round trips check the writer and the reader agree on every
 //! sub-tag.
 #![allow(
@@ -19,7 +20,8 @@
 )]
 
 use super::super::super::effect_outcome::{
-    EchoOperationEffectDerivationKindV1 as Kind, EchoOperationEffectEvaluationStageV1 as Stage,
+    EchoOperationEffectAdmissionV1, EchoOperationEffectDerivationKindV1 as Kind,
+    EchoOperationEffectEvaluationStageV1 as Stage,
 };
 use super::super::*;
 
@@ -27,6 +29,29 @@ const SUBMISSION: Hash = [0x11; 32];
 const INGRESS: Hash = [0x22; 32];
 const INVOCATION: Hash = [0x44; 32];
 const TARIFF: &str = "ambyte-tariff/3";
+
+/// The admission evidence every fixture records.
+fn admission() -> EchoOperationEffectAdmissionV1 {
+    EchoOperationEffectAdmissionV1 {
+        policy_id: [0x61; 32],
+        maximum_budget: EchoOperationBudgetV1 {
+            steps: 7,
+            read_bytes: 8,
+            write_bytes: 9,
+        },
+        admission_id: EchoOperationInvocationAdmissionIdV1::from_recorded([0x62; 32]),
+    }
+}
+
+/// The admission evidence's bytes, as FE lays them out.
+fn admission_bytes() -> Vec<u8> {
+    let mut out = [0x61; 32].to_vec();
+    out.extend_from_slice(&u64le(7));
+    out.extend_from_slice(&u64le(8));
+    out.extend_from_slice(&u64le(9));
+    out.extend_from_slice(&[0x62; 32]);
+    out
+}
 
 fn head() -> WriterHeadKey {
     WriterHeadKey {
@@ -97,6 +122,7 @@ fn outcome(
 ) -> EchoOperationActionOutcomeV1 {
     EchoOperationActionOutcomeV1::Effect(Box::new(EchoOperationEffectResultV1 {
         invocation_id: INVOCATION,
+        admission: admission(),
         arm,
         charge: EchoOperationEffectChargeV1 {
             tariff: TARIFF.to_owned(),
@@ -130,6 +156,7 @@ fn outer(body: &[u8], coordinate: EchoOperationActionCoordinateV1) -> Vec<u8> {
 fn tag_11(sub: u8, fields: &[u8]) -> Vec<u8> {
     let mut out = vec![11];
     out.extend_from_slice(&INVOCATION);
+    out.extend_from_slice(&admission_bytes());
     out.push(sub);
     out.extend_from_slice(fields);
     string(&mut out, TARIFF);
@@ -161,7 +188,7 @@ fn every_effect_sub_tag_round_trips_where_it_is_legal() {
             let bytes = encode_outcome_record(SUBMISSION, INGRESS, &expected, None)
                 .unwrap_or_else(|error| panic!("sub-tag {sub_tag} writes: {error:?}"));
             assert_eq!(bytes[72], 11, "tag 11");
-            assert_eq!(bytes[105], sub_tag, "sub-tag {sub_tag}");
+            assert_eq!(bytes[105 + 88], sub_tag, "sub-tag {sub_tag}");
             assert_eq!(decode(&bytes), Ok(expected), "sub-tag {sub_tag}");
             witnesses += 1;
         }
@@ -271,6 +298,7 @@ fn member(seed: u8, arm: AttemptArmV1) -> AttemptMemberV1 {
 fn abort_record(peer: AttemptArmV1) -> AttemptRecordV1 {
     let violator = EchoOperationEffectResultV1 {
         invocation_id: INVOCATION,
+        admission: admission(),
         arm: EchoOperationEffectArmV1::Violated(derivation(Kind::FootprintMismatch)),
         charge: EchoOperationEffectChargeV1 {
             tariff: TARIFF.to_owned(),
@@ -304,13 +332,15 @@ fn abort_record(peer: AttemptArmV1) -> AttemptRecordV1 {
 fn an_aborted_effect_round_trips_inside_an_attempt_record() {
     let record = abort_record(AttemptArmV1::Pending(PendingArmV1::AbortedEffect {
         invocation_id: [0x45; 32],
+        admission: admission(),
         output: b"completed output".to_vec(),
     }));
     let bytes = record.encode().expect("an abort record writes");
-    // The peer's arm: tag 130, the invocation, then the output's length
+    // The peer's arm: tag 130, the invocation, the admission evidence, then the output's length
     // and bytes (after the members' fixed 4 + 5 * 32 byte prefix).
     let mut tail = vec![130];
     tail.extend_from_slice(&[0x45; 32]);
+    tail.extend_from_slice(&admission_bytes());
     tail.extend_from_slice(&u64le(16));
     tail.extend_from_slice(b"completed output");
     assert!(

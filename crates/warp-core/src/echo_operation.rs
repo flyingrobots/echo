@@ -52,6 +52,7 @@ mod effect_admission_tests;
 mod effect_host_policy;
 pub use effect_host_policy::EchoOperationEffectHostPolicyV1;
 mod effect_outcome;
+pub(crate) use effect_outcome::EchoOperationEffectAdmissionV1;
 pub use effect_outcome::{
     EchoOperationEffectArmV1, EchoOperationEffectChargeV1, EchoOperationEffectDerivationKindV1,
     EchoOperationEffectDerivationRefusalV1, EchoOperationEffectEvaluationRefusalV1,
@@ -6107,6 +6108,11 @@ pub(crate) fn effect_preparation_v1(
     EchoOperationEffectPreparationV1 {
         keys,
         invocation_id: admitted.invocation_id.as_hash(),
+        admission: effect_outcome::EchoOperationEffectAdmissionV1 {
+            policy_id: admitted.admission_policy_id,
+            maximum_budget: admitted.admission_policy.maximum_delegated_budget,
+            admission_id: admitted.admission_id,
+        },
         tariff: admitted
             .invocation
             .effect_budget

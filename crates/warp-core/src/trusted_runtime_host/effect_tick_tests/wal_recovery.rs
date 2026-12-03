@@ -443,3 +443,110 @@ fn an_abort_violator_rewritten_to_package_changed_is_refused() {
     }
     assert!(forged.validate_action_attempts_for_test(&host).is_err());
 }
+
+/// The admission evidence a forger may write into a recorded effect: a
+/// flipped policy identity; a policy for a grant the host never held; a
+/// maximum budget above the host's, alone or with its policy identity
+/// recomputed; a flipped admission identity.
+fn admission_forgeries() -> [fn(&mut crate::echo_operation::EchoOperationEffectAdmissionV1); 5] {
+    [
+        |admission| admission.policy_id[0] ^= 1,
+        |admission| {
+            admission.policy_id =
+                EchoOperationInvocationAdmissionPolicy::new(authority(), [0x0a; 32], budget())
+                    .identity();
+        },
+        |admission| {
+            admission.maximum_budget = EchoOperationBudgetV1::new(1 << 40, 1 << 40, 1 << 40)
+        },
+        |admission| {
+            let raised = EchoOperationBudgetV1::new(1 << 40, 1 << 40, 1 << 40);
+            admission.maximum_budget = raised;
+            admission.policy_id =
+                EchoOperationInvocationAdmissionPolicy::new(authority(), GRANT, raised).identity();
+        },
+        |admission| {
+            admission.admission_id =
+                crate::EchoOperationInvocationAdmissionIdV1::from_recorded([0xee; 32]);
+        },
+    ]
+}
+
+/// #1279 Baker Street F-6: recovery re-admits a recorded effect against
+/// the admission evidence its record retains, as it does a fixed
+/// obstruction, and binds the ticket to it. A committed effect record
+/// whose policy, grant, maximum budget or admission identity is forged is
+/// refused; the untouched record is accepted.
+#[test]
+fn a_committed_effect_with_forged_admission_evidence_is_refused() {
+    let dir = wal_dir("forged-admission");
+    let (mut host, _, submission) = accepted(&dir);
+    host.tick_once().expect("the Tick runs");
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    recovery
+        .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
+        .expect("the untouched record is accepted");
+    for (index, forge) in admission_forgeries().into_iter().enumerate() {
+        let mut forged = recovery.clone();
+        for (id, _, outcome) in &mut forged.echo_operation_action_outcomes {
+            if *id == submission {
+                let EchoOperationActionOutcomeV1::Effect(result) = outcome else {
+                    panic!("an effect outcome");
+                };
+                forge(&mut result.admission);
+            }
+        }
+        assert!(
+            forged
+                .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
+                .is_err(),
+            "forgery {index} is refused"
+        );
+    }
+}
+
+/// As above, for a violator kept terminal in an abort record.
+#[test]
+fn an_abort_violator_with_forged_admission_evidence_is_refused() {
+    let dir = wal_dir("forged-abort-admission");
+    let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+    let bytes = invocation(&host, head, &installed);
+    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+    inject_footprint_mismatch_for_test(invocation_id);
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
+    host.app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("durably submitted");
+    host.tick_once().expect("the Tick runs");
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    recovery
+        .validate_action_attempts_for_test(&host)
+        .expect("the untouched abort record is accepted");
+    for (index, forge) in admission_forgeries().into_iter().enumerate() {
+        let mut forged = recovery.clone();
+        for attempt in &mut forged.action_attempts {
+            for member in &mut attempt.record.members {
+                if let crate::echo_operation::AttemptArmV1::Terminal {
+                    arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                    ..
+                } = &mut member.arm
+                {
+                    forge(&mut result.admission);
+                }
+            }
+        }
+        assert!(
+            forged.validate_action_attempts_for_test(&host).is_err(),
+            "forgery {index} is refused"
+        );
+    }
+}

@@ -7945,6 +7945,7 @@ fn validate_pending_member_v1(
         // re-derived at the parent (flyingrobots/echo#1227).
         PendingArmV1::AbortedEffect {
             invocation_id,
+            admission: _,
             output,
         } => {
             if invocation.kind != crate::echo_operation::EchoOperationInvocationKind::EdictEffect

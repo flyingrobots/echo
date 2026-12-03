@@ -11,6 +11,13 @@
   the effect ceilings (echo#1124): its exact static minimums under v2, and its
   runtime charge on jedit's schema-2 cases broken down by source, measured by
   the harness on branch `measure/replace-range-runtime-1124`.
+- The Action batch's selection pass keeps one ingress-ordered reservation
+  set (ruling C021 rules 1 to 3): accepted fixed operations hold their actual
+  footprint, and an effect holding, once one exists, is compared by C019 key
+  interference with fixed footprints read as exact keys
+  (`DeclaredEffectKeys::exact_of_footprint`). Fixed-only batches are
+  unchanged; a pinned conflict batch guards it. No effect candidate reaches
+  the Tick yet (flyingrobots/echo#1249).
 - Ruling C021 states how one Action batch mixes `FixedOperation` and
   effect candidates (C017 condition 3): one ingress-ordered reservation set in
   C019 keys, terminal conflict for fixed operations and D3 deferral for

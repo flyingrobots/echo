@@ -453,6 +453,51 @@ impl DeclaredEffectKeys {
         })
     }
 
+    /// A known footprint read as exact keys, one full slot path per slot,
+    /// with its strongest mode (ruling C021 rule 1: an accepted fixed
+    /// operation's holding). Boundary ports have no path and are left out;
+    /// an effect never holds one (C021 rule 3).
+    #[must_use]
+    pub fn exact_of_footprint(footprint: &Footprint) -> Self {
+        let mut keys = BTreeMap::new();
+        let writes = footprint
+            .n_write
+            .iter()
+            .map(|key| SlotId::Node(*key))
+            .chain(footprint.e_write.iter().map(|key| SlotId::Edge(*key)))
+            .chain(footprint.a_write.iter().map(|key| SlotId::Attachment(*key)))
+            .chain(
+                footprint
+                    .r_write
+                    .iter()
+                    .map(|key| SlotId::OutgoingEdges(*key)),
+            );
+        let reads = footprint
+            .n_read
+            .iter()
+            .map(|key| SlotId::Node(*key))
+            .chain(footprint.e_read.iter().map(|key| SlotId::Edge(*key)))
+            .chain(footprint.a_read.iter().map(|key| SlotId::Attachment(*key)))
+            .chain(
+                footprint
+                    .r_read
+                    .iter()
+                    .map(|key| SlotId::OutgoingEdges(*key)),
+            );
+        for (slots, mode) in [
+            (writes.collect::<Vec<_>>(), EffectKeyMode::Write),
+            (reads.collect::<Vec<_>>(), EffectKeyMode::Read),
+        ] {
+            for path in slots.into_iter().filter_map(EffectKeyPath::of_slot) {
+                let held = keys.entry(path).or_insert(mode);
+                if mode > *held {
+                    *held = mode;
+                }
+            }
+        }
+        Self { keys }
+    }
+
     fn covers(&self, slot: EffectKeyPath, mode: EffectKeyMode) -> bool {
         slot.prefixes()
             .any(|prefix| self.keys.get(&prefix).is_some_and(|held| *held >= mode))

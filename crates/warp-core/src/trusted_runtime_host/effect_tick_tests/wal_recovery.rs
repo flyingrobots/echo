@@ -361,3 +361,85 @@ fn an_over_budget_refusal_recovers_in_a_fresh_host() {
     assert_eq!(recovered, outcome);
     assert_eq!(after.state_root(), before.state_root(), "nothing applied");
 }
+
+/// #1279 Baker Street F-1: a recorded `PackageChanged` is never attested by
+/// the log. The package an effect names is installed before its Tick (the
+/// log checks the installation order), so a recorded `PackageChanged`
+/// contradicts the log and is refused. A refused-outside-keys record
+/// rewritten to `PackageChanged` with no charge is refused.
+#[test]
+fn a_refusal_rewritten_to_package_changed_is_refused() {
+    let dir = wal_dir("swapped-refusal");
+    let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+    let bytes = invocation(&host, head, &installed);
+    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+    inject_outside_keys_for_test(invocation_id);
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
+    let submission = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("durably submitted")
+        .submission_id;
+    host.tick_once().expect("the Tick runs");
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    recovery
+        .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
+        .expect("the untouched record is accepted");
+    let mut forged = recovery.clone();
+    for (id, _, outcome) in &mut forged.echo_operation_action_outcomes {
+        if *id == submission {
+            let EchoOperationActionOutcomeV1::Effect(result) = outcome else {
+                panic!("an effect outcome");
+            };
+            result.arm = EchoOperationEffectArmV1::PackageChanged;
+            result.charge.units = 0;
+        }
+    }
+    assert!(forged
+        .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
+        .is_err());
+}
+
+/// As above, in an abort record: a violator rewritten to `PackageChanged`
+/// (still kept under the abort) is refused by attempt validation.
+#[test]
+fn an_abort_violator_rewritten_to_package_changed_is_refused() {
+    let dir = wal_dir("swapped-abort");
+    let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+    let bytes = invocation(&host, head, &installed);
+    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+    inject_footprint_mismatch_for_test(invocation_id);
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
+    host.app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("durably submitted");
+    host.tick_once().expect("the Tick runs");
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL")
+        .recover_read_only()
+        .expect("recovers");
+    recovery
+        .validate_action_attempts_for_test(&host)
+        .expect("the untouched abort record is accepted");
+    let mut forged = recovery.clone();
+    for attempt in &mut forged.action_attempts {
+        for member in &mut attempt.record.members {
+            if let crate::echo_operation::AttemptArmV1::Terminal {
+                arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                ..
+            } = &mut member.arm
+            {
+                result.arm = EchoOperationEffectArmV1::PackageChanged;
+                result.charge.units = 0;
+            }
+        }
+    }
+    assert!(forged.validate_action_attempts_for_test(&host).is_err());
+}

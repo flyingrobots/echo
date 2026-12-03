@@ -7,6 +7,7 @@
 //! acceptance and before the Tick, and after the Tick.
 
 use super::*;
+use crate::echo_operation::{inject_outside_keys_for_test, inject_oversized_patch_for_test};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static WAL_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -292,8 +293,7 @@ fn recover_with_fault(
 ) {
     let dir = wal_dir(label);
     let (outcome, before, submission, head) = {
-        let (mut host, head, installed) =
-            host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
+        let (mut host, head, installed) = host_on(Some(TrustedRuntimeWalConfig::filesystem(&dir)));
         let bytes = invocation(&host, head, &installed);
         let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
         fault(invocation_id);
@@ -309,7 +309,12 @@ fn recover_with_fault(
             .expect("durably submitted")
             .submission_id;
         host.tick_once().expect("the Tick runs");
-        (*effect_outcome(&host, &submission), before, submission, head)
+        (
+            *effect_outcome(&host, &submission),
+            before,
+            submission,
+            head,
+        )
     };
     let (fresh, _) = reopen(&dir);
     let recovered = *effect_outcome(&fresh, &submission);

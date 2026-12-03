@@ -63,6 +63,7 @@ pub(crate) use effect_tick::EffectTickResultV1;
 #[cfg(all(test, feature = "trusted_runtime"))]
 pub(crate) use effect_tick::{
     inject_footprint_mismatch_for_test, inject_host_allocation_failure_for_test,
+    inject_outside_keys_for_test, inject_oversized_patch_for_test,
 };
 #[cfg(test)]
 mod effect_settlement_tests;
@@ -162,7 +163,7 @@ pub const ACTION_BATCH_CANDIDATE_LIMIT_V1: usize = 64;
 const ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1: usize =
     ACTION_BATCH_CANDIDATE_LIMIT_V1 * (ACTION_BATCH_CANDIDATE_LIMIT_V1 - 1) / 2;
 const ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1: usize = ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1;
-const ACTION_BATCH_OPERATION_LIMIT_V1: usize = ACTION_BATCH_CANDIDATE_LIMIT_V1 * 2;
+pub(crate) const ACTION_BATCH_OPERATION_LIMIT_V1: usize = ACTION_BATCH_CANDIDATE_LIMIT_V1 * 2;
 const INVOCATION_BYTES_DIGEST_DOMAIN: &[u8] = b"echo:operation-invocation-bytes:v1\0";
 const BASIS_ID_DOMAIN: &[u8] = b"echo:operation-evaluation-basis:v1\0";
 const PACKAGE_ADMISSION_ID_DOMAIN: &[u8] = b"echo:operation-package-admission:v1\0";

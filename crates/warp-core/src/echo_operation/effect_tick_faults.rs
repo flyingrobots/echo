@@ -45,3 +45,32 @@ pub(crate) fn inject_host_allocation_failure_for_test(invocation: Hash, injected
 pub(super) fn injected_host_allocation_failure(invocation: Hash) -> bool {
     HOST_ALLOCATION_FAULTS.with(|faults| faults.borrow().contains(&invocation))
 }
+
+thread_local! {
+    /// Invocations whose derived footprint gains a written node outside the
+    /// selected keys, so settlement refuses them `RefusedOutsideKeys`
+    /// (flyingrobots/echo#1227).
+    static OUTSIDE_KEYS_FAULTS: core::cell::RefCell<std::collections::BTreeSet<Hash>> =
+        const { core::cell::RefCell::new(std::collections::BTreeSet::new()) };
+    /// Invocations whose derived patch gains operations past the Tick's
+    /// operation limit, so settlement refuses them `BudgetExceeded`
+    /// (flyingrobots/echo#1227).
+    static OVERSIZED_PATCH_FAULTS: core::cell::RefCell<std::collections::BTreeSet<Hash>> =
+        const { core::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+pub(crate) fn inject_outside_keys_for_test(invocation: Hash) {
+    OUTSIDE_KEYS_FAULTS.with(|faults| faults.borrow_mut().insert(invocation));
+}
+
+pub(super) fn injected_outside_keys(invocation: Hash) -> bool {
+    OUTSIDE_KEYS_FAULTS.with(|faults| faults.borrow().contains(&invocation))
+}
+
+pub(crate) fn inject_oversized_patch_for_test(invocation: Hash) {
+    OVERSIZED_PATCH_FAULTS.with(|faults| faults.borrow_mut().insert(invocation));
+}
+
+pub(super) fn injected_oversized_patch(invocation: Hash) -> bool {
+    OVERSIZED_PATCH_FAULTS.with(|faults| faults.borrow().contains(&invocation))
+}

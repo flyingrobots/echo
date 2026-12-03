@@ -106,9 +106,13 @@ mod faults;
 #[cfg(all(test, feature = "trusted_runtime"))]
 pub(crate) use faults::{
     inject_footprint_mismatch_for_test, inject_host_allocation_failure_for_test,
+    inject_outside_keys_for_test, inject_oversized_patch_for_test,
 };
 #[cfg(all(test, feature = "trusted_runtime"))]
-use faults::{injected_footprint_mismatch, injected_host_allocation_failure};
+use faults::{
+    injected_footprint_mismatch, injected_host_allocation_failure, injected_outside_keys,
+    injected_oversized_patch,
+};
 
 #[cfg(all(not(test), feature = "trusted_runtime"))]
 const fn injected_footprint_mismatch(_invocation: Hash) -> bool {
@@ -117,6 +121,16 @@ const fn injected_footprint_mismatch(_invocation: Hash) -> bool {
 
 #[cfg(all(not(test), feature = "trusted_runtime"))]
 const fn injected_host_allocation_failure(_invocation: Hash) -> bool {
+    false
+}
+
+#[cfg(all(not(test), feature = "trusted_runtime"))]
+const fn injected_outside_keys(_invocation: Hash) -> bool {
+    false
+}
+
+#[cfg(all(not(test), feature = "trusted_runtime"))]
+const fn injected_oversized_patch(_invocation: Hash) -> bool {
     false
 }
 
@@ -267,12 +281,47 @@ pub(crate) fn evaluate_tick_effect_v1(
             "injected fault: derived operations differ from their write set".to_owned(),
             units,
         ),
-        Ok(derived) => EffectTickResultV1::Derived {
-            patch: derived.patch().clone(),
-            footprint: derived.footprint().clone(),
-            units,
-            output,
-        },
+        Ok(derived) => {
+            let mut patch = derived.patch().clone();
+            let mut footprint = derived.footprint().clone();
+            let warp_id = frontier.state().root().warp_id;
+            if injected_outside_keys(invocation) {
+                // A node in a warp no key names.
+                footprint
+                    .n_write
+                    .insert_with_warp(crate::WarpId([0xee; 32]), crate::NodeId([0xee; 32]));
+            }
+            if injected_oversized_patch(invocation) {
+                let mut ops = patch.ops().to_vec();
+                ops.extend((0..=super::ACTION_BATCH_OPERATION_LIMIT_V1).map(|index| {
+                    let mut id = [0xef; 32];
+                    id[..8].copy_from_slice(&(index as u64).to_le_bytes());
+                    crate::WarpOp::UpsertNode {
+                        node: crate::NodeKey {
+                            warp_id,
+                            local_id: crate::NodeId(id),
+                        },
+                        record: crate::NodeRecord {
+                            ty: crate::TypeId([0xef; 32]),
+                        },
+                    }
+                }));
+                patch = WarpTickPatchV1::new(
+                    patch.policy_id(),
+                    patch.rule_pack_id(),
+                    patch.commit_status(),
+                    patch.in_slots().to_vec(),
+                    patch.out_slots().to_vec(),
+                    ops,
+                );
+            }
+            EffectTickResultV1::Derived {
+                patch,
+                footprint,
+                units,
+                output,
+            }
+        }
         Err(error) => refusal(
             error.kind(),
             action_record::truncated_detail(&error.to_string()).to_owned(),

@@ -54,5 +54,7 @@ flyingrobots/amblicit `fe87531df8dfc21d6301cb364401cc6189ea8c31` (the merge
 commit `E` of flyingrobots/amblicit#401; Echo ruling C015 rule 9). It equals the
 capture with the 49-byte `semanticBound` entry of ruling C008 inserted and the
 intent map header changed from `a8` to `a9`; no other byte differs. The
-`pair/` program is outside the bound's domain, so its target IR carries no
-`semanticBound` (C015 rule 1) and is unchanged.
+`pair/` program reads two distinct atoms, so it is inside the widened domain
+(flyingrobots/amblicit#411): its `pair/06-target-ir.hex` is the compiler's output
+at `28cd1e2d` (the capture's target IR plus the 49-byte `semanticBound`, U =
+2,097,168). `same-atom/` is the outside program.

@@ -23,6 +23,8 @@
 //! Expected numbers come from the published tariff `ambyte-tariff/2` and the
 //! specification's Section 7.3, never from running code.
 
+#[path = "support/two_reads.rs"]
+mod two_reads;
 #[path = "support/verifier_run.rs"]
 mod verifier_run;
 
@@ -215,6 +217,30 @@ const PARTS: &[NamedPart] = &[
     ("commit_and_reopen", commit_and_reopen),
 ];
 
+/// The two-read parts (flyingrobots/amblicit#411, ceilings from #415), in
+/// their own aggregate `w9_two_read_conformance`. The charge-`U` case (both
+/// atoms of `M` bytes, charge 2,097,168) is not run through `tick_once`:
+/// its guards compare 1 MiB expectations and application input is capped at
+/// 64 KiB, and the single-read W9 does not run its `U` case either; `U` is
+/// shown by the verifier, by installation, by admission at `B = U` and
+/// refusal at `B = U - 1`, and by the oracle's static bound.
+const TWO_PARTS: &[NamedPart] = &[
+    ("two_both_succeed", two_reads::two_both_succeed),
+    ("two_both_empty", two_reads::two_both_empty),
+    ("two_second_missing", two_reads::two_second_missing),
+    ("two_second_wrong_type", two_reads::two_second_wrong_type),
+    ("two_first_guard_fails", two_reads::two_first_guard_fails),
+    (
+        "two_admits_at_b_equal_u",
+        two_reads::two_admits_at_b_equal_u,
+    ),
+    (
+        "two_refuses_at_b_below_u",
+        two_reads::two_refuses_at_b_below_u,
+    ),
+    ("two_u_agreement", two_reads::two_u_agreement),
+];
+
 fn frontier_of(part: &str) -> Option<&'static Frontier> {
     FRONTIERS.iter().find(|f| f.part == part)
 }
@@ -234,6 +260,7 @@ fn is_recorded(frontier: &Frontier, stop: &Stop) -> bool {
 fn check(part: &str) {
     let (_, run) = PARTS
         .iter()
+        .chain(TWO_PARTS)
         .find(|(name, _)| *name == part)
         .unwrap_or_else(|| panic!("no part {part}"));
     match (run(), frontier_of(part)) {
@@ -2191,7 +2218,25 @@ mod part {
         refuses_at_b_below_u,
         u_agreement,
         commit_and_reopen,
+        two_both_succeed,
+        two_both_empty,
+        two_second_missing,
+        two_second_wrong_type,
+        two_first_guard_fails,
+        two_admits_at_b_equal_u,
+        two_refuses_at_b_below_u,
+        two_u_agreement,
     );
+}
+
+/// W9, two reads: passes only when every two-read part finishes for real.
+#[test]
+fn w9_two_read_conformance() {
+    let stopped: Vec<String> = TWO_PARTS
+        .iter()
+        .filter_map(|(name, run)| run().err().map(|stop| format!("{name}: {stop}")))
+        .collect();
+    assert!(stopped.is_empty(), "{}", stopped.join("\n"));
 }
 
 /// W9: passes only when every part finishes for real.

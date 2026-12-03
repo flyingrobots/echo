@@ -4822,6 +4822,26 @@ pub(crate) fn tick_effect_keys_v1(
         .ok()
 }
 
+/// The keys a recorded effect invocation selects from its installed
+/// profile (recovery's check of a key deferral, #1279); `None` for another
+/// kind, or when the keys cannot be selected.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn recorded_effect_keys_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+) -> Option<crate::edict_effects::DeclaredEffectKeys> {
+    let invocation =
+        EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes).ok()?;
+    if invocation.kind != EchoOperationInvocationKind::EdictEffect {
+        return None;
+    }
+    let profile = installed.program.as_effect_program()?.effect_profile()?;
+    profile
+        .declaration()
+        .select(invocation.application_input_bytes()?)
+        .ok()
+}
+
 /// One admitted effect of a Tick's Action unit, before its effect pass.
 #[cfg(feature = "trusted_runtime")]
 pub(crate) struct TickEffectMemberV1<'a> {

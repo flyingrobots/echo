@@ -7574,6 +7574,44 @@ fn validate_recovered_action_attempts(
                 "an attempt's parent is not the frontier at its position",
             ));
         }
+        // The holdings the writer's selection pass took, in member order
+        // (C021 rules 1 to 3), as far as the record shows them: a selected
+        // effect holds its keys (a terminal arm other than a stale refusal,
+        // or a pending tag 130 peer); a fixed peer that would have
+        // committed (tag 129 sub-tag 1) holds a footprint the record does
+        // not carry, so it is taken as holding (#1279 review).
+        let holdings =
+            record
+                .members
+                .iter()
+                .map(|member| {
+                    let keys = || {
+                        let retained = submissions.get(&member.submission_id)?;
+                        let bytes = echo_operation_action_invocation_bytes_v1(&retained.envelope)?;
+                        let invocation = inspect_action_invocation_v1(bytes).ok()?;
+                        let installed = installations.get(&invocation.package_id)?;
+                        crate::echo_operation::recorded_effect_keys_v1(installed, bytes)
+                    };
+                    match &member.arm {
+                    crate::echo_operation::AttemptArmV1::Terminal {
+                        arm: crate::echo_operation::TerminalArmV1::Effect(result),
+                        ..
+                    } if !matches!(
+                        result.arm(),
+                        crate::EchoOperationEffectArmV1::RefusedStale { .. }
+                    ) => keys().map(EffectHolding::Keys),
+                    crate::echo_operation::AttemptArmV1::Pending(
+                        crate::echo_operation::action_record::PendingArmV1::AbortedEffect { .. },
+                    ) => keys().map(EffectHolding::Keys),
+                    crate::echo_operation::AttemptArmV1::Pending(
+                        crate::echo_operation::action_record::PendingArmV1::AbortedWouldCommit {
+                            ..
+                        },
+                    ) => Some(EffectHolding::Fixed),
+                    _ => None,
+                }
+                })
+                .collect::<Vec<_>>();
         let unit_holds_effect = record.members.iter().any(|member| {
             submissions
                 .get(&member.submission_id)
@@ -7676,9 +7714,23 @@ fn validate_recovered_action_attempts(
                         == crate::echo_operation::EchoOperationInvocationKind::EdictEffect;
                     let key_deferral =
                         *cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
+                    // A deferred effect's keys interfere with an earlier
+                    // holding (D3); the record admits no other reason.
+                    let deferred_effect = key_deferral
+                        && is_effect
+                        && crate::echo_operation::recorded_effect_keys_v1(
+                            installed,
+                            invocation_bytes,
+                        )
+                        .is_some_and(|keys| {
+                            holdings[..index].iter().flatten().any(|held| match held {
+                                EffectHolding::Keys(held) => keys.interferes_with(held),
+                                EffectHolding::Fixed => true,
+                            })
+                        });
                     let legal = is_bounded_read
-                        || (key_deferral && is_effect)
-                        || (key_deferral && !record.aborts() && unit_holds_effect);
+                        || deferred_effect
+                        || (key_deferral && !is_effect && !record.aborts() && unit_holds_effect);
                     if !legal {
                         return Err(refuse("a fixed member records a tag 0 cause"));
                     }
@@ -7775,11 +7827,21 @@ fn validate_recovered_action_attempts(
                                 "an attempt record keeps no such effect arm, or one that contradicts the installation log",
                             ));
                         }
+                        // Evaluated arms: the writer compares the basis
+                        // first, so an effect whose basis is not the
+                        // parent's is stale and never evaluated.
                         crate::EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
                         | crate::EchoOperationEffectArmV1::EvaluationRefused(_)
                         | crate::EchoOperationEffectArmV1::DerivationRefused(_)
                         | crate::EchoOperationEffectArmV1::BudgetExceeded { .. }
-                        | crate::EchoOperationEffectArmV1::Violated(_) => None,
+                        | crate::EchoOperationEffectArmV1::Violated(_) => {
+                            if invocation.evaluation_basis != deciding_basis {
+                                return Err(refuse(
+                                    "an evaluated effect's basis is not its parent's",
+                                ));
+                            }
+                            None
+                        }
                     };
                     let rederived =
                         rederive_effect_at_v1(&read_member, head, recorded.admission, stale)
@@ -7958,6 +8020,12 @@ fn fixed_evidence_binds_member_v1(
             grants,
         )
         .is_some()
+}
+
+/// A holding of the writer's selection pass, as an attempt record shows it.
+enum EffectHolding {
+    Keys(crate::edict_effects::DeclaredEffectKeys),
+    Fixed,
 }
 
 /// Re-derives a recorded effect member at its attempt's parent by the

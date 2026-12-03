@@ -7,6 +7,10 @@
 
 ### Added
 
+- `authored-operation-effects.md` records the revised ReplaceRange against
+  the effect ceilings (echo#1124): its exact static minimums under v2, and its
+  runtime charge on jedit's schema-2 cases broken down by source, measured by
+  the harness on branch `measure/replace-range-runtime-1124`.
 - Both provider components are promoted from the byte-equal G4 candidates of
   det-gates run 47010770837 at `bf9f0a2d`, which adopts Amblicit's
   `catalog-v3-only-v1` pack: lowerer

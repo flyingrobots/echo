@@ -2770,6 +2770,58 @@ lawpack, pin the sources with `tests/rope-modules.mjs`, then run the
 application build with `coreCostSchedule: edict.core-cost/v2` and a step
 budget of 1,048,576 and an allocation budget of 1.
 
+#### Measurement: the revised ReplaceRange's runtime charge by source (echo#1124)
+
+Dated measurement of 2026-12-02. It runs the same package through Echo's
+metered evaluator and attributes the charge to its source. Harness and
+reproducing command: `experiments/replace-range-cost/` on branch
+`measure/replace-range-runtime-1124` (Echo `4db7fd00`, based on #1235 at
+`fc3fae38`).
+
+Inputs: jedit `67a85dc4`, re-pinned as above; compiler Amblicit `fcf54590`
+(#416 at `b92a9a7d` plus a hook that writes the provider lowering request);
+the lowerer, provider components and runtime of Echo `fc3fae38`. The compiler
+does not complete the build: its call to the lowerer component stops with
+`FuelExhausted during Lower`. The request it writes, lowered natively by Echo's
+lowerer, gives a 778,198-byte package.
+
+Echo's runtime does not admit that package: typing its pure helpers needs
+176,081 program nodes, and the runtime's budget (`MAX_PROGRAM_NODES`) is
+65,536, so admission refuses it as `effect-program.compiled-binding`. The
+harness lifts this budget and the frame, read-session and declared-allocation
+limits under a measurement-only feature, then runs jedit's 58 schema-2 cases on
+the public `EffectPackageHost`.
+
+All 54 cases that reach evaluation fit within the static bound. Under today's
+ceilings, 48 run out of steps; the other 6 end in an authored obstruction
+early. The 9 cases that complete charge between 11,269,184 and 16,277,855
+steps and between 30,580,508 and 32,890,811 allocated bytes. The largest
+charge of any case is 16,945,133 steps and 35,856,341 bytes. Read and write
+bytes stay under 20,000 and 7,000.
+
+A fold always runs its full literal bound, so the charge hardly depends on the
+edit. For `middle-ascii-insert` (11,812,643 steps, 30,902,227 bytes):
+
+| Source | Steps | Allocated bytes |
+| ------ | ----: | --------------: |
+| `seenStep` fold, the duplicate check in `emitStep` (Proposal.edict:124), 144 runs of 144 iterations | 6,416,328 (54.3%) | 17,625,600 (57.0%) |
+| `branchIdStep` fold (Proposal.edict:80) | 1,916,098 (16.2%) | 3,911,713 (12.7%) |
+| `compareStep` fold (Build.edict:185) | 1,672,320 (14.2%) | 3,953,152 (12.8%) |
+| Everything else | 1,807,897 (15.3%) | 5,411,762 (17.5%) |
+
+Each row is a fold's whole charge, its calls included; the rows do not
+overlap. The `findStep` fold (Rope.edict:278) runs 68 times for 916,696 steps,
+64 of them inside `compareStep`.
+
+Removing the duplicate check lowers the static bound by 8,649,360 steps (2.0%)
+and 23,028,768 bytes (8.6%), to 413,919,966 steps and 243,652,112 bytes. The
+evaluator runs about 118 million steps a second on the workstation, so the
+static bound is about 3.6 s of evaluation per invocation.
+
+These are runtime charges over small fixture texts, not peak resident memory
+and not the worst case; the static bound covers the worst case. The ceilings
+derived from this measurement are ruled on flyingrobots/echo#1123.
+
 ### Decision 7: interaction with #837 and #819
 
 - **#837 (Actions waiting for a later Tick obstruct with `BasisChanged`).**

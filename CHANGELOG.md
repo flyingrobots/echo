@@ -7,6 +7,15 @@
 
 ### Added
 
+- Effect packages can carry the Ambyte effect profile (rulings C018, C022):
+  `warp-core` decodes `effect_profile` and `key_declaration`
+  (`EffectProfileV1`, tariff `ambyte-tariff/3`, the `constant` bound form)
+  and requires them to equal the compiled intent's `effectBound` and
+  `effectKeys`, which the provider lowerer copies into the package. An effect
+  invocation under the profile carries a semantic budget `B`; admission
+  checks the tariff, `U <= B` and that its declared keys select from the input
+  alone (`EffectKeysUnavailable`). Effect Actions still do not execute in a
+  Tick (flyingrobots/echo#1258).
 - Ruling C022 fixes the effect bound and the `effect_profile` layout (C018's
   open items): the compiler's static bound, recomputed and checked at
   installation on the typing-certificate path, which C022 extends to

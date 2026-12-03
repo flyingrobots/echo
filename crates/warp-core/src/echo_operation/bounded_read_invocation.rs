@@ -61,14 +61,16 @@ impl EchoOperationSemanticBudgetV1 {
         self.units
     }
 
-    fn to_value(&self) -> CanonicalValueV1 {
+    pub(super) fn to_value(&self) -> CanonicalValueV1 {
         map_value([
             ("tariff", text_value(&self.tariff)),
             ("units", uint_value(self.units)),
         ])
     }
 
-    fn from_value(value: CanonicalValueV1) -> Result<Self, EchoOperationArtifactErrorV1> {
+    pub(super) fn from_value(
+        value: CanonicalValueV1,
+    ) -> Result<Self, EchoOperationArtifactErrorV1> {
         let mut fields = exact_text_map(value, &["tariff", "units"])?;
         let tariff = take_text(&mut fields, "tariff")?;
         let units = take_u64(&mut fields, "units")?;

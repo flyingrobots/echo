@@ -361,7 +361,7 @@ fn variant_case_work_and_combined_expansion_depth_remain_bounded() {
     }
     let (mut core, exports) = fixture(construct("Choice", "Empty", None), "Choice");
     let mut cases = vec![(text("Empty"), map([]))];
-    for index in 0..65_536 {
+    for index in 0..super::WORK {
         cases.push((text(&format!("C{index}")), map([])));
     }
     put(

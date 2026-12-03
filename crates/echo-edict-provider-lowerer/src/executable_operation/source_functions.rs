@@ -10,6 +10,8 @@ mod byte_at_tests;
 #[cfg(test)]
 mod byte_literals_tests;
 #[cfg(test)]
+mod bytes_not_equal_tests;
+#[cfg(test)]
 mod checked_integer_tests;
 #[cfg(test)]
 mod cost_templates;
@@ -45,6 +47,8 @@ mod unsigned_addition;
 #[cfg(test)]
 mod variant_tests;
 mod variants;
+#[cfg(test)]
+mod work_budget_tests;
 use super::ProviderRefusalV1;
 use crate::refusal_reason::{RefusalReason as R, Trail};
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -53,7 +57,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Check<T> = Result<T, ()>;
 const DEPTH: usize = 64;
-const WORK: usize = 65_536;
+/// The helper judgment's work budget: one unit per node judged, per type-text
+/// byte parsed and per type node copied. A host safety limit, not a tariff: no
+/// charge derives from it, and exhausting it refuses the package. Twice the
+/// largest measured need (the whole revised ReplaceRange, helpers and effect
+/// body, needs 645,516), rounded up to a power of two.
+const WORK: usize = 2_097_152;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Bool,
@@ -1150,8 +1159,8 @@ impl<'a> Judgment<'a> {
             left.ty.representation(),
             right.ty.representation(),
         ) {
-            ("==", Ty::Bool, Ty::Bool) => 0,
-            ("==", Ty::Bytes(_, a), Ty::Bytes(_, b)) => (*a).max(*b),
+            ("==" | "!=", Ty::Bool, Ty::Bool) => 0,
+            ("==" | "!=", Ty::Bytes(_, a), Ty::Bytes(_, b)) => (*a).max(*b),
             ("==" | "!=" | "<" | "<=" | ">" | ">=", Ty::Word(a), Ty::Word(b)) if a == b => 0,
             _ => return Err(()),
         };

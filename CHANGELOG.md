@@ -11,12 +11,46 @@
   the effect ceilings (echo#1124): its exact static minimums under v2, and its
   runtime charge on jedit's schema-2 cases broken down by source, measured by
   the harness on branch `measure/replace-range-runtime-1124`.
+- Ruling C019 specifies declared-key selection for effect programs (O12, G4;
+  C017 condition 2), and `warp-core` implements it in `edict_effects::keys`:
+  `EffectKeyDeclaration` selects slot-path prefix keys from the invocation
+  input alone, `DeclaredEffectKeys::check_coverage` refuses a derived read or
+  write outside the keys, and `interferes_with` decides key overlap. The
+  consumer crate witnesses the `link` keys against its derived footprint; a
+  property test checks that disjoint keys imply independent footprints. No
+  caller is on the Tick path yet (flyingrobots/echo#1224).
 - Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
   and an effect Action is now refused at admission as
   `EffectProfileMetadataMissing` instead of `ExecutionUnavailable`, so a missing
   contract is distinct from a missing execution path (flyingrobots/echo#1223).
   The consumer crate's `link` Action witnesses it. No package bytes change.
 
+- Both provider components are promoted from the byte-equal G4 candidates of
+  det-gates run 47024652437 at `cb077879`, which admits `!=` on bytes and
+  raises the helper judgment's work budget: lowerer
+  `1e5526ce5ebc6aef30ff39a70574f0ac27ac41aea7264c8e95d780cb00166038`
+  (871,520 bytes), verifier
+  `16d399286001196dea17795128da43768315aff7404e92f78a6a46f27d39d14b`
+  (908,419 bytes).
+- The helper judgment's work budget is 2,097,152 in the lowerer and in the
+  verifier (flyingrobots/echo#1231), from 65,536 in each. It is a host safety
+  limit, not a tariff: no charge derives from it. Each value is twice the
+  largest measured need of the whole revised ReplaceRange (645,516 in the
+  lowerer, 697,971 in the verifier, helpers and effect body), rounded up to a
+  power of two. A package that needs more is still refused with the same
+  reason code. The lowerer's test `revised_replace_range` lowers the retained
+  compiler request of the revised ReplaceRange
+  (`tests/fixtures/replace-range-revised`), which the old budget refused at
+  `effect-program.helpers.function`, and both judges' tests pin the exact
+  edge: a need equal to the budget passes and one unit more refuses.
+- The checked effect and pure profile admits `!=` on `Bytes` and `Bool`
+  (flyingrobots/echo#1232). The lowerer, the verifier, the copying evaluator
+  and the shared-read evaluator treat it as the negation of `==` at the same
+  charge, which is the compiler's tariff (its comparison charge ignores the
+  operator). Ordered operators on bytes and booleans stay refused. The bounded-read
+  providers' own predicate judges still refuse a direct `!=`, but the shared
+  source-function judges they call now admit it in helpers. Provider component bytes change; the promotion follows
+  from the G4 builds of this branch.
 - Both provider components are promoted from the byte-equal G4 candidates of
   det-gates run 47010770837 at `bf9f0a2d`, which adopts Amblicit's
   `catalog-v3-only-v1` pack: lowerer

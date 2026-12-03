@@ -750,6 +750,7 @@ impl<'p> Evaluator<'p, '_> {
         self.meter.charge_steps(scanned)?;
         match (op, left, right) {
             (Comparison::Equal, Shared::Bool(left), Shared::Bool(right)) => Ok(left == right),
+            (Comparison::NotEqual, Shared::Bool(left), Shared::Bool(right)) => Ok(left != right),
             (Comparison::Equal, Shared::Integer(left), Shared::Integer(right)) => Ok(left == right),
             (Comparison::NotEqual, Shared::Integer(left), Shared::Integer(right)) => {
                 Ok(left != right)
@@ -765,6 +766,7 @@ impl<'p> Evaluator<'p, '_> {
                 Ok(left >= right)
             }
             (Comparison::Equal, Shared::Bytes(left), Shared::Bytes(right)) => Ok(left == right),
+            (Comparison::NotEqual, Shared::Bytes(left), Shared::Bytes(right)) => Ok(left != right),
             _ => Err(Error::UnsupportedProgram),
         }
     }

@@ -815,6 +815,17 @@ The subsection [Effect profile metadata](one-admission-path.md#effect-profile-me
 - **Rejected:** carrying the bound in `semanticBound` (amends P11); a host-supplied bound at install (the profile would come from outside the package); a default tariff for packages without one (guessing).
 - **Not ruled:** the byte layout, the `link` package's bound and tariff, the key declaration shape (flyingrobots/echo#1224).
 
+## Declared-key selection contract (ruling C019)
+
+The subsection [Declared-key selection](one-admission-path.md#declared-key-selection-ruling-c019) of the design is ruling C019 of 2026-12-02, for flyingrobots/echo#1224. Claude drafted it under the owner's delegation, and the owner adopted it without counsel: independent counsel (codex) is unavailable until 2026-12-08, and a codex re-review is queued. It implements C017 condition 2 and changes no adopted decision or earlier ruling.
+
+- **K1:** keys are prefixes of injective slot paths `warp / class / local / sub`; overlap is prefix containment with a write on either side.
+- **K2:** a declaration is canonical templates whose components are constants or invocation-input paths; selection takes no graph.
+- **K3:** coverage checks the derived footprint; an uncovered slot is `RefusedOutsideKeys`, not a conflict.
+- **K4:** graph-derived selectors use a prefix key (the `link` target: every node of the WARP).
+- **Rejected:** keys computed by the footprint closure or a state view (B7: not graph-independent); one path class for nodes and their ranges (a node-record read would then block every range write of that node, and a range would need a node spelling); a richer resource algebra (O12 asks for the smallest representation that covers node, attachment, edge, absence and range).
+- **Not ruled:** declaration storage and resolution from `effect_profile`, compiler emission, Tick reservation and liveness.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

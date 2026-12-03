@@ -948,7 +948,7 @@ Ruling C017 (condition 1) makes the metadata of an effect package a precondition
 2. **Where it lives.** The profile is selected from the installed package's trusted metadata, never from the invocation. The scalar budget `B` stays on the invocation (C017, Q1); it is required when the package carries `effect_profile` and refused when it does not.
 3. **No metadata, no Action.** An effect Action whose installed package lacks `effect_profile` is refused at Action admission as `EffectProfileMetadataMissing`: no step runs, no outcome is recorded, and the Action leaves the pending set like any admission obstruction. The reason is distinct from `ExecutionUnavailable`, which means the execution path is missing. Installing the package stays allowed, so existing retained packages (the `link` package among them) install and evaluate through `EffectPackageHost` unchanged.
 4. **No guessing.** Echo derives no bound, tariff or key declaration for a package that lacks them. A package whose `effect_profile` is malformed is refused at installation, with the structural refusal its decoder defines; a package that carries none is not malformed.
-5. **Not fixed here.** The byte layout and its decoder (they arrive with the compiler's emission, a change to flyingrobots/amblicit and a generated contract pack, under the version policy); a sound bound and tariff for `link`; the key-declaration shape (#1224).
+5. **Not fixed here.** _The calculation and the byte layout are ruled by [C022](#effect-bound-and-the-effect_profile-layout-ruling-c022) (2026-12-03)._ The byte layout and its decoder (they arrive with the compiler's emission, a change to flyingrobots/amblicit and a generated contract pack, under the version policy); a sound bound and tariff for `link`; the key-declaration shape (#1224).
 
 Until a compiler-produced package carries the field, every effect Action is refused under rule 3, and the consumer witness of flyingrobots/echo#1026 separates that refusal from the missing execution path.
 
@@ -1887,6 +1887,25 @@ Ruling C017 (condition 3) requires, before G5 lands, a rule for one Action batch
 9. **Not ruled here.** The key-processing limit's value; the liveness of repeatedly deferred effects; whether a fixed operation might later declare keys of its own; the receipt encoding of reservation blockers, which follows the one current outcome encoding.
 
 Status: rules 1 to 3 and 5 are implemented in `echo_operation/settlement/selection.rs` (flyingrobots/echo#1249); effect candidates, capacity and the abort reach the Tick in flyingrobots/echo#1250.
+
+### Effect bound and the `effect_profile` layout (ruling C022)
+
+Ruling C018 left two things open: how an effect program's bound is calculated and verified, and the byte layout of `effect_profile` (rules 1 and 5). This section rules both, for flyingrobots/echo#1257. It relies on the typing certificate of ruling C020 (flyingrobots/echo#1239 to #1243), which is not yet implemented. Charges follow the cost standard of 2026-11-29: `C_oracle = C_Echo = C_specified <= U <= B`; a read is charged `a + b*n` for the `n` bytes it delivers and bounded by `a + b*M`; a missing or wrong-type read costs `a`; an inactive read costs 0; a fold is charged for the rounds it enters. Under `ambyte-tariff/2`, `a = 5` and `b = 1`.
+
+1. **The bound is the compiler's static bound.** `U` is the compiler's static upper bound of the intent's charge under the named tariff. Each read is taken at its declared maximum `M`, each loop and fold at its certified round bound, and each branch at its most expensive arm. The runtime charge is exactly `C_specified`, never `U`. Echo derives no bound for a package that carries none (C018 rule 4).
+2. **Installation checks the bound on the certificate path.** When Echo checks a package's typing certificate (C020 T6), the same linear pass of the shared judgment (C020 T5) recomputes `U` from the certified program: each loop bound, read maximum and branch is taken from the fact the certificate names for that node. A package whose carried `U` differs from the recomputed value is refused at installation (`effect-program.bound-mismatch`). This is not a second calculator. It is the one judgment the lowerer also links, so a disagreement is a defect in one implementation, not a policy choice. `U` must also lie within Echo's ceilings at installation.
+3. **Layout.** `effect_profile` is a canonical CBOR map in the authored-effect program envelope of the executable operation package, beside `compiled_program` and `typing_certificate` (C020 T1). The package id covers it. Its fields:
+    - `profile`: the text `ambyte.effect/v1`.
+    - `tariff`: the text naming the tariff, `ambyte-tariff/2` today.
+    - `bound`: a map tagged by `form`. This ruling defines one form, `constant`: `{form: "constant", units: u64}`, where `U` does not depend on the invocation.
+    - `keys`: the 32-byte identity of the C019 key declaration.
+
+    The declaration's canonical bytes travel in the same envelope as `key_declaration`, so the reference always resolves to a declaration Echo holds before evaluation (C018 rule 1). A package whose `keys` differs from the identity of its `key_declaration` is refused at installation. Unknown fields, unknown forms and a duplicate field are refused at installation.
+
+4. **Admission.** An effect invocation is admitted only if it carries `B` and `U <= B` (C018 rule 2). For the `constant` form, `U` is `units`.
+5. **Room for flyingrobots/echo#1256.** A later form, for example `affine`, can bound `U` as an affine function of the length of named input lists. Admission would evaluate it on the submitted input before the frame opens, while installation keeps checking its value at the declared maxima against the ceilings. It is added as a new `form` value. No existing field changes meaning, and packages using `constant` are unaffected, so this is not a format break. #1256 rules that form; this section only reserves the tag.
+6. **Carriage from the compiler.** The compiler computes `U` and the key declaration (flyingrobots/echo#1259), and the provider lowerer writes `effect_profile` and `key_declaration` from the intent (flyingrobots/echo#1258). Neither reuses `semanticBound` or `semantic_bound`, so C015 P11 stands.
+7. **Not ruled here.** The `affine` form (flyingrobots/echo#1256), and how the certificate records a loop's round bound. That record's byte layout is fixed by C020's shared crate.
 
 ### Coverage on failed observations
 

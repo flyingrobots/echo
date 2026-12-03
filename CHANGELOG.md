@@ -7,6 +7,12 @@
 
 ### Added
 
+- Ruling C022 fixes the effect bound and the `effect_profile` layout (C018's
+  open items): the compiler's static bound, recomputed and checked at
+  installation on the typing-certificate path (C020); a tagged `bound` form
+  that leaves room for input-length admission (flyingrobots/echo#1256); the
+  key declaration carried beside it. Documentation only
+  (flyingrobots/echo#1257).
 - The Action batch's selection pass keeps one ingress-ordered reservation
   set (ruling C021 rules 1 to 3): accepted fixed operations hold their actual
   footprint, and an effect holding, once one exists, is compared by C019 key

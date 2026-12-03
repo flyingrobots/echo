@@ -848,6 +848,17 @@ Text that C021 replaces in the design, as at `e4a79c76`:
 
     > 6\. How D3 key deferral meets `FixedOperation`'s actual-footprint conflict in a batch that mixes kinds: open.
 
+## Effect bound and `effect_profile` layout (ruling C022)
+
+The subsection [Effect bound and the `effect_profile` layout](one-admission-path.md#effect-bound-and-the-effect_profile-layout-ruling-c022) of the design is ruling C022 of 2026-12-03, for flyingrobots/echo#1257. Claude ruled it as coordinator under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It settles what C018 left open (rule 1's calculation, rule 5's layout), and changes no adopted decision or earlier ruling.
+
+- **B1:** `U` is the compiler's static bound under the tariff: reads at `M`, loops and folds at their certified round bounds, branches at their most expensive arm. The runtime charges exactly `C_specified` under the cost standard of 2026-11-29.
+- **B2:** installation recomputes `U` in the certificate check's single pass (C020 T5, T6) and refuses a mismatch (`effect-program.bound-mismatch`) or a bound over the ceilings.
+- **B3:** `effect_profile = {profile, tariff, bound: {form: "constant", units}, keys}` sits in the program envelope beside `typing_certificate`, with the declaration bytes in `key_declaration`. Unknown fields or forms are refused.
+- **B4:** admission requires `B` and `U <= B`. A later `form` (flyingrobots/echo#1256, input-length affine) adds a tag without changing any field.
+- **Rejected:** trusting the carried bound unchecked (Echo checks bytes, never a compiler identity, C020 T2); a separate bound calculator in Echo (two implementations of one judgment); a reference-only `keys` field with out-of-band declarations (the reference might not resolve before evaluation, C018 rule 1); a bare integer bound (adding #1256's affine form would then break the format).
+- **Not ruled:** the affine form; how the certificate records a loop's round bound.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

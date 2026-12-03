@@ -21,14 +21,20 @@
   `warp-core` installs the package at U and refuses U - 1, and the standalone
   evaluator runs both reads. The `pair` program is now inside the domain, so
   its target IR is the compiler's output with the bound; `same-atom` is the
-  compiler-produced program outside it. The oracle (`ambyte-oracle` at the merged
-  `fecb1e6f`) runs the two-read program in `w9_typed_read_conformance` (`two_*`
-  parts) and reproduces the specified charges for the six cases (24, 16, 18,
-  18, 13, 2,097,168); the verifier recomputes and reports U and refuses U - 1,
-  installation records U, and `tick_once` refuses B = U - 1. The other `tick_once` parts stop at two recorded
-  frontiers: the runtime derives no operational requirement `R` for a
-  two-read shape (`NoProvedBound`), and `MAX_APPLICATION_INPUT_BYTES` (64 KiB)
-  refuses the 2 MiB of expectations the charge-U case needs.
+  compiler-produced program outside it. The two-read lawpack declares the ceilings its program needs
+  (flyingrobots/amblicit#415, `34d56fcb`: 2,097,152 read bytes and 18,884,412
+  allocation bytes, from the operational requirement `R` that
+  `warp-core`'s `StraightLineReadShape` derives by the evaluator's charging
+  rule and reproduces for one read as Table 31g), so Echo admits the package.
+  `w9_typed_read_conformance` (`two_*` parts) runs five cases through
+  `tick_once` with observation, digest and charge equal to the oracle's (24,
+  16, 18, 18, 13), the verifier reports U and refuses U - 1, installation
+  records U, and `tick_once` refuses B = U - 1. Stated limit: the charge-U
+  run (both atoms of M bytes, 2,097,168) is not run through `tick_once`,
+  because its guards compare 1 MiB expectations and application input is
+  capped at 64 KiB; the single-read W9 does not run its U case either. U is
+  shown by the verifier, installation and admission, and the oracle's static
+  bound.
 
 - Both provider components are re-promoted from the byte-equal G4 candidates of
   det-gates run 47017680886 at `70e99bac`, which links the widened shared bound: lowerer

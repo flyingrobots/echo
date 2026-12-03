@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! W9 beyond one read: the compiler's two-read program (flyingrobots/amblicit#411,
-//! merged as `fecb1e6f`) through the reference oracle and through Echo's
+//! merged; lawpack ceilings from #415, `34d56fcb`) through the reference oracle and through Echo's
 //! production `tick_once`.
 //!
 //! The package is Echo's lowerer's output for the compiler's two-read
-//! lowering request (`fixtures/lowering/bounded-two-reads/` at `fecb1e6f`,
+//! lowering request (`fixtures/lowering/bounded-two-reads/` at `34d56fcb`,
 //! `cargo xtask lowering-capture-goldens --check`); the lowerer crate's test
 //! `the_retained_two_read_package_is_the_lowerers_output` ties the bytes to
 //! it. The program reads two distinct atoms, compares each with a plan
@@ -23,7 +23,7 @@ const TWO_PACKAGE_HEX: &str = include_str!(
 );
 /// The package's Core coordinate and `operation_coordinate`.
 /// SHA-256 of the 14,132 package bytes.
-const TWO_PACKAGE_SHA256: &str = "4f1d6d3521b2b9e6baba12e82596a5b7df603eb17fdf56cb379f0de0191c9a66";
+const TWO_PACKAGE_SHA256: &str = "5410fed35c2c47c68151001db17ec8d1357edf5c8d2f63be0533dcf345882469";
 const TWO_MODULE: &str = "jedit.text.replace_two_ranges@1";
 const TWO_COORDINATE: &str = "jedit.text.replace_two_ranges@1.replaceRange";
 /// `U = 2 * (5 + 1,048,576) + 2 * (2 + 1)`.

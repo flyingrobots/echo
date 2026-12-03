@@ -194,44 +194,7 @@ struct Frontier {
 
 /// THE PROGRESS REPORT: every part that does not yet finish, where it stops,
 /// and what unblocks it. Removing an entry is how a part is advanced.
-const FRONTIERS: &[Frontier] = &[
-    Frontier {
-        part: "two_both_succeed",
-        at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
-        task: "R of the two-read shape is 18,884,412 allocation bytes and 2,097,152 read bytes; the package declares max_allocated_bytes 16,777,216 and maxReadBytes 1,048,576 (copied from the one-read lawpack), so the compiler must re-emit the two-read program with larger ceilings (amblicit#359)",
-    },
-    Frontier {
-        part: "two_both_empty",
-        at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
-        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
-    },
-    Frontier {
-        part: "two_second_missing",
-        at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
-        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
-    },
-    Frontier {
-        part: "two_second_wrong_type",
-        at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
-        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
-    },
-    Frontier {
-        part: "two_first_guard_fails",
-        at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
-        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
-    },
-    Frontier {
-        part: "two_admits_at_b_equal_u",
-        at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
-        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
-    },
-];
+const FRONTIERS: &[Frontier] = &[];
 
 /// Every part, by name.
 /// A part: its name and its function.
@@ -254,9 +217,13 @@ const PARTS: &[NamedPart] = &[
     ("commit_and_reopen", commit_and_reopen),
 ];
 
-/// The two-read parts (flyingrobots/amblicit#411). They are not in [`PARTS`]
-/// because the runtime stops them at recorded frontiers, so the aggregate
-/// `w9_two_read_conformance` is ignored until `FRONTIERS` is empty of them.
+/// The two-read parts (flyingrobots/amblicit#411, ceilings from #415), in
+/// their own aggregate `w9_two_read_conformance`. The charge-`U` case (both
+/// atoms of `M` bytes, charge 2,097,168) is not run through `tick_once`:
+/// its guards compare 1 MiB expectations and application input is capped at
+/// 64 KiB, and the single-read W9 does not run its `U` case either; `U` is
+/// shown by the verifier, by installation, by admission at `B = U` and
+/// refusal at `B = U - 1`, and by the oracle's static bound.
 const TWO_PARTS: &[NamedPart] = &[
     ("two_both_succeed", two_reads::two_both_succeed),
     ("two_both_empty", two_reads::two_both_empty),
@@ -2264,7 +2231,6 @@ mod part {
 
 /// W9, two reads: passes only when every two-read part finishes for real.
 #[test]
-#[ignore = "the two-read package declares ceilings below its R: see FRONTIERS"]
 fn w9_two_read_conformance() {
     let stopped: Vec<String> = TWO_PARTS
         .iter()

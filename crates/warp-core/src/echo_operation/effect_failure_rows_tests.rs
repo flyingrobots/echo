@@ -13,6 +13,27 @@
 //! rules 1 to 4 (selection and key interference) and R15 of #1258 (an M2
 //! deferral retains nothing). Every refusing row also checks that the
 //! refused member published nothing: its targets keep their parent atoms.
+//!
+//! Which ruling each row follows (made without counsel; codex re-review
+//! queued):
+//! - "Language failure with staged effects (R8)" in #1251 is C002 R8 as
+//!   C017 carries it into #1026 (decisions, "R8: every `FootprintMismatch`
+//!   exit of the deriver is an invariant violation"), not the later R8 of
+//!   #1258 (`PackageChanged`). Its abort is witnessed by the C021 rule 8
+//!   witness in the parent module and, through a real Tick, by
+//!   `a_faulted_effect_is_violated_and_nothing_commits`. The language
+//!   failure row here is the other half: a program that fails after staging
+//!   writes reaches settlement as `EffectTickResultV1::Refused`, which by
+//!   type carries no patch, so its staged writes cannot be published.
+//! - A derived footprint outside the declared keys is C019 rule 4's
+//!   terminal `RefusedOutsideKeys`, not a C002 R8 violation: R8 governs the
+//!   deriver's own `FootprintMismatch` (derived operations against their
+//!   write set), while coverage compares a correct derivation with the
+//!   invocation's declaration, which C019 rule 4 decides separately.
+//! - The arrival-order fuzz here covers settlement's input order. The
+//!   Tick's effect pass is covered through a real Tick by
+//!   `effect_batch_decisions_are_independent_of_submission_order`
+//!   (`trusted_runtime_host/effect_tick_tests.rs`).
 
 use super::*;
 
@@ -89,6 +110,32 @@ fn derived_over(targets: &[NodeKey], label: u8) -> EffectTickResultV1 {
         output: vec![0xa0 + label],
         units: 40 + u64::from(label),
     }
+}
+
+/// The selection pass's decision for `label` over `batch` in ingress order
+/// (ruling C021 rules 1 to 4), so a row's `Deferred` input is the pass's
+/// decision, not an assumption.
+fn plan_defers(batch: &[SchedulerEchoOperationCandidateV1], label: u8) -> bool {
+    let mut ordered = batch.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|candidate| candidate.ingress_id);
+    let inputs = ordered
+        .iter()
+        .map(|candidate| settlement::selection_input_v1(&candidate.preparation))
+        .collect::<Vec<_>>();
+    let plan = settlement::plan_v1(
+        &inputs,
+        ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1,
+        ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1,
+        LIMIT,
+    );
+    let position = ordered
+        .iter()
+        .position(|candidate| candidate.submission_id == [label; 32])
+        .expect("the member is in the batch");
+    matches!(
+        plan.decisions[position],
+        settlement::SelectionDecisionV1::EffectDeferred(_)
+    )
 }
 
 fn committed(
@@ -225,6 +272,13 @@ fn row_m1_an_oversized_patch_is_terminal_budget_exceeded() {
         peer(&state, nodes.fixed_only),
     ];
     let material = committed(&mut state, batch);
+    assert!(
+        matches!(
+            outcome_of(&material, F2),
+            Some(EchoOperationActionOutcomeV1::Committed(_))
+        ),
+        "M1 is terminal for the effect alone: its peer commits"
+    );
     assert_eq!(
         effect_arm(&material, E1),
         &EchoOperationEffectArmV1::BudgetExceeded {
@@ -350,6 +404,7 @@ fn row_a_duplicate_effect_is_deferred_by_the_first() {
         effect_over(E1, &state, &[nodes.shared], derived(nodes.shared, E1)),
         effect_over(E2, &state, &[nodes.shared], EffectTickResultV1::Deferred),
     ];
+    assert!(plan_defers(&batch, E2), "the selection pass defers E2");
     let material = committed(&mut state, batch);
     assert!(matches!(
         effect_arm(&material, E1),
@@ -371,6 +426,7 @@ fn row_an_effect_conflicting_with_an_earlier_fixed_operation_is_deferred() {
         fixed(F1, &state, nodes.shared),
         effect_over(E2, &state, &[nodes.shared], EffectTickResultV1::Deferred),
     ];
+    assert!(plan_defers(&batch, E2), "the selection pass defers E2");
     let material = committed(&mut state, batch);
     assert_eq!(material.pending, vec![[E2; 32]]);
     assert!(matches!(

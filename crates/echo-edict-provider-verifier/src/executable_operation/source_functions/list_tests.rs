@@ -251,7 +251,7 @@ fn bounded_lists_bound_helper_free_discovery() {
 fn infer_expression(value: &Value, work: usize) -> super::Check<()> {
     let core = map([("types", map([]))]);
     let mut types = super::Types::new(&core);
-    types.proof_work(65_536 - work)?;
+    types.proof_work(super::types::PROOF_WORK - work)?;
     let definitions = super::BTreeMap::new();
     let summaries = super::BTreeMap::new();
     let mut checker = super::Checker {

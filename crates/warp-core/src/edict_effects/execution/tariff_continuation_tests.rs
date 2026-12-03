@@ -69,9 +69,7 @@ fn constant_bool() -> Expr {
 /// The tariff charge the continuation adds after `failed` failed.
 fn continuation_charge(rest: &[Instruction], locals: BTreeMap<&str, Value>) -> u64 {
     let helpers = BTreeMap::new();
-    let atoms = Atoms {
-        bytes: vec![0; 8],
-    };
+    let atoms = Atoms { bytes: vec![0; 8] };
     let mut continuation = Continuation::new(&helpers, locals, "failed", meter(), &atoms);
     continuation.block(rest);
     continuation.meter().tariff_charge().unwrap()
@@ -81,7 +79,10 @@ fn continuation_charge(rest: &[Instruction], locals: BTreeMap<&str, Value>) -> u
 fn an_independent_read_is_charged_what_it_delivers() {
     // Oracle (tariff3.rs): an independent u64 read 5 + 8. The address is a
     // text constant here, 5 + 5 ("node1").
-    assert_eq!(continuation_charge(&[read("x", address("node1"))], BTreeMap::new()), 10 + 13);
+    assert_eq!(
+        continuation_charge(&[read("x", address("node1"))], BTreeMap::new()),
+        10 + 13
+    );
 }
 
 #[test]
@@ -151,5 +152,8 @@ fn an_independent_loop_charges_each_round_and_its_body() {
     let items = Value::Array(vec![Value::Bool(true); 3]);
     // Oracle (tariff3.rs): 3 * (5 + 6): a round event and a Bool constant
     // per round; the local iterable is no event.
-    assert_eq!(continuation_charge(&rest, BTreeMap::from([("items", items)])), 33);
+    assert_eq!(
+        continuation_charge(&rest, BTreeMap::from([("items", items)])),
+        33
+    );
 }

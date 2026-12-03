@@ -11,10 +11,10 @@ mod tariff_continuation_tests;
 
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
-    tariff_size::typed_size,
     functions::{self, CostSchedule},
     model::{Expr, Helper, Predicate, RuntimeType, MAX_PROGRAM_NODES},
     syntax::Parser,
+    tariff_size::typed_size,
     values::{array, bytes, field, map, number, text, text_field},
     EvaluationError as Error, EvaluationLimits,
 };

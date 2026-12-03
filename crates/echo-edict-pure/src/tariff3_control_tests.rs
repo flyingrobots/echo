@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{
     evaluate::{expression, predicate, Meter},
-    model::{StaticType, Comparison, Expr, MatchArm, Predicate, RuntimeType},
+    model::{Comparison, Expr, MatchArm, Predicate, RuntimeType, StaticType},
     EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;

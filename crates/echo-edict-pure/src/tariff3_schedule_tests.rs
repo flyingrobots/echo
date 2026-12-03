@@ -7,7 +7,7 @@
 use super::{
     evaluate::{run_with_meter, Meter},
     functions::CostSchedule,
-    model::{StaticType, Binding, Comparison, Expr, MatchArm, Predicate, Program, RuntimeType},
+    model::{Binding, Comparison, Expr, MatchArm, Predicate, Program, RuntimeType, StaticType},
     EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -27,10 +27,7 @@ fn input_type() -> RuntimeType {
     RuntimeType::Record(vec![
         ("a".into(), RuntimeType::Unsigned(u64::from(u8::MAX))),
         ("b".into(), RuntimeType::Unsigned(u64::MAX)),
-        (
-            "c".into(),
-            RuntimeType::Bytes { min: 0, max: 16 },
-        ),
+        ("c".into(), RuntimeType::Bytes { min: 0, max: 16 }),
     ])
 }
 
@@ -128,7 +125,8 @@ fn charge(schedule: CostSchedule, a: i128) -> u64 {
     ]);
     let mut meter = Meter::new(limits());
     run_with_meter(&program(schedule), input, &mut meter).unwrap();
-    meter.tariff_charge().expect("both schedules meter tariff/3")
+    // Both schedules meter tariff/3.
+    meter.tariff_charge().unwrap()
 }
 
 #[test]

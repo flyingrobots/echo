@@ -31,9 +31,12 @@ pub fn untyped(value: &Shared<'_>) -> u64 {
 pub fn typed(value: &Shared<'_>, ty: &RuntimeType) -> u64 {
     match (ty.representation(), value) {
         (RuntimeType::Unsigned(max), Shared::Integer(_)) => unsigned_width(*max),
-        (RuntimeType::List { item: Some(item), .. }, Shared::List(items)) => {
-            sum(items.iter().map(|value| typed(value, item)))
-        }
+        (
+            RuntimeType::List {
+                item: Some(item), ..
+            },
+            Shared::List(items),
+        ) => sum(items.iter().map(|value| typed(value, item))),
         (RuntimeType::Option(item), Shared::Present(value)) => typed(value, item),
         (RuntimeType::Record(fields), Shared::Record(values)) => {
             sum(values.iter().map(|(key, value)| {
@@ -44,7 +47,10 @@ pub fn typed(value: &Shared<'_>, ty: &RuntimeType) -> u64 {
             }))
         }
         (RuntimeType::Variant { cases, .. }, Shared::Variant(tagged)) => {
-            match (&tagged.payload, cases.get(tagged.case).and_then(Option::as_ref)) {
+            match (
+                &tagged.payload,
+                cases.get(tagged.case).and_then(Option::as_ref),
+            ) {
                 (Some(payload), Some(ty)) => typed(payload, ty),
                 (Some(payload), None) => untyped(payload),
                 (None, _) => 0,

@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{
     evaluate::{expression, predicate, Meter},
-    model::{StaticType, Comparison, Expr, Predicate, RuntimeType},
+    model::{Comparison, Expr, Predicate, RuntimeType, StaticType},
     EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -61,13 +61,19 @@ fn predicate_charge(condition: &Predicate, locals: &BTreeMap<&str, Value>) -> u6
 #[test]
 fn u8_comparison_charges_one_byte_per_integer() {
     // Oracle (tariff3.rs, i8 compare): consts (5+1) + (5+1), compare 5+1+1+1.
-    assert_eq!(predicate_charge(&compare(int(1, 1), int(2, 1)), &BTreeMap::new()), 20);
+    assert_eq!(
+        predicate_charge(&compare(int(1, 1), int(2, 1)), &BTreeMap::new()),
+        20
+    );
 }
 
 #[test]
 fn u64_comparison_charges_eight_bytes_per_integer() {
     // Oracle (tariff3.rs, u64 compare): consts (5+8) + (5+8), compare 5+8+8+1.
-    assert_eq!(predicate_charge(&compare(int(1, 8), int(2, 8)), &BTreeMap::new()), 48);
+    assert_eq!(
+        predicate_charge(&compare(int(1, 8), int(2, 8)), &BTreeMap::new()),
+        48
+    );
 }
 
 #[test]
@@ -111,7 +117,10 @@ fn a_field_is_sized_by_its_field_type_through_a_nominal_record() {
             ("b".into(), RuntimeType::Unsigned(u64::MAX)),
         ])),
     );
-    let field = Expr::Field(Box::new(Expr::Local("r".into(), StaticType::of(record))), "a".into());
+    let field = Expr::Field(
+        Box::new(Expr::Local("r".into(), StaticType::of(record))),
+        "a".into(),
+    );
     let locals = BTreeMap::from([(
         "r",
         Value::Map(vec![
@@ -139,4 +148,3 @@ fn a_record_is_the_sum_of_its_typed_operands() {
     // 1 + 2 bytes: 5 + 3.
     assert_eq!(expression_charge(&record, &locals), 14);
 }
-

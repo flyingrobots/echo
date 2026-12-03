@@ -792,7 +792,11 @@ fn a_host_allocation_failure_leaves_the_effect_undecided() {
 
 /// The tariff/3 charge the frame reports for the link, evaluated as
 /// [`oracle`] does.
-fn oracle_tariff(host: &TrustedRuntimeHost, head: WriterHeadKey, installed: &InstalledEchoOperation) -> u64 {
+fn oracle_tariff(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+) -> u64 {
     let program = installed
         .program()
         .as_effect_program()
@@ -834,4 +838,25 @@ fn a_committed_effect_records_its_tariff_charge() {
     let result = effect_outcome(&host, &submission);
     assert_eq!(result.charge().tariff(), "ambyte-tariff/3");
     assert_eq!(result.charge().units(), tariff);
+}
+
+/// A tariff/3 charge that overflowed `u64` is above every ceiling: the
+/// effect is refused as over budget, and its units are the saturated
+/// reading, never a smaller made-up charge (echo#1263).
+#[test]
+fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
+    let crate::echo_operation::effect_tick::EffectTickResultV1::Refused { arm, units, .. } =
+        crate::echo_operation::effect_tick::overflowed_tariff_refusal()
+    else {
+        panic!("an overflow is refused");
+    };
+    assert_eq!(units, u64::MAX);
+    let EchoOperationEffectArmV1::EvaluationRefused(refusal) = arm else {
+        panic!("an evaluation refusal: {arm:?}");
+    };
+    assert!(
+        refusal.detail.contains("BudgetExceeded"),
+        "{}",
+        refusal.detail
+    );
 }

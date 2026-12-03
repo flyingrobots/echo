@@ -33,8 +33,28 @@
   basis and the input constraints are admission checks and are not charged. For
   `link`, the charges equal the Ambyte oracle's: 2,247 with one edge, 2,418
   with no edges and 1,621 with a missing source. The step meter still enforces
-  the frame's ceilings. The shared-read schedule does not meter tariff/3 yet
-  and reports `None`.
+  the frame's ceilings.
+  - An integer is its type's width (Table 1): a local is sized by the static
+    type its Target IR `ref` carries (`Expr::Local` keeps it as a
+    `StaticType`, which never affects structural equality), a field by its
+    record field's type, an integer literal by its width, integer arithmetic
+    by its width. A constructed record, list, variant or option is the sum
+    of its operands. Untyped values still count an integer as 8.
+  - A `match` selection costs `5 +` its active payload's size (a variant's
+    labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
+    `5 + k + 1` for the `k` items evaluated before the short-circuit.
+  - A statement branch charges its selection (6) and a loop 5 per entered
+    round. After a failed read, independent later atom reads are performed
+    through a read that records no access or footprint and are charged what
+    they deliver (5 if they fail, making their dependents inactive);
+    independent branches and loops are charged as they run. A graph read
+    after a failed read still ends that walk.
+  - The shared-read schedule meters tariff/3 with the same events and gives
+    the copying schedule's charge.
+  - An effect receipt's `{tariff, units}` is final: `units` is the frame's
+    tariff/3 charge, `tariff` the admitted `ambyte-tariff/3`. A charge that
+    overflows `u64` refuses the effect as over budget with units `u64::MAX`.
+    Receipts and golden digests that include `units` change.
 
 - An effect Action whose claimed basis is not the frozen parent is refused
   `RefusedStale` before selection; a refused effect's reservation is a valid

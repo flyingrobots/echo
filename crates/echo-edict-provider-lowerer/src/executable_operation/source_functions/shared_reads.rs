@@ -136,6 +136,11 @@ const BYTE_OPERATIONS: [&str; 6] = [
     "core.bytes.concat",
 ];
 
+/// The byte operations that do not scan their byte operand and charge it one
+/// cell: `len` reads a stored length, `at` one octet (amblicit#423), and
+/// `slice` copies only its result, charged in full (amblicit#430).
+const READS_IN_PLACE: [&str; 3] = ["core.bytes.length", "core.bytes.at", "core.bytes.slice"];
+
 /// The prelude calls Echo admits under the shared-read schedule that build a
 /// new value (amblicit#340): integer, `Option` and byte operations.
 fn builds_value(callee: &str) -> bool {
@@ -692,9 +697,16 @@ impl<'a> Judgment<'a> {
     /// A prelude call's copying charge: one step per operand cell plus the
     /// bytes of its operands and result (Amblicit's `call`).
     fn copying_call(&self, value: &Value) -> Check<Cost> {
+        let callee = string(get(value, "callee")?)?;
         let mut cost = self.size(value)?.bytes;
-        for argument in list(get(value, "args")?)? {
-            let size = self.size(argument)?;
+        for (position, argument) in list(get(value, "args")?)?.iter().enumerate() {
+            // `len` and `at` read a stored length or one octet, so their byte
+            // operand is one cell, not its bytes (amblicit#423).
+            let size = if position == 0 && READS_IN_PLACE.contains(&callee) {
+                CELL
+            } else {
+                self.size(argument)?
+            };
             cost = cost
                 .checked_add(size.cells)
                 .and_then(|cost| cost.checked_add(size.bytes))
@@ -794,8 +806,9 @@ impl<'a> Judgment<'a> {
             "compare" => {
                 let left = get(value, "left")?;
                 let right = get(value, "right")?;
-                // Both operands are scanned in full.
-                let scan = self.size(left)?.bytes.max(self.size(right)?.bytes);
+                // At most the shorter operand is scanned: unequal lengths
+                // differ without a scan (amblicit#430).
+                let scan = self.size(left)?.bytes.min(self.size(right)?.bytes);
                 self.shared_expression(left)?
                     .plus(self.shared_expression(right)?)?
                     .plus(steps(scan))?

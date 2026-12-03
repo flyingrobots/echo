@@ -1,0 +1,9 @@
+package cost.adversarial@1;
+type In = { atom: Bytes<max=4352>, index: U64 };
+type Out = { size: U64, octet: U8 };
+intent run(input: In) returns Out profile p.read basis none budget <= p.b
+  where input.index < len(input.atom)
+{
+  let octet: U8 = at(input.atom, input.index);
+  return { size: len(input.atom), octet };
+}

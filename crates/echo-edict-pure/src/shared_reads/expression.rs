@@ -321,11 +321,12 @@ impl<'p> Evaluator<'p, '_> {
                 )?;
                 Shared::Bool(std::str::from_utf8(&bytes).is_ok())
             }
+            // `len` and `at` read a stored length or one octet, so their byte
+            // operand is charged one cell, not its bytes (amblicit#423).
             Expr::ByteLength { min, max, value } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
-                self.meter.charge_steps(
-                    work(&[&bytes], 0, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
-                )?;
+                self.meter
+                    .charge_steps(work(&[], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?)?;
                 Shared::Integer(i128::try_from(bytes.len()).map_err(|_| Error::InvalidArtifact)?)
             }
             Expr::ByteCount {
@@ -351,9 +352,8 @@ impl<'p> Evaluator<'p, '_> {
             } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
                 let index = self.index(index, locals, depth)?;
-                self.meter.charge_steps(
-                    work(&[&bytes], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
-                )?;
+                self.meter
+                    .charge_steps(work(&[], 2, CELL.bytes).ok_or(Error::StepBudgetExceeded)?)?;
                 Shared::Integer(i128::from(*bytes.get(index).ok_or(Error::InvalidArtifact)?))
             }
             Expr::ByteSlice {
@@ -372,7 +372,9 @@ impl<'p> Evaluator<'p, '_> {
                     .and_then(|length| length.checked_add(CELL.bytes));
                 self.meter.charge_steps(
                     result
-                        .and_then(|result| work(&[&bytes], 2, result))
+                        // The operand is one cell: only the result is copied
+                        // (amblicit#430).
+                        .and_then(|result| work(&[], 3, result))
                         .ok_or(Error::StepBudgetExceeded)?,
                 )?;
                 return self.fresh_bytes(&[selected]);
@@ -745,8 +747,9 @@ impl<'p> Evaluator<'p, '_> {
         };
         let left = self.expression(left, locals, depth + 1)?;
         let right = self.expression(right, locals, depth + 1)?;
-        // A comparison scans both operands in full, whatever their content.
-        let scanned = left.full_size()?.bytes.max(right.full_size()?.bytes);
+        // A comparison scans at most its shorter operand: unequal lengths
+        // differ without a scan (amblicit#430).
+        let scanned = left.full_size()?.bytes.min(right.full_size()?.bytes);
         self.meter.charge_steps(scanned)?;
         match (op, left, right) {
             (Comparison::Equal, Shared::Bool(left), Shared::Bool(right)) => Ok(left == right),

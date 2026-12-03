@@ -7,6 +7,12 @@
 
 ### Added
 
+- The effect-body typing judgment (`instruction_relation`, with the Core and
+  Target order correspondence `control_order` it uses) now lives in
+  `echo-edict-pure` (flyingrobots/echo#1246). `warp-core` calls it through the
+  crate; behaviour, paths and reason codes are unchanged, and the lowerer
+  component's bytes are unchanged because it does not yet call it. The
+  decoding half of `Program::prepare` stays in `warp-core` (ruling R1246-1).
 - Echo's pure Core language (parsing, typing, range proofs and metered
   evaluation) is now the crate `echo-edict-pure`, which does no I/O. It used
   to be `warp-core::edict_pure` (flyingrobots/echo#1245). `warp-core`

@@ -22,6 +22,8 @@ mod byte_step_meter_tests;
 #[cfg(test)]
 mod checked_integer_tests;
 #[doc(hidden)]
+pub mod control_order;
+#[doc(hidden)]
 pub mod decode;
 #[doc(hidden)]
 pub mod evaluate;
@@ -37,6 +39,8 @@ pub mod functions;
 pub mod identity;
 #[cfg(test)]
 mod identity_tests;
+#[doc(hidden)]
+pub mod instruction_relation;
 #[doc(hidden)]
 pub mod integer_operations;
 #[doc(hidden)]

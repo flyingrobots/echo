@@ -77,7 +77,10 @@ impl CompiledProgram {
                     }
                 }
             }
-            (super::control_order::STRUCTURED_TARGET_IR, "structuredTargetIrArtifact") => {}
+            (
+                crate::edict_pure::control_order::STRUCTURED_TARGET_IR,
+                "structuredTargetIrArtifact",
+            ) => {}
             _ => return Err(Error::UnsupportedProgram),
         }
         exact_fields(
@@ -290,7 +293,7 @@ impl CompiledProgram {
             &self.exports,
             &self.lowering,
         )?;
-        super::instruction_relation::validate(
+        crate::edict_pure::instruction_relation::validate(
             &self.module,
             intent,
             target,

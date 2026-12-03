@@ -130,7 +130,7 @@ impl Program {
         }
         // The relations already paired each Core instruction with its Target
         // instruction; the effect steps are looked up by the node's address.
-        let steps = super::control_order::instructions(intent, target)?
+        let steps = crate::edict_pure::control_order::instructions(intent, target)?
             .into_iter()
             .map(|(node, step)| (std::ptr::from_ref(node), step))
             .collect::<BTreeMap<_, _>>();

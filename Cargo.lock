@@ -1873,7 +1873,6 @@ dependencies = [
  "proptest",
  "rustc-hash 2.1.1",
  "sha2",
- "tempfile",
  "thiserror 1.0.69",
  "warp-math",
 ]

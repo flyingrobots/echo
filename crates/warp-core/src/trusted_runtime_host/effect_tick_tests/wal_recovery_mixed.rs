@@ -32,13 +32,8 @@ fn doc() -> NodeKey {
     }
 }
 
-/// An exclusive WAL directory for one test, removed with everything in it
-/// when the guard drops (`tempfile`'s own `Drop`), after every host on it.
-fn wal_dir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("echo-effect-wal-mixed-")
-        .tempdir()
-        .expect("the WAL directory is creatable")
+fn wal_dir() -> super::wal_recovery::WalDir {
+    super::wal_recovery::wal_dir("mixed")
 }
 
 /// The link fixture's state, with `DOC` holding the `document` atom `hello`.

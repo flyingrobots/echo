@@ -9,14 +9,37 @@
 use super::*;
 use crate::echo_operation::{inject_outside_keys_for_test, inject_oversized_patch_for_test};
 
-/// An exclusive filesystem WAL directory for one test, named after
-/// `label`. The guard removes it and its segments when it drops (`tempfile`'s
-/// own `Drop`), so each test keeps it alive past every host reopen.
-fn wal_dir(label: &str) -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix(&format!("echo-effect-wal-{label}-"))
-        .tempdir()
-        .expect("the WAL directory is creatable")
+/// An exclusive filesystem WAL directory for one test. `create_dir` refuses
+/// an existing path, so no run reuses another's WAL; the guard removes the
+/// directory and its segments when it drops, after every host on it.
+pub(super) struct WalDir(std::path::PathBuf);
+
+impl WalDir {
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for WalDir {
+    fn drop(&mut self) {
+        // Cleanup is best effort: a leftover directory fails no test.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A fresh [`WalDir`] named after `label`, under the system temporary
+/// directory.
+pub(super) fn wal_dir(label: &str) -> WalDir {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("echo-effect-wal-{label}-{ordinal}"));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return WalDir(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("the WAL directory is creatable: {error}"),
+        }
+    }
 }
 
 /// The writer before the kill: the profiled link package installed on a

@@ -2,7 +2,7 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! The same bounded-read interpreter can use plain or runtime-recording access.
 use super::{ReadBasis, ReadError, ReadObstruction, ReadView};
-use crate::edict_pure::{evaluate::Meter, EvaluationError};
+use crate::edict_pure::{evaluate::Meter, model::Predicate, EvaluationError};
 use crate::{EdgeRecord, NodeKey, OutgoingEdgeRange, TypeId};
 
 /// One typed outgoing-range resolution.
@@ -67,6 +67,10 @@ pub(crate) trait NodeAtomAccess {
         max_bytes: u64,
         meter: &mut Meter,
     ) -> Result<Material<'_>, Self::Error>;
+    /// A requirement fired: its predicate was evaluated, and `held` says
+    /// whether it held. An access that records semantic events overrides
+    /// this; the default records nothing.
+    fn requirement(&mut self, _predicate: &Predicate, _held: bool) {}
 }
 
 impl NodeAtomAccess for &ReadView<'_> {

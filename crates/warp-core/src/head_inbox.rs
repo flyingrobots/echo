@@ -1179,6 +1179,34 @@ impl HeadInbox {
         }
     }
 
+    /// Whether pending work exists in the `partition_kind` partition and
+    /// outside it.
+    #[cfg(feature = "trusted_runtime")]
+    fn pending_partitions(&self, partition_kind: IntentKind) -> (bool, bool) {
+        let mut has_partition = false;
+        let mut has_other = false;
+        for envelope in self.pending.values() {
+            let in_partition = matches!(
+                envelope.payload(),
+                IngressPayload::LocalIntent { intent_kind, .. }
+                    if *intent_kind == partition_kind
+            );
+            has_partition |= in_partition;
+            has_other |= !in_partition;
+            if has_partition && has_other {
+                break;
+            }
+        }
+        (has_partition, has_other)
+    }
+
+    /// Whether both partitions hold pending work, so a pass admits one and
+    /// defers the other to a later pass ([`Self::admit_partitioned`]).
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn defers_a_partition(&self, partition_kind: IntentKind) -> bool {
+        self.pending_partitions(partition_kind) == (true, true)
+    }
+
     /// Admits one deterministic execution category without mixing it with
     /// other pending categories.
     ///
@@ -1199,20 +1227,7 @@ impl HeadInbox {
         if self.pending.is_empty() {
             return Vec::new();
         }
-        let mut has_partition = false;
-        let mut has_other = false;
-        for envelope in self.pending.values() {
-            let in_partition = matches!(
-                envelope.payload(),
-                IngressPayload::LocalIntent { intent_kind, .. }
-                    if *intent_kind == partition_kind
-            );
-            has_partition |= in_partition;
-            has_other |= !in_partition;
-            if has_partition && has_other {
-                break;
-            }
-        }
+        let (has_partition, has_other) = self.pending_partitions(partition_kind);
         let selected_partition = match (has_partition, has_other) {
             (true, true) => parent_global_tick.as_u64().is_multiple_of(2),
             (true, false) => true,
@@ -1259,6 +1274,18 @@ impl HeadInbox {
                 self.pending.remove(&ingress_id)
             })
             .collect()
+    }
+
+    /// The ingress ids of the pending envelopes.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn pending_ingress_ids(&self) -> impl Iterator<Item = &Hash> {
+        self.pending.keys()
+    }
+
+    /// Removes the pending envelope `ingress_id`, if present.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn remove_pending(&mut self, ingress_id: &Hash) -> Option<IngressEnvelope> {
+        self.pending.remove(ingress_id)
     }
 
     /// Returns `true` if calling [`HeadInbox::admit`] would yield at least one envelope.

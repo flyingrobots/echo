@@ -371,7 +371,7 @@ fn recorded_reads_cannot_use_an_unbound_caller_frontier() {
         include_str!("fixtures/edict-node-read/single-executable-operation-package.hex").trim(),
     )
     .expect("compiler read package");
-    let pin = hex::decode("a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109")
+    let pin = hex::decode("8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed")
         .expect("pin")
         .try_into()
         .expect("digest");

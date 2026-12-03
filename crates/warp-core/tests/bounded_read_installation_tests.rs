@@ -19,10 +19,12 @@ use warp_core::{
     echo_operation_package_id_v1, make_node_id, make_type_id, EchoOperationAdmissionErrorKind,
     EchoOperationAdmissionPolicy, EchoOperationArtifactErrorKindV1,
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
-    EchoOperationBudgetV1, EchoOperationInvocationAdmissionErrorKind,
-    EchoOperationInvocationAdmissionPolicy, EffectPackageHost, EngineBuilder, GraphStore,
-    InstalledEchoOperation, NodeRecord, SchedulerKind, TrustedRuntimeHost, WorldlineRuntime,
+    EchoOperationBudgetV1, EffectPackageHost, EngineBuilder, GraphStore, InstalledEchoOperation,
+    NodeRecord, SchedulerKind, TrustedRuntimeHost, WorldlineRuntime,
 };
+
+#[path = "bounded_read_installation/semantic_bound.rs"]
+mod semantic_bound;
 
 const PACKAGE_HEX: &str =
     include_str!("fixtures/ambyte-node-atom-read/executable-operation-package.hex");
@@ -34,11 +36,14 @@ const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
 /// supporting host names (C006 rule 5).
 const FIXTURE_TARGET: &str = "2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04";
 
-/// C006, Table 32, row "Accepted".
+/// C006, Table 32, row "Accepted", regenerated for the eleven-field package
+/// (rulings C008 and C010, Table 65). The values are computed from the
+/// fixture bytes by SHA-256 and by the `edict.digest/v1` frame, outside the
+/// code under test.
 const ACCEPTED: Expected = Expected {
-    length: 10_473,
-    sha256: "afd931700018312d6c0d1e249871313d2c21c0ece1ae41d1f17f2be7af9e5284",
-    digest: "a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109",
+    length: 10_572,
+    sha256: "a38f1b6694a577d71ce7ff89903a8a014fd8670ab2367bc1f75b93a4d72c0e84",
+    digest: "8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed",
 };
 
 /// The ceilings the retained package declares: `budget_ceiling`
@@ -305,46 +310,47 @@ fn bounded_read_decode_vectors() {
     let fixture = fixture_bytes();
     check_row(&fixture, &ACCEPTED);
 
-    // Row "Unknown field": byte 0 `aa` becomes `ab`; `"unknown_field": 0`
-    // is inserted at offset 9650, before the `budget_ceiling` key.
-    let mut unknown = edit(fixture.clone(), 0, &[0xaa], &[0xab]);
+    // Row "Unknown field": byte 0 `ab` (eleven entries) becomes `ac`;
+    // `"unknown_field": 0` is inserted at offset 9699, before the
+    // `budget_ceiling` key.
+    let mut unknown = edit(fixture.clone(), 0, &[0xab], &[0xac]);
     let inserted = unhex("6d756e6b6e6f776e5f6669656c6400");
-    unknown.splice(9650..9650, inserted);
+    unknown.splice(9699..9699, inserted);
     check_row(
         &unknown,
         &Expected {
-            length: 10_488,
-            sha256: "6d406f033ea3221395809c4cf00ad92dfdc560ed6e5c804604e4344d55564dfb",
-            digest: "5a9769b9a0610e268306ddedd6fb7e515d7dc98b47c586aef758e58bc2191df3",
+            length: 10_587,
+            sha256: "7e9107643b933110b410fa843023487c27806394143d44294796a9786716d4c1",
+            digest: "34292a82057819ca2d5b7fc094e41ccc31a00ee3607f3df52746a548dba50592",
         },
     );
     // Rows "Wrong envelope kind", "Wrong program kind", "Wrong configuration
     // kind": the `1` of `/v1` becomes `2`.
-    let envelope = edit(fixture.clone(), 9649, b"1", b"2");
+    let envelope = edit(fixture.clone(), 9698, b"1", b"2");
     check_row(
         &envelope,
         &Expected {
-            length: 10_473,
-            sha256: "c54875e10fd47647c5c143dd7dcafb362ea9460711ad7223545fd0a0f6b4c33e",
-            digest: "79be0e90c0f188db16ddc7a5fde353bdb426f2ed811b174029db44cfd4353772",
+            length: 10_572,
+            sha256: "adecb7da028f41ed39d50f165efe2e8f6920c360ff6161b45f11b59b4c0c1c3a",
+            digest: "c6637117f470c6954d427fe3ab5fc70490697c2665fdd6ca6ccb8c637113b9a6",
         },
     );
     let program = edit(fixture.clone(), 86, b"1", b"2");
     check_row(
         &program,
         &Expected {
-            length: 10_473,
-            sha256: "26ddc79e39b430cc9bbd3fae45ca76e1e4e7bcc7b162a09708922e914d9a6146",
-            digest: "ec49813749515b071077a644013d0842dc4036c744ebeec3ad6d6f593ce77291",
+            length: 10_572,
+            sha256: "5d881f28621444dd1de4db572f96679baa95a50eb1564dc101d3ecec391316d1",
+            digest: "c7acf64ed81974500080b85633f9998916e21b844cb9592a7cb36180f516307b",
         },
     );
-    let configuration = edit(fixture, 9583, b"1", b"2");
+    let configuration = edit(fixture, 9632, b"1", b"2");
     check_row(
         &configuration,
         &Expected {
-            length: 10_473,
-            sha256: "cd970a7a95b925ba1c1f7124e0c0fc6cda3cdfdb1fc2741cc3b175d85d01a85b",
-            digest: "9779d3e092c50b3e1e25414eb99c2e5a41607247669b11567fd4f8ba5c40e1e1",
+            length: 10_572,
+            sha256: "f851b9ad91dd16b905ab3de85608035f17ed7f4e2c247bae29d12ca062cbc87e",
+            digest: "40452b78ce8915e7bc5c987e1c413c0e855d34f2a06fbd288f1503436b33c8ca",
         },
     );
 
@@ -374,7 +380,7 @@ fn bounded_read_decode_vectors() {
 fn edited_vector_under_the_fixture_pin_is_an_identity_mismatch() {
     let fixture = fixture_bytes();
     let pinned = supported(&fixture);
-    let edited = edit(fixture, 9649, b"1", b"2");
+    let edited = edit(fixture, 9698, b"1", b"2");
     let error = host()
         .admit_echo_operation_package(&pinned, edited)
         .expect_err("the pin is checked first");
@@ -388,7 +394,7 @@ fn edited_vector_under_the_fixture_pin_is_an_identity_mismatch() {
 fn pure_arm_kind_is_unsupported() {
     // `package_kind` `compiler-produced-bounded-read/v1` becomes
     // `compiler-produced-bounded-pure/v1`: same length, still canonical.
-    let vector = edit(fixture_bytes(), 9643, b"read", b"pure");
+    let vector = edit(fixture_bytes(), 9692, b"read", b"pure");
     let pinned = supported(&vector);
     assert_eq!(
         refusal(vector, &pinned),
@@ -400,8 +406,31 @@ fn pure_arm_kind_is_unsupported() {
 fn graph_reads_configuration_is_unsupported() {
     // A configuration the read decoder accepts: `graphReads` added, and the
     // footprint the decoder requires of a graph-read package.
+    // A graph-read package carries neither bound field (owner amendment A1),
+    // so both are removed and the target IR identity is re-pinned.
     let vector = edit_package(|package| {
+        let Value::Map(entries) = package else {
+            panic!("package is a map");
+        };
+        entries.retain(|(key, _)| key != &Value::Text("semantic_bound".to_owned()));
+        let mut target_identity = None;
         edit_embedded(package, "program", |program| {
+            edit_embedded(program, "target_ir_artifact", |target| {
+                let Value::Map(intents) = field_mut(target, "intents") else {
+                    panic!("intents are a map");
+                };
+                for (_, intent) in intents.iter_mut() {
+                    let Value::Map(entries) = intent else {
+                        panic!("intent is a map");
+                    };
+                    entries.retain(|(key, _)| key != &Value::Text("semanticBound".to_owned()));
+                }
+                target_identity = Some(
+                    digest_canonical_value_bytes_v1("edict.target-ir.artifact/v1", target)
+                        .unwrap()
+                        .to_vec(),
+                );
+            });
             edit_embedded(program, "target_configuration_artifact", |configuration| {
                 let Value::Map(entries) = configuration else {
                     panic!("configuration is a map");
@@ -419,6 +448,8 @@ fn graph_reads_configuration_is_unsupported() {
         *field_mut(package, "footprint_contract_identity") = Value::Bytes(
             profile_digest("echo.operation.footprint.typed-graph-read-aperture/v1").to_vec(),
         );
+        *field_mut(field_mut(package, "semantic_closure"), "target_ir_identity") =
+            Value::Bytes(target_identity.expect("the target IR was edited"));
     });
     let pinned = supported(&vector);
     let error = host()
@@ -508,48 +539,6 @@ fn installed_bounded_read_survives_retention() {
         warp_core::InstalledEchoOperation::from_retained_bytes(&retained)
             .expect("the retained installation recovers"),
         installed
-    );
-}
-
-#[test]
-fn invocation_of_the_kind_is_still_malformed() {
-    let bytes = fixture_bytes();
-    let package_id = echo_operation_package_id_v1(&bytes).as_hash();
-    let admitted = host()
-        .admit_echo_operation_package(&supported(&bytes), bytes)
-        .expect("the package is admitted");
-    let mut host = host();
-    host.install_admitted_echo_operation_package(admitted)
-        .expect("the package installs");
-    // The ten fields of C006's bounded-read invocation; the decoder refuses
-    // on `kind` before it reads the others.
-    let text = |value: &str| Value::Text(value.to_owned());
-    let invocation = encode_canonical_cbor_v1(&Value::Map(vec![
-        (text("schema"), text("echo.operation-invocation/v1")),
-        (text("kind"), text("compiler-produced-bounded-read/v1")),
-        (text("authority_grant_identity"), Value::Bytes(vec![0; 32])),
-        (text("delegated_budget"), Value::Map(vec![])),
-        (text("evaluation_basis"), Value::Map(vec![])),
-        (text("operation_coordinate"), text(COORDINATE)),
-        (text("package_id"), Value::Bytes(package_id.to_vec())),
-        (text("application_input_bytes"), Value::Bytes(vec![0xa0])),
-        (text("semantic_budget"), Value::Integer(1)),
-        (text("read_aperture"), Value::Array(vec![])),
-    ]))
-    .unwrap();
-    let error = host
-        .admit_echo_operation_invocation(
-            &EchoOperationInvocationAdmissionPolicy::new(
-                profile_digest("echo.operation.authority.explicit-read-view/v1"),
-                [0; 32],
-                EchoOperationBudgetV1::new(1, 1, 1),
-            ),
-            &invocation,
-        )
-        .expect_err("no invocation of the kind is decoded");
-    assert_eq!(
-        error.kind(),
-        EchoOperationInvocationAdmissionErrorKind::MalformedInvocation
     );
 }
 
@@ -1247,7 +1236,7 @@ fn oversized_package_of_another_kind_is_unsupported_program() {
     // C006 rule 2: any other `package_kind` is `UnsupportedProgram`,
     // whatever its size. `unknown_field` sorts after `package_kind`, so the
     // kind text keeps its offset.
-    let vector = edit(padded_to(PACKAGE_CEILING + 1), 9643, b"read", b"pure");
+    let vector = edit(padded_to(PACKAGE_CEILING + 1), 9692, b"read", b"pure");
     let pinned = supported(&vector);
     assert_eq!(
         refusal(vector, &pinned),
@@ -1260,10 +1249,10 @@ fn non_minimal_outer_map_length_is_non_canonical_as_ruled() {
     // Pins the ruled mapping of C006 Table 30, as amended during the first
     // implementation: well-formed outer bytes that are not canonical are
     // `NonCanonical`, through the mapping every package kind shares. Here the
-    // outer map header `aa` (ten entries) is written in its non-minimal
-    // two-byte form `b8 0a`.
+    // outer map header `ab` (eleven entries) is written in its non-minimal
+    // two-byte form `b8 0b`.
     let mut vector = fixture_bytes();
-    vector.splice(0..1, [0xb8, 0x0a]);
+    vector.splice(0..1, [0xb8, 0x0b]);
     let pinned = supported(&vector);
     assert_eq!(
         refusal(vector, &pinned),
@@ -1289,10 +1278,10 @@ fn outer_refusal(vector: Vec<u8>) -> (EchoOperationArtifactErrorKindV1, String) 
 
 #[test]
 fn indefinite_length_outer_map_is_malformed_as_ruled() {
-    // `aa` (definite map of ten) becomes `bf` (indefinite map), terminated by
-    // `ff`: well-formed CBOR outside the canonical profile, which the decoder
-    // reports as `UnsupportedCbor`.
-    let mut vector = edit(fixture_bytes(), 0, &[0xaa], &[0xbf]);
+    // `ab` (definite map of eleven) becomes `bf` (indefinite map), terminated
+    // by `ff`: well-formed CBOR outside the canonical profile, which the
+    // decoder reports as `UnsupportedCbor`.
+    let mut vector = edit(fixture_bytes(), 0, &[0xab], &[0xbf]);
     vector.push(0xff);
     let (kind, detail) = outer_refusal(vector);
     assert_eq!(
@@ -1316,10 +1305,10 @@ fn trailing_outer_byte_is_malformed_as_ruled() {
 
 #[test]
 fn duplicate_outer_key_is_malformed_as_ruled() {
-    // An eleventh entry repeating `"schema": "echo.operation-package/v1"`
+    // A twelfth entry repeating `"schema": "echo.operation-package/v1"`
     // (bytes 1 to 34) right after the first.
     let fixture = fixture_bytes();
-    let mut vector = edit(fixture.clone(), 0, &[0xaa], &[0xab]);
+    let mut vector = edit(fixture.clone(), 0, &[0xab], &[0xac]);
     vector.splice(35..35, fixture[1..35].iter().copied());
     let (kind, detail) = outer_refusal(vector);
     assert_eq!(

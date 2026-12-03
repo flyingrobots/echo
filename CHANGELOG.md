@@ -13,6 +13,330 @@
   that bound before their storage is requested, nested evaluation counts
   together, and a request beyond it is a host fault. The semantic tariff, the
   package minima, field order and first-failure behaviour are unchanged.
+- W9's two remaining limits are shown through the public API. A bounded-read
+  violation reports its charge: `EchoOperationViolationV1::charge` is the
+  completed charge for `ChargeExceedsBound` and 0 for every other violation
+  (specification TA-Viol), computed from the recorded violation, so the
+  persisted encoding (C016 tag 9) is unchanged; `capability_violation` asserts
+  it equals the oracle's 0. `stale_basis_refused` submits through `tick_once`
+  a stale read whose grant lacks `ReadAtoms`: it is published `RefusedStale`
+  on the submitted old basis with no observation, while the same read on the
+  current basis is `Violated(CapabilityNotGranted)`, so the published stale
+  refusal takes precedence over evaluation's first act. That the evaluator is
+  never called remains witnessed inside Echo
+  (`stale_candidate_does_not_reach_evaluation`).
+- The verifier crate's native API returns the bound it recomputed.
+  `verify_reporting_bound` is the one verification path (`verify` is it
+  without the second value) and returns, with the same result, the bound `U`
+  that an accepted bounded read inside the domain was compared on. W9's
+  `u_agreement` asserts it equals the specified `U`, so the verifier's number
+  is read from the verifier and not inferred from accept at `U` and refuse at
+  `U - 1`. The component protocol is unchanged: no diagnostic is added (the
+  public compiler treats any verifier diagnostic as a rejection). The verifier component is re-promoted
+  (872,231 bytes, SHA-256 `876399a4...`) from the byte-equal G4 candidates of
+  det-gates run 46766171764; the lowerer is unchanged.
+- W9 evidence that rested on an inference or an internal-only test now
+  asserts through the public API (#1056). A stale read that would stop at the
+  aperture if evaluated is published as `RefusedStale`, with no observation,
+  naming the submitted old basis: refusal precedence in the published
+  outcome. That the evaluator is never called remains the internal
+  `stale_candidate_does_not_reach_evaluation` (`calls == 0`). A new part, `read_outside_aperture`, submits through `tick_once`
+  a read of a node outside the grant's authorized aperture and asserts the
+  published `ReadOutsideAperture` record (invocation, stopped address, and the
+  input and aperture digests recomputed from the submitted bytes), with no
+  observation and no commit. The oracle does not model the aperture stop
+  (C007: a host obstruction, not an observation), so nothing is compared with
+  it. Test only.
+- The Ambyte witness W9 package (#1056), `tests/ambyte-w9-conformance`,
+  outside the workspace, with its CI job `ambyte-w9-conformance`
+  (`scripts/verify-ambyte-w9-conformance.sh`). It gives the retained
+  compiler-produced bounded-read package, one invocation and one stored state
+  to the Ambyte reference oracle (pinned at a merged commit of the compiler's
+  design branch, through its own package translator) and to Echo's public
+  trusted-host path (`tick_once`), and asserts the final W9 behaviour. Parts
+  that cannot finish yet stop at a recorded frontier with the exact current
+  error; the job fails if a part stops anywhere else or moves past its
+  frontier, and reports the remaining frontier count. The top-level test
+  `w9_typed_read_conformance` fails until no frontier remains. It replaces
+  the earlier in-workspace harness. Test only; no runtime change.
+- The O10 abort of a settlement unit (#1087, ruling C016 N3 and Table 67).
+  A unit that holds a bounded read and a violator makes no commit: the parent
+  and the frontier stay, and the unit is one `ActionAttemptRecorded`
+  transaction. The violator is terminal `RefusedViolation` (tag 9, the new
+  `EchoOperationActionOutcomeV1::Violated` with `EchoOperationViolationV1`),
+  every violator of the unit is refused, a host refusal or stale refusal
+  stays terminal, and an evaluated peer is recorded pending with its
+  observation or fixed evidence (tags 128 and 129, tag 0 cause 3 for an
+  aperture stop) and returns to the inbox for the next eligible Tick.
+  Violations written: a read whose grant lacks `ReadAtoms`
+  (`CapabilityNotGranted`), a completed charge above the admitted `U`
+  (`ChargeExceedsBound` with the completed charge and `U`), a charge that
+  overflows (`ChargeOverflow`), an adapter over `M` (`AdapterExceededBound`
+  with the read's site and a breach hash), an evaluator basis mismatch
+  (`BasisMismatch`, a host fault) and an input refusal after admission as a
+  program error; the input refusal is no longer an obstruction. Recovery
+  attests the violation with the validity predicates V8, V10, V13 and V14,
+  and re-derives each pending observation at the frozen parent. Fixed-only
+  units are unchanged. Recovery re-derives a dependency-scoped fixed peer
+  under the writer's own origin rule, binds a violation's grant digest to the
+  grant its invocation names, refuses an abort unit with no bounded read, and
+  a transient host allocation failure is recorded as tag 0 cause 2. The low-bound violation is witnessed by labelled
+  mutation evidence (#1085, option 3), not by the ordinary run.
+
+- The non-commit record of ruling C016 for the bounded-read kind
+  (#1065, the W9 subset). A unit that holds a bounded read and in which no
+  candidate commits makes no commit: the parent and the frontier stay, and
+  the unit is one `SchedulerTick` transaction whose only frame is the new
+  record kind `ActionAttemptRecorded` (`EATT0001`, Table 65), advancing the
+  new `ActionAttemptIndex` frontier under a host-held attempt sequence
+  (N1, N6-b). `EOACT004` replaces `EOACT003` in place (N2), so the outer Action outcome
+  record format changes; the canonical receipt bytes the committed arm
+  embeds do not. The committed arm
+  gains its Commit coordinate, the conflict arm moves its coordinate to the
+  end with a `u32` blocker count, the fixed obstruction splits into tag 2
+  (host) and tag 4 (language class) with rule 5a's cause byte, and the
+  bounded read's `RefusedStale` (5), `Failed` (6), `RefusedOutsideKeys` (7)
+  and `ReadOutsideAperture` (8) arms are written with a Commit or an Attempt
+  coordinate. A missing-slot or wrong-type read through `tick_once` now
+  publishes `EchoOperationActionOutcomeV1::BoundedRead` with `Failed`, its
+  Ambyte observation (the specification's vectors T3 and T4, charge 5) and
+  an Attempt coordinate, where it was the interim `OperationUnavailable`;
+  `echo_operation_bounded_read_observation_v1` serves that observation
+  through the same bounded observation cache and facts as a committed read.
+  A pass writes its committed and attempt units in scheduler order; reopen
+  restores the global tick over commits and attempts; recovery checks that
+  each member's acceptance precedes its attempt on the same head, that its
+  contract is its ticket's, and that no submission is terminal twice.
+  Recovery re-derives `Failed`, `RefusedOutsideKeys` and a fixed language
+  result at the frozen parent, attests the rest with its bindings and the
+  predicates of Table 70 (V1, V2's basis comparison, V4 to V7, V9, V11, V12,
+  V15, V16, V18 to V21, and the grant digest of V8), and reopens with the
+  identical outcomes. The reader also reads tags 9, 10, 128 and 129, whose
+  writers are flyingrobots/echo#1087 and #1073; recovery refuses an abort
+  record until #1087. A fixed-only unit in which nothing commits keeps its
+  empty commit (N6-b; #1205). A violation or fixed invariant cause beside a
+  bounded read still settles as its obstruction in a commit until #1087.
+- A committed bounded read's Ambyte observation is public (#1047, read by
+  #1048). `TrustedRuntimeHost::echo_operation_bounded_read_observation_v1`
+  (by submission) and `echo_operation_bounded_read_observation_by_receipt_v1`
+  return the `AmbyteObservationV1` of the run that committed: `encode()` is
+  the canonical observation bytes, `digest()` their SHA-256 and `charge()`
+  the semantic charge. Settlement takes it from the committing evaluation;
+  activation over a WAL takes it from the replay that parent-state
+  validation already runs from the read's reconstructed parent (C016 N4).
+  The host keeps the digest, charge and outcome kind of every committed
+  read whose observation is available (#1210 makes that every committed
+  read; 41 bytes each, less than the receipt it already keeps), and the full
+  bytes only in a least-recently-used cache under a byte ceiling
+  (`set_echo_operation_bounded_read_observation_cache_ceiling_v1`, default
+  16 MiB); reopening rebuilds the most recent within it. A miss returns
+  `ObservationBytesNotRetained` with the digest and charge; on-demand
+  re-derivation is #1215. The embedded receipt bytes are unchanged; the
+  outer Action outcome record is now `EOACT004` (see the non-commit record
+  entry above). The retained program's five-byte
+  success is the specification's vector T1 (charge 13) and its empty success
+  T2 (charge 8).
+- The bounded-read evaluator computes the `ambyte-tariff/2` semantic charge
+  (#1053), counted at the semantic events that fired: each read `5 + n`
+  (`n` delivered payload bytes, 0 for `missing`, `wrong_type` or
+  `too_large`), each requirement one comparison (2) and one guard (1). The
+  retained program charges 13 for a five-byte value, 8 for an empty value and
+  5 for each read failure. The Ambyte observation is built from this
+  charge; no production path builds it yet: the non-commit record (#1065)
+  brings its caller (admission, #1081, has since landed; superseded in
+  part). The prices
+  live in one file, `echo-edict-semantic-bound/src/tariff_2.rs`, which the
+  bound calculation uses and `warp-core` now depends on, so charge and bound
+  price from one table. The test-only coefficients `a = 7`, `b = 3` and the
+  `read_contribution` seam are removed; the step, read-byte and allocation
+  meters stay internal limits.
+- Bounded-read packages carry the bound `U` by domain (#1052; rulings
+  C008, C010 and C015). Echo adopts the compiler's contract pack
+  `typed-failures-bound-v1` (flyingrobots/amblicit#401, merge commit
+  `fe87531d` on `design/ambyte-language`, the compiler commit `E` that the
+  public compiler witness now pins). A valid program inside C008's domain,
+  without `graphReads`, carries `semanticBound` in its target IR intent and
+  `semantic_bound` in an eleven-field package; a program outside the domain
+  or a graph read carries neither and keeps the ten-field envelope. The
+  lowerer, the verifier, the standalone read decoder and installation each
+  run rule 4's ordered checks with the one domain predicate
+  (`echo_edict_semantic_bound::bounded_read_domain`): the lowerer and the
+  verifier recompute `U` and refuse with C008 Table 56's codes; the
+  standalone decoder classifies membership without pricing; installation
+  installs only with a verified `U`, which the installed program records,
+  and refuses with the new `UnsupportedTariff { field }`,
+  `SemanticBoundUnavailable { reason }` and `SemanticBoundMismatch { field }`
+  kinds. The superseded ten-field encoding of an in-domain program is
+  refused at all four boundaries; there is no fallback decoder. Every other
+  intent, under `echo.dpo@1` or an `echo.dpo@2` effect configuration,
+  refuses `semanticBound`. The retained `node-atom-read` fixture is the
+  10,572-byte eleven-field package, its manifest records the compiler bound
+  1,048,584 and no `U_reference`, and C006 Table 32 is regenerated. The
+  provider publication is refreshed; the lowerer and verifier components
+  link `echo-edict-semantic-bound` and are promoted from the det-gates G4
+  candidates.
+- A void bounded-read attempt (an operational limit, such as an under-delegated budget) is prepared as `EchoOperationPreparationV1::Void` instead of the interim `OperationUnavailable` refusal (#1065; ruling C014 K3 steps 4 and 6; C003 Table 22). The scheduler carries it forward unsettled and returns it to its head's inbox, so it stays pending with no outcome and no record. A head whose admitted Actions are all void makes no commit: no patch, and neither the parent nor the frontier tick advances. A void candidate beside a committing peer is neither committed ingress nor correlated with that commit. Settlement refuses a void candidate (`VoidCandidateSettled`). `Failed`, `RefusedOutsideKeys` and the aperture stop are now recorded as C016 arms (see the non-commit record entry above).
+
+- Ruling C016 decides the non-commit record (#1065): a no-commit Action unit is one `SchedulerTick` attempt transaction; `EOACT004` replaces `EOACT003` with twelve arms; activation custody; abort legality; operational refusal codes; the aperture digest; a bounded read's application basis; and C003's no-commit rule narrowed to units that contain a bounded read.
+- Echo encodes a bounded read's Ambyte observation (#1054):
+  `AmbyteObservationV1` (outcome, empty proposal, reads, charge) with
+  encoding version 1 of the typed-atom profile (`FF`, `u64(1)`, then the
+  specification's Appendix A layout) and its SHA-256 digest, written from the
+  specification and checked byte for byte against its five typed-atom vectors
+  (Appendix A.1, Table 15). The bounded-read evaluator maps a complete run to
+  it: the `Bytes` value, or one failure (`missing`, `wrong_type`,
+  `too_large`, `require`) at its plan site, and each read as `atom` or
+  `atom_absent`. The authored coordinate and Echo's runtime failure tag stay
+  host evidence outside the encoding.
+- The bounded-read evaluator checks the read capability before any step (#1082; ruling C009, "Evaluation"; C014 K3 step 4). A plan with a typed atom read needs `ReadAtoms`; when the admitted evidence lacks it, the result is the violation `CapabilityNotGranted(ReadAtoms)`, with charge 0, no reads and no proposal. Admitted evidence carries the grant's capabilities. (Superseded: "until admission of the kind carries the grant it holds none"; admission now carries the grant, see the entry for #1081 and #1135 above.) The violation's settlement, the O10 abort, is #1087.
+- Preparation dispatches an admitted bounded read (`compiler-produced-bounded-read/v1`) to its evaluator and decides the verdict by ruling C014 K3. A successful, covered read is prepared with an empty patch and the synthetic scope `NodeKey { R, NodeId(I) }`, and the one Action-batch settlement authority commits it with an unchanged state root, a new commit naming its parent, and the tick receipt bound into the commit identity. Every other verdict keeps today's `OperationUnavailable` obstruction until its record exists, and invocation admission still refuses the kind, so no public route commits a read yet (flyingrobots/echo#1047). (Superseded by #1081: public admission admits the kind and `tick_once` commits a read; and by #1065: the other verdicts are recorded as C016 arms.)
+
+- The bounded-read kind has an evaluator behind the common evaluator protocol
+  (#1046). It runs the read core the standalone evaluator runs, under the
+  kind's one meter, over the frozen parent and the invocation's accepted read
+  aperture, and reports the outcome (a value, or `missing`, `wrong_type`,
+  `too_large` or a failed guard), the empty proposal and each logical read at
+  its typed address, present or absent. A read outside the aperture stops
+  before the read; an adapter delivering more than `M` bytes is a violation;
+  an operational limit reached mid-run voids the attempt. Its semantic
+  charge arrived later with #1053.
+- Ruling C015 (#1106), under the owner's delegation after two rounds of
+  counsel, in `docs/architecture/one-admission-path.md`. Requirements for the
+  bounded-read format replacement (#1052) and the compiler's emission: a
+  bounded-read package must carry the bound `U` exactly when its program is
+  inside ruling C008's domain; a program outside it (source functions,
+  folds, lists, several reads) must carry no bound, keep the ten-field
+  envelope, and still build, lower, verify and run in the standalone
+  evaluator and the effect-frame read; installation must refuse it. The
+  lowerer, the verifier, the standalone decoder and installation must each
+  decide membership themselves for a configuration without `graphReads` (a
+  graph-read configuration takes A1's path), in one stated order (rule 4; Table 56e, 19
+  rows, three of them without a fault). A
+  read maximum outside `1..=67,108,864` is invalid, not outside the domain.
+  The compiler's emission at `75f78f51` on `design/ambyte-language` refuses
+  an outside-domain build under a bounded-read configuration without `graphReads`; the compiler
+  that Echo CI and Jim pin (`7dbcbc23`) has no emission of the bound. The
+  compiler change flyingrobots/amblicit#401 omits the bound outside the domain and publishes the contract pack `typed-failures-bound-v1`; its merge commit is what Echo pins, and #1052 adopts that pack alone, with one component promotion. The `/v3`-only catalog root and #1029 land after #1052, conditional on a stage-two pack that carries both that root and the bound arm. Amends C006, C008, C010 and C012; restates two sentences of the
+  owner's amendment A1 without changing its decision. Documentation only;
+  no code changes.
+- Public invocation admission admits `compiler-produced-bounded-read/v1`
+  on the Action route (`TrustedRuntimeHost::tick_once`) and on the direct
+  route (`admit_echo_operation_invocation`) (#1081, #1135, #1196; rulings
+  C005, C006, C009, C014, C015 and C016). The order is: step A; the grant
+  lookup, which leaves a read pending without a code when no installed
+  grant matches the policy on the Action route
+  (`echo_operation_action_awaits_bounded_read_grant_v1`) and refuses it as
+  `ExecutionUnavailable` on the direct route; C005's tariff checks and
+  `U <= B` (`UnsupportedTariff`, `TariffMismatch`,
+  `SemanticBudgetExceeded`); the operational requirement `R` of Table 31g
+  against the effective allowances, with C016 N7's reasons
+  (`NoProvedBound`, `StepsShortfall`, `AllocatedBytesShortfall`,
+  `OutputBytesShortfall`, `ReadsShortfall`, `ReadBytesShortfall`, the first
+  shortfall reported); the aperture check against the writer head's
+  worldline (`ReadApertureUnauthorized { aperture_digest }`, digest of C016
+  N8); then the shared input check of C016 N10 rule 4,
+  `bounded_read_input_admission_v1`, which admission and recovery both
+  call: installed input type, basis selection, comparison with the claimed
+  application basis (`BasisMismatch`) and the authored input predicates
+  (`ApplicationInputMismatch`). The scheduler evaluates an admitted read
+  and commits it when it succeeds and its reads are covered; a read whose
+  basis has changed first is refused stale (`BasisChanged`), and other
+  verdicts keep their obstruction until #1065 and #1087. A read waits for a
+  grant only under the policy it passed Step A under: installing a policy
+  clears every wait. The host-test seam that admitted a read as a durable
+  record is removed.
+- The bounded-read grant document `EchoBoundedReadGrantV1` of ruling C009
+  (Tables 57 to 59), with its strict decoder, canonical encoding and
+  identity, and the paired installer
+  `TrustedRuntimeHost::install_bounded_read_admission_v1`
+  (`EchoBoundedReadAdmissionPairMismatchV1`). Admitted evidence carries the
+  grant (`bounded_read_grant_bytes`, `bounded_read_grant_digest`), and
+  evaluation takes its capabilities from it. The host records each grant
+  it admits a read under in the WAL, once, as a `bounded-read-grant`
+  operation-context record, before the read's admission; recovery resolves
+  a recorded read's grant by its identity from those records and re-admits
+  the read through the same admission function, failing closed when the
+  log holds no such grant, or holds it only after the read's attempt
+  record (C016 V8). Every recovery branch re-admits a bounded read this way,
+  the stale `BasisChanged` branch and the log-only outcome check included
+  (`readmit_recorded_action_v1`). A read that awaits a grant takes no slot
+  of its head's candidate window, which counts only admitted submissions;
+  each head runs at most `ACTION_BATCH_CANDIDATE_LIMIT_V1` admission calls
+  per pass, and a read known to await a grant is skipped without one while
+  no installed grant matches the policy. Only the scheduler commits a
+  bounded read: the direct route admits it, and the direct seam's
+  preparation refuses the kind as `OperationUnavailable`. Fixed-operation formats are unchanged. The input
+  predicate step is witnessed at the shared check's own boundary with a
+  compiler-produced constrained package
+  (`ambyte-node-atom-read-constrained`); the public path cannot reach it
+  until `R` covers input constraints (#1212).
+- The operational requirement `R` of `compiler-produced-bounded-read/v1`
+  for the standalone read evaluator (#1080; ruling C006 rule 3) is derived
+  in the one-admission-path design, under "Internal limits": every charge
+  site in run order (Table 31f), the stop point of each outcome (Table
+  31h), and `R`, one component per execution ceiling (Table 31g), as a
+  function of the read's byte maximum `M` and the input's bound `E`. Every
+  successful run takes 67 steps under the kind's meter (a guard failure
+  takes 63, an input refused in validation fewer); allocation is
+  `3,588 + 4M + 4E`; output is the encoded size of an `M`-byte value; one
+  read; `M` read bytes. The retained package meets `R` (8,392,196
+  allocated bytes, 1,048,581 output bytes, 1,048,576 read bytes, with no
+  margin, at `M = E = 1,048,576`), and the standalone evaluator completes
+  it at `n = M`. `R` does not cover the effect-frame read, whose adapters
+  charge the same meter, and covers the planned admitted evaluator only
+  under the adapter and meter conditions the design lists. The tests read
+  the three tables from the design and check them against measured runs:
+  successes, an address outside the aperture, a missing node, a non-atom
+  attachment, a wrong type, an atom longer than `M`, and guard failures
+  with unequal lengths, each at its exact published limits.
+  Admission does not compare `R` yet (#1081; superseded: admission now
+  compares `R`). The derivation covers only
+  the retained program shape, decided by the new public
+  `edict_read::retained_read_shape` (which returns `M` and `E`, or nothing);
+  for any other package no requirement is proved.
+- The invocation decoder accepts the ten-field
+  `compiler-produced-bounded-read/v1` invocation (#1074; rulings C005 and
+  C006): the seven common fields plus `application_input_bytes`,
+  `semantic_budget` (`{tariff, units}`, a nonempty tariff and a `u64` count;
+  `units = 0` is well formed) and `read_aperture` (at most 65,536
+  `{node_id, warp_id}` maps in strictly ascending warp-then-node order,
+  possibly empty). Any other field set, including `node_id`, `warp_id` or
+  `replacement_bytes`, is refused, and an invocation of any other kind that
+  carries `semantic_budget` or `read_aperture` stays malformed. A decoded
+  bounded-read invocation is still not executable: every entry point refuses
+  it, in the order C006's "Refusal order of a bounded-read invocation" in
+  `docs/architecture/one-admission-path.md` states (the delegated budget is
+  checked against the installed, host-lowered budget). Decoding does not bound
+  the byte length of these fields before the outer canonical decode; #1092
+  owns that bound for every artifact kind. New public types
+  `EchoOperationSemanticBudgetV1` and `EchoOperationReadApertureV1`, and
+  accessors on `EchoOperationInvocation` for the package id, coordinate,
+  kind, semantic budget and aperture. Bytes, identities and errors of the
+  other kinds' invocations are unchanged.
+- Ruling C014 (#1102) in `docs/architecture/one-admission-path.md`: an atom
+  dependency is covered when its warp and node pair is in the candidate's
+  atom-read declarations, which for `compiler-produced-bounded-read/v1` are
+  the admitted `read_aperture`; the declarations reserve nothing under D3. It
+  amends rulings C006 and C007 where marked. Documentation only; no code
+  changes.
+- The step meter of `compiler-produced-bounded-read/v1` (#1079; rulings C006
+  and C011). Both existing entry points that run the kind, the standalone
+  read evaluator `edict_read::evaluate` and the effect-frame read, now charge
+  no step per delivered byte at node-atom or graph read delivery, and no step
+  per compared byte at bytes equality when both operand forms are shown to
+  allocate their length (`Constant`, `Local`, a field of either, byte slice,
+  byte concatenation, identity); any other operand form keeps the charge.
+  The selection is data in the read core's meter, set for the read component
+  and restored afterwards, so `compiler-produced-bounded-pure/v1` and effect
+  programs keep the shared meter, including inside an effect frame after a
+  read. UTF-8 validation, byte counting, hashing, byte copy, edge-scan,
+  read-byte, read-count and allocation charges are unchanged. These are
+  operational step counts, not charges: no charge, receipt or observation
+  changes. The retained package's step count no longer depends on its
+  payload length (67 steps at 0 and at 64 bytes, from 67 and 195), and the
+  fixture manifest's step counters are regenerated from runs, with the fitted
+  `success_fit` removed. Completion of a maximum-size read is not
+  established: the operational requirement `R` is not yet derived.
 - Owner amendments of 2026-11-30 (#1097, #1052) recorded as requirements in
   `docs/architecture/one-admission-path.md`: a bounded-read package whose
   configuration declares `graphReads` must carry neither `semanticBound` nor
@@ -51,8 +375,7 @@
   meter, which #1079 implements. That meter must charge no step per byte at
   node-atom or graph read delivery; at bytes equality the per-byte charge is
   removed only for operand forms shown to allocate the operand's length and
-  retained otherwise. Today both entry points still use the shared meter and
-  take these charges. Documentation only; no code changes.
+  retained otherwise. Documentation only; no code changes.
 - Ruling C010 (#1076): the merge order and interim pins for the
   `semantic_bound` format replacement, as the section "Format transition: merge
   order and interim pins" of
@@ -70,8 +393,8 @@
   `EchoOperationBoundedReadHostPolicyV1` on `EchoOperationAdmissionPolicy`
   names it. The installed program keeps five ceilings, each the minimum of the
   host's and the package's, with the output ceiling also capped by the result
-  projection. No invocation of the kind is decoded yet: it is refused as
-  `MalformedInvocation`, and nothing new commits. After the pin hash and the
+  projection. Installation alone decodes no invocation of the kind (#1074
+  adds that, above), and nothing new commits. After the pin hash and the
   shared outer canonical decode, which every package kind incurs, the read
   arm checks `package_kind` and then its 16 MiB package-byte ceiling before
   its additional digesting, decoding and copies. The installed delegated budget is projected from the effective
@@ -498,32 +821,32 @@
   `if start <= end then end - start else 0` and
   `if start <= end && end <= len(bytes) then slice(bytes, start, end) else b""`
   are accepted by all three.
-  - The `else` arm, disjunctions, negations and the predicate itself gain
-    nothing, and branch facts do not cross into helper frames.
-  - Branch facts use the same comparison forms as other facts; see the
-    strict and reversed forms under Fixed (#1010).
-  - Each judgment reads them only when the operation is refused without them,
-    so programs accepted before keep their cost and depth.
-  - A shared corpus fixes the verdicts all three must reach. The checked
-    lowerer and verifier components are re-promoted.
+    - The `else` arm, disjunctions, negations and the predicate itself gain
+      nothing, and branch facts do not cross into helper frames.
+    - Branch facts use the same comparison forms as other facts; see the
+      strict and reversed forms under Fixed (#1010).
+    - Each judgment reads them only when the operation is refused without them,
+      so programs accepted before keep their cost and depth.
+    - A shared corpus fixes the verdicts all three must reach. The checked
+      lowerer and verifier components are re-promoted.
 
 - `warp-core`: authored effect programs are prepared with proven-range facts,
   so a runtime `slice`, `subtract`, byte lookup or list lookup verifies when
   the facts prove its range (#934). For example, under the input constraint
   `at <= len(text)` a program may compute `isUtf8(slice(text, 0, at))` or
   `len(text) - at`.
-  - Input constraints hold for the whole body.
-  - An unsigned `let` proven below its width carries that ceiling to later
-    additions.
-  - A dominating `term <= c`, `term == c` or `c == term` bounds an addition,
-    in effect bodies and, newly, in pure helpers' conjunct prefixes.
-  - A `require` still adds no fact, matching Edict's totality rule.
-  - A node, and each addition, is first judged without these facts, as
-    before; the facts and carried ceilings are read, and their encoding
-    charged to the proof budget, only when that judgment refuses. Unread
-    constraints and unneeded conjuncts therefore cost only their own size.
-  - Differences from the provider lowerer and verifier and from Edict are
-    tracked in #960.
+    - Input constraints hold for the whole body.
+    - An unsigned `let` proven below its width carries that ceiling to later
+      additions.
+    - A dominating `term <= c`, `term == c` or `c == term` bounds an addition,
+      in effect bodies and, newly, in pure helpers' conjunct prefixes.
+    - A `require` still adds no fact, matching Edict's totality rule.
+    - A node, and each addition, is first judged without these facts, as
+      before; the facts and carried ceilings are read, and their encoding
+      charged to the proof budget, only when that judgment refuses. Unread
+      constraints and unneeded conjuncts therefore cost only their own size.
+    - Differences from the provider lowerer and verifier and from Edict are
+      tracked in #960.
 
 - The provider judgments and runtime paths support bounded list length,
   checked access, capacity-preserving append and bound-summing concatenation
@@ -619,6 +942,28 @@
 
 ### Changed
 
+- One settlement function is the only commit authority for executable-operation
+  Action batches (#1044, gate G2). The settlement module owns module-private
+  commit authorizations; `settle_action_batch_v1` alone authorizes Action
+  batches, and the scheduler and recovery call it. The hidden direct seam
+  `commit_prepared_echo_operation_v1` separately authorizes its single commit
+  until gate G6 removes it, and a unit-test adapter mints in test builds only.
+  Two distinct authorizations, `BatchCommitAuthorization` and
+  `DirectSeamCommitAuthorization`, each accepted only by its own commit, live
+  in the leaf module `settlement/authority.rs`, which, with the direct seam's
+  leaf module, a test pins whole. Receipts and
+  outcomes are unchanged.
+- Fixed operations run behind one common evaluator (#1043, gate G2 of
+  `docs/architecture/one-admission-path.md`). Preparation dispatches
+  compare-and-set and create-if-absent through the crate-private
+  `AdmittedEvaluator` trait, whose verdict (`Complete` with a tagged legacy
+  result, `Obstructed` or `Violated`) is the class ruling C007 assigns each
+  cause (P2 and P6, which C007 leaves unclassed, take `Violated` as a defensive
+  fallback). Outcomes, receipts, identities and their order are unchanged: every
+  verdict that prepares nothing settles as the same terminal obstruction.
+  New characterization tests pin the preparation identities, a mixed batch's
+  Tick receipt and per-Action receipt bytes, and recovery's reconstruction; a
+  new test composes 64 create-if-absent Actions into 128 operations in one Tick.
 - Committing a tick builds its patch differently, with identical results.
   The patch digest's small fields are staged in batches of up to 16 KiB and
   large payloads go to the hasher directly, instead of every field going to
@@ -631,14 +976,14 @@
   thread that commits it instead of on a spawned thread (#932). One worker is
   the engine default, and the per-tick cap also gives one worker to any tick
   whose work fits one unit.
-  - Native rules must not rely on a fresh thread-local environment or a
-    spawned thread's default stack per tick, and must not reach back into
-    state the caller holds borrowed across `commit` (a thread-local
-    `RefCell` borrow now panics instead of seeing a fresh copy).
-  - The panic hook now names the committing thread instead of an unnamed
-    worker.
-  - Results, their order, and panic payloads are unchanged. Two or more
-    workers still each get a scoped thread.
+    - Native rules must not rely on a fresh thread-local environment or a
+      spawned thread's default stack per tick, and must not reach back into
+      state the caller holds borrowed across `commit` (a thread-local
+      `RefCell` borrow now panics instead of seeing a fresh copy).
+    - The panic hook now names the committing thread instead of an unnamed
+      worker.
+    - Results, their order, and panic payloads are unchanged. Two or more
+      workers still each get a scoped thread.
 
 - The trusted runtime host, WAL, recovery and receipt machinery build under
   `trusted_runtime` alone (flyingrobots/echo#1026, Decision 0). This moves the
@@ -697,7 +1042,7 @@
   transaction stayed open with the failed attempt's reservations still
   held, so committing it again failed with
   `InternalCorruption("scheduler rejected rewrite but no blockers were
-  found")` whenever one of its rewrites conflicted only with them. Reusing
+found")` whenever one of its rewrites conflicted only with them. Reusing
   a transaction after a failed commit is unsupported, so it is now refused.
   A failed commit now also emits the scheduler's
   `TelemetrySink::on_summary` for its transaction, as a committed one does.

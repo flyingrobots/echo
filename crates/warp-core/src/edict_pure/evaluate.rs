@@ -28,6 +28,21 @@ pub(crate) const VALUE_CELL_BYTES: u64 = 64;
 /// is created, and a request beyond it is a host fault, not an obstruction.
 pub(crate) const MAX_SCRATCH_SLOTS: usize = MAX_PROGRAM_NODES;
 
+/// Which program kind's step meter applies to per-byte delivery and bytes
+/// equality (ruling C011 of `docs/architecture/one-admission-path.md`).
+///
+/// Every other charge is the same under both selections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ByteStepMeter {
+    /// The shared meter of `compiler-produced-bounded-pure/v1` and effect
+    /// programs: one step per delivered byte and per compared byte.
+    Shared,
+    /// The meter of `compiler-produced-bounded-read/v1`: no step per delivered
+    /// byte, and no step per compared byte when both operand forms allocate
+    /// their length ([`allocates_operand_length`]).
+    BoundedRead,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Meter {
     limits: EvaluationLimits,
@@ -39,6 +54,7 @@ pub(crate) struct Meter {
     /// Test-only: the most slots reserved at once.
     #[cfg(test)]
     scratch_peak: usize,
+    byte_steps: ByteStepMeter,
     /// Test-only record of the order of result admissions and allocations.
     #[cfg(test)]
     pub(crate) order: AdmissionOrder,
@@ -68,6 +84,7 @@ impl Meter {
             scratch_peak: 0,
             #[cfg(test)]
             order: AdmissionOrder::default(),
+            byte_steps: ByteStepMeter::Shared,
         }
     }
 
@@ -97,6 +114,42 @@ impl Meter {
         let result = run(self);
         self.limits = saved;
         result
+    }
+
+    /// The effective step and allocation ceilings, for restoration tests.
+    #[cfg(test)]
+    pub(crate) const fn ceilings(&self) -> (u64, u64) {
+        (self.limits.max_steps, self.limits.max_allocated_bytes)
+    }
+
+    /// The current per-byte step selection, for restoration tests.
+    #[cfg(test)]
+    pub(crate) const fn byte_steps(&self) -> ByteStepMeter {
+        self.byte_steps
+    }
+
+    /// Runs one read component of `compiler-produced-bounded-read/v1` under
+    /// that kind's meter, then restores the previous selection whatever the
+    /// result. Accumulated usage, limits and `atomic_charges` are untouched.
+    pub(crate) fn with_bounded_read<T, E>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let saved = self.byte_steps;
+        self.byte_steps = ByteStepMeter::BoundedRead;
+        let result = run(self);
+        self.byte_steps = saved;
+        result
+    }
+
+    /// Charges the steps of delivering `count` read bytes: one per byte under
+    /// the shared meter, none under the bounded-read meter, where read bytes
+    /// and allocation still bound the work per byte.
+    pub(crate) fn charge_delivered_bytes(&mut self, count: u64) -> Result<(), Error> {
+        match self.byte_steps {
+            ByteStepMeter::Shared => self.charge_steps(count),
+            ByteStepMeter::BoundedRead => Ok(()),
+        }
     }
 
     // The caller already charged work and storage; only atomic frame paths
@@ -638,6 +691,66 @@ fn byte_slice(
     meter.copy_bytes(selected)
 }
 
+/// Whether evaluating `expr` to a bytes value is shown to allocate that
+/// value's length before a comparison can see it (ruling C011, rule 2).
+///
+/// The enumeration covers every [`Expr`] variant; a form answers `true` only
+/// when the cited site charges the operand's length to allocation:
+///
+/// | Form | Bytes value? | Allocation of its length |
+/// | --- | --- | --- |
+/// | `Constant` | yes | `meter.copy`, then `Meter::charge` allocates `len` |
+/// | `Local` | yes | `meter.copy`, as `Constant` |
+/// | `Field` over `Local`, `Constant` or such a `Field` | yes | the base's copy charges every field recursively (`Meter::charge`); the field is moved without a copy |
+/// | `Field` over any other base | yes | not shown: retained |
+/// | `ByteSlice`, `ByteConcat` | yes | `Meter::charge_bytes` allocates `len` |
+/// | `Identity` | yes | `meter.copy_bytes`, as `ByteSlice` |
+/// | `If`, `Match`, `Call`, `Fold`, `ListAt`, `Option` unwrap and default | possibly | not shown: retained |
+/// | `List`, `ListAppend`, `ListConcat`, `Record`, `OrderedRecord`, `Variant` | no (array or map) | not applicable: retained |
+/// | `Option` some and none | no (option container: one-item array or null) | not applicable: retained |
+/// | `Option` isSome, `ListLength`, `Integer`, `UnsignedAdd`, `UnsignedSubtract`, `ByteUtf8`, `ByteAt`, `ByteLength`, `ByteCount` | no (integer or bool) | not applicable: retained |
+/// | `Fail` | no value | not applicable: retained |
+pub(crate) fn allocates_operand_length(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_)
+        | Expr::Local(_)
+        | Expr::ByteSlice { .. }
+        | Expr::ByteConcat { .. }
+        | Expr::Identity(..) => true,
+        Expr::Field(base, _) => fully_charged_base(base),
+        Expr::Variant { .. }
+        | Expr::Match(..)
+        | Expr::List(_)
+        | Expr::ListLength { .. }
+        | Expr::ListAt { .. }
+        | Expr::ListAppend { .. }
+        | Expr::ListConcat { .. }
+        | Expr::Record(_)
+        | Expr::OrderedRecord(_)
+        | Expr::If(..)
+        | Expr::Call(..)
+        | Expr::Fold { .. }
+        | Expr::ByteUtf8 { .. }
+        | Expr::ByteAt { .. }
+        | Expr::ByteLength { .. }
+        | Expr::ByteCount { .. }
+        | Expr::UnsignedSubtract { .. }
+        | Expr::UnsignedAdd { .. }
+        | Expr::Integer { .. }
+        | Expr::Fail(_)
+        | Expr::Option { .. } => false,
+    }
+}
+
+/// A base whose whole value is copied, and so charged recursively.
+fn fully_charged_base(base: &Expr) -> bool {
+    match base {
+        Expr::Constant(_) | Expr::Local(_) => true,
+        Expr::Field(inner, _) => fully_charged_base(inner),
+        _ => false,
+    }
+}
+
 pub(crate) fn predicate(
     predicate: &Predicate,
     locals: &BTreeMap<&str, Value>,
@@ -668,8 +781,9 @@ pub(crate) fn predicate(
             return Ok(true);
         }
     };
-    let left = expression(left, locals, helpers, meter, depth + 1)?;
-    let right = expression(right, locals, helpers, meter, depth + 1)?;
+    let (left_expr, right_expr) = (left, right);
+    let left = expression(left_expr, locals, helpers, meter, depth + 1)?;
+    let right = expression(right_expr, locals, helpers, meter, depth + 1)?;
     match (op, left, right) {
         (Comparison::Equal, Value::Bool(left), Value::Bool(right)) => Ok(left == right),
         (Comparison::Equal, Value::Integer(left), Value::Integer(right)) => Ok(left == right),
@@ -683,9 +797,16 @@ pub(crate) fn predicate(
         (Comparison::Equal, Value::Bytes(left), Value::Bytes(right)) => {
             // Charge the full operand aperture before comparing, including unequal
             // lengths. Cost cannot depend on a library's short-circuit behavior.
-            let count = u64::try_from(left.len().max(right.len()))
-                .map_err(|_| Error::StepBudgetExceeded)?;
-            meter.charge_steps(count)?;
+            // The bounded-read meter drops the per-byte charge only when both
+            // operand forms already allocated their length (ruling C011).
+            let allocated = meter.byte_steps == ByteStepMeter::BoundedRead
+                && allocates_operand_length(left_expr)
+                && allocates_operand_length(right_expr);
+            if !allocated {
+                let count = u64::try_from(left.len().max(right.len()))
+                    .map_err(|_| Error::StepBudgetExceeded)?;
+                meter.charge_steps(count)?;
+            }
             Ok(left == right)
         }
         _ => Err(Error::UnsupportedProgram),
@@ -894,6 +1015,7 @@ mod tests {
             scratch_live: 0,
             scratch_peak: 0,
             order: AdmissionOrder::default(),
+            byte_steps: ByteStepMeter::Shared,
         };
         assert_eq!(
             meter.copy_bytes(&[0, 128, 255])?,
@@ -911,6 +1033,7 @@ mod tests {
             scratch_live: 0,
             scratch_peak: 0,
             order: AdmissionOrder::default(),
+            byte_steps: ByteStepMeter::Shared,
         };
         assert_eq!(
             work.copy_bytes(&[0, 128, 255]),
@@ -928,6 +1051,7 @@ mod tests {
             scratch_live: 0,
             scratch_peak: 0,
             order: AdmissionOrder::default(),
+            byte_steps: ByteStepMeter::Shared,
         };
         assert_eq!(
             storage.copy_bytes(&[0, 128, 255]),
@@ -952,6 +1076,7 @@ mod tests {
             scratch_live: 0,
             scratch_peak: 0,
             order: AdmissionOrder::default(),
+            byte_steps: ByteStepMeter::Shared,
         };
         let length = Expr::ByteLength {
             min: 0,
@@ -984,6 +1109,7 @@ mod tests {
             scratch_live: 0,
             scratch_peak: 0,
             order: AdmissionOrder::default(),
+            byte_steps: ByteStepMeter::Shared,
         };
         let subtract = Expr::UnsignedSubtract {
             max: u64::MAX,
@@ -1016,6 +1142,7 @@ mod tests {
             scratch_live: 0,
             scratch_peak: 0,
             order: AdmissionOrder::default(),
+            byte_steps: ByteStepMeter::Shared,
         };
         let value = Value::Map(vec![(
             Value::Text("id".into()),

@@ -1,0 +1,792 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! Independently authored byte vectors for `EOACT004` and `EATT0001`
+//! (ruling C016 N1 and N2), decoded by the production reader.
+//!
+//! Every vector is assembled here byte by byte from the layout C016 states
+//! (Tables 65 and 66, rules 2 to 9), and the member-binding digest is
+//! computed here from N1 rule 3. None is taken from the writer: where the
+//! writer is exercised, its output is compared with these bytes. Each
+//! rejection vector violates one predicate alone.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::cast_possible_truncation,
+    reason = "test fixtures fail loudly; vector counts are small"
+)]
+
+use super::*;
+
+const SUBMISSION: [u8; 32] = [0x11; 32];
+const INGRESS: [u8; 32] = [0x22; 32];
+const POLICY: [u8; 32] = [0x33; 32];
+const INVOCATION: [u8; 32] = [0x44; 32];
+const BASIS: [u8; 32] = [0x55; 32];
+const WORLDLINE: [u8; 32] = [0x66; 32];
+const HEAD: [u8; 32] = [0x77; 32];
+const PARENT: [u8; 32] = [0x88; 32];
+const TICKET: [u8; 32] = [0x99; 32];
+
+/// The specification's vector T3 (Appendix A.1): `missing`, read
+/// `atom_absent(a′)`, charge 5.
+const T3: &str =
+    include_str!("../../tests/fixtures/ambyte-typed-atom-vectors/appendix-a1-vectors.txt");
+
+fn t3_bytes() -> Vec<u8> {
+    let line = T3
+        .lines()
+        .find(|line| line.starts_with("T3 "))
+        .expect("T3 is listed");
+    hex::decode(line.split_whitespace().nth(3).expect("four fields")).expect("hex")
+}
+
+fn u64le(value: u64) -> [u8; 8] {
+    value.to_le_bytes()
+}
+
+fn u32le(value: u32) -> [u8; 4] {
+    value.to_le_bytes()
+}
+
+fn h(byte: u8) -> [u8; 32] {
+    [byte; 32]
+}
+
+/// FE (216 bytes): package, installed operation, policy, budget × 3,
+/// admission, invocation, basis.
+fn fe() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&h(0xa1));
+    out.extend_from_slice(&h(0xa2));
+    out.extend_from_slice(&POLICY);
+    out.extend_from_slice(&u64le(4));
+    out.extend_from_slice(&u64le(70));
+    out.extend_from_slice(&u64le(37));
+    out.extend_from_slice(&h(0xa3));
+    out.extend_from_slice(&INVOCATION);
+    out.extend_from_slice(&BASIS);
+    assert_eq!(out.len(), 216);
+    out
+}
+
+/// Coordinate tag 2, Attempt.
+fn attempt_coordinate(sequence: u64, member: u64) -> Vec<u8> {
+    let mut out = vec![0x02];
+    out.extend_from_slice(&WORLDLINE);
+    out.extend_from_slice(&HEAD);
+    out.extend_from_slice(&PARENT);
+    out.extend_from_slice(&u64le(3));
+    out.extend_from_slice(&u64le(sequence));
+    out.extend_from_slice(&u64le(member));
+    out
+}
+
+/// Coordinate tag 1, Commit (152 bytes after the tag).
+fn commit_coordinate() -> Vec<u8> {
+    let mut out = vec![0x01];
+    out.extend_from_slice(&WORLDLINE);
+    out.extend_from_slice(&HEAD);
+    out.extend_from_slice(&u64le(4));
+    out.extend_from_slice(&u64le(9));
+    out.extend_from_slice(&h(0xc1));
+    out.extend_from_slice(&h(0xc2));
+    out.extend_from_slice(&u64le(1));
+    assert_eq!(out.len(), 1 + 152);
+    out
+}
+
+fn outer(tag: u8, body: &[u8], coordinate: &[u8]) -> Vec<u8> {
+    let mut out = b"EOACT004".to_vec();
+    out.extend_from_slice(&SUBMISSION);
+    out.extend_from_slice(&INGRESS);
+    out.push(tag);
+    out.extend_from_slice(body);
+    out.extend_from_slice(coordinate);
+    out
+}
+
+fn failed_body(coverage: &[([u8; 32], [u8; 32], [u8; 32])]) -> Vec<u8> {
+    let observation = t3_bytes();
+    let mut out = INVOCATION.to_vec();
+    out.extend_from_slice(&u64le(observation.len() as u64));
+    out.extend_from_slice(&observation);
+    out.extend_from_slice(&u32le(coverage.len() as u32));
+    for (warp, node, ty) in coverage {
+        out.extend_from_slice(warp);
+        out.extend_from_slice(node);
+        out.extend_from_slice(ty);
+    }
+    out
+}
+
+fn decode(bytes: &[u8]) -> Result<EchoOperationActionOutcomeV1, RecordError> {
+    decode_outcome_record(bytes).map(|(submission, ingress, outcome, member)| {
+        assert_eq!((submission, ingress, member), (SUBMISSION, INGRESS, None));
+        outcome
+    })
+}
+
+fn attempt_coordinate_value(sequence: u64, member: u32) -> EchoOperationActionCoordinateV1 {
+    EchoOperationActionCoordinateV1::Attempt(EchoOperationActionAttemptCoordinateV1 {
+        writer_head: WriterHeadKey {
+            worldline_id: crate::WorldlineId::from_bytes(WORLDLINE),
+            head_id: HeadId::from_bytes(HEAD),
+        },
+        parent_commit_id: PARENT,
+        parent_frontier_tick: WorldlineTick::from_raw(3),
+        attempt_sequence: sequence,
+        member_index: member,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Outer records
+// ---------------------------------------------------------------------------
+
+/// Tag 6 `Failed` under an Attempt coordinate, carrying vector T3 as its
+/// OBS: decoded by the production reader, and written byte for byte by the
+/// production writer.
+#[test]
+fn failed_arm_vector_round_trips() {
+    let bytes = outer(6, &failed_body(&[]), &attempt_coordinate(7, 0));
+    let outcome = decode(&bytes).expect("a valid Failed record");
+    let expected =
+        EchoOperationActionOutcomeV1::BoundedRead(Box::new(EchoOperationBoundedReadResultV1 {
+            arm: EchoOperationBoundedReadArmV1::Failed {
+                invocation_id: EchoOperationInvocationIdV1(INVOCATION),
+                observation: t3_bytes(),
+                coverage: Vec::new(),
+            },
+            coordinate: Some(attempt_coordinate_value(7, 0)),
+        }));
+    assert_eq!(outcome, expected);
+    assert_eq!(
+        encode_outcome_record(SUBMISSION, INGRESS, &expected, None).expect("writes"),
+        bytes
+    );
+}
+
+/// Tag 5 `RefusedStale` under a Commit coordinate.
+#[test]
+fn refused_stale_vector_decodes() {
+    let mut body = INVOCATION.to_vec();
+    body.extend_from_slice(&BASIS);
+    let bytes = outer(5, &body, &commit_coordinate());
+    let EchoOperationActionOutcomeV1::BoundedRead(result) = decode(&bytes).expect("valid") else {
+        panic!("a bounded-read arm");
+    };
+    assert_eq!(
+        result.arm,
+        EchoOperationBoundedReadArmV1::RefusedStale {
+            invocation_id: EchoOperationInvocationIdV1(INVOCATION),
+            evaluation_basis_id: EchoOperationEvaluationBasisIdV1(BASIS),
+        }
+    );
+    assert!(matches!(
+        result.coordinate,
+        Some(EchoOperationActionCoordinateV1::Commit(coordinate))
+            if coordinate.member_index == 1 && coordinate.commit_id == h(0xc1)
+    ));
+}
+
+/// Tag 7 `RefusedOutsideKeys` needs at least one uncovered read.
+#[test]
+fn refused_outside_keys_vector_needs_coverage() {
+    let entry = (h(0x01), h(0x09), h(0x03));
+    let bytes = outer(7, &failed_body(&[entry]), &attempt_coordinate(1, 0));
+    let EchoOperationActionOutcomeV1::BoundedRead(result) = decode(&bytes).expect("valid") else {
+        panic!("a bounded-read arm");
+    };
+    let EchoOperationBoundedReadArmV1::RefusedOutsideKeys { coverage, .. } = result.arm else {
+        panic!("tag 7");
+    };
+    assert_eq!(coverage.len(), 1);
+    assert_eq!(coverage[0].address.local_id.0, h(0x09));
+    assert_eq!(coverage[0].requested_type.0, h(0x03));
+    let empty = outer(7, &failed_body(&[]), &attempt_coordinate(1, 0));
+    assert!(decode(&empty).is_err(), "count ≥ 1");
+}
+
+/// Tag 8 `ReadOutsideAperture`.
+#[test]
+fn read_outside_aperture_vector_decodes() {
+    let mut body = INVOCATION.to_vec();
+    body.extend_from_slice(&BASIS);
+    body.extend_from_slice(&h(0xd1));
+    body.extend_from_slice(&h(0xd2));
+    body.extend_from_slice(&h(0x01));
+    body.extend_from_slice(&h(0x09));
+    let bytes = outer(8, &body, &attempt_coordinate(2, 0));
+    let EchoOperationActionOutcomeV1::BoundedRead(result) = decode(&bytes).expect("valid") else {
+        panic!("a bounded-read arm");
+    };
+    assert_eq!(
+        result.arm,
+        EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+            invocation_id: EchoOperationInvocationIdV1(INVOCATION),
+            evaluation_basis_id: EchoOperationEvaluationBasisIdV1(BASIS),
+            input_digest: h(0xd1),
+            aperture_digest: h(0xd2),
+            address: NodeKey {
+                warp_id: crate::WarpId(h(0x01)),
+                local_id: crate::NodeId(h(0x09)),
+            },
+        }
+    );
+}
+
+/// Rule 5a: a vector on each side of the tag 2 and tag 4 boundary for
+/// codes 10 and 13 under each cause, and the refusal of each illegal
+/// pairing (V1). An invariant cause in tag 2 is legal only under a Commit
+/// coordinate.
+#[test]
+fn rule_5a_boundary_vectors() {
+    let fixed = |tag: u8, cause: &[u8], coordinate: &[u8]| {
+        let mut body = cause.to_vec();
+        body.extend_from_slice(&fe());
+        decode(&outer(tag, &body, coordinate))
+    };
+    let attempt = attempt_coordinate(1, 0);
+    let commit = commit_coordinate();
+    // Language class: tag 4.
+    for cause in [
+        &[0x04][..],
+        &[0x05],
+        &[0x06],
+        &[0x07],
+        &[0x08],
+        &[0x09],
+        &[0x0b],
+        &[0x0a, 0x07],
+        &[0x0d, 0x12, 0x03],
+    ] {
+        assert!(fixed(4, cause, &attempt).is_ok(), "tag 4 {cause:02x?}");
+        assert!(fixed(2, cause, &commit).is_err(), "V1: tag 2 {cause:02x?}");
+    }
+    // Host refusals: tag 2, under either coordinate.
+    for cause in [
+        &[0x01, 0x00][..],
+        &[0x02],
+        &[0x03],
+        &[0x0a, 0x08],
+        &[0x0e],
+        &[0x0f],
+    ] {
+        assert!(fixed(2, cause, &attempt).is_ok(), "tag 2 {cause:02x?}");
+        assert!(fixed(2, cause, &commit).is_ok(), "tag 2 {cause:02x?}");
+        assert!(fixed(4, cause, &attempt).is_err(), "V1: tag 4 {cause:02x?}");
+    }
+    // Invariant causes: tag 2 under a Commit coordinate only.
+    for cause in [
+        &[0x01, 0x01][..],
+        &[0x01, 0x02],
+        &[0x0a, 0x09],
+        &[0x0a, 0x0a],
+        &[0x0a, 0x0b],
+        &[0x0c],
+        &[0x0d, 0x12, 0x01],
+        &[0x0d, 0x12, 0x08],
+    ] {
+        assert!(
+            fixed(2, cause, &commit).is_ok(),
+            "tag 2 commit {cause:02x?}"
+        );
+        assert!(
+            fixed(2, cause, &attempt).is_err(),
+            "V1: tag 2 attempt {cause:02x?}"
+        );
+        assert!(fixed(4, cause, &commit).is_err(), "V1: tag 4 {cause:02x?}");
+    }
+    // A cause no writer pairs with its code.
+    assert!(fixed(2, &[0x0a, 0x01], &commit).is_err());
+    assert!(fixed(2, &[0x01, 0x07], &commit).is_err());
+}
+
+/// The reader refuses a pending arm, an attempt-only arm and an admission
+/// refusal through the outcome reader, a trailing byte, and an unknown
+/// coordinate tag.
+#[test]
+fn outcome_reader_refusals() {
+    let fe_body = {
+        let mut body = vec![0x04];
+        body.extend_from_slice(&fe());
+        body
+    };
+    // A pending arm through the outcome reader.
+    let mut pending = INVOCATION.to_vec();
+    pending.extend_from_slice(&u64le(0));
+    pending.extend_from_slice(&u32le(0));
+    assert!(decode(&outer(128, &pending, &attempt_coordinate(1, 0))).is_err());
+    // A violation (tag 9) is attempt-only (C016 N2 rule 6, V1): an outer
+    // record with a Commit coordinate refuses it; an Attempt coordinate
+    // (the abort's) carries it.
+    let mut violation = INVOCATION.to_vec();
+    violation.extend_from_slice(&[0x05, 0x02]);
+    assert!(decode(&outer(9, &violation, &attempt_coordinate(1, 0))).is_ok());
+    assert!(decode(&outer(9, &violation, &commit_coordinate())).is_err());
+    // A trailing byte after the coordinate.
+    let mut trailing = outer(4, &fe_body, &attempt_coordinate(1, 0));
+    assert!(decode(&trailing).is_ok());
+    trailing.push(0);
+    assert!(decode(&trailing).is_err());
+    // An unknown coordinate tag.
+    let mut unknown = attempt_coordinate(1, 0);
+    unknown[0] = 0x03;
+    assert!(decode(&outer(4, &fe_body, &unknown)).is_err());
+    // A footprint conflict (tag 3) under an Attempt coordinate.
+    let mut conflict = Vec::new();
+    for seed in 0..3 {
+        conflict.extend_from_slice(&h(seed));
+    }
+    for value in [1_u64, 2, 3] {
+        conflict.extend_from_slice(&u64le(value));
+    }
+    for seed in 3..11 {
+        conflict.extend_from_slice(&h(seed));
+    }
+    conflict.extend_from_slice(&u32le(1));
+    conflict.extend_from_slice(&u32le(0));
+    assert!(decode(&outer(3, &conflict, &commit_coordinate())).is_ok());
+    assert!(
+        decode(&outer(3, &conflict, &attempt_coordinate(1, 0))).is_err(),
+        "V3: a conflict is decided only in a commit"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Tag 10
+// ---------------------------------------------------------------------------
+
+fn tag10(code_and_cause: &[u8], detail: &[u8], flag: u8) -> Vec<u8> {
+    let mut out = b"EOACT004".to_vec();
+    out.extend_from_slice(&SUBMISSION);
+    out.extend_from_slice(&INGRESS);
+    out.push(0x0a);
+    out.extend_from_slice(code_and_cause);
+    out.extend_from_slice(&u16::try_from(detail.len()).expect("fits").to_le_bytes());
+    out.extend_from_slice(detail);
+    out.extend_from_slice(&POLICY);
+    out.push(flag);
+    out.extend_from_slice(&INVOCATION);
+    out
+}
+
+/// The pinned tag 10 vector of C016 N2 rule 7, byte for byte.
+#[test]
+fn pinned_admission_refusal_vector_decodes() {
+    let bytes = tag10(&[0x06, 0x01], b"input", 0x01);
+    let after_tag = &bytes[8 + 32 + 32 + 1..][..5];
+    assert_eq!(after_tag, [0x06, 0x01, 0x05, 0x00, 0x69]);
+    let record = decode_admission_refusal_record(&bytes).expect("the pinned vector");
+    assert_eq!(
+        record,
+        AdmissionRefusalRecordV1 {
+            submission_id: SUBMISSION,
+            ingress_id: INGRESS,
+            code: 6,
+            cause: Some(1),
+            aperture_digest: None,
+            detail: "input".to_owned(),
+            admission_policy_id: POLICY,
+            identity_flag: 1,
+            identity: INVOCATION,
+        }
+    );
+    // A trailing coordinate is refused: tag 10 is coordinate-free.
+    let mut with_coordinate = bytes.clone();
+    with_coordinate.extend_from_slice(&attempt_coordinate(1, 0));
+    assert!(decode_admission_refusal_record(&with_coordinate).is_err());
+    // The outcome reader refuses tag 10.
+    assert!(decode_outcome_record(&bytes).is_err());
+}
+
+/// V15, V16 and V18.
+#[test]
+fn admission_refusal_predicates() {
+    // V15: flag 2 exactly for code 1.
+    assert!(decode_admission_refusal_record(&tag10(&[0x01], b"", 0x02)).is_ok());
+    assert!(decode_admission_refusal_record(&tag10(&[0x01], b"", 0x01)).is_err());
+    assert!(decode_admission_refusal_record(&tag10(&[0x06, 0x01], b"", 0x02)).is_err());
+    // V16: code 14's reason is 1 to 6.
+    assert!(decode_admission_refusal_record(&tag10(&[0x0e, 0x02], b"", 0x01)).is_ok());
+    assert!(decode_admission_refusal_record(&tag10(&[0x0e, 0x07], b"", 0x01)).is_err());
+    // V18: valid UTF-8 of at most 1024 bytes.
+    assert!(decode_admission_refusal_record(&tag10(&[0x02], &[b'a'; 1024], 0x01)).is_ok());
+    assert!(decode_admission_refusal_record(&tag10(&[0x02], &[b'a'; 1025], 0x01)).is_err());
+    assert!(decode_admission_refusal_record(&tag10(&[0x02], &[0xff], 0x01)).is_err());
+    // Code 15 carries the aperture digest after its code.
+    let mut aperture = vec![0x0f];
+    aperture.extend_from_slice(&h(0xe1));
+    let record = decode_admission_refusal_record(&tag10(&aperture, b"", 0x01)).expect("code 15");
+    assert_eq!(record.aperture_digest, Some(h(0xe1)));
+}
+
+/// A 1025-byte detail whose 1024th byte falls inside a multi-byte
+/// character is stored as its longest prefix that ends on a boundary.
+#[test]
+fn detail_truncates_on_a_character_boundary() {
+    let exact = "a".repeat(1024);
+    assert_eq!(truncated_detail(&exact), exact);
+    let mut split = "a".repeat(1023);
+    split.push('é'); // bytes 1024 and 1025
+    assert_eq!(split.len(), 1025);
+    assert_eq!(truncated_detail(&split), "a".repeat(1023));
+}
+
+// ---------------------------------------------------------------------------
+// Attempt records
+// ---------------------------------------------------------------------------
+
+/// One member: its binding fields, then `arm` (tag, body and, for a
+/// terminal arm, the custody fields).
+struct Member {
+    submission: [u8; 32],
+    ingress: [u8; 32],
+    arm: Vec<u8>,
+}
+
+fn terminal(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend_from_slice(body);
+    out.extend_from_slice(&TICKET);
+    out.push(0x00); // contract evidence: none
+    out
+}
+
+/// An attempt record, its digest computed here from C016 N1 rule 3.
+fn attempt(members: &[Member]) -> Vec<u8> {
+    attempt_with(members, |_| {})
+}
+
+fn attempt_with(members: &[Member], tamper: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut out = b"EATT0001".to_vec();
+    out.extend_from_slice(&WORLDLINE);
+    out.extend_from_slice(&HEAD);
+    out.extend_from_slice(&PARENT);
+    out.extend_from_slice(&u64le(3)); // parent frontier tick
+    out.extend_from_slice(&u64le(5)); // pass global tick
+    out.extend_from_slice(&u64le(7)); // attempt sequence
+    out.extend_from_slice(&u32le(members.len() as u32));
+    let mut digest = blake3::Hasher::new();
+    digest.update(b"echo:action-attempt-members:v1\0");
+    digest.update(&WORLDLINE);
+    digest.update(&HEAD);
+    digest.update(&PARENT);
+    digest.update(&u64le(3));
+    digest.update(&u64le(5));
+    digest.update(&u64le(7));
+    digest.update(&u32le(members.len() as u32));
+    for (index, member) in members.iter().enumerate() {
+        let index = u32le(index as u32);
+        let fields = [member.submission, member.ingress, h(0xa3), h(0xab), BASIS];
+        out.extend_from_slice(&index);
+        digest.update(&index);
+        for field in fields {
+            out.extend_from_slice(&field);
+            digest.update(&field);
+        }
+        out.extend_from_slice(&member.arm);
+    }
+    tamper(&mut out);
+    out.extend_from_slice(digest.finalize().as_bytes());
+    out
+}
+
+fn member(seed: u8, arm: Vec<u8>) -> Member {
+    Member {
+        submission: h(seed),
+        ingress: h(seed),
+        arm,
+    }
+}
+
+fn violation_f5(charge: u64, bound: u64) -> Vec<u8> {
+    let mut body = INVOCATION.to_vec();
+    body.extend_from_slice(&[0x05, 0x01]);
+    body.extend_from_slice(&u64le(charge));
+    body.extend_from_slice(&u64le(bound));
+    terminal(9, &body)
+}
+
+/// An attempt record with a terminal member (`Failed`) and a member with no
+/// arm (a void attempt, tag 0 cause 1), decoded by the production reader.
+#[test]
+fn attempt_record_with_a_terminal_and_a_void_member_decodes() {
+    let bytes = attempt(&[
+        member(0x01, terminal(6, &failed_body(&[]))),
+        member(0x02, vec![0x00, 0x01]),
+    ]);
+    let record = AttemptRecordV1::decode(&bytes).expect("a valid attempt record");
+    assert_eq!(record.attempt_sequence, 7);
+    assert_eq!(record.pass_global_tick, GlobalTick::from_raw(5));
+    assert_eq!(record.parent_frontier_tick, WorldlineTick::from_raw(3));
+    assert_eq!(record.members.len(), 2);
+    assert!(matches!(
+        &record.members[0].arm,
+        AttemptArmV1::Terminal {
+            arm: TerminalArmV1::BoundedRead(EchoOperationBoundedReadArmV1::Failed { .. }),
+            ticket_digest,
+            contract: None,
+        } if *ticket_digest == TICKET
+    ));
+    assert_eq!(
+        record.members[1].arm,
+        AttemptArmV1::NoArm(NO_ARM_VOID_LIMIT)
+    );
+    // The writer writes the same bytes.
+    assert_eq!(record.encode().expect("writes"), bytes);
+}
+
+/// N1 rule 7's intra-record checks: indexes run `0..n`, ingress ids
+/// strictly increase, no submission repeats, and the digest recomputes.
+#[test]
+fn attempt_record_refusals() {
+    let good = [
+        member(0x01, terminal(6, &failed_body(&[]))),
+        member(0x02, vec![0x00, 0x01]),
+    ];
+    assert!(AttemptRecordV1::decode(&attempt(&good)).is_ok());
+    // A repeated index: the second member claims index 0.
+    let repeated = attempt_with(&good, |out| {
+        let second = out.len() - (4 + 32 * 5 + 2);
+        out[second..second + 4].copy_from_slice(&u32le(0));
+    });
+    assert!(AttemptRecordV1::decode(&repeated).is_err());
+    // Ingress out of order.
+    let swapped = [
+        member(0x02, vec![0x00, 0x01]),
+        member(0x01, terminal(6, &failed_body(&[]))),
+    ];
+    assert!(AttemptRecordV1::decode(&attempt(&swapped)).is_err());
+    // A substituted ingress id leaves the digest unrecomputable.
+    let mut substituted = attempt(&good);
+    let first_ingress = 8 + 32 * 3 + 8 * 3 + 4 + 4 + 32;
+    substituted[first_ingress] ^= 1;
+    assert!(AttemptRecordV1::decode(&substituted).is_err());
+    // A repeated submission under distinct ingress ids.
+    let twice = [
+        Member {
+            submission: h(0x01),
+            ingress: h(0x01),
+            arm: vec![0x00, 0x01],
+        },
+        Member {
+            submission: h(0x01),
+            ingress: h(0x02),
+            arm: vec![0x00, 0x01],
+        },
+    ];
+    assert!(AttemptRecordV1::decode(&attempt(&twice)).is_err());
+    // An embedded arm with an inserted coordinate.
+    let mut inserted = terminal(6, &failed_body(&[]));
+    let custody = inserted.split_off(inserted.len() - 33);
+    inserted.extend_from_slice(&attempt_coordinate(7, 0));
+    inserted.extend_from_slice(&custody);
+    assert!(AttemptRecordV1::decode(&attempt(&[member(0x01, inserted)])).is_err());
+    // An empty record.
+    assert!(AttemptRecordV1::decode(&attempt(&[])).is_err());
+    // A committed arm is never a member.
+    assert!(AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x01])])).is_err());
+}
+
+/// V19 and V20: tag 0 cause 3 only in an abort record; cause 4 never.
+#[test]
+fn no_arm_cause_predicates() {
+    assert!(AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x00, 0x02])])).is_ok());
+    assert!(
+        AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x00, 0x03])])).is_err(),
+        "V19"
+    );
+    assert!(AttemptRecordV1::decode(&attempt(&[
+        member(0x01, vec![0x00, 0x03]),
+        member(0x02, violation_f5(11, 10)),
+    ]))
+    .is_ok());
+    assert!(
+        AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x00, 0x04])])).is_err(),
+        "V20"
+    );
+}
+
+/// V21, the abort legality of C016 Table 67: in an abort record the legal
+/// terminal tags are 2 (host causes only), 5 and 9; 6, 7, 8 and 4 are
+/// refused; pending arms appear only there.
+#[test]
+fn abort_legality_predicates() {
+    let violator = || member(0xf0, violation_f5(11, 10));
+    let fixed = |tag: u8, cause: &[u8]| {
+        let mut body = cause.to_vec();
+        body.extend_from_slice(&fe());
+        terminal(tag, &body)
+    };
+    let stale = {
+        let mut body = INVOCATION.to_vec();
+        body.extend_from_slice(&BASIS);
+        terminal(5, &body)
+    };
+    let pending_ambyte = {
+        let mut arm = vec![128];
+        arm.extend_from_slice(&INVOCATION);
+        let observation = t3_bytes();
+        arm.extend_from_slice(&u64le(observation.len() as u64));
+        arm.extend_from_slice(&observation);
+        arm.extend_from_slice(&u32le(0));
+        arm
+    };
+    // The F1 peer body of rule 9: `02 0a 07` then FE.
+    let pending_fixed = {
+        let mut arm = vec![129, 0x02, 0x0a, 0x07];
+        arm.extend_from_slice(&fe());
+        arm
+    };
+    for legal in [
+        fixed(2, &[0x0a, 0x08]),
+        stale.clone(),
+        pending_ambyte.clone(),
+        pending_fixed.clone(),
+        vec![0x00, 0x01],
+    ] {
+        assert!(
+            AttemptRecordV1::decode(&attempt(&[member(0x01, legal), violator()])).is_ok(),
+            "legal beside a violator"
+        );
+    }
+    for illegal in [
+        fixed(2, &[0x0a, 0x09]),
+        fixed(4, &[0x0a, 0x07]),
+        terminal(6, &failed_body(&[])),
+    ] {
+        assert!(
+            AttemptRecordV1::decode(&attempt(&[member(0x01, illegal), violator()])).is_err(),
+            "V21 or V1"
+        );
+    }
+    // Pending arms appear only in an abort record.
+    assert!(AttemptRecordV1::decode(&attempt(&[member(0x01, pending_ambyte)])).is_err());
+    assert!(AttemptRecordV1::decode(&attempt(&[member(0x01, pending_fixed)])).is_err());
+    // Without an abort, a language failure and a stale refusal are terminal.
+    assert!(AttemptRecordV1::decode(&attempt(&[
+        member(0x01, terminal(6, &failed_body(&[]))),
+        member(0x02, stale),
+    ]))
+    .is_ok());
+}
+
+/// The violation details of rule 6: the F5 entry and the complete
+/// `AdapterExceededBound` arm decode; V9, V11 and V12 refuse their false
+/// conditions.
+#[test]
+fn violation_vectors_and_predicates() {
+    let alone = |arm: Vec<u8>| AttemptRecordV1::decode(&attempt(&[member(0x01, arm)]));
+    // F5: charge 11 against bound 10; V12 refuses charge == bound.
+    let record = alone(violation_f5(11, 10)).expect("F5");
+    assert!(matches!(
+        &record.members[0].arm,
+        AttemptArmV1::Terminal {
+            arm: TerminalArmV1::Violation {
+                violation: EchoOperationViolationV1::ChargeExceedsBound {
+                    charge: 11,
+                    bound: 10
+                },
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(alone(violation_f5(10, 10)).is_err(), "V12");
+    // The complete class 2 arm: `09 <invocation> 02 <site> <maximum> <warp>
+    // <node> <delivered> <breach hash>`.
+    let adapter = |maximum: u64, delivered: u64| {
+        let mut body = INVOCATION.to_vec();
+        body.push(0x02);
+        body.extend_from_slice(&u64le(1));
+        body.extend_from_slice(&u64le(maximum));
+        body.extend_from_slice(&h(0x01));
+        body.extend_from_slice(&h(0x02));
+        body.extend_from_slice(&u64le(delivered));
+        body.extend_from_slice(&h(0xbb));
+        terminal(9, &body)
+    };
+    assert!(alone(adapter(4, 5)).is_ok());
+    assert!(alone(adapter(5, 5)).is_err(), "V9");
+    // Class 4: an invariant cause; Projection P3 is language class (V11).
+    let class4 = |cause: &[u8]| {
+        let mut body = INVOCATION.to_vec();
+        body.push(0x04);
+        body.extend_from_slice(cause);
+        body.extend_from_slice(&fe());
+        terminal(9, &body)
+    };
+    assert!(
+        alone(class4(&[0x07])).is_ok(),
+        "EvaluationAuthorityMismatch"
+    );
+    assert!(alone(class4(&[0x06, 0x01])).is_ok());
+    assert!(alone(class4(&[0x06, 0x03])).is_err(), "V11");
+    // Class 1: `CapabilityNotGranted(ReadAtoms)`.
+    let mut capability = INVOCATION.to_vec();
+    capability.extend_from_slice(&[0x01, 0x03]);
+    assert!(alone(terminal(9, &capability)).is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// Rule 5a's cause bytes come from the production causes
+// ---------------------------------------------------------------------------
+
+/// The writer's cause bytes for each cause that shares a code, in
+/// `FixedOperationCause` declaration order (rule 5a, "Cause byte").
+#[test]
+fn shared_codes_carry_their_cause_ordinal() {
+    use admitted_evaluator::{FixedOperationCause as C, ProjectionCause as P};
+    let bytes = |cause| {
+        let cause = ObstructionCauseV1::of(cause);
+        (cause.cause, cause.projection)
+    };
+    assert_eq!(bytes(C::ProgramInvocationKindMismatch), (1, 0));
+    assert_eq!(bytes(C::MissingAnchor), (2, 0));
+    assert_eq!(bytes(C::InvocationWarpMissing), (7, 0));
+    assert_eq!(bytes(C::ObservedWarpMissing), (8, 0));
+    assert_eq!(bytes(C::AncestorWarpMissing), (9, 0));
+    assert_eq!(bytes(C::MalformedDescent), (10, 0));
+    assert_eq!(bytes(C::FootprintMismatch), (11, 0));
+    assert_eq!(bytes(C::Projection(P::OutputRefused)), (18, 3));
+    assert_eq!(bytes(C::Projection(P::ResultInvalid)), (18, 8));
+    // Codes with one class carry no cause byte.
+    assert_eq!(bytes(C::NodeMissing), (0, 0));
+    assert_eq!(bytes(C::BudgetExhausted), (0, 0));
+    // Each cause's class under rule 5a is the class C007 assigns it.
+    for cause in [
+        C::ProgramInvocationKindMismatch,
+        C::MissingAnchor,
+        C::ReplacementTooLarge,
+        C::ObservationChanged,
+        C::ObservationUnavailable,
+        C::BudgetExhausted,
+        C::InvocationWarpMissing,
+        C::ObservedWarpMissing,
+        C::AncestorWarpMissing,
+        C::MalformedDescent,
+        C::FootprintMismatch,
+        C::NodeMissing,
+        C::NodeTypeMismatch,
+        C::AttachmentMissing,
+        C::AttachmentNotAtom,
+        C::AttachmentTypeMismatch,
+        C::PreconditionMismatch,
+        C::Projection(P::InputNotCanonical),
+        C::Projection(P::OutputRefused),
+        C::Projection(P::ResultExceedsBound),
+    ] {
+        assert_eq!(
+            fixed_cause_class(
+                obstruction_kind_code(cause.kind()),
+                ObstructionCauseV1::of(cause)
+            ),
+            Some(cause.class()),
+            "{cause:?}"
+        );
+    }
+}

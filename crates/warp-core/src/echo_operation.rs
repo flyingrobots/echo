@@ -29,11 +29,53 @@ use echo_edict_canonical::{
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+pub(crate) mod action_record;
+mod admitted_evaluator;
+#[cfg(test)]
+mod authority_scan_tests;
 mod bounded_read;
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod bounded_read_aperture_tests;
+mod bounded_read_commit;
+mod bounded_read_evaluator;
+mod bounded_read_grant;
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod bounded_read_input_tests;
+mod bounded_read_invocation;
+#[cfg(test)]
+mod bounded_read_tick_tests;
+#[cfg(test)]
+mod fixed_characterization_tests;
 mod observed;
+pub(crate) mod settlement;
+pub(crate) mod violation_record;
+#[cfg(test)]
+mod violation_record_tests;
+#[cfg(feature = "trusted_runtime")]
+pub(crate) use action_record::{
+    AttemptArmV1, AttemptRecordV1, SchedulerActionAttemptMemberV1, SchedulerActionAttemptV1,
+    TerminalArmV1,
+};
+pub use action_record::{
+    EchoOperationActionAttemptCoordinateV1, EchoOperationActionCoordinateV1,
+    EchoOperationBoundedReadArmV1, EchoOperationBoundedReadResultV1, EchoOperationCoverageEntryV1,
+    EchoOperationViolationCapabilityV1, EchoOperationViolationResultV1, EchoOperationViolationV1,
+    EchoOperationViolatorV1,
+};
 pub use bounded_read::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBoundedReadProgramV1, MAX_SUPPORTED_TARGET_PROFILES,
+};
+pub use bounded_read_grant::{
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantErrorV1,
+    EchoBoundedReadGrantV1, MAX_BOUNDED_READ_GRANT_AUTHORIZATIONS,
+    MAX_BOUNDED_READ_GRANT_CAPABILITIES, MAX_BOUNDED_READ_GRANT_NODE_KEYS,
+};
+use bounded_read_invocation::{BoundedReadInvocationFieldsV1, BOUNDED_READ_INVOCATION_FIELDS};
+pub use bounded_read_invocation::{
+    EchoOperationReadApertureV1, EchoOperationSemanticBudgetV1, MAX_READ_APERTURE_ENTRIES,
 };
 pub use observed::EchoOperationObservationV1;
 
@@ -94,7 +136,6 @@ const ACTION_BATCH_RULE_PACK_DOMAIN: &[u8] = b"echo:operation-action-batch-rule-
 const ACTION_BATCH_PLAN_DOMAIN: &[u8] = b"echo:operation-action-batch-plan:v1\0";
 const ACTION_BATCH_REWRITES_DOMAIN: &[u8] = b"echo:operation-action-batch-rewrites:v1\0";
 const ACTION_BATCH_COMPOSITION_DOMAIN: &[u8] = b"echo:operation-action-batch-composition:v1\0";
-const ACTION_OUTCOME_RECORD_MAGIC: &[u8; 8] = b"EOACT003";
 /// Maximum number of executable-operation Action candidates selected for one
 /// scheduler-owned Tick under the v1 bounded-composition profile.
 pub const ACTION_BATCH_CANDIDATE_LIMIT_V1: usize = 64;
@@ -245,10 +286,23 @@ impl InstalledEchoOperationIdV1 {
 pub struct EchoOperationInvocationAdmissionIdV1(Hash);
 
 impl EchoOperationInvocationAdmissionIdV1 {
+    /// The admission identity recorded as `digest` (ruling C016 Table 65).
+    pub(crate) const fn from_recorded(digest: Hash) -> Self {
+        Self(digest)
+    }
+
     /// Returns the raw digest bytes.
     #[must_use]
     pub const fn as_hash(self) -> Hash {
         self.0
+    }
+}
+
+impl EchoOperationInvocationIdV1 {
+    /// The invocation identity recorded as `digest`.
+    #[cfg(any(test, feature = "host_test"))]
+    pub(crate) const fn from_recorded(digest: Hash) -> Self {
+        Self(digest)
     }
 }
 
@@ -607,8 +661,10 @@ pub enum EchoOperationProgram {
     },
     /// A compiler-produced bounded read, `compiler-produced-bounded-read/v1`,
     /// installed from the compiler's package bytes unchanged (ruling C006).
-    /// Installation does not make it invocable: the invocation decoder knows
-    /// no invocation of this kind.
+    /// Its ten-field invocation decodes, and every entry point then refuses
+    /// it in the order "Refusal order of a bounded-read invocation" in
+    /// `docs/architecture/one-admission-path.md` states: no admitted
+    /// evaluation of this kind exists.
     BoundedRead(Arc<EchoOperationBoundedReadProgramV1>),
 }
 
@@ -714,9 +770,9 @@ impl EchoOperationProgram {
 
     const fn minimum_budget(&self) -> EchoOperationBudgetV1 {
         match self {
-            // No invocation of a bounded read is decoded, so this minimum is
-            // never consulted for it; its requirement `R` (C006, "Internal
-            // limits") is not derived.
+            // Bounded read: a structural minimum that shared admission checks
+            // (decoding already requires steps >= 1, so it never refuses);
+            // its operational requirement `R` (C006) is not derived.
             Self::EdictEffect(_) | Self::BoundedRead(_) => EchoOperationBudgetV1::new(1, 0, 0),
             Self::AnchoredNodeAttachmentCompareAndSet { .. } => {
                 EchoOperationBudgetV1::new(4, 64, 32)
@@ -813,6 +869,9 @@ impl EchoOperationProgram {
             ) | (
                 Self::AnchoredNodeAttachmentCreateIfAbsent { .. },
                 EchoOperationInvocationKind::AnchoredNodeAttachmentCreateIfAbsent
+            ) | (
+                Self::BoundedRead(_),
+                EchoOperationInvocationKind::BoundedRead
             )
         )
     }
@@ -1512,38 +1571,42 @@ impl EchoOperationApplicationResultProjectionV1 {
         }
     }
 
+    /// Evaluates the projection on the invocation's application input. A
+    /// refusal names its cause (C007 Table 39, P1 to P8).
     fn evaluate(
         &self,
         canonical_application_input_bytes: &[u8],
-    ) -> Result<EchoOperationApplicationResultV1, EchoOperationArtifactErrorV1> {
-        let application_input =
-            decode_canonical_cbor_v1(canonical_application_input_bytes).map_err(canonical_error)?;
-        if encode_canonical_cbor_v1(&application_input).map_err(canonical_error)?
+    ) -> Result<EchoOperationApplicationResultV1, admitted_evaluator::ProjectionCause> {
+        use admitted_evaluator::ProjectionCause as Cause;
+        let application_input = decode_canonical_cbor_v1(canonical_application_input_bytes)
+            .map_err(|_| Cause::InputNotCanonical)?;
+        if encode_canonical_cbor_v1(&application_input).map_err(|_| Cause::InputNotCanonical)?
             != canonical_application_input_bytes
         {
-            return Err(artifact_error(
-                EchoOperationArtifactErrorKindV1::NonCanonical,
-                "application input did not reproduce the exact invocation bytes",
-            ));
+            return Err(Cause::InputNotCanonical);
         }
-        let max_output_bytes = usize::try_from(self.max_output_bytes)
-            .map_err(|_| invalid_structure("application result bound is not representable"))?;
+        let max_output_bytes =
+            usize::try_from(self.max_output_bytes).map_err(|_| Cause::BoundUnrepresentable)?;
         self.runtime_expression
-            .encoded_len_with_limit(&application_input, max_output_bytes)?;
-        let result = self.runtime_expression.evaluate(&application_input)?;
-        let canonical_result_bytes = encode_canonical_cbor_v1(&result).map_err(canonical_error)?;
+            .encoded_len_with_limit(&application_input, max_output_bytes)
+            .map_err(|_| Cause::OutputRefused)?;
+        let result = self
+            .runtime_expression
+            .evaluate(&application_input)
+            .map_err(|_| Cause::ExpressionFailed)?;
+        let canonical_result_bytes =
+            encode_canonical_cbor_v1(&result).map_err(|_| Cause::ResultNotCanonical)?;
         let result_len = u64::try_from(canonical_result_bytes.len())
-            .map_err(|_| invalid_structure("application result length is not representable"))?;
+            .map_err(|_| Cause::LengthUnrepresentable)?;
         if result_len > self.max_output_bytes {
-            return Err(invalid_structure(
-                "application result exceeds the compiler-declared output bound",
-            ));
+            return Err(Cause::ResultExceedsBound);
         }
         EchoOperationApplicationResultV1::new(
             self.artifact_identity,
             self.output_type.clone(),
             canonical_result_bytes,
         )
+        .map_err(|_| Cause::ResultInvalid)
     }
 }
 
@@ -2592,6 +2655,44 @@ pub enum EchoOperationArtifactErrorKindV1 {
     UnsupportedProgram,
     /// The budget is malformed or cannot execute any step.
     InvalidBudget,
+    /// A bounded-read bound field names a tariff this runtime does not
+    /// support (ruling C015 rule 4 step 5; C008 Table 56).
+    UnsupportedTariff {
+        /// The field that names it.
+        field: EchoOperationSemanticBoundFieldV1,
+    },
+    /// The bounded read has no bound `U`: its program is outside the bound's
+    /// domain, or the calculation failed (C015 rule 4 steps 6 and 8; C005).
+    SemanticBoundUnavailable {
+        /// Why.
+        reason: EchoOperationSemanticBoundUnavailableV1,
+    },
+    /// A carried bound differs from Echo's own result (C015 rule 4 step 9;
+    /// C008 Table 51).
+    SemanticBoundMismatch {
+        /// The field that differs.
+        field: EchoOperationSemanticBoundFieldV1,
+    },
+}
+
+/// Which carried bound field a refusal names (ruling C008).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationSemanticBoundFieldV1 {
+    /// `semanticBound` in the target IR intent embedded in `program`.
+    Embedded,
+    /// The package's top-level `semantic_bound`.
+    Package,
+}
+
+/// C005's `SemanticBoundUnavailable` subreasons, as C008 and C015 use them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationSemanticBoundUnavailableV1 {
+    /// A checked addition or multiplication left `u64`.
+    Overflow,
+    /// A charged event has no price under the tariff.
+    MissingPrice,
+    /// The program is outside the bound's domain (C008 D1 to D8).
+    UnsupportedConstruct,
 }
 
 /// One structured artifact failure.
@@ -2617,6 +2718,27 @@ impl EchoOperationArtifactErrorKindV1 {
             Self::UnsupportedSchema => "artifact.unsupported-schema",
             Self::UnsupportedProgram => "artifact.unsupported-program",
             Self::InvalidBudget => "artifact.invalid-budget",
+            Self::UnsupportedTariff {
+                field: EchoOperationSemanticBoundFieldV1::Embedded,
+            } => "artifact.unsupported-tariff.embedded",
+            Self::UnsupportedTariff {
+                field: EchoOperationSemanticBoundFieldV1::Package,
+            } => "artifact.unsupported-tariff.package",
+            Self::SemanticBoundUnavailable {
+                reason: EchoOperationSemanticBoundUnavailableV1::Overflow,
+            } => "artifact.semantic-bound-unavailable.overflow",
+            Self::SemanticBoundUnavailable {
+                reason: EchoOperationSemanticBoundUnavailableV1::MissingPrice,
+            } => "artifact.semantic-bound-unavailable.missing-price",
+            Self::SemanticBoundUnavailable {
+                reason: EchoOperationSemanticBoundUnavailableV1::UnsupportedConstruct,
+            } => "artifact.semantic-bound-unavailable.unsupported-construct",
+            Self::SemanticBoundMismatch {
+                field: EchoOperationSemanticBoundFieldV1::Embedded,
+            } => "artifact.semantic-bound-mismatch.embedded",
+            Self::SemanticBoundMismatch {
+                field: EchoOperationSemanticBoundFieldV1::Package,
+            } => "artifact.semantic-bound-mismatch.package",
         }
     }
 }
@@ -3509,13 +3631,16 @@ impl EchoOperationEvaluationBasisV1 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EchoOperationInvocationKind {
+pub(crate) enum EchoOperationInvocationKind {
     #[cfg(feature = "trusted_runtime")]
     EdictEffect,
     AnchoredNodeAttachmentCompareAndSet {
         expected_value_digest: Hash,
     },
     AnchoredNodeAttachmentCreateIfAbsent,
+    /// `compiler-produced-bounded-read/v1`: no anchor; its own fields live in
+    /// `EchoOperationInvocation::bounded_read`.
+    BoundedRead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3537,6 +3662,8 @@ pub struct EchoOperationInvocation {
     kind: EchoOperationInvocationKind,
     replacement_bytes: Vec<u8>,
     application_input_bytes: Option<Vec<u8>>,
+    /// Present exactly when `kind` is `BoundedRead`.
+    bounded_read: Option<BoundedReadInvocationFieldsV1>,
 }
 
 impl EchoOperationInvocation {
@@ -3566,6 +3693,7 @@ impl EchoOperationInvocation {
             replacement_bytes,
             application_input_bytes: None,
             observation: None,
+            bounded_read: None,
         }
     }
 
@@ -3600,6 +3728,7 @@ impl EchoOperationInvocation {
             replacement_bytes,
             application_input_bytes: Some(canonical_application_input_bytes),
             observation: None,
+            bounded_read: None,
         }
     }
 
@@ -3626,6 +3755,7 @@ impl EchoOperationInvocation {
             replacement_bytes,
             application_input_bytes: None,
             observation: None,
+            bounded_read: None,
         }
     }
 
@@ -3654,6 +3784,7 @@ impl EchoOperationInvocation {
             replacement_bytes,
             application_input_bytes: Some(canonical_application_input_bytes),
             observation: None,
+            bounded_read: None,
         }
     }
 
@@ -3682,6 +3813,39 @@ impl EchoOperationInvocation {
     pub const fn delegated_budget(&self) -> EchoOperationBudgetV1 {
         self.delegated_budget
     }
+    /// Claimed package, corroborated only by owner admission.
+    #[must_use]
+    pub const fn package_id(&self) -> EchoOperationPackageIdV1 {
+        self.package_id
+    }
+    /// Public operation coordinate.
+    #[must_use]
+    pub fn operation_coordinate(&self) -> &str {
+        &self.operation_coordinate
+    }
+    /// The canonical invocation kind string.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self.kind {
+            #[cfg(feature = "trusted_runtime")]
+            EchoOperationInvocationKind::EdictEffect => "edict-effect-program/v1",
+            EchoOperationInvocationKind::AnchoredNodeAttachmentCompareAndSet { .. } => PROGRAM_KIND,
+            EchoOperationInvocationKind::AnchoredNodeAttachmentCreateIfAbsent => {
+                CREATE_PROGRAM_KIND
+            }
+            EchoOperationInvocationKind::BoundedRead => bounded_read::BOUNDED_READ_KIND,
+        }
+    }
+    /// The scalar semantic budget `B`, present exactly for a bounded read.
+    #[must_use]
+    pub fn semantic_budget(&self) -> Option<&EchoOperationSemanticBudgetV1> {
+        self.bounded_read.as_ref().map(|read| &read.semantic_budget)
+    }
+    /// The declared read aperture, present exactly for a bounded read.
+    #[must_use]
+    pub fn read_aperture(&self) -> Option<&EchoOperationReadApertureV1> {
+        self.bounded_read.as_ref().map(|read| &read.read_aperture)
+    }
 
     /// Prepares current invocation bytes against the selected publication.
     /// This establishes static binding only, not a grant or runtime freshness.
@@ -3693,6 +3857,14 @@ impl EchoOperationInvocation {
         package: &ExecutableOperationPackage,
     ) -> Result<Self, EchoOperationArtifactErrorV1> {
         let invocation = Self::from_canonical_bytes(bytes)?;
+        if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+            // Its budget ceiling is the installed operation's effective
+            // (host-lowered) budget (C006 rule 6), which a package alone
+            // does not carry; only invocation admission can check it.
+            return Err(invalid_structure(
+                "a bounded-read invocation is checked only against an installed operation",
+            ));
+        }
         if invocation.package_id != echo_operation_package_id_v1(&package.to_canonical_bytes()?)
             || invocation.operation_coordinate != package.operation_coordinate()
             || !package.program().accepts_invocation_kind(invocation.kind)
@@ -3736,8 +3908,15 @@ impl EchoOperationInvocation {
             }
             return Ok(());
         }
-        #[cfg(not(feature = "trusted_runtime"))]
-        let _ = program;
+        if let EchoOperationProgram::BoundedRead(_) = program {
+            // Decoding requires the input; its admission controls belong to
+            // invocation admission (flyingrobots/echo#1055).
+            return self
+                .application_input_bytes
+                .as_ref()
+                .map(|_| ())
+                .ok_or_else(|| invalid_structure("bounded-read invocation requires input"));
+        }
         match (projection, self.application_input_bytes.as_deref()) {
             (Some(projection), Some(input)) => projection.validate_application_input_binding(
                 input,
@@ -3787,6 +3966,13 @@ impl EchoOperationInvocation {
             ));
         }
         if let Some(observation) = &self.observation {
+            if self.kind == EchoOperationInvocationKind::BoundedRead {
+                // The decoder refuses an observation wrapper around an
+                // anchorless invocation; never emit one it would refuse.
+                return Err(invalid_structure(
+                    "a bounded-read invocation carries no observation",
+                ));
+            }
             let mut inner = self.clone();
             inner.observation = None;
             return encode_canonical_cbor_v1(&map_value([
@@ -3827,6 +4013,24 @@ impl EchoOperationInvocation {
                 }
                 fields.push(("kind", text_value("edict-effect-program/v1")));
             }
+            EchoOperationInvocationKind::BoundedRead => {
+                let read = self
+                    .bounded_read
+                    .as_ref()
+                    .filter(|_| {
+                        self.node.is_none()
+                            && self.replacement_bytes.is_empty()
+                            && self.application_input_bytes.is_some()
+                            && self.observation.is_none()
+                    })
+                    .ok_or_else(|| {
+                        invalid_structure(
+                            "bounded-read invocation requires input, budget and aperture and has no anchor",
+                        )
+                    })?;
+                fields.push(("kind", text_value(bounded_read::BOUNDED_READ_KIND)));
+                read.append(&mut fields);
+            }
             kind => {
                 let node = self
                     .node
@@ -3856,6 +4060,9 @@ impl EchoOperationInvocation {
                     #[cfg(feature = "trusted_runtime")]
                     EchoOperationInvocationKind::EdictEffect => {
                         return Err(invalid_structure("effect invocation is not anchored"))
+                    }
+                    EchoOperationInvocationKind::BoundedRead => {
+                        return Err(invalid_structure("bounded-read invocation is not anchored"))
                     }
                 }
             }
@@ -3926,6 +4133,11 @@ impl EchoOperationInvocation {
                 }
             }
             let mut invocation = Self::from_canonical_bytes(&inner_bytes)?;
+            if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+                return Err(invalid_structure(
+                    "a bounded-read invocation carries no observation",
+                ));
+            }
             if invocation.node.is_none() {
                 return Err(invalid_structure(
                     "effect observation wrappers are not executable",
@@ -3976,6 +4188,15 @@ impl EchoOperationInvocation {
             {
                 false
             }
+            Some(CanonicalValueV1::Text(kind)) if kind == bounded_read::BOUNDED_READ_KIND => {
+                // Ten fields (C006): the seven common fields, the required
+                // input, `semantic_budget` and `read_aperture`.
+                expected_fields.extend(BOUNDED_READ_INVOCATION_FIELDS);
+                if !projected {
+                    expected_fields.push("application_input_bytes");
+                }
+                false
+            }
             _ => return Err(invalid_structure("unsupported invocation kind")),
         };
         if anchored {
@@ -4000,7 +4221,13 @@ impl EchoOperationInvocation {
             }
             #[cfg(feature = "trusted_runtime")]
             "edict-effect-program/v1" => EchoOperationInvocationKind::EdictEffect,
+            bounded_read::BOUNDED_READ_KIND => EchoOperationInvocationKind::BoundedRead,
             _ => return Err(invalid_structure("unsupported invocation kind")),
+        };
+        let bounded_read = if kind == EchoOperationInvocationKind::BoundedRead {
+            Some(BoundedReadInvocationFieldsV1::take(&mut fields)?)
+        } else {
+            None
         };
         let invocation = Self {
             observation: None,
@@ -4034,6 +4261,7 @@ impl EchoOperationInvocation {
             } else {
                 None
             },
+            bounded_read,
         };
         if invocation.operation_coordinate.is_empty() || !invocation.delegated_budget.is_nonzero() {
             return Err(invalid_structure(
@@ -4073,7 +4301,11 @@ impl EchoOperationInvocationAdmissionPolicy {
         }
     }
 
-    fn identity(self) -> Hash {
+    pub(crate) const fn authority_grant_identity(self) -> Hash {
+        self.authority_grant_identity
+    }
+
+    pub(crate) fn identity(self) -> Hash {
         let mut hasher = Hasher::new();
         hasher.update(b"echo:operation-invocation-admission-policy:v1\0");
         hasher.update(&self.authority_profile_identity);
@@ -4106,6 +4338,48 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
     BudgetExceeded,
     /// The invocation named a basis other than the current exact parent basis.
     BasisMismatch,
+    /// The installed bound's tariff is not one Echo's Ambyte profile
+    /// implements (ruling C005, check 1).
+    UnsupportedTariff,
+    /// The invocation's `semantic_budget.tariff` differs from the installed
+    /// bound's tariff (ruling C005, check 2).
+    TariffMismatch,
+    /// The installed bound `U` exceeds the invocation's semantic budget `B`
+    /// (ruling C005, step 3). Never reported as `BudgetExceeded`.
+    SemanticBudgetExceeded,
+    /// The operational requirement does not fit an effective allowance, or
+    /// none is proved (ruling C005, step 4; ruling C006, rules 2 to 4).
+    OperationalRequirementExceeded {
+        /// Why the requirement does not fit.
+        reason: EchoOperationOperationalRequirementReasonV1,
+    },
+    /// The installed bounded-read grant does not authorize the whole declared
+    /// `read_aperture` on the writer head's worldline (ruling C009,
+    /// "Admission", step 4; reported after the C005 checks, ruling C007).
+    ReadApertureUnauthorized {
+        /// The declared aperture's digest
+        /// ([`echo_operation_read_aperture_digest_v1`]).
+        aperture_digest: Hash,
+    },
+}
+
+/// Why a bounded read's operational requirement does not fit (ruling C006).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationOperationalRequirementReasonV1 {
+    /// No requirement is proved for the program (C005, "The meter boundary").
+    NoProvedBound,
+    /// `R`'s steps exceed the minimum of the delegated budget, the installed
+    /// ceiling and the policy maximum (C006 rule 4).
+    StepsShortfall,
+    /// `R`'s allocation exceeds the installed ceiling (package and host).
+    AllocatedBytesShortfall,
+    /// `R`'s output exceeds the installed three-way output minimum.
+    OutputBytesShortfall,
+    /// `R`'s read count exceeds the installed ceiling (package and host).
+    ReadsShortfall,
+    /// `R`'s read bytes exceed the minimum of the delegated budget, the
+    /// installed ceiling and the policy maximum.
+    ReadBytesShortfall,
 }
 
 /// One structured invocation-admission refusal.
@@ -4114,9 +4388,18 @@ pub enum EchoOperationInvocationAdmissionErrorKind {
 pub struct EchoOperationInvocationAdmissionError {
     kind: EchoOperationInvocationAdmissionErrorKind,
     detail: String,
+    /// An infrastructure interruption, not a refusal: the candidate stays
+    /// pending (ruling C016; C007 class I).
+    void: bool,
 }
 
 impl EchoOperationInvocationAdmissionError {
+    /// Whether admission was interrupted rather than refused: such a
+    /// candidate stays pending and nothing terminal is recorded.
+    pub(crate) const fn is_void(&self) -> bool {
+        self.void
+    }
+
     /// Returns the stable refusal category.
     #[must_use]
     pub const fn kind(&self) -> EchoOperationInvocationAdmissionErrorKind {
@@ -4135,9 +4418,58 @@ pub struct AdmittedEchoOperationInvocation {
     installed_operation_id: InstalledEchoOperationIdV1,
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
     admission_policy: EchoOperationInvocationAdmissionPolicy,
+    /// The grant a bounded read was admitted under (C009, "Admission");
+    /// `None` for every other kind.
+    bounded_read_grant: Option<EchoBoundedReadGrantV1>,
+    /// The capabilities of the admitted grant, which evaluation checks before
+    /// any step (ruling C009, "Evaluation"; C014 K3 step 4).
+    read_capabilities: bounded_read::ReadCapabilities,
 }
 
 impl AdmittedEchoOperationInvocation {
+    /// The canonical bytes of the bounded-read grant this invocation was
+    /// admitted under, which evaluation and recording read (C009,
+    /// "Admission"). `None` for every other invocation kind.
+    #[must_use]
+    pub fn bounded_read_grant_bytes(&self) -> Option<Vec<u8>> {
+        self.bounded_read_grant
+            .as_ref()
+            .map(EchoBoundedReadGrantV1::to_canonical_bytes)
+    }
+
+    /// The identity of the grant this read was admitted under: the grant
+    /// digest an admitted member carries (C016, Table 65). `None` for a
+    /// kind whose admission takes no grant.
+    #[must_use]
+    pub fn bounded_read_grant_digest(&self) -> Option<Hash> {
+        self.bounded_read_grant
+            .as_ref()
+            .map(EchoBoundedReadGrantV1::identity)
+    }
+
+    /// Whether this is a bounded read (`compiler-produced-bounded-read/v1`).
+    pub(crate) fn is_bounded_read(&self) -> bool {
+        self.invocation.kind == EchoOperationInvocationKind::BoundedRead
+    }
+
+    /// The bounded-read grant this invocation was admitted under, decoded.
+    pub(crate) fn bounded_read_grant(&self) -> Option<&EchoBoundedReadGrantV1> {
+        self.bounded_read_grant.as_ref()
+    }
+
+    /// The capabilities of the grant this invocation was admitted under.
+    pub(crate) const fn read_capabilities(&self) -> bounded_read::ReadCapabilities {
+        self.read_capabilities
+    }
+
+    /// This evidence holding `capabilities` in place of its grant's, so an
+    /// evaluator test can vary the capability set alone.
+    #[cfg(test)]
+    pub(crate) fn holding(mut self, capabilities: bounded_read::ReadCapabilities) -> Self {
+        self.read_capabilities = capabilities;
+        self
+    }
+
     pub(crate) fn is_owned_by(&self, authority: &EchoOperationEvaluationAuthorityV1) -> bool {
         self.evaluation_authority.same_owner(authority)
     }
@@ -4155,8 +4487,16 @@ impl AdmittedEchoOperationInvocation {
         self.invocation.evaluation_basis
     }
 
-    pub(crate) const fn scope(&self) -> Option<NodeKey> {
-        self.invocation.node
+    /// The scope of this Action's receipt entry on a worldline whose root
+    /// warp is `root_warp`: the anchor of a fixed operation, and the
+    /// synthetic `NodeKey { R, NodeId(I) }` of a bounded read (C006).
+    pub(crate) fn settlement_scope(&self, root_warp: crate::WarpId) -> Option<NodeKey> {
+        action_settlement_scope_v1(
+            self.invocation.kind,
+            self.invocation.node,
+            self.invocation_id,
+            root_warp,
+        )
     }
 
     pub(crate) const fn installed_operation_id(&self) -> InstalledEchoOperationIdV1 {
@@ -4168,6 +4508,35 @@ impl AdmittedEchoOperationInvocation {
     }
 }
 
+/// What the host hands bounded-read admission (C009, "Admission"): the
+/// installed grant whose identity equals the policy's, if any, and the
+/// worldline of the writer head the Action was submitted to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BoundedReadAdmissionAuthorityV1<'a> {
+    pub(crate) grant: Option<&'a EchoBoundedReadGrantV1>,
+    pub(crate) worldline: crate::WorldlineId,
+}
+
+/// The result of admitting one Action.
+#[derive(Debug)]
+pub(crate) enum EchoOperationActionAdmissionV1 {
+    /// Admitted, with its evidence.
+    Admitted(Box<AdmittedEchoOperationInvocation>),
+    /// A bounded read with no installed grant matching the policy: skipped,
+    /// pending without a code (C009, "A host without a matching grant").
+    AwaitingGrant,
+}
+
+#[derive(Debug)]
+enum StaticAdmissionV1<'a> {
+    Ready {
+        invocation: Box<EchoOperationInvocation>,
+        installed: &'a InstalledEchoOperation,
+        bounded_read_grant: Option<EchoBoundedReadGrantV1>,
+    },
+    AwaitingGrant,
+}
+
 pub(crate) fn admit_invocation_v1(
     installed: Option<&InstalledEchoOperation>,
     policy: EchoOperationInvocationAdmissionPolicy,
@@ -4175,9 +4544,23 @@ pub(crate) fn admit_invocation_v1(
     current_basis: EchoOperationEvaluationBasisV1,
     current_state: &WorldlineState,
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
+    bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
 ) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
-    let (invocation, installed) =
-        admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
+    let StaticAdmissionV1::Ready {
+        invocation,
+        installed,
+        bounded_read_grant,
+    } = admit_invocation_static_v1(installed, policy, canonical_invocation_bytes, bounded_read)?
+    else {
+        // The direct route answers at once, so it cannot leave a read
+        // pending until a grant arrives (C009): no installed grant matches
+        // the policy.
+        return Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+            "no installed bounded-read grant matches the admission policy",
+        ));
+    };
+    let invocation = *invocation;
     if invocation.evaluation_basis != current_basis {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
@@ -4195,6 +4578,17 @@ pub(crate) fn admit_invocation_v1(
             "invocation application-basis schema differs from installed package",
         ));
     }
+    if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+        bounded_read_input_admission_v1(installed, program, &invocation)?;
+        return Ok(build_admitted_invocation_v1(
+            invocation,
+            installed,
+            policy,
+            canonical_invocation_bytes,
+            evaluation_authority,
+            bounded_read_grant,
+        ));
+    }
     let current_application_basis =
         current_application_basis(installed, &invocation, current_state)?;
     if invocation.evaluation_basis.application_basis != current_application_basis {
@@ -4209,6 +4603,7 @@ pub(crate) fn admit_invocation_v1(
         policy,
         canonical_invocation_bytes,
         evaluation_authority,
+        bounded_read_grant,
     ))
 }
 
@@ -4224,10 +4619,18 @@ pub(crate) fn admit_action_invocation_v1(
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
-) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
-    let (invocation, installed) =
-        admit_invocation_static_v1(installed, policy, canonical_invocation_bytes)?;
-    if invocation.node.is_none() {
+    bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
+) -> Result<EchoOperationActionAdmissionV1, EchoOperationInvocationAdmissionError> {
+    let StaticAdmissionV1::Ready {
+        invocation,
+        installed,
+        bounded_read_grant,
+    } = admit_invocation_static_v1(installed, policy, canonical_invocation_bytes, bounded_read)?
+    else {
+        return Ok(EchoOperationActionAdmissionV1::AwaitingGrant);
+    };
+    let invocation = *invocation;
+    if invocation.node.is_none() && invocation.kind != EchoOperationInvocationKind::BoundedRead {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "authored-effect Action execution is not implemented",
@@ -4244,23 +4647,30 @@ pub(crate) fn admit_action_invocation_v1(
             "invocation application-basis schema differs from installed package",
         ));
     }
-    Ok(build_admitted_invocation_v1(
-        invocation,
-        installed,
-        policy,
-        canonical_invocation_bytes,
-        evaluation_authority,
-    ))
+    if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+        bounded_read_input_admission_v1(installed, program, &invocation)?;
+    }
+    Ok(EchoOperationActionAdmissionV1::Admitted(Box::new(
+        build_admitted_invocation_v1(
+            invocation,
+            installed,
+            policy,
+            canonical_invocation_bytes,
+            evaluation_authority,
+            bounded_read_grant,
+        ),
+    )))
 }
 
+/// Step A, then for a bounded read the grant skip, the C005 checks and the
+/// aperture check, in C009's order ("Admission"). `bounded_read` is `None`
+/// on the direct route, which has no writer head and no installed grant.
 fn admit_invocation_static_v1<'a>(
     installed: Option<&'a InstalledEchoOperation>,
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
-) -> Result<
-    (EchoOperationInvocation, &'a InstalledEchoOperation),
-    EchoOperationInvocationAdmissionError,
-> {
+    bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
+) -> Result<StaticAdmissionV1<'a>, EchoOperationInvocationAdmissionError> {
     let invocation = EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes)
         .map_err(|error| {
             invocation_admission_error(
@@ -4325,7 +4735,290 @@ fn admit_invocation_static_v1<'a>(
             "delegated budget is below the program minimum or exceeds an admitted ceiling",
         ));
     }
-    Ok((invocation, installed))
+    let bounded_read_grant = if let EchoOperationProgram::BoundedRead(program) = &installed.program
+    {
+        let Some((grant, worldline)) = bounded_read
+            .and_then(|authority| authority.grant.map(|grant| (grant, authority.worldline)))
+        else {
+            return Ok(StaticAdmissionV1::AwaitingGrant);
+        };
+        admit_bounded_read_v1(&invocation, program, policy)?;
+        let aperture = invocation.read_aperture().ok_or_else(|| {
+            invocation_admission_error(
+                EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
+                "bounded-read invocation has no read aperture",
+            )
+        })?;
+        authorize_read_aperture_v1(grant, &worldline, aperture)
+            .map_err(|kind| invocation_admission_error(kind, "read aperture refused"))?;
+        Some(grant.clone())
+    } else {
+        None
+    };
+    Ok(StaticAdmissionV1::Ready {
+        invocation: Box::new(invocation),
+        installed,
+        bounded_read_grant,
+    })
+}
+
+/// The checks of ruling C005 that follow step A for a bounded read, in its
+/// order of computation, which ruling C007 makes the reported precedence:
+/// tariff support, tariff equality, `U <= B`, then the operational
+/// requirement. `U` is the installed, verified bound (ruling C015, rule 6);
+/// admission never computes it.
+fn admit_bounded_read_v1(
+    invocation: &EchoOperationInvocation,
+    program: &EchoOperationBoundedReadProgramV1,
+    policy: EchoOperationInvocationAdmissionPolicy,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
+    let budget = invocation.semantic_budget().ok_or_else(|| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::MalformedInvocation,
+            "bounded-read invocation has no semantic budget",
+        )
+    })?;
+    semantic_admission_v1(
+        program.semantic_tariff(),
+        budget.tariff(),
+        budget.units(),
+        program.semantic_bound(),
+    )
+    .map_err(|kind| invocation_admission_error(kind, "semantic budget refused"))?;
+    // `R` is proved only for a program of the retained shape (the
+    // derivation of flyingrobots/echo#1080); a package the read decoder
+    // refuses here has no proved requirement either.
+    let requirement =
+        crate::edict_read::retained_read_shape(program.package_bytes(), program.package_digest())
+            .ok()
+            .flatten()
+            .and_then(operational_requirement_v1);
+    let allowances = effective_allowances_v1(
+        invocation.delegated_budget,
+        program.ceilings(),
+        policy.maximum_delegated_budget,
+    );
+    operational_admission_v1(requirement, allowances).map_err(|reason| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::OperationalRequirementExceeded { reason },
+            "the operational requirement does not fit, or none is proved",
+        )
+    })
+}
+
+/// `R` of the standalone evaluator for the retained shape with read maximum
+/// `M` and `expected` maximum `E` (Table 31g): steps 67, allocation
+/// `3,588 + 4M + 4E`, output `h(M) + M`, one read and `M` read bytes. `None`
+/// when a component overflows, which leaves no proved requirement.
+fn operational_requirement_v1(
+    shape: crate::edict_read::RetainedReadShape,
+) -> Option<EchoOperationBoundedReadCeilingsV1> {
+    let m = shape.read_max_bytes;
+    let e = shape.expected_max_bytes;
+    let allocated = m
+        .checked_mul(4)?
+        .checked_add(e.checked_mul(4)?)?
+        .checked_add(3_588)?;
+    let output = canonical_bytes_head_len_v1(m).checked_add(m)?;
+    Some(EchoOperationBoundedReadCeilingsV1::new(
+        67, allocated, output, 1, m,
+    ))
+}
+
+/// `h(n)`: the length of a canonical CBOR byte-string head (Table 31f).
+const fn canonical_bytes_head_len_v1(n: u64) -> u64 {
+    if n < 24 {
+        1
+    } else if n <= 0xff {
+        2
+    } else if n <= 0xffff {
+        3
+    } else if n <= 0xffff_ffff {
+        5
+    } else {
+        9
+    }
+}
+
+/// The effective allowances of C006 rule 4. The installed ceilings are
+/// already the minimum of the package's and the host's (installation), and
+/// the installed output ceiling is already the three-way output minimum;
+/// steps and read bytes also take the delegated budget and policy maximum.
+fn effective_allowances_v1(
+    delegated: EchoOperationBudgetV1,
+    installed: EchoOperationBoundedReadCeilingsV1,
+    maximum: EchoOperationBudgetV1,
+) -> EchoOperationBoundedReadCeilingsV1 {
+    EchoOperationBoundedReadCeilingsV1::new(
+        delegated
+            .steps()
+            .min(installed.steps())
+            .min(maximum.steps()),
+        installed.allocated_bytes(),
+        installed.output_bytes(),
+        installed.reads(),
+        delegated
+            .read_bytes()
+            .min(installed.read_bytes())
+            .min(maximum.read_bytes()),
+    )
+}
+
+/// C005 step 4: with no proved requirement, `NoProvedBound`; otherwise the
+/// first component of `R`, in rule 6's ceiling order, that exceeds its
+/// allowance. `R` is never compared with `U` or `B` (C008).
+fn operational_admission_v1(
+    requirement: Option<EchoOperationBoundedReadCeilingsV1>,
+    allowances: EchoOperationBoundedReadCeilingsV1,
+) -> Result<(), EchoOperationOperationalRequirementReasonV1> {
+    use EchoOperationOperationalRequirementReasonV1 as Reason;
+    let Some(requirement) = requirement else {
+        return Err(Reason::NoProvedBound);
+    };
+    let checks = [
+        (
+            requirement.steps(),
+            allowances.steps(),
+            Reason::StepsShortfall,
+        ),
+        (
+            requirement.allocated_bytes(),
+            allowances.allocated_bytes(),
+            Reason::AllocatedBytesShortfall,
+        ),
+        (
+            requirement.output_bytes(),
+            allowances.output_bytes(),
+            Reason::OutputBytesShortfall,
+        ),
+        (
+            requirement.reads(),
+            allowances.reads(),
+            Reason::ReadsShortfall,
+        ),
+        (
+            requirement.read_bytes(),
+            allowances.read_bytes(),
+            Reason::ReadBytesShortfall,
+        ),
+    ];
+    for (required, allowed, reason) in checks {
+        if required > allowed {
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod operational_admission_tests {
+    use super::{
+        operational_admission_v1, EchoOperationBoundedReadCeilingsV1 as Ceilings,
+        EchoOperationOperationalRequirementReasonV1 as Reason,
+    };
+
+    const OPEN: Ceilings = Ceilings::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+
+    /// flyingrobots/echo#1081 `out_of_domain_program_is_refused_no_proved_bound`
+    /// at the internal boundary: a program whose shape the derivation does
+    /// not cover (for example one extra input field,
+    /// `edict_read::requirement_tests::an_extra_input_field_leaves_the_shape`)
+    /// has no requirement and is refused even with unbounded allowances.
+    #[test]
+    fn out_of_domain_program_is_refused_no_proved_bound() {
+        assert_eq!(
+            operational_admission_v1(None, OPEN),
+            Err(Reason::NoProvedBound)
+        );
+    }
+}
+
+const READ_APERTURE_DIGEST_DOMAIN: &[u8] = b"echo:bounded-read-aperture:v1\0";
+
+/// The digest of a declared read aperture, the evidence of
+/// `ReadApertureUnauthorized`: BLAKE3 over the domain
+/// `echo:bounded-read-aperture:v1\0`, the entry count as a little-endian
+/// `u64`, then each entry's warp id and node id bytes in canonical order.
+#[must_use]
+pub fn echo_operation_read_aperture_digest_v1(aperture: &EchoOperationReadApertureV1) -> Hash {
+    let mut hasher = Hasher::new();
+    hasher.update(READ_APERTURE_DIGEST_DOMAIN);
+    let count = u64::try_from(aperture.entries().len()).unwrap_or(u64::MAX);
+    hasher.update(&count.to_le_bytes());
+    for key in aperture.entries() {
+        hasher.update(&key.warp_id.0);
+        hasher.update(&key.local_id.0);
+    }
+    hasher.finalize().into()
+}
+
+#[cfg(test)]
+use echo_operation_read_aperture_digest_v1 as read_aperture_digest_v1;
+
+/// C009 "Admission", step 4, at its own boundary: `grant` is the admitted
+/// grant and `worldline` the writer head's.
+fn authorize_read_aperture_v1(
+    grant: &EchoBoundedReadGrantV1,
+    worldline: &crate::WorldlineId,
+    aperture: &EchoOperationReadApertureV1,
+) -> Result<(), EchoOperationInvocationAdmissionErrorKind> {
+    if !grant.authorizes_aperture(worldline, aperture.entries()) {
+        return Err(
+            EchoOperationInvocationAdmissionErrorKind::ReadApertureUnauthorized {
+                aperture_digest: echo_operation_read_aperture_digest_v1(aperture),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// C005 steps 1 to 3: the installed bound's tariff `package_tariff` must be
+/// supported, the invocation's `tariff` must equal it, and the bound must
+/// not exceed `units`. There is no scaling factor.
+fn semantic_admission_v1(
+    package_tariff: &str,
+    tariff: &str,
+    units: u64,
+    bound: u64,
+) -> Result<(), EchoOperationInvocationAdmissionErrorKind> {
+    if package_tariff != echo_edict_semantic_bound::AMBYTE_TARIFF_2 {
+        return Err(EchoOperationInvocationAdmissionErrorKind::UnsupportedTariff);
+    }
+    if tariff != package_tariff {
+        return Err(EchoOperationInvocationAdmissionErrorKind::TariffMismatch);
+    }
+    if bound > units {
+        return Err(EchoOperationInvocationAdmissionErrorKind::SemanticBudgetExceeded);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod semantic_admission_tests {
+    use super::{semantic_admission_v1, EchoOperationInvocationAdmissionErrorKind as Kind};
+
+    const T: &str = "ambyte-tariff/2";
+
+    /// C005 Table 26, last row, at the internal boundary: an installed bound
+    /// under an unsupported tariff cannot be installed (C015 rule 5), so only
+    /// a constructed admitted package reaches check 1, which precedes
+    /// equality even when both tariffs agree.
+    #[test]
+    fn unsupported_package_tariff_is_refused_first() {
+        assert_eq!(
+            semantic_admission_v1("ambyte-oracle-tariff/1", "ambyte-oracle-tariff/1", 0, 1),
+            Err(Kind::UnsupportedTariff)
+        );
+    }
+
+    #[test]
+    fn bound_equal_to_budget_passes_and_one_above_is_refused() {
+        assert_eq!(semantic_admission_v1(T, T, 9, 9), Ok(()));
+        assert_eq!(
+            semantic_admission_v1(T, T, 8, 9),
+            Err(Kind::SemanticBudgetExceeded)
+        );
+    }
 }
 
 fn build_admitted_invocation_v1(
@@ -4334,6 +5027,7 @@ fn build_admitted_invocation_v1(
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
+    bounded_read_grant: Option<EchoBoundedReadGrantV1>,
 ) -> AdmittedEchoOperationInvocation {
     let invocation_id = EchoOperationInvocationIdV1(domain_hash(
         INVOCATION_ID_DOMAIN,
@@ -4356,6 +5050,184 @@ fn build_admitted_invocation_v1(
         installed_operation_id,
         evaluation_authority,
         admission_policy: policy,
+        // Evaluation reads the capabilities of the grant admission used
+        // (C009, "Admission" and "Evaluation"); without a grant, none.
+        read_capabilities: bounded_read_grant
+            .as_ref()
+            .map_or_else(bounded_read::ReadCapabilities::none, |grant| {
+                grant.read_capabilities()
+            }),
+        bounded_read_grant,
+    }
+}
+
+/// The application basis a durably admitted Action is checked against when
+/// its parent state is reconstructed. A bounded read's is its authored
+/// selection (`bounded_read_selected_basis_v1`, ruling C016 N10).
+fn recorded_application_basis(
+    installed: &InstalledEchoOperation,
+    invocation: &EchoOperationInvocation,
+    state: &WorldlineState,
+) -> Result<EchoOperationApplicationBasisV1, EchoOperationInvocationAdmissionError> {
+    if let EchoOperationProgram::BoundedRead(program) = &installed.program {
+        return bounded_read_selected_basis_v1(installed, program, invocation);
+    }
+    current_application_basis(installed, invocation, state)
+}
+
+/// The one application-basis selection of a bounded read (ruling C016 N10;
+/// tariff decision, "Invocation unpacking and basis selection"): the
+/// installed schema and the 32 bytes the package's authored basis
+/// expression selects from the canonical input (`address.nodeId` for the
+/// retained package). Admission and recovery both compare it with the
+/// frozen basis; the exact causal basis is a separate check.
+pub(crate) fn bounded_read_selected_basis_v1(
+    installed: &InstalledEchoOperation,
+    program: &EchoOperationBoundedReadProgramV1,
+    invocation: &EchoOperationInvocation,
+) -> Result<EchoOperationApplicationBasisV1, EchoOperationInvocationAdmissionError> {
+    let refused = |detail: &str| {
+        invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
+            detail,
+        )
+    };
+    let input = invocation
+        .application_input_bytes
+        .as_deref()
+        .ok_or_else(|| refused("bounded-read application input is absent"))?;
+    let value = crate::edict_read::select_application_basis(
+        program.package_bytes(),
+        program.package_digest(),
+        input,
+        bounded_read_selection_limits_v1(program),
+    )
+    .map_err(bounded_read_input_error_v1)?;
+    Ok(EchoOperationApplicationBasisV1::new(
+        installed.application_basis_schema_identity,
+        value,
+    ))
+}
+
+/// The limits basis selection runs under: the installed ceilings.
+fn bounded_read_selection_limits_v1(
+    program: &EchoOperationBoundedReadProgramV1,
+) -> crate::edict_read::ReadLimits {
+    let ceilings = program.ceilings();
+    crate::edict_read::ReadLimits {
+        evaluation: crate::edict_pure::EvaluationLimits {
+            max_package_bytes: usize::MAX,
+            max_input_bytes: usize::MAX,
+            max_steps: ceilings.steps(),
+            max_allocated_bytes: ceilings.allocated_bytes(),
+            max_output_bytes: ceilings.output_bytes(),
+        },
+        max_reads: ceilings.reads(),
+        max_read_bytes: ceilings.read_bytes(),
+    }
+}
+
+/// Ruling C016: a projected field that is absent, of the wrong type or not
+/// a 32-byte identity is a malformed record, `ApplicationInputMismatch`
+/// (N10 rule 4 steps 2 and 3); an operational limit or a host allocation
+/// failure interrupts the check and is void, never a refusal.
+fn bounded_read_input_error_v1(
+    error: crate::edict_read::ReadError,
+) -> EchoOperationInvocationAdmissionError {
+    use crate::edict_pure::EvaluationError as Eval;
+    match error {
+        crate::edict_read::ReadError::Evaluation(
+            Eval::StepBudgetExceeded
+            | Eval::AllocationBudgetExceeded
+            | Eval::OutputBudgetExceeded
+            | Eval::HostAllocationFailed,
+        ) => EchoOperationInvocationAdmissionError {
+            kind: EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+            detail: "bounded-read input admission was interrupted".to_owned(),
+            void: true,
+        },
+        _ => invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
+            "bounded-read input selects no 32-byte application basis",
+        ),
+    }
+}
+
+/// The shared admission check of ruling C016 N10 rule 4 for a bounded read,
+/// after decoding (step 1): the installed input type (step 2), the basis
+/// selection (step 3), the comparison with the invocation's claimed
+/// application basis (step 4) and the authored input predicates (step 5),
+/// in that order. Admission and recovery call this one function. The exact
+/// causal basis is a separate check. An interruption at any step is void.
+pub(crate) fn bounded_read_input_admission_v1(
+    installed: &InstalledEchoOperation,
+    program: &EchoOperationBoundedReadProgramV1,
+    invocation: &EchoOperationInvocation,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
+    bounded_read_input_check_v1(
+        BoundedReadInputPackageV1 {
+            package_bytes: program.package_bytes(),
+            package_digest: program.package_digest(),
+            limits: bounded_read_selection_limits_v1(program),
+            schema_identity: installed.application_basis_schema_identity,
+        },
+        invocation,
+    )
+}
+
+/// What the shared input check reads from the installation the record
+/// names: the package bytes and digest the read decoder is pinned to, the
+/// limits selection runs under and the installed basis schema.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BoundedReadInputPackageV1<'a> {
+    pub(crate) package_bytes: &'a [u8],
+    pub(crate) package_digest: Hash,
+    pub(crate) limits: crate::edict_read::ReadLimits,
+    pub(crate) schema_identity: Hash,
+}
+
+/// The body of the shared input check (`bounded_read_input_admission_v1`):
+/// N10 rule 4 steps 2 to 5 over one package and the retained invocation.
+pub(crate) fn bounded_read_input_check_v1(
+    package: BoundedReadInputPackageV1<'_>,
+    invocation: &EchoOperationInvocation,
+) -> Result<(), EchoOperationInvocationAdmissionError> {
+    let claimed = invocation.evaluation_basis.application_basis;
+    if claimed.schema_identity != package.schema_identity {
+        return Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
+            "invocation application-basis schema differs from installed package",
+        ));
+    }
+    let input = invocation
+        .application_input_bytes
+        .as_deref()
+        .ok_or_else(|| {
+            invocation_admission_error(
+                EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
+                "bounded-read application input is absent",
+            )
+        })?;
+    let verdict = crate::edict_read::admit_input(
+        package.package_bytes,
+        package.package_digest,
+        input,
+        &claimed.value_identity,
+        package.limits,
+    )
+    .map_err(bounded_read_input_error_v1)?;
+    match verdict {
+        crate::edict_read::InputAdmission::Admitted => Ok(()),
+        crate::edict_read::InputAdmission::Stale => Err(invocation_admission_error(
+            EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
+            "selected application basis differs from the frozen basis",
+        )),
+        crate::edict_read::InputAdmission::PredicateFalse(coordinate) => {
+            Err(invocation_admission_error(
+                EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
+                format!("bounded-read input predicate {coordinate} is false"),
+            ))
+        }
     }
 }
 
@@ -4380,11 +5252,12 @@ fn current_application_basis(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             "effect publication validation grants no invocation authority",
         )),
-        // Unreachable today: the invocation decoder refuses this kind first.
-        EchoOperationProgram::BoundedRead(_) => Err(invocation_admission_error(
-            EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
-            "no bounded-read invocation is admitted",
-        )),
+        // A bounded read's application basis is its authored selection,
+        // checked by `bounded_read_input_admission_v1`; it has no graph
+        // proposition here.
+        EchoOperationProgram::BoundedRead(ref program) => {
+            bounded_read_selected_basis_v1(installed, program, invocation)
+        }
         EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet { .. } => {
             let node = invocation
                 .node
@@ -4654,7 +5527,7 @@ pub(crate) fn action_application_basis_matches_state_v1(
                 error.to_string(),
             )
         })?;
-    Ok(current_application_basis(installed, &invocation, state)?
+    Ok(recorded_application_basis(installed, &invocation, state)?
         == invocation.evaluation_basis.application_basis)
 }
 
@@ -4700,6 +5573,32 @@ pub(crate) fn action_preparation_identity_matches_v1(
     ) == expected_preparation_id
 }
 
+/// What recovery re-admits a recorded Action under: the log's durable
+/// bounded-read grant records by identity, each with the ordinal of its
+/// transaction; the ordinal of the transaction that records the Action's
+/// attempt; and the worldline of the record's writer head (C009
+/// "Recovery"). Only a grant recorded before the attempt resolves (C016
+/// V8: the grant as of the record's log position).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RecordedBoundedReadGrantsV1<'a> {
+    pub(crate) grants: &'a BTreeMap<Hash, (usize, EchoBoundedReadGrantV1)>,
+    pub(crate) attempt_position: usize,
+    pub(crate) worldline: crate::WorldlineId,
+}
+
+impl RecordedBoundedReadGrantsV1<'_> {
+    pub(crate) fn resolve(&self, identity: &Hash) -> Option<&EchoBoundedReadGrantV1> {
+        self.grants
+            .get(identity)
+            .filter(|(position, _)| *position < self.attempt_position)
+            .map(|(_, grant)| grant)
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recovery re-admits one recorded Action from its retained parts"
+)]
 pub(crate) fn reconstruct_action_evaluation_v1(
     installed: &InstalledEchoOperation,
     canonical_invocation_bytes: &[u8],
@@ -4708,7 +5607,45 @@ pub(crate) fn reconstruct_action_evaluation_v1(
     expected_admission_id: EchoOperationInvocationAdmissionIdV1,
     state: &WorldlineState,
     policy_id: u32,
+    recorded: RecordedBoundedReadGrantsV1<'_>,
 ) -> Option<EchoOperationPreparationV1> {
+    let admitted = readmit_recorded_action_v1(
+        installed,
+        canonical_invocation_bytes,
+        maximum_budget,
+        expected_policy_id,
+        expected_admission_id,
+        recorded,
+    )?;
+    let authority = admitted.evaluation_authority.clone();
+    let basis = admitted.invocation.evaluation_basis;
+    Some(prepare_operation_v1(
+        Some(installed),
+        admitted,
+        basis,
+        state,
+        policy_id,
+        &authority,
+        false,
+    ))
+}
+
+/// Re-admits one recorded Action from its retained invocation bytes and
+/// admission evidence, as every recovery branch must before it accepts the
+/// record, whatever its outcome (stale included). The identities must
+/// match, and the live admission function must admit it again: for a
+/// bounded read, against the grant resolved from records that precede the
+/// attempt (C009 "Recovery"; C016 V8). Recovery never re-admits against the
+/// installed grant; a grant the log does not hold at that position leaves
+/// the read awaiting a grant, which recovery refuses: it fails closed.
+pub(crate) fn readmit_recorded_action_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    maximum_budget: EchoOperationBudgetV1,
+    expected_policy_id: Hash,
+    expected_admission_id: EchoOperationInvocationAdmissionIdV1,
+    recorded: RecordedBoundedReadGrantsV1<'_>,
+) -> Option<AdmittedEchoOperationInvocation> {
     if !action_admission_evidence_matches_v1(
         installed,
         canonical_invocation_bytes,
@@ -4725,21 +5662,45 @@ pub(crate) fn reconstruct_action_evaluation_v1(
         invocation.authority_grant_identity,
         maximum_budget,
     );
-    let authority = EchoOperationEvaluationAuthorityV1::new();
-    let admitted = admit_action_invocation_v1(
+    let EchoOperationActionAdmissionV1::Admitted(admitted) = admit_action_invocation_v1(
         Some(installed),
         policy,
         canonical_invocation_bytes,
-        authority.clone(),
+        EchoOperationEvaluationAuthorityV1::new(),
+        Some(BoundedReadAdmissionAuthorityV1 {
+            grant: recorded.resolve(&invocation.authority_grant_identity),
+            worldline: recorded.worldline,
+        }),
     )
-    .ok()?;
-    if admitted.admission_id() != expected_admission_id {
+    .ok()?
+    else {
         return None;
-    }
+    };
+    (admitted.admission_id() == expected_admission_id).then_some(*admitted)
+}
+
+/// Re-derives a bounded read's result at its deciding parent (ruling C016
+/// N4 rule 1): the read is admitted again from its retained invocation under
+/// the grant resolved at its log position, failing closed without one, and
+/// prepared on `deciding_basis` and `state` by the function the writer
+/// calls. The admission policy is not retained with a bounded read's
+/// non-committing arm; evaluation depends on it only through the delegated
+/// budget, which the invocation carries, so the policy is rebuilt with that
+/// budget as its maximum.
+pub(crate) fn rederive_bounded_read_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    deciding_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    recorded: RecordedBoundedReadGrantsV1<'_>,
+) -> Option<EchoOperationPreparationV1> {
+    let admitted = readmit_bounded_read_v1(installed, canonical_invocation_bytes, recorded)?;
+    let authority = admitted.evaluation_authority.clone();
     Some(prepare_operation_v1(
         Some(installed),
-        admitted,
-        invocation.evaluation_basis,
+        *admitted,
+        deciding_basis,
         state,
         policy_id,
         &authority,
@@ -4747,6 +5708,45 @@ pub(crate) fn reconstruct_action_evaluation_v1(
     ))
 }
 
+/// A recorded bounded read admitted again from its retained invocation under
+/// the grant resolved at its log position, failing closed without one (the
+/// admission [`rederive_bounded_read_v1`] makes).
+pub(crate) fn readmit_bounded_read_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    recorded: RecordedBoundedReadGrantsV1<'_>,
+) -> Option<Box<AdmittedEchoOperationInvocation>> {
+    let invocation =
+        EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes).ok()?;
+    if invocation.kind != EchoOperationInvocationKind::BoundedRead {
+        return None;
+    }
+    let policy = EchoOperationInvocationAdmissionPolicy::new(
+        installed.authority_profile_identity,
+        invocation.authority_grant_identity,
+        invocation.delegated_budget,
+    );
+    let EchoOperationActionAdmissionV1::Admitted(admitted) = admit_action_invocation_v1(
+        Some(installed),
+        policy,
+        canonical_invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+        Some(BoundedReadAdmissionAuthorityV1 {
+            grant: recorded.resolve(&invocation.authority_grant_identity),
+            worldline: recorded.worldline,
+        }),
+    )
+    .ok()?
+    else {
+        return None;
+    };
+    Some(admitted)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recovery re-admits one recorded Action from its retained parts"
+)]
 pub(crate) fn reconstruct_action_preparation_v1(
     installed: &InstalledEchoOperation,
     canonical_invocation_bytes: &[u8],
@@ -4755,6 +5755,7 @@ pub(crate) fn reconstruct_action_preparation_v1(
     expected_admission_id: EchoOperationInvocationAdmissionIdV1,
     state: &WorldlineState,
     policy_id: u32,
+    recorded: RecordedBoundedReadGrantsV1<'_>,
 ) -> Option<Box<PreparedEchoOperationV1>> {
     match reconstruct_action_evaluation_v1(
         installed,
@@ -4764,9 +5765,13 @@ pub(crate) fn reconstruct_action_preparation_v1(
         expected_admission_id,
         state,
         policy_id,
+        recorded,
     )? {
         EchoOperationPreparationV1::Prepared(prepared) => Some(prepared),
-        EchoOperationPreparationV1::Obstructed(_) => None,
+        EchoOperationPreparationV1::Obstructed(_)
+        | EchoOperationPreparationV1::Violated(_)
+        | EchoOperationPreparationV1::BoundedRead(_)
+        | EchoOperationPreparationV1::Void(_) => None,
     }
 }
 
@@ -4788,10 +5793,52 @@ pub(crate) fn decode_invocation_route_v1(
 
 pub(crate) struct EchoOperationActionInvocationEvidenceV1 {
     pub package_id: EchoOperationPackageIdV1,
-    pub scope: NodeKey,
+    /// The anchor of a fixed operation; `None` for a bounded read.
+    pub anchor: Option<NodeKey>,
+    pub kind: EchoOperationInvocationKind,
     pub evaluation_basis: EchoOperationEvaluationBasisV1,
     pub invocation_id: EchoOperationInvocationIdV1,
     pub invocation_bytes_digest: Hash,
+}
+
+impl EchoOperationActionInvocationEvidenceV1 {
+    /// The receipt scope of this Action on a worldline whose root warp is
+    /// `root_warp`, by the same derivation live settlement uses.
+    pub(crate) fn scope(&self, root_warp: crate::WarpId) -> Option<NodeKey> {
+        action_settlement_scope_v1(self.kind, self.anchor, self.invocation_id, root_warp)
+    }
+}
+
+/// The one scope derivation for an Action's receipt entry, shared by live
+/// settlement and both WAL recovery paths: a fixed operation's anchor, and a
+/// bounded read's synthetic `NodeKey { R, NodeId(I) }` (C006), with `R` the
+/// root warp of the writer head's worldline and `I` the invocation identity.
+pub(crate) fn action_settlement_scope_v1(
+    kind: EchoOperationInvocationKind,
+    anchor: Option<NodeKey>,
+    invocation_id: EchoOperationInvocationIdV1,
+    root_warp: crate::WarpId,
+) -> Option<NodeKey> {
+    if kind == EchoOperationInvocationKind::BoundedRead {
+        return Some(bounded_read_commit::synthetic_scope(
+            root_warp,
+            invocation_id,
+        ));
+    }
+    anchor
+}
+
+/// What WAL log validation attests about an Action's receipt entry: its
+/// scope is the shared derivation's for the retained invocation on the
+/// recorded warp, and its scope hash is internally consistent. It does not
+/// attest a bounded read's root warp `R`; parent-state validation checks
+/// that (C006, as clarified in the review of flyingrobots/echo#1194).
+pub(crate) fn log_action_scope_attested_v1(
+    invocation: &EchoOperationActionInvocationEvidenceV1,
+    entry: &crate::TickReceiptEntry,
+) -> bool {
+    invocation.scope(entry.scope.warp_id) == Some(entry.scope)
+        && entry.scope_hash == crate::scope_hash(&entry.rule_id, &entry.scope)
 }
 
 pub(crate) fn inspect_action_invocation_v1(
@@ -4806,12 +5853,17 @@ pub(crate) fn inspect_action_invocation_v1(
         })?;
     Ok(EchoOperationActionInvocationEvidenceV1 {
         package_id: invocation.package_id,
-        scope: invocation.node.ok_or_else(|| {
-            invocation_admission_error(
-                EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
-                "authored-effect Action execution is not implemented",
-            )
-        })?,
+        anchor: if invocation.kind == EchoOperationInvocationKind::BoundedRead {
+            None
+        } else {
+            Some(invocation.node.ok_or_else(|| {
+                invocation_admission_error(
+                    EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+                    "authored-effect Action execution is not implemented",
+                )
+            })?)
+        },
+        kind: invocation.kind,
         evaluation_basis: invocation.evaluation_basis,
         invocation_id: EchoOperationInvocationIdV1(domain_hash(
             INVOCATION_ID_DOMAIN,
@@ -4836,8 +5888,31 @@ pub(crate) fn invocation_runtime_error(
 pub(crate) fn runtime_basis_obstruction(
     admitted: AdmittedEchoOperationInvocation,
 ) -> EchoOperationPreparationV1 {
+    admitted_obstruction(&admitted, EchoOperationObstructionKindV1::BasisChanged)
+}
+
+/// The direct seam's preparation of a bounded read: the existing
+/// `OperationUnavailable` obstruction. Only the scheduler's Action batch
+/// commits a bounded read; the direct route admits it, so its admission is
+/// observable, and prepares nothing.
+pub(crate) fn direct_seam_preparation_refused(
+    admitted: &AdmittedEchoOperationInvocation,
+) -> Option<EchoOperationPreparationV1> {
+    (admitted.invocation.kind == EchoOperationInvocationKind::BoundedRead).then(|| {
+        admitted_obstruction(
+            admitted,
+            EchoOperationObstructionKindV1::OperationUnavailable,
+        )
+    })
+}
+
+fn admitted_obstruction(
+    admitted: &AdmittedEchoOperationInvocation,
+    kind: EchoOperationObstructionKindV1,
+) -> EchoOperationPreparationV1 {
     EchoOperationPreparationV1::Obstructed(EchoOperationObstructionV1 {
-        kind: EchoOperationObstructionKindV1::BasisChanged,
+        cause: action_record::ObstructionCauseV1::NONE,
+        kind,
         package_id: admitted.invocation.package_id,
         installed_operation_id: admitted.installed_operation_id,
         invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
@@ -4951,12 +6026,15 @@ impl EchoOperationActionDecisionCoordinateV1 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationObstructionV1 {
     kind: EchoOperationObstructionKindV1,
+    /// The cause bytes rule 5a of ruling C016 N2 records for codes 1, 10
+    /// and 13; zero for every other code.
+    pub(crate) cause: action_record::ObstructionCauseV1,
     package_id: EchoOperationPackageIdV1,
     installed_operation_id: InstalledEchoOperationIdV1,
     invocation_admission: Box<EchoOperationObstructionAdmissionEvidenceV1>,
     invocation_id: EchoOperationInvocationIdV1,
     evaluation_basis_id: EchoOperationEvaluationBasisIdV1,
-    decision_coordinate: Option<Box<EchoOperationActionDecisionCoordinateV1>>,
+    pub(crate) decision_coordinate: Option<Box<EchoOperationActionCoordinateV1>>,
 }
 
 impl EchoOperationObstructionV1 {
@@ -4991,9 +6069,22 @@ impl EchoOperationObstructionV1 {
     }
 
     /// Returns the deciding Tick coordinate once this obstruction becomes a
-    /// terminal Action outcome.
+    /// terminal Action outcome of a Tick that committed.
     #[must_use]
     pub const fn decision_coordinate(&self) -> Option<EchoOperationActionDecisionCoordinateV1> {
+        match &self.decision_coordinate {
+            Some(coordinate) => match **coordinate {
+                EchoOperationActionCoordinateV1::Commit(coordinate) => Some(coordinate),
+                EchoOperationActionCoordinateV1::Attempt(_) => None,
+            },
+            None => None,
+        }
+    }
+
+    /// Returns where this obstruction was decided once it is terminal: a
+    /// Tick that committed, or a unit that made no commit (ruling C016).
+    #[must_use]
+    pub const fn coordinate(&self) -> Option<EchoOperationActionCoordinateV1> {
         match &self.decision_coordinate {
             Some(coordinate) => Some(**coordinate),
             None => None,
@@ -5016,6 +6107,7 @@ impl EchoOperationObstructionV1 {
 
     pub(crate) fn has_same_predecision_evidence(&self, other: &Self) -> bool {
         self.kind == other.kind
+            && self.cause == other.cause
             && self.package_id == other.package_id
             && self.installed_operation_id == other.installed_operation_id
             && self.invocation_admission == other.invocation_admission
@@ -5174,6 +6266,13 @@ pub enum EchoOperationActionOutcomeV1 {
     /// An earlier applied Action in the same Tick reserved an overlapping
     /// footprint.
     RejectedFootprintConflict(Box<EchoOperationFootprintConflictV1>),
+    /// A bounded read's terminal result that did not commit: a stale
+    /// refusal, a language failure, an uncovered success or an aperture
+    /// stop (ruling C016, Table 66 tags 5 to 8).
+    BoundedRead(Box<EchoOperationBoundedReadResultV1>),
+    /// `RefusedViolation` (ruling C016 Table 66, tag 9): the Action violated
+    /// and its unit aborted (O10), with no commit.
+    Violated(Box<EchoOperationViolationResultV1>),
 }
 
 impl EchoOperationActionOutcomeV1 {
@@ -5203,346 +6302,44 @@ impl EchoOperationActionOutcomeV1 {
 
     #[cfg(any(test, feature = "host_test"))]
     pub(crate) fn replace_decision_member_index_for_test(&mut self, replacement: u32) {
-        let coordinate = match self {
-            Self::Committed(_) => None,
-            Self::Obstructed(obstruction) => obstruction.decision_coordinate.as_deref_mut(),
-            Self::RejectedFootprintConflict(conflict) => {
-                conflict.decision_coordinate.as_deref_mut()
+        match self {
+            Self::Committed(_) | Self::BoundedRead(_) | Self::Violated(_) => {}
+            Self::Obstructed(obstruction) => {
+                if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
+                    obstruction.decision_coordinate.as_deref_mut()
+                {
+                    coordinate.member_index = replacement;
+                }
             }
-        };
-        if let Some(coordinate) = coordinate {
-            coordinate.member_index = replacement;
+            Self::RejectedFootprintConflict(conflict) => {
+                if let Some(coordinate) = conflict.decision_coordinate.as_deref_mut() {
+                    coordinate.member_index = replacement;
+                }
+            }
         }
     }
 }
 
+/// The `EOACT004` record of one terminal Action outcome (ruling C016 N2).
+/// `committed_member_index` is a committed outcome's position in its Tick.
 pub(crate) fn retain_action_outcome_v1(
     submission_id: Hash,
     ingress_id: Hash,
     outcome: &EchoOperationActionOutcomeV1,
+    committed_member_index: Option<u32>,
 ) -> Result<Vec<u8>, EchoOperationArtifactErrorV1> {
-    let mut out = Vec::new();
-    out.extend_from_slice(ACTION_OUTCOME_RECORD_MAGIC);
-    out.extend_from_slice(&submission_id);
-    out.extend_from_slice(&ingress_id);
-    match outcome {
-        EchoOperationActionOutcomeV1::Committed(receipt) => {
-            out.push(1);
-            let receipt_bytes = receipt.to_canonical_bytes()?;
-            let receipt_len = u64::try_from(receipt_bytes.len())
-                .map_err(|_| invalid_structure("Action receipt length is not representable"))?;
-            out.extend_from_slice(&receipt_len.to_le_bytes());
-            out.extend_from_slice(&receipt_bytes);
-        }
-        EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
-            out.push(2);
-            out.push(obstruction_kind_code(obstruction.kind));
-            out.extend_from_slice(&obstruction.package_id.as_hash());
-            out.extend_from_slice(&obstruction.installed_operation_id.as_hash());
-            out.extend_from_slice(&obstruction.invocation_admission.policy_id);
-            out.extend_from_slice(
-                &obstruction
-                    .invocation_admission
-                    .maximum_budget
-                    .steps
-                    .to_le_bytes(),
-            );
-            out.extend_from_slice(
-                &obstruction
-                    .invocation_admission
-                    .maximum_budget
-                    .read_bytes
-                    .to_le_bytes(),
-            );
-            out.extend_from_slice(
-                &obstruction
-                    .invocation_admission
-                    .maximum_budget
-                    .write_bytes
-                    .to_le_bytes(),
-            );
-            out.extend_from_slice(&obstruction.invocation_admission.admission_id.as_hash());
-            out.extend_from_slice(&obstruction.invocation_id.as_hash());
-            out.extend_from_slice(&obstruction.evaluation_basis_id.as_hash());
-            retain_action_decision_coordinate_v1(
-                &mut out,
-                obstruction.decision_coordinate().ok_or_else(|| {
-                    invalid_structure("terminal Action obstruction has no deciding Tick")
-                })?,
-            );
-        }
-        EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
-            out.push(3);
-            out.extend_from_slice(&conflict.package_id.as_hash());
-            out.extend_from_slice(&conflict.installed_operation_id.as_hash());
-            out.extend_from_slice(&conflict.invocation_admission_policy_id);
-            out.extend_from_slice(
-                &conflict
-                    .invocation_admission_maximum_budget
-                    .steps
-                    .to_le_bytes(),
-            );
-            out.extend_from_slice(
-                &conflict
-                    .invocation_admission_maximum_budget
-                    .read_bytes
-                    .to_le_bytes(),
-            );
-            out.extend_from_slice(
-                &conflict
-                    .invocation_admission_maximum_budget
-                    .write_bytes
-                    .to_le_bytes(),
-            );
-            out.extend_from_slice(&conflict.invocation_admission_id.as_hash());
-            out.extend_from_slice(&conflict.invocation_id.as_hash());
-            out.extend_from_slice(&conflict.evaluation_basis_id.as_hash());
-            out.extend_from_slice(&conflict.private_evaluation_id.as_hash());
-            out.extend_from_slice(&conflict.prepared_patch_digest);
-            out.extend_from_slice(&conflict.prepared_result_id.as_hash());
-            out.extend_from_slice(&conflict.actual_footprint_digest);
-            out.extend_from_slice(&conflict.preparation_id.as_hash());
-            retain_action_decision_coordinate_v1(
-                &mut out,
-                conflict.decision_coordinate().ok_or_else(|| {
-                    invalid_structure("terminal Action conflict has no deciding Tick")
-                })?,
-            );
-            let blocker_count = u64::try_from(conflict.blocked_by.len())
-                .map_err(|_| invalid_structure("Action blocker count is not representable"))?;
-            out.extend_from_slice(&blocker_count.to_le_bytes());
-            for blocker in &conflict.blocked_by {
-                out.extend_from_slice(&blocker.to_le_bytes());
-            }
-        }
-    }
-    Ok(out)
+    action_record::encode_outcome_record(submission_id, ingress_id, outcome, committed_member_index)
 }
 
-fn retain_action_decision_coordinate_v1(
-    out: &mut Vec<u8>,
-    coordinate: EchoOperationActionDecisionCoordinateV1,
-) {
-    out.extend_from_slice(coordinate.writer_head.worldline_id.as_bytes());
-    out.extend_from_slice(coordinate.writer_head.head_id.as_bytes());
-    out.extend_from_slice(&coordinate.worldline_tick_after.as_u64().to_le_bytes());
-    out.extend_from_slice(&coordinate.commit_global_tick.as_u64().to_le_bytes());
-    out.extend_from_slice(&coordinate.commit_id);
-    out.extend_from_slice(&coordinate.tick_receipt_digest);
-    out.extend_from_slice(&u64::from(coordinate.member_index).to_le_bytes());
-}
-
-fn recover_action_decision_coordinate_v1(
-    bytes: &[u8],
-    offset: &mut usize,
-) -> Result<EchoOperationActionDecisionCoordinateV1, EchoOperationArtifactErrorV1> {
-    let worldline_id = crate::WorldlineId::from_bytes(read_action_outcome_hash(bytes, offset)?);
-    let head_id = HeadId::from_bytes(read_action_outcome_hash(bytes, offset)?);
-    let worldline_tick_after = WorldlineTick::from_raw(read_action_outcome_u64(bytes, offset)?);
-    let commit_global_tick = GlobalTick::from_raw(read_action_outcome_u64(bytes, offset)?);
-    let commit_id = read_action_outcome_hash(bytes, offset)?;
-    let tick_receipt_digest = read_action_outcome_hash(bytes, offset)?;
-    let member_index = u32::try_from(read_action_outcome_u64(bytes, offset)?)
-        .map_err(|_| invalid_structure("Action Tick member index is not representable"))?;
-    Ok(EchoOperationActionDecisionCoordinateV1 {
-        writer_head: WriterHeadKey {
-            worldline_id,
-            head_id,
-        },
-        worldline_tick_after,
-        commit_global_tick,
-        commit_id,
-        tick_receipt_digest,
-        member_index,
-    })
-}
-
+/// Reads an `EOACT004` record: the submission, the ingress, the outcome and,
+/// for a committed outcome, its member index.
 pub(crate) fn recover_action_outcome_v1(
     bytes: &[u8],
-) -> Result<(Hash, Hash, EchoOperationActionOutcomeV1), EchoOperationArtifactErrorV1> {
-    let minimum = ACTION_OUTCOME_RECORD_MAGIC.len() + 32 + 32 + 1;
-    if bytes.len() < minimum
-        || &bytes[..ACTION_OUTCOME_RECORD_MAGIC.len()] != ACTION_OUTCOME_RECORD_MAGIC
-    {
-        return Err(invalid_structure(
-            "executable-operation Action outcome record has invalid framing",
-        ));
-    }
-    let mut offset = ACTION_OUTCOME_RECORD_MAGIC.len();
-    let submission_id = read_action_outcome_hash(bytes, &mut offset)?;
-    let ingress_id = read_action_outcome_hash(bytes, &mut offset)?;
-    let tag = *bytes
-        .get(offset)
-        .ok_or_else(|| invalid_structure("Action outcome tag is missing"))?;
-    offset += 1;
-    let outcome = match tag {
-        1 => {
-            let len = read_action_outcome_u64(bytes, &mut offset)?;
-            let len = usize::try_from(len)
-                .map_err(|_| invalid_structure("Action receipt length is not representable"))?;
-            let end = offset
-                .checked_add(len)
-                .ok_or_else(|| invalid_structure("Action receipt length overflows"))?;
-            let receipt_bytes = bytes
-                .get(offset..end)
-                .ok_or_else(|| invalid_structure("Action receipt bytes are truncated"))?;
-            offset = end;
-            EchoOperationActionOutcomeV1::Committed(Box::new(
-                EchoOperationReceiptV1::from_action_batch_canonical_bytes(receipt_bytes)?,
-            ))
-        }
-        2 => {
-            let kind_code = *bytes
-                .get(offset)
-                .ok_or_else(|| invalid_structure("Action obstruction kind is missing"))?;
-            offset += 1;
-            EchoOperationActionOutcomeV1::Obstructed(EchoOperationObstructionV1 {
-                kind: obstruction_kind_from_code(kind_code)?,
-                package_id: EchoOperationPackageIdV1(read_action_outcome_hash(bytes, &mut offset)?),
-                installed_operation_id: InstalledEchoOperationIdV1(read_action_outcome_hash(
-                    bytes,
-                    &mut offset,
-                )?),
-                invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
-                    policy_id: read_action_outcome_hash(bytes, &mut offset)?,
-                    maximum_budget: EchoOperationBudgetV1 {
-                        steps: read_action_outcome_u64(bytes, &mut offset)?,
-                        read_bytes: read_action_outcome_u64(bytes, &mut offset)?,
-                        write_bytes: read_action_outcome_u64(bytes, &mut offset)?,
-                    },
-                    admission_id: EchoOperationInvocationAdmissionIdV1(read_action_outcome_hash(
-                        bytes,
-                        &mut offset,
-                    )?),
-                }),
-                invocation_id: EchoOperationInvocationIdV1(read_action_outcome_hash(
-                    bytes,
-                    &mut offset,
-                )?),
-                evaluation_basis_id: EchoOperationEvaluationBasisIdV1(read_action_outcome_hash(
-                    bytes,
-                    &mut offset,
-                )?),
-                decision_coordinate: Some(Box::new(recover_action_decision_coordinate_v1(
-                    bytes,
-                    &mut offset,
-                )?)),
-            })
-        }
-        3 => {
-            let package_id =
-                EchoOperationPackageIdV1(read_action_outcome_hash(bytes, &mut offset)?);
-            let installed_operation_id =
-                InstalledEchoOperationIdV1(read_action_outcome_hash(bytes, &mut offset)?);
-            let invocation_admission_policy_id = read_action_outcome_hash(bytes, &mut offset)?;
-            let invocation_admission_maximum_budget = EchoOperationBudgetV1 {
-                steps: read_action_outcome_u64(bytes, &mut offset)?,
-                read_bytes: read_action_outcome_u64(bytes, &mut offset)?,
-                write_bytes: read_action_outcome_u64(bytes, &mut offset)?,
-            };
-            let invocation_admission_id =
-                EchoOperationInvocationAdmissionIdV1(read_action_outcome_hash(bytes, &mut offset)?);
-            let invocation_id =
-                EchoOperationInvocationIdV1(read_action_outcome_hash(bytes, &mut offset)?);
-            let evaluation_basis_id =
-                EchoOperationEvaluationBasisIdV1(read_action_outcome_hash(bytes, &mut offset)?);
-            let private_evaluation_id =
-                EchoOperationPrivateEvaluationIdV1(read_action_outcome_hash(bytes, &mut offset)?);
-            let prepared_patch_digest = read_action_outcome_hash(bytes, &mut offset)?;
-            let prepared_result_id =
-                EchoOperationResultIdV1(read_action_outcome_hash(bytes, &mut offset)?);
-            let actual_footprint_digest = read_action_outcome_hash(bytes, &mut offset)?;
-            let preparation_id =
-                PreparedEchoOperationIdV1(read_action_outcome_hash(bytes, &mut offset)?);
-            let decision_coordinate = recover_action_decision_coordinate_v1(bytes, &mut offset)?;
-            let blocker_count = read_action_outcome_u64(bytes, &mut offset)?;
-            let maximum_encoded_blockers =
-                u64::try_from(bytes.len().saturating_sub(offset) / core::mem::size_of::<u32>())
-                    .unwrap_or(u64::MAX);
-            if blocker_count > maximum_encoded_blockers {
-                return Err(invalid_structure("Action blocker bytes are truncated"));
-            }
-            let blocker_count = usize::try_from(blocker_count)
-                .map_err(|_| invalid_structure("Action blocker count is not representable"))?;
-            let mut blocked_by = Vec::with_capacity(blocker_count);
-            for _ in 0..blocker_count {
-                let end = offset
-                    .checked_add(4)
-                    .ok_or_else(|| invalid_structure("Action blocker offset overflows"))?;
-                let raw: [u8; 4] = bytes
-                    .get(offset..end)
-                    .ok_or_else(|| invalid_structure("Action blocker bytes are truncated"))?
-                    .try_into()
-                    .map_err(|_| invalid_structure("Action blocker is not four bytes"))?;
-                offset = end;
-                blocked_by.push(u32::from_le_bytes(raw));
-            }
-            EchoOperationActionOutcomeV1::RejectedFootprintConflict(Box::new(
-                EchoOperationFootprintConflictV1 {
-                    package_id,
-                    installed_operation_id,
-                    invocation_admission_policy_id,
-                    invocation_admission_maximum_budget,
-                    invocation_admission_id,
-                    invocation_id,
-                    evaluation_basis_id,
-                    private_evaluation_id,
-                    prepared_patch_digest,
-                    prepared_result_id,
-                    actual_footprint_digest,
-                    preparation_id,
-                    blocked_by,
-                    decision_coordinate: Some(Box::new(decision_coordinate)),
-                },
-            ))
-        }
-        _ => {
-            return Err(invalid_structure(
-                "unknown executable-operation Action outcome tag",
-            ))
-        }
-    };
-    if offset != bytes.len() {
-        return Err(invalid_structure(
-            "executable-operation Action outcome record has trailing bytes",
-        ));
-    }
-    Ok((submission_id, ingress_id, outcome))
+) -> Result<(Hash, Hash, EchoOperationActionOutcomeV1, Option<u32>), EchoOperationArtifactErrorV1> {
+    Ok(action_record::decode_outcome_record(bytes)?)
 }
 
-fn read_action_outcome_hash(
-    bytes: &[u8],
-    offset: &mut usize,
-) -> Result<Hash, EchoOperationArtifactErrorV1> {
-    let end = offset
-        .checked_add(32)
-        .ok_or_else(|| invalid_structure("Action outcome hash offset overflows"))?;
-    let value = bytes
-        .get(*offset..end)
-        .ok_or_else(|| invalid_structure("Action outcome hash is truncated"))?
-        .try_into()
-        .map_err(|_| invalid_structure("Action outcome hash is not 32 bytes"))?;
-    *offset = end;
-    Ok(value)
-}
-
-fn read_action_outcome_u64(
-    bytes: &[u8],
-    offset: &mut usize,
-) -> Result<u64, EchoOperationArtifactErrorV1> {
-    let end = offset
-        .checked_add(8)
-        .ok_or_else(|| invalid_structure("Action outcome integer offset overflows"))?;
-    let raw: [u8; 8] = bytes
-        .get(*offset..end)
-        .ok_or_else(|| invalid_structure("Action outcome integer is truncated"))?
-        .try_into()
-        .map_err(|_| invalid_structure("Action outcome integer is not eight bytes"))?;
-    *offset = end;
-    Ok(u64::from_le_bytes(raw))
-}
-
-fn obstruction_kind_from_code(
+pub(crate) fn obstruction_kind_from_code(
     code: u8,
 ) -> Result<EchoOperationObstructionKindV1, EchoOperationArtifactErrorV1> {
     match code {
@@ -5574,12 +6371,87 @@ pub enum EchoOperationPreparationV1 {
     Prepared(Box<PreparedEchoOperationV1>),
     /// A typed obstruction with no parent-visible patch.
     Obstructed(EchoOperationObstructionV1),
+    /// A void attempt (C014 K3 step 4; C005 Table 27 row 3; C007 M7): an
+    /// operational limit or a candidate-local infrastructure interruption.
+    /// It has no observation, is not settled and records nothing: the
+    /// intent stays pending (C003 Table 22, "Void only"; K3 step 6).
+    Void(EchoOperationVoidCauseV1),
+    /// A bounded read's terminal result that does not commit (ruling C016,
+    /// Table 66 tags 5 to 8), with its Ambyte observation where it has one.
+    BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
+    /// A violator (O10): a fixed invariant cause or a bounded read's
+    /// violation. It aborts a unit that holds a bounded read (ruling C016
+    /// N6-b, Table 67); a fixed-only unit still settles it as its
+    /// obstruction in a commit (rule 5a).
+    Violated(Box<EchoOperationViolatorV1>),
+}
+
+/// Why an attempt is void, as an abort record's tag 0 records it (ruling
+/// C016 N2 rule 3): an operational limit the evaluation reached, or a
+/// candidate-local infrastructure interruption such as a transient host
+/// allocation failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoOperationVoidCauseV1 {
+    /// Tag 0 cause 1: a delegated or installed ceiling was reached.
+    OperationalLimit,
+    /// Tag 0 cause 2: an infrastructure interruption.
+    Infrastructure,
+}
+
+impl EchoOperationVoidCauseV1 {
+    /// The cause the limit `limit` gives: a host allocation failure is an
+    /// infrastructure interruption; every other limit is operational.
+    pub(crate) const fn of(limit: bounded_read_evaluator::OperationalLimit) -> Self {
+        match limit {
+            bounded_read_evaluator::OperationalLimit::HostAllocation => Self::Infrastructure,
+            _ => Self::OperationalLimit,
+        }
+    }
+
+    /// The tag 0 cause byte.
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::OperationalLimit => action_record::NO_ARM_VOID_LIMIT,
+            Self::Infrastructure => action_record::NO_ARM_VOID_INFRASTRUCTURE,
+        }
+    }
+}
+
+/// A bounded read's terminal non-committing preparation: its arm and, for
+/// an evaluated arm, the Ambyte observation of the run.
+#[derive(Clone, Debug)]
+pub struct EchoOperationBoundedReadPreparationV1 {
+    pub(crate) arm: EchoOperationBoundedReadArmV1,
+    pub(crate) observation: Option<crate::AmbyteObservationV1>,
+}
+
+impl EchoOperationBoundedReadPreparationV1 {
+    /// Returns the arm.
+    #[must_use]
+    pub const fn arm(&self) -> &EchoOperationBoundedReadArmV1 {
+        &self.arm
+    }
+
+    /// Returns the Ambyte observation of an evaluated arm.
+    #[must_use]
+    pub const fn observation(&self) -> Option<&crate::AmbyteObservationV1> {
+        self.observation.as_ref()
+    }
 }
 
 /// Complete private evaluation, bound to all substitution and resource evidence.
 #[derive(Clone, Debug)]
 pub struct PreparedEchoOperationV1 {
     scope: NodeKey,
+    /// A bounded read's complete evaluation: its outcome, empty proposal and
+    /// recorded reads. The receipt does not encode it yet: the observation,
+    /// its digest and the charge are built from it by flyingrobots/echo#1054
+    /// and flyingrobots/echo#1053.
+    #[allow(
+        dead_code,
+        reason = "flyingrobots/echo#1054 encodes it into the receipt"
+    )]
+    bounded_read: Option<Box<bounded_read_evaluator::BoundedReadEvaluation>>,
     installed: InstalledEchoOperation,
     invocation: EchoOperationInvocation,
     invocation_id: EchoOperationInvocationIdV1,
@@ -5602,6 +6474,14 @@ pub struct PreparedEchoOperationV1 {
 }
 
 impl PreparedEchoOperationV1 {
+    /// A committed bounded read's retained evaluation, from which
+    /// flyingrobots/echo#1054 builds the observation and its digest.
+    pub(crate) fn bounded_read_evaluation(
+        &self,
+    ) -> Option<&bounded_read_evaluator::BoundedReadEvaluation> {
+        self.bounded_read.as_deref()
+    }
+
     /// Returns the installed operation this preparation evaluated. It shares
     /// the installed package's bytes and projection with the registry.
     #[must_use]
@@ -5725,22 +6605,113 @@ pub(crate) fn prepare_operation_v1(
     evaluation_authority: &EchoOperationEvaluationAuthorityV1,
     origin_corroborated: bool,
 ) -> EchoOperationPreparationV1 {
+    prepare_operation_through_v1(
+        installed,
+        admitted,
+        current_basis,
+        state,
+        policy_id,
+        evaluation_authority,
+        origin_corroborated,
+        &mut admitted_evaluator::ProductionCall,
+    )
+}
+
+/// An evaluation step whose evaluator reports the host allocation failure of
+/// the shared core, `HostAllocationFailed`, which classification maps to the
+/// operational limit `HostAllocation`. A real allocation failure cannot be
+/// provoked from outside; this stands where the evaluator would report it, so
+/// the rest of preparation, settlement and recording runs as in production.
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+struct HostAllocationFailureCall;
+
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+impl admitted_evaluator::EvaluationCall for HostAllocationFailureCall {
+    fn call(
+        &mut self,
+        _: &dyn admitted_evaluator::AdmittedEvaluator,
+        _: &AdmittedEchoOperationInvocation,
+        _: &admitted_evaluator::FrozenParent<'_>,
+    ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+    {
+        Err(admitted_evaluator::InfrastructureFault::OperationalLimit(
+            bounded_read_evaluator::OperationalLimit::HostAllocation,
+        ))
+    }
+}
+
+/// [`prepare_operation_v1`] with the evaluator reporting `HostAllocationFailed`.
+#[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+pub(crate) fn prepare_operation_with_host_allocation_failure_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: AdmittedEchoOperationInvocation,
+    current_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    evaluation_authority: &EchoOperationEvaluationAuthorityV1,
+) -> EchoOperationPreparationV1 {
+    prepare_operation_through_v1(
+        installed,
+        admitted,
+        current_basis,
+        state,
+        policy_id,
+        evaluation_authority,
+        false,
+        &mut HostAllocationFailureCall,
+    )
+}
+
+/// Preparation with its evaluation step supplied: the installation, authority
+/// and basis checks, then the evaluation step on the program kind's
+/// evaluator. `prepare_operation_v1` supplies `ProductionCall`; a test may
+/// wrap the evaluator it is handed and delegate to `ProductionCall`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preparation inputs plus the evaluator call"
+)]
+pub(crate) fn prepare_operation_through_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: AdmittedEchoOperationInvocation,
+    current_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    evaluation_authority: &EchoOperationEvaluationAuthorityV1,
+    origin_corroborated: bool,
+    call: &mut impl admitted_evaluator::EvaluationCall,
+) -> EchoOperationPreparationV1 {
     let package_id = admitted.invocation.package_id;
     let invocation_id = admitted.invocation_id;
+    let refusal = |kind, cause| EchoOperationObstructionV1 {
+        kind,
+        cause,
+        package_id,
+        installed_operation_id: admitted.installed_operation_id,
+        invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
+            policy_id: admitted.admission_policy_id,
+            maximum_budget: admitted.admission_policy.maximum_delegated_budget,
+            admission_id: admitted.admission_id,
+        }),
+        invocation_id,
+        evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
+        decision_coordinate: None,
+    };
+    // A fixed invariant cause: tag 9 class 4 with its fixed evidence, which
+    // aborts a unit with a bounded read (O10; C016 N2 rules 5a and 6).
+    let fixed_violator = |refused: EchoOperationObstructionV1| {
+        EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+            violation: EchoOperationViolationV1::FixedInvariant(Box::new(refused.clone())),
+            obstruction: refused,
+        }))
+    };
+    // A refusal with no evaluator cause: rule 5a's cause 0 for code 1. Code
+    // 12 (`EvaluationAuthorityMismatch`) is an invariant cause.
     let obstruction = |kind| {
-        EchoOperationPreparationV1::Obstructed(EchoOperationObstructionV1 {
-            kind,
-            package_id,
-            installed_operation_id: admitted.installed_operation_id,
-            invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
-                policy_id: admitted.admission_policy_id,
-                maximum_budget: admitted.admission_policy.maximum_delegated_budget,
-                admission_id: admitted.admission_id,
-            }),
-            invocation_id,
-            evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
-            decision_coordinate: None,
-        })
+        let refused = refusal(kind, action_record::ObstructionCauseV1::NONE);
+        if kind == EchoOperationObstructionKindV1::EvaluationAuthorityMismatch {
+            return fixed_violator(refused);
+        }
+        EchoOperationPreparationV1::Obstructed(refused)
     };
     let Some(installed) = installed else {
         return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
@@ -5757,269 +6728,176 @@ pub(crate) fn prepare_operation_v1(
     {
         return obstruction(EchoOperationObstructionKindV1::EvaluationAuthorityMismatch);
     }
-    if admitted.invocation.evaluation_basis != current_basis
-        && !(origin_corroborated
-            && scoped_action_basis_holds_v1(
-                installed,
-                &admitted.invocation,
-                current_basis.writer_head,
-                current_basis.worldline_tick,
-                state,
-            ))
+    if action_record::action_basis_validity_v1(
+        installed,
+        &admitted.invocation,
+        current_basis,
+        state,
+        origin_corroborated,
+    )
+    .is_err()
     {
+        // A bounded read never takes the dependency-scoped path: its stale
+        // refusal is tag 5 of ruling C016 (C014 K3 step 2).
+        if let EchoOperationProgram::BoundedRead(_) = &installed.program {
+            return EchoOperationPreparationV1::BoundedRead(Box::new(
+                EchoOperationBoundedReadPreparationV1 {
+                    arm: EchoOperationBoundedReadArmV1::RefusedStale {
+                        invocation_id,
+                        evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
+                    },
+                    observation: None,
+                },
+            ));
+        }
         return obstruction(EchoOperationObstructionKindV1::BasisChanged);
     }
 
-    let (required_node_type, required_attachment_type, max_replacement_bytes, mode) =
-        match (&installed.program, admitted.invocation.kind) {
-            (
-                EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet {
-                    required_node_type,
-                    required_attachment_type,
-                    max_replacement_bytes,
-                },
-                EchoOperationInvocationKind::AnchoredNodeAttachmentCompareAndSet {
-                    expected_value_digest,
-                },
-            ) => (
-                *required_node_type,
-                *required_attachment_type,
-                *max_replacement_bytes,
-                AnchoredNodeOperationModeV1::CompareAndSet {
-                    expected_value_digest,
-                },
-            ),
-            (
-                EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent {
-                    required_node_type,
-                    required_attachment_type,
-                    max_replacement_bytes,
-                },
-                EchoOperationInvocationKind::AnchoredNodeAttachmentCreateIfAbsent,
-            ) => (
-                *required_node_type,
-                *required_attachment_type,
-                *max_replacement_bytes,
-                AnchoredNodeOperationModeV1::CreateIfAbsent,
-            ),
-            _ => return obstruction(EchoOperationObstructionKindV1::OperationUnavailable),
-        };
-    let Ok(replacement_len) = u64::try_from(admitted.invocation.replacement_bytes.len()) else {
-        return obstruction(EchoOperationObstructionKindV1::ReplacementTooLarge);
-    };
-    if replacement_len > max_replacement_bytes {
-        return obstruction(EchoOperationObstructionKindV1::ReplacementTooLarge);
-    }
-    let Some(node) = admitted.invocation.node else {
-        return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
-    };
-    let mut actual_footprint = Footprint::default();
-    let mut budget_meter = EchoOperationBudgetMeterV1::new(admitted.invocation.delegated_budget);
-    if let Some(observation) = &admitted.invocation.observation {
-        if let Err(kind) = observation.validate_at_execution(
-            state,
-            current_basis,
-            &mut actual_footprint,
-            &mut budget_meter,
-        ) {
-            return obstruction(kind);
-        }
-    }
-    let observed_footprint = actual_footprint.clone();
-    let descent_stack =
-        match operation_descent_stack_with_portal_reads(state, node.warp_id, |portal| {
-            if !budget_meter.charge(1, 32, 0) {
-                return false;
-            }
-            actual_footprint.a_read.insert(portal);
-            true
-        }) {
-            Ok(descent_stack) => descent_stack,
-            Err(kind) => return obstruction(kind),
-        };
-    let Some(store) = state.store(&node.warp_id) else {
-        return obstruction(EchoOperationObstructionKindV1::NodeMissing);
-    };
-    let mut declared_footprint = match mode {
-        AnchoredNodeOperationModeV1::CompareAndSet { .. } => {
-            anchored_node_compare_and_set_footprint(node, &descent_stack)
-        }
-        AnchoredNodeOperationModeV1::CreateIfAbsent => {
-            anchored_node_create_if_absent_footprint(node, &descent_stack)
-        }
-    };
-    declared_footprint.union_assign(&observed_footprint);
-    if !budget_meter.charge(1, 32, 0) {
-        return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-    }
-    record_node_read(&mut actual_footprint, node);
-    let slot = AttachmentKey::node_alpha(node);
-    let (out_slots, write_ops) = match mode {
-        AnchoredNodeOperationModeV1::CreateIfAbsent => {
-            if store.node(&node.local_id).is_some() {
-                return obstruction(EchoOperationObstructionKindV1::PreconditionMismatch);
-            }
-            if !budget_meter.charge(1, 32, 0) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            actual_footprint.a_read.insert(slot);
-            if store.node_attachment(&node.local_id).is_some() {
-                return obstruction(EchoOperationObstructionKindV1::PreconditionMismatch);
-            }
-            let Some(write_bytes) = 64_u64.checked_add(replacement_len) else {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            };
-            if !budget_meter.charge(1, 0, write_bytes) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            actual_footprint.n_write.insert(node);
-            actual_footprint.a_write.insert(slot);
-            (
-                vec![SlotId::Node(node), SlotId::Attachment(slot)],
-                vec![
-                    WarpOp::UpsertNode {
-                        node,
-                        record: NodeRecord {
-                            ty: required_node_type,
-                        },
-                    },
-                    WarpOp::SetAttachment {
-                        key: slot,
-                        value: Some(AttachmentValue::Atom(AtomPayload::new(
-                            required_attachment_type,
-                            Bytes::from(admitted.invocation.replacement_bytes.clone()),
-                        ))),
-                    },
-                ],
-            )
-        }
-        AnchoredNodeOperationModeV1::CompareAndSet {
-            expected_value_digest,
-        } => {
-            let Some(record) = store.node(&node.local_id) else {
-                return obstruction(EchoOperationObstructionKindV1::NodeMissing);
-            };
-            if record.ty != required_node_type {
-                return obstruction(EchoOperationObstructionKindV1::NodeTypeMismatch);
-            }
-            if !budget_meter.charge(1, 32, 0) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            actual_footprint.a_read.insert(slot);
-            let Some(attachment) = store.node_attachment(&node.local_id) else {
-                return obstruction(EchoOperationObstructionKindV1::AttachmentMissing);
-            };
-            let AttachmentValue::Atom(atom) = attachment else {
-                return obstruction(EchoOperationObstructionKindV1::AttachmentNotAtom);
-            };
-            if atom.type_id != required_attachment_type {
-                return obstruction(EchoOperationObstructionKindV1::AttachmentTypeMismatch);
-            }
-            let Ok(current_value_len) = u64::try_from(atom.bytes.len()) else {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            };
-            if !budget_meter.charge(1, current_value_len, 0) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            if echo_operation_atom_value_digest_v1(atom.type_id, &atom.bytes)
-                != expected_value_digest
-            {
-                return obstruction(EchoOperationObstructionKindV1::PreconditionMismatch);
-            }
-            let Some(write_bytes) = 32_u64.checked_add(replacement_len) else {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            };
-            if !budget_meter.charge(1, 0, write_bytes) {
-                return obstruction(EchoOperationObstructionKindV1::BudgetExceeded);
-            }
-            actual_footprint.a_write.insert(slot);
-            (
-                vec![SlotId::Attachment(slot)],
-                vec![WarpOp::SetAttachment {
-                    key: slot,
-                    value: Some(AttachmentValue::Atom(AtomPayload::new(
-                        required_attachment_type,
-                        Bytes::from(admitted.invocation.replacement_bytes.clone()),
-                    ))),
-                }],
-            )
-        }
-    };
-    let consumed_budget = budget_meter.consumed();
-    if actual_footprint != declared_footprint {
-        return obstruction(EchoOperationObstructionKindV1::FootprintViolation);
-    }
-    let mut in_slots = vec![SlotId::Node(node), SlotId::Attachment(slot)];
-    in_slots.extend(descent_stack.iter().copied().map(SlotId::Attachment));
-    in_slots.extend(observed_footprint.n_read.iter().copied().map(SlotId::Node));
-    in_slots.extend(
-        observed_footprint
-            .a_read
-            .iter()
-            .copied()
-            .map(SlotId::Attachment),
-    );
-    let patch = WarpTickPatchV1::new(
+    let parent = admitted_evaluator::FrozenParent {
+        state,
+        basis: current_basis,
         policy_id,
-        installed.installed_operation_id.as_hash(),
-        TickCommitStatus::Committed,
-        in_slots,
-        out_slots,
-        write_ops,
-    );
-    let declared_footprint_digest = footprint_digest(&declared_footprint);
-    let actual_footprint_digest = footprint_digest(&actual_footprint);
-    let replacement_value_digest = echo_operation_atom_value_digest_v1(
-        required_attachment_type,
-        &admitted.invocation.replacement_bytes,
-    );
-    let application_result = match (
-        installed.application_result_projection.as_deref(),
-        admitted.invocation.application_input_bytes.as_deref(),
-    ) {
-        (Some(projection), Some(application_input_bytes)) => {
-            match projection.evaluate(application_input_bytes) {
-                Ok(result) => Some(result),
-                Err(_) => {
-                    return obstruction(EchoOperationObstructionKindV1::ResultProjectionInvalid)
+    };
+    let compare_and_set;
+    let create_if_absent;
+    let bounded_read;
+    let evaluator: &dyn admitted_evaluator::AdmittedEvaluator = match &installed.program {
+        EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet {
+            required_node_type,
+            required_attachment_type,
+            max_replacement_bytes,
+        } => {
+            compare_and_set = admitted_evaluator::CompareAndSetEvaluator::new(
+                installed,
+                *required_node_type,
+                *required_attachment_type,
+                *max_replacement_bytes,
+            );
+            &compare_and_set
+        }
+        EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent {
+            required_node_type,
+            required_attachment_type,
+            max_replacement_bytes,
+        } => {
+            create_if_absent = admitted_evaluator::CreateIfAbsentEvaluator::new(
+                installed,
+                *required_node_type,
+                *required_attachment_type,
+                *max_replacement_bytes,
+            );
+            &create_if_absent
+        }
+        // C014 K3 step 4: the bounded read runs on the frozen parent under
+        // the effective limits of its installed ceilings and its delegation.
+        EchoOperationProgram::BoundedRead(program) => {
+            bounded_read = bounded_read_evaluator::BoundedReadEvaluator::new(
+                program,
+                bounded_read_commit::effective_ceilings(program, &admitted),
+            );
+            &bounded_read
+        }
+        // An unsupported preparation route: this kind has no evaluator.
+        // A program and invocation disagreement (O2) is the fixed
+        // evaluators' own `ProgramInvocationKindMismatch`.
+        EchoOperationProgram::EdictEffect(_) => {
+            return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
+        }
+    };
+    let verdict = call.call(evaluator, &admitted, &parent);
+    let (prepared, bounded_read) =
+        if let EchoOperationProgram::BoundedRead(_) = &installed.program {
+            match bounded_read_commit::dispose(installed, &admitted, &parent, verdict) {
+            bounded_read_commit::BoundedReadDisposition::Commit {
+                preparation,
+                evaluation,
+            } => (preparation, Some(Box::new(evaluation))),
+            // C014 K3 steps 4 and 6: a void attempt has no observation, is
+            // carried forward unsettled and records nothing (C003 Table 22,
+            // "Void only"); the scheduler keeps it pending.
+            bounded_read_commit::BoundedReadDisposition::Void(limit) => {
+                return EchoOperationPreparationV1::Void(EchoOperationVoidCauseV1::of(limit))
+            }
+            // A violation: tag 9, which aborts the unit (O10). Its
+            // obstruction is never settled: its unit holds a bounded read.
+            bounded_read_commit::BoundedReadDisposition::Violated(violation) => {
+                return EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+                    obstruction: refusal(
+                        EchoOperationObstructionKindV1::OperationUnavailable,
+                        action_record::ObstructionCauseV1::NONE,
+                    ),
+                    violation: bounded_read_commit::violation_record(violation),
+                }));
+            }
+            // Ruling C016 Table 66: a language failure (tag 6) and an
+            // uncovered success (tag 7), each with its observation and
+            // coverage evidence, and the aperture stop (tag 8).
+            disposition @ (bounded_read_commit::BoundedReadDisposition::Failed { .. }
+            | bounded_read_commit::BoundedReadDisposition::RefusedOutsideKeys { .. }
+            | bounded_read_commit::BoundedReadDisposition::Obstructed(_)) => {
+                return match bounded_read_commit::terminal_arm(&admitted, disposition) {
+                    Some(prepared) => EchoOperationPreparationV1::BoundedRead(Box::new(prepared)),
+                    // `dispose` decides an unobservable run as a violation,
+                    // so every evaluated arm has its observation.
+                    None => EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+                        obstruction: refusal(
+                            EchoOperationObstructionKindV1::OperationUnavailable,
+                            action_record::ObstructionCauseV1::NONE,
+                        ),
+                        violation: EchoOperationViolationV1::Program {
+                            error: 5,
+                            detail: None,
+                        },
+                    })),
+                };
+            }
+        }
+        } else {
+            match verdict {
+                Ok(verdict) => match verdict.into_fixed_preparation() {
+                    Ok(prepared) => (prepared, None),
+                    // C016 N2 rule 5a keeps the cause; an invariant cause is a
+                    // violator, which aborts a unit with a bounded read (O10).
+                    Err(Some(cause)) => {
+                        let refused =
+                            refusal(cause.kind(), action_record::ObstructionCauseV1::of(cause));
+                        return if cause.class() == admitted_evaluator::OutcomeClass::Invariant {
+                            fixed_violator(refused)
+                        } else {
+                            EchoOperationPreparationV1::Obstructed(refused)
+                        };
+                    }
+                    Err(None) => {
+                        return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
+                    }
+                },
+                // No fixed evaluator reports an infrastructure fault (C007,
+                // Tables 38 and 39).
+                Err(admitted_evaluator::InfrastructureFault::OperationalLimit(_)) => {
+                    return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
                 }
             }
-        }
-        (None, None) => None,
-        _ => return obstruction(EchoOperationObstructionKindV1::ResultProjectionInvalid),
-    };
-    let result_id = operation_result_id(
-        installed,
-        node,
-        mode,
-        replacement_value_digest,
-        patch.digest(),
-        application_result.as_ref(),
-    );
-    let private_evaluation_id = private_evaluation_id_from_parts(
-        installed.installed_operation_id,
-        installed.program_id,
-        admitted.admission_id,
-        admitted.invocation_id,
-        // The origin basis, as everywhere in the preparation (#837). The
-        // receipt binds the parent it committed onto separately.
-        admitted.invocation.evaluation_basis.identity(),
+        };
+    let admitted_evaluator::FixedPreparation {
+        scope,
+        declared_footprint,
+        actual_footprint,
         declared_footprint_digest,
         actual_footprint_digest,
         consumed_budget,
-        patch.digest(),
+        patch,
+        application_result,
         result_id,
-        application_result
-            .as_ref()
-            .map(EchoOperationApplicationResultV1::identity),
-    );
-    let preparation_id = preparation_id(private_evaluation_id, patch.digest(), result_id);
+        private_evaluation_id,
+        preparation_id,
+    } = prepared;
     // The Action keeps its origin basis, even when dependency-scoped validity
     // (#837) lets it commit onto a later parent; it is never re-stamped. The
     // receipt records that parent in its Tick fields.
     let origin_basis = admitted.invocation.evaluation_basis;
     EchoOperationPreparationV1::Prepared(Box::new(PreparedEchoOperationV1 {
-        scope: node,
+        scope,
+        bounded_read,
         installed: installed.clone(),
         invocation: admitted.invocation,
         invocation_id,
@@ -6950,16 +7828,29 @@ pub(crate) fn validate_receipt_application_result_v1(
     canonical_invocation_bytes: &[u8],
 ) -> Result<(), EchoOperationArtifactErrorV1> {
     let invocation = EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes)?;
-    let result_matches = match (
-        installed.application_result_projection.as_deref(),
-        receipt.prepared_application_result.as_ref(),
-        invocation.application_input_bytes.as_deref(),
-    ) {
-        (None, None, None) => true,
-        (Some(projection), Some(retained_result), Some(application_input_bytes)) => projection
-            .evaluate(application_input_bytes)
-            .is_ok_and(|expected_result| expected_result == *retained_result),
-        _ => false,
+    // A bounded read has canonical application input, no projection and no
+    // application result; its observation is reproduced by parent-state
+    // replay, not here (flyingrobots/echo#1047).
+    let result_matches = if matches!(installed.program, EchoOperationProgram::BoundedRead(_)) {
+        invocation.kind == EchoOperationInvocationKind::BoundedRead
+            && installed.application_result_projection.is_none()
+            && receipt.prepared_application_result.is_none()
+            && invocation
+                .application_input_bytes
+                .as_deref()
+                .is_some_and(|input| decode_canonical_cbor_v1(input).is_ok())
+    } else {
+        match (
+            installed.application_result_projection.as_deref(),
+            receipt.prepared_application_result.as_ref(),
+            invocation.application_input_bytes.as_deref(),
+        ) {
+            (None, None, None) => true,
+            (Some(projection), Some(retained_result), Some(application_input_bytes)) => projection
+                .evaluate(application_input_bytes)
+                .is_ok_and(|expected_result| expected_result == *retained_result),
+            _ => false,
+        }
     };
     if !result_matches {
         return Err(invalid_structure(
@@ -6999,6 +7890,10 @@ pub enum EchoOperationCommitErrorV1 {
         /// Receipt entries the batch wrote.
         entries: usize,
     },
+    /// A void preparation reached settlement. A void attempt is not settled
+    /// (C014 K3 step 6): the scheduler keeps it out of the batch.
+    #[error("a void executable-operation attempt reached Action batch settlement")]
+    VoidCandidateSettled,
     /// Test-only scheduler fault injected before Action Tick construction.
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     #[error("injected executable-operation Action Tick construction failure")]
@@ -7025,18 +7920,71 @@ pub(crate) struct EchoOperationActionBatchCommitMaterialV1 {
     pub tick_receipt: TickReceipt,
     pub patch: WarpTickPatchV1,
     pub outcomes: Vec<(Hash, EchoOperationActionOutcomeV1)>,
+    /// The Ambyte observation of each committed bounded read, by submission,
+    /// from the evaluation that committed (flyingrobots/echo#1047).
+    pub observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
 }
 
 enum SchedulerEchoOperationDecisionV1 {
     Applied(Box<PreparedEchoOperationV1>),
     Obstructed(EchoOperationObstructionV1),
+    BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
     RejectedFootprintConflict(Box<EchoOperationFootprintConflictV1>),
+}
+
+/// What the Action-batch authority decided for one unit: a commit, or, for
+/// a unit holding a bounded read in which no candidate commits, the terminal
+/// decisions of its members with no commit (ruling C016 N6-b).
+#[expect(
+    clippy::large_enum_variant,
+    reason = "moved once from settlement to the scheduler; boxing would add an allocation"
+)]
+pub(crate) enum EchoOperationActionBatchSettlementV1 {
+    Commit(EchoOperationActionBatchCommitMaterialV1),
+    /// (submission, ingress, decision), in canonical ingress order.
+    NoCommit(Vec<(Hash, Hash, EchoOperationNoCommitDecisionV1)>),
+}
+
+impl EchoOperationActionBatchSettlementV1 {
+    /// The commit material, when the unit committed.
+    #[cfg(test)]
+    pub(crate) fn into_commit(self) -> Option<EchoOperationActionBatchCommitMaterialV1> {
+        match self {
+            Self::Commit(material) => Some(material),
+            Self::NoCommit(_) => None,
+        }
+    }
+}
+
+/// One member's decision in a unit that made no commit.
+pub(crate) enum EchoOperationNoCommitDecisionV1 {
+    /// A fixed host refusal or language-class result (tags 2 and 4).
+    Fixed(EchoOperationObstructionV1),
+    /// A bounded read's terminal arm (tags 5 to 8).
+    BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
+    /// A violator of an aborted unit (tag 9).
+    Violated(Box<EchoOperationViolatorV1>),
+    /// An evaluated peer of an aborted unit, pending with its evidence
+    /// (tags 128 and 129; ruling C016 N3).
+    Pending(action_record::PendingArmV1),
+    /// An aperture stop under an abort: pending, nothing recorded (tag 0,
+    /// cause 3).
+    ApertureStopAborted,
+}
+
+impl EchoOperationNoCommitDecisionV1 {
+    /// Whether the member stays pending: it is returned to the inbox and the
+    /// next eligible Tick evaluates it again (ruling C016 N3).
+    pub(crate) const fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending(_) | Self::ApertureStopAborted)
+    }
 }
 
 fn scheduler_composition_budget_obstruction_v1(
     prepared: &PreparedEchoOperationV1,
 ) -> EchoOperationObstructionV1 {
     EchoOperationObstructionV1 {
+        cause: action_record::ObstructionCauseV1::NONE,
         kind: EchoOperationObstructionKindV1::BudgetExceeded,
         package_id: prepared.package_id(),
         installed_operation_id: prepared.installed_operation_id(),
@@ -7060,316 +8008,6 @@ struct EchoOperationTerminalMaterialV1 {
     tick_receipt_digest: Hash,
     commit_global_tick: Option<GlobalTick>,
     worldline_tick_after: WorldlineTick,
-}
-
-/// Decides one scheduler Action batch and commits its patch to `state`.
-///
-/// The patch is written to `state` in place. `journal` receives what is needed
-/// to take it back, so a caller that abandons the commit later can restore the
-/// state without having copied it. On error `state` is unchanged.
-///
-/// `state_root_before` is the state root of `state` on entry. A caller that
-/// has already hashed this unchanged state passes that root, so the commit
-/// hashes the state once, after applying the patch.
-pub(crate) fn commit_scheduler_action_batch_to_state_v1(
-    mut candidates: Vec<SchedulerEchoOperationCandidateV1>,
-    writer_head: WriterHeadKey,
-    state: &mut WorldlineState,
-    journal: &mut crate::tick_patch::StateJournal,
-    state_root_before: Hash,
-    commit_global_tick: GlobalTick,
-    policy_id: u32,
-) -> Result<EchoOperationActionBatchCommitMaterialV1, EchoOperationCommitErrorV1> {
-    if candidates.len() > ACTION_BATCH_CANDIDATE_LIMIT_V1 {
-        return Err(EchoOperationCommitErrorV1::TooManyCandidates);
-    }
-    // Entries are in ingress order. Outcome lookup for legacy Action Ticks,
-    // which have no attribution section, maps the same Tick's ingress-sorted
-    // correlations onto these entries by position, so the order is kept.
-    candidates.sort_by_key(|candidate| candidate.ingress_id);
-    if candidates
-        .windows(2)
-        .any(|pair| pair[0].ingress_id == pair[1].ingress_id)
-    {
-        return Err(EchoOperationCommitErrorV1::DuplicateCandidateIngress);
-    }
-    debug_assert_eq!(
-        state_root_before,
-        state.recomputed_state_root(),
-        "the caller's state root must be the root of the state being committed"
-    );
-    let tx_raw = state
-        .current_tick()
-        .as_u64()
-        .checked_add(1)
-        .ok_or(EchoOperationCommitErrorV1::TransactionCoordinateOverflow)?;
-    let tx = TxId::from_raw(tx_raw);
-
-    let mut entries = Vec::with_capacity(candidates.len());
-    let mut blocked_by = Vec::with_capacity(candidates.len());
-    let mut decisions = Vec::with_capacity(candidates.len());
-    let mut accepted_footprints: Vec<(u32, Footprint)> = Vec::new();
-    let mut accepted_operation_count = 0_usize;
-    let mut ordered_rule_ids = Vec::with_capacity(candidates.len());
-    let mut footprint_comparisons = 0_usize;
-    let mut blocker_evidence_count = 0_usize;
-
-    // The Tick decides every candidate, and each candidate's decision is the
-    // receipt entry at its own position. The attribution section records that
-    // from the batch itself, not from any correlation index (#873).
-    let decided = candidates.len();
-    let mut attribution = candidates
-        .iter()
-        .enumerate()
-        .map(|(entry_index, candidate)| {
-            u32::try_from(entry_index)
-                .map(|entry| TickSubmissionAttribution {
-                    submission_id: candidate.submission_id,
-                    decision: TickSubmissionDecision::ReceiptEntries(vec![entry]),
-                })
-                .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    attribution.sort_by_key(|record| record.submission_id);
-
-    for (entry_index, candidate) in candidates.into_iter().enumerate() {
-        let entry_index_u32 = u32::try_from(entry_index)
-            .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)?;
-        ordered_rule_ids.push(candidate.rule_id);
-        let scope_hash = crate::scope_hash(&candidate.rule_id, &candidate.scope);
-        match candidate.preparation {
-            EchoOperationPreparationV1::Obstructed(obstruction) => {
-                entries.push(TickReceiptEntry {
-                    rule_id: candidate.rule_id,
-                    scope_hash,
-                    scope: candidate.scope,
-                    disposition: TickReceiptDisposition::Rejected(
-                        TickReceiptRejection::ExecutableOperationObstruction,
-                    ),
-                });
-                blocked_by.push(Vec::new());
-                decisions.push((
-                    candidate.submission_id,
-                    SchedulerEchoOperationDecisionV1::Obstructed(obstruction),
-                ));
-            }
-            EchoOperationPreparationV1::Prepared(prepared) => {
-                let comparison_cost = accepted_footprints.len();
-                let comparison_budget_exceeded = footprint_comparisons
-                    .checked_add(comparison_cost)
-                    .is_none_or(|total| total > ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1);
-                let blockers = if comparison_budget_exceeded {
-                    Vec::new()
-                } else {
-                    footprint_comparisons += comparison_cost;
-                    accepted_footprints
-                        .iter()
-                        .filter_map(|(accepted_index, footprint)| {
-                            crate::engine_impl::footprints_conflict(
-                                prepared.actual_footprint(),
-                                footprint,
-                            )
-                            .then_some(*accepted_index)
-                        })
-                        .collect::<Vec<_>>()
-                };
-                let blocker_budget_exceeded = blocker_evidence_count
-                    .checked_add(blockers.len())
-                    .is_none_or(|total| total > ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1);
-                let operation_budget_exceeded = blockers.is_empty()
-                    && accepted_operation_count
-                        .checked_add(prepared.patch().ops().len())
-                        .is_none_or(|total| total > ACTION_BATCH_OPERATION_LIMIT_V1);
-                if comparison_budget_exceeded
-                    || blocker_budget_exceeded
-                    || operation_budget_exceeded
-                {
-                    entries.push(TickReceiptEntry {
-                        rule_id: candidate.rule_id,
-                        scope_hash,
-                        scope: candidate.scope,
-                        disposition: TickReceiptDisposition::Rejected(
-                            TickReceiptRejection::ExecutableOperationObstruction,
-                        ),
-                    });
-                    blocked_by.push(Vec::new());
-                    decisions.push((
-                        candidate.submission_id,
-                        SchedulerEchoOperationDecisionV1::Obstructed(
-                            scheduler_composition_budget_obstruction_v1(&prepared),
-                        ),
-                    ));
-                    continue;
-                }
-                if blockers.is_empty() {
-                    entries.push(TickReceiptEntry {
-                        rule_id: candidate.rule_id,
-                        scope_hash,
-                        scope: candidate.scope,
-                        disposition: TickReceiptDisposition::Applied,
-                    });
-                    blocked_by.push(Vec::new());
-                    accepted_footprints
-                        .push((entry_index_u32, prepared.actual_footprint().clone()));
-                    accepted_operation_count += prepared.patch().ops().len();
-                    decisions.push((
-                        candidate.submission_id,
-                        SchedulerEchoOperationDecisionV1::Applied(prepared),
-                    ));
-                } else {
-                    blocker_evidence_count += blockers.len();
-                    entries.push(TickReceiptEntry {
-                        rule_id: candidate.rule_id,
-                        scope_hash,
-                        scope: candidate.scope,
-                        disposition: TickReceiptDisposition::Rejected(
-                            TickReceiptRejection::FootprintConflict,
-                        ),
-                    });
-                    blocked_by.push(blockers.clone());
-                    decisions.push((
-                        candidate.submission_id,
-                        SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(Box::new(
-                            EchoOperationFootprintConflictV1 {
-                                package_id: prepared.package_id(),
-                                installed_operation_id: prepared.installed_operation_id(),
-                                invocation_admission_policy_id: prepared
-                                    .invocation_admission_policy_id(),
-                                invocation_admission_maximum_budget: prepared
-                                    .invocation_admission_maximum_budget(),
-                                invocation_admission_id: prepared.invocation_admission_id(),
-                                invocation_id: prepared.invocation_id(),
-                                evaluation_basis_id: prepared.evaluation_basis().identity(),
-                                private_evaluation_id: prepared.private_evaluation_id(),
-                                prepared_patch_digest: prepared.prepared_patch_digest(),
-                                prepared_result_id: prepared.result_id(),
-                                actual_footprint_digest: prepared.actual_footprint_digest(),
-                                preparation_id: prepared.preparation_id(),
-                                blocked_by: blockers,
-                                decision_coordinate: None,
-                            },
-                        )),
-                    ));
-                }
-            }
-        }
-    }
-
-    if entries.len() != decided {
-        return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
-            decided,
-            entries: entries.len(),
-        });
-    }
-    let tick_receipt =
-        TickReceipt::new(tx, entries, blocked_by).with_bound_attribution(attribution)?;
-    let plan_digest = action_batch_plan_digest(tick_receipt.entries());
-    let applied = decisions
-        .iter()
-        .filter_map(|(_, decision)| match decision {
-            SchedulerEchoOperationDecisionV1::Applied(prepared) => Some(prepared.as_ref()),
-            SchedulerEchoOperationDecisionV1::Obstructed(_)
-            | SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => None,
-        })
-        .collect::<Vec<_>>();
-    let patch = action_batch_patch_from_preparations_v1(policy_id, &ordered_rule_ids, &applied);
-    let rewrites_digest = action_batch_rewrites_digest(&applied);
-    let composition_digest = action_batch_composition_digest(&applied, patch.digest());
-
-    // The patch is written to the caller's state, so every fallible step
-    // comes first: nothing after this application may fail.
-    let member_indexes = (0..decisions.len())
-        .map(u32::try_from)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)?;
-    state.apply_patch_journaled(&patch, journal)?;
-    let state_root_after = state.state_root();
-    // The next reading of this frontier's root, for example the basis of the
-    // next tick, does not hash the state again.
-    state.retain_state_root(state_root_after);
-    let parents = state
-        .last_snapshot
-        .as_ref()
-        .map(|snapshot| vec![snapshot.hash])
-        .unwrap_or_default();
-    let commit_id = crate::snapshot::compute_commit_hash_for_receipt(
-        &state_root_after,
-        &parents,
-        &patch.digest(),
-        patch.policy_id(),
-        Some(&tick_receipt),
-    );
-    let snapshot = Snapshot {
-        root: *state.root(),
-        hash: commit_id,
-        state_root: state_root_after,
-        parents,
-        plan_digest,
-        decision_digest: tick_receipt.digest(),
-        rewrites_digest,
-        patch_digest: patch.digest(),
-        policy_id: patch.policy_id(),
-        tx,
-    };
-
-    debug_assert_action_member_alignment_v1(decisions.len(), tick_receipt.entries().len());
-    let outcomes = decisions
-        .into_iter()
-        .zip(member_indexes)
-        .map(|((submission_id, decision), member_index)| {
-            let decision_coordinate = EchoOperationActionDecisionCoordinateV1 {
-                writer_head,
-                worldline_tick_after: WorldlineTick::from_raw(tx_raw),
-                commit_global_tick,
-                commit_id,
-                tick_receipt_digest: tick_receipt.digest(),
-                member_index,
-            };
-            let outcome = match decision {
-                SchedulerEchoOperationDecisionV1::Applied(prepared) => {
-                    let mut receipt = build_receipt(
-                        &prepared,
-                        EchoOperationTerminalMaterialV1 {
-                            posture: EchoOperationTerminalPostureV1::Committed,
-                            state_root_before,
-                            state_root_after,
-                            commit_id,
-                            tick_receipt_digest: tick_receipt.digest(),
-                            commit_global_tick: Some(commit_global_tick),
-                            worldline_tick_after: WorldlineTick::from_raw(tx_raw),
-                        },
-                    );
-                    receipt.committed_patch_digest = Some(patch.digest());
-                    receipt.composition_digest = Some(composition_digest);
-                    receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
-                    receipt.receipt_digest = receipt_digest(&receipt);
-                    EchoOperationActionOutcomeV1::Committed(Box::new(receipt))
-                }
-                SchedulerEchoOperationDecisionV1::Obstructed(mut obstruction) => {
-                    obstruction.decision_coordinate = Some(Box::new(decision_coordinate));
-                    EchoOperationActionOutcomeV1::Obstructed(obstruction)
-                }
-                SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(mut conflict) => {
-                    conflict.decision_coordinate = Some(Box::new(decision_coordinate));
-                    EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict)
-                }
-            };
-            (submission_id, outcome)
-        })
-        .collect::<Vec<_>>();
-
-    state.last_snapshot = Some(snapshot.clone());
-    state
-        .tick_history
-        .push((snapshot.clone(), tick_receipt.clone(), patch.clone()));
-    state.tx_counter = tx_raw;
-
-    Ok(EchoOperationActionBatchCommitMaterialV1 {
-        snapshot,
-        tick_receipt,
-        patch,
-        outcomes,
-    })
 }
 
 fn debug_assert_action_member_alignment_v1(decision_count: usize, receipt_entry_count: usize) {
@@ -7580,97 +8218,6 @@ pub(crate) fn not_committed_evaluation_authority_mismatch(
     }
 }
 
-pub(crate) fn commit_prepared_to_state(
-    prepared: &PreparedEchoOperationV1,
-    state: &mut WorldlineState,
-    commit_global_tick: GlobalTick,
-) -> Result<EchoOperationCommitMaterialV1, EchoOperationCommitErrorV1> {
-    let state_root_before = state.state_root();
-    let tx_raw = state
-        .current_tick()
-        .as_u64()
-        .checked_add(1)
-        .ok_or(EchoOperationCommitErrorV1::TransactionCoordinateOverflow)?;
-    let tx = TxId::from_raw(tx_raw);
-    let scope = prepared.scope;
-    let rule_id = prepared.installed.installed_operation_id.as_hash();
-    let tick_receipt = TickReceipt::new(
-        tx,
-        vec![TickReceiptEntry {
-            rule_id,
-            scope_hash: crate::scope_hash(&rule_id, &scope),
-            scope,
-            disposition: TickReceiptDisposition::Applied,
-        }],
-        vec![Vec::new()],
-    )
-    // A direct host commit decides no accepted submission. The empty section
-    // records that explicitly, unlike a legacy receipt with no section (#873).
-    .with_bound_attribution(Vec::new())?;
-    // Nothing after this application can fail, so the journal is not kept.
-    state.apply_patch_journaled(
-        &prepared.patch,
-        &mut crate::tick_patch::StateJournal::default(),
-    )?;
-    let state_root_after = state.state_root();
-    state.retain_state_root(state_root_after);
-    let parents = state
-        .last_snapshot
-        .as_ref()
-        .map(|snapshot| vec![snapshot.hash])
-        .unwrap_or_default();
-    let patch_digest = prepared.patch.digest();
-    let commit_id = crate::snapshot::compute_commit_hash_for_receipt(
-        &state_root_after,
-        &parents,
-        &patch_digest,
-        prepared.patch.policy_id(),
-        Some(&tick_receipt),
-    );
-    let snapshot = Snapshot {
-        root: *state.root(),
-        hash: commit_id,
-        state_root: state_root_after,
-        parents,
-        plan_digest: prepared_plan_digest(prepared),
-        decision_digest: tick_receipt.digest(),
-        rewrites_digest: prepared_rewrites_digest(prepared),
-        patch_digest,
-        policy_id: prepared.patch.policy_id(),
-        tx,
-    };
-    let receipt = build_receipt(
-        prepared,
-        EchoOperationTerminalMaterialV1 {
-            posture: EchoOperationTerminalPostureV1::Committed,
-            state_root_before,
-            state_root_after,
-            commit_id,
-            tick_receipt_digest: tick_receipt.digest(),
-            commit_global_tick: Some(commit_global_tick),
-            worldline_tick_after: WorldlineTick::from_raw(tx_raw),
-        },
-    );
-    state.last_snapshot = Some(snapshot.clone());
-    state.tick_history.push((
-        snapshot.clone(),
-        tick_receipt.clone(),
-        prepared.patch.clone(),
-    ));
-    state.tx_counter = tx_raw;
-    Ok(EchoOperationCommitMaterialV1 {
-        evidence: EchoOperationExecutionEvidenceV1 {
-            receipt,
-            snapshot: Some(snapshot.clone()),
-            tick_receipt: Some(tick_receipt.clone()),
-            patch: Some(prepared.patch.clone()),
-        },
-        snapshot,
-        tick_receipt,
-        patch: prepared.patch.clone(),
-    })
-}
-
 pub(crate) fn genesis_commit_id(writer_head: WriterHeadKey, state_root: Hash) -> Hash {
     let mut hasher = Hasher::new();
     hasher.update(GENESIS_COMMIT_DOMAIN);
@@ -7738,6 +8285,19 @@ fn build_receipt(
     receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
     receipt.receipt_digest = receipt_digest(&receipt);
     receipt
+}
+
+/// Rebinds a committed receipt to another tick receipt digest and
+/// recomputes its own digests, for adversarial recovery tests that forge a
+/// coherent record.
+#[cfg(any(test, feature = "host_test"))]
+pub(crate) fn rebind_receipt_tick_receipt_digest_for_test(
+    receipt: &mut EchoOperationReceiptV1,
+    tick_receipt_digest: Hash,
+) {
+    receipt.tick_receipt_digest = tick_receipt_digest;
+    receipt.terminal_outcome_digest = terminal_outcome_digest(receipt);
+    receipt.receipt_digest = receipt_digest(receipt);
 }
 
 fn receipt_digest(receipt: &EchoOperationReceiptV1) -> Hash {
@@ -8050,7 +8610,7 @@ fn preparation_id(
     PreparedEchoOperationIdV1(hasher.finalize().into())
 }
 
-fn obstruction_kind_code(kind: EchoOperationObstructionKindV1) -> u8 {
+pub(crate) const fn obstruction_kind_code(kind: EchoOperationObstructionKindV1) -> u8 {
     match kind {
         EchoOperationObstructionKindV1::OperationUnavailable => 1,
         EchoOperationObstructionKindV1::BasisChanged => 2,
@@ -8105,49 +8665,55 @@ fn operation_descent_stack_with_portal_reads(
     state: &WorldlineState,
     target_warp: crate::WarpId,
     mut read_portal: impl FnMut(AttachmentKey) -> bool,
-) -> Result<Vec<AttachmentKey>, EchoOperationObstructionKindV1> {
+) -> Result<Vec<AttachmentKey>, admitted_evaluator::DescentFailure> {
+    use admitted_evaluator::DescentFailure;
     let mut current_warp = target_warp;
     let mut visited = BTreeSet::new();
     let mut reversed = Vec::new();
 
     loop {
         if !visited.insert(current_warp) {
-            return Err(EchoOperationObstructionKindV1::FootprintViolation);
+            return Err(DescentFailure::Malformed);
         }
-        let instance = state
-            .warp_state()
-            .instance(&current_warp)
-            .ok_or(EchoOperationObstructionKindV1::FootprintViolation)?;
+        let instance =
+            state
+                .warp_state()
+                .instance(&current_warp)
+                .ok_or(if current_warp == target_warp {
+                    DescentFailure::StartWarpMissing
+                } else {
+                    DescentFailure::AncestorWarpMissing
+                })?;
         let Some(parent) = instance.parent else {
             if current_warp != state.root().warp_id {
-                return Err(EchoOperationObstructionKindV1::FootprintViolation);
+                return Err(DescentFailure::Malformed);
             }
             reversed.reverse();
             return Ok(reversed);
         };
         if !read_portal(parent) {
-            return Err(EchoOperationObstructionKindV1::BudgetExceeded);
+            return Err(DescentFailure::BudgetExhausted);
         }
         let parent_warp = match parent.owner {
             crate::AttachmentOwner::Node(node) => {
                 if state
                     .store(&node.warp_id)
-                    .ok_or(EchoOperationObstructionKindV1::FootprintViolation)?
+                    .ok_or(DescentFailure::Malformed)?
                     .node_attachment(&node.local_id)
                     != Some(&AttachmentValue::Descend(current_warp))
                 {
-                    return Err(EchoOperationObstructionKindV1::FootprintViolation);
+                    return Err(DescentFailure::Malformed);
                 }
                 node.warp_id
             }
             crate::AttachmentOwner::Edge(edge) => {
                 if state
                     .store(&edge.warp_id)
-                    .ok_or(EchoOperationObstructionKindV1::FootprintViolation)?
+                    .ok_or(DescentFailure::Malformed)?
                     .edge_attachment(&edge.local_id)
                     != Some(&AttachmentValue::Descend(current_warp))
                 {
-                    return Err(EchoOperationObstructionKindV1::FootprintViolation);
+                    return Err(DescentFailure::Malformed);
                 }
                 edge.warp_id
             }
@@ -8524,6 +9090,7 @@ fn invocation_admission_error(
     EchoOperationInvocationAdmissionError {
         kind,
         detail: detail.into(),
+        void: false,
     }
 }
 
@@ -9012,7 +9579,7 @@ mod tests {
             expected_value_digest: digest(212),
         };
         let bytes = invocation.to_canonical_bytes().expect("CAS encodes");
-        let error = admit_invocation_static_v1(Some(&installed), policy, &bytes)
+        let error = admit_invocation_static_v1(Some(&installed), policy, &bytes, None)
             .expect_err("projected CAS must bind its expected digest");
         assert_eq!(
             error.kind(),
@@ -9060,6 +9627,7 @@ mod tests {
             Some(&installed),
             policy,
             &invocation.to_canonical_bytes().expect("CAS encodes"),
+            None,
         )
         .expect("exact expected digest admits at the static boundary");
         invocation.kind = EchoOperationInvocationKind::AnchoredNodeAttachmentCompareAndSet {
@@ -9069,6 +9637,7 @@ mod tests {
             Some(&installed),
             policy,
             &invocation.to_canonical_bytes().expect("CAS encodes"),
+            None,
         )
         .expect_err("substituted expected digest refuses");
         assert_eq!(
@@ -9120,6 +9689,7 @@ mod tests {
             basis,
             &state,
             authority.clone(),
+            None,
         )
         .expect_err("a projected package must reject an invocation without application input");
         assert_eq!(
@@ -9152,6 +9722,7 @@ mod tests {
             basis,
             &state,
             authority,
+            None,
         )
         .expect_err("application input cannot retarget the graph consequence");
         assert_eq!(
@@ -9267,6 +9838,7 @@ mod tests {
             basis,
             &state,
             authority.clone(),
+            None,
         )
         .expect("projected invocation admits");
         let EchoOperationPreparationV1::Prepared(prepared) = prepare_operation_v1(
@@ -9294,8 +9866,9 @@ mod tests {
             "echo.fixture.ProjectedCreated/v1"
         );
 
-        let committed = commit_prepared_to_state(&prepared, &mut state, GlobalTick::from_raw(1))
-            .expect("projected consequence commits");
+        let committed =
+            settlement::commit_prepared_for_test(&prepared, &mut state, GlobalTick::from_raw(1))
+                .expect("projected consequence commits");
         let receipt = committed.evidence.receipt();
         assert_eq!(
             receipt
@@ -9361,6 +9934,7 @@ mod tests {
             basis,
             &state,
             authority.clone(),
+            None,
         )
         .expect("bounded invocation admits before evaluation");
         let EchoOperationPreparationV1::Obstructed(obstruction) = prepare_operation_v1(
@@ -9695,6 +10269,7 @@ mod tests {
             evaluation_basis,
             &state,
             evaluation_authority.clone(),
+            None,
         )
         .expect("the descended invocation admits");
         let EchoOperationPreparationV1::Prepared(prepared) = prepare_operation_v1(
@@ -9774,6 +10349,7 @@ mod tests {
             budget_limited_basis,
             &state,
             evaluation_authority.clone(),
+            None,
         )
         .expect("the budget-limited invocation admits");
         let EchoOperationPreparationV1::Obstructed(obstruction) = prepare_operation_v1(
@@ -9896,8 +10472,11 @@ mod tests {
 
     #[test]
     fn retained_action_outcome_rejects_impossible_blocker_count_before_allocation() {
+        // An `EOACT004` tag 3 record (ruling C016 N2): the blocker count is a
+        // `u32` before the coordinate, and the reader bounds it by the
+        // remaining input before allocating.
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(ACTION_OUTCOME_RECORD_MAGIC);
+        bytes.extend_from_slice(b"EOACT004");
         bytes.extend_from_slice(&digest(1));
         bytes.extend_from_slice(&digest(2));
         bytes.push(3);
@@ -9910,21 +10489,7 @@ mod tests {
         for identity_seed in 6..14 {
             bytes.extend_from_slice(&digest(identity_seed));
         }
-        retain_action_decision_coordinate_v1(
-            &mut bytes,
-            EchoOperationActionDecisionCoordinateV1 {
-                writer_head: WriterHeadKey {
-                    worldline_id: crate::WorldlineId::from_bytes(digest(14)),
-                    head_id: crate::make_head_id("blocker-count-guard"),
-                },
-                worldline_tick_after: WorldlineTick::from_raw(1),
-                commit_global_tick: GlobalTick::from_raw(1),
-                commit_id: digest(15),
-                tick_receipt_digest: digest(16),
-                member_index: 0,
-            },
-        );
-        bytes.extend_from_slice(&u64::MAX.to_le_bytes());
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
 
         let error = recover_action_outcome_v1(&bytes)
             .expect_err("an impossible blocker count must fail before allocation");
@@ -10454,7 +11019,7 @@ mod tests {
             let encoded = invocation
                 .to_canonical_bytes()
                 .expect("legacy invocation encodes");
-            admit_invocation_static_v1(Some(&installed), policy, &encoded)
+            admit_invocation_static_v1(Some(&installed), policy, &encoded, None)
                 .expect("legacy schema imposes no declared scalar-key limit");
         }
     }
@@ -10606,6 +11171,7 @@ mod tests {
                 basis,
                 &state,
                 authority.clone(),
+                None,
             );
             if !accepted {
                 assert_eq!(
@@ -10643,9 +11209,12 @@ mod tests {
                 ("body", text_value("fixture-message")),
             ]))
             .expect("expected result encodes");
-            let committed =
-                commit_prepared_to_state(&prepared, &mut state, GlobalTick::from_raw(1))
-                    .expect("boundary key commits");
+            let committed = settlement::commit_prepared_for_test(
+                &prepared,
+                &mut state,
+                GlobalTick::from_raw(1),
+            )
+            .expect("boundary key commits");
             assert_eq!(state.current_tick().as_u64(), initial_tick.as_u64() + 1);
             let store = state
                 .store(&invocation.node.expect("anchored fixture").warp_id)
@@ -10720,6 +11289,7 @@ mod tests {
                 basis,
                 &state,
                 EchoOperationEvaluationAuthorityV1::new(),
+                None,
             )
             .expect_err("malformed or substituted input refuses");
             assert_eq!(
@@ -10781,6 +11351,7 @@ mod tests {
             basis,
             &state,
             EchoOperationEvaluationAuthorityV1::new(),
+            None,
         )
         .expect_err("wire decoder rejects invalid UTF8");
         assert_eq!(

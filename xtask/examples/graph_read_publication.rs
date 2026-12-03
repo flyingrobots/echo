@@ -222,9 +222,22 @@ fn lawpack_pin(vendor: &Path) -> Result<String> {
 /// Positive control: the predecessor provider still compiles an existing
 /// node-read program, so its refusal of the closure program is about the
 /// graph-read configuration rather than a provider that refuses everything.
-fn predecessor_control(arguments: &Arguments) -> Result<()> {
+/// Builds the retained read source through `provider` with the pinned
+/// compiler and returns the package and report bytes.
+///
+/// `program` names the authored program under `--control`'s parent: the
+/// two-read `pair/ReplaceRange.edict`, which lies outside the bound's domain,
+/// so the compiler emits no `semanticBound` for it (Echo ruling C015 rule 1)
+/// and the predecessor provider can lower it; or the single read
+/// `source/ReplaceRange.edict`, which carries the bound.
+fn control_build(
+    arguments: &Arguments,
+    name: &str,
+    provider: &Path,
+    program: &str,
+) -> Result<Vec<Vec<u8>>> {
     let source = &arguments.control;
-    let root = arguments.work_root.join("old-provider-control");
+    let root = arguments.work_root.join(name);
     fs::create_dir_all(root.join("src"))?;
     fs::write(
         root.join("edict.lawpack.json"),
@@ -243,18 +256,60 @@ fn predecessor_control(arguments: &Arguments) -> Result<()> {
         root.join("edict.application.json"),
         serde_json::to_vec_pretty(&application)?,
     )?;
-    copy_tree(&arguments.old_provider, &root.join("provider"))?;
-    let authored = String::from_utf8(read(&source.join("ReplaceRange.edict"))?)?;
+    copy_tree(provider, &root.join("provider"))?;
+    let authored = String::from_utf8(read(&source.join("..").join(program))?)?;
     fs::write(
         root.join("src/ReplaceRange.edict"),
         pinned_import(&authored, CONTROL_IMPORT, &pin)?,
     )?;
-    accepted(
-        &build(&arguments.compiler, &root, "application")?,
-        "the predecessor control",
+    accepted(&build(&arguments.compiler, &root, "application")?, name)?;
+    outputs(&root)
+}
+
+/// Echo ruling C010 requirement 3: the predecessor provider still compiles
+/// a program through its own components with the pinned compiler. The
+/// control is the two-read program, which carries no bound, because the
+/// predecessor provider refuses the `semanticBound` the compiler emits for
+/// the single read.
+fn predecessor_control(arguments: &Arguments) -> Result<()> {
+    control_build(
+        arguments,
+        "old-provider-control",
+        &arguments.old_provider,
+        "pair/ReplaceRange.edict",
     )?;
-    outputs(&root)?;
     Ok(())
+}
+
+/// Echo ruling C010 requirement 5: the pinned compiler compiles the retained
+/// `node-atom-read` source through the current provider, and the package is
+/// byte for byte the retained fixture.
+fn generation_evidence(arguments: &Arguments) -> Result<()> {
+    let built = control_build(
+        arguments,
+        "current-provider-generation",
+        &arguments.provider,
+        "source/ReplaceRange.edict",
+    )?;
+    let retained_hex = String::from_utf8(read(
+        &arguments
+            .fixtures
+            .join("../ambyte-node-atom-read/executable-operation-package.hex"),
+    )?)?;
+    let retained = hex_decode(retained_hex.trim())?;
+    ensure!(
+        built[0] == retained,
+        "the compiled node-atom-read package differs from the retained fixture"
+    );
+    Ok(())
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>> {
+    ensure!(text.len().is_multiple_of(2), "odd hexadecimal length");
+    (0..text.len())
+        .step_by(2)
+        .map(|at| Ok(u8::from_str_radix(&text[at..at + 2], 16)?))
+        .collect()
 }
 
 fn application_root(arguments: &Arguments, name: &str, provider: &Path) -> Result<PathBuf> {
@@ -383,6 +438,8 @@ fn main() -> Result<()> {
 
     predecessor_control(&arguments)?;
     println!("PUBLIC_GRAPH_READ_CONTROL_OK old-provider");
+    generation_evidence(&arguments)?;
+    println!("PUBLIC_NODE_ATOM_READ_GENERATION_OK current-provider");
     // The predecessor provider must refuse the new configuration explicitly.
     let (_, closure) = PROGRAMS[1];
     let program = pinned_source(&String::from_utf8(read(&source.join(closure))?)?, &pin)?;

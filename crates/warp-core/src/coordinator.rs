@@ -49,14 +49,34 @@ use crate::CausalTickReceiptRef;
 
 #[cfg(feature = "native_rule_bootstrap")]
 const INSTALLED_CONTRACT_EINT_INTENT_KIND_LABEL: &str = "echo.intent/eint-v1";
+/// A settled Action: its submission, its outcome and, for a committed
+/// bounded read, the Ambyte observation of the run that committed.
 #[cfg(feature = "trusted_runtime")]
-type SchedulerOperationOutcomeV1 = (Hash, EchoOperationActionOutcomeV1);
+type SchedulerOperationOutcomeV1 = (
+    Hash,
+    EchoOperationActionOutcomeV1,
+    Option<crate::AmbyteObservationV1>,
+);
 #[cfg(feature = "trusted_runtime")]
 type SchedulerOperationOutcomesV1 = Vec<SchedulerOperationOutcomeV1>;
 #[cfg(not(feature = "trusted_runtime"))]
 type SchedulerOperationOutcomeV1 = ();
 #[cfg(not(feature = "trusted_runtime"))]
 type SchedulerOperationOutcomesV1 = Vec<SchedulerOperationOutcomeV1>;
+/// The units of a pass that made no application commit (ruling C016 N1).
+#[cfg(feature = "trusted_runtime")]
+pub(crate) type SchedulerActionAttemptsV1 = Vec<crate::echo_operation::SchedulerActionAttemptV1>;
+#[cfg(not(feature = "trusted_runtime"))]
+pub(crate) type SchedulerActionAttemptsV1 = Vec<()>;
+/// One scheduler pass's results: its steps, its settled Action outcomes, its
+/// receipt correlations, its undo handle and its no-commit units.
+type SuperTickResultV1 = (
+    Vec<StepRecord>,
+    SchedulerOperationOutcomesV1,
+    Vec<ReceiptCorrelationRecord>,
+    SuperTickUndo,
+    SchedulerActionAttemptsV1,
+);
 
 #[cfg(feature = "trusted_runtime")]
 pub(crate) fn resolve_echo_operation_evaluation_basis_v1(
@@ -92,6 +112,17 @@ impl EchoOperationFrontierBasisV1 {
     #[cfg(feature = "trusted_runtime")]
     pub(crate) fn state_root(self) -> Hash {
         self.state_root
+    }
+
+    /// Returns the frontier's commit: the provenance tip's, or the genesis
+    /// commit id of a head with no tip (ruling C016 N1 rule 4).
+    pub(crate) fn commit_id(self) -> Hash {
+        self.commit_id
+    }
+
+    /// Returns the frontier tick.
+    pub(crate) fn worldline_tick(self) -> WorldlineTick {
+        self.worldline_tick
     }
 
     /// Binds this frontier to one invocation's application basis.
@@ -1533,6 +1564,10 @@ pub struct WorldlineRuntime {
     strands: StrandRegistry,
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     fail_next_echo_operation_action_tick_construction: bool,
+    /// Fault injection: the next bounded read's preparation meets a
+    /// candidate-local infrastructure interruption and is void (C007 M7).
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    void_next_bounded_read: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1868,6 +1903,16 @@ impl WorldlineRuntime {
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     pub(crate) fn inject_echo_operation_action_tick_construction_failure_for_test(&mut self) {
         self.fail_next_echo_operation_action_tick_construction = true;
+    }
+
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    pub(crate) fn inject_bounded_read_void_for_test(&mut self) {
+        self.void_next_bounded_read = true;
+    }
+
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    fn take_bounded_read_void_for_test(&mut self) -> bool {
+        std::mem::take(&mut self.void_next_bounded_read)
     }
 
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
@@ -4310,6 +4355,49 @@ impl WorldlineRuntime {
         }
     }
 
+    /// Withdraws a pending submission's ticket and its inbox envelope, so
+    /// that admission stages it again under the current context: a pending
+    /// ticket is re-anchored by re-admission (ruling C016 N4 rule 2).
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn withdraw_pending_ticketed_ingress(&mut self, submission_id: &Hash) {
+        let Some(ticketed_ingress_id) = self
+            .ticketed_runtime_ingress_by_submission
+            .remove(submission_id)
+        else {
+            return;
+        };
+        if let Some(record) = self.ticketed_runtime_ingress.remove(&ticketed_ingress_id) {
+            self.ticketed_runtime_ingress_by_target
+                .remove(&(record.head_key, record.ingress_id));
+            if let Some(inbox) = self.heads.inbox_mut(&record.head_key) {
+                inbox.remove_pending(&record.ingress_id);
+            }
+        }
+        self.refresh_runnable();
+    }
+
+    /// Raises the global tick to `tick` when it is lower: recovery restores
+    /// the maximum durable pass tick over commits and attempts (ruling C016
+    /// N1 rule 6).
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn restore_global_tick_at_least(&mut self, tick: GlobalTick) {
+        if tick > self.global_tick {
+            self.global_tick = tick;
+        }
+    }
+
+    /// The ticketed ingress of `ingress_id` on `head_key`, if staged.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn ticketed_runtime_ingress_for_target(
+        &self,
+        head_key: WriterHeadKey,
+        ingress_id: Hash,
+    ) -> Option<&TicketedRuntimeIngressRecord> {
+        self.ticketed_runtime_ingress_by_target
+            .get(&(head_key, ingress_id))
+            .and_then(|id| self.ticketed_runtime_ingress.get(id))
+    }
+
     fn record_receipt_correlations(
         &mut self,
         admitted: &[IngressEnvelope],
@@ -5624,7 +5712,7 @@ impl SchedulerCoordinator {
         engine: &mut Engine,
     ) -> Result<Vec<StepRecord>, RuntimeError> {
         Self::super_tick_inner(runtime, provenance, engine, None)
-            .map(|(records, _operation_outcomes, _correlations, _undo)| records)
+            .map(|(records, _operation_outcomes, _correlations, _undo, _attempts)| records)
     }
 
     /// Restores the runtime and provenance to their state before a completed
@@ -5650,15 +5738,7 @@ impl SchedulerCoordinator {
         engine: &mut Engine,
         operation_actions: &BTreeMap<Hash, AdmittedEchoOperationInvocation>,
         evaluation_authority: &EchoOperationEvaluationAuthorityV1,
-    ) -> Result<
-        (
-            Vec<StepRecord>,
-            SchedulerOperationOutcomesV1,
-            Vec<ReceiptCorrelationRecord>,
-            SuperTickUndo,
-        ),
-        RuntimeError,
-    > {
+    ) -> Result<SuperTickResultV1, RuntimeError> {
         Self::super_tick_inner(
             runtime,
             provenance,
@@ -5676,15 +5756,7 @@ impl SchedulerCoordinator {
             &EchoOperationEvaluationAuthorityV1,
         )>,
         #[cfg(not(feature = "trusted_runtime"))] _operation_actions: Option<()>,
-    ) -> Result<
-        (
-            Vec<StepRecord>,
-            SchedulerOperationOutcomesV1,
-            Vec<ReceiptCorrelationRecord>,
-            SuperTickUndo,
-        ),
-        RuntimeError,
-    > {
+    ) -> Result<SuperTickResultV1, RuntimeError> {
         if let Some(fault_id) = runtime.runtime_fault {
             return Err(RuntimeError::SchedulerRuntimeFaultActive(fault_id));
         }
@@ -5695,6 +5767,10 @@ impl SchedulerCoordinator {
         let mut operation_outcomes = Vec::new();
         #[cfg(not(feature = "trusted_runtime"))]
         let operation_outcomes = Vec::new();
+        #[cfg(feature = "trusted_runtime")]
+        let mut action_attempts = Vec::new();
+        #[cfg(not(feature = "trusted_runtime"))]
+        let action_attempts = Vec::new();
         let mut committed_correlations = Vec::new();
         let keys: Vec<WriterHeadKey> = runtime.runnable.iter().copied().collect();
         let next_global_tick = if let Some(next) = runtime.global_tick.checked_increment() {
@@ -5757,71 +5833,100 @@ impl SchedulerCoordinator {
             if admitted.is_empty() {
                 continue;
             }
+            // The units this pass committed before this one: an attempt is
+            // written after them and before later ones (C016 N1 rule 9).
+            #[cfg(feature = "trusted_runtime")]
+            let commits_before = records.len();
 
-            let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<StepRecord, RuntimeError> {
-                let worldline_tick = runtime
-                    .worldlines
-                    .get(&key.worldline_id)
-                    .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?
-                    .frontier_tick();
-                let parents = provenance.tip_ref(key.worldline_id)?.into_iter().collect();
+            let outcome = catch_unwind(AssertUnwindSafe(
+                || -> Result<Option<StepRecord>, RuntimeError> {
+                    // Void attempts of this head's batch: carried forward unsettled
+                    // and returned to the inbox, so they stay pending (C014 K3
+                    // step 6; C003 Table 22, "Void only").
+                    #[cfg(feature = "trusted_runtime")]
+                    let mut void_ingress: Vec<Hash> = Vec::new();
+                    let worldline_tick = runtime
+                        .worldlines
+                        .get(&key.worldline_id)
+                        .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?
+                        .frontier_tick();
+                    let parents = provenance.tip_ref(key.worldline_id)?.into_iter().collect();
 
-                #[cfg(feature = "trusted_runtime")]
-                // `HeadInbox::admit_partitioned` guarantees that one admitted
-                // batch contains either executable-operation Actions or
-                // non-Action work, never both. Inspecting the first member is
-                // therefore a batch classification, not a positional guess.
-                let executable_action_batch = admitted.first().is_some_and(|envelope| {
-                    crate::echo_operation::echo_operation_action_invocation_bytes_v1(envelope)
-                        .is_some()
-                });
-                #[cfg(feature = "trusted_runtime")]
-                let (snapshot, patch, receipt) = if executable_action_batch {
-                    #[cfg(any(test, feature = "host_test"))]
-                    if runtime.take_echo_operation_action_tick_construction_failure_for_test() {
-                        return Err(RuntimeError::EchoOperationCommit(
-                            EchoOperationCommitErrorV1::InjectedTickConstructionFailure,
-                        ));
-                    }
-                    let Some((admitted_actions, evaluation_authority)) = operation_actions else {
-                        return Err(RuntimeError::EchoOperationActionAdmissionMissing(
-                            admitted[0].ingress_id(),
-                        ));
-                    };
-                    let mut candidates = Vec::with_capacity(admitted.len());
-                    // Nothing in this loop changes the frontier, so its basis
-                    // is resolved once, at the first Action that needs it.
-                    let mut frontier_basis = None;
-                    // Slots written since each stale origin, computed once per
-                    // origin in this Tick and shared by its Actions (#837).
-                    let mut written_since = BTreeMap::new();
-                    for envelope in &admitted {
-                        let ingress_id = envelope.ingress_id();
-                        let submission_id = runtime
-                            .witnessed_submission_id_for_target(*key, ingress_id)
-                            .ok_or(RuntimeError::EchoOperationActionAdmissionMissing(
-                                ingress_id,
-                            ))?;
-                        let admitted_action = admitted_actions.get(&submission_id).ok_or(
-                            RuntimeError::EchoOperationActionAdmissionMissing(ingress_id),
-                        )?;
-                        let frontier_basis = match frontier_basis {
-                            Some(frontier_basis) => frontier_basis,
-                            None => {
-                                *frontier_basis.insert(resolve_echo_operation_frontier_basis_v1(
-                                    runtime, provenance, *key,
-                                )?)
-                            }
+                    #[cfg(feature = "trusted_runtime")]
+                    // `HeadInbox::admit_partitioned` guarantees that one admitted
+                    // batch contains either executable-operation Actions or
+                    // non-Action work, never both. Inspecting the first member is
+                    // therefore a batch classification, not a positional guess.
+                    let executable_action_batch = admitted.first().is_some_and(|envelope| {
+                        crate::echo_operation::echo_operation_action_invocation_bytes_v1(envelope)
+                            .is_some()
+                    });
+                    #[cfg(feature = "trusted_runtime")]
+                    let (snapshot, patch, receipt) = if executable_action_batch {
+                        #[cfg(any(test, feature = "host_test"))]
+                        if runtime.take_echo_operation_action_tick_construction_failure_for_test() {
+                            return Err(RuntimeError::EchoOperationCommit(
+                                EchoOperationCommitErrorV1::InjectedTickConstructionFailure,
+                            ));
+                        }
+                        let Some((admitted_actions, evaluation_authority)) = operation_actions
+                        else {
+                            return Err(RuntimeError::EchoOperationActionAdmissionMissing(
+                                admitted[0].ingress_id(),
+                            ));
                         };
-                        let current_basis = frontier_basis.evaluation_basis(
-                            admitted_action.evaluation_basis().application_basis(),
-                        );
-                        let state = runtime
-                            .worldlines
-                            .get(&key.worldline_id)
-                            .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?
-                            .state();
-                        let preparation = crate::echo_operation::prepare_operation_v1(
+                        let mut candidates = Vec::with_capacity(admitted.len());
+                        // Nothing in this loop changes the frontier, so its basis
+                        // is resolved once, at the first Action that needs it.
+                        let mut frontier_basis = None;
+                        // Slots written since each stale origin, computed once per
+                        // origin in this Tick and shared by its Actions (#837).
+                        let mut written_since = BTreeMap::new();
+                        // C016 N6-b: whether the frozen admitted unit holds a
+                        // bounded read, decided before evaluation; and each
+                        // member's binding fields for an attempt record (N1).
+                        let mut unit_holds_bounded_read = false;
+                        let mut unit_members = BTreeMap::new();
+                        for envelope in &admitted {
+                            let ingress_id = envelope.ingress_id();
+                            let submission_id = runtime
+                                .witnessed_submission_id_for_target(*key, ingress_id)
+                                .ok_or(RuntimeError::EchoOperationActionAdmissionMissing(
+                                    ingress_id,
+                                ))?;
+                            let admitted_action = admitted_actions.get(&submission_id).ok_or(
+                                RuntimeError::EchoOperationActionAdmissionMissing(ingress_id),
+                            )?;
+                            unit_holds_bounded_read |= admitted_action.is_bounded_read();
+                            #[cfg(any(test, feature = "host_test"))]
+                            let injected_void = admitted_action.is_bounded_read()
+                                && runtime.take_bounded_read_void_for_test();
+                            unit_members.insert(
+                                ingress_id,
+                                crate::echo_operation::SchedulerActionAttemptMemberV1::bind(
+                                    submission_id,
+                                    ingress_id,
+                                    admitted_action,
+                                    runtime.ticketed_runtime_ingress_for_target(*key, ingress_id),
+                                ),
+                            );
+                            let frontier_basis = match frontier_basis {
+                                Some(frontier_basis) => frontier_basis,
+                                None => *frontier_basis.insert(
+                                    resolve_echo_operation_frontier_basis_v1(
+                                        runtime, provenance, *key,
+                                    )?,
+                                ),
+                            };
+                            let current_basis = frontier_basis.evaluation_basis(
+                                admitted_action.evaluation_basis().application_basis(),
+                            );
+                            let state = runtime
+                                .worldlines
+                                .get(&key.worldline_id)
+                                .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?
+                                .state();
+                            let preparation = crate::echo_operation::prepare_operation_v1(
                             engine.installed_echo_operation_package(admitted_action.package_id()),
                             admitted_action.clone(),
                             current_basis,
@@ -5846,42 +5951,174 @@ impl SchedulerCoordinator {
                                         .as_ref(),
                                 ),
                         );
-                        candidates.push(SchedulerEchoOperationCandidateV1 {
-                            submission_id,
-                            ingress_id,
-                            scope: admitted_action.scope().ok_or(RuntimeError::Strand(
-                                StrandError::InvariantViolation(
-                                    "admitted fixed Action lacks its anchor",
-                                ),
-                            ))?,
-                            rule_id: admitted_action.installed_operation_id().as_hash(),
-                            preparation,
-                        });
-                    }
-                    let material = {
-                        let frontier = runtime
-                            .worldlines
-                            .frontier_mut(&key.worldline_id)
-                            .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?;
-                        // The frontier is as it was when its basis was
-                        // resolved, so that root is the root before commit.
-                        let state_root_before = frontier_basis.map_or_else(
-                            || frontier.state().state_root(),
-                            EchoOperationFrontierBasisV1::state_root,
-                        );
-                        crate::echo_operation::commit_scheduler_action_batch_to_state_v1(
-                            candidates,
-                            *key,
-                            frontier.state_mut(),
-                            runtime_before.state_journal_mut(key.worldline_id)?,
-                            state_root_before,
-                            next_global_tick,
-                            engine.echo_operation_policy_id(),
-                        )?
+                            #[cfg(any(test, feature = "host_test"))]
+                            let preparation = if injected_void {
+                                crate::echo_operation::prepare_operation_with_host_allocation_failure_v1(
+                                    engine.installed_echo_operation_package(
+                                        admitted_action.package_id(),
+                                    ),
+                                    admitted_action.clone(),
+                                    current_basis,
+                                    state,
+                                    engine.echo_operation_policy_id(),
+                                    evaluation_authority,
+                                )
+                            } else {
+                                preparation
+                            };
+
+                            candidates.push(SchedulerEchoOperationCandidateV1 {
+                                submission_id,
+                                ingress_id,
+                                scope: admitted_action
+                                    .settlement_scope(state.root().warp_id)
+                                    .ok_or(RuntimeError::Strand(
+                                        StrandError::InvariantViolation(
+                                            "admitted fixed Action lacks its anchor",
+                                        ),
+                                    ))?,
+                                rule_id: admitted_action.installed_operation_id().as_hash(),
+                                preparation,
+                            });
+                        }
+                        let (candidates, carried) =
+                            crate::echo_operation::settlement::carry_void_forward_v1(candidates);
+                        void_ingress = carried.iter().map(|(ingress, _)| *ingress).collect();
+                        let void_causes = carried.into_iter().collect::<BTreeMap<_, _>>();
+                        // C003: a unit in which nothing is settled is not a commit:
+                        // no patch, and neither the parent nor the frontier
+                        // position advances. Its void attempts stay pending, and
+                        // an all-void unit records nothing (C016 N6-b).
+                        if candidates.is_empty() {
+                            let inbox = runtime
+                                .heads
+                                .inbox_mut(key)
+                                .ok_or(RuntimeError::UnknownHead(*key))?;
+                            for envelope in &admitted {
+                                inbox.ingest(envelope.clone());
+                            }
+                            return Ok(None);
+                        }
+                        let settlement = {
+                            let frontier = runtime
+                                .worldlines
+                                .frontier_mut(&key.worldline_id)
+                                .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?;
+                            // The frontier is as it was when its basis was
+                            // resolved, so that root is the root before commit.
+                            let state_root_before = frontier_basis.map_or_else(
+                                || frontier.state().state_root(),
+                                EchoOperationFrontierBasisV1::state_root,
+                            );
+                            crate::echo_operation::settlement::settle_action_batch_v1(
+                                candidates,
+                                *key,
+                                frontier.state_mut(),
+                                runtime_before.state_journal_mut(key.worldline_id)?,
+                                state_root_before,
+                                next_global_tick,
+                                engine.echo_operation_policy_id(),
+                                unit_holds_bounded_read,
+                            )?
+                        };
+                        let material = match settlement {
+                            crate::echo_operation::EchoOperationActionBatchSettlementV1::Commit(
+                                material,
+                            ) => material,
+                            // C016 N6-b and N1: no commit. The parent and the
+                            // frontier stay; the unit's members are recorded
+                            // in one attempt record, which the host sequences,
+                            // writes and publishes. Void members stay pending.
+                            crate::echo_operation::EchoOperationActionBatchSettlementV1::NoCommit(
+                                decided,
+                            ) => {
+                                let parent = frontier_basis.ok_or(RuntimeError::Strand(
+                                    StrandError::InvariantViolation(
+                                        "a decided Action unit resolved its frontier basis",
+                                    ),
+                                ))?;
+                                // An aborted unit's pending members return to
+                                // the inbox with its void ones; the next
+                                // eligible Tick evaluates them again (C016 N3).
+                                void_ingress.extend(
+                                    decided
+                                        .iter()
+                                        .filter(|(_, _, decision)| decision.is_pending())
+                                        .map(|(_, ingress_id, _)| *ingress_id),
+                                );
+                                action_attempts.push(
+                                    crate::echo_operation::SchedulerActionAttemptV1::assemble(
+                                        commits_before,
+                                        *key,
+                                        parent.commit_id(),
+                                        parent.worldline_tick(),
+                                        next_global_tick,
+                                        unit_members,
+                                        decided,
+                                        &void_causes,
+                                    )
+                                    .map_err(RuntimeError::EchoOperationCommit)?,
+                                );
+                                let inbox = runtime
+                                    .heads
+                                    .inbox_mut(key)
+                                    .ok_or(RuntimeError::UnknownHead(*key))?;
+                                for envelope in &admitted {
+                                    if void_ingress.contains(&envelope.ingress_id()) {
+                                        inbox.ingest(envelope.clone());
+                                    }
+                                }
+                                return Ok(None);
+                            }
+                        };
+                        let mut observations = material.observations;
+                        operation_outcomes.extend(material.outcomes.into_iter().map(
+                            |(submission_id, outcome)| {
+                                let observation = observations.remove(&submission_id);
+                                (submission_id, outcome, observation)
+                            },
+                        ));
+                        (material.snapshot, material.patch, material.tick_receipt)
+                    } else {
+                        let CommitOutcome {
+                            snapshot,
+                            patch,
+                            receipt,
+                        } = {
+                            let frontier = runtime
+                                .worldlines
+                                .frontier_mut(&key.worldline_id)
+                                .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?;
+                            // The engine rewrites the graph outside the journal.
+                            // The commit's touch log is its undo record, handed to
+                            // the journal once the commit stands.
+                            #[cfg(feature = "application_root_shadow")]
+                            let application_root_was_current =
+                                frontier.state().application_root_is_current();
+                            let (outcome, touches) = engine
+                                .commit_attributed_with_state(
+                                    frontier.state_mut(),
+                                    &admitted,
+                                    &admitted_submission_ids(*key, &admitted),
+                                )
+                                .map_err(RuntimeError::from)?;
+                            // An application-profile commit already advanced the trie.
+                            #[cfg(feature = "application_root_shadow")]
+                            if !frontier.state().application_root_is_current() {
+                                frontier.state_mut().advance_application_root(
+                                    application_root_was_current,
+                                    outcome.patch.ops(),
+                                    outcome.patch.out_slots(),
+                                );
+                            }
+                            runtime_before
+                                .state_journal_mut(key.worldline_id)?
+                                .push_touches(touches);
+                            outcome
+                        };
+                        (snapshot, patch, receipt)
                     };
-                    operation_outcomes.extend(material.outcomes);
-                    (material.snapshot, material.patch, material.tick_receipt)
-                } else {
+                    #[cfg(not(feature = "trusted_runtime"))]
                     let CommitOutcome {
                         snapshot,
                         patch,
@@ -5918,139 +6155,123 @@ impl SchedulerCoordinator {
                             .push_touches(touches);
                         outcome
                     };
-                    (snapshot, patch, receipt)
-                };
-                #[cfg(not(feature = "trusted_runtime"))]
-                let CommitOutcome {
-                    snapshot,
-                    patch,
-                    receipt,
-                } = {
-                    let frontier = runtime
-                        .worldlines
-                        .frontier_mut(&key.worldline_id)
-                        .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?;
-                    // The engine rewrites the graph outside the journal.
-                    // The commit's touch log is its undo record, handed to
-                    // the journal once the commit stands.
-                    #[cfg(feature = "application_root_shadow")]
-                    let application_root_was_current =
-                        frontier.state().application_root_is_current();
-                    let (outcome, touches) = engine
-                        .commit_attributed_with_state(
-                            frontier.state_mut(),
-                            &admitted,
-                            &admitted_submission_ids(*key, &admitted),
-                        )
-                        .map_err(RuntimeError::from)?;
-                    // An application-profile commit already advanced the trie.
-                    #[cfg(feature = "application_root_shadow")]
-                    if !frontier.state().application_root_is_current() {
-                        frontier.state_mut().advance_application_root(
-                            application_root_was_current,
-                            outcome.patch.ops(),
-                            outcome.patch.out_slots(),
-                        );
-                    }
-                    runtime_before
-                        .state_journal_mut(key.worldline_id)?
-                        .push_touches(touches);
-                    outcome
-                };
-                let tick_receipt_digest = receipt.digest();
-
-                let (state_root, worldline_tick_after) = {
-                    let frontier = runtime
-                        .worldlines
-                        .frontier_mut(&key.worldline_id)
-                        .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?;
-                    let outputs = frontier
-                        .state()
-                        .last_materialization()
+                    let tick_receipt_digest = receipt.digest();
+                    // The envelopes this unit settles; a void attempt is neither
+                    // committed ingress nor correlated with the commit.
+                    #[cfg(feature = "trusted_runtime")]
+                    let (admitted, void_envelopes): (
+                        Vec<IngressEnvelope>,
+                        Vec<IngressEnvelope>,
+                    ) = admitted
                         .iter()
-                        .map(|channel| (channel.channel, channel.data.clone()))
-                        .collect();
-                    let worldline_patch = crate::worldline::WorldlineTickPatchV1 {
-                        header: crate::worldline::WorldlineTickHeaderV1 {
-                            commit_global_tick: next_global_tick,
-                            policy_id: patch.policy_id(),
-                            rule_pack_id: patch.rule_pack_id(),
-                            plan_digest: snapshot.plan_digest,
-                            decision_digest: snapshot.decision_digest,
-                            rewrites_digest: snapshot.rewrites_digest,
-                        },
-                        warp_id: snapshot.root.warp_id,
-                        ops: patch.ops().to_vec(),
-                        in_slots: patch.in_slots().to_vec(),
-                        out_slots: patch.out_slots().to_vec(),
-                        patch_digest: patch.digest(),
+                        .cloned()
+                        .partition(|envelope| !void_ingress.contains(&envelope.ingress_id()));
+
+                    let (state_root, worldline_tick_after) = {
+                        let frontier = runtime
+                            .worldlines
+                            .frontier_mut(&key.worldline_id)
+                            .ok_or(RuntimeError::UnknownWorldline(key.worldline_id))?;
+                        let outputs = frontier
+                            .state()
+                            .last_materialization()
+                            .iter()
+                            .map(|channel| (channel.channel, channel.data.clone()))
+                            .collect();
+                        let worldline_patch = crate::worldline::WorldlineTickPatchV1 {
+                            header: crate::worldline::WorldlineTickHeaderV1 {
+                                commit_global_tick: next_global_tick,
+                                policy_id: patch.policy_id(),
+                                rule_pack_id: patch.rule_pack_id(),
+                                plan_digest: snapshot.plan_digest,
+                                decision_digest: snapshot.decision_digest,
+                                rewrites_digest: snapshot.rewrites_digest,
+                            },
+                            warp_id: snapshot.root.warp_id,
+                            ops: patch.ops().to_vec(),
+                            in_slots: patch.in_slots().to_vec(),
+                            out_slots: patch.out_slots().to_vec(),
+                            patch_digest: patch.digest(),
+                        };
+                        let entry = ProvenanceEntry::local_commit(
+                            key.worldline_id,
+                            worldline_tick,
+                            next_global_tick,
+                            *key,
+                            parents,
+                            crate::worldline::HashTriplet {
+                                state_root: snapshot.state_root,
+                                patch_digest: snapshot.patch_digest,
+                                commit_hash: snapshot.hash,
+                            },
+                            worldline_patch,
+                            outputs,
+                            Vec::new(),
+                        )
+                        .with_tick_receipt(receipt);
+                        provenance.append_local_commit(entry)?;
+                        let newly_committed_ingress: Vec<Hash> = admitted
+                            .iter()
+                            .map(IngressEnvelope::ingress_id)
+                            .filter(|ingress_id| {
+                                !frontier.state().contains_committed_ingress(key, ingress_id)
+                            })
+                            .collect();
+                        // Journal before inserting: an unwind between the two steps
+                        // can then name only ids that were absent at the checkpoint.
+                        attempted_ingress
+                            .entry(key.worldline_id)
+                            .or_default()
+                            .extend(
+                                newly_committed_ingress
+                                    .iter()
+                                    .map(|ingress_id| (*key, *ingress_id)),
+                            );
+                        frontier
+                            .state_mut()
+                            .record_committed_ingress(*key, newly_committed_ingress);
+                        let worldline_tick_after = frontier
+                            .advance_tick()
+                            .ok_or(RuntimeError::FrontierTickOverflow(key.worldline_id))?;
+                        (snapshot.state_root, worldline_tick_after)
                     };
-                    let entry = ProvenanceEntry::local_commit(
-                        key.worldline_id,
-                        worldline_tick,
-                        next_global_tick,
-                        *key,
-                        parents,
-                        crate::worldline::HashTriplet {
-                            state_root: snapshot.state_root,
-                            patch_digest: snapshot.patch_digest,
+                    committed_correlations.extend(runtime.record_receipt_correlations(
+                        &admitted,
+                        ReceiptCorrelationCommitContext {
+                            head_key: *key,
+                            commit_global_tick: next_global_tick,
+                            worldline_tick_after,
+                            tick_receipt_digest,
                             commit_hash: snapshot.hash,
                         },
-                        worldline_patch,
-                        outputs,
-                        Vec::new(),
-                    )
-                    .with_tick_receipt(receipt);
-                    provenance.append_local_commit(entry)?;
-                    let newly_committed_ingress: Vec<Hash> = admitted
-                        .iter()
-                        .map(IngressEnvelope::ingress_id)
-                        .filter(|ingress_id| {
-                            !frontier.state().contains_committed_ingress(key, ingress_id)
-                        })
-                        .collect();
-                    // Journal before inserting: an unwind between the two steps
-                    // can then name only ids that were absent at the checkpoint.
-                    attempted_ingress
-                        .entry(key.worldline_id)
-                        .or_default()
-                        .extend(
-                            newly_committed_ingress
-                                .iter()
-                                .map(|ingress_id| (*key, *ingress_id)),
-                        );
-                    frontier
-                        .state_mut()
-                        .record_committed_ingress(*key, newly_committed_ingress);
-                    let worldline_tick_after = frontier
-                        .advance_tick()
-                        .ok_or(RuntimeError::FrontierTickOverflow(key.worldline_id))?;
-                    (snapshot.state_root, worldline_tick_after)
-                };
-                committed_correlations.extend(runtime.record_receipt_correlations(
-                    &admitted,
-                    ReceiptCorrelationCommitContext {
-                        head_key: *key,
-                        commit_global_tick: next_global_tick,
-                        worldline_tick_after,
-                        tick_receipt_digest,
-                        commit_hash: snapshot.hash,
-                    },
-                    &mut receipt_correlation_rollback,
-                )?);
+                        &mut receipt_correlation_rollback,
+                    )?);
 
-                Ok(StepRecord {
-                    head_key: *key,
-                    admitted_count: admitted.len(),
-                    worldline_tick_after,
-                    commit_global_tick: next_global_tick,
-                    state_root,
-                    commit_hash: snapshot.hash,
-                })
-            }));
+                    #[cfg(feature = "trusted_runtime")]
+                    if !void_envelopes.is_empty() {
+                        let inbox = runtime
+                            .heads
+                            .inbox_mut(key)
+                            .ok_or(RuntimeError::UnknownHead(*key))?;
+                        for envelope in void_envelopes {
+                            inbox.ingest(envelope);
+                        }
+                    }
+
+                    Ok(Some(StepRecord {
+                        head_key: *key,
+                        admitted_count: admitted.len(),
+                        worldline_tick_after,
+                        commit_global_tick: next_global_tick,
+                        state_root,
+                        commit_hash: snapshot.hash,
+                    }))
+                },
+            ));
 
             let record = match outcome {
-                Ok(Ok(record)) => record,
+                Ok(Ok(Some(record))) => record,
+                Ok(Ok(None)) => continue,
                 Ok(Err(err)) => {
                     let scope = scheduler_fault_scope_for_error(*key, &err);
                     let cause_digest = scheduler_error_cause_digest(&err);
@@ -6091,6 +6312,7 @@ impl SchedulerCoordinator {
                 receipt_correlations: receipt_correlation_rollback,
                 attempted_ingress,
             },
+            action_attempts,
         ))
     }
 

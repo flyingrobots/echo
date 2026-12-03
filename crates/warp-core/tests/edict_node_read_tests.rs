@@ -153,7 +153,7 @@ fn package(pair: bool) -> (Vec<u8>, [u8; 32]) {
     let pin = if pair {
         "359f1ff5d5fd82ebbbb8e3e3e2d454014ae66bbf77184f5cc497edfc57abddb5"
     } else {
-        "a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109"
+        "8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed"
     };
     (raw, hex::decode(pin).unwrap().try_into().unwrap())
 }

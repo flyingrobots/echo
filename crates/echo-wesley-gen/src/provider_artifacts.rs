@@ -301,6 +301,12 @@ echo-compiler-produced-read-operation-package = {
   "package_kind": "compiler-produced-bounded-read/v1",
   program: bstr,
   schema: "echo.operation-package/v1",
+  ; Rulings C008 and C015 (Table 56e): present exactly when the program
+  ; inside `program` is valid, inside the bound's domain and its
+  ; configuration declares no `graphReads`. The arm cannot see `program`,
+  ; so it is optional here; the verifier, the read decoder and installation
+  ; enforce presence.
+  ? "semantic_bound": semantic-bound,
   "semantic_closure": echo-operation-semantic-closure,
   "target_profile_identity": bstr .size 32,
 }

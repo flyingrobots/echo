@@ -765,33 +765,27 @@ target-profile-manifest = {
 ; digest-bound semantic input and resolves coordinates within that artifact.
 ; Each map key MUST equal its record's `coordinate` field
 ; (EDICT-ABI-INTRINSIC-UNIQUE-001).
-; Catalog v2 (EDICT-TARGET-PURE-INTRINSIC-001): every pure intrinsic in the
-; catalog carries a complete monomorphic contract, whether or not a consumer
-; requires it. The catalog publishes every provider-owned named type that a
-; required pure signature reaches; admission checks that, this schema does not.
-; A v1 catalog is not a value of this rule; the publications that admit v1
-; are frozen under fixtures/provider-contracts/.
-intrinsics-document = intrinsics-document-v2 / intrinsics-document-v3
+; One catalog wire version (#374): `edict.target-profile.intrinsics/v3`. Every
+; pure intrinsic in the catalog carries a complete monomorphic contract,
+; whether or not a consumer requires it (EDICT-TARGET-PURE-INTRINSIC-001). The
+; catalog publishes every provider-owned named type that a required pure
+; signature reaches; admission checks that, this schema does not. Pure
+; contracts keep the shape they had in v2; every effect intrinsic carries a
+; required `effectCostRule` (#341). The optional `parameters` map says where
+; each named template parameter lives in the operation configuration. The
+; schema fixes the shape; admission (`admit_target_effect_costs`) checks depth
+; and path syntax and resolves parameters against the configuration;
+; evaluating a charge resolves type paths against the effect's signature.
+; Neither a v1 nor a v2 catalog is a value of this rule; the publications that
+; admit them are frozen under fixtures/provider-contracts/.
+intrinsics-document = intrinsics-document-v3
 
-intrinsics-document-v2 = {
-  apiVersion: "edict.target-profile.intrinsics/v2",
-  intrinsics: { * tstr => intrinsic },
-  ; Provider-owned named types that pure-intrinsic signatures reference, keyed
-  ; by a coordinate below the profile id. Each value is a structural
-  ; `Record<...>` core-type-ref whose fields are structural types.
-  ? types: { * tstr => tstr },
-}
-
-; Catalog v3 (#341): catalog v2 plus effect cost templates. Pure contracts
-; keep their v2 shape; every effect intrinsic carries a required
-; `effectCostRule`. The optional `parameters` map says where each named
-; template parameter lives in the operation configuration. The schema fixes
-; the shape; admission (`admit_target_effect_costs`) checks depth and path
-; syntax and resolves parameters against the configuration; evaluating a
-; charge resolves type paths against the effect's signature.
 intrinsics-document-v3 = {
   apiVersion: "edict.target-profile.intrinsics/v3",
   intrinsics: { * tstr => intrinsic-v3 },
+  ; Provider-owned named types that pure-intrinsic signatures reference, keyed
+  ; by a coordinate below the profile id. Each value is a structural
+  ; `Record<...>` core-type-ref whose fields are structural types.
   ? types: { * tstr => tstr },
   ; At most 64 declarations, the decoder's limit.
   ? parameters: { 0*64 nonempty-text => effect-cost-parameter },
@@ -1024,8 +1018,6 @@ atomicity-requirement = "atomic" / tstr
 
 ; The intrinsic's coordinate is the intrinsics map KEY, not a value field, so the
 ; key and coordinate can never disagree (EDICT-ABI-INTRINSIC-UNIQUE-001).
-intrinsic = pure-intrinsic / effect-intrinsic
-
 pure-intrinsic = {
   intrinsicClass: "pure",
   ; Pure contracts are monomorphic.
@@ -1055,25 +1047,9 @@ pure-cost-rule = {
   perArgumentMax: [* uint],
 }
 
-effect-intrinsic = {
-  intrinsicClass: "effect",
-  typeParameters: [* tstr],
-  argumentTypes: [* core-type-ref],
-  returnType: core-type-ref,
-  effectKind: effect-kind,
-  ; map keyed by failure coordinate (failure-ident); the failure coordinate is
-  ; the key, not a value field, so uniqueness is structural
-  ; (EDICT-ABI-FAILURE-UNIQUE-001).
-  effectFailures: { * failure-ident => effect-failure-body },
-  guardSupport: bool,
-  footprintTemplate: tstr,
-  costTemplate: tstr,
-  writeClass: "read" / "create" / "ensure" / "append" / "replace" /
-              "delete" / "custom",
-  canParticipateInAtomicGuard: bool,
-}
-
-; A catalog v3 effect intrinsic: the v2 shape plus its cost template.
+; A catalog v3 effect intrinsic, with its cost template. Its failure map is
+; keyed by failure coordinate (failure-ident), so uniqueness is structural
+; (EDICT-ABI-FAILURE-UNIQUE-001).
 effect-intrinsic-v3 = {
   intrinsicClass: "effect",
   typeParameters: [* tstr],
@@ -1359,7 +1335,23 @@ target-ir-intent-common = (
   requirements: [* target-ir-requirement],
   steps: [* target-ir-step],
   result: core-expr,
+  ? semanticBound: semantic-bound,
 )
+
+; The typed read's bound U (Echo ruling C008, Table 55): the tariff identifier
+; and U in that tariff's units. The compiler emits it on an intent of a
+; build whose selected lowering configuration is the bounded-read kind
+; (`compiler-produced-bounded-read/v1` under `echo.dpo@1`) and declares no
+; `graphReads` (Echo ruling C012; the owner's decision on flyingrobots/echo#1097)
+; exactly when the program is inside the bound's domain (Echo ruling C015).
+; It never emits it for a program outside that domain, for any other
+; configuration, including an effect program with the same read intrinsic and
+; a bounded read that declares `graphReads`, nor on a path without a
+; configuration. The lowerer decides whether the tariff is supported.
+semantic-bound = {
+  tariff: tstr .regexp "(?s).+",
+  units: uint,
+}
 
 target-ir-requirement = {
   id: tstr,
@@ -1683,6 +1675,12 @@ echo-compiler-produced-read-operation-package = {
   "package_kind": "compiler-produced-bounded-read/v1",
   program: bstr,
   schema: "echo.operation-package/v1",
+  ; Rulings C008 and C015 (Table 56e): present exactly when the program
+  ; inside `program` is valid, inside the bound's domain and its
+  ; configuration declares no `graphReads`. The arm cannot see `program`,
+  ; so it is optional here; the verifier, the read decoder and installation
+  ; enforce presence.
+  ? "semantic_bound": semantic-bound,
   "semantic_closure": echo-operation-semantic-closure,
   "target_profile_identity": bstr .size 32,
 }

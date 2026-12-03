@@ -21,11 +21,10 @@ const SPECIFICATION: &str =
 const PRICING_DECISION: &str = "https://github.com/flyingrobots/amblicit/blob/3ea0f74d/docs/design/ambyte-w9-read-pricing-decision.md";
 
 /// The labels of the one-admission-path design's G0 exit criterion.
-const LABELS: [&str; 5] = [
+const LABELS: [&str; 4] = [
     "actual counter",
     "actual dependency",
     "declared ceiling",
-    "U_reference",
     "compiler bound",
 ];
 
@@ -292,12 +291,11 @@ fn is_hex(value: &str, length: usize) -> bool {
 
 /// The paths of the only numbers that are not evidence, so carry no label:
 /// the package byte length (an identity, checked against the bytes), site
-/// identifiers, the oracle's test coefficients, and the inputs of the
-/// standalone runs. A `*` matches one array index or object key.
-const STRUCTURAL_NUMBERS: [&str; 6] = [
+/// identifiers, and the inputs of the standalone runs. A `*` matches one
+/// array index or object key.
+const STRUCTURAL_NUMBERS: [&str; 5] = [
     "/package/byte_length",
     "/event_inventory/charged_sites/*/site",
-    "/reference/U_reference/coefficients/*",
     "/provenance/echo_measurement/host_limits/*",
     "/raw_outputs/echo_standalone_evaluator/success/*/payload_bytes",
     "/raw_outputs/echo_standalone_evaluator/failures/*/payload_bytes",
@@ -334,7 +332,7 @@ const SCHEMA: &str = "echo.ambyte-node-atom-read-manifest/v1";
 /// must have the fields that follow it. The one field not listed is a failure
 /// row's payload, which is either `payload` (text) or `payload_bytes` (a
 /// number); `check` requires exactly one.
-const REQUIRED: [(&str, Shape); 167] = [
+const REQUIRED: [(&str, Shape); 159] = [
     ("/schema", Shape::Text),
     ("/about", Shape::Text),
     ("/package", Shape::Object),
@@ -354,6 +352,7 @@ const REQUIRED: [(&str, Shape); 167] = [
     ("/provenance/compiler/repository", Shape::Text),
     ("/provenance/compiler/commit", Shape::Text),
     ("/provenance/compiler/role", Shape::Text),
+    ("/provenance/compiler/package_generation", Shape::Text),
     ("/provenance/echo_publication", Shape::Object),
     ("/provenance/echo_publication/repository", Shape::Text),
     ("/provenance/echo_publication/commit", Shape::Text),
@@ -473,18 +472,10 @@ const REQUIRED: [(&str, Shape); 167] = [
     ("/declared_ceilings/max_read_bytes/label", Shape::Text),
     ("/declared_ceilings/max_read_bytes/source", Shape::Text),
     ("/compiler_bound", Shape::Object),
+    ("/compiler_bound/value", Shape::Number),
     ("/compiler_bound/label", Shape::Text),
-    ("/compiler_bound/status", Shape::Text),
-    ("/compiler_bound/reason", Shape::Text),
-    ("/reference", Shape::Object),
-    ("/reference/U_reference", Shape::Object),
-    ("/reference/U_reference/value", Shape::Number),
-    ("/reference/U_reference/label", Shape::Text),
-    ("/reference/U_reference/derivation", Shape::Text),
-    ("/reference/U_reference/coefficients", Shape::Object),
-    ("/reference/U_reference/coefficients/a", Shape::Number),
-    ("/reference/U_reference/coefficients/b", Shape::Number),
-    ("/reference/U_reference/coefficients/status", Shape::Text),
+    ("/compiler_bound/tariff", Shape::Text),
+    ("/compiler_bound/source", Shape::Text),
     ("/raw_outputs", Shape::Object),
     ("/raw_outputs/echo_standalone_evaluator", Shape::Object),
     ("/raw_outputs/echo_standalone_evaluator/note", Shape::Text),
@@ -546,10 +537,6 @@ const REQUIRED: [(&str, Shape); 167] = [
     ),
     (
         "/raw_outputs/echo_standalone_evaluator/success/*/read_bytes/label",
-        Shape::Text,
-    ),
-    (
-        "/raw_outputs/echo_standalone_evaluator/success_fit",
         Shape::Text,
     ),
     (
@@ -716,8 +703,9 @@ fn expand<'a>(
 /// named `commit` must hold 40 lowercase hexadecimal characters; `sha256` and
 /// `digest` must hold 64. Every object carrying a `value` must carry one of
 /// the five labels, and every other number must sit at a path in
-/// [`STRUCTURAL_NUMBERS`]. The compiler bound must be recorded, as absent and
-/// without a value.
+/// [`STRUCTURAL_NUMBERS`]. The compiler bound must be recorded with its value
+/// and tariff, and no `U_reference` may appear (issue #1052: the package
+/// carries `U`).
 fn check(manifest: &Json) -> Result<(), String> {
     fn walk(path: &str, value: &Json) -> Result<(), String> {
         match value {
@@ -803,13 +791,18 @@ fn check(manifest: &Json) -> Result<(), String> {
             }
         }
     }
-    let absent = manifest.at("/compiler_bound/status") == Some(&Json::Text("absent".into()))
-        && manifest.at("/compiler_bound/label") == Some(&Json::Text("compiler bound".into()))
-        && manifest.at("/compiler_bound/value").is_none();
-    if !absent {
+    let recorded = manifest.at("/compiler_bound/label")
+        == Some(&Json::Text("compiler bound".into()))
+        && matches!(manifest.at("/compiler_bound/value"), Some(Json::Number(_)))
+        && manifest.at("/compiler_bound/tariff") == Some(&Json::Text("ambyte-tariff/2".into()));
+    if !recorded {
         return Err(
-            "/compiler_bound must be labelled compiler bound and absent, with no value".to_owned(),
+            "/compiler_bound must be labelled compiler bound, with a value in ambyte-tariff/2"
+                .to_owned(),
         );
+    }
+    if manifest.at("/reference").is_some() {
+        return Err("/reference: the manifest records no U_reference".to_owned());
     }
     Ok(())
 }
@@ -864,6 +857,36 @@ fn package_bytes_hash_to_the_manifest_pins() {
         text(&manifest, "/package/operation_package_digest/digest"),
         "domain-framed package digest"
     );
+    // The compiler bound is the package's `semantic_bound` (C008 "In the
+    // package"); C008 Table 54 gives U = (5 + 1 * 1,048,576) + 2 + 1.
+    let echo_edict_canonical::CanonicalValueV1::Map(fields) = &value else {
+        panic!("package map")
+    };
+    let bound = &fields
+        .iter()
+        .find(|(key, _)| {
+            key == &echo_edict_canonical::CanonicalValueV1::Text("semantic_bound".into())
+        })
+        .expect("the package carries semantic_bound")
+        .1;
+    assert_eq!(
+        bound,
+        &echo_edict_canonical::CanonicalValueV1::Map(vec![
+            (
+                echo_edict_canonical::CanonicalValueV1::Text("units".into()),
+                echo_edict_canonical::CanonicalValueV1::Integer(1_048_584)
+            ),
+            (
+                echo_edict_canonical::CanonicalValueV1::Text("tariff".into()),
+                echo_edict_canonical::CanonicalValueV1::Text("ambyte-tariff/2".into())
+            ),
+        ])
+    );
+    assert_eq!(
+        manifest.at("/compiler_bound/value"),
+        Some(&Json::Number(1_048_584)),
+        "compiler bound"
+    );
 }
 
 #[test]
@@ -884,10 +907,10 @@ fn schema_check_refuses_an_abbreviated_commit() {
 #[test]
 fn schema_check_refuses_an_unlabelled_number() {
     let mut unlabelled = manifest();
-    *unlabelled.at_mut("/reference/U_reference/label") = Json::Text("tariff".into());
+    *unlabelled.at_mut("/compiler_bound/label") = Json::Text("tariff".into());
     assert_eq!(
         check(&unlabelled),
-        Err("/reference/U_reference has value but label Some(\"tariff\")".to_owned())
+        Err("/compiler_bound has value but label Some(\"tariff\")".to_owned())
     );
 }
 
@@ -909,10 +932,10 @@ fn schema_check_refuses_a_bare_measurement() {
 #[test]
 fn schema_check_refuses_a_value_without_a_label() {
     let mut unlabelled = manifest();
-    unlabelled.remove("/reference/U_reference/label");
+    unlabelled.remove("/compiler_bound/label");
     assert_eq!(
         check(&unlabelled),
-        Err("/reference/U_reference has value but label None".to_owned())
+        Err("/compiler_bound has value but label None".to_owned())
     );
 }
 
@@ -965,15 +988,27 @@ fn schema_check_refuses_null_empty_or_missing_evidence_sections() {
 }
 
 #[test]
-fn schema_check_refuses_a_compiler_bound_with_a_value() {
-    let mut valued = manifest();
-    let Json::Object(fields) = valued.at_mut("/compiler_bound") else {
-        panic!("/compiler_bound is not an object");
-    };
-    fields.push(("value".to_owned(), Json::Number(12_345)));
+fn schema_check_refuses_a_compiler_bound_in_another_tariff_or_a_u_reference() {
+    let mut other = manifest();
+    *other.at_mut("/compiler_bound/tariff") = Json::Text("ambyte-oracle-tariff/1".into());
     assert_eq!(
-        check(&valued),
-        Err("/compiler_bound must be labelled compiler bound and absent, with no value".to_owned())
+        check(&other),
+        Err(
+            "/compiler_bound must be labelled compiler bound, with a value in ambyte-tariff/2"
+                .to_owned()
+        )
+    );
+    let mut referenced = manifest();
+    let Json::Object(fields) = &mut referenced else {
+        panic!("manifest object")
+    };
+    fields.push((
+        "reference".to_owned(),
+        Json::Object(vec![("note".to_owned(), Json::Text("U_reference".into()))]),
+    ));
+    assert_eq!(
+        check(&referenced),
+        Err("/reference: the manifest records no U_reference".to_owned())
     );
 }
 
@@ -1071,13 +1106,325 @@ fn schema_check_refuses_every_removed_nulled_or_retyped_path() {
             }
         }
     }
-    assert_eq!(all.len(), 304, "paths swept");
+    assert_eq!(all.len(), 296, "paths swept");
     assert!(
         accepted.is_empty(),
         "{} mutations accepted:\n{}",
         accepted.len(),
         accepted.join("\n")
     );
+}
+
+/// The design document that owns the bounded-read requirement `R` (ruling
+/// C006, "Internal limits"). The tests below read `R` and its derivation
+/// from it, so the published values are the ones checked.
+const DESIGN: &str = include_str!("../../../docs/architecture/one-admission-path.md");
+
+/// The cells of one Markdown table row, trimmed; `None` for any other line.
+fn cells(line: &str) -> Option<Vec<&str>> {
+    let row = line.trim().strip_prefix('|')?.strip_suffix('|')?;
+    Some(row.split('|').map(str::trim).collect())
+}
+
+/// The body rows of the design's table whose caption starts with `caption`
+/// (for example `_Table 31f.`): the table that ends just above it.
+fn design_table(caption: &str) -> Vec<Vec<&'static str>> {
+    let lines: Vec<&'static str> = DESIGN.lines().collect();
+    let end = lines
+        .iter()
+        .position(|line| line.starts_with(caption))
+        .unwrap_or_else(|| panic!("the design has no table captioned {caption}"));
+    let mut start = end;
+    while start > 0 && (lines[start - 1].starts_with('|') || lines[start - 1].is_empty()) {
+        start -= 1;
+    }
+    lines[start..end]
+        .iter()
+        .filter_map(|line| cells(line))
+        .skip(2)
+        .collect()
+}
+
+/// A published integer, with thousands separators allowed.
+fn integer(cell: &str) -> u64 {
+    cell.replace(',', "")
+        .parse()
+        .unwrap_or_else(|_| panic!("{cell:?} is not an integer"))
+}
+
+/// Counters that are affine in the payload length `n` and the expected
+/// length `e`: steps, allocation `a + an * n + ae * e`, reads, read bytes
+/// `rb * n` (columns of Tables 31f and 31h).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Affine {
+    steps: u64,
+    allocation: u64,
+    allocation_per_n: u64,
+    allocation_per_e: u64,
+    reads: u64,
+    read_bytes_per_n: u64,
+}
+
+impl Affine {
+    fn parse(numbers: &[&str]) -> Self {
+        let [steps, allocation, per_n, per_e, reads, read_bytes] = numbers else {
+            panic!("six numeric columns expected: {numbers:?}");
+        };
+        Self {
+            steps: integer(steps),
+            allocation: integer(allocation),
+            allocation_per_n: integer(per_n),
+            allocation_per_e: integer(per_e),
+            reads: integer(reads),
+            read_bytes_per_n: integer(read_bytes),
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            steps: self.steps + other.steps,
+            allocation: self.allocation + other.allocation,
+            allocation_per_n: self.allocation_per_n + other.allocation_per_n,
+            allocation_per_e: self.allocation_per_e + other.allocation_per_e,
+            reads: self.reads + other.reads,
+            read_bytes_per_n: self.read_bytes_per_n + other.read_bytes_per_n,
+        }
+    }
+
+    fn allocated(self, n: u64, e: u64) -> u64 {
+        self.allocation + self.allocation_per_n * n + self.allocation_per_e * e
+    }
+}
+
+/// Table 31f: the numbered rows (the two excluded sites have no number).
+fn table_31f() -> Vec<(u64, Affine)> {
+    design_table("_Table 31f.")
+        .into_iter()
+        .filter(|row| row[0] != "—")
+        .map(|row| (integer(row[0]), Affine::parse(&row[4..10])))
+        .collect()
+}
+
+/// Table 31h: each outcome's last row of Table 31f and its published sums.
+fn table_31h() -> Vec<(&'static str, u64, Affine)> {
+    design_table("_Table 31h.")
+        .into_iter()
+        .map(|row| (row[0], integer(row[1]), Affine::parse(&row[2..8])))
+        .collect()
+}
+
+/// The published stop sums of the outcome named `outcome` in Table 31h.
+fn stop(outcome: &str) -> Affine {
+    table_31h()
+        .into_iter()
+        .find(|row| row.0 == outcome)
+        .unwrap_or_else(|| panic!("Table 31h has no outcome {outcome}"))
+        .2
+}
+
+/// Table 31g: the published `R` of the retained package, by ceiling.
+fn published_r(ceiling: &str) -> u64 {
+    let row = design_table("_Table 31g.")
+        .into_iter()
+        .find(|row| row[0] == ceiling)
+        .unwrap_or_else(|| panic!("Table 31g has no row for {ceiling}"));
+    integer(row[2])
+}
+
+/// Table 31i: `(largest length, head bytes)`, in ascending order.
+fn table_31i() -> Vec<(u64, u64)> {
+    design_table("_Table 31i.")
+        .into_iter()
+        .map(|row| (integer(row[0]), integer(row[1])))
+        .collect()
+}
+
+/// The length of the canonical CBOR byte string of `n` bytes: its head
+/// from Table 31i, and `n` (Table 31f caption, `h(n)`).
+fn encoded_bytes(n: u64) -> u64 {
+    head_bytes(n) + n
+}
+
+/// `h(n)` from Table 31i: the head bytes of the first row whose largest
+/// length is at least `n`.
+fn head_bytes(n: u64) -> u64 {
+    table_31i()
+        .into_iter()
+        .find(|row| n <= row.0)
+        .map_or_else(|| panic!("Table 31i has no row for {n}"), |row| row.1)
+}
+
+/// flyingrobots/echo#1080: Table 31i's head widths agree with the encoder
+/// at each largest length and the next length. An unsigned integer's head
+/// has the byte string's width; byte strings are also encoded up to the
+/// three-byte boundary.
+#[test]
+fn published_head_widths_match_the_encoder() {
+    use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
+    let rows = table_31i();
+    assert_eq!(
+        rows.last().map(|row| row.0),
+        Some(u64::MAX),
+        "the last row covers u64"
+    );
+    for (index, (largest, head)) in rows.iter().copied().enumerate() {
+        let mut lengths = vec![(largest, head)];
+        if let Some(next) = rows.get(index + 1) {
+            lengths.push((largest + 1, next.1));
+        }
+        for (length, head) in lengths {
+            let integer = encode(&Value::Integer(i128::from(length))).unwrap();
+            assert_eq!(integer.len() as u64, head, "head of {length}");
+            assert_eq!(head_bytes(length), head, "h({length})");
+            if length <= 65_536 {
+                let bytes =
+                    encode(&Value::Bytes(vec![0; usize::try_from(length).unwrap()])).unwrap();
+                assert_eq!(bytes.len() as u64, head + length, "byte string of {length}");
+            }
+        }
+    }
+}
+
+/// `M`, the read binding's byte maximum, from the manifest; the input's
+/// `expected` has the same type, `jedit.text@1.FactBytes`, so `E = M`.
+fn declared_maximum() -> u64 {
+    match manifest().at("/declared_ceilings/read_max_bytes/value") {
+        Some(Json::Number(number)) => *number,
+        other => panic!("read_max_bytes is not a number: {other:?}"),
+    }
+}
+
+/// flyingrobots/echo#1080: the design states `R`, one row per execution
+/// ceiling, and its site table cites every locator of Table 31a and every
+/// C005 site in its "Ruling locator" column.
+#[test]
+fn r_derivation_covers_every_site() {
+    assert!(
+        !DESIGN.contains("**`R` is not yet derived.**"),
+        "C006 rule 3 still says that `R` is not yet derived"
+    );
+    for ceiling in ["Steps", "Allocation", "Output", "Read count", "Read bytes"] {
+        published_r(ceiling);
+    }
+    let cited: Vec<&str> = design_table("_Table 31f.")
+        .into_iter()
+        .map(|row| row[1])
+        .collect();
+    let table_31a: Vec<&str> = design_table("_Table 31a.")
+        .into_iter()
+        .map(|row| row[1])
+        .collect();
+    assert_eq!(table_31a.len(), 6, "Table 31a has six site rows");
+    // C005, "What counts as the proof": the step sites and the meter.
+    let c005 = [
+        "`edict_read/evaluate.rs:69`",
+        "`edict_read/evaluate.rs:201`",
+        "`edict_pure/evaluate.rs:76-92`",
+    ];
+    for site in table_31a.into_iter().chain(c005) {
+        assert!(
+            cited.contains(&site),
+            "Table 31f does not cite {site} in its ruling-locator column"
+        );
+    }
+}
+
+/// flyingrobots/echo#1080: each outcome's published sums in Table 31h are
+/// the sum of Table 31f's rows up to its last row, and `R` in Table 31g is
+/// the success row at `n = M`, `e = E`, dominating every other stop point.
+#[test]
+fn published_r_is_the_sum_of_its_rows() {
+    let rows = table_31f();
+    let numbers: Vec<u64> = rows.iter().map(|row| row.0).collect();
+    assert_eq!(
+        numbers,
+        (0..=20).collect::<Vec<_>>(),
+        "rows 0 to 20 in run order"
+    );
+    for (outcome, last, published) in table_31h() {
+        let sum = rows
+            .iter()
+            .filter(|row| row.0 <= last)
+            .fold(Affine::default(), |sum, row| sum.plus(row.1));
+        assert_eq!(sum, published, "Table 31h, {outcome}");
+    }
+    let m = declared_maximum();
+    let success = stop("Success");
+    assert_eq!(published_r("Steps"), success.steps);
+    assert_eq!(published_r("Allocation"), success.allocated(m, m));
+    assert_eq!(published_r("Output"), encoded_bytes(m));
+    assert_eq!(published_r("Read count"), success.reads);
+    assert_eq!(published_r("Read bytes"), success.read_bytes_per_n * m);
+    // The formula column states the same success row symbolically.
+    let formula = |ceiling: &str| {
+        design_table("_Table 31g.")
+            .into_iter()
+            .find(|row| row[0] == ceiling)
+            .map(|row| row[1])
+            .unwrap()
+    };
+    let with_commas = |value: u64| {
+        let digits = value.to_string();
+        let mut grouped = String::new();
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        grouped
+    };
+    assert_eq!(formula("Steps"), success.steps.to_string());
+    assert_eq!(
+        formula("Allocation"),
+        format!(
+            "`{} + {}M + {}E`",
+            with_commas(success.allocation),
+            success.allocation_per_n,
+            success.allocation_per_e
+        )
+    );
+    assert_eq!(formula("Output"), "`h(M) + M`");
+    assert_eq!(formula("Read count"), success.reads.to_string());
+    assert_eq!(success.read_bytes_per_n, 1);
+    assert_eq!(formula("Read bytes"), "`M`");
+    for (outcome, _, sums) in table_31h() {
+        assert!(sums.steps <= published_r("Steps"), "{outcome}: steps");
+        assert!(
+            sums.allocated(m, m) <= published_r("Allocation"),
+            "{outcome}: allocation"
+        );
+        assert!(sums.reads <= published_r("Read count"), "{outcome}: reads");
+        assert!(
+            sums.read_bytes_per_n * m <= published_r("Read bytes"),
+            "{outcome}: read bytes"
+        );
+    }
+}
+
+/// flyingrobots/echo#1080: the retained package's declared ceilings meet
+/// the published `R`.
+#[test]
+fn retained_ceilings_meet_r() {
+    let manifest = manifest();
+    let ceiling = |name: &str| match manifest.at(&format!("/declared_ceilings/{name}/value")) {
+        Some(Json::Number(number)) => *number,
+        other => panic!("{name} is not a number: {other:?}"),
+    };
+    for (component, declared) in [
+        ("Steps", "max_steps"),
+        ("Allocation", "max_allocated_bytes"),
+        ("Output", "max_output_bytes"),
+        ("Read count", "max_reads"),
+        ("Read bytes", "max_read_bytes"),
+    ] {
+        assert!(
+            published_r(component) <= ceiling(declared),
+            "{component}: R {} above {declared} {}",
+            published_r(component),
+            ceiling(declared)
+        );
+    }
 }
 
 /// Reruns the standalone read evaluator over every row the manifest records,
@@ -1162,6 +1509,23 @@ mod counters {
             local_id: make_node_id("absent"),
         };
         let state = WorldlineState::from_root_store(store, id).unwrap();
+        (
+            WorldlineFrontier::new(WorldlineId::from_bytes([7; 32]), state),
+            stored,
+            absent,
+        )
+    }
+
+    /// The store of [`frontier`] with a `Descend` attachment, which is not
+    /// an atom, at node `first` in place of the atom.
+    fn non_atom_frontier() -> (WorldlineFrontier, NodeKey, NodeKey) {
+        let (frontier, stored, absent) = frontier(&[]);
+        let mut store = frontier.state().store(&stored.warp_id).unwrap().clone();
+        store.set_node_attachment(
+            stored.local_id,
+            Some(AttachmentValue::Descend(stored.warp_id)),
+        );
+        let state = WorldlineState::from_root_store(store, stored.local_id).unwrap();
         (
             WorldlineFrontier::new(WorldlineId::from_bytes([7; 32]), state),
             stored,
@@ -1260,6 +1624,476 @@ mod counters {
             }
         }
         low
+    }
+
+    /// A successful run of the retained program on an `n`-byte payload whose
+    /// input `expected` equals the payload, so the comparison runs in full.
+    fn retained_success(n: usize) -> ReadResult {
+        let manifest = manifest();
+        let payload = vec![b'a'; n];
+        let (frontier, key, _) = frontier(&payload);
+        Case {
+            frontier,
+            key,
+            read_type: "document".to_owned(),
+            expected: payload,
+        }
+        .run(limits(&manifest))
+        .unwrap()
+    }
+
+    /// Ruling C011, rule 2: under this kind's meter neither read delivery
+    /// (`edict_read/evaluate.rs`, node-atom delivery) nor bytes equality of the
+    /// retained program's two operand forms charges a step per byte. Under the
+    /// shared meter the two runs differ by 64 + 64 steps (manifest: 67 and 195).
+    #[test]
+    fn bounded_read_meter_charges_no_step_per_byte() {
+        let (empty, full) = (retained_success(0), retained_success(64));
+        assert_eq!(
+            (empty.read_bytes, full.read_bytes),
+            (0, 64),
+            "both runs deliver their payload"
+        );
+        assert_eq!(
+            full.steps, empty.steps,
+            "steps at n = 64 ({}) equal steps at n = 0 ({})",
+            full.steps, empty.steps
+        );
+    }
+
+    proptest::proptest! {
+        /// The retained program's step count is constant in the payload length
+        /// under this kind's meter (C011, rule 2).
+        #[test]
+        fn bounded_read_meter_step_count_is_constant_in_payload_length(n in 0_usize..=4096) {
+            proptest::prop_assert_eq!(retained_success(n).steps, retained_success(0).steps);
+        }
+    }
+
+    /// The five counters of a successful run.
+    fn counters(result: &ReadResult) -> [u64; 5] {
+        [
+            result.steps,
+            result.allocated_bytes,
+            result.output.len() as u64,
+            result.reads,
+            result.read_bytes,
+        ]
+    }
+
+    /// The counters Table 31h publishes for a success at `n` with `e = n`.
+    fn published_success(n: u64) -> [u64; 5] {
+        let success = super::stop("Success");
+        [
+            success.steps,
+            success.allocated(n, n),
+            super::encoded_bytes(n),
+            success.reads,
+            success.read_bytes_per_n * n,
+        ]
+    }
+
+    /// Table 31g's `R`, in the order of [`counters`].
+    fn published_requirement() -> [u64; 5] {
+        ["Steps", "Allocation", "Output", "Read count", "Read bytes"].map(super::published_r)
+    }
+
+    fn within(measured: [u64; 5], bound: [u64; 5]) -> bool {
+        measured
+            .iter()
+            .zip(bound)
+            .all(|(value, bound)| *value <= bound)
+    }
+
+    /// The derivation of `R` covers the retained package: it has the
+    /// retained shape, with `M = E` the declared read maximum.
+    #[test]
+    fn retained_package_has_the_retained_shape() {
+        let manifest = manifest();
+        let package = hex::decode(PACKAGE_HEX.trim()).unwrap();
+        let pin = hex::decode(text(&manifest, "/package/operation_package_digest/digest"))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let m = super::declared_maximum();
+        assert_eq!(
+            warp_core::edict_read::retained_read_shape(&package, pin).unwrap(),
+            Some(warp_core::edict_read::RetainedReadShape {
+                read_max_bytes: m,
+                expected_max_bytes: m,
+            })
+        );
+    }
+
+    /// flyingrobots/echo#1080: successful runs of the retained program reach
+    /// exactly Table 31h's success row, within Table 31g's `R`, at `n = 0`,
+    /// small sizes and `n = M`, where the run completes and reaches `R`.
+    #[test]
+    fn r_bound_holds_at_zero_and_m() {
+        let m = super::declared_maximum();
+        let requirement = published_requirement();
+        for n in [0, 1, 5, 64, m] {
+            let measured = counters(&retained_success(usize::try_from(n).unwrap()));
+            assert_eq!(
+                measured,
+                published_success(n),
+                "Table 31h success at n = {n}"
+            );
+            assert!(within(measured, requirement), "R holds at n = {n}");
+        }
+        assert_eq!(
+            counters(&retained_success(usize::try_from(m).unwrap())),
+            requirement,
+            "R is reached at n = M"
+        );
+        for n in [0, 1, 5, 64, m] {
+            replay_success(n);
+        }
+    }
+
+    /// `limits` with its five execution ceilings set to `[steps, allocation,
+    /// output, reads, read_bytes]`, all together.
+    fn exact_limits(
+        limits: ReadLimits,
+        [steps, allocation, output, reads, read_bytes]: [u64; 5],
+    ) -> ReadLimits {
+        let mut exact = limits;
+        exact.evaluation.max_steps = steps;
+        exact.evaluation.max_allocated_bytes = allocation;
+        exact.evaluation.max_output_bytes = output;
+        exact.max_reads = reads;
+        exact.max_read_bytes = read_bytes;
+        exact
+    }
+
+    /// For each ceiling of `exact` above zero, `exact` with that one ceiling
+    /// lowered by one unit, and the specific error the run must then end in.
+    fn one_below(exact: ReadLimits) -> Vec<(&'static str, ReadLimits, ReadError)> {
+        let mut out = Vec::new();
+        let evaluation = |error| ReadError::Evaluation(error);
+        if exact.evaluation.max_steps > 0 {
+            let mut below = exact;
+            below.evaluation.max_steps -= 1;
+            out.push((
+                "step",
+                below,
+                evaluation(EvaluationError::StepBudgetExceeded),
+            ));
+        }
+        if exact.evaluation.max_allocated_bytes > 0 {
+            let mut below = exact;
+            below.evaluation.max_allocated_bytes -= 1;
+            out.push((
+                "allocation byte",
+                below,
+                evaluation(EvaluationError::AllocationBudgetExceeded),
+            ));
+        }
+        if exact.max_reads > 0 {
+            let mut below = exact;
+            below.max_reads -= 1;
+            out.push(("read", below, ReadError::ReadCountExceeded));
+        }
+        if exact.max_read_bytes > 0 {
+            let mut below = exact;
+            below.max_read_bytes -= 1;
+            out.push(("read byte", below, ReadError::ReadBytesExceeded));
+        }
+        out
+    }
+
+    /// A success at `n` with `e = n`, replayed with every ceiling at exactly
+    /// Table 31h's figures (output `h(n) + n`): it returns its value. One
+    /// unit below each nonzero ceiling it ends in that ceiling's error.
+    fn replay_success(n: u64) {
+        let payload = vec![b'a'; usize::try_from(n).unwrap()];
+        let (frontier, key, _) = frontier(&payload);
+        let case = Case {
+            frontier,
+            key,
+            read_type: "document".to_owned(),
+            expected: payload.clone(),
+        };
+        let exact = exact_limits(limits(&manifest()), published_success(n));
+        let result = case
+            .run(exact)
+            .unwrap_or_else(|error| panic!("n = {n} at its published limits: {error:?}"));
+        assert_eq!(
+            result.output,
+            encode(&Value::Bytes(payload)).unwrap(),
+            "the value at n = {n}"
+        );
+        for (axis, below, error) in one_below(exact) {
+            assert_eq!(
+                case.run(below).err(),
+                Some(error),
+                "n = {n}: one {axis} below"
+            );
+        }
+        let mut below = exact;
+        below.evaluation.max_output_bytes -= 1;
+        assert_eq!(
+            case.run(below).err(),
+            Some(ReadError::Evaluation(EvaluationError::OutputBudgetExceeded)),
+            "n = {n}: one output byte below"
+        );
+    }
+
+    /// One failing run: `payload` stored at the stored node, the address
+    /// `node` read as `read_type`, `expected` in the input, and the aperture
+    /// empty or holding the address.
+    struct Failure {
+        outcome: &'static str,
+        /// The exact end of the run: `None` for an address outside the
+        /// aperture, otherwise the authored coordinate and the cause.
+        end: Option<(&'static str, ReadObstruction)>,
+        /// Whether the stored node's attachment is an atom; otherwise it is
+        /// a `Descend` attachment, which is not an atom.
+        atom: bool,
+        payload: usize,
+        node: &'static str,
+        read_type: &'static str,
+        expected: usize,
+        in_aperture: bool,
+    }
+
+    impl Failure {
+        fn run(&self, limits: ReadLimits) -> Result<ReadResult, ReadError> {
+            let payload = vec![b'a'; self.payload];
+            let (frontier, stored, absent) = if self.atom {
+                frontier(&payload)
+            } else {
+                non_atom_frontier()
+            };
+            let key = if self.node == "absent" {
+                absent
+            } else {
+                stored
+            };
+            let aperture: Vec<NodeKey> = if self.in_aperture {
+                vec![key]
+            } else {
+                Vec::new()
+            };
+            let view = ReadView::new(&frontier, ReadBasis::at(&frontier), &aperture).unwrap();
+            let input = encode(&record([
+                (
+                    "address",
+                    record([
+                        ("warpId", Value::Bytes(key.warp_id.0.to_vec())),
+                        ("nodeId", Value::Bytes(key.local_id.0.to_vec())),
+                        (
+                            "typeId",
+                            Value::Bytes(make_type_id(self.read_type).0.to_vec()),
+                        ),
+                    ]),
+                ),
+                ("expected", Value::Bytes(vec![b'b'; self.expected])),
+            ]))
+            .unwrap();
+            let manifest = manifest();
+            let package = hex::decode(PACKAGE_HEX.trim()).unwrap();
+            let pin = hex::decode(text(&manifest, "/package/operation_package_digest/digest"))
+                .unwrap()
+                .try_into()
+                .unwrap();
+            evaluate(&package, pin, &input, &view, limits)
+        }
+
+        /// The payload length the published allocation counts: what was
+        /// delivered, so 0 for a failed lookup.
+        fn delivered(&self) -> u64 {
+            if self.outcome == "Guard false" {
+                self.payload as u64
+            } else {
+                0
+            }
+        }
+    }
+
+    /// flyingrobots/echo#1080: every failure outcome stops where Table 31h
+    /// says, observed as its least step and allocation ceilings. Unequal
+    /// lengths (`e != n`) separate the two allocation coefficients.
+    #[test]
+    fn failures_stop_where_table_31h_says() {
+        let m = usize::try_from(super::declared_maximum()).unwrap();
+        let lookup = "Missing, not an atom, wrong type, or longer than `M`";
+        let (missing, malformed, guard) = (
+            "text.FactMissing",
+            "text.FactMalformed",
+            "text.BasisNotCanonical",
+        );
+        let case = |outcome, end, atom, payload, node, read_type, expected, in_aperture| Failure {
+            outcome,
+            end,
+            atom,
+            payload,
+            node,
+            read_type,
+            expected,
+            in_aperture,
+        };
+        let cases = [
+            case(
+                "Address outside the aperture",
+                None,
+                true,
+                5,
+                "stored",
+                "document",
+                5,
+                false,
+            ),
+            case(
+                lookup,
+                Some((missing, ReadObstruction::Missing)),
+                true,
+                5,
+                "absent",
+                "document",
+                m,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::AtomRequired)),
+                false,
+                0,
+                "stored",
+                "document",
+                4,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::TypeMismatch)),
+                true,
+                5,
+                "stored",
+                "other",
+                3,
+                true,
+            ),
+            case(
+                lookup,
+                Some((malformed, ReadObstruction::AtomTooLarge)),
+                true,
+                m + 1,
+                "stored",
+                "document",
+                0,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                5,
+                "stored",
+                "document",
+                2,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                5,
+                "stored",
+                "document",
+                8,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                m,
+                "stored",
+                "document",
+                0,
+                true,
+            ),
+            case(
+                "Guard false",
+                Some((guard, ReadObstruction::Guard)),
+                true,
+                0,
+                "stored",
+                "document",
+                m,
+                true,
+            ),
+        ];
+        let limits = limits(&manifest());
+        // The node the out-of-aperture case addresses: the stored node, whose
+        // key does not depend on the payload.
+        let (_, stored, _) = frontier(&[]);
+        for case in &cases {
+            let label = format!(
+                "{} (end {:?}, n = {}, e = {})",
+                case.outcome, case.end, case.payload, case.expected
+            );
+            let ends_as_published = |ended: &Result<ReadResult, ReadError>| match case.end {
+                None => *ended == Err(ReadError::OutsideAperture(stored)),
+                Some((coordinate, cause)) => {
+                    *ended
+                        == Err(ReadError::Obstructed {
+                            coordinate: coordinate.to_owned(),
+                            cause,
+                        })
+                }
+            };
+            let ended = case.run(limits);
+            assert!(ends_as_published(&ended), "{label}: {ended:?}");
+            let published = super::stop(case.outcome);
+            let exact = exact_limits(
+                limits,
+                [
+                    published.steps,
+                    published.allocated(case.delivered(), case.expected as u64),
+                    // Every failure stops before result encoding.
+                    0,
+                    published.reads,
+                    published.read_bytes_per_n * case.delivered(),
+                ],
+            );
+            let ended = case.run(exact);
+            assert!(
+                ends_as_published(&ended),
+                "{label}: at the published limits: {ended:?}"
+            );
+            for (axis, below, error) in one_below(exact) {
+                assert_eq!(
+                    case.run(below),
+                    Err(error),
+                    "{label}: one {axis} below the published limit"
+                );
+            }
+        }
+    }
+
+    /// flyingrobots/echo#1080: successes at 24 payload lengths drawn from
+    /// `0 ..= M` reach Table 31h's success row within `R`. The lengths come
+    /// from a fixed SplitMix64 stream, so every run checks the same lengths
+    /// and nothing reads the environment; edit `SEED` to check others.
+    #[test]
+    fn r_bound_holds_over_payload_lengths() {
+        const SEED: u64 = 0x8080_8080_8080_8080;
+        let m = super::declared_maximum();
+        let requirement = published_requirement();
+        let mut state = SEED;
+        for _ in 0..24 {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut mixed = state;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            let n = (mixed ^ (mixed >> 31)) % (m + 1);
+            let measured = counters(&retained_success(usize::try_from(n).unwrap()));
+            assert_eq!(measured, published_success(n), "n = {n}");
+            assert!(within(measured, requirement), "R at n = {n}");
+            replay_success(n);
+        }
     }
 
     #[test]

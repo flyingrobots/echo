@@ -1202,7 +1202,7 @@ pre_push_mapped_feature_string_for_test_target() {
     warp-core:parallel_parallel_exec)
       printf '%s\n' "delta_validate"
       ;;
-    warp-core:scheduler_fault_recovery_authority|warp-core:edict_pure_evaluation_tests|warp-core:edict_pure_predicates_tests|warp-core:edict_pure_unsigned_subtraction_tests|warp-core:edict_pure_byte_length_tests|warp-core:edict_byte_equality_tests|warp-core:edict_byte_slice_tests|warp-core:edict_node_read_tests|warp-core:edict_byte_concat_tests|warp-core:edict_byte_literal_tests|warp-core:edict_source_functions_tests|warp-core:ambyte_node_atom_read_fixture|warp-core:bounded_read_installation_tests)
+    warp-core:scheduler_fault_recovery_authority|warp-core:edict_pure_evaluation_tests|warp-core:edict_pure_predicates_tests|warp-core:edict_pure_unsigned_subtraction_tests|warp-core:edict_pure_byte_length_tests|warp-core:edict_byte_equality_tests|warp-core:edict_byte_slice_tests|warp-core:edict_node_read_tests|warp-core:edict_byte_concat_tests|warp-core:edict_byte_literal_tests|warp-core:edict_source_functions_tests|warp-core:ambyte_node_atom_read_fixture|warp-core:bounded_read_installation_tests|warp-core:bounded_read_invocation_tests)
       printf '%s\n' "trusted_runtime"
       ;;
     warp-math:determinism_policy_tests)
@@ -1279,9 +1279,19 @@ collect_pre_push_rust_slices() {
         [[ -z "$crate" ]] && continue
         relative_test="${file#crates/${crate}/tests/}"
         if [[ "$relative_test" == */* ]]; then
-          continue
+          # A module file of a directory-module test target selects that
+          # target; any other file below a subdirectory selects nothing.
+          case "${crate}:${relative_test}" in
+            warp-core:bounded_read_invocation/*.rs)
+              target="bounded_read_invocation_tests"
+              ;;
+            *)
+              continue
+              ;;
+          esac
+        else
+          target="$(basename "$file" .rs)"
         fi
-        target="$(basename "$file" .rs)"
         features="$(pre_push_feature_string_for_test_target "$crate" "$target")"
         append_pre_push_rust_slice "${crate}|test|${target}|${features}|" slices
         while IFS= read -r extra_features; do
@@ -1463,21 +1473,29 @@ prepare_warp_core_scope() {
         append_unique "edict_source_functions_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
       crates/warp-core/tests/fixtures/ambyte-node-atom-read/*)
         append_unique "ambyte_node_atom_read_fixture" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "ambyte_node_atom_read_fixture" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
       crates/warp-core/src/echo_operation/bounded_read.rs|\
+      crates/warp-core/src/echo_operation/bounded_read_invocation.rs|\
       crates/warp-core/src/echo_operation.rs|\
       crates/warp-core/src/effect_package_host.rs|\
       crates/warp-core/src/trusted_runtime_host.rs|\
       crates/warp-core/src/lib.rs)
-        # Package admission, its recovery check and both public hosts.
+        # Package admission, its recovery check, invocation decoding and both
+        # public hosts.
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
       crates/warp-core/tests/support/edict_byte_concat.rs)
         append_unique "edict_byte_concat_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
@@ -1486,6 +1504,10 @@ prepare_warp_core_scope() {
       crates/warp-core/tests/support/edict_byte_slice.rs)
         append_unique "edict_byte_slice_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "edict_byte_slice_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        ;;
+      crates/warp-core/tests/bounded_read_invocation/*.rs)
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
       crates/warp-core/tests/*.rs)
         local test_name
@@ -1514,6 +1536,8 @@ prepare_warp_core_scope() {
         append_unique "inbox" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
         append_unique "bounded_read_installation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_EXTRA_TESTS
+        append_unique "bounded_read_invocation_tests" FULL_SCOPE_WARP_CORE_CLIPPY_TESTS
         ;;
       crates/warp-core/src/coordinator.rs|\
       crates/warp-core/src/head.rs|\

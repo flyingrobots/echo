@@ -1,26 +1,27 @@
 {
   "schema": "echo.ambyte-node-atom-read-manifest/v1",
-  "about": "Evidence manifest for the retained Ambyte bounded-read package (G0 of docs/architecture/one-admission-path.md). Every evidence number is the value of an object labelled actual counter, actual dependency, declared ceiling, U_reference or compiler bound. The only bare numbers are structural: the package byte length, site identifiers, the oracle test coefficients, and the inputs of the standalone runs (host limits and payload lengths). Standalone evidence only: nothing here was installed or run in a tick.",
+  "about": "Evidence manifest for the retained Ambyte bounded-read package (G0 of docs/architecture/one-admission-path.md). Every evidence number is the value of an object labelled actual counter, actual dependency, declared ceiling or compiler bound. The only bare numbers are structural: the package byte length, site identifiers, and the inputs of the standalone runs (host limits and payload lengths). Standalone evidence only: nothing here was installed or run in a tick.",
   "package": {
     "file": "executable-operation-package.hex",
     "encoding": "lowercase hexadecimal of the package bytes, one trailing newline",
-    "byte_length": 10473,
-    "sha256": "afd931700018312d6c0d1e249871313d2c21c0ece1ae41d1f17f2be7af9e5284",
+    "byte_length": 10572,
+    "sha256": "a38f1b6694a577d71ce7ff89903a8a014fd8670ab2367bc1f75b93a4d72c0e84",
     "sha256_file": "executable-operation-package.sha256",
     "operation_package_digest": {
       "domain": "echo.operation-package/v1",
-      "digest": "a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109"
+      "digest": "8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed"
     },
     "hex_file": {
-      "sha256": "9887939fea829a9188b36759f114eec4dfe089d9bf8c085988a7ef29770f6d1c"
+      "sha256": "48bbbb2b8b5336e806866b64fbac6e3cf237fe1343844bca1e7c33786544529a"
     },
     "copied_from": "crates/warp-core/tests/fixtures/edict-node-read/single-executable-operation-package.hex, byte for byte"
   },
   "provenance": {
     "compiler": {
       "repository": "flyingrobots/amblicit",
-      "commit": "2405a550e93e1e97fff640caa44bbd0f65ffff3c",
-      "role": "Ambyte compiler commit that produced the package"
+      "commit": "fe87531df8dfc21d6301cb364401cc6189ea8c31",
+      "role": "Ambyte compiler merge commit E (flyingrobots/amblicit#401, ruling C015 rule 9) whose target IR, carrying semanticBound, the package embeds",
+      "package_generation": "Echo's lowerer source (crates/echo-edict-provider-lowerer, the source of the lowerer component) lowered the captured node-atom-read request with E's target IR golden fixtures/target-ir/canonical/echo-bounded-read.target-ir.cbor; the other embedded artifacts are the capture's, which E's target IR binds unchanged. The public compiler witness's generation path, through E and the promoted components, is the byte-for-byte evidence of C010 requirement 5."
     },
     "echo_publication": {
       "repository": "flyingrobots/echo",
@@ -29,8 +30,8 @@
     },
     "echo_measurement": {
       "repository": "flyingrobots/echo",
-      "commit": "ecde3487173d215d096a5a6a4addef45becdbe53",
-      "role": "Echo commit at which the standalone evaluator counters below were first recorded",
+      "commit": "a216570399b870eacc87d1413872506f6c804ac5",
+      "role": "Echo commit at which the standalone evaluator counters below were recorded, by runs of the evaluator under the bounded-read kind's meter (ruling C011 of docs/architecture/one-admission-path.md); the counters first recorded at Echo ecde3487173d215d096a5a6a4addef45becdbe53 under the shared meter remain in this file's history",
       "reproduced_by": "the test ambyte_node_atom_read_fixture with feature trusted_runtime, which runs every success and failure row below under these host limits and compares each actual counter",
       "evaluator": "warp_core::edict_read::evaluate (surface R6, the standalone read evaluator)",
       "features": ["trusted_runtime"],
@@ -101,40 +102,28 @@
     "max_read_bytes": { "value": 1048576, "label": "declared ceiling", "source": "target configuration maxReadBytes" }
   },
   "compiler_bound": {
+    "value": 1048584,
     "label": "compiler bound",
-    "status": "absent",
-    "reason": "The package contains no computed bound; compiler-emitted U is not yet produced."
-  },
-  "reference": {
-    "U_reference": {
-      "value": 3145738,
-      "label": "U_reference",
-      "derivation": "read (a + b*M) = 7 + 3*1048576, plus comparison 2, plus guard 1",
-      "coefficients": {
-        "a": 7,
-        "b": 3,
-        "status": "labelled test coefficients from the oracle tests; not a tariff"
-      }
-    }
+    "tariff": "ambyte-tariff/2",
+    "source": "the package's semantic_bound and its embedded target IR's semanticBound, which the compiler at E emits and Echo's lowerer, verifier and installation recompute: read (5 + 1*1048576), plus comparison 2, plus guard 1 (ruling C008 Table 54)"
   },
   "raw_outputs": {
     "echo_standalone_evaluator": {
       "note": "Internal Echo counters, not a specified Ambyte charge. A successful evaluation reports steps, allocated_bytes, reads and read_bytes; it reports no dependency. A failing evaluation reports no counters, so its use is the least host ceiling that still reaches the authored failure.",
       "success": [
         { "payload_bytes": 0, "steps": { "value": 67, "label": "actual counter" }, "allocated_bytes": { "value": 3588, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 0, "label": "actual counter" } },
-        { "payload_bytes": 1, "steps": { "value": 69, "label": "actual counter" }, "allocated_bytes": { "value": 3596, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 1, "label": "actual counter" } },
-        { "payload_bytes": 5, "steps": { "value": 77, "label": "actual counter" }, "allocated_bytes": { "value": 3628, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 5, "label": "actual counter" } },
-        { "payload_bytes": 8, "steps": { "value": 83, "label": "actual counter" }, "allocated_bytes": { "value": 3652, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 8, "label": "actual counter" } },
-        { "payload_bytes": 64, "steps": { "value": 195, "label": "actual counter" }, "allocated_bytes": { "value": 4100, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 64, "label": "actual counter" } }
+        { "payload_bytes": 1, "steps": { "value": 67, "label": "actual counter" }, "allocated_bytes": { "value": 3596, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 1, "label": "actual counter" } },
+        { "payload_bytes": 5, "steps": { "value": 67, "label": "actual counter" }, "allocated_bytes": { "value": 3628, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 5, "label": "actual counter" } },
+        { "payload_bytes": 8, "steps": { "value": 67, "label": "actual counter" }, "allocated_bytes": { "value": 3652, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 8, "label": "actual counter" } },
+        { "payload_bytes": 64, "steps": { "value": 67, "label": "actual counter" }, "allocated_bytes": { "value": 4100, "label": "actual counter" }, "reads": { "value": 1, "label": "actual counter" }, "read_bytes": { "value": 64, "label": "actual counter" } }
       ],
-      "success_fit": "steps = 67 + 2n and allocated_bytes = 3588 + 8n for an n-byte payload, over the five rows above",
       "failures": [
         { "case": "absent atom", "node": "absent", "read_type": "document", "payload": "alpha", "expected": "alpha", "coordinate": "text.FactMissing", "cause": "Missing", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
         { "case": "atom of another type", "node": "stored", "read_type": "other", "payload": "alpha", "expected": "alpha", "coordinate": "text.FactMalformed", "cause": "TypeMismatch", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
         { "case": "atom of 1048577 bytes", "node": "stored", "read_type": "document", "payload_bytes": 1048577, "expected": "alpha", "coordinate": "text.FactMalformed", "cause": "AtomTooLarge", "least_max_steps": { "value": 45, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 2514, "label": "actual counter" } },
-        { "case": "guard fails, expected alphX for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "alphX", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 73, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3490, "label": "actual counter" } },
-        { "case": "guard fails, expected al for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "al", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 73, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3478, "label": "actual counter" } },
-        { "case": "guard fails, expected alphabet for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "alphabet", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 76, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3502, "label": "actual counter" } }
+        { "case": "guard fails, expected alphX for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "alphX", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 63, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3490, "label": "actual counter" } },
+        { "case": "guard fails, expected al for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "al", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 63, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3478, "label": "actual counter" } },
+        { "case": "guard fails, expected alphabet for payload alpha", "node": "stored", "read_type": "document", "payload": "alpha", "expected": "alphabet", "coordinate": "text.BasisNotCanonical", "cause": "Guard", "least_max_steps": { "value": 63, "label": "actual counter" }, "least_max_allocated_bytes": { "value": 3502, "label": "actual counter" } }
       ]
     },
     "oracle_translated_plan": {

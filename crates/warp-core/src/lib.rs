@@ -43,6 +43,7 @@ pub mod content_address_v1;
 
 mod actual_footprint;
 mod admission;
+mod ambyte_observation;
 #[cfg(feature = "application_root_shadow")]
 pub mod application_root;
 mod attachment;
@@ -228,6 +229,10 @@ pub use admission::{
     AdmissionOutcome, AdmissionOutcomeKind, AdmissionPolicyRef, AffectedRegion, BoundedSite,
     PluralArtifact, ReintegrationBoundary,
 };
+pub use ambyte_observation::{
+    AmbyteFailureCode, AmbyteFailureOccurrence, AmbyteInstanceIdentity, AmbyteObservationV1,
+    AmbyteOutcome, AmbyteReadDependency, AmbyteTypedAddress, AmbyteValue,
+};
 pub use attachment::{
     AtomPayload, AttachmentKey, AttachmentOwner, AttachmentPlane, AttachmentValue, Codec,
     DecodeError,
@@ -273,28 +278,38 @@ pub use echo_operation::{
     echo_operation_anchored_node_creation_application_basis_v1,
     echo_operation_atom_value_digest_v1,
     echo_operation_create_if_absent_target_profile_identity_v1, echo_operation_package_id_v1,
-    echo_operation_target_profile_identity_v1, AdmittedEchoOperationInvocation,
-    AdmittedExecutableOperationPackage, EchoOperationActionDecisionCoordinateV1,
+    echo_operation_read_aperture_digest_v1, echo_operation_target_profile_identity_v1,
+    AdmittedEchoOperationInvocation, AdmittedExecutableOperationPackage,
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantErrorV1,
+    EchoBoundedReadGrantV1, EchoOperationActionAttemptCoordinateV1,
+    EchoOperationActionCoordinateV1, EchoOperationActionDecisionCoordinateV1,
     EchoOperationActionOutcomeV1, EchoOperationAdmissionError, EchoOperationAdmissionErrorKind,
     EchoOperationAdmissionPolicy, EchoOperationAnchoredNodeOccupancyV1,
     EchoOperationApplicationBasisV1, EchoOperationApplicationResultV1,
-    EchoOperationArtifactErrorKindV1, EchoOperationArtifactErrorV1,
+    EchoOperationArtifactErrorKindV1, EchoOperationArtifactErrorV1, EchoOperationBoundedReadArmV1,
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
-    EchoOperationBoundedReadProgramV1, EchoOperationBudgetV1, EchoOperationCommitErrorV1,
-    EchoOperationEvaluationBasisIdV1, EchoOperationEvaluationBasisV1,
+    EchoOperationBoundedReadPreparationV1, EchoOperationBoundedReadProgramV1,
+    EchoOperationBoundedReadResultV1, EchoOperationBudgetV1, EchoOperationCommitErrorV1,
+    EchoOperationCoverageEntryV1, EchoOperationEvaluationBasisIdV1, EchoOperationEvaluationBasisV1,
     EchoOperationExecutionEvidenceV1, EchoOperationFootprintConflictV1,
     EchoOperationFootprintContractV1, EchoOperationInstallationErrorKindV1,
     EchoOperationInstallationErrorV1, EchoOperationInvocation,
     EchoOperationInvocationAdmissionError, EchoOperationInvocationAdmissionErrorKind,
     EchoOperationInvocationAdmissionIdV1, EchoOperationInvocationAdmissionPolicy,
     EchoOperationInvocationIdV1, EchoOperationObservationV1, EchoOperationObstructionIdV1,
-    EchoOperationObstructionKindV1, EchoOperationObstructionV1, EchoOperationPackageAdmissionIdV1,
+    EchoOperationObstructionKindV1, EchoOperationObstructionV1,
+    EchoOperationOperationalRequirementReasonV1, EchoOperationPackageAdmissionIdV1,
     EchoOperationPackageIdV1, EchoOperationPreparationV1, EchoOperationPrivateEvaluationIdV1,
-    EchoOperationProgram, EchoOperationProgramIdV1, EchoOperationReceiptV1,
-    EchoOperationResultIdV1, EchoOperationSemanticClosure, EchoOperationTerminalPostureV1,
-    ExecutableOperationPackage, InstalledEchoOperation, InstalledEchoOperationIdV1,
-    PreparedEchoOperationIdV1, PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1,
-    MAX_SUPPORTED_TARGET_PROFILES,
+    EchoOperationProgram, EchoOperationProgramIdV1, EchoOperationReadApertureV1,
+    EchoOperationReceiptV1, EchoOperationResultIdV1, EchoOperationSemanticBoundFieldV1,
+    EchoOperationSemanticBoundUnavailableV1, EchoOperationSemanticBudgetV1,
+    EchoOperationSemanticClosure, EchoOperationTerminalPostureV1,
+    EchoOperationViolationCapabilityV1, EchoOperationViolationResultV1, EchoOperationViolationV1,
+    EchoOperationViolatorV1, EchoOperationVoidCauseV1, ExecutableOperationPackage,
+    InstalledEchoOperation, InstalledEchoOperationIdV1, PreparedEchoOperationIdV1,
+    PreparedEchoOperationV1, ACTION_BATCH_CANDIDATE_LIMIT_V1,
+    MAX_BOUNDED_READ_GRANT_AUTHORIZATIONS, MAX_BOUNDED_READ_GRANT_CAPABILITIES,
+    MAX_BOUNDED_READ_GRANT_NODE_KEYS, MAX_READ_APERTURE_ENTRIES, MAX_SUPPORTED_TARGET_PROFILES,
 };
 pub use edict_target_ir::{
     accept_edict_echo_target_ir, execute_accepted_edict_echo_target_ir, AcceptedEdictEchoTargetIr,
@@ -525,13 +540,17 @@ pub use trusted_runtime_host::EchoOperationParentStateWorkForTest;
 
 #[cfg(feature = "trusted_runtime")]
 pub use effect_package_host::{EffectPackageHost, EffectPackageHostError};
+#[cfg(all(feature = "trusted_runtime", feature = "host_test"))]
+pub use trusted_runtime_host::ActionAttemptTamperForTest;
 #[cfg(feature = "trusted_runtime")]
 pub use trusted_runtime_host::{
+    EchoBoundedReadAdmissionPairMismatchV1, EchoBoundedReadObservationFactsV1,
+    EchoBoundedReadObservationLookupV1, EchoBoundedReadObservationOutcomeKindV1,
     EchoOperationContextErrorV1, EvidenceCatalogPosture, RuntimeWalActivationGap,
     TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeHostParts,
     TrustedRuntimeHostRunReport, TrustedRuntimeWal, TrustedRuntimeWalConfig,
     TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind,
-    WitnessedCausalAnchorAdmission,
+    WitnessedCausalAnchorAdmission, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
 };
 pub use tx::TxId;
 pub use warp_state::{WarpInstance, WarpState};

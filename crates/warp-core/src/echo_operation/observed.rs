@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Bounded observation preconditions for executable actions.
+use super::admitted_evaluator::FixedOperationCause;
 use super::*;
 
 /// A bounded reading supplied before an executable operation is proposed.
@@ -215,30 +216,31 @@ impl EchoOperationObservationV1 {
         submission: EchoOperationEvaluationBasisV1,
         footprint: &mut Footprint,
         meter: &mut EchoOperationBudgetMeterV1,
-    ) -> Result<(), EchoOperationObstructionKindV1> {
+    ) -> Result<(), FixedOperationCause> {
         if self.basis.writer_head() != submission.writer_head()
             || self.basis.worldline_tick() > submission.worldline_tick()
         {
-            return Err(EchoOperationObstructionKindV1::ObservationChanged);
+            return Err(FixedOperationCause::ObservationChanged);
         }
         for (node, expected) in &self.reads {
             let portals =
                 operation_descent_stack_with_portal_reads(state, node.warp_id, |portal| {
                     footprint.a_read.insert(portal);
                     meter.charge(1, 32, 0)
-                })?;
+                })
+                .map_err(|failure| failure.cause(FixedOperationCause::ObservedWarpMissing))?;
             let _ = portals;
             let length = slot_encoded_len(state, *node)
-                .map_err(|_| EchoOperationObstructionKindV1::ObservationUnavailable)?;
+                .map_err(|_| FixedOperationCause::ObservationUnavailable)?;
             if !meter.charge(2, 64 + length as u64, 0) {
-                return Err(EchoOperationObstructionKindV1::BudgetExceeded);
+                return Err(FixedOperationCause::BudgetExhausted);
             }
             let actual = slot_bytes(state, *node)
-                .map_err(|_| EchoOperationObstructionKindV1::ObservationUnavailable)?;
+                .map_err(|_| FixedOperationCause::ObservationUnavailable)?;
             record_node_read(footprint, *node);
             footprint.a_read.insert(AttachmentKey::node_alpha(*node));
             if actual != *expected {
-                return Err(EchoOperationObstructionKindV1::ObservationChanged);
+                return Err(FixedOperationCause::ObservationChanged);
             }
         }
         Ok(())
@@ -314,6 +316,7 @@ mod tests {
             basis,
             &state,
             authority.clone(),
+            None,
         )
         .expect("current submission basis admits");
         (
@@ -381,12 +384,9 @@ mod tests {
             let mut short =
                 EchoOperationBudgetMeterV1::new(EchoOperationBudgetV1::new(4, cost - 1, 0));
             assert_eq!(
-                observation.validate_at_execution(
-                    &state,
-                    basis,
-                    &mut Footprint::default(),
-                    &mut short
-                ),
+                observation
+                    .validate_at_execution(&state, basis, &mut Footprint::default(), &mut short)
+                    .map_err(FixedOperationCause::kind),
                 Err(EchoOperationObstructionKindV1::BudgetExceeded)
             );
         }
@@ -481,7 +481,7 @@ mod tests {
             &mut EchoOperationBudgetMeterV1::new(EchoOperationBudgetV1::new(32, 4096, 1024)),
         );
         assert_eq!(
-            result,
+            result.map_err(FixedOperationCause::kind),
             Err(EchoOperationObstructionKindV1::ObservationChanged)
         );
     }

@@ -25,6 +25,7 @@ echo-wasm-abi = { workspace = true }
 echo-runtime-schema = { workspace = true }
 echo-registry-api = { workspace = true }
 echo-edict-canonical = { workspace = true }
+echo-edict-semantic-bound = { workspace = true }
 warp-math = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -150,6 +151,10 @@ required-features = ["native_rule_bootstrap", "trusted_runtime"]
 
 [[test]]
 name = "bounded_read_installation_tests"
+required-features = ["trusted_runtime"]
+
+[[test]]
+name = "bounded_read_invocation_tests"
 required-features = ["trusted_runtime"]
 
 [[test]]

@@ -474,6 +474,91 @@ fn each_closure_bound_accepts_its_exact_value_and_rejects_one_unit_short() {
     );
 }
 
+/// Ruling C011: a graph-read package is of the bounded-read kind, so graph
+/// delivery charges no step per delivered node byte. Only leaf `l1`'s payload
+/// changes (2 bytes, then 34); topology, guide and every other operation stay
+/// fixed. Edge scans are unchanged, and the read-byte and allocation ceilings
+/// still refuse one unit below the run's own use.
+#[test]
+fn graph_read_meter_charges_no_step_per_delivered_byte() {
+    let closure = |l1: Vec<u8>, limits: ReadLimits| {
+        let (frontier, root) = tree(|store| {
+            store.set_node_attachment(
+                node("l1"),
+                Some(AttachmentValue::Atom(AtomPayload {
+                    type_id: kind("text"),
+                    bytes: l1.into(),
+                })),
+            );
+        });
+        run(
+            &frontier,
+            root,
+            &closure_build(7, 6, 5),
+            closure_request(root, boundary_guide(), 7, 2),
+            14,
+            limits,
+        )
+    };
+    let short = closure(b"ab".to_vec(), limits()).unwrap();
+    let long = closure(vec![b'a'; 34], limits()).unwrap();
+    assert_eq!(long.read_bytes, short.read_bytes + 32, "l1 is delivered");
+    assert_eq!(
+        long.steps, short.steps,
+        "steps with a 34-byte l1 ({}) equal steps with a 2-byte l1 ({})",
+        long.steps, short.steps
+    );
+    // root 3 edges, lower 2, upper 2, the two leaves 0; each scanned per type.
+    assert_eq!((short.edge_scans, long.edge_scans), (14, 14));
+    let mut read_bytes = limits();
+    read_bytes.max_read_bytes = long.read_bytes - 1;
+    assert_eq!(
+        closure(vec![b'a'; 34], read_bytes),
+        Err(ReadError::ReadBytesExceeded)
+    );
+    let mut allocation = limits();
+    allocation.evaluation.max_allocated_bytes = long.allocated_bytes - 1;
+    assert_eq!(
+        closure(vec![b'a'; 34], allocation),
+        Err(ReadError::Evaluation(
+            EvaluationError::AllocationBudgetExceeded
+        ))
+    );
+}
+
+/// The scan step charge survives the bounded-read meter: a control in which
+/// only the number of inspected edges changes. One extra `decoy` edge from
+/// `lower`, which no guide follows, is inspected once by each of the two
+/// typed scans of `lower` (3 edges instead of 2, scanned per type), so scans
+/// go from 14 to 16 and `edict_read/view.rs` charges one step per inspected
+/// edge: exactly 2 more steps. Output, reads and read bytes are unchanged.
+#[test]
+fn graph_read_meter_keeps_the_step_charge_per_inspected_edge() {
+    let closure = |decoy: bool| {
+        let (frontier, root) = tree(|store| {
+            if decoy {
+                link(store, "lower", "decoy", "l2");
+            }
+        });
+        run(
+            &frontier,
+            root,
+            &closure_build(7, 6, 5),
+            closure_request(root, boundary_guide(), 7, 2),
+            16,
+            limits(),
+        )
+        .unwrap()
+    };
+    let (plain, extra) = (closure(false), closure(true));
+    assert_eq!((plain.edge_scans, extra.edge_scans), (14, 16));
+    assert_eq!(extra.steps - plain.steps, 2, "one step per inspected edge");
+    assert_eq!(
+        (extra.output, extra.reads, extra.read_bytes),
+        (plain.output, plain.reads, plain.read_bytes)
+    );
+}
+
 #[test]
 fn an_empty_selection_still_pays_for_what_it_inspected() {
     let (frontier, root) = tree(|_| {});
@@ -758,7 +843,7 @@ fn the_retained_public_node_read_package_is_unchanged_by_graph_reads() {
     let view = ReadView::at(&frontier, &aperture).unwrap();
     let package = hex::decode(SINGLE.trim()).unwrap();
     let pin: [u8; 32] =
-        hex::decode("a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109")
+        hex::decode("8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed")
             .unwrap()
             .try_into()
             .unwrap();

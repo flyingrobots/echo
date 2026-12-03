@@ -64,6 +64,10 @@ impl ReadRelation<'_> {
         if map_field(target, "pureBindings").is_some() {
             target_fields.push("pureBindings");
         }
+        // Checked by `semantic_bound` (ruling C015 rule 4).
+        if map_field(target, "semanticBound").is_some() {
+            target_fields.push("semanticBound");
+        }
         require_exact_fields(target, &target_fields, SUBJECT)?;
         if text(target, "operationProfile")? != READ_PROFILE
             || field(target, "coreEvaluationBudget")? != field(intent, "coreEvaluationBudget")?

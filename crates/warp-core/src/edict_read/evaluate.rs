@@ -3,7 +3,7 @@
 use super::{
     graph::{self, Session, Usage},
     model::{Instruction, Program, ReadInstruction, ReadKind},
-    GraphReadObstruction, NodeAtomAccess, ReadError, ReadObstruction, ReadResult, ReadView,
+    GraphReadObstruction, NodeAtomAccess, ReadError, ReadObstruction, ReadResult,
 };
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
@@ -14,16 +14,15 @@ use crate::{NodeId, NodeKey, TypeId, WarpId};
 use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
 use std::collections::BTreeMap;
 
-pub(super) fn run(
+pub(super) fn run<A: NodeAtomAccess>(
     program: &Program,
     input: Value,
-    view: &ReadView<'_>,
-) -> Result<ReadResult, ReadError> {
-    let mut access = view;
-    run_body(
+    access: &mut A,
+) -> Result<ReadResult, A::Error> {
+    run_component(
         program,
         input,
-        &mut access,
+        access,
         &mut Meter::new(program.limits.evaluation),
     )
 }
@@ -35,11 +34,92 @@ pub(super) fn run_with_meter<A: NodeAtomAccess>(
     meter: &mut Meter,
 ) -> Result<ReadResult, A::Error> {
     meter.with_component(program.limits.evaluation, |meter| {
-        run_body(program, input, access, meter)
+        run_component(program, input, access, meter)
     })
 }
 
-fn run_body<A: NodeAtomAccess>(
+/// The one read core of `compiler-produced-bounded-read/v1`: every package
+/// the read decoder accepts is of that kind, so every entry point runs it under
+/// that kind's meter, restored to the caller's selection afterwards (C011).
+pub(super) fn run_component<A: NodeAtomAccess>(
+    program: &Program,
+    input: Value,
+    access: &mut A,
+    meter: &mut Meter,
+) -> Result<ReadResult, A::Error> {
+    meter.with_bounded_read(|meter| run_body(program, input, access, meter))
+}
+
+/// The authored application-basis selection: the package's basis
+/// expression over the validated input, which must be exactly 32 bytes
+/// (ruling C016 N10). The read core and `select_application_basis` both use
+/// it, so admission, recovery and evaluation select one value.
+fn select_basis(
+    program: &Program,
+    locals: &BTreeMap<&str, Value>,
+    meter: &mut Meter,
+) -> Result<[u8; 32], Error> {
+    let application_basis = expression(&program.basis, locals, &program.helpers, meter, 0)?;
+    bytes(&application_basis)?
+        .try_into()
+        .map_err(|_| Error::InvalidInput)
+}
+
+/// Selects the application basis of `input` without running the program.
+pub(super) fn selected_basis(program: &Program, input: Value) -> Result<[u8; 32], Error> {
+    let mut meter = Meter::new(program.limits.evaluation);
+    validate(&input, &program.input_type, &mut meter, 0).map_err(|error| {
+        if error == Error::InvalidArtifact {
+            Error::InvalidInput
+        } else {
+            error
+        }
+    })?;
+    let locals = BTreeMap::from([(program.input_id.as_str(), input)]);
+    select_basis(program, &locals, &mut meter)
+}
+
+/// Steps 2 to 5 of ruling C016 N10 rule 4 over a decoded program: validate
+/// the installed input type, select the basis, compare it with `claimed`,
+/// then evaluate the authored input predicates, in that order.
+pub(super) fn admit_input(
+    program: &Program,
+    input: Value,
+    claimed: &[u8; 32],
+) -> Result<InputAdmission, Error> {
+    let mut meter = Meter::new(program.limits.evaluation);
+    validate(&input, &program.input_type, &mut meter, 0).map_err(|error| {
+        if error == Error::InvalidArtifact {
+            Error::InvalidInput
+        } else {
+            error
+        }
+    })?;
+    let locals = BTreeMap::from([(program.input_id.as_str(), input)]);
+    if select_basis(program, &locals, &mut meter)? != *claimed {
+        return Ok(InputAdmission::Stale);
+    }
+    for (coordinate, constraint) in &program.constraints {
+        if !predicate(constraint, &locals, &program.helpers, &mut meter, 0)? {
+            return Ok(InputAdmission::PredicateFalse(coordinate.clone()));
+        }
+    }
+    Ok(InputAdmission::Admitted)
+}
+
+/// The verdict of the shared input check when no step refuses the input as
+/// malformed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InputAdmission {
+    /// The selection equals the claimed basis and every predicate holds.
+    Admitted,
+    /// A valid selection unequal to the claimed basis.
+    Stale,
+    /// The authored input predicate at this coordinate is false.
+    PredicateFalse(String),
+}
+
+pub(super) fn run_body<A: NodeAtomAccess>(
     program: &Program,
     input: Value,
     view: &mut A,
@@ -55,10 +135,7 @@ fn run_body<A: NodeAtomAccess>(
     meter.charge(&input, 0)?;
     let mut locals = BTreeMap::from([(program.input_id.as_str(), input)]);
     let helpers = &program.helpers;
-    let application_basis = expression(&program.basis, &locals, helpers, meter, 0)?;
-    let application_basis = bytes(&application_basis)?
-        .try_into()
-        .map_err(|_| Error::InvalidInput)?;
+    let application_basis = select_basis(program, &locals, meter)?;
     for (coordinate, constraint) in &program.constraints {
         if !predicate(constraint, &locals, helpers, meter, 0)? {
             return Err(Error::InputConstraintFailed(coordinate.clone()).into());
@@ -106,7 +183,9 @@ fn run_body<A: NodeAtomAccess>(
                 predicate: condition,
                 obstruction,
             } => {
-                if !predicate(condition, &locals, helpers, meter, 0)? {
+                let held = predicate(condition, &locals, helpers, meter, 0)?;
+                view.requirement(condition, held);
+                if !held {
                     return Err(ReadError::Obstructed {
                         coordinate: obstruction.clone(),
                         cause: ReadObstruction::Guard,
@@ -199,7 +278,7 @@ fn node_atom<A: NodeAtomAccess>(
     let count = bytes.len() as u64;
     usage.deliver(count, &program.limits)?;
     // Charge deterministic I/O work and storage BEFORE copying atom bytes.
-    meter.charge_steps(count)?;
+    meter.charge_delivered_bytes(count)?;
     meter.allocate(
         VALUE_CELL_BYTES
             .checked_add(count)

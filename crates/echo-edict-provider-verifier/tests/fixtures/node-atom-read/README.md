@@ -42,7 +42,17 @@ evaluator. Frozen Jim application pins and historical WIP remain unchanged.
 | `03-lawpack.hex` | 787 | `43bc67da3857a7454c32db99fb6c415e5813588f7d1e52596dac679eea61c344` |
 | `04-source.hex` | 725 | `e18481d96d88ea1fef711618e347b486977988743c3331c7e1c3125330106b15` |
 | `05-target-configuration.hex` | 130 | `08caf6c4c55fdd5e1e515415aed24e246d8ec429261b292ad7e6d8b7055e3473` |
-| `06-target-ir.hex` | 2252 | `8d2f807cae789541f3d0a9d48ae66f512cc93461d9dd225b039d7644aac5b0b7` |
+| `06-target-ir.hex` | 2301 | `7d4508fb13814e664db0e9f57d79eba98786bb9a1c449a486102954e50e80436` |
 | `07-result-projection.hex` | 238 | `abbeb0eebcfa8054c46c3791d6ce4f6e0d3a7953f5d81a56651fb92bebeb38b8` |
 | `core.hex` | 2506 | `6b5050cb73f415ab5a1b6c2f9de99baea22c42bf34ece9360f607383e08fca6c` |
 | `profile.hex` | 1787 | `1b105d1b1f6cdf5fecdef98b7adeb238525047d43581fe9fd8c44fd213e1788e` |
+
+`06-target-ir.hex` is not the 2,252-byte capture above (raw SHA-256
+`8d2f807c…`). It is the compiler's target IR golden
+`fixtures/target-ir/canonical/echo-bounded-read.target-ir.cbor` at
+flyingrobots/amblicit `fe87531df8dfc21d6301cb364401cc6189ea8c31` (the merge
+commit `E` of flyingrobots/amblicit#401; Echo ruling C015 rule 9). It equals the
+capture with the 49-byte `semanticBound` entry of ruling C008 inserted and the
+intent map header changed from `a8` to `a9`; no other byte differs. The
+`pair/` program is outside the bound's domain, so its target IR carries no
+`semanticBound` (C015 rule 1) and is unchanged.

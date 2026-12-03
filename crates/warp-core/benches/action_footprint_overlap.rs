@@ -139,6 +139,12 @@ fn run(cells: usize, actions: usize, overlap_percent: usize, frames: usize) -> R
                     row.first_obstruction
                         .get_or_insert_with(|| obstruction.kind());
                 }
+                Some(
+                    EchoOperationActionOutcomeV1::BoundedRead(_)
+                    | EchoOperationActionOutcomeV1::Violated(_),
+                ) => {
+                    panic!("this bench submits fixed operations only")
+                }
                 None => panic!("a decided Action has no outcome"),
             }
         }

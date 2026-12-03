@@ -9,7 +9,7 @@ checker=${1:-scripts/ensure_spdx.sh}
 # baseline. Selectors narrow the added regression, not this preflight. A RED
 # assertion is evidence only after the baseline passes.
 case "${SPDX_CASE:-all}" in
-  all|unclosed|header_first|displaced|prose|thematic|malformed|indented_keys|indented_comments|quoted_keys|spaced_keys|duplicate_headers|explicit_keys|unclosed_license|quoted_type|crlf|delimiterless|empty_id|type_comment|sequence_root|comment_id|flow_root|fenced_task|copyright_attempt|empty_yaml_id|spaced_delimiters|legacy_body) ;;
+  all|unclosed|header_first|displaced|prose|thematic|malformed|indented_keys|indented_comments|quoted_keys|spaced_keys|duplicate_headers|explicit_keys|unclosed_license|quoted_type|crlf|delimiterless|empty_id|type_comment|sequence_root|comment_id|flow_root|fenced_task|copyright_attempt|empty_yaml_id|spaced_delimiters|legacy_body|issue_template) ;;
   *) echo 'unknown SPDX regression case' >&2; exit 2 ;;
 esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/echo-spdx-test.XXXXXX")
@@ -489,4 +489,57 @@ bash "$checker" --check "$work/legacy-body.md"
 bash "$checker" "$work/legacy-body.md"
 cmp "$work/legacy-body.original" "$work/legacy-body.md"
 fi
-printf '%s\n' 'PASS: metadata placement, unclosed repair refusal, displaced license removal, and prose preservation'
+# Issue templates are exempt: GitHub copies the body into each new issue and
+# Taskalisk needs the issue-dag/2 yaml block first (oracle: the issue-dag/2
+# carrier rule, "Only blank lines can come before it"). The same bytes outside
+# the template directory, and a non-Markdown file inside it, stay checked.
+# The checker resolves paths from the repository root, so these cases run in a
+# scratch repository: only that repository's top-level template directory is
+# exempt, never a nested copy of it or a subdirectory below it.
+if [[ "${SPDX_CASE:-all}" == all || "${SPDX_CASE:-all}" == issue_template ]]; then
+case "$checker" in
+  /*) template_checker=$checker ;;
+  *) template_checker="$root/$checker" ;;
+esac
+template_repo="$work/template-repo"
+mkdir -p "$template_repo/.github/ISSUE_TEMPLATE/nested" "$template_repo/docs/examples/.github/ISSUE_TEMPLATE"
+git -C "$template_repo" init -q
+cat > "$work/issue-template.original" <<'DOC'
+---
+name: Task
+about: "Use for a card that does not fit a typed template."
+labels: lane:inbox
+---
+
+```yaml
+.dag: issue-dag/2
+.id: flyingrobots/echo#NEW
+.kind: task
+.type: task
+.blocked_by: []
+```
+
+## Outcome
+DOC
+cp "$work/issue-template.original" "$template_repo/.github/ISSUE_TEMPLATE/task.md"
+(
+  cd "$template_repo"
+  bash "$template_checker" --check .github/ISSUE_TEMPLATE/task.md
+  bash "$template_checker" .github/ISSUE_TEMPLATE/task.md
+  cmp "$work/issue-template.original" .github/ISSUE_TEMPLATE/task.md
+  bash "$template_checker" --check "$template_repo/.github/ISSUE_TEMPLATE/task.md"
+  for stays_checked in .github/not-a-template.md .github/ISSUE_TEMPLATE/nested/task.md docs/examples/.github/ISSUE_TEMPLATE/task.md; do
+    cp "$work/issue-template.original" "$stays_checked"
+    if bash "$template_checker" --check "$stays_checked"; then
+      printf '%s skipped the license check\n' "$stays_checked" >&2
+      exit 1
+    fi
+  done
+  printf '%s\n' 'blank_issues_enabled: false' > .github/ISSUE_TEMPLATE/config.yml
+  if bash "$template_checker" --check .github/ISSUE_TEMPLATE/config.yml; then
+    echo 'a non-Markdown file in the issue template directory skipped the license check' >&2
+    exit 1
+  fi
+)
+fi
+printf '%s\n' 'PASS: metadata placement, unclosed repair refusal, displaced license removal, prose preservation, and the issue template exemption'

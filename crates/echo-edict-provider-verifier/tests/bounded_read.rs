@@ -21,6 +21,9 @@ mod source_functions;
 #[path = "bounded_read/graph_reads.rs"]
 mod graph_reads;
 
+#[path = "bounded_read/semantic_bound.rs"]
+mod semantic_bound;
+
 const PACKAGE: &str = "echo.operation-package/v1";
 
 fn bound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> BoundArtifact {

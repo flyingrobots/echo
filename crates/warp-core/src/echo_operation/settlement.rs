@@ -1,0 +1,574 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! This module owns commit authority for executable-operation Actions
+//! (design B1; ruling C004's settlement unit).
+//!
+//! The batch commit below requires a `BatchCommitAuthorization` and the
+//! single commit a `DirectSeamCommitAuthorization`, which only the leaf
+//! module `authority` can construct; neither accepts the other's. Its public surface is the
+//! two authorized entry points, re-exported here: [`settle_action_batch_v1`],
+//! the one function that settles an Action batch, called by the scheduler's
+//! Action branch of `super_tick_inner` and by recovery; and
+//! [`commit_direct_seam_prepared_until_g6`], the documented exception for the
+//! hidden direct seam `TrustedRuntimeHost::commit_prepared_echo_operation_v1`
+//! (census C11, route R3) until gate G6 removes it (O9; flyingrobots/echo#1044,
+//! decision of 2026-11-30). This file holds no constructor of the
+//! authorization, so no function in it can commit without one of those entry
+//! points.
+
+use super::*;
+
+mod abort;
+mod authority;
+
+#[cfg(feature = "trusted_runtime")]
+pub(crate) use authority::commit_direct_seam_prepared_until_g6;
+#[cfg(test)]
+pub(crate) use authority::commit_prepared_for_test;
+#[cfg_attr(
+    not(feature = "trusted_runtime"),
+    allow(unused_imports, reason = "its production callers need trusted_runtime")
+)]
+pub(crate) use authority::settle_action_batch_v1;
+use authority::{BatchCommitAuthorization, DirectSeamCommitAuthorization};
+
+/// C014 K3 step 6: a void attempt is carried forward unchanged, with no
+/// further settlement. Returns the candidates that settlement decides, in
+/// their order, and the ingress identities of the void ones, which stay
+/// pending and record nothing (C003 Table 22, "Void only").
+#[cfg(any(test, feature = "trusted_runtime"))]
+pub(crate) fn carry_void_forward_v1(
+    candidates: Vec<SchedulerEchoOperationCandidateV1>,
+) -> (
+    Vec<SchedulerEchoOperationCandidateV1>,
+    Vec<(Hash, EchoOperationVoidCauseV1)>,
+) {
+    let mut settled = Vec::with_capacity(candidates.len());
+    let mut void = Vec::new();
+    for candidate in candidates {
+        if let EchoOperationPreparationV1::Void(cause) = candidate.preparation {
+            void.push((candidate.ingress_id, cause));
+        } else {
+            settled.push(candidate);
+        }
+    }
+    (settled, void)
+}
+
+/// Decides one scheduler Action batch and commits its patch to `state`.
+///
+/// The patch is written to `state` in place. `journal` receives what is needed
+/// to take it back, so a caller that abandons the commit later can restore the
+/// state without having copied it. On error `state` is unchanged.
+///
+/// `state_root_before` is the state root of `state` on entry. A caller that
+/// has already hashed this unchanged state passes that root, so the commit
+/// hashes the state once, after applying the patch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the batch inputs plus the authorization that permits the commit"
+)]
+fn commit_scheduler_action_batch_to_state_v1(
+    _authorization: BatchCommitAuthorization,
+    mut candidates: Vec<SchedulerEchoOperationCandidateV1>,
+    writer_head: WriterHeadKey,
+    state: &mut WorldlineState,
+    journal: &mut crate::tick_patch::StateJournal,
+    state_root_before: Hash,
+    commit_global_tick: GlobalTick,
+    policy_id: u32,
+    unit_holds_bounded_read: bool,
+) -> Result<EchoOperationActionBatchSettlementV1, EchoOperationCommitErrorV1> {
+    if candidates.len() > ACTION_BATCH_CANDIDATE_LIMIT_V1 {
+        return Err(EchoOperationCommitErrorV1::TooManyCandidates);
+    }
+    // Entries are in ingress order. Outcome lookup for legacy Action Ticks,
+    // which have no attribution section, maps the same Tick's ingress-sorted
+    // correlations onto these entries by position, so the order is kept.
+    candidates.sort_by_key(|candidate| candidate.ingress_id);
+    if candidates
+        .windows(2)
+        .any(|pair| pair[0].ingress_id == pair[1].ingress_id)
+    {
+        return Err(EchoOperationCommitErrorV1::DuplicateCandidateIngress);
+    }
+    debug_assert_eq!(
+        state_root_before,
+        state.recomputed_state_root(),
+        "the caller's state root must be the root of the state being committed"
+    );
+    // O10 (ruling C016 Table 67): a unit that holds a bounded read and a
+    // violator aborts. It settles nothing and changes no state.
+    if abort::aborts(unit_holds_bounded_read, &candidates) {
+        return Ok(EchoOperationActionBatchSettlementV1::NoCommit(
+            abort::abort_decisions(candidates)?,
+        ));
+    }
+    let tx_raw = state
+        .current_tick()
+        .as_u64()
+        .checked_add(1)
+        .ok_or(EchoOperationCommitErrorV1::TransactionCoordinateOverflow)?;
+    let tx = TxId::from_raw(tx_raw);
+
+    let mut entries = Vec::with_capacity(candidates.len());
+    let mut blocked_by = Vec::with_capacity(candidates.len());
+    let mut decisions = Vec::with_capacity(candidates.len());
+    let mut accepted_footprints: Vec<(u32, Footprint)> = Vec::new();
+    let mut accepted_operation_count = 0_usize;
+    let mut ordered_rule_ids = Vec::with_capacity(candidates.len());
+    let mut footprint_comparisons = 0_usize;
+    let mut blocker_evidence_count = 0_usize;
+
+    // The Tick decides every candidate, and each candidate's decision is the
+    // receipt entry at its own position. The attribution section records that
+    // from the batch itself, not from any correlation index (#873).
+    let decided = candidates.len();
+    let ingress_ids = candidates
+        .iter()
+        .map(|candidate| candidate.ingress_id)
+        .collect::<Vec<_>>();
+    let mut attribution = candidates
+        .iter()
+        .enumerate()
+        .map(|(entry_index, candidate)| {
+            u32::try_from(entry_index)
+                .map(|entry| TickSubmissionAttribution {
+                    submission_id: candidate.submission_id,
+                    decision: TickSubmissionDecision::ReceiptEntries(vec![entry]),
+                })
+                .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    attribution.sort_by_key(|record| record.submission_id);
+
+    for (entry_index, candidate) in candidates.into_iter().enumerate() {
+        let entry_index_u32 = u32::try_from(entry_index)
+            .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)?;
+        ordered_rule_ids.push(candidate.rule_id);
+        let scope_hash = crate::scope_hash(&candidate.rule_id, &candidate.scope);
+        match candidate.preparation {
+            // C014 K3 step 6: a void attempt is carried forward unsettled.
+            EchoOperationPreparationV1::Void(_) => {
+                return Err(EchoOperationCommitErrorV1::VoidCandidateSettled);
+            }
+            EchoOperationPreparationV1::Violated(violator) => {
+                // A fixed-only unit settles a fixed invariant cause as its
+                // obstruction under a Commit coordinate (rule 5a); a unit
+                // with a bounded read aborted above.
+                let obstruction = violator.obstruction;
+                entries.push(TickReceiptEntry {
+                    rule_id: candidate.rule_id,
+                    scope_hash,
+                    scope: candidate.scope,
+                    disposition: TickReceiptDisposition::Rejected(
+                        TickReceiptRejection::ExecutableOperationObstruction,
+                    ),
+                });
+                blocked_by.push(Vec::new());
+                decisions.push((
+                    candidate.submission_id,
+                    SchedulerEchoOperationDecisionV1::Obstructed(obstruction),
+                ));
+            }
+            EchoOperationPreparationV1::BoundedRead(prepared) => {
+                entries.push(TickReceiptEntry {
+                    rule_id: candidate.rule_id,
+                    scope_hash,
+                    scope: candidate.scope,
+                    disposition: TickReceiptDisposition::Rejected(
+                        TickReceiptRejection::ExecutableOperationObstruction,
+                    ),
+                });
+                blocked_by.push(Vec::new());
+                decisions.push((
+                    candidate.submission_id,
+                    SchedulerEchoOperationDecisionV1::BoundedRead(prepared),
+                ));
+            }
+            EchoOperationPreparationV1::Obstructed(obstruction) => {
+                entries.push(TickReceiptEntry {
+                    rule_id: candidate.rule_id,
+                    scope_hash,
+                    scope: candidate.scope,
+                    disposition: TickReceiptDisposition::Rejected(
+                        TickReceiptRejection::ExecutableOperationObstruction,
+                    ),
+                });
+                blocked_by.push(Vec::new());
+                decisions.push((
+                    candidate.submission_id,
+                    SchedulerEchoOperationDecisionV1::Obstructed(obstruction),
+                ));
+            }
+            EchoOperationPreparationV1::Prepared(prepared) => {
+                let comparison_cost = accepted_footprints.len();
+                let comparison_budget_exceeded = footprint_comparisons
+                    .checked_add(comparison_cost)
+                    .is_none_or(|total| total > ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1);
+                let blockers = if comparison_budget_exceeded {
+                    Vec::new()
+                } else {
+                    footprint_comparisons += comparison_cost;
+                    accepted_footprints
+                        .iter()
+                        .filter_map(|(accepted_index, footprint)| {
+                            crate::engine_impl::footprints_conflict(
+                                prepared.actual_footprint(),
+                                footprint,
+                            )
+                            .then_some(*accepted_index)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let blocker_budget_exceeded = blocker_evidence_count
+                    .checked_add(blockers.len())
+                    .is_none_or(|total| total > ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1);
+                let operation_budget_exceeded = blockers.is_empty()
+                    && accepted_operation_count
+                        .checked_add(prepared.patch().ops().len())
+                        .is_none_or(|total| total > ACTION_BATCH_OPERATION_LIMIT_V1);
+                if comparison_budget_exceeded
+                    || blocker_budget_exceeded
+                    || operation_budget_exceeded
+                {
+                    entries.push(TickReceiptEntry {
+                        rule_id: candidate.rule_id,
+                        scope_hash,
+                        scope: candidate.scope,
+                        disposition: TickReceiptDisposition::Rejected(
+                            TickReceiptRejection::ExecutableOperationObstruction,
+                        ),
+                    });
+                    blocked_by.push(Vec::new());
+                    decisions.push((
+                        candidate.submission_id,
+                        SchedulerEchoOperationDecisionV1::Obstructed(
+                            scheduler_composition_budget_obstruction_v1(&prepared),
+                        ),
+                    ));
+                    continue;
+                }
+                if blockers.is_empty() {
+                    entries.push(TickReceiptEntry {
+                        rule_id: candidate.rule_id,
+                        scope_hash,
+                        scope: candidate.scope,
+                        disposition: TickReceiptDisposition::Applied,
+                    });
+                    blocked_by.push(Vec::new());
+                    accepted_footprints
+                        .push((entry_index_u32, prepared.actual_footprint().clone()));
+                    accepted_operation_count += prepared.patch().ops().len();
+                    decisions.push((
+                        candidate.submission_id,
+                        SchedulerEchoOperationDecisionV1::Applied(prepared),
+                    ));
+                } else {
+                    blocker_evidence_count += blockers.len();
+                    entries.push(TickReceiptEntry {
+                        rule_id: candidate.rule_id,
+                        scope_hash,
+                        scope: candidate.scope,
+                        disposition: TickReceiptDisposition::Rejected(
+                            TickReceiptRejection::FootprintConflict,
+                        ),
+                    });
+                    blocked_by.push(blockers.clone());
+                    decisions.push((
+                        candidate.submission_id,
+                        SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(Box::new(
+                            EchoOperationFootprintConflictV1 {
+                                package_id: prepared.package_id(),
+                                installed_operation_id: prepared.installed_operation_id(),
+                                invocation_admission_policy_id: prepared
+                                    .invocation_admission_policy_id(),
+                                invocation_admission_maximum_budget: prepared
+                                    .invocation_admission_maximum_budget(),
+                                invocation_admission_id: prepared.invocation_admission_id(),
+                                invocation_id: prepared.invocation_id(),
+                                evaluation_basis_id: prepared.evaluation_basis().identity(),
+                                private_evaluation_id: prepared.private_evaluation_id(),
+                                prepared_patch_digest: prepared.prepared_patch_digest(),
+                                prepared_result_id: prepared.result_id(),
+                                actual_footprint_digest: prepared.actual_footprint_digest(),
+                                preparation_id: prepared.preparation_id(),
+                                blocked_by: blockers,
+                                decision_coordinate: None,
+                            },
+                        )),
+                    ));
+                }
+            }
+        }
+    }
+
+    if entries.len() != decided {
+        return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+            decided,
+            entries: entries.len(),
+        });
+    }
+    // Ruling C016 N6-b: a unit that holds a bounded read and in which no
+    // candidate commits makes no commit. Nothing above changed the state.
+    let commits = decisions
+        .iter()
+        .any(|(_, decision)| matches!(decision, SchedulerEchoOperationDecisionV1::Applied(_)));
+    if unit_holds_bounded_read && !commits {
+        return Ok(EchoOperationActionBatchSettlementV1::NoCommit(
+            decisions
+                .into_iter()
+                .zip(ingress_ids)
+                .map(|((submission_id, decision), ingress_id)| {
+                    let decision = match decision {
+                        SchedulerEchoOperationDecisionV1::Obstructed(obstruction) => {
+                            EchoOperationNoCommitDecisionV1::Fixed(obstruction)
+                        }
+                        SchedulerEchoOperationDecisionV1::BoundedRead(prepared) => {
+                            EchoOperationNoCommitDecisionV1::BoundedRead(prepared)
+                        }
+                        SchedulerEchoOperationDecisionV1::Applied(_)
+                        | SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => {
+                            return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+                                decided,
+                                entries: 0,
+                            })
+                        }
+                    };
+                    Ok((submission_id, ingress_id, decision))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ));
+    }
+    let tick_receipt =
+        TickReceipt::new(tx, entries, blocked_by).with_bound_attribution(attribution)?;
+    let plan_digest = action_batch_plan_digest(tick_receipt.entries());
+    let applied = decisions
+        .iter()
+        .filter_map(|(_, decision)| match decision {
+            SchedulerEchoOperationDecisionV1::Applied(prepared) => Some(prepared.as_ref()),
+            SchedulerEchoOperationDecisionV1::Obstructed(_)
+            | SchedulerEchoOperationDecisionV1::BoundedRead(_)
+            | SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => None,
+        })
+        .collect::<Vec<_>>();
+    let patch = action_batch_patch_from_preparations_v1(policy_id, &ordered_rule_ids, &applied);
+    let rewrites_digest = action_batch_rewrites_digest(&applied);
+    let composition_digest = action_batch_composition_digest(&applied, patch.digest());
+
+    // The patch is written to the caller's state, so every fallible step
+    // comes first: nothing after this application may fail.
+    let member_indexes = (0..decisions.len())
+        .map(u32::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)?;
+    state.apply_patch_journaled(&patch, journal)?;
+    let state_root_after = state.state_root();
+    // The next reading of this frontier's root, for example the basis of the
+    // next tick, does not hash the state again.
+    state.retain_state_root(state_root_after);
+    let parents = state
+        .last_snapshot
+        .as_ref()
+        .map(|snapshot| vec![snapshot.hash])
+        .unwrap_or_default();
+    let commit_id = crate::snapshot::compute_commit_hash_for_receipt(
+        &state_root_after,
+        &parents,
+        &patch.digest(),
+        patch.policy_id(),
+        Some(&tick_receipt),
+    );
+    let snapshot = Snapshot {
+        root: *state.root(),
+        hash: commit_id,
+        state_root: state_root_after,
+        parents,
+        plan_digest,
+        decision_digest: tick_receipt.digest(),
+        rewrites_digest,
+        patch_digest: patch.digest(),
+        policy_id: patch.policy_id(),
+        tx,
+    };
+
+    debug_assert_action_member_alignment_v1(decisions.len(), tick_receipt.entries().len());
+    let mut observations = BTreeMap::new();
+    let outcomes = decisions
+        .into_iter()
+        .zip(member_indexes)
+        .map(|((submission_id, decision), member_index)| {
+            let decision_coordinate = EchoOperationActionDecisionCoordinateV1 {
+                writer_head,
+                worldline_tick_after: WorldlineTick::from_raw(tx_raw),
+                commit_global_tick,
+                commit_id,
+                tick_receipt_digest: tick_receipt.digest(),
+                member_index,
+            };
+            let outcome = match decision {
+                SchedulerEchoOperationDecisionV1::Applied(prepared) => {
+                    // The observation of the run that commits, retained from
+                    // its own evaluation, never recomputed (flyingrobots/echo#1047).
+                    if let Some(observation) = prepared
+                        .bounded_read_evaluation()
+                        .and_then(|evaluation| evaluation.observation().ok())
+                    {
+                        observations.insert(submission_id, observation);
+                    }
+                    let mut receipt = build_receipt(
+                        &prepared,
+                        EchoOperationTerminalMaterialV1 {
+                            posture: EchoOperationTerminalPostureV1::Committed,
+                            state_root_before,
+                            state_root_after,
+                            commit_id,
+                            tick_receipt_digest: tick_receipt.digest(),
+                            commit_global_tick: Some(commit_global_tick),
+                            worldline_tick_after: WorldlineTick::from_raw(tx_raw),
+                        },
+                    );
+                    receipt.committed_patch_digest = Some(patch.digest());
+                    receipt.composition_digest = Some(composition_digest);
+                    receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
+                    receipt.receipt_digest = receipt_digest(&receipt);
+                    EchoOperationActionOutcomeV1::Committed(Box::new(receipt))
+                }
+                SchedulerEchoOperationDecisionV1::Obstructed(mut obstruction) => {
+                    obstruction.decision_coordinate = Some(Box::new(
+                        EchoOperationActionCoordinateV1::Commit(decision_coordinate),
+                    ));
+                    EchoOperationActionOutcomeV1::Obstructed(obstruction)
+                }
+                SchedulerEchoOperationDecisionV1::BoundedRead(prepared) => {
+                    let EchoOperationBoundedReadPreparationV1 { arm, observation } = *prepared;
+                    if let Some(observation) = observation {
+                        observations.insert(submission_id, observation);
+                    }
+                    EchoOperationActionOutcomeV1::BoundedRead(Box::new(
+                        EchoOperationBoundedReadResultV1 {
+                            arm,
+                            coordinate: Some(EchoOperationActionCoordinateV1::Commit(
+                                decision_coordinate,
+                            )),
+                        },
+                    ))
+                }
+                SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(mut conflict) => {
+                    conflict.decision_coordinate = Some(Box::new(decision_coordinate));
+                    EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict)
+                }
+            };
+            (submission_id, outcome)
+        })
+        .collect::<Vec<_>>();
+
+    state.last_snapshot = Some(snapshot.clone());
+    state
+        .tick_history
+        .push((snapshot.clone(), tick_receipt.clone(), patch.clone()));
+    state.tx_counter = tx_raw;
+
+    Ok(EchoOperationActionBatchSettlementV1::Commit(
+        EchoOperationActionBatchCommitMaterialV1 {
+            snapshot,
+            tick_receipt,
+            patch,
+            outcomes,
+            observations,
+        },
+    ))
+}
+
+fn commit_prepared_to_state(
+    _authorization: DirectSeamCommitAuthorization,
+    prepared: &PreparedEchoOperationV1,
+    state: &mut WorldlineState,
+    commit_global_tick: GlobalTick,
+) -> Result<EchoOperationCommitMaterialV1, EchoOperationCommitErrorV1> {
+    let state_root_before = state.state_root();
+    let tx_raw = state
+        .current_tick()
+        .as_u64()
+        .checked_add(1)
+        .ok_or(EchoOperationCommitErrorV1::TransactionCoordinateOverflow)?;
+    let tx = TxId::from_raw(tx_raw);
+    let scope = prepared.scope;
+    let rule_id = prepared.installed.installed_operation_id.as_hash();
+    let tick_receipt = TickReceipt::new(
+        tx,
+        vec![TickReceiptEntry {
+            rule_id,
+            scope_hash: crate::scope_hash(&rule_id, &scope),
+            scope,
+            disposition: TickReceiptDisposition::Applied,
+        }],
+        vec![Vec::new()],
+    )
+    // A direct host commit decides no accepted submission. The empty section
+    // records that explicitly, unlike a legacy receipt with no section (#873).
+    .with_bound_attribution(Vec::new())?;
+    // Nothing after this application can fail, so the journal is not kept.
+    state.apply_patch_journaled(
+        &prepared.patch,
+        &mut crate::tick_patch::StateJournal::default(),
+    )?;
+    let state_root_after = state.state_root();
+    state.retain_state_root(state_root_after);
+    let parents = state
+        .last_snapshot
+        .as_ref()
+        .map(|snapshot| vec![snapshot.hash])
+        .unwrap_or_default();
+    let patch_digest = prepared.patch.digest();
+    let commit_id = crate::snapshot::compute_commit_hash_for_receipt(
+        &state_root_after,
+        &parents,
+        &patch_digest,
+        prepared.patch.policy_id(),
+        Some(&tick_receipt),
+    );
+    let snapshot = Snapshot {
+        root: *state.root(),
+        hash: commit_id,
+        state_root: state_root_after,
+        parents,
+        plan_digest: prepared_plan_digest(prepared),
+        decision_digest: tick_receipt.digest(),
+        rewrites_digest: prepared_rewrites_digest(prepared),
+        patch_digest,
+        policy_id: prepared.patch.policy_id(),
+        tx,
+    };
+    let receipt = build_receipt(
+        prepared,
+        EchoOperationTerminalMaterialV1 {
+            posture: EchoOperationTerminalPostureV1::Committed,
+            state_root_before,
+            state_root_after,
+            commit_id,
+            tick_receipt_digest: tick_receipt.digest(),
+            commit_global_tick: Some(commit_global_tick),
+            worldline_tick_after: WorldlineTick::from_raw(tx_raw),
+        },
+    );
+    state.last_snapshot = Some(snapshot.clone());
+    state.tick_history.push((
+        snapshot.clone(),
+        tick_receipt.clone(),
+        prepared.patch.clone(),
+    ));
+    state.tx_counter = tx_raw;
+    Ok(EchoOperationCommitMaterialV1 {
+        evidence: EchoOperationExecutionEvidenceV1 {
+            receipt,
+            snapshot: Some(snapshot.clone()),
+            tick_receipt: Some(tick_receipt.clone()),
+            patch: Some(prepared.patch.clone()),
+        },
+        snapshot,
+        tick_receipt,
+        patch: prepared.patch.clone(),
+    })
+}

@@ -40,6 +40,20 @@ pub struct ReadBasis {
 }
 
 impl ReadBasis {
+    /// The basis an admitted evaluation names: its frozen parent's worldline,
+    /// tick and state root.
+    pub(crate) const fn from_parts(
+        worldline_id: WorldlineId,
+        tick: WorldlineTick,
+        state_root: Hash,
+    ) -> Self {
+        Self {
+            worldline_id,
+            tick,
+            state_root,
+        }
+    }
+
     /// Hashes the real frontier state during host view preparation.
     ///
     /// This full-state preparation cost is outside the interpreted read budget.
@@ -143,26 +157,34 @@ impl<'a> ReadView<'a> {
         expected_type: TypeId,
         max_bytes: u64,
     ) -> Result<&'a [u8], ReadObstruction> {
-        let store = self
-            .frontier
-            .state()
-            .store(&node.warp_id)
-            .ok_or(ReadObstruction::Missing)?;
-        store.node(&node.local_id).ok_or(ReadObstruction::Missing)?;
-        let attachment = store
-            .node_attachment(&node.local_id)
-            .ok_or(ReadObstruction::Missing)?;
-        let AttachmentValue::Atom(atom) = attachment else {
-            return Err(ReadObstruction::AtomRequired);
-        };
-        if atom.type_id != expected_type {
-            return Err(ReadObstruction::TypeMismatch);
-        }
-        if atom.bytes.len() as u64 > max_bytes {
-            return Err(ReadObstruction::AtomTooLarge);
-        }
-        Ok(&atom.bytes)
+        stored_atom(self.frontier.state(), node, expected_type, max_bytes)
     }
+}
+
+/// One typed atom read of stored state, checked in the specification's order
+/// (Table 6b): missing, not an atom, wrong type, too large. The length check
+/// runs before any byte is copied.
+pub(crate) fn stored_atom(
+    state: &crate::WorldlineState,
+    node: NodeKey,
+    expected_type: TypeId,
+    max_bytes: u64,
+) -> Result<&[u8], ReadObstruction> {
+    let store = state.store(&node.warp_id).ok_or(ReadObstruction::Missing)?;
+    store.node(&node.local_id).ok_or(ReadObstruction::Missing)?;
+    let attachment = store
+        .node_attachment(&node.local_id)
+        .ok_or(ReadObstruction::Missing)?;
+    let AttachmentValue::Atom(atom) = attachment else {
+        return Err(ReadObstruction::AtomRequired);
+    };
+    if atom.type_id != expected_type {
+        return Err(ReadObstruction::TypeMismatch);
+    }
+    if atom.bytes.len() as u64 > max_bytes {
+        return Err(ReadObstruction::AtomTooLarge);
+    }
+    Ok(&atom.bytes)
 }
 
 impl<'a> ReadView<'a> {

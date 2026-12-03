@@ -221,6 +221,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-edict-semantic-bound"
+version = "0.1.0"
+dependencies = [
+ "echo-edict-canonical",
+]
+
+[[package]]
 name = "echo-public-effect-host-consumer"
 version = "0.0.0"
 dependencies = [
@@ -564,6 +571,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "echo-edict-canonical",
+ "echo-edict-semantic-bound",
  "echo-registry-api",
  "echo-runtime-schema",
  "echo-wasm-abi",

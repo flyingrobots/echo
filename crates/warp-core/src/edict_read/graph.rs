@@ -391,7 +391,7 @@ impl Walk<'_> {
                     }
                     session.usage.deliver(count, session.limits)?;
                     // Charge deterministic I/O work and storage before copying.
-                    session.meter.charge_steps(count)?;
+                    session.meter.charge_delivered_bytes(count)?;
                     session.meter.allocate(
                         VALUE_CELL_BYTES
                             .checked_add(count)

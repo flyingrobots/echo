@@ -8,20 +8,27 @@
 //! are available to the interpreted program.
 
 mod access;
-mod decode;
+pub(crate) mod bound;
+pub(crate) mod decode;
 mod evaluate;
 mod graph;
 mod instructions;
+#[cfg(test)]
+mod meter_tests;
 mod model;
+mod requirement;
 mod view;
 
 pub(crate) use access::{Material, NodeAtomAccess, Outgoing};
 pub(crate) use decode::graph_declaration;
+pub(crate) use evaluate::InputAdmission;
 pub(crate) use graph::{
     closure as closure_read, closure_guided, closure_shape, edge_shape, edges as edge_read,
     selector_conforms, ClosureShape, Guide, Session as GraphReadSession, Usage as GraphReadUsage,
 };
 pub(crate) use model::GraphReads;
+pub use requirement::RetainedReadShape;
+pub(crate) use view::stored_atom;
 pub use view::{GraphReadAperture, ReadBasis, ReadView};
 
 use crate::edict_pure::{EvaluationError, EvaluationLimits};
@@ -164,6 +171,33 @@ impl From<EvaluationError> for ReadError {
     }
 }
 
+/// The parameters `M` and `E` of a package whose program has the retained
+/// bounded-read shape that the derivation of `R` covers, or `None` for any
+/// other program (design `docs/architecture/one-admission-path.md`, "The
+/// requirement `R`"). For `None` no operational requirement is proved.
+///
+/// # Errors
+///
+/// Refuses a package the read decoder refuses, as [`evaluate`] does.
+pub fn retained_read_shape(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+) -> Result<Option<RetainedReadShape>, ReadError> {
+    let open = ReadLimits {
+        evaluation: EvaluationLimits {
+            max_package_bytes: usize::MAX,
+            max_input_bytes: usize::MAX,
+            max_steps: u64::MAX,
+            max_allocated_bytes: u64::MAX,
+            max_output_bytes: u64::MAX,
+        },
+        max_reads: u64::MAX,
+        max_read_bytes: u64::MAX,
+    };
+    let program = decode::package(package_bytes, verified_package_digest, open)?;
+    Ok(requirement::retained_shape(&program))
+}
+
 /// Evaluates an unchanged compiler package against an explicit immutable view.
 ///
 /// The expected digest must come from independently verified host policy, not
@@ -177,8 +211,56 @@ pub fn evaluate(
     view: &ReadView<'_>,
     limits: ReadLimits,
 ) -> Result<ReadResult, ReadError> {
+    evaluate_with_access(
+        package_bytes,
+        verified_package_digest,
+        input_bytes,
+        limits,
+        &mut &*view,
+    )
+}
+
+/// The one read core of `compiler-produced-bounded-read/v1` over any access:
+/// the standalone evaluator above and the admitted evaluator
+/// (`echo_operation::bounded_read_evaluator`) both run it, under the kind's
+/// one meter (C011).
+pub(crate) fn evaluate_with_access<A: NodeAtomAccess>(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+    input_bytes: &[u8],
+    limits: ReadLimits,
+    access: &mut A,
+) -> Result<ReadResult, A::Error> {
     let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
-    evaluate::run(&program, input, view)
+    evaluate::run(&program, input, access)
+}
+
+/// The authored application basis a bounded-read invocation selects from
+/// its input: the package's basis expression, exactly 32 bytes (ruling C016
+/// N10). The read core selects the same value when it runs.
+pub(crate) fn select_application_basis(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+    input_bytes: &[u8],
+    limits: ReadLimits,
+) -> Result<[u8; 32], ReadError> {
+    let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
+    Ok(evaluate::selected_basis(&program, input)?)
+}
+
+/// The shared input check of ruling C016 N10 rule 4, steps 2 to 5, for a
+/// bounded read: admission and recovery both call it, so they reach one
+/// verdict. A malformed input (wrong type, or a selection that is not a
+/// 32-byte identity) is an error; so is an interruption.
+pub(crate) fn admit_input(
+    package_bytes: &[u8],
+    verified_package_digest: [u8; 32],
+    input_bytes: &[u8],
+    claimed_basis: &[u8; 32],
+    limits: ReadLimits,
+) -> Result<InputAdmission, ReadError> {
+    let (program, input) = prepare(package_bytes, verified_package_digest, input_bytes, limits)?;
+    Ok(evaluate::admit_input(&program, input, claimed_basis)?)
 }
 
 fn prepare(
@@ -218,16 +300,21 @@ pub(crate) struct InstallationShape {
     pub max_read_bytes: u64,
     /// The configuration declares `graphReads`.
     pub graph_reads: bool,
+    /// The program contains a typed atom read (`echo.dpo@1.node-atom-read`)
+    /// anywhere, which needs the read capability `ReadAtoms` (C009 Table 59).
+    pub atom_reads: bool,
 }
 
-/// Runs the unchanged standalone read decoder for package installation.
+/// Runs the read decoder's shared pass for package installation.
 ///
 /// Host limits are left open here, so the returned ceilings are the
-/// package's own; installation intersects them with host policy.
+/// package's own; installation intersects them with host policy. The bound
+/// steps after validity (ruling C015 rule 4, steps 5 to 9) are installation's
+/// own and use the returned [`decode::Checked`].
 pub(crate) fn installation_shape(
     package: &[u8],
     pin: [u8; 32],
-) -> Result<InstallationShape, EvaluationError> {
+) -> Result<(InstallationShape, decode::Checked), decode::PackageRefusal> {
     let open = ReadLimits {
         evaluation: EvaluationLimits {
             max_package_bytes: usize::MAX,
@@ -239,15 +326,27 @@ pub(crate) fn installation_shape(
         max_reads: u64::MAX,
         max_read_bytes: u64::MAX,
     };
-    let program = decode::package(package, pin, open)?;
-    Ok(InstallationShape {
-        max_steps: program.limits.evaluation.max_steps,
-        max_allocated_bytes: program.limits.evaluation.max_allocated_bytes,
-        max_output_bytes: program.limits.evaluation.max_output_bytes,
-        max_reads: program.limits.max_reads,
-        max_read_bytes: program.limits.max_read_bytes,
-        graph_reads: program.graph.is_some(),
-    })
+    let (program, checked) = decode::package_for_installation(package, pin, open)?;
+    Ok((
+        InstallationShape {
+            max_steps: program.limits.evaluation.max_steps,
+            max_allocated_bytes: program.limits.evaluation.max_allocated_bytes,
+            max_output_bytes: program.limits.evaluation.max_output_bytes,
+            max_reads: program.limits.max_reads,
+            max_read_bytes: program.limits.max_read_bytes,
+            graph_reads: program.graph.is_some(),
+            atom_reads: program.instructions.iter().any(|instruction| {
+                matches!(
+                    instruction,
+                    model::Instruction::Read(model::ReadInstruction {
+                        kind: model::ReadKind::NodeAtom { .. },
+                        ..
+                    })
+                )
+            }),
+        },
+        checked,
+    ))
 }
 
 pub(crate) fn evaluate_recorded(

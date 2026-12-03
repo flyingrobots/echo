@@ -63,6 +63,16 @@ fn read_with_limits(max_steps: u64, max_allocated: Option<u64>, helper: bool) ->
     let mut source = fixture();
     let mut core = decode(&source.core.artifact.bytes).expect("core");
     let mut target = decode(&source.semantic_inputs[5].artifact.artifact.bytes).expect("target");
+    // A read with a source helper is outside the bound's domain (C008 D1,
+    // D5), so its target IR carries no `semanticBound` (ruling C015 rule 1);
+    // the plain read stays inside it and keeps the field.
+    if let (true, Value::Map(intents)) = (helper, field_mut(&mut target, "intents")) {
+        for (_, intent) in intents.iter_mut() {
+            if let Value::Map(entries) = intent {
+                entries.retain(|(key, _)| key != &text("semanticBound"));
+            }
+        }
+    }
     let mut projection =
         decode(&source.semantic_inputs[6].artifact.artifact.bytes).expect("projection");
     let Value::Text(coordinate) = field(&core, "coordinate") else {
@@ -439,6 +449,15 @@ fn same_package_source_function(collision: bool) -> LoweringRequestV1 {
     let previous = source.core.reference.coordinate.clone();
     let mut core = decode(&source.core.artifact.bytes).expect("core");
     let mut target = decode(&source.semantic_inputs[5].artifact.artifact.bytes).expect("target");
+    // A source-function read is outside the bound's domain (C008 D1, D5), so
+    // its target IR carries no `semanticBound` (ruling C015 rule 1).
+    if let Value::Map(intents) = field_mut(&mut target, "intents") {
+        for (_, intent) in intents.iter_mut() {
+            if let Value::Map(entries) = intent {
+                entries.retain(|(key, _)| key != &text("semanticBound"));
+            }
+        }
+    }
     let mut projection =
         decode(&source.semantic_inputs[6].artifact.artifact.bytes).expect("projection");
     for value in [&mut core, &mut target, &mut projection] {

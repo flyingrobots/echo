@@ -9,6 +9,7 @@ pub(crate) mod effect_program;
 mod effect_resources;
 mod intrinsic_names;
 mod record_type;
+mod semantic_bound;
 mod source_functions;
 mod source_modules;
 
@@ -223,6 +224,9 @@ pub(super) fn lower(
 
     if effect_resources::is_configuration(&configuration) {
         effect_resources::validate(&configuration, &request.target_profile)?;
+        // Ruling C015 rule 11: no effect intent, under either profile,
+        // carries the bound.
+        semantic_bound::refuse_in_every_intent(&target_ir)?;
         return effect_lowering::lower(request, &closure, source_domain(closure.source)?);
     }
     // `echo.dpo@2` exists only for authored effect programs.
@@ -233,6 +237,8 @@ pub(super) fn lower(
     if bounded_read::is_configuration(&configuration) {
         return bounded_read::lower(request, &closure);
     }
+    // Ruling C015 rule 11: only a bounded read may carry the bound.
+    semantic_bound::refuse_in_every_intent(&target_ir)?;
 
     if is_pure_configuration(&configuration) {
         return lower_compiler_produced_pure(
@@ -793,6 +799,7 @@ fn encode_pure_package(
         operation_coordinate,
         program,
         CompilerPackageProfile {
+            semantic_bound: None,
             kind: PURE_PROGRAM_KIND,
             authority: PURE_AUTHORITY_PROFILE,
             footprint: PURE_FOOTPRINT_CONTRACT,
@@ -802,6 +809,9 @@ fn encode_pure_package(
 }
 
 struct CompilerPackageProfile {
+    /// The package's `semantic_bound` (rulings C008 and C015): written
+    /// exactly when lowering accepted an intent carrying `semanticBound`.
+    semantic_bound: Option<CanonicalValueV1>,
     kind: &'static str,
     authority: &'static str,
     footprint: &'static str,
@@ -905,6 +915,15 @@ fn encode_compiler_package(
             hash_value(hash_from_bound(&request.target_profile)?),
         ),
     ]);
+    // The canonical encoder orders the keys; `semantic_bound` takes its
+    // length-first place among them (C008, "In the package").
+    let package = match (package, profile.semantic_bound) {
+        (CanonicalValueV1::Map(mut entries), Some(bound)) => {
+            entries.push((canonical_text("semantic_bound"), bound));
+            CanonicalValueV1::Map(entries)
+        }
+        (package, _) => package,
+    };
     encode_canonical_cbor_v1(&package)
         .map_err(|_| invalid_artifact(PACKAGE_ROLE, "pure package could not be encoded"))
 }

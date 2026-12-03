@@ -103,10 +103,11 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # separate verifier; the predecessor package must refuse the same source.
 # Building the compiler is heavy, so a local run must opt in explicitly.
 if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
-  # One compiler for both profiles: the echo.dpo@1 witnesses below are
-  # byte-identical under 2b09e4ab and under 7dbcbc23, which wrote them; the
-  # echo.dpo@2 witnesses were recompiled by 2b09e4ab for the /v3 profile.
-  readonly AMBLICIT_REVISION=2b09e4ab1ecf0041b4ff251693dc295ac2b649c2
+  # One compiler for every profile: the merge commit of flyingrobots/amblicit#412
+  # on design/ambyte-language, which admits only /v3 catalogs, publishes
+  # catalog-v3-only-v1 and carries #401's semanticBound emission (Echo rulings
+  # C010 and C015 rule 9; owner amendment A2).
+  readonly AMBLICIT_REVISION=3733beda15eaf03017cd8ac3a7c312922c2b0310
   readonly OLD_PROVIDER_REVISION=089c849f766d5331835e7d10148a378cdb1237d5
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"

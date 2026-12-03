@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 #![allow(clippy::expect_used)]
-//! The current upstream publication owns intrinsic catalog v2.
+//! The current upstream publication admits no intrinsic catalog v2.
 //!
-//! Oracle: Amblicit `typed-failures-v1` CDDL, rule `intrinsics-document`
-//! (catalog v2, EDICT-TARGET-PURE-INTRINSIC-001), and Amblicit's
-//! `intrinsic_catalog_publication.rs` pure entry for `contentAddress`.
+//! Oracle: Amblicit `catalog-v3-only-v1` CDDL, rule `intrinsics-document`
+//! (catalog v3 only, #374), and Amblicit's `intrinsic_catalog_publication.rs`
+//! pure entry for `contentAddress` in its v2 shape.
 //! Structural conformance only; not admission or execution evidence.
 use echo_wesley_gen::provider_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
 use echo_wesley_gen::provider_contract_pack::{
@@ -92,18 +92,21 @@ fn catalog(api: &str, complete: bool) -> Vec<u8> {
     .expect("specimen bytes")
 }
 
-/// The pinned upstream contract pack (Ambyte `effect-cost-catalog-v1`) keeps
-/// the `/v2` catalog shape beside `/v3` in its `intrinsics-document` root.
-/// Echo publishes and admits no `/v2` catalog: `echo.dpo@2` pins `/v3` and
-/// `echo.dpo@1` its frozen v1 rules. This pins only the upstream schema.
+/// The pinned upstream contract pack (Amblicit `catalog-v3-only-v1`) has a
+/// `/v3`-only `intrinsics-document` root: a complete `/v2` pure contract, the
+/// shape the superseded root admitted, is refused (flyingrobots/echo#1029).
 #[test]
-fn pinned_upstream_catalog_root_still_admits_a_complete_v2_pure_contract() {
+fn current_catalog_root_refuses_a_complete_v2_pure_contract() {
     let pack = admit_provider_contract_pack_v1(SCHEMA, MANIFEST).expect("current publication");
-    pack.validate_contract_bytes(
-        CATALOG,
-        &catalog("edict.target-profile.intrinsics/v2", true),
-    )
-    .expect("a complete v2 pure contract is admitted");
+    assert_eq!(
+        pack.validate_contract_bytes(
+            CATALOG,
+            &catalog("edict.target-profile.intrinsics/v2", true),
+        )
+        .expect_err("a v2 catalog is not a value of the current root")
+        .kind(),
+        Kind::SchemaMismatch
+    );
 }
 
 #[test]

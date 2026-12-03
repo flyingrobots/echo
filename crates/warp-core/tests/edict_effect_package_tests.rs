@@ -467,7 +467,7 @@ fn retained_public_capture_refuses_its_inconsistent_lawpack_artifact_pins() {
         .1
         .clone();
     let mut p = program();
-    let target = echo_edict_canonical::decode_canonical_cbor_v1(
+    let mut target = echo_edict_canonical::decode_canonical_cbor_v1(
         &hex::decode(
             include_str!(
                 "../../echo-edict-provider-lowerer/tests/fixtures/node-atom-read/06-target-ir.hex"
@@ -477,6 +477,21 @@ fn retained_public_capture_refuses_its_inconsistent_lawpack_artifact_pins() {
         .expect("target bytes"),
     )
     .expect("Target IR");
+    // The captured read's target IR carries `semanticBound`; an effect
+    // program's intent carries none (Echo ruling C015 rule 11).
+    if let V::Map(fields) = &mut target {
+        for (key, intents) in fields.iter_mut() {
+            if key == &text("intents") {
+                if let V::Map(intents) = intents {
+                    for (_, intent) in intents.iter_mut() {
+                        if let V::Map(entries) = intent {
+                            entries.retain(|(name, _)| name != &text("semanticBound"));
+                        }
+                    }
+                }
+            }
+        }
+    }
     let exports=echo_edict_canonical::decode_canonical_cbor_v1(&hex::decode(include_str!("../../echo-edict-provider-lowerer/tests/fixtures/node-atom-read/02-lawpack-exports.hex").trim()).expect("exports bytes")).expect("exports");
     let mut bundle = compiled_bundle(&core, &target, &exports, name);
     let captured = |value: &str| V::Bytes(hex::decode(value.trim()).expect("capture"));
@@ -676,6 +691,24 @@ fn compiled_artifact_claims_and_nested_canonical_bytes_cannot_be_substituted() {
 fn repinned_compiler_artifacts() -> (V, V, V) {
     compiler_fixture(&repinned_lowering_artifacts())
 }
+/// The captured read's target IR carries `semanticBound`; an effect
+/// program's intent carries none (Echo ruling C015 rule 11).
+fn without_semantic_bound(target: &mut V) {
+    if let V::Map(fields) = target {
+        for (key, intents) in fields.iter_mut() {
+            if key == &text("intents") {
+                if let V::Map(intents) = intents {
+                    for (_, intent) in intents.iter_mut() {
+                        if let V::Map(entries) = intent {
+                            entries.retain(|(name, _)| name != &text("semanticBound"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn compiler_fixture(artifacts: &V) -> (V, V, V) {
     let decode = |hex: &str| {
         echo_edict_canonical::decode_canonical_cbor_v1(
@@ -689,6 +722,7 @@ fn compiler_fixture(artifacts: &V) -> (V, V, V) {
     let mut target = decode(include_str!(
         "../../echo-edict-provider-lowerer/tests/fixtures/node-atom-read/06-target-ir.hex"
     ));
+    without_semantic_bound(&mut target);
     catalog_named_target(&mut target);
     let exports = decode(include_str!(
         "../../echo-edict-provider-lowerer/tests/fixtures/node-atom-read/02-lawpack-exports.hex"

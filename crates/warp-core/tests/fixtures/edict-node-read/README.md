@@ -7,6 +7,14 @@ These hexadecimal files retain unchanged canonical CBOR from public Edict
 `2405a550e93e1e97fff640caa44bbd0f65ffff3c`, using Echo's explicit ordered
 publication at `2b76c5deb4fe2ebb8c354f5de9ff98f6f41dccf7`.
 
+The single program's package and report were replaced by flyingrobots/echo#1052
+with the eleven-field package that carries the bound `U` (rulings C008 and
+C015): Echo's lowerer and verifier sources built them from the captured request
+with the target IR of the compiler commit `E`
+(`fe87531df8dfc21d6301cb364401cc6189ea8c31`). The pair program lies outside the
+bound's domain and its files are unchanged; the same lowerer and verifier
+reproduce them byte for byte.
+
 Source fixtures are owned by
 `crates/echo-edict-provider-lowerer/tests/fixtures/node-atom-read/`.
 The public compiler witness
@@ -15,10 +23,10 @@ twice and checks the compiler's successful output boundary. The runtime target
 independently checks the accepted reports. The package and report outputs were retained here
 without decoding/re-encoding or synthesizing compiler artifacts.
 
-| Program | Package domain-framed digest (`echo.operation-package/v1`) |
-| --- | --- |
-| Single | `a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109` |
-| Pair | `359f1ff5d5fd82ebbbb8e3e3e2d454014ae66bbf77184f5cc497edfc57abddb5` |
+| Program | Package domain-framed digest (`echo.operation-package/v1`)         |
+| ------- | ------------------------------------------------------------------ |
+| Single  | `8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed` |
+| Pair    | `359f1ff5d5fd82ebbbb8e3e3e2d454014ae66bbf77184f5cc497edfc57abddb5` |
 
 The runtime test fixes these pins independently of package selection and checks
 that each retained accepted report binds that exact package. The pair reads

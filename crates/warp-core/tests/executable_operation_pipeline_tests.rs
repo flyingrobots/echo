@@ -908,6 +908,11 @@ fn a_prepared_operation_cannot_commit_after_its_parent_basis_changes() {
             EchoOperationPreparationV1::Obstructed(obstruction) => {
                 panic!("lawful invocation obstructed: {obstruction:?}")
             }
+            other @ (EchoOperationPreparationV1::Void(_)
+            | EchoOperationPreparationV1::Violated(_)
+            | EchoOperationPreparationV1::BoundedRead(_)) => {
+                panic!("a lawful fixed operation prepares: {other:?}")
+            }
         }
     };
 
@@ -2334,6 +2339,11 @@ fn create_from_absence_cannot_commit_after_its_parent_basis_changes() {
             EchoOperationPreparationV1::Obstructed(obstruction) => {
                 panic!("lawful create-from-absence invocation obstructed: {obstruction:?}")
             }
+            other @ (EchoOperationPreparationV1::Void(_)
+            | EchoOperationPreparationV1::Violated(_)
+            | EchoOperationPreparationV1::BoundedRead(_)) => {
+                panic!("a lawful fixed operation prepares: {other:?}")
+            }
         }
     };
 
@@ -3047,6 +3057,27 @@ fn scheduler_commits_two_independent_executable_actions_in_one_durable_tick() {
                 );
             assert!(matches!(
                 retroactive_installation.validate_echo_operation_action_outcomes_for_test(),
+                Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+            ));
+            // A coherent record whose entry scope does not derive from the
+            // retained invocation: its scope hash and every digest naming
+            // the tick receipt are recomputed, so only the scope check of
+            // `validate_recovered_echo_operation_action_outcomes` can refuse
+            // it (flyingrobots/echo#1047).
+            let mut rebound = adversarial.clone();
+            rebound.forge_echo_operation_action_scope_for_test(first_submission_id, |scope| scope);
+            rebound
+                .validate_echo_operation_action_outcomes_for_test()
+                .expect("re-forging with the recorded scope keeps the record valid");
+            let mut forged_scope = adversarial.clone();
+            forged_scope.forge_echo_operation_action_scope_for_test(first_submission_id, |scope| {
+                warp_core::NodeKey {
+                    warp_id: scope.warp_id,
+                    local_id: warp_core::make_node_id("not-the-invocation"),
+                }
+            });
+            assert!(matches!(
+                forged_scope.validate_echo_operation_action_outcomes_for_test(),
                 Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
             ));
             let mut forged_composition = adversarial.clone();
@@ -4386,6 +4417,150 @@ fn dormant_head_actions_do_not_consume_runnable_head_admission_capacity() {
     ));
 }
 
+/// Two runnable heads on one worldline, each with an Action, in one pass.
+fn two_head_actions(wal: Option<&TempWalDir>) -> (TrustedRuntimeHost, [warp_core::Hash; 2]) {
+    let attachment_type = make_type_id("operation-fixture-atom");
+    let (mut host, first_head, first_node, second_node) = fixture_host_with_bare_node(
+        make_node_id("operation-fixture-sibling-node"),
+        make_type_id("operation-fixture-node"),
+        Some((attachment_type, b"sibling-before")),
+    );
+    let second_head = WriterHeadKey {
+        worldline_id: first_head.worldline_id,
+        head_id: make_head_id("operation-fixture-sibling-writer"),
+    };
+    let mut parts = host.into_parts();
+    parts
+        .runtime_mut()
+        .register_writer_head(WriterHead::with_routing(
+            second_head,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            false,
+        ))
+        .expect("the sibling head registers");
+    host = TrustedRuntimeHost::from_parts(parts);
+    if let Some(wal) = wal {
+        host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal.path()))
+            .expect("the filesystem WAL opens");
+    }
+    let installed = install_fixture_operation(&mut host);
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    let mut submissions = [[0; 32]; 2];
+    for (slot, (head, node, current, replacement)) in [
+        (first_head, first_node, &b"before"[..], &b"first-after"[..]),
+        (
+            second_head,
+            second_node,
+            &b"sibling-before"[..],
+            &b"second-after"[..],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let invocation = action_invocation(&host, &installed, head, node, current, replacement);
+        let envelope = warp_core::echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head },
+            invocation,
+        )
+        .expect("the invocation is one canonical Action");
+        let mut app = host.app();
+        submissions[slot] = if wal.is_some() {
+            app.submit_intent_with_runtime_wal_ack(envelope)
+                .expect("the Action acceptance is durable")
+                .submission_id
+        } else {
+            app.submit_intent(envelope)
+                .expect("the Action is accepted")
+                .submission_id
+        };
+    }
+    (host, submissions)
+}
+
+/// Ruling C004, S1 and Table 17b: heads that share a worldline settle in
+/// sequence in one pass; the second unit is built on the first unit's
+/// successor. A filesystem WAL refuses a pass that would write two Tick
+/// transactions, and the log then holds none.
+#[test]
+fn two_heads_on_one_worldline_settle_in_sequence() {
+    let (mut host, submissions) = two_head_actions(None);
+    host.tick_once().expect("both heads settle in one pass");
+    let receipts = submissions.map(|id| match host.echo_operation_action_outcome_v1(&id) {
+        Some(EchoOperationActionOutcomeV1::Committed(receipt)) => receipt,
+        other => panic!("each Action commits, got {other:?}"),
+    });
+    let (earlier, later) =
+        if receipts[0].worldline_tick_after() < receipts[1].worldline_tick_after() {
+            (&receipts[0], &receipts[1])
+        } else {
+            (&receipts[1], &receipts[0])
+        };
+    assert_eq!(
+        later.worldline_tick_after().as_u64(),
+        earlier.worldline_tick_after().as_u64() + 1,
+        "the second unit is the next Tick of the worldline"
+    );
+    assert_eq!(
+        later.state_root_before(),
+        earlier.state_root_after(),
+        "the second unit's basis is the first unit's successor"
+    );
+    assert_eq!(earlier.commit_global_tick(), later.commit_global_tick());
+    let entry_for = |receipt: &warp_core::EchoOperationReceiptV1| {
+        let tick = warp_core::WorldlineTick::from_raw(receipt.worldline_tick_after().as_u64() - 1);
+        warp_core::ProvenanceStore::entry(
+            host.provenance(),
+            receipt.evaluation_basis().writer_head().worldline_id,
+            tick,
+        )
+        .expect("each commit has its provenance entry")
+    };
+    let (earlier_entry, later_entry) = (entry_for(earlier), entry_for(later));
+    assert_eq!(earlier_entry.expected.commit_hash, earlier.commit_id());
+    assert_eq!(
+        later_entry
+            .parents
+            .iter()
+            .map(|parent| parent.commit_hash)
+            .collect::<Vec<_>>(),
+        [earlier.commit_id()],
+        "the second unit names the first unit's commit as its parent"
+    );
+
+    let wal_dir = TempWalDir::new();
+    let (mut host, _) = two_head_actions(Some(&wal_dir));
+    let error = host
+        .tick_once()
+        .expect_err("a filesystem WAL refuses a pass with two Tick transactions");
+    assert!(
+        matches!(
+            error,
+            TrustedRuntimeHostError::Wal(
+                TrustedRuntimeWalError::FilesystemAtomicBatchUnsupported {
+                    transaction_count: 2,
+                    ..
+                }
+            )
+        ),
+        "{error:?}"
+    );
+    // A fallible read of the log: recovery fails on an unreadable segment
+    // rather than reporting an empty history.
+    let recovery = host
+        .runtime_wal()
+        .expect("the WAL stays configured")
+        .recover_read_only()
+        .expect("the log recovers");
+    assert!(
+        recovery.provenance_entries.is_empty()
+            && recovery.echo_operation_action_outcomes.is_empty(),
+        "the log holds no Tick transaction"
+    );
+}
+
 #[cfg(feature = "host_test")]
 #[test]
 fn scheduler_wal_failure_rolls_back_and_requeues_action() {
@@ -5176,7 +5351,7 @@ fn recorded_read_package() -> (Vec<u8>, [u8; 32]) {
         include_str!("fixtures/edict-node-read/single-executable-operation-package.hex").trim(),
     )
     .expect("retained compiler package");
-    let pin = hex::decode("a2ae35d39ae74a26da916544464529bc6c7af32a76b6e6f354ef79c5063ab109")
+    let pin = hex::decode("8daf204e17c3dfd695043d009f15222aea2b3063164f867b9b5a22003ad7e4ed")
         .expect("pin")
         .try_into()
         .expect("digest");
@@ -5279,6 +5454,113 @@ fn recorded_effect_frame_interprets_actual_atom_reads_and_retains_dependencies()
     assert_eq!(frame.consumed().steps(), control.steps + 2);
     assert_eq!(frame.allocated_bytes(), control.allocated_bytes + 262);
     assert_eq!(frame.evaluation_basis(), Some(basis));
+}
+
+/// Steps of the retained bounded-read package on an `n`-byte atom with an equal
+/// expected value, through `edict_read::evaluate` and through the effect-frame
+/// read; then the frame's steps after a following bounded-pure component whose
+/// bytes equality compares two equal `m`-byte values.
+fn bounded_read_steps_through_both_entry_paths(n: usize, m: usize) -> (u64, u64, u64) {
+    let payload = vec![b'a'; n];
+    let (host, head, nodes) = fixture_host_with_attachment(
+        1,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            make_type_id("operation-fixture-atom"),
+            Bytes::from(payload.clone()),
+        ))),
+    );
+    let node = nodes[0];
+    let basis = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("parent");
+    let frontier = host
+        .runtime()
+        .worldlines()
+        .get(&head.worldline_id)
+        .expect("frontier");
+    let aperture = [node];
+    let plain = warp_core::edict_read::ReadView::at(frontier, &aperture).expect("plain control");
+    let (package, pin) = recorded_read_package();
+    let input = recorded_read_input(node, &payload);
+    let control =
+        warp_core::edict_read::evaluate(&package, pin, &input, &plain, recorded_read_limits())
+            .expect("standalone control");
+    let mut frame = host
+        .effect_evaluation_frame_v1(
+            basis,
+            &[],
+            0,
+            EchoOperationBudgetV1::new(10000, 4096, 0),
+            effect_frame_limits(),
+        )
+        .expect("bound frame");
+    frame
+        .evaluate_read(&package, pin, &input, &aperture, recorded_read_limits())
+        .expect("interpreted read");
+    let read = frame.consumed().steps();
+    let pure = hex::decode(
+        include_str!("fixtures/edict-byte-equality/payload-executable-operation-package.cbor.hex")
+            .trim(),
+    )
+    .expect("bounded-pure package");
+    let pure_pin = hex::decode("4f850549859ef9eda931c10cd084415a7ecd4606c4e1d9a702660204d9e0d196")
+        .expect("pin")
+        .try_into()
+        .expect("digest");
+    let compared = vec![0xff; m];
+    let pure_input = encode_canonical_cbor_v1(&CanonicalValueV1::Map(vec![
+        (
+            CanonicalValueV1::Text("basisPayload".into()),
+            CanonicalValueV1::Bytes(compared.clone()),
+        ),
+        (
+            CanonicalValueV1::Text("observedPayload".into()),
+            CanonicalValueV1::Bytes(compared),
+        ),
+    ]))
+    .expect("pure input");
+    frame
+        .evaluate_pure(&pure, pure_pin, &pure_input)
+        .expect("bounded-pure component");
+    (control.steps, read, frame.consumed().steps())
+}
+
+/// Ruling C011: both existing entry points apply the bounded-read kind's
+/// meter, so neither charges a step per delivered or compared byte, and the
+/// frame keeps its relation to the standalone control (frame = standalone + 2).
+#[test]
+fn bounded_read_meter_same_through_both_entry_paths() {
+    let (standalone_empty, frame_empty, _) = bounded_read_steps_through_both_entry_paths(0, 0);
+    let (standalone_full, frame_full, _) = bounded_read_steps_through_both_entry_paths(64, 0);
+    assert_eq!(
+        standalone_full, standalone_empty,
+        "edict_read::evaluate: steps at n = 64 equal steps at n = 0"
+    );
+    assert_eq!(
+        frame_full, frame_empty,
+        "effect-frame read: steps at n = 64 equal steps at n = 0"
+    );
+    // Absolute anchor: the retained program's 67 steps under this kind's
+    // meter, derived from its charge sites (`edict_read/meter_tests.rs`,
+    // `SUCCESS_STEPS`); the type id here has the same 32-byte length.
+    assert_eq!(standalone_empty, 67);
+    assert_eq!(frame_empty, standalone_empty + 2);
+    assert_eq!(frame_full, standalone_full + 2);
+}
+
+/// After a successful read component the frame's selection is the shared meter
+/// again: a bounded-pure bytes equality in the next component charges one
+/// step per compared byte (`edict_byte_equality_tests` pins that charge).
+#[test]
+fn read_meter_selection_restored_after_success_in_an_effect_frame() {
+    let (_, read_short, after_short) = bounded_read_steps_through_both_entry_paths(5, 0);
+    let (_, read_long, after_long) = bounded_read_steps_through_both_entry_paths(5, 64);
+    assert_eq!(read_short, read_long, "the same read component");
+    assert_eq!(
+        (after_long - read_long) - (after_short - read_short),
+        64,
+        "the next component's equality of two 64-byte operands charges 64 steps"
+    );
 }
 
 #[test]
@@ -7500,8 +7782,11 @@ fn current_invocation_admits_effect_grants_without_an_invented_anchor() {
             obstruction.kind(),
             EchoOperationObstructionKindV1::OperationUnavailable
         ),
-        EchoOperationPreparationV1::Prepared(_) => {
-            panic!("grant admission must not manufacture an effect execution")
+        other @ (EchoOperationPreparationV1::Prepared(_)
+        | EchoOperationPreparationV1::Void(_)
+        | EchoOperationPreparationV1::Violated(_)
+        | EchoOperationPreparationV1::BoundedRead(_)) => {
+            panic!("grant admission must not manufacture an effect execution: {other:?}")
         }
     }
     assert_eq!(
@@ -8353,3 +8638,512 @@ fn a_witnessed_empty_bucket_is_refused_at_a_basis_without_its_source() {
         Err(EffectReadImageError::BucketSizeMismatch)
     );
 }
+
+/// Change detection: the canonical bytes of one committed fixed-operation
+/// receipt. The expected length and SHA-256 were produced by this same test
+/// on the unchanged base commit `de5c1e80` (flyingrobots/echo#1074,
+/// acceptance "fixed-only golden receipts are byte-identical"), so a
+/// receipt-only change fails here.
+#[test]
+fn fixed_operation_action_receipt_bytes_match_the_base_commit() {
+    use sha2::{Digest as _, Sha256};
+    let (mut host, head_key, node) = fixture_host();
+    let installed = install_fixture_operation(&mut host);
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    let invocation = action_invocation(&host, &installed, head_key, node, b"before", b"after");
+    let submission_id = host
+        .app()
+        .submit_intent(
+            warp_core::echo_operation_action_envelope_v1(
+                IngressTarget::ExactHead { key: head_key },
+                invocation,
+            )
+            .expect("the invocation becomes an Action"),
+        )
+        .expect("the Action is submitted")
+        .submission_id;
+    host.tick_once().expect("the Action commits");
+    let Some(EchoOperationActionOutcomeV1::Committed(receipt)) =
+        host.echo_operation_action_outcome_v1(&submission_id)
+    else {
+        panic!("the fixed Action commits");
+    };
+    let bytes = receipt.to_canonical_bytes().expect("the receipt encodes");
+    let sha256 = Sha256::digest(&bytes)
+        .iter()
+        .fold(String::new(), |mut text, byte| {
+            use std::fmt::Write as _;
+            write!(text, "{byte:02x}").expect("writing to a String cannot fail");
+            text
+        });
+    assert_eq!(
+        (bytes.len(), sha256.as_str()),
+        (RECEIPT_LEN, RECEIPT_SHA256),
+        "receipt bytes differ from the base commit's"
+    );
+}
+
+const RECEIPT_LEN: usize = 2_470;
+const RECEIPT_SHA256: &str = "cf2911fa686efe2a176bc5cf63fd5a84ee7bbad39052cb368c5b080254ac4bb5";
+
+/// Ruling C015 Table 56e, the standalone-decoder column, at its three public
+/// entry points: `edict_read::evaluate`, the effect frame's `evaluate_read`
+/// and its `evaluate_typed_read`. One fault per row, each named by its row
+/// number. Every refusal is the read decoder's `InvalidArtifact` (or, for a
+/// read maximum out of range, its existing `UnsupportedProgram`), returned as
+/// `ReadError::Evaluation` and wrapped by the frame as
+/// `EffectFrameError::BoundedRead`. Each variant is re-pinned (closure
+/// identities and the package digest), so no refusal is a pin mismatch.
+mod standalone_bound {
+    use super::*;
+    use echo_edict_canonical::digest_canonical_value_bytes_v1 as digest;
+    use warp_core::edict_effects::{EffectFrameError, TypedNodeRead};
+    use warp_core::edict_pure::EvaluationError;
+    use warp_core::edict_read::ReadError;
+
+    /// C008 Table 54: `(5 + 1 × 1,048,576) + 2 + 1`.
+    const RETAINED_U: i128 = 1_048_584;
+    const PAIR_HEX: &str =
+        include_str!("fixtures/edict-node-read/pair-executable-operation-package.hex");
+
+    type V = CanonicalValueV1;
+
+    fn entry<'a>(value: &'a mut V, key: &str) -> &'a mut V {
+        let V::Map(entries) = value else {
+            panic!("map around {key}")
+        };
+        &mut entries
+            .iter_mut()
+            .find(|(name, _)| name == &V::Text(key.to_owned()))
+            .unwrap_or_else(|| panic!("field {key}"))
+            .1
+    }
+
+    fn set(value: &mut V, key: &str, to: Option<V>) {
+        let V::Map(entries) = value else {
+            panic!("map")
+        };
+        entries.retain(|(name, _)| name != &V::Text(key.to_owned()));
+        if let Some(to) = to {
+            entries.push((V::Text(key.to_owned()), to));
+        }
+    }
+
+    fn bound(tariff: &str, units: i128) -> V {
+        V::Map(vec![
+            (V::Text("units".to_owned()), V::Integer(units)),
+            (V::Text("tariff".to_owned()), V::Text(tariff.to_owned())),
+        ])
+    }
+
+    fn supported(units: i128) -> V {
+        bound("ambyte-tariff/2", units)
+    }
+
+    fn embedded(parent: &mut V, key: &str) -> V {
+        let V::Bytes(bytes) = entry(parent, key).clone() else {
+            panic!("{key} bytes")
+        };
+        decode_canonical_cbor_v1(&bytes).expect("embedded artifact")
+    }
+
+    #[derive(Clone, Default)]
+    struct Variant {
+        embedded: Option<V>,
+        top_level: Option<V>,
+        read_max: Option<i128>,
+        graph: bool,
+    }
+
+    /// Rebuilds `base` with the fields, read maximum and configuration of
+    /// `variant`, and returns the bytes and their pin.
+    fn build(base: &[u8], variant: &Variant) -> (Vec<u8>, [u8; 32]) {
+        let mut package = decode_canonical_cbor_v1(base).expect("package");
+        let mut program = embedded(&mut package, "program");
+        let mut core = embedded(&mut program, "core_artifact");
+        let mut target = embedded(&mut program, "target_ir_artifact");
+        let mut configuration = embedded(&mut program, "target_configuration_artifact");
+        if let Some(max) = variant.read_max {
+            let types = entry(&mut core, "types");
+            *entry(entry(types, "jedit.text@1.FactBytes"), "max") = V::Integer(max);
+        }
+        let V::Map(intents) = entry(&mut target, "intents") else {
+            panic!("intents")
+        };
+        for (_, intent) in intents.iter_mut() {
+            set(intent, "semanticBound", variant.embedded.clone());
+        }
+        if variant.graph {
+            set(
+                &mut configuration,
+                "graphReads",
+                Some(V::Map(vec![
+                    (V::Text("maxEdgeScans".to_owned()), V::Integer(1)),
+                    (V::Text("maxClosureNodes".to_owned()), V::Integer(0)),
+                    (V::Text("maxClosureDepth".to_owned()), V::Integer(0)),
+                ])),
+            );
+            let label = b"echo.operation.footprint.typed-graph-read-aperture/v1";
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"echo:operation-profile:v1\0");
+            hash.update(&(label.len() as u64).to_le_bytes());
+            hash.update(label);
+            *entry(&mut package, "footprint_contract_identity") =
+                V::Bytes(hash.finalize().as_bytes().to_vec());
+        }
+        let core_identity = digest("edict.core.module/v1", &core).expect("Core identity");
+        let target_identity = digest("edict.target-ir.artifact/v1", &target).expect("target");
+        for (key, value) in [
+            ("core_artifact", &core),
+            ("target_ir_artifact", &target),
+            ("target_configuration_artifact", &configuration),
+        ] {
+            *entry(&mut program, key) = V::Bytes(encode_canonical_cbor_v1(value).expect("bytes"));
+        }
+        *entry(&mut package, "program") =
+            V::Bytes(encode_canonical_cbor_v1(&program).expect("program"));
+        let closure = entry(&mut package, "semantic_closure");
+        *entry(closure, "core_identity") = V::Bytes(core_identity.to_vec());
+        *entry(closure, "target_ir_identity") = V::Bytes(target_identity.to_vec());
+        set(&mut package, "semantic_bound", variant.top_level.clone());
+        let pin = digest("echo.operation-package/v1", &package).expect("pin");
+        (encode_canonical_cbor_v1(&package).expect("package"), pin)
+    }
+
+    fn inside(variant: Variant) -> (Vec<u8>, [u8; 32]) {
+        build(&recorded_read_package().0, &variant)
+    }
+
+    fn both(units: i128) -> Variant {
+        Variant {
+            embedded: Some(supported(units)),
+            top_level: Some(supported(units)),
+            ..Variant::default()
+        }
+    }
+
+    /// The result at each of the three entry points, over the fixture host's
+    /// root node, which stores the atom `before`.
+    fn at_each_entry(package: &(Vec<u8>, [u8; 32])) -> [Result<Vec<u8>, EffectFrameError>; 3] {
+        let (host, head, root) = fixture_host();
+        let frontier = host
+            .runtime()
+            .worldlines()
+            .get(&head.worldline_id)
+            .expect("frontier");
+        let input = recorded_read_input(root, b"before");
+        let aperture = [root];
+        let view = warp_core::edict_read::ReadView::at(frontier, &aperture).expect("view");
+        let standalone = warp_core::edict_read::evaluate(
+            &package.0,
+            package.1,
+            &input,
+            &view,
+            recorded_read_limits(),
+        )
+        .map(|result| result.output)
+        .map_err(EffectFrameError::BoundedRead);
+        let basis = host
+            .echo_operation_evaluation_basis_v1(head, application_basis())
+            .expect("parent");
+        let mut frame = host
+            .effect_evaluation_frame_v1(
+                basis,
+                &[],
+                0,
+                EchoOperationBudgetV1::new(10000, 4096, 0),
+                effect_frame_limits(),
+            )
+            .expect("bound frame");
+        let untyped = frame.evaluate_read(
+            &package.0,
+            package.1,
+            &input,
+            &aperture,
+            recorded_read_limits(),
+        );
+        let mut typed_frame = typed_effect_frame(
+            &host,
+            head,
+            effect_law_value(
+                &[make_type_id("operation-fixture-node")],
+                &[make_type_id("operation-fixture-atom")],
+                &[],
+                2,
+            ),
+        );
+        let typed = typed_frame.evaluate_typed_read(
+            &package.0,
+            package.1,
+            &input,
+            &[TypedNodeRead {
+                node: root,
+                absent_node_type: make_type_id("irrelevant-when-present"),
+            }],
+            recorded_read_limits(),
+        );
+        [standalone, untyped, typed]
+    }
+
+    fn refused_as(package: &(Vec<u8>, [u8; 32]), error: EvaluationError) {
+        for (entry_point, result) in at_each_entry(package).into_iter().enumerate() {
+            assert_eq!(
+                result,
+                Err(EffectFrameError::BoundedRead(ReadError::Evaluation(
+                    error.clone()
+                ))),
+                "entry point {entry_point}"
+            );
+        }
+    }
+
+    fn accepted(package: &(Vec<u8>, [u8; 32])) {
+        let before = encode_canonical_cbor_v1(&CanonicalValueV1::Bytes(b"before".to_vec()))
+            .expect("expected output");
+        for (entry_point, result) in at_each_entry(package).into_iter().enumerate() {
+            assert_eq!(result.as_ref(), Ok(&before), "entry point {entry_point}");
+        }
+    }
+
+    /// Rows 1, 9 and 10: both fields present and well formed; the decoder
+    /// neither prices nor compares (step 7), so wrong `units` is accepted.
+    #[test]
+    fn row_1_9_and_10_are_accepted_without_pricing() {
+        accepted(&recorded_read_package());
+        for units in [RETAINED_U - 1, RETAINED_U + 1] {
+            accepted(&inside(Variant {
+                embedded: Some(supported(units)),
+                top_level: Some(supported(RETAINED_U)),
+                ..Variant::default()
+            }));
+            accepted(&inside(Variant {
+                embedded: Some(supported(RETAINED_U)),
+                top_level: Some(supported(units)),
+                ..Variant::default()
+            }));
+        }
+    }
+
+    /// Row 2 and rule 8: inside the domain without either field (step 7).
+    #[test]
+    fn row_2_inside_without_either_field_is_invalid() {
+        refused_as(
+            &inside(Variant::default()),
+            EvaluationError::InvalidArtifact,
+        );
+    }
+
+    /// Rows 3 and 4: a malformed field (step 3).
+    #[test]
+    fn row_3_and_4_malformed_fields_are_invalid() {
+        for malformed in [V::Null, bound("", RETAINED_U), bound("ambyte-tariff/2", -1)] {
+            refused_as(
+                &inside(Variant {
+                    embedded: Some(malformed.clone()),
+                    top_level: Some(supported(RETAINED_U)),
+                    ..Variant::default()
+                }),
+                EvaluationError::InvalidArtifact,
+            );
+            refused_as(
+                &inside(Variant {
+                    embedded: Some(supported(RETAINED_U)),
+                    top_level: Some(malformed),
+                    ..Variant::default()
+                }),
+                EvaluationError::InvalidArtifact,
+            );
+        }
+    }
+
+    /// Rows 5 and 6: exactly one field (step 3).
+    #[test]
+    fn row_5_and_6_one_field_absent_is_invalid() {
+        for variant in [
+            Variant {
+                embedded: Some(supported(RETAINED_U)),
+                ..Variant::default()
+            },
+            Variant {
+                top_level: Some(supported(RETAINED_U)),
+                ..Variant::default()
+            },
+        ] {
+            refused_as(&inside(variant), EvaluationError::InvalidArtifact);
+        }
+    }
+
+    /// Rows 7 and 8: a field naming another tariff (step 5).
+    #[test]
+    fn row_7_and_8_unsupported_tariffs_are_invalid() {
+        let other = || bound("ambyte-oracle-tariff/1", RETAINED_U);
+        for variant in [
+            Variant {
+                embedded: Some(other()),
+                top_level: Some(supported(RETAINED_U)),
+                ..Variant::default()
+            },
+            Variant {
+                embedded: Some(supported(RETAINED_U)),
+                top_level: Some(other()),
+                ..Variant::default()
+            },
+        ] {
+            refused_as(&inside(variant), EvaluationError::InvalidArtifact);
+        }
+    }
+
+    fn pair(variant: &Variant) -> (Vec<u8>, [u8; 32]) {
+        build(&hex::decode(PAIR_HEX.trim()).expect("pair"), variant)
+    }
+
+    /// Rows 12 and 13 (rules 6 and 7): the two-read program outside the domain
+    /// decodes with neither field and is refused with both (step 6). The
+    /// standalone shape query runs the same decoder.
+    #[test]
+    fn row_12_and_13_outside_the_domain() {
+        let retained = pair(&Variant::default());
+        assert!(warp_core::edict_read::retained_read_shape(&retained.0, retained.1).is_ok());
+        refused_as(&pair(&both(RETAINED_U)), EvaluationError::InvalidArtifact);
+    }
+
+    /// Rows 14 to 16: a graph read decodes without either field and is
+    /// refused with either, whatever its value (step 2).
+    #[test]
+    fn row_14_to_16_graph_reads() {
+        let graph = inside(Variant {
+            graph: true,
+            ..Variant::default()
+        });
+        assert!(warp_core::edict_read::retained_read_shape(&graph.0, graph.1).is_ok());
+        for value in [supported(RETAINED_U), V::Null] {
+            for variant in [
+                Variant {
+                    embedded: Some(value.clone()),
+                    graph: true,
+                    ..Variant::default()
+                },
+                Variant {
+                    top_level: Some(value.clone()),
+                    graph: true,
+                    ..Variant::default()
+                },
+            ] {
+                refused_as(&inside(variant), EvaluationError::InvalidArtifact);
+            }
+        }
+    }
+
+    /// Rows 17 and 18: a read maximum of 0 or 67,108,865 is the decoder's
+    /// existing validity refusal, `UnsupportedProgram` (step 4), with neither
+    /// field or both.
+    #[test]
+    fn row_17_and_18_read_maximum_out_of_range() {
+        for max in [0, 67_108_865] {
+            for fields in [Variant::default(), both(RETAINED_U)] {
+                let variant = Variant {
+                    read_max: Some(max),
+                    ..fields
+                };
+                refused_as(
+                    &inside(variant.clone()),
+                    EvaluationError::UnsupportedProgram,
+                );
+                refused_as(&pair(&variant), EvaluationError::UnsupportedProgram);
+            }
+        }
+    }
+
+    /// Row 19: a graph read whose read maximum is 0 or 67,108,865 passes
+    /// step 2 (no field) and is refused by validity (step 4) with the
+    /// decoder's existing `UnsupportedProgram`; the in-range control decodes
+    /// (row 14).
+    #[test]
+    fn row_19_graph_read_maximum_out_of_range() {
+        for max in [0, 67_108_865] {
+            refused_as(
+                &inside(Variant {
+                    graph: true,
+                    read_max: Some(max),
+                    ..Variant::default()
+                }),
+                EvaluationError::UnsupportedProgram,
+            );
+        }
+    }
+
+    /// C015 rule 4 step 1 precedes steps 2 and 3: a wrong outer
+    /// `package_kind` with a malformed top-level field gives the same
+    /// envelope refusal as the kind fault alone.
+    #[test]
+    fn envelope_kind_fault_precedes_a_malformed_bound_field() {
+        let with_kind = |top_level: V| {
+            let (bytes, _) = inside(Variant {
+                embedded: Some(supported(RETAINED_U)),
+                top_level: Some(top_level),
+                ..Variant::default()
+            });
+            let mut package = decode_canonical_cbor_v1(&bytes).expect("package");
+            *entry(&mut package, "package_kind") =
+                V::Text("compiler-produced-bounded-pure/v1".to_owned());
+            let pin = digest("echo.operation-package/v1", &package).expect("pin");
+            (encode_canonical_cbor_v1(&package).expect("bytes"), pin)
+        };
+        let control = at_each_entry(&with_kind(supported(RETAINED_U)));
+        assert!(
+            control.iter().all(|result| matches!(
+                result,
+                Err(EffectFrameError::BoundedRead(ReadError::Evaluation(error)))
+                    if *error != EvaluationError::InvalidArtifact
+            )),
+            "{control:?}"
+        );
+        assert_eq!(at_each_entry(&with_kind(V::Null)), control);
+    }
+
+    /// C015 rule 4 step 1 is the whole envelope: an unknown outer key, or an
+    /// invalid embedded program `kind`, with a malformed top-level field,
+    /// gives the same refusal as the envelope fault alone.
+    #[test]
+    fn whole_envelope_precedes_a_malformed_bound_field() {
+        let with = |top_level: V, unknown: bool| {
+            let (bytes, _) = inside(Variant {
+                embedded: Some(supported(RETAINED_U)),
+                top_level: Some(top_level),
+                ..Variant::default()
+            });
+            let mut package = decode_canonical_cbor_v1(&bytes).expect("package");
+            if unknown {
+                set(&mut package, "unknown_field", Some(V::Integer(0)));
+            } else {
+                let mut program = embedded(&mut package, "program");
+                *entry(&mut program, "kind") =
+                    V::Text("compiler-produced-bounded-pure/v1".to_owned());
+                *entry(&mut package, "program") =
+                    V::Bytes(encode_canonical_cbor_v1(&program).expect("program"));
+            }
+            let pin = digest("echo.operation-package/v1", &package).expect("pin");
+            (encode_canonical_cbor_v1(&package).expect("bytes"), pin)
+        };
+        for unknown in [true, false] {
+            let control = at_each_entry(&with(supported(RETAINED_U), unknown));
+            assert!(control.iter().all(Result::is_err));
+            assert_eq!(at_each_entry(&with(V::Null, unknown)), control, "{unknown}");
+        }
+    }
+}
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_reopen.rs"]
+mod bounded_read_reopen;
+
+#[path = "executable_operation_pipeline/bounded_read_observation.rs"]
+mod bounded_read_observation;
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_abort.rs"]
+mod bounded_read_abort;
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_low_bound.rs"]
+mod bounded_read_low_bound;

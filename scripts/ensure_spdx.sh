@@ -48,10 +48,30 @@ should_skip() {
         *.png|*.jpg|*.jpeg|*.gif|*.webp|*.svg|*.ico|*.pdf|*.woff|*.woff2|*.ttf|*.eot|*.map) return 0 ;;
         *.lock|package-lock.json|yarn.lock|Cargo.lock) return 0 ;;
         LICENSE*|NOTICE|COPYING|*.license|*/LICENSE*|*/NOTICE|*/COPYING|*/*.license) return 0 ;;
-        *.json) return 0 ;; 
+        *.json) return 0 ;;
       esac
+      if is_issue_template "$f"; then return 0; fi
       return 1
     }
+
+# GitHub copies an issue template's body into every new issue, and Taskalisk
+# reads the issue-dag/2 frontmatter only when nothing but whitespace precedes
+# its yaml block. A license comment there would make every issue filed from
+# the template unreadable to the planner. Only Markdown files directly in the
+# repository's top-level .github/ISSUE_TEMPLATE/ directory are exempt.
+is_issue_template() {
+  local path="$1" dir rel
+  if [[ "$path" == /* ]]; then
+    # git reports ROOT as a physical path; resolve symlinks (such as /var on
+    # macOS) so an absolute path inside the repository compares equal.
+    dir=$(cd -P -- "$(dirname -- "$path")" 2>/dev/null && pwd -P) || return 1
+    path="$dir/$(basename -- "$path")"
+  fi
+  rel="${path#"$ROOT"/}"
+  rel="${rel#./}"
+  [[ "$rel" == .github/ISSUE_TEMPLATE/*.md ]] || return 1
+  [[ "${rel#.github/ISSUE_TEMPLATE/}" != */* ]]
+}
     
 is_source_code() {
   local f="$1"

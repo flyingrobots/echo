@@ -11,6 +11,8 @@
 //! package-size limits bound decoding before evaluation.
 
 #[cfg(test)]
+mod byte_step_meter_tests;
+#[cfg(test)]
 mod checked_integer_tests;
 mod decode;
 pub(crate) mod evaluate;

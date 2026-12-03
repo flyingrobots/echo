@@ -6017,6 +6017,12 @@ fn validate_recovered_echo_operation_parent_states(
                             basis,
                             &frontier,
                             policy_id,
+                            result.admission,
+                            RecordedGrantIndex {
+                                grants: &recovery.bounded_read_grants,
+                                positions: &recovery.echo_operation_action_positions,
+                            }
+                            .at(submission_id, correlation.head_key.worldline_id),
                             refused,
                         )
                         .ok_or(
@@ -7039,12 +7045,13 @@ fn validate_recovered_echo_operation_action_outcomes(
             EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
                 Some(conflict.invocation_admission_id)
             }
-            // A bounded read's non-committing arm, and an effect's outcome,
-            // carry no admission evidence (C016 Table 66); the ticket is
-            // the correlation's, and parent-state validation re-derives the
-            // outcome (flyingrobots/echo#1227).
-            EchoOperationActionOutcomeV1::BoundedRead(_)
-            | EchoOperationActionOutcomeV1::Effect(_) => None,
+            // An effect's outcome retains its admission evidence, which
+            // parent-state validation re-admits (#1279 Baker Street F-6).
+            EchoOperationActionOutcomeV1::Effect(result) => Some(result.invocation_admission_id()),
+            // A bounded read's non-committing arm carries no admission
+            // evidence (C016 Table 66); the ticket is the correlation's,
+            // and parent-state validation re-derives the outcome.
+            EchoOperationActionOutcomeV1::BoundedRead(_) => None,
         };
         if correlation.ticket_digest != correlation.causal_receipt_ref.ticket_digest
             || invocation_admission_id.is_some_and(|admission_id| {
@@ -7715,12 +7722,28 @@ fn validate_recovered_action_attempts(
                     {
                         return Err(refuse("an effect arm is not bound to its invocation"));
                     }
+                    // #1279 Baker Street F-6: the retained admission is the
+                    // member's, and re-admits the invocation, whatever arm.
+                    if recorded.invocation_admission_id().as_hash() != member.admission_id
+                        || crate::echo_operation::readmit_recorded_action_v1(
+                            installed,
+                            invocation_bytes,
+                            recorded.admission.maximum_budget,
+                            recorded.admission.policy_id,
+                            recorded.admission.admission_id,
+                            read_member.grants,
+                        )
+                        .is_none()
+                    {
+                        return Err(refuse("an effect's admission evidence is not its member's"));
+                    }
                     match recorded.arm() {
                         crate::EchoOperationEffectArmV1::Violated(_) => {
                             let rederived =
-                                rederive_effect_at_v1(&read_member, head).ok_or_else(|| {
-                                    refuse("an effect cannot be re-derived at its parent")
-                                })?;
+                                rederive_effect_at_v1(&read_member, head, recorded.admission)
+                                    .ok_or_else(|| {
+                                        refuse("an effect cannot be re-derived at its parent")
+                                    })?;
                             if !matches!(
                                 &rederived.result,
                                 crate::echo_operation::EffectTickResultV1::Refused { arm, units, .. }
@@ -7897,6 +7920,7 @@ fn fixed_evidence_binds_member_v1(
 fn rederive_effect_at_v1(
     member: &crate::echo_operation::violation_record::RecordedReadMember<'_>,
     head: crate::WriterHeadKey,
+    admission: crate::echo_operation::EchoOperationEffectAdmissionV1,
 ) -> Option<crate::echo_operation::EchoOperationEffectPreparationV1> {
     let mut frontier = crate::WorldlineFrontier::new(head.worldline_id, member.state.clone());
     frontier.frontier_tick = member.deciding_basis.worldline_tick();
@@ -7906,6 +7930,8 @@ fn rederive_effect_at_v1(
         member.deciding_basis,
         &frontier,
         member.policy_id,
+        admission,
+        member.grants,
         None,
     )
 }
@@ -7945,17 +7971,18 @@ fn validate_pending_member_v1(
         // re-derived at the parent (flyingrobots/echo#1227).
         PendingArmV1::AbortedEffect {
             invocation_id,
-            admission: _,
+            admission: recorded_admission,
             output,
         } => {
             if invocation.kind != crate::echo_operation::EchoOperationInvocationKind::EdictEffect
                 || *invocation_id != invocation.invocation_id.as_hash()
+                || recorded_admission.admission_id.as_hash() != admission_id
             {
                 return Err(RecordError(
                     "a pending effect is not bound to its invocation",
                 ));
             }
-            let rederived = rederive_effect_at_v1(member, head)
+            let rederived = rederive_effect_at_v1(member, head, *recorded_admission)
                 .ok_or(RecordError("a pending effect cannot be re-derived"))?;
             match &rederived.result {
                 crate::echo_operation::EffectTickResultV1::Derived {

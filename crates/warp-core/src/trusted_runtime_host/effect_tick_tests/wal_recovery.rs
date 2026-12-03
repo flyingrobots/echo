@@ -8,15 +8,15 @@
 
 use super::*;
 use crate::echo_operation::{inject_outside_keys_for_test, inject_oversized_patch_for_test};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static WAL_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh filesystem WAL directory under the system temporary directory.
+/// Each test passes its own `label`; the clock keeps reruns apart.
 fn wal_dir(label: &str) -> std::path::PathBuf {
-    let ordinal = WAL_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
     let path = std::env::temp_dir().join(format!(
-        "echo-effect-wal-{}-{ordinal}-{label}",
+        "echo-effect-wal-{}-{nanos}-{label}",
         std::process::id()
     ));
     std::fs::create_dir_all(&path).expect("the WAL directory is creatable");
@@ -457,7 +457,7 @@ fn admission_forgeries() -> [fn(&mut crate::echo_operation::EchoOperationEffectA
                     .identity();
         },
         |admission| {
-            admission.maximum_budget = EchoOperationBudgetV1::new(1 << 40, 1 << 40, 1 << 40)
+            admission.maximum_budget = EchoOperationBudgetV1::new(1 << 40, 1 << 40, 1 << 40);
         },
         |admission| {
             let raised = EchoOperationBudgetV1::new(1 << 40, 1 << 40, 1 << 40);
@@ -549,4 +549,156 @@ fn an_abort_violator_with_forged_admission_evidence_is_refused() {
             "forgery {index} is refused"
         );
     }
+}
+
+/// The WAL's one segment file in `dir`.
+fn segment(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut segments = std::fs::read_dir(dir.join("segments"))
+        .expect("the WAL directory reads")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("segment-")
+                        && std::path::Path::new(name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("ecwal"))
+                })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(segments.len(), 1, "one segment: {segments:?}");
+    segments.remove(0)
+}
+
+/// Each disk record of a segment: its start, kind, and payload range
+/// (`ECWALR1!`, kind `u8`, length `u64`, payload, 32-byte digest).
+fn disk_records(bytes: &[u8]) -> Vec<(usize, u8, std::ops::Range<usize>)> {
+    let mut records = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        assert_eq!(&bytes[at..at + 8], b"ECWALR1!", "a record's magic");
+        let kind = bytes[at + 8];
+        let len = usize::try_from(u64::from_le_bytes(
+            bytes[at + 9..at + 17].try_into().unwrap(),
+        ))
+        .unwrap();
+        let payload = at + 17..at + 17 + len;
+        records.push((at, kind, payload.clone()));
+        at = payload.end + 32;
+    }
+    records
+}
+
+/// The disk record digest as the store computes it.
+fn disk_record_digest(kind: u8, payload: &[u8]) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo:causal_wal:disk_record:v1\0");
+    hasher.update(&[kind]);
+    hasher.update(&(payload.len() as u64).to_le_bytes());
+    hasher.update(payload);
+    hasher.finalize().into()
+}
+
+/// Where the committed effect's tag 11 record starts in `bytes`: its
+/// `EOACT004` outcome record whose tag is 11.
+fn effect_record_at(bytes: &[u8]) -> usize {
+    let found = bytes
+        .windows(8)
+        .enumerate()
+        .filter(|(at, window)| *window == b"EOACT004" && bytes.get(at + 72) == Some(&11))
+        .map(|(at, _)| at)
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "one effect outcome record on disk");
+    found[0]
+}
+
+/// A crash mid-write of the Tick that decided the effect leaves its last
+/// disk record partial (a torn tail). The fresh host truncates the tail,
+/// holds the Action pending as accepted, and its Tick commits it exactly
+/// once, to the outcome the uninterrupted writer reaches.
+#[test]
+fn a_torn_effect_record_tail_recovers_the_accepted_action() {
+    let dir = wal_dir("torn-tail");
+    let (reference, submission, head) = {
+        let (mut host, head, submission) = accepted(&dir);
+        host.tick_once().expect("the Tick runs");
+        (effect_outcome(&host, &submission), submission, head)
+    };
+    let path = segment(&dir);
+    let bytes = std::fs::read(&path).expect("the segment reads");
+    let records = disk_records(&bytes);
+    let effect = effect_record_at(&bytes);
+    // Tear the segment inside the final record's payload, after the effect
+    // record was written: the Tick's transaction is left partial.
+    let (_, _, last_payload) = records.last().cloned().expect("a record");
+    assert!(
+        effect < last_payload.end,
+        "the effect record precedes the tear"
+    );
+    let torn = usize::midpoint(last_payload.start, last_payload.end);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the segment opens")
+        .set_len(torn as u64)
+        .expect("the segment truncates");
+
+    let (mut fresh, _) = reopen(&dir);
+    assert!(
+        fresh
+            .echo_operation_action_outcome_v1(&submission)
+            .is_none(),
+        "the torn Tick decided nothing"
+    );
+    assert_eq!(link_count(&fresh, head), 0);
+    fresh.tick_once().expect("the Tick runs");
+    let outcome = effect_outcome(&fresh, &submission);
+    assert_eq!(outcome.arm(), reference.arm());
+    assert_eq!(outcome.charge(), reference.charge());
+    assert_eq!(link_count(&fresh, head), 1, "applied exactly once");
+}
+
+/// On-disk forgery of a committed effect record: a byte of its retained
+/// admission policy flipped in the segment is refused by the record
+/// digest, and the same flip with the disk digest recomputed is refused by
+/// the embedded frame's own check (#1279 Baker Street F-2). The fresh host
+/// does not open on either, and opens on the restored bytes. A forgery
+/// that also rewrites every digest is the in-memory case, refused by
+/// re-admission above.
+#[test]
+fn an_on_disk_forged_effect_record_is_refused() {
+    let dir = wal_dir("disk-forgery");
+    {
+        let (mut host, _, _) = accepted(&dir);
+        host.tick_once().expect("the Tick runs");
+    }
+    let path = segment(&dir);
+    let original = std::fs::read(&path).expect("the segment reads");
+    let effect = effect_record_at(&original);
+    // `EOACT004`, submission, ingress, tag 11, invocation: then the policy.
+    let policy_byte = effect + 8 + 32 + 32 + 1 + 32;
+    let (_, kind, payload) = disk_records(&original)
+        .into_iter()
+        .find(|(_, _, payload)| payload.contains(&policy_byte))
+        .expect("the effect's disk record");
+
+    let mut flipped = original.clone();
+    flipped[policy_byte] ^= 1;
+    std::fs::write(&path, &flipped).expect("the segment writes");
+    assert!(
+        try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(&dir))).is_err(),
+        "a flipped byte under the disk digest is refused"
+    );
+
+    let digest = disk_record_digest(kind, &flipped[payload.clone()]);
+    flipped[payload.end..payload.end + 32].copy_from_slice(&digest);
+    std::fs::write(&path, &flipped).expect("the segment writes");
+    assert!(
+        try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(&dir))).is_err(),
+        "a re-digested forgery is refused by the embedded frame check"
+    );
+
+    std::fs::write(&path, &original).expect("the segment writes");
+    let _ = reopen(&dir);
 }

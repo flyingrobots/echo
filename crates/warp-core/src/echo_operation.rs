@@ -52,6 +52,7 @@ mod effect_admission_tests;
 mod effect_host_policy;
 pub use effect_host_policy::EchoOperationEffectHostPolicyV1;
 mod effect_outcome;
+#[cfg(feature = "trusted_runtime")]
 pub(crate) use effect_outcome::EchoOperationEffectAdmissionV1;
 pub use effect_outcome::{
     EchoOperationEffectArmV1, EchoOperationEffectChargeV1, EchoOperationEffectDerivationKindV1,
@@ -6129,19 +6130,27 @@ pub(crate) fn effect_preparation_v1(
 /// `deciding_basis` by the function the writer's Tick calls; recovery then
 /// settles it with the Tick's other members as the writer did and compares
 /// the outcome. A recorded stale or changed-package refusal is re-derived
-/// with `refused` in place of evaluation. The admission
-/// policy is not retained with an effect's outcome; evaluation depends on it
-/// only through the delegated budget, which the invocation carries, so the
-/// policy is rebuilt with that budget as its maximum. `None` when the
-/// invocation cannot be admitted again, its keys cannot be selected, or the
-/// host failed while re-deriving (which never decides an Action).
+/// with `refused` in place of evaluation. The effect is re-admitted against
+/// the admission evidence its record retains, by the function that
+/// re-admits a fixed obstruction ([`readmit_recorded_action_v1`]), so a
+/// record naming a grant, a policy or a maximum budget the host never
+/// admitted it under is refused (#1279 Baker Street F-6). `None` when the
+/// invocation cannot be admitted again under that evidence, its keys cannot
+/// be selected, or the host failed while re-deriving (which never decides
+/// an Action).
 #[cfg(feature = "trusted_runtime")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recovery re-derives one recorded effect from its retained parts"
+)]
 pub(crate) fn rederive_effect_v1(
     installed: &InstalledEchoOperation,
     canonical_invocation_bytes: &[u8],
     deciding_basis: EchoOperationEvaluationBasisV1,
     frontier: &crate::WorldlineFrontier,
     policy_id: u32,
+    admission: EchoOperationEffectAdmissionV1,
+    grants: RecordedBoundedReadGrantsV1<'_>,
     refused: Option<EffectTickResultV1>,
 ) -> Option<EchoOperationEffectPreparationV1> {
     let invocation =
@@ -6149,22 +6158,14 @@ pub(crate) fn rederive_effect_v1(
     if invocation.kind != EchoOperationInvocationKind::EdictEffect {
         return None;
     }
-    let policy = EchoOperationInvocationAdmissionPolicy::new(
-        installed.authority_profile_identity,
-        invocation.authority_grant_identity,
-        invocation.delegated_budget,
-    );
-    let EchoOperationActionAdmissionV1::Admitted(admitted) = admit_action_invocation_v1(
-        Some(installed),
-        policy,
+    let admitted = readmit_recorded_action_v1(
+        installed,
         canonical_invocation_bytes,
-        EchoOperationEvaluationAuthorityV1::new(),
-        None,
-    )
-    .ok()?
-    else {
-        return None;
-    };
+        admission.maximum_budget,
+        admission.policy_id,
+        admission.admission_id,
+        grants,
+    )?;
     let keys = tick_effect_keys_v1(Some(installed), &admitted)?;
     if let Some(refused) = refused {
         return Some(effect_preparation_v1(&admitted, keys, refused));

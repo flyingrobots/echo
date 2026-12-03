@@ -29,8 +29,14 @@
   refuses a record whose arm, digests, observation or charge differ. It
   recovers the committed state without applying it twice. A committed effect's
   `EOACT004` tag 11 arm now also carries the digest of the evaluation's
-  observation (#1266 review, deferred item). This changes the record format;
-  no WAL holding effect records existed before.
+  observation (#1266 review, deferred item). Tag 11 and the pending tag 130
+  also carry the effect's admission evidence (policy id, maximum budget,
+  admission id), and recovery re-admits the effect against it and binds the
+  ticket to it, as for a fixed obstruction; a record naming a grant, policy or
+  budget the host never admitted it under is refused (#1279 Baker Street F-6).
+  This changes the record format; no WAL holding effect records existed
+  before. Tests cover a torn tail inside the deciding Tick and on-disk byte
+  forgeries of an effect record.
   Recovery needs the package each recorded effect names, as installed by the
   log. It copies the parent state once per recovered effect (follow-up
   flyingrobots/echo#1280).

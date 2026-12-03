@@ -278,6 +278,13 @@ fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOper
 /// A host on the link fixture's state and head, before any package is
 /// installed, with `wal` enabled when given.
 fn bare_host(wal: Option<TrustedRuntimeWalConfig>) -> (TrustedRuntimeHost, WriterHeadKey) {
+    try_bare_host(wal).expect("the WAL opens")
+}
+
+/// As [`bare_host`], returning the WAL's refusal to open instead.
+fn try_bare_host(
+    wal: Option<TrustedRuntimeWalConfig>,
+) -> Result<(TrustedRuntimeHost, WriterHeadKey), TrustedRuntimeHostError> {
     let state = state();
     let store = state.store(&ROOT_WARP).expect("root store").clone();
     let head = WriterHeadKey {
@@ -300,10 +307,10 @@ fn bare_host(wal: Option<TrustedRuntimeWalConfig>) -> (TrustedRuntimeHost, Write
     let engine = EngineBuilder::new(store, ROOT).build();
     let mut host = TrustedRuntimeHost::new(runtime, engine).expect("host");
     if let Some(config) = wal {
-        host.enable_runtime_wal(config).expect("the WAL opens");
+        host.enable_runtime_wal(config)?;
     }
     host.install_echo_operation_action_admission_policy_v1(invocation_policy());
-    (host, head)
+    Ok((host, head))
 }
 
 /// As [`host_with`], on the given WAL configuration.

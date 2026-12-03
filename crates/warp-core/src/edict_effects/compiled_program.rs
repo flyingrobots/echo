@@ -176,6 +176,15 @@ impl CompiledProgram {
     /// Records the program's typing certificate with the shared judgment,
     /// under the lowerer's work limit, as canonical CBOR.
     pub(super) fn certify(&self) -> Result<Vec<u8>, Error> {
+        let (certificate, _) = self.certify_spending()?;
+        echo_edict_canonical::encode_canonical_cbor_v1(&certificate)
+            .map_err(|_| Error::InvalidArtifact)
+    }
+    /// The recorded certificate, and the recording judgment's node budget
+    /// spent on it.
+    pub(super) fn certify_spending(
+        &self,
+    ) -> Result<(echo_edict_canonical::CanonicalValueV1, usize), Error> {
         /// The recording pass's node budget (the lowerer's host limit).
         const WORK: usize = crate::edict_pure::model::CERTIFIED_WORK;
         let intent = field(field(&self.module, "intents")?, &self.intent)?;
@@ -188,16 +197,14 @@ impl CompiledProgram {
             &self.exports,
             &self.lowering,
         )?;
-        let certificate = crate::edict_pure::instruction_relation::certify(
+        crate::edict_pure::instruction_relation::certify_spending(
             &self.module,
             &self.intent,
             target,
             &self.exports,
             &signatures,
             WORK,
-        )?;
-        echo_edict_canonical::encode_canonical_cbor_v1(&certificate)
-            .map_err(|_| Error::InvalidArtifact)
+        )
     }
     /// The Core module coordinate that qualifies the module's own helpers.
     pub(super) fn module_coordinate(&self) -> Result<&str, Error> {

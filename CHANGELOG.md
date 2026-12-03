@@ -1111,6 +1111,17 @@
   `constraint-without-coordinate` moves from "refused when it runs" to
   "refused at preparation". The certificate check itself is not done yet.
 
+- `warp_core::edict_effects::typing_certificate_spend` and
+  `echo_edict_pure::instruction_relation::certify_spending` report the node
+  budget the recording judgment spends on a program, refused attempts
+  included (flyingrobots/echo#1241). The branch-fact cost tests in
+  `proven_ranges.rs` compare those spends per sum instead of bisecting
+  program sizes, which stopped finding a limit once recording ran under
+  `CERTIFIED_WORK`, and which were bound by the reference walk, not by the
+  judgment. A `then`-arm sum that needs only the input constraint costs the
+  same `else`-arm sum less the judgment of the `then` arm's `0`, which the
+  refused fact-free attempt reaches first in the `else` layout.
+
 - The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
   pins flyingrobots/amblicit `e3924c98` (the merge of amblicit#420 on
   `design/ambyte-language`), which adds amblicit#416 and amblicit#418 to the

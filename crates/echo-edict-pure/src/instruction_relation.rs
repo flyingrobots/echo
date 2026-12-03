@@ -59,6 +59,24 @@ pub fn certify<'a>(
     signatures: &BTreeMap<&str, &Value>,
     work: usize,
 ) -> Result<Value, Error> {
+    certify_spending(module, intent_name, target, exports, signatures, work)
+        .map(|(certificate, _)| certificate)
+}
+
+/// [`certify`], also returning the judgment's node budget spent: what the
+/// recording pass charges the program against `work`, refused attempts
+/// included. Tests measure judgment costs with it.
+///
+/// # Errors
+/// As [`certify`].
+pub fn certify_spending<'a>(
+    module: &'a Value,
+    intent_name: &str,
+    target: &Value,
+    exports: &'a Value,
+    signatures: &BTreeMap<&str, &Value>,
+    work: usize,
+) -> Result<(Value, usize), Error> {
     let intent = field(field(module, "intents")?, intent_name)?;
     let recorder = Rc::new(RefCell::new(Recorder::default()));
     let scope = validate_recorded(
@@ -97,7 +115,8 @@ pub fn certify<'a>(
             (name.clone(), params, recorder.intern(&helper.ty))
         })
         .collect();
-    Ok(recorder.finish(names, helpers))
+    let spent = work - scope.parser.remaining;
+    Ok((recorder.finish(names, helpers), spent))
 }
 
 /// Checks `certificate` by recording it again with the same judgment and

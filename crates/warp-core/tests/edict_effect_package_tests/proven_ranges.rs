@@ -157,6 +157,32 @@ pub(super) fn package_importing(
     target_edit: impl FnOnce(&mut V),
     exports: V,
 ) -> V {
+    let (core, target) = lowered(constraints, nodes, result, core_edit, target_edit);
+    bound_compiler_package(&core, &target, &exports, "update@1")
+}
+
+/// The node budget the recording judgment spends on the effect program
+/// `package` builds, refused attempts included.
+pub(super) fn recording_cost(constraints: Vec<V>, nodes: Vec<Node>, result: V) -> usize {
+    let (core, target) = lowered(constraints, nodes, result, |_| {}, |_| {});
+    let compiled = encoded(&compiled_bundle(
+        &core,
+        &target,
+        &compiled_exports(),
+        "update@1",
+    ));
+    warp_core::edict_effects::typing_certificate_spend(&compiled)
+        .expect("the program records a certificate")
+}
+
+/// The Core and lowered target `package_importing` binds.
+fn lowered(
+    constraints: Vec<V>,
+    nodes: Vec<Node>,
+    result: V,
+    core_edit: impl FnOnce(&mut V),
+    target_edit: impl FnOnce(&mut V),
+) -> (V, V) {
     let mut core = compiled_core();
     set(
         &mut core,
@@ -282,7 +308,7 @@ pub(super) fn package_importing(
     set(selected, "requirements", V::Array(requirements));
     set(selected, "executionOrder", V::Array(order));
     target_edit(selected);
-    bound_compiler_package(&core, &target, &exports, "update@1")
+    (core, target)
 }
 
 pub(super) fn ok_binding() -> V {
@@ -960,7 +986,7 @@ fn a_branch_predicate_orders_a_subtraction_in_its_then_arm() {
 /// `size` sums that fit by their own literals, judged in an inner `if`
 /// predicate that sits in the `then` arm of 64 bounds on `at` it never needs,
 /// or in the `else` arm, where those bounds are not facts.
-fn sums_under_a_branch(guarded: bool, size: usize) -> V {
+fn sums_under_a_branch(guarded: bool, size: usize) -> (Vec<V>, Vec<Node>, V) {
     let sums = branch(
         all(std::iter::repeat_n(at_most(add(int(1), int(1)), int(2)), size).collect()),
         truth(true),
@@ -972,24 +998,27 @@ fn sums_under_a_branch(guarded: bool, size: usize) -> V {
     } else {
         branch(guards, truth(false), sums)
     };
-    package(
+    (
         Vec::new(),
         vec![Node::Let(ok_binding(), value)],
         local(&ok_binding()),
     )
 }
 
-/// A sum that fits without the branch facts never reads them, so the same
-/// sums fit the same proof budget in either arm.
+/// A sum that fits without the branch facts never reads them, so each sum
+/// costs the recording judgment the same in either arm.
 #[test]
 fn unneeded_branch_facts_cost_a_sum_nothing() {
-    let outside = largest_accepted(4096, |size| sums_under_a_branch(false, size));
-    assert!(
-        (2..4096).contains(&outside),
-        "the bisection found a real limit: {outside}"
-    );
-    let inside = largest_accepted(4096, |size| sums_under_a_branch(true, size));
-    assert_eq!(inside, outside, "unneeded branch facts changed the budget");
+    let per_sum = |guarded| {
+        let cost = |size| {
+            let (constraints, nodes, result) = sums_under_a_branch(guarded, size);
+            recording_cost(constraints, nodes, result)
+        };
+        cost(65) - cost(64)
+    };
+    let outside = per_sum(false);
+    assert!(outside > 0, "a sum costs something");
+    assert_eq!(per_sum(true), outside, "unneeded branch facts cost a sum");
 }
 
 /// The sum `1 + 0` under `depth` negations, in the `then` arm of an unneeded
@@ -1033,7 +1062,7 @@ fn an_unneeded_branch_fact_leaves_a_deep_sum_its_depth() {
 
 /// `size` lets `at + 1`, each needing the input constraint `at <= 10`, inside
 /// the `then` arm of `at != 5`, which bounds nothing, or inside its `else` arm.
-fn constrained_sums_under_a_branch(guarded: bool, size: usize) -> V {
+fn constrained_sums_under_a_branch(guarded: bool, size: usize) -> (Vec<V>, Vec<Node>, V) {
     let mut nodes = Vec::new();
     for index in 0..size {
         let binding = declared(&format!("local.s{index}"), "U64");
@@ -1052,25 +1081,48 @@ fn constrained_sums_under_a_branch(guarded: bool, size: usize) -> V {
         nodes.push(Node::Let(binding, value));
     }
     nodes.push(Node::Let(ok_binding(), truth(true)));
-    package(
+    (
         vec![at_most(input("at"), int(10))],
         nodes,
         local(&ok_binding()),
     )
 }
 
-/// A node judged again with the input constraints never pays for branch facts
-/// first: sums that need a constraint, not a branch fact, fit the same proof
-/// budget in either arm, as they did before branch facts existed.
+/// A node judged again with the input constraints never pays for branch
+/// facts first: the sums need the constraint `at <= 10`, never the branch
+/// fact `at != 5`, so a sum in the `then` arm costs what the same sum costs
+/// in the `else` arm, less the judgment of the `0` there. Both arms are judged `then` first,
+/// so the refused fact-free attempt reaches an `else` sum only after it has
+/// judged the `then` arm's `0`, and a `then` sum before the `else` arm's.
 #[test]
 fn constraint_proven_sums_pay_nothing_for_branch_facts() {
-    let outside = largest_accepted(4096, |size| constrained_sums_under_a_branch(false, size));
-    assert!(
-        (2..4096).contains(&outside),
-        "the bisection found a real limit: {outside}"
+    let per_sum = |guarded| {
+        let cost = |size| {
+            let (constraints, nodes, result) = constrained_sums_under_a_branch(guarded, size);
+            recording_cost(constraints, nodes, result)
+        };
+        cost(65) - cost(64)
+    };
+    let zero = {
+        let types = V::Map(Vec::new());
+        let mut parser = warp_core::edict_pure::syntax::Parser {
+            types: &types,
+            coordinate: "app",
+            remaining: 64,
+            certified: None,
+        };
+        // The judgment spends a `U64` literal's node and its width.
+        parser.enter(0).expect("the literal's node");
+        parser.ty("U64", 0).expect("the literal's width");
+        64 - parser.remaining
+    };
+    let outside = per_sum(false);
+    assert!(zero > 0, "a literal costs something");
+    assert_eq!(
+        per_sum(true) + zero,
+        outside,
+        "branch facts changed what a constraint-proven sum costs"
     );
-    let inside = largest_accepted(4096, |size| constrained_sums_under_a_branch(true, size));
-    assert_eq!(inside, outside, "branch facts changed the budget");
 }
 
 /// The last attempt keeps the input constraints: under `at <= 10`,

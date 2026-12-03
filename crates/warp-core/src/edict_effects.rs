@@ -42,6 +42,20 @@ pub fn typing_certificate(
 ) -> Result<Vec<u8>, crate::edict_pure::EvaluationError> {
     compiled_program::CompiledProgram::parse(compiled_program)?.certify()
 }
+
+/// The node budget the recording judgment of [`typing_certificate`] spends
+/// on `compiled_program`, refused attempts included: an exact measure of
+/// what the judgment charges a program, for tests that compare costs.
+///
+/// # Errors
+/// As [`typing_certificate`].
+pub fn typing_certificate_spend(
+    compiled_program: &[u8],
+) -> Result<usize, crate::edict_pure::EvaluationError> {
+    compiled_program::CompiledProgram::parse(compiled_program)?
+        .certify_spending()
+        .map(|(_, spent)| spent)
+}
 mod completion;
 #[cfg(feature = "trusted_runtime")]
 pub(crate) mod derive;

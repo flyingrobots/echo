@@ -4,7 +4,7 @@
 name = "echo-edict-pure"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.96.0"
+rust-version = "1.90.0"
 description = "Echo's pure Core language without I/O: parsing, typing, range proofs and metered evaluation."
 license = "Apache-2.0"
 repository = "https://github.com/flyingrobots/echo"

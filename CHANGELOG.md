@@ -7,6 +7,16 @@
 
 ### Added
 
+- Echo's pure Core language (parsing, typing, range proofs and metered
+  evaluation) is now the crate `echo-edict-pure`, which does no I/O. It used
+  to be `warp-core::edict_pure` (flyingrobots/echo#1245). `warp-core`
+  re-exports it as `edict_pure`, so behaviour, charges and reason codes are
+  unchanged. The provider lowerer links it, so one typing judgment can both
+  record and check typing certificates (ruling C020). Identity law `1` moves
+  with it as `echo_edict_pure::content_address` over raw ids;
+  `warp-core::content_address_v1` keeps its typed interface and delegates to
+  it.
+
 - Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
   and an effect Action is now refused at admission as
   `EffectProfileMetadataMissing` instead of `ExecutionUnavailable`, so a missing

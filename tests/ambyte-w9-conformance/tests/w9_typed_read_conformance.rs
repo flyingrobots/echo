@@ -198,38 +198,38 @@ const FRONTIERS: &[Frontier] = &[
     Frontier {
         part: "two_both_succeed",
         at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
-        task: "R (flyingrobots/echo#1080, Table 31g) is derived only for the one-read shape; a two-read shape needs its own derivation",
+        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
+        task: "R of the two-read shape is 18,884,412 allocation bytes and 2,097,152 read bytes; the package declares max_allocated_bytes 16,777,216 and maxReadBytes 1,048,576 (copied from the one-read lawpack), so the compiler must re-emit the two-read program with larger ceilings (amblicit#359)",
     },
     Frontier {
         part: "two_both_empty",
         at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
-        task: "R for the two-read shape",
+        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
+        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
     },
     Frontier {
         part: "two_second_missing",
         at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
-        task: "R for the two-read shape",
+        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
+        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
     },
     Frontier {
         part: "two_second_wrong_type",
         at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
-        task: "R for the two-read shape",
+        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
+        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
     },
     Frontier {
         part: "two_first_guard_fails",
         at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
-        task: "R for the two-read shape",
+        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
+        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
     },
     Frontier {
         part: "two_admits_at_b_equal_u",
         at: Step::EchoAdmission,
-        error: "OperationalRequirementExceeded { reason: NoProvedBound }",
-        task: "R for the two-read shape",
+        error: "OperationalRequirementExceeded { reason: AllocatedBytesShortfall }",
+        task: "the two-read package's declared ceilings do not fit R (see two_both_succeed)",
     },
 ];
 
@@ -2264,7 +2264,7 @@ mod part {
 
 /// W9, two reads: passes only when every two-read part finishes for real.
 #[test]
-#[ignore = "the runtime derives no R for two reads and caps application input at 64 KiB: see FRONTIERS"]
+#[ignore = "the two-read package declares ceilings below its R: see FRONTIERS"]
 fn w9_two_read_conformance() {
     let stopped: Vec<String> = TWO_PARTS
         .iter()

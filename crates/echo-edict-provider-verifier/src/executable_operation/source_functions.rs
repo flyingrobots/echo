@@ -46,6 +46,8 @@ mod unsigned_addition;
 #[cfg(test)]
 mod variant_tests;
 mod variants;
+#[cfg(test)]
+mod work_budget_tests;
 use super::ProviderRefusalV1;
 use crate::refusal_reason::{RefusalReason as R, Trail};
 use echo_edict_canonical::CanonicalValueV1 as Value;

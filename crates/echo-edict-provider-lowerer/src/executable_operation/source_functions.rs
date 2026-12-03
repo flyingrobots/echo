@@ -47,6 +47,8 @@ mod unsigned_addition;
 #[cfg(test)]
 mod variant_tests;
 mod variants;
+#[cfg(test)]
+mod work_budget_tests;
 use super::ProviderRefusalV1;
 use crate::refusal_reason::{RefusalReason as R, Trail};
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -55,7 +57,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Check<T> = Result<T, ()>;
 const DEPTH: usize = 64;
-const WORK: usize = 65_536;
+/// The helper judgment's work budget: one unit per node judged, per type-text
+/// byte parsed and per type node copied. A host safety limit, not a tariff: no
+/// charge derives from it, and exhausting it refuses the package. Twice the
+/// largest measured need (the revised ReplaceRange's helpers need 219,468),
+/// rounded up to a power of two.
+const WORK: usize = 524_288;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Bool,

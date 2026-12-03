@@ -23,6 +23,9 @@
   The ReplaceRange package built from the compiler's request now carries
   `effect_profile` (`ambyte-tariff/3`, 50,516,401,070 units) and
   `key_declaration`.
+- Provider components promoted from det-gates run 47177853122 (G4 candidates
+  byte-equal): lowerer `d6a02748…` (880,756 bytes), verifier `d1de93c2…`
+  (921,296 bytes); package digest `557d7527…`.
 - The public compiler witness pins Amblicit `11dcb097`. Its predecessor
   control is `link` with adapter key templates, which the provider at
   `fe06a8ef` refuses at request validation.

@@ -13,7 +13,6 @@
   contract is distinct from a missing execution path (flyingrobots/echo#1223).
   The consumer crate's `link` Action witnesses it. No package bytes change.
 
-
 - Both provider components are promoted from the byte-equal G4 candidates of
   det-gates run 47010770837 at `bf9f0a2d`, which adopts Amblicit's
   `catalog-v3-only-v1` pack: lowerer

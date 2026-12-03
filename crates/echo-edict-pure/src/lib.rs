@@ -9,47 +9,74 @@
 //! Compiler-produced byte constants preserve raw octets. Materializing a
 //! constant uses the same deterministic copy charges as other runtime values;
 //! package-size limits bound decoding before evaluation.
+//!
+//! This crate has no I/O. `warp-core` re-exports it as `edict_pure`; its
+//! internal modules are hidden and are not a stable interface.
+#![forbid(unsafe_code)]
+
+pub mod content_address;
 
 #[cfg(test)]
 mod byte_step_meter_tests;
 
 #[cfg(test)]
 mod checked_integer_tests;
-mod decode;
-pub(crate) mod evaluate;
-pub(crate) mod failure_sets;
+#[doc(hidden)]
+pub mod control_order;
+#[doc(hidden)]
+pub mod decode;
+#[doc(hidden)]
+pub mod evaluate;
+#[doc(hidden)]
+pub mod failure_sets;
 #[cfg(test)]
 mod fold_tests;
-mod function_preconditions;
-pub(crate) mod functions;
-mod identity;
+#[doc(hidden)]
+pub mod function_preconditions;
+#[doc(hidden)]
+pub mod functions;
+#[doc(hidden)]
+pub mod identity;
 #[cfg(test)]
 mod identity_tests;
-mod integer_operations;
-mod list_operations;
+#[doc(hidden)]
+pub mod instruction_relation;
+#[doc(hidden)]
+pub mod integer_operations;
+#[doc(hidden)]
+pub mod list_operations;
 #[cfg(test)]
 mod list_operations_tests;
 #[cfg(test)]
 mod list_preparation_tests;
 #[cfg(test)]
 mod list_tests;
-mod matches;
-pub(crate) mod model;
+#[doc(hidden)]
+pub mod matches;
+#[doc(hidden)]
+pub mod model;
 #[cfg(test)]
 mod not_equal_tests;
-mod option_operations;
+#[doc(hidden)]
+pub mod option_operations;
 #[cfg(test)]
 mod option_value_tests;
-mod ordered_records;
-pub(crate) mod proven_order;
-pub(crate) mod shared_reads;
+#[doc(hidden)]
+pub mod ordered_records;
+#[doc(hidden)]
+pub mod proven_order;
+#[doc(hidden)]
+pub mod shared_reads;
 #[cfg(test)]
 mod shared_reads_tests;
-pub(crate) mod syntax;
-pub(crate) mod values;
+#[doc(hidden)]
+pub mod syntax;
+#[doc(hidden)]
+pub mod values;
 #[cfg(test)]
 mod variant_tests;
-mod variants;
+#[doc(hidden)]
+pub mod variants;
 
 use echo_edict_canonical::decode_canonical_cbor_v1;
 
@@ -133,7 +160,8 @@ pub fn evaluate(
     evaluate::run(&program, input)
 }
 
-pub(crate) fn prepare(
+#[doc(hidden)]
+pub fn prepare(
     package_bytes: &[u8],
     verified_package_digest: [u8; 32],
     input_bytes: &[u8],

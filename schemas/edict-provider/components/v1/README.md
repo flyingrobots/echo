@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 876,996 bytes with SHA-256
-`8ca51669a71a4cb016e35c2b1dad99d1a9af4ec6aca0b50a02e5a134db6cae71`.
+The checked component is 876,694 bytes with SHA-256
+`c46edb8061d334f61350bd2c7a4948b73bdc70aa4ddde5f65328c9f59a987052`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 913,516 bytes
+`wit-component` version recorded above. Its checked component is 913,652 bytes
 with SHA-256
-`f273ff75309bbf86a4a54cd1279efbf13d464762c0586b96726e833866031bfc`.
+`9ce3cc805337c3845aca6a06b8c684554c5effb974064d3628d83a81aaf00d41`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -60,14 +60,18 @@ The current component pair implements the bounded read's bound `U` by
 domain (flyingrobots/echo#1052, rulings C008 and C015) and links
 `echo-edict-semantic-bound`; the verifier's judgment also returns the bound it
 recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
-change to the component protocol. It was built from source commit
-`580f9d701a7bf726e0060b0bb3e711d27c3c22dc` (merge of main into the two-read branch, linking the widened shared bound) by the two G4 candidate jobs of
-[det-gates run 47048635311](https://github.com/flyingrobots/echo/actions/runs/47048635311);
+change to the component protocol. Since flyingrobots/amblicit#423 and #430
+it charges `len`, `at` and `slice` their byte operand one cell and a
+comparison its shorter operand. The lowerer also links `echo-edict-pure`
+(flyingrobots/echo#1245). Both were built from source commit
+`b36d6576f92fd7966d63f29ee69aeafa0b3bc2b3` (main merged into #1265) by the two
+G4 candidate jobs of
+[det-gates run 47089175109](https://github.com/flyingrobots/echo/actions/runs/47089175109);
 both candidates were byte-identical for each component: lowerer
-`8ca51669a71a4cb016e35c2b1dad99d1a9af4ec6aca0b50a02e5a134db6cae71`
-(876,996 bytes), verifier
-`f273ff75309bbf86a4a54cd1279efbf13d464762c0586b96726e833866031bfc`
-(913,516 bytes).
+`c46edb8061d334f61350bd2c7a4948b73bdc70aa4ddde5f65328c9f59a987052`
+(876,694 bytes), verifier
+`9ce3cc805337c3845aca6a06b8c684554c5effb974064d3628d83a81aaf00d41`
+(913,652 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

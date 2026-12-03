@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 /// One immutable runtime value; `clone` is O(1).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Shared<'p> {
+pub enum Shared<'p> {
     Bool(bool),
     Integer(i128),
     Bytes(Rc<[u8]>),
@@ -35,7 +35,7 @@ pub(crate) enum Shared<'p> {
 
 /// A closed-union value: its type identity, case and optional payload.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Tagged<'p> {
+pub struct Tagged<'p> {
     pub identity: &'p str,
     pub case: &'p str,
     pub payload: Option<Shared<'p>>,
@@ -43,7 +43,7 @@ pub(crate) struct Tagged<'p> {
 
 /// Portable size in 64-byte value cells and bytes, as the schedule counts it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Size {
+pub struct Size {
     pub cells: u64,
     pub bytes: u64,
 }
@@ -116,13 +116,13 @@ impl Shared<'_> {
     /// work, so each distinct node is sized once and remembered by identity;
     /// the work is proportional to the distinct nodes, which construction
     /// already paid for, and an oversized total refuses by checked addition.
-    pub(crate) fn full_size(&self) -> Result<Size, Error> {
+    pub fn full_size(&self) -> Result<Size, Error> {
         self.sized(&mut BTreeMap::new(), &mut 0)
     }
 
     /// `full_size` and the number of values the walk visited.
-    #[cfg(test)]
-    pub(crate) fn full_size_visits(&self) -> (Result<Size, Error>, u64) {
+    #[cfg(any(test, feature = "meter_inspection"))]
+    pub fn full_size_visits(&self) -> (Result<Size, Error>, u64) {
         let mut visits = 0;
         (self.sized(&mut BTreeMap::new(), &mut visits), visits)
     }
@@ -185,7 +185,7 @@ impl Shared<'_> {
     /// charges, in the same order, without materializing the canonical
     /// value. A value that shares one child many times is charged for every
     /// copy before any copy is made.
-    pub(crate) fn charge_canonical(&self, meter: &mut Meter, depth: usize) -> Result<(), Error> {
+    pub fn charge_canonical(&self, meter: &mut Meter, depth: usize) -> Result<(), Error> {
         meter.step(depth)?;
         meter.allocate(VALUE_CELL_BYTES)?;
         let text = |meter: &mut Meter, text: &str| {
@@ -222,12 +222,7 @@ impl Shared<'_> {
     /// `evaluate::validate` validates its canonical form: the same steps at
     /// the same depths, in the same order, and the same refusals, without
     /// materializing it.
-    pub(crate) fn validate(
-        &self,
-        ty: &RuntimeType,
-        meter: &mut Meter,
-        depth: usize,
-    ) -> Result<(), Error> {
+    pub fn validate(&self, ty: &RuntimeType, meter: &mut Meter, depth: usize) -> Result<(), Error> {
         meter.step(depth)?;
         // One arm per type constructor and no wildcard over types: a
         // constructor without a rule here is a compile error.
@@ -298,7 +293,7 @@ impl Shared<'_> {
         }
     }
 
-    pub(crate) fn to_value(&self) -> Value {
+    pub fn to_value(&self) -> Value {
         match self {
             Self::Bool(value) => Value::Bool(*value),
             Self::Integer(value) => Value::Integer(*value),
@@ -331,7 +326,7 @@ impl Shared<'_> {
 
 /// Validates a canonical input against its type while sharing it. Keys and
 /// labels are taken from the type, which outlives the evaluation.
-pub(crate) fn from_canonical<'p>(
+pub fn from_canonical<'p>(
     value: &Value,
     ty: &'p RuntimeType,
     depth: usize,
@@ -425,7 +420,7 @@ pub(crate) fn from_canonical<'p>(
 /// `value`, computed without building it, and refusing exactly what that
 /// conversion refuses. The intent boundary admits this size before the
 /// conversion allocates anything.
-pub(crate) fn canonical_size(value: &Value, ty: &RuntimeType, depth: usize) -> Result<Size, Error> {
+pub fn canonical_size(value: &Value, ty: &RuntimeType, depth: usize) -> Result<Size, Error> {
     if depth > super::super::model::MAX_DEPTH {
         return Err(Error::UnsupportedProgram);
     }
@@ -501,11 +496,7 @@ pub(crate) fn canonical_size(value: &Value, ty: &RuntimeType, depth: usize) -> R
 }
 
 /// Validates a result against its type while materializing it canonically.
-pub(crate) fn to_canonical(
-    value: &Shared<'_>,
-    ty: &RuntimeType,
-    depth: usize,
-) -> Result<Value, Error> {
+pub fn to_canonical(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Result<Value, Error> {
     if depth > super::super::model::MAX_DEPTH {
         return Err(Error::UnsupportedProgram);
     }
@@ -592,13 +583,13 @@ pub(crate) fn to_canonical(
 /// the schedule, so it must not do work proportional to the logical size:
 /// each (node, type, depth) that has conformed is remembered by identity,
 /// and the walk is proportional to the distinct nodes construction paid for.
-pub(crate) fn conforms(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Result<(), Error> {
+pub fn conforms(value: &Shared<'_>, ty: &RuntimeType, depth: usize) -> Result<(), Error> {
     conforms_once(value, ty, depth, &mut BTreeSet::new(), &mut 0)
 }
 
 /// `conforms` and the number of values the walk visited.
 #[cfg(test)]
-pub(crate) fn conforms_visits(value: &Shared<'_>, ty: &RuntimeType) -> (Result<(), Error>, u64) {
+pub fn conforms_visits(value: &Shared<'_>, ty: &RuntimeType) -> (Result<(), Error>, u64) {
     let mut visits = 0;
     (
         conforms_once(value, ty, 0, &mut BTreeSet::new(), &mut visits),
@@ -691,7 +682,7 @@ fn conforms_once(
 mod charge_tests {
     #![allow(clippy::unwrap_used, reason = "test fixtures fail loudly")]
     use super::{Shared, Tagged};
-    use crate::edict_pure::{evaluate::Meter, EvaluationError, EvaluationLimits};
+    use crate::{evaluate::Meter, EvaluationError, EvaluationLimits};
     use std::rc::Rc;
 
     const LIMITS: EvaluationLimits = EvaluationLimits {
@@ -771,9 +762,9 @@ mod charge_tests {
     /// A canonical input of every shape, and its type.
     fn input() -> (
         echo_edict_canonical::CanonicalValueV1,
-        crate::edict_pure::model::RuntimeType,
+        crate::model::RuntimeType,
     ) {
-        use crate::edict_pure::model::RuntimeType as T;
+        use crate::model::RuntimeType as T;
         use echo_edict_canonical::CanonicalValueV1 as V;
         use std::collections::BTreeMap;
         let text = |value: &str| V::Text(value.into());
@@ -835,7 +826,7 @@ mod charge_tests {
     /// allocator could observe.
     #[test]
     fn an_input_over_the_boundary_budget_is_refused_before_conversion() {
-        use crate::edict_pure::shared_reads::Evaluator;
+        use crate::shared_reads::Evaluator;
         use std::collections::BTreeMap;
         let (value, ty) = input();
         let size = super::canonical_size(&value, &ty, 0).unwrap();
@@ -874,8 +865,8 @@ mod charge_tests {
     }
 
     /// The type of `witness()`.
-    fn witness_type() -> crate::edict_pure::model::RuntimeType {
-        use crate::edict_pure::model::RuntimeType as T;
+    fn witness_type() -> crate::model::RuntimeType {
+        use crate::model::RuntimeType as T;
         use std::collections::BTreeMap;
         let bytes = T::Bytes { min: 0, max: 64 };
         let choice = T::Variant {
@@ -909,13 +900,13 @@ mod charge_tests {
         let value = witness();
         let ty = witness_type();
         let mut canonical = Meter::new(LIMITS);
-        crate::edict_pure::evaluate::validate(&value.to_value(), &ty, &mut canonical, 0).unwrap();
+        crate::evaluate::validate(&value.to_value(), &ty, &mut canonical, 0).unwrap();
         let mut shared = Meter::new(LIMITS);
         value.validate(&ty, &mut shared, 0).unwrap();
         assert_eq!(shared.usage(), canonical.usage());
         assert!(super::conforms(&value, &ty, 0).is_ok());
         assert!(super::to_canonical(&value, &ty, 0).is_ok());
-        let narrower = crate::edict_pure::model::RuntimeType::Bool;
+        let narrower = crate::model::RuntimeType::Bool;
         assert_eq!(
             super::conforms(&value, &narrower, 0),
             super::to_canonical(&value, &narrower, 0).map(|_| ())
@@ -935,8 +926,8 @@ mod charge_tests {
     /// `x0` is one byte; `x(i)` is a list holding `x(i-1)` twice. Its
     /// logical size doubles at each level while it is built from `depth`
     /// small shells, and its type nests `depth` lists of at most two.
-    fn doubling(depth: u32) -> (Shared<'static>, crate::edict_pure::model::RuntimeType) {
-        use crate::edict_pure::model::RuntimeType as T;
+    fn doubling(depth: u32) -> (Shared<'static>, crate::model::RuntimeType) {
+        use crate::model::RuntimeType as T;
         let mut value = Shared::Bytes(Rc::from(&[1_u8][..]));
         let mut ty = T::Bytes { min: 1, max: 1 };
         for _ in 0..depth {
@@ -1002,11 +993,11 @@ mod charge_tests {
     fn differential_cases() -> (
         Vec<(
             echo_edict_canonical::CanonicalValueV1,
-            crate::edict_pure::model::RuntimeType,
+            crate::model::RuntimeType,
         )>,
-        Vec<crate::edict_pure::model::RuntimeType>,
+        Vec<crate::model::RuntimeType>,
     ) {
-        use crate::edict_pure::model::RuntimeType as T;
+        use crate::model::RuntimeType as T;
         use echo_edict_canonical::CanonicalValueV1 as V;
         use std::collections::BTreeMap;
         let text = |value: &str| V::Text(value.into());
@@ -1094,8 +1085,8 @@ mod charge_tests {
     /// value always has the shape of the type it was built under: a present
     /// `Option` is never a list, though `[x]` encodes both canonically. So
     /// the two validators are compared on targets of the value's own shape.
-    fn shape(ty: &crate::edict_pure::model::RuntimeType) -> String {
-        use crate::edict_pure::model::RuntimeType as T;
+    fn shape(ty: &crate::model::RuntimeType) -> String {
+        use crate::model::RuntimeType as T;
         match ty.representation() {
             T::Bool => "bool".into(),
             T::Unsigned(_) => "word".into(),
@@ -1139,8 +1130,7 @@ mod charge_tests {
             let shared = super::from_canonical(value, own, 0).unwrap();
             for target in targets.iter().filter(|target| shape(target) == shape(own)) {
                 let mut copying = Meter::new(LIMITS);
-                let expected =
-                    crate::edict_pure::evaluate::validate(value, target, &mut copying, 0);
+                let expected = crate::evaluate::validate(value, target, &mut copying, 0);
                 let mut sharing = Meter::new(LIMITS);
                 let actual = shared.validate(target, &mut sharing, 0);
                 assert_eq!(actual, expected, "{value:?} as {target:?}");
@@ -1156,12 +1146,8 @@ mod charge_tests {
                         max_steps: steps - 1,
                         ..LIMITS
                     };
-                    let expected = crate::edict_pure::evaluate::validate(
-                        value,
-                        target,
-                        &mut Meter::new(short),
-                        0,
-                    );
+                    let expected =
+                        crate::evaluate::validate(value, target, &mut Meter::new(short), 0);
                     let actual = shared.validate(target, &mut Meter::new(short), 0);
                     assert_eq!(actual, expected, "short: {value:?} as {target:?}");
                 }

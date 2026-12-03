@@ -19,6 +19,9 @@ crate-type = ["cdylib", "rlib"]
 blake3 = "1.0"
 echo-edict-canonical = { workspace = true }
 echo-edict-semantic-bound = { workspace = true }
+# Echo's pure Core language: the one typing judgment that records and
+# checks typing certificates (ruling C020, flyingrobots/echo#1245).
+echo-edict-pure = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = { version = "=0.58.0", default-features = false, features = ["macros", "realloc"] }

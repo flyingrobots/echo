@@ -883,3 +883,16 @@ The oracle defines "the affected settlement unit" as the whole tick, because the
 ## Not done
 
 No Echo code changed with these rulings. Since then, flyingrobots/echo#1045 implements installation of the bounded-read kind (C006, V1); flyingrobots/echo#1079 implements the kind's step meter at the two existing entry points (C006 rule 1, C011); flyingrobots/echo#1074 decodes its ten-field invocation, which is then refused as the design's [refusal order](one-admission-path.md#bounded-read-refusal-order) states. flyingrobots/echo#1046 implements the kind's admitted evaluator, reachable only through the `AdmittedEvaluator` trait; admission of the kind and dispatch from preparation are not implemented. The calculation of `U` of ruling C008 exists in the crate `echo-edict-semantic-bound` (`bounded_read_semantic_bound`) with no callers. flyingrobots/echo#1043 puts the fixed operations behind the common evaluator of B2, and flyingrobots/echo#1044 makes one settlement function the only commit authority for Action batches, both without changing outcomes or receipts. The identifiers O1 to O14 belong to this design and map to no numbered ADR; ruling C002 reconciles them with flyingrobots/echo#1027. Implementation follows the design's gated migration, G0 onwards, tracked in flyingrobots/echo#1049.
+
+## Amendment of 2026-12-03: C010 requirement 3, the predecessor control
+
+Ruled by the coordinator on 2026-12-03 for flyingrobots/echo#1265, without counsel; codex re-review queued; revised the same day. The witness pin moved to compiler `9f6781a6` (flyingrobots/amblicit#435). The provider at Echo `089c849f` refuses that compiler's Target IR (`ArtifactSchemaMismatch`, role `06-target-ir`), so the old control, which required the predecessor to accept a program, cannot hold for a current compiler. The control is retargeted, not narrowed:
+
+- The predecessor is Echo's provider one generation behind the current one: main's provider before #1265's promotion. That was `a3d7f81a` when the ruling was written; after #1248 merged (`efda4f30`), its provider is the predecessor, so `OLD_PROVIDER_REVISION` follows main to `efda4f30`.
+- The control asserts that the predecessor refuses the pinned compiler's output cleanly: nonzero exit, typed diagnostics, refusal before admission, and no package written. It does not assert which stage refuses.
+- The control program is chosen per pin move to exercise the changed rule; a control the predecessor accepts is not a control. The first revision kept the two-read and closure programs, and `a3d7f81a` accepted both. For this pin the control is `payload-loop-bytes` (`len` on bytes under `edict.core-cost/v2`), built at the compiler's new minimum of (1086, 3608) steps and bytes. The graph-read witness no longer runs a predecessor build.
+
+Earlier text of C010 requirement 3's bullets:
+
+- "the predecessor provider compiles a program through its own components with the pinned compiler;"
+- "the closure program is refused for the graph-read reason."

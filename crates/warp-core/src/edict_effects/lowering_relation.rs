@@ -20,8 +20,8 @@ pub(super) fn validate<'a>(
     artifacts: &Value,
 ) -> Result<BTreeMap<&'a str, &'a Value>, Error> {
     let steps = array(field(target, "steps")?)?;
-    let structured =
-        text_field(target_artifact, "domain")? == super::control_order::STRUCTURED_TARGET_IR;
+    let structured = text_field(target_artifact, "domain")?
+        == crate::edict_pure::control_order::STRUCTURED_TARGET_IR;
     if steps.is_empty() {
         // Without an effect step there are no lowering artifacts, so no
         // profile is authenticated. Keep this path on the frozen @1 profile;
@@ -166,7 +166,7 @@ pub(super) fn validate<'a>(
     let profile = unique_profile(&adapter, text_field(intent, "requiredOperationProfile")?)?;
     let authorized = array(field(profile, "semanticEffects")?)?;
     let mut signatures = BTreeMap::new();
-    for (core, lowered) in super::control_order::instructions(intent, target)? {
+    for (core, lowered) in crate::edict_pure::control_order::instructions(intent, target)? {
         if text_field(core, "kind")? != "effect" {
             continue;
         }

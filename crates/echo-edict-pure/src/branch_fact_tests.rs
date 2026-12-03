@@ -9,7 +9,7 @@ use super::{
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
-#[path = "../../../echo-edict-provider-lowerer/tests/fixtures/branch_fact_corpus.rs"]
+#[path = "../../echo-edict-provider-lowerer/tests/fixtures/branch_fact_corpus.rs"]
 #[allow(
     dead_code,
     reason = "warp-core does not judge pure intent bodies; only the provider tests use the intent fixture"

@@ -8,7 +8,7 @@ use super::model::{Comparison, Expr, IdentityIntrinsic, Predicate, RuntimeType, 
 use super::values::{array, bytes, exact_fields, field, map, number, text, text_field};
 use super::EvaluationError as Error;
 
-pub(crate) struct Parser<'a> {
+pub struct Parser<'a> {
     pub types: &'a Value,
     pub coordinate: &'a str,
     pub remaining: usize,
@@ -61,7 +61,7 @@ fn record_fields(spec: &str) -> Result<Vec<(&str, &str)>, Error> {
 impl Parser<'_> {
     /// A type at an intent boundary: input or output. Option values live only
     /// inside helpers; Echo defines no Option wire encoding.
-    pub(crate) fn boundary_ty(&mut self, name: &str, depth: usize) -> Result<RuntimeType, Error> {
+    pub fn boundary_ty(&mut self, name: &str, depth: usize) -> Result<RuntimeType, Error> {
         let ty = self.ty(name, depth)?;
         if ty.holds_option() {
             return Err(Error::UnsupportedProgram);
@@ -69,7 +69,7 @@ impl Parser<'_> {
         Ok(ty)
     }
 
-    pub(crate) fn enter(&mut self, depth: usize) -> Result<(), Error> {
+    pub fn enter(&mut self, depth: usize) -> Result<(), Error> {
         if depth > MAX_DEPTH {
             return Err(Error::UnsupportedProgram);
         }
@@ -577,7 +577,7 @@ fn byte_bound(value: &str) -> Result<u64, Error> {
 
 /// The counted byte is a Core constant of exactly one byte. Its shape is
 /// checked structurally, never inferred from a type.
-pub(crate) fn count_needle(needle: &Value) -> Result<u8, Error> {
+pub fn count_needle(needle: &Value) -> Result<u8, Error> {
     exact_fields(needle, &["kind", "value"])?;
     if text_field(needle, "kind")? != "const" {
         return Err(Error::UnsupportedProgram);
@@ -596,7 +596,7 @@ pub(crate) fn count_needle(needle: &Value) -> Result<u8, Error> {
 #[cfg(test)]
 mod tests {
     use super::{constant, Error, Value};
-    use crate::edict_pure::{
+    use crate::{
         evaluate::{expression, Meter},
         EvaluationLimits,
     };

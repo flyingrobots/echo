@@ -75,6 +75,7 @@ jobs:
                     -p warp-wasm \
                     -p echo-wasm-abi \
                     -p echo-edict-canonical \
+                    -p echo-edict-pure \
                     -p echo-edict-semantic-bound \
                     -p echo-edict-provider-lowerer \
                     -p echo-runtime-schema \

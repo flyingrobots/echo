@@ -51,11 +51,10 @@
     `5 + k + 1` for the `k` items evaluated before the short-circuit.
   - A statement branch charges its selection (6) and a loop 5 per entered
     round. After a failed read, independent later atom reads are performed
-    through a read that records no access or footprint and are charged what
-    they deliver (5 if they fail, making their dependents inactive);
+    through a read whose access and footprint the frame does not keep, and
+    are charged what they deliver (5 if they fail, making their dependents inactive);
     independent branches and loops are charged as they run. Independent
-    outgoing-edge and closure reads are performed the same way, through a
-    graph access that records nothing; only a graph read that would end the
+    outgoing-edge and closure reads are performed the same way; only a graph read that would end the
     frame (a footprint-law or budget refusal) ends that walk. The walk's
     atom read refuses what the recording typed atom read refuses (a warp no
     permitted portal reaches, a node, portal or atom type the footprint law
@@ -63,8 +62,21 @@
     stops there.
     A read that fails inside a branch or loop also charges the loop's
     remaining rounds, the enclosing blocks' independent rest and the result.
+    The walk's reads are the recording reads, performed on a copy of the
+    read session, so they count toward the footprint law's `max_reads` and
+    the session's read budget as the run's own reads do.
+    After a failed read, a `match` whose scrutinee depends on it selects
+    nothing (0), and one whose taken arm depends on it charges only its
+    selection. A guard that is false, or depends on the failure, blocks the
+    rest of its block and the block's result, as the oracle gates a
+    region's steps on its guards.
   - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
-    charges it.
+    charges it. The terminal reason a failed `require` or `attempt` ends
+    with is not an event, and its payload is not charged.
+  - A call costs its 5 when it starts, so it keeps it when its helper body
+    fails.
+  - An absent `checked*` result has size 0, so its event costs `5 +` its two
+    operands, as the oracle charges arithmetic that delivers nothing.
   - The charge-only walk runs under the frame's step and allocation
     ceilings, from zero usage, and shares the evaluation's one scan
     allowance. A walk that crosses a ceiling refuses the frame as over

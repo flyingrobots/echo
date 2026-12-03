@@ -1452,6 +1452,17 @@ impl Engine {
         self.installed_echo_operation_packages.get(&package_id)
     }
 
+    /// Removes one installed package, as if it left between an Action's
+    /// admission and its Tick (flyingrobots/echo#1258). No production path
+    /// uninstalls a package.
+    #[cfg(all(test, feature = "trusted_runtime"))]
+    pub(crate) fn remove_echo_operation_package_for_test(
+        &mut self,
+        package_id: EchoOperationPackageIdV1,
+    ) -> Option<InstalledEchoOperation> {
+        self.installed_echo_operation_packages.remove(&package_id)
+    }
+
     #[cfg_attr(not(feature = "trusted_runtime"), allow(dead_code))]
     pub(crate) fn preflight_recovered_echo_operation_packages(
         &self,

@@ -437,6 +437,43 @@ impl DeclaredEffectKeys {
         self.keys.is_empty()
     }
 
+    /// The typed node aperture of an evaluation in a Tick (ruling C023): one
+    /// read for each full node key, in canonical path order, with the host
+    /// policy's absent-node type. Node prefixes add no aperture entry.
+    #[must_use]
+    pub fn node_aperture(&self, absent_node_type: crate::TypeId) -> Vec<super::TypedNodeRead> {
+        self.keys
+            .keys()
+            .filter(|path| path.class == Some(EffectKeyClass::Node))
+            .filter_map(|path| {
+                path.local.map(|local| super::TypedNodeRead {
+                    node: crate::NodeKey {
+                        warp_id: path.warp,
+                        local_id: crate::NodeId(local),
+                    },
+                    absent_node_type,
+                })
+            })
+            .collect()
+    }
+
+    /// The outgoing-range edge types an evaluation in a Tick may read
+    /// (ruling C023): the edge type of each range key that names one,
+    /// distinct and ascending. A range prefix without an edge type adds
+    /// none, so it grants no range read.
+    #[must_use]
+    pub fn range_edge_types(&self) -> Vec<crate::TypeId> {
+        let mut types = self
+            .keys
+            .keys()
+            .filter(|path| path.class == Some(EffectKeyClass::OutgoingRange))
+            .filter_map(|path| path.sub.map(crate::TypeId))
+            .collect::<Vec<_>>();
+        types.sort_unstable();
+        types.dedup();
+        types
+    }
+
     /// Whether the two reservations overlap with a write on either side.
     ///
     /// Disjoint reservations have no write/read or write/write interference

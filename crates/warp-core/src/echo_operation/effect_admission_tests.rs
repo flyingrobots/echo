@@ -206,3 +206,36 @@ fn a_fixed_invocation_carrying_a_semantic_budget_is_refused() {
     let control = encode(&CanonicalValueV1::Map(fields)).unwrap();
     assert!(EchoOperationInvocation::from_canonical_bytes(&control).is_ok());
 }
+
+#[test]
+fn a_profiled_effect_executes_in_a_tick_only_under_an_effect_host_policy() {
+    let effect = EchoOperationInvocationKind::EdictEffect;
+    assert_eq!(effect_tick_execution_v1(effect, false, true, true), Ok(()));
+    assert!(effect_tick_execution_v1(effect, false, true, false)
+        .is_err_and(|detail| detail.contains("C023 rule 3")));
+    assert!(effect_tick_execution_v1(effect, false, false, true).is_err());
+    assert_eq!(
+        effect_tick_execution_v1(
+            EchoOperationInvocationKind::BoundedRead,
+            false,
+            false,
+            false
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn an_effect_settles_under_the_synthetic_scope_of_its_invocation() {
+    let invocation_id = EchoOperationInvocationIdV1([3; 32]);
+    let root = crate::WarpId([4; 32]);
+    assert_eq!(
+        action_settlement_scope_v1(
+            EchoOperationInvocationKind::EdictEffect,
+            None,
+            invocation_id,
+            root
+        ),
+        Some(bounded_read_commit::synthetic_scope(root, invocation_id))
+    );
+}

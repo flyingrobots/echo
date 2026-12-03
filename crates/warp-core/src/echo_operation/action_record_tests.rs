@@ -592,7 +592,8 @@ fn attempt_record_refusals() {
     assert!(AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x01])])).is_err());
 }
 
-/// V19 and V20: tag 0 cause 3 only in an abort record; cause 4 never.
+/// V19 and V20: tag 0 cause 3 only in an abort record; cause 4, an
+/// effect's key deferral, in any attempt record (V20 as amended by #1258).
 #[test]
 fn no_arm_cause_predicates() {
     assert!(AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x00, 0x02])])).is_ok());
@@ -606,8 +607,12 @@ fn no_arm_cause_predicates() {
     ]))
     .is_ok());
     assert!(
-        AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x00, 0x04])])).is_err(),
-        "V20"
+        AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x00, 0x04])])).is_ok(),
+        "V20 as amended: an effect deferred under D3"
+    );
+    assert!(
+        AttemptRecordV1::decode(&attempt(&[member(0x01, vec![0x00, 0x05])])).is_err(),
+        "no cause beyond the key deferral"
     );
 }
 

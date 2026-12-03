@@ -21,7 +21,34 @@ use super::*;
 
 mod abort;
 mod authority;
+mod effect_members;
+mod effects;
 mod selection;
+
+#[cfg(feature = "trusted_runtime")]
+pub(crate) use selection::{plan_v1, SelectionDecisionV1, SelectionInputV1};
+
+/// A candidate's input to the selection pass (ruling C021): a prepared
+/// fixed operation by its footprint, an effect by its selected keys, and
+/// every other candidate as already decided.
+pub(crate) fn selection_input_v1(
+    preparation: &EchoOperationPreparationV1,
+) -> selection::SelectionInputV1<'_> {
+    match preparation {
+        EchoOperationPreparationV1::Prepared(prepared) => selection::SelectionInputV1::Fixed {
+            footprint: prepared.actual_footprint(),
+            operations: prepared.patch().ops().len(),
+        },
+        // A stale effect is refused before it reserves its keys (D2).
+        EchoOperationPreparationV1::Effect(effect) if effect.result.is_stale() => {
+            selection::SelectionInputV1::Decided
+        }
+        EchoOperationPreparationV1::Effect(effect) => {
+            selection::SelectionInputV1::Effect(&effect.keys)
+        }
+        _ => selection::SelectionInputV1::Decided,
+    }
+}
 
 #[cfg(feature = "trusted_runtime")]
 pub(crate) use authority::commit_direct_seam_prepared_until_g6;
@@ -99,9 +126,13 @@ fn commit_scheduler_action_batch_to_state_v1(
         state.recomputed_state_root(),
         "the caller's state root must be the root of the state being committed"
     );
-    // O10 (ruling C016 Table 67): a unit that holds a bounded read and a
-    // violator aborts. It settles nothing and changes no state.
-    if abort::aborts(unit_holds_bounded_read, &candidates) {
+    // O10 (ruling C016 Table 67; ruling C021 rule 7): a unit that holds a
+    // bounded read or an effect, and a violator, aborts. It settles nothing
+    // and changes no state.
+    let unit_holds_effect = candidates
+        .iter()
+        .any(|candidate| matches!(candidate.preparation, EchoOperationPreparationV1::Effect(_)));
+    if abort::aborts(unit_holds_bounded_read || unit_holds_effect, &candidates) {
         return Ok(EchoOperationActionBatchSettlementV1::NoCommit(
             abort::abort_decisions(candidates)?,
         ));
@@ -116,41 +147,92 @@ fn commit_scheduler_action_batch_to_state_v1(
     let mut entries = Vec::with_capacity(candidates.len());
     let mut blocked_by = Vec::with_capacity(candidates.len());
     let mut decisions = Vec::with_capacity(candidates.len());
-    // Ruling C021: one ingress-ordered reservation set for every kind.
-    let mut reservations = selection::ReservationSetV1::default();
-    let mut accepted_operation_count = 0_usize;
+    // Ruling C021: one ingress-ordered selection pass for every kind, the
+    // same pure function the coordinator runs before evaluation.
+    let plan = {
+        let inputs = candidates
+            .iter()
+            .map(|candidate| selection_input_v1(&candidate.preparation))
+            .collect::<Vec<_>>();
+        selection::plan_v1(
+            &inputs,
+            ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1,
+            ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1,
+            ACTION_BATCH_OPERATION_LIMIT_V1,
+        )
+    };
+    let mut plan_decisions = plan.decisions.into_iter();
     let mut ordered_rule_ids = Vec::with_capacity(candidates.len());
-    let mut footprint_comparisons = 0_usize;
-    let mut blocker_evidence_count = 0_usize;
+    // Effects settle against what the accepted fixed operations left (C021
+    // rule 6). A deferred effect stays pending: it has no receipt entry, so
+    // each plan position maps to its entry, if any (#1258).
+    let mut allowance = effects::OperationAllowanceV1::after_fixed(
+        ACTION_BATCH_OPERATION_LIMIT_V1,
+        plan.fixed_operations,
+    );
+    let mut entry_of_position = Vec::with_capacity(candidates.len());
+    let mut pending = Vec::new();
+    let mut ingress_ids = Vec::with_capacity(candidates.len());
+    let mut decided_submissions = Vec::with_capacity(candidates.len());
 
-    // The Tick decides every candidate, and each candidate's decision is the
-    // receipt entry at its own position. The attribution section records that
-    // from the batch itself, not from any correlation index (#873).
-    let decided = candidates.len();
-    let ingress_ids = candidates
-        .iter()
-        .map(|candidate| candidate.ingress_id)
-        .collect::<Vec<_>>();
-    let mut attribution = candidates
-        .iter()
-        .enumerate()
-        .map(|(entry_index, candidate)| {
-            u32::try_from(entry_index)
-                .map(|entry| TickSubmissionAttribution {
-                    submission_id: candidate.submission_id,
-                    decision: TickSubmissionDecision::ReceiptEntries(vec![entry]),
-                })
-                .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    attribution.sort_by_key(|record| record.submission_id);
-
-    for (entry_index, candidate) in candidates.into_iter().enumerate() {
-        let entry_index_u32 = u32::try_from(entry_index)
+    for candidate in candidates {
+        let selected = plan_decisions
+            .next()
+            .ok_or(EchoOperationCommitErrorV1::TooManyCandidates)?;
+        // The entry this candidate takes if it is decided in this Tick.
+        let entry_index = u32::try_from(entries.len())
             .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)?;
-        ordered_rule_ids.push(candidate.rule_id);
+        let selected = match selected {
+            selection::SelectionDecisionV1::FixedConflict(blockers) => {
+                let blockers = effect_members::entry_blockers(blockers, &entry_of_position);
+                if blockers.is_empty() {
+                    // Every holder stayed pending: so does this candidate.
+                    entry_of_position.push(None);
+                    pending.push((candidate.submission_id, candidate.ingress_id));
+                    continue;
+                }
+                selection::SelectionDecisionV1::FixedConflict(blockers)
+            }
+            other => other,
+        };
         let scope_hash = crate::scope_hash(&candidate.rule_id, &candidate.scope);
+        if let EchoOperationPreparationV1::Effect(effect) = candidate.preparation {
+            let Some((disposition, decision)) = effect_members::settle_effect(
+                *effect,
+                &selected,
+                &mut allowance,
+                ACTION_BATCH_OPERATION_LIMIT_V1,
+            )?
+            else {
+                entry_of_position.push(None);
+                pending.push((candidate.submission_id, candidate.ingress_id));
+                continue;
+            };
+            entry_of_position.push(Some(entry_index));
+            ordered_rule_ids.push(candidate.rule_id);
+            ingress_ids.push(candidate.ingress_id);
+            decided_submissions.push(candidate.submission_id);
+            entries.push(TickReceiptEntry {
+                rule_id: candidate.rule_id,
+                scope_hash,
+                scope: candidate.scope,
+                disposition,
+            });
+            blocked_by.push(Vec::new());
+            decisions.push((candidate.submission_id, decision));
+            continue;
+        }
+        entry_of_position.push(Some(entry_index));
+        ordered_rule_ids.push(candidate.rule_id);
+        ingress_ids.push(candidate.ingress_id);
+        decided_submissions.push(candidate.submission_id);
         match candidate.preparation {
+            EchoOperationPreparationV1::Effect(_) => {
+                return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+                    decided: entries.len(),
+                    entries: entries.len(),
+                });
+            }
             // C014 K3 step 6: a void attempt is carried forward unsettled.
             EchoOperationPreparationV1::Void(_) => {
                 return Err(EchoOperationCommitErrorV1::VoidCandidateSettled);
@@ -205,44 +287,36 @@ fn commit_scheduler_action_batch_to_state_v1(
                 ));
             }
             EchoOperationPreparationV1::Prepared(prepared) => {
-                let comparison_cost = reservations.fixed_count();
-                let comparison_budget_exceeded = footprint_comparisons
-                    .checked_add(comparison_cost)
-                    .is_none_or(|total| total > ACTION_BATCH_FOOTPRINT_COMPARISON_LIMIT_V1);
-                let blockers = if comparison_budget_exceeded {
-                    Vec::new()
-                } else {
-                    footprint_comparisons += comparison_cost;
-                    reservations.fixed_blockers(prepared.actual_footprint())
+                let blockers = match selected {
+                    selection::SelectionDecisionV1::FixedAccepted => Vec::new(),
+                    selection::SelectionDecisionV1::FixedConflict(blockers) => blockers,
+                    selection::SelectionDecisionV1::EffectSelected
+                    | selection::SelectionDecisionV1::EffectDeferred(_)
+                    | selection::SelectionDecisionV1::Decided => {
+                        return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+                            decided: decided_submissions.len(),
+                            entries: entries.len(),
+                        });
+                    }
+                    selection::SelectionDecisionV1::FixedOverBudget => {
+                        entries.push(TickReceiptEntry {
+                            rule_id: candidate.rule_id,
+                            scope_hash,
+                            scope: candidate.scope,
+                            disposition: TickReceiptDisposition::Rejected(
+                                TickReceiptRejection::ExecutableOperationObstruction,
+                            ),
+                        });
+                        blocked_by.push(Vec::new());
+                        decisions.push((
+                            candidate.submission_id,
+                            SchedulerEchoOperationDecisionV1::Obstructed(
+                                scheduler_composition_budget_obstruction_v1(&prepared),
+                            ),
+                        ));
+                        continue;
+                    }
                 };
-                let blocker_budget_exceeded = blocker_evidence_count
-                    .checked_add(blockers.len())
-                    .is_none_or(|total| total > ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1);
-                let operation_budget_exceeded = blockers.is_empty()
-                    && accepted_operation_count
-                        .checked_add(prepared.patch().ops().len())
-                        .is_none_or(|total| total > ACTION_BATCH_OPERATION_LIMIT_V1);
-                if comparison_budget_exceeded
-                    || blocker_budget_exceeded
-                    || operation_budget_exceeded
-                {
-                    entries.push(TickReceiptEntry {
-                        rule_id: candidate.rule_id,
-                        scope_hash,
-                        scope: candidate.scope,
-                        disposition: TickReceiptDisposition::Rejected(
-                            TickReceiptRejection::ExecutableOperationObstruction,
-                        ),
-                    });
-                    blocked_by.push(Vec::new());
-                    decisions.push((
-                        candidate.submission_id,
-                        SchedulerEchoOperationDecisionV1::Obstructed(
-                            scheduler_composition_budget_obstruction_v1(&prepared),
-                        ),
-                    ));
-                    continue;
-                }
                 if blockers.is_empty() {
                     entries.push(TickReceiptEntry {
                         rule_id: candidate.rule_id,
@@ -251,14 +325,11 @@ fn commit_scheduler_action_batch_to_state_v1(
                         disposition: TickReceiptDisposition::Applied,
                     });
                     blocked_by.push(Vec::new());
-                    reservations.hold_fixed(entry_index_u32, prepared.actual_footprint().clone());
-                    accepted_operation_count += prepared.patch().ops().len();
                     decisions.push((
                         candidate.submission_id,
                         SchedulerEchoOperationDecisionV1::Applied(prepared),
                     ));
                 } else {
-                    blocker_evidence_count += blockers.len();
                     entries.push(TickReceiptEntry {
                         rule_id: candidate.rule_id,
                         scope_hash,
@@ -296,42 +367,90 @@ fn commit_scheduler_action_batch_to_state_v1(
         }
     }
 
+    let decided = decided_submissions.len();
     if entries.len() != decided {
         return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
             decided,
             entries: entries.len(),
         });
     }
+    // Each decided candidate's decision is the receipt entry at its own
+    // position. The attribution section records that from the batch itself,
+    // not from any correlation index (#873).
+    let mut attribution = decided_submissions
+        .iter()
+        .enumerate()
+        .map(|(entry_index, submission_id)| {
+            u32::try_from(entry_index)
+                .map(|entry| TickSubmissionAttribution {
+                    submission_id: *submission_id,
+                    decision: TickSubmissionDecision::ReceiptEntries(vec![entry]),
+                })
+                .map_err(|_| EchoOperationCommitErrorV1::TooManyCandidates)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    attribution.sort_by_key(|record| record.submission_id);
     // Ruling C016 N6-b: a unit that holds a bounded read and in which no
     // candidate commits makes no commit. Nothing above changed the state.
-    let commits = decisions
-        .iter()
-        .any(|(_, decision)| matches!(decision, SchedulerEchoOperationDecisionV1::Applied(_)));
+    let commits = decisions.iter().any(|(_, decision)| {
+        matches!(
+            decision,
+            SchedulerEchoOperationDecisionV1::Applied(_)
+                | SchedulerEchoOperationDecisionV1::Effect { patch: Some(_), .. }
+        )
+    });
     if unit_holds_bounded_read && !commits {
-        return Ok(EchoOperationActionBatchSettlementV1::NoCommit(
-            decisions
-                .into_iter()
-                .zip(ingress_ids)
-                .map(|((submission_id, decision), ingress_id)| {
-                    let decision = match decision {
-                        SchedulerEchoOperationDecisionV1::Obstructed(obstruction) => {
-                            EchoOperationNoCommitDecisionV1::Fixed(obstruction)
-                        }
-                        SchedulerEchoOperationDecisionV1::BoundedRead(prepared) => {
-                            EchoOperationNoCommitDecisionV1::BoundedRead(prepared)
-                        }
-                        SchedulerEchoOperationDecisionV1::Applied(_)
-                        | SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => {
-                            return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
-                                decided,
-                                entries: 0,
-                            })
-                        }
-                    };
-                    Ok((submission_id, ingress_id, decision))
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ));
+        let mut members = decisions
+            .into_iter()
+            .zip(ingress_ids)
+            .map(|((submission_id, decision), ingress_id)| {
+                let decision = match decision {
+                    SchedulerEchoOperationDecisionV1::Effect {
+                        result,
+                        patch: None,
+                    } => EchoOperationNoCommitDecisionV1::Effect(result),
+                    SchedulerEchoOperationDecisionV1::Obstructed(obstruction) => {
+                        EchoOperationNoCommitDecisionV1::Fixed(obstruction)
+                    }
+                    SchedulerEchoOperationDecisionV1::BoundedRead(prepared) => {
+                        EchoOperationNoCommitDecisionV1::BoundedRead(prepared)
+                    }
+                    // Blocked only by an effect that committed nothing (an
+                    // applied blocker would have committed). No receipt
+                    // carries its blockers, and the parent does not advance,
+                    // so it stays pending as a key deferral (#1258 review).
+                    SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => {
+                        EchoOperationNoCommitDecisionV1::KeyDeferral
+                    }
+                    SchedulerEchoOperationDecisionV1::Applied(_)
+                    | SchedulerEchoOperationDecisionV1::Effect { .. } => {
+                        return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+                            decided,
+                            entries: 0,
+                        })
+                    }
+                };
+                Ok((submission_id, ingress_id, decision))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // A pending effect is a key deferral in the attempt record.
+        members.extend(pending.into_iter().map(|(submission_id, ingress_id)| {
+            (
+                submission_id,
+                ingress_id,
+                EchoOperationNoCommitDecisionV1::KeyDeferral,
+            )
+        }));
+        members.sort_by_key(|(_, ingress_id, _)| *ingress_id);
+        return Ok(EchoOperationActionBatchSettlementV1::NoCommit(members));
+    }
+    if entries.is_empty() {
+        // Every member stayed pending; nothing is decided (unreachable: the
+        // first effect in ingress order meets no holding).
+        return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+            decided: 0,
+            entries: 0,
+        });
     }
     let tick_receipt =
         TickReceipt::new(tx, entries, blocked_by).with_bound_attribution(attribution)?;
@@ -341,12 +460,35 @@ fn commit_scheduler_action_batch_to_state_v1(
         .filter_map(|(_, decision)| match decision {
             SchedulerEchoOperationDecisionV1::Applied(prepared) => Some(prepared.as_ref()),
             SchedulerEchoOperationDecisionV1::Obstructed(_)
+            | SchedulerEchoOperationDecisionV1::Effect { .. }
             | SchedulerEchoOperationDecisionV1::BoundedRead(_)
             | SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => None,
         })
         .collect::<Vec<_>>();
-    let patch = action_batch_patch_from_preparations_v1(policy_id, &ordered_rule_ids, &applied);
-    let rewrites_digest = action_batch_rewrites_digest(&applied);
+    // Every committing member's patch, fixed or effect, in ingress order.
+    let member_patches = decisions
+        .iter()
+        .filter_map(|(_, decision)| match decision {
+            SchedulerEchoOperationDecisionV1::Applied(prepared) => Some(prepared.patch()),
+            SchedulerEchoOperationDecisionV1::Effect {
+                patch: Some(patch), ..
+            } => Some(patch),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let committed_effects = decisions
+        .iter()
+        .filter_map(|(_, decision)| match decision {
+            SchedulerEchoOperationDecisionV1::Effect {
+                result,
+                patch: Some(_),
+            } => Some(result.invocation_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let patch =
+        action_batch_patch_from_member_patches_v1(policy_id, &ordered_rule_ids, &member_patches);
+    let rewrites_digest = action_batch_rewrites_digest_with_effects(&applied, &committed_effects);
     let composition_digest = action_batch_composition_digest(&applied, patch.digest());
 
     // The patch is written to the caller's state, so every fallible step
@@ -451,6 +593,11 @@ fn commit_scheduler_action_batch_to_state_v1(
                     conflict.decision_coordinate = Some(Box::new(decision_coordinate));
                     EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict)
                 }
+                SchedulerEchoOperationDecisionV1::Effect { mut result, .. } => {
+                    result.coordinate =
+                        Some(EchoOperationActionCoordinateV1::Commit(decision_coordinate));
+                    EchoOperationActionOutcomeV1::Effect(result)
+                }
             };
             (submission_id, outcome)
         })
@@ -469,6 +616,7 @@ fn commit_scheduler_action_batch_to_state_v1(
             patch,
             outcomes,
             observations,
+            pending: pending.into_iter().map(|(_, ingress)| ingress).collect(),
         },
     ))
 }

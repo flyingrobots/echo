@@ -23,6 +23,39 @@
 
 ### Added
 
+- An effect Action whose claimed basis is not the frozen parent is refused
+  `RefusedStale` before selection; a refused effect's reservation is a valid
+  receipt blocker; a fixed operation blocked by it in a no-commit unit stays
+  pending; and a host allocation failure during effect evaluation fails the
+  Tick instead of refusing the effect (flyingrobots/echo#1258, review of #1266).
+  New public variants: `EchoOperationEffectArmV1::RefusedStale` and
+  `EchoOperationCommitErrorV1::EffectHostAllocationFailed`. A retained receipt
+  now accepts a `Rejected(ExecutableOperationObstruction)` entry as a blocker.
+- Effect Actions commit through the scheduler Tick (flyingrobots/echo#1258,
+  second step). Settlement receives every effect, reruns the one selection
+  plan over the whole unit, and commits a derived patch that passes C019
+  coverage and C021 capacity into the composite patch. New public outcome
+  `EchoOperationActionOutcomeV1::Effect` (`EchoOperationEffectResultV1`) with
+  typed evaluation and derivation refusals, `PackageChanged` and a
+  provisional `{tariff, units}` charge (final reading with #1263), recorded
+  as `EOACT004` tag 11. An effect's invariant violation aborts its unit
+  (C021 rule 7; pending tag 130; tag 0 cause 4 is now legal). A package that
+  changed since admission refuses only its effect. A host with a runtime WAL
+  refuses effect Actions until #1227. Fixed-only receipts are unchanged.
+- Effect Actions reach the Tick's selection pass (flyingrobots/echo#1258,
+  first of two steps). Admission no longer refuses a profiled effect as
+  `ExecutionUnavailable`; it refuses one whose installed admission policy has
+  no effect host policy (ruling C023 rule 3). One pure selection function
+  (`plan_v1`) decides fixed operations and effects in ingress order; the
+  coordinator runs it, evaluates only the selected effects on the frozen
+  parent and settles them against the patch-operation capacity the accepted
+  fixed operations left. An effect settles under the synthetic scope
+  `NodeKey { R, NodeId(I) }`. Fixed-operation receipts are unchanged.
+- An admission policy can carry an effect host policy (ruling C023,
+  `EchoOperationEffectHostPolicyV1`): the range-edge cap, absent-node type and
+  evaluation limits of an effect evaluation in a Tick. Its aperture and range
+  edge types come from the selected keys (`DeclaredEffectKeys::node_aperture`,
+  `range_edge_types`).
 - Effect packages can carry the Ambyte effect profile (rulings C018, C022):
   `warp-core` decodes `effect_profile` and `key_declaration`
   (`EffectProfileV1`, tariff `ambyte-tariff/3`, the `constant` bound form)

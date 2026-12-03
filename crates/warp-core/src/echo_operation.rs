@@ -51,6 +51,17 @@ mod bounded_read_tick_tests;
 mod effect_admission_tests;
 mod effect_host_policy;
 pub use effect_host_policy::EchoOperationEffectHostPolicyV1;
+mod effect_outcome;
+pub use effect_outcome::{
+    EchoOperationEffectArmV1, EchoOperationEffectChargeV1, EchoOperationEffectDerivationKindV1,
+    EchoOperationEffectDerivationRefusalV1, EchoOperationEffectEvaluationRefusalV1,
+    EchoOperationEffectEvaluationStageV1, EchoOperationEffectResultV1,
+};
+mod effect_tick;
+#[cfg(all(test, feature = "trusted_runtime"))]
+pub(crate) use effect_tick::inject_footprint_mismatch_for_test;
+pub use effect_tick::EchoOperationEffectPreparationV1;
+pub(crate) use effect_tick::EffectTickResultV1;
 #[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
@@ -4803,24 +4814,32 @@ pub(crate) fn tick_effect_keys_v1(
         .ok()
 }
 
+/// One admitted effect of a Tick's Action unit, before its effect pass.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) struct TickEffectMemberV1<'a> {
+    pub submission_id: Hash,
+    pub ingress_id: Hash,
+    pub scope: NodeKey,
+    pub admitted: &'a AdmittedEchoOperationInvocation,
+    /// The keys selected from the installed package; `None` when the
+    /// package changed or left since admission.
+    pub keys: Option<crate::edict_effects::DeclaredEffectKeys>,
+}
+
 /// The coordinator's effect pass for one Action unit (ruling C021; #1258):
 /// one selection pass over the fixed candidates and the effects in ingress
 /// order, the same pure `plan_v1` settlement runs, then the evaluation of
-/// exactly the selected effects on the frozen parent and their settlement
-/// against what the accepted fixed operations left. Returns each effect's
-/// outcome by ingress identity.
+/// exactly the selected effects on the frozen parent. Returns each effect
+/// as a settlement candidate; settlement decides coverage, capacity and the
+/// abort.
 #[cfg(feature = "trusted_runtime")]
 pub(crate) fn run_tick_effect_pass_v1(
     engine: &crate::Engine,
     frontier: &crate::WorldlineFrontier,
     parent: &crate::coordinator::EchoOperationFrontierBasisV1,
     candidates: &[SchedulerEchoOperationCandidateV1],
-    effects: &[(
-        Hash,
-        &AdmittedEchoOperationInvocation,
-        crate::edict_effects::DeclaredEffectKeys,
-    )],
-) -> Vec<(Hash, settlement::EffectPassOutcomeV1)> {
+    effects: Vec<TickEffectMemberV1<'_>>,
+) -> Vec<SchedulerEchoOperationCandidateV1> {
     enum Member<'a> {
         Candidate(&'a SchedulerEchoOperationCandidateV1),
         Effect(usize),
@@ -4832,23 +4851,19 @@ pub(crate) fn run_tick_effect_pass_v1(
             effects
                 .iter()
                 .enumerate()
-                .map(|(index, (ingress, _, _))| (*ingress, Member::Effect(index))),
+                .map(|(index, effect)| (effect.ingress_id, Member::Effect(index))),
         )
         .collect::<Vec<_>>();
     members.sort_by_key(|(ingress, _)| *ingress);
+    // A changed package's effect holds nothing and is refused alone.
+    let no_keys = crate::edict_effects::DeclaredEffectKeys::default();
     let inputs = members
         .iter()
         .map(|(_, member)| match member {
-            Member::Candidate(candidate) => match &candidate.preparation {
-                EchoOperationPreparationV1::Prepared(prepared) => {
-                    settlement::SelectionInputV1::Fixed {
-                        footprint: prepared.actual_footprint(),
-                        operations: prepared.patch().ops().len(),
-                    }
-                }
-                _ => settlement::SelectionInputV1::Decided,
-            },
-            Member::Effect(index) => settlement::SelectionInputV1::Effect(&effects[*index].2),
+            Member::Candidate(candidate) => settlement::selection_input_v1(&candidate.preparation),
+            Member::Effect(index) => settlement::SelectionInputV1::Effect(
+                effects[*index].keys.as_ref().unwrap_or(&no_keys),
+            ),
         })
         .collect::<Vec<_>>();
     let plan = settlement::plan_v1(
@@ -4857,91 +4872,53 @@ pub(crate) fn run_tick_effect_pass_v1(
         ACTION_BATCH_BLOCKER_EVIDENCE_LIMIT_V1,
         ACTION_BATCH_OPERATION_LIMIT_V1,
     );
-    let effect_at = |position: u32| match members.get(usize::try_from(position).ok()?) {
-        Some((_, Member::Effect(index))) => effects.get(*index),
-        _ => None,
-    };
-    let keys = members
-        .iter()
-        .enumerate()
-        .filter_map(|(position, (_, member))| match member {
-            Member::Effect(index) => Some((u32::try_from(position).ok()?, &effects[*index].2)),
-            Member::Candidate(_) => None,
+    let mut results = vec![None; effects.len()];
+    for ((_, member), decision) in members.iter().zip(&plan.decisions) {
+        let Member::Effect(index) = member else {
+            continue;
+        };
+        let effect = &effects[*index];
+        let result = match decision {
+            settlement::SelectionDecisionV1::EffectDeferred(_) => EffectTickResultV1::Deferred,
+            _ => effect_tick::evaluate_tick_effect_v1(
+                frontier,
+                engine
+                    .installed_echo_operation_package(effect.admitted.package_id())
+                    .filter(|_| effect.keys.is_some()),
+                effect.admitted,
+                effect.keys.as_ref().unwrap_or(&no_keys),
+                parent.evaluation_basis(effect.admitted.evaluation_basis().application_basis()),
+                engine.echo_operation_policy_id(),
+            ),
+        };
+        results[*index] = Some(result);
+    }
+    effects
+        .into_iter()
+        .zip(results)
+        .filter_map(|(effect, result)| {
+            let tariff = effect
+                .admitted
+                .invocation
+                .effect_budget
+                .as_ref()
+                .map_or_else(String::new, |budget| budget.tariff().to_owned());
+            Some(SchedulerEchoOperationCandidateV1 {
+                submission_id: effect.submission_id,
+                ingress_id: effect.ingress_id,
+                scope: effect.scope,
+                rule_id: effect.admitted.installed_operation_id().as_hash(),
+                preparation: EchoOperationPreparationV1::Effect(Box::new(
+                    EchoOperationEffectPreparationV1 {
+                        keys: effect.keys.unwrap_or_default(),
+                        invocation_id: effect.admitted.invocation_id.as_hash(),
+                        tariff,
+                        result: result?,
+                    },
+                )),
+            })
         })
-        .collect::<Vec<_>>();
-    settlement::effect_pass_v1(&plan, &keys, ACTION_BATCH_OPERATION_LIMIT_V1, |position| {
-        let (_, admitted, keys) = effect_at(position)?;
-        let installed = engine.installed_echo_operation_package(admitted.package_id())?;
-        evaluate_tick_effect_v1(
-            frontier,
-            installed,
-            admitted,
-            keys,
-            parent.evaluation_basis(admitted.evaluation_basis().application_basis()),
-            engine.echo_operation_policy_id(),
-        )
-    })
-    .into_iter()
-    .filter_map(|(position, outcome)| Some((effect_at(position)?.0, outcome)))
-    .collect()
-}
-
-/// Evaluates one selected effect on the frozen parent `frontier` at
-/// `basis` and derives its proposal, with the parameters of ruling C023:
-/// the aperture and range edge types from `keys`, the edge cap, absent-node
-/// type and limits from the installed effect host policy. Returns the
-/// derived footprint and the patch's operation count, or `None` when the
-/// evaluation or the derivation refuses. Nothing is applied.
-#[cfg(feature = "trusted_runtime")]
-pub(crate) fn evaluate_tick_effect_v1(
-    frontier: &crate::WorldlineFrontier,
-    installed: &InstalledEchoOperation,
-    admitted: &AdmittedEchoOperationInvocation,
-    keys: &crate::edict_effects::DeclaredEffectKeys,
-    basis: EchoOperationEvaluationBasisV1,
-    policy_id: u32,
-) -> Option<(Footprint, usize)> {
-    use crate::edict_effects::{EffectEvaluationFrame, EffectRangeReadSession};
-    let program = installed.program.as_effect_program()?;
-    let host = installed.admission_policy.effect_host_policy()?;
-    let budget = admitted.invocation.delegated_budget();
-    let reads = EffectRangeReadSession::new(
-        frontier,
-        &keys.range_edge_types(),
-        host.max_range_edges(),
-        budget,
-    );
-    let mut frame = EffectEvaluationFrame::at_parent(
-        reads,
-        host.limits(),
-        basis,
-        admitted.evaluation_authority.clone(),
-    )
-    .ok()?
-    .with_footprint_law(program.footprint_law().clone())
-    .ok()?;
-    frame
-        .evaluate_effect(
-            program,
-            admitted.invocation.application_input_bytes()?,
-            &keys.node_aperture(host.absent_node_type()),
-        )
-        .ok()?;
-    let completed = frame
-        .into_effect_evaluation(usize::try_from(host.limits().max_allocated_bytes).ok()?)
-        .ok()?;
-    let invocation = admitted.invocation.identity().ok()?.as_hash();
-    let derived = crate::edict_effects::derive::derive(
-        frontier.state(),
-        program,
-        completed,
-        budget,
-        policy_id,
-        installed.identity(),
-        invocation,
-    )
-    .ok()?;
-    Some((derived.footprint().clone(), derived.patch().ops().len()))
+        .collect()
 }
 
 /// Whether an Action of `kind` has an execution path in a Tick. A fixed
@@ -6163,6 +6140,7 @@ pub(crate) fn reconstruct_action_preparation_v1(
         EchoOperationPreparationV1::Obstructed(_)
         | EchoOperationPreparationV1::Violated(_)
         | EchoOperationPreparationV1::BoundedRead(_)
+        | EchoOperationPreparationV1::Effect(_)
         | EchoOperationPreparationV1::Void(_) => None,
     }
 }
@@ -6667,6 +6645,8 @@ pub enum EchoOperationActionOutcomeV1 {
     /// `RefusedViolation` (ruling C016 Table 66, tag 9): the Action violated
     /// and its unit aborted (O10), with no commit.
     Violated(Box<EchoOperationViolationResultV1>),
+    /// An effect Action's terminal result (`EOACT004` tag 11; #1258).
+    Effect(Box<EchoOperationEffectResultV1>),
 }
 
 impl EchoOperationActionOutcomeV1 {
@@ -6698,6 +6678,13 @@ impl EchoOperationActionOutcomeV1 {
     pub(crate) fn replace_decision_member_index_for_test(&mut self, replacement: u32) {
         match self {
             Self::Committed(_) | Self::BoundedRead(_) | Self::Violated(_) => {}
+            Self::Effect(result) => {
+                if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
+                    result.coordinate.as_mut()
+                {
+                    coordinate.member_index = replacement;
+                }
+            }
             Self::Obstructed(obstruction) => {
                 if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
                     obstruction.decision_coordinate.as_deref_mut()
@@ -6778,6 +6765,9 @@ pub enum EchoOperationPreparationV1 {
     /// N6-b, Table 67); a fixed-only unit still settles it as its
     /// obstruction in a commit (rule 5a).
     Violated(Box<EchoOperationViolatorV1>),
+    /// An effect member with what the Tick's effect pass produced for it
+    /// (#1258); settlement decides it.
+    Effect(Box<EchoOperationEffectPreparationV1>),
 }
 
 /// Why an attempt is void, as an abort record's tag 0 records it (ruling
@@ -8317,10 +8307,18 @@ pub(crate) struct EchoOperationActionBatchCommitMaterialV1 {
     /// The Ambyte observation of each committed bounded read, by submission,
     /// from the evaluation that committed (flyingrobots/echo#1047).
     pub observations: BTreeMap<Hash, crate::AmbyteObservationV1>,
+    /// Effects that stay pending (a D3 key deferral, M2 capacity, or a peer
+    /// whose holders stayed pending), by ingress: returned to the inbox.
+    pub pending: Vec<Hash>,
 }
 
 enum SchedulerEchoOperationDecisionV1 {
     Applied(Box<PreparedEchoOperationV1>),
+    /// An effect's terminal decision; a committed one carries its patch.
+    Effect {
+        result: Box<EchoOperationEffectResultV1>,
+        patch: Option<WarpTickPatchV1>,
+    },
     Obstructed(EchoOperationObstructionV1),
     BoundedRead(Box<EchoOperationBoundedReadPreparationV1>),
     RejectedFootprintConflict(Box<EchoOperationFootprintConflictV1>),
@@ -8364,13 +8362,20 @@ pub(crate) enum EchoOperationNoCommitDecisionV1 {
     /// An aperture stop under an abort: pending, nothing recorded (tag 0,
     /// cause 3).
     ApertureStopAborted,
+    /// An effect's terminal arm, kept in a unit that made no commit (tag 11).
+    Effect(Box<EchoOperationEffectResultV1>),
+    /// An effect deferred under D3: pending (tag 0, cause 4).
+    EffectKeyDeferral,
 }
 
 impl EchoOperationNoCommitDecisionV1 {
     /// Whether the member stays pending: it is returned to the inbox and the
     /// next eligible Tick evaluates it again (ruling C016 N3).
     pub(crate) const fn is_pending(&self) -> bool {
-        matches!(self, Self::Pending(_) | Self::ApertureStopAborted)
+        matches!(
+            self,
+            Self::Pending(_) | Self::ApertureStopAborted | Self::EffectKeyDeferral
+        )
     }
 }
 
@@ -8416,13 +8421,27 @@ pub(crate) fn action_batch_patch_from_preparations_v1(
     ordered_rule_ids: &[Hash],
     prepared: &[&PreparedEchoOperationV1],
 ) -> WarpTickPatchV1 {
+    let patches = prepared
+        .iter()
+        .map(|member| member.patch())
+        .collect::<Vec<_>>();
+    action_batch_patch_from_member_patches_v1(policy_id, ordered_rule_ids, &patches)
+}
+
+/// The composite patch of the committing members' own patches, fixed
+/// preparations and derived effects alike, in ingress order (#1258).
+pub(crate) fn action_batch_patch_from_member_patches_v1(
+    policy_id: u32,
+    ordered_rule_ids: &[Hash],
+    patches: &[&WarpTickPatchV1],
+) -> WarpTickPatchV1 {
     let mut in_slots = Vec::new();
     let mut out_slots = Vec::new();
     let mut ops = Vec::new();
-    for member in prepared {
-        in_slots.extend_from_slice(member.patch().in_slots());
-        out_slots.extend_from_slice(member.patch().out_slots());
-        ops.extend_from_slice(member.patch().ops());
+    for member in patches {
+        in_slots.extend_from_slice(member.in_slots());
+        out_slots.extend_from_slice(member.out_slots());
+        ops.extend_from_slice(member.ops());
     }
     WarpTickPatchV1::new(
         policy_id,
@@ -8461,6 +8480,30 @@ fn action_batch_rewrites_digest(prepared: &[&PreparedEchoOperationV1]) -> Hash {
     hasher.update(&(prepared.len() as u64).to_le_bytes());
     for member in prepared {
         hasher.update(&member.preparation_id().as_hash());
+    }
+    hasher.finalize().into()
+}
+
+/// The rewrites digest with committed effects (#1258): a fixed-only Tick
+/// keeps its digest byte for byte; a Tick that commits effects appends
+/// their count and invocation identities, in ingress order.
+fn action_batch_rewrites_digest_with_effects(
+    prepared: &[&PreparedEchoOperationV1],
+    effects: &[Hash],
+) -> Hash {
+    if effects.is_empty() {
+        return action_batch_rewrites_digest(prepared);
+    }
+    let mut hasher = Hasher::new();
+    hasher.update(ACTION_BATCH_REWRITES_DOMAIN);
+    hasher.update(&(prepared.len() as u64).to_le_bytes());
+    for member in prepared {
+        hasher.update(&member.preparation_id().as_hash());
+    }
+    hasher.update(b"effects");
+    hasher.update(&(effects.len() as u64).to_le_bytes());
+    for invocation in effects {
+        hasher.update(invocation);
     }
     hasher.finalize().into()
 }
@@ -9122,7 +9165,7 @@ fn record_node_read(footprint: &mut Footprint, node: NodeKey) {
     footprint.factor_mask |= 1_u64 << (node.local_id.0[0] & 63);
 }
 
-fn footprint_digest(footprint: &Footprint) -> Hash {
+pub(crate) fn footprint_digest(footprint: &Footprint) -> Hash {
     let mut hasher = Hasher::new();
     let has_ranges = !footprint.r_read.is_empty() || !footprint.r_write.is_empty();
     hasher.update(if has_ranges {

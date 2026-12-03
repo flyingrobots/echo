@@ -21,6 +21,10 @@ use crate::causal_wal::{recover_contract_evidence_v1, retain_contract_evidence_v
 use crate::{InstalledInvocationEvidence, WorldlineTick};
 use admitted_evaluator::OutcomeClass as Class;
 
+mod effect_arm;
+pub(crate) use effect_arm::push_effect_arm;
+use effect_arm::{ABORTED_EFFECT_TAG, EFFECT_TAG};
+
 /// The outer terminal outcome record (C016 N2 rule 2).
 pub(crate) const OUTCOME_MAGIC: &[u8; 8] = b"EOACT004";
 /// The attempt record (C016 N1 rule 2, Table 65).
@@ -47,8 +51,7 @@ pub(crate) const NO_ARM_VOID_LIMIT: u8 = 1;
 pub(crate) const NO_ARM_VOID_INFRASTRUCTURE: u8 = 2;
 /// An aperture stop under an abort.
 pub(crate) const NO_ARM_APERTURE_STOP_ABORTED: u8 = 3;
-/// A key deferral: reserved for a kind that holds D3 keys; refused today
-/// (V20).
+/// A key deferral: an effect deferred under D3 (V20 as amended by #1258).
 pub(crate) const NO_ARM_KEY_DEFERRAL: u8 = 4;
 
 // ---------------------------------------------------------------------------
@@ -787,6 +790,8 @@ pub(crate) enum TerminalArmV1 {
         invocation_id: Hash,
         violation: EchoOperationViolationV1,
     },
+    /// Tag 11: an effect's terminal arm (#1258), with no coordinate.
+    Effect(Box<EchoOperationEffectResultV1>),
 }
 
 /// A pending arm (tags 128 and 129), read from an abort record only.
@@ -815,6 +820,12 @@ pub(crate) enum PendingArmV1 {
         code: u8,
         cause: ObstructionCauseV1,
         evidence: FixedEvidenceV1,
+    },
+    /// Tag 130: an evaluated effect held pending by an abort, with its
+    /// completed evaluation's output (ruling C021 rules 7 and 8).
+    AbortedEffect {
+        invocation_id: Hash,
+        output: Vec<u8>,
     },
 }
 
@@ -1057,6 +1068,10 @@ fn push_pending_arm(out: &mut Vec<u8>, arm: &PendingArmV1) -> Result<(), RecordE
             push_fixed_cause(out, *code, *cause);
             evidence.push(out);
         }
+        PendingArmV1::AbortedEffect {
+            invocation_id,
+            output,
+        } => effect_arm::push_aborted_effect(out, invocation_id, output),
     }
     Ok(())
 }
@@ -1093,6 +1108,13 @@ fn read_pending_arm(tag: u8, reader: &mut Reader<'_>) -> Result<PendingArmV1, Re
             }
             _ => Err(RecordError("unknown tag 129 sub-tag")),
         },
+        ABORTED_EFFECT_TAG => {
+            let (invocation_id, output) = effect_arm::read_aborted_effect(reader)?;
+            Ok(PendingArmV1::AbortedEffect {
+                invocation_id,
+                output,
+            })
+        }
         _ => Err(RecordError("not a pending tag")),
     }
 }
@@ -1177,6 +1199,9 @@ fn read_terminal_arm(
                 violation: read_violation(reader)?,
             })
         }
+        EFFECT_TAG => Ok(TerminalArmV1::Effect(Box::new(
+            effect_arm::read_effect_arm(site, reader)?,
+        ))),
         _ => Err(RecordError("not a terminal tag")),
     }
 }
@@ -1418,6 +1443,13 @@ pub(crate) fn encode_outcome_record(
                 EchoOperationActionCoordinateV1::Attempt(result.coordinate),
             );
         }
+        EchoOperationActionOutcomeV1::Effect(result) => {
+            let coordinate = result
+                .coordinate
+                .ok_or_else(|| invalid_structure("terminal effect has no coordinate"))?;
+            push_effect_arm(&mut out, result)?;
+            push_coordinate(&mut out, coordinate);
+        }
     }
     Ok(out)
 }
@@ -1513,6 +1545,17 @@ pub(crate) fn decode_outcome_record(
                 None,
             )
         }
+        EFFECT_TAG => {
+            let mut result = effect_arm::read_effect_body(&mut reader)?;
+            let coordinate = read_coordinate(&mut reader)?;
+            let site = match coordinate {
+                EchoOperationActionCoordinateV1::Commit(_) => Site::Commit,
+                EchoOperationActionCoordinateV1::Attempt(_) => Site::Attempt,
+            };
+            effect_arm::check_effect_site(&result.arm, site)?;
+            result.coordinate = Some(coordinate);
+            (EchoOperationActionOutcomeV1::Effect(Box::new(result)), None)
+        }
         2 | 4..=9 => {
             // The coordinate follows the body; the body's legality depends
             // on it (V1), so the body is read twice: once to find the
@@ -1539,6 +1582,9 @@ pub(crate) fn decode_outcome_record(
                 TerminalArmV1::Fixed(mut obstruction) => {
                     obstruction.decision_coordinate = Some(Box::new(coordinate));
                     EchoOperationActionOutcomeV1::Obstructed(obstruction)
+                }
+                TerminalArmV1::Effect(_) => {
+                    return Err(RecordError("an effect arm is read under its own tag"))
                 }
                 TerminalArmV1::BoundedRead(arm) => EchoOperationActionOutcomeV1::BoundedRead(
                     Box::new(EchoOperationBoundedReadResultV1 {
@@ -1567,7 +1613,9 @@ pub(crate) fn decode_outcome_record(
             (outcome, None)
         }
         10 => return Err(RecordError("an admission refusal is its own record kind")),
-        128 | 129 => return Err(RecordError("the outcome reader refuses a pending arm")),
+        128 | 129 | ABORTED_EFFECT_TAG => {
+            return Err(RecordError("the outcome reader refuses a pending arm"))
+        }
         _ => return Err(RecordError("unknown Action outcome tag")),
     };
     reader.end()?;
@@ -1793,6 +1841,12 @@ impl AttemptRecordV1 {
                     arm: TerminalArmV1::Violation { .. },
                     ..
                 }
+            ) || matches!(
+                &member.arm,
+                AttemptArmV1::Terminal {
+                    arm: TerminalArmV1::Effect(result),
+                    ..
+                } if matches!(result.arm, EchoOperationEffectArmV1::Violated(_))
             )
         })
     }
@@ -1858,6 +1912,7 @@ impl AttemptRecordV1 {
                             out.extend_from_slice(invocation_id);
                             push_violation(&mut out, violation)?;
                         }
+                        TerminalArmV1::Effect(result) => push_effect_arm(&mut out, result)?,
                     }
                     out.extend_from_slice(ticket_digest);
                     retain_contract_evidence_v1(&mut out, contract.as_ref());
@@ -1907,13 +1962,11 @@ impl AttemptRecordV1 {
                     if !(NO_ARM_VOID_LIMIT..=NO_ARM_KEY_DEFERRAL).contains(&cause) {
                         return Err(RecordError("unknown no-arm cause"));
                     }
-                    // V20: no kind on this route holds D3 keys.
-                    if cause == NO_ARM_KEY_DEFERRAL {
-                        return Err(RecordError("V20: no member holds a key deferral"));
-                    }
+                    // V20 (amended by #1258): only an effect holds D3
+                    // keys; its key deferral is legal in any attempt.
                     AttemptArmV1::NoArm(cause)
                 }
-                2..=9 => {
+                2..=9 | EFFECT_TAG => {
                     let arm = read_terminal_arm(tag, Site::Embedded, &mut reader)?;
                     AttemptArmV1::Terminal {
                         arm,
@@ -1921,7 +1974,9 @@ impl AttemptRecordV1 {
                         contract: reader.contract()?,
                     }
                 }
-                128 | 129 => AttemptArmV1::Pending(read_pending_arm(tag, &mut reader)?),
+                128 | 129 | ABORTED_EFFECT_TAG => {
+                    AttemptArmV1::Pending(read_pending_arm(tag, &mut reader)?)
+                }
                 1 => return Err(RecordError("a committed arm never appears in an attempt")),
                 10 => return Err(RecordError("an admission refusal is not a member")),
                 _ => return Err(RecordError("unknown attempt arm tag")),
@@ -1998,6 +2053,9 @@ impl AttemptRecordV1 {
                     }
                     // Tags 6, 7 and 8 are illegal in an abort record.
                     TerminalArmV1::BoundedRead(_) => !aborts,
+                    // Under an abort only the violator and the host refusal
+                    // stay terminal (ruling C021 rule 7).
+                    TerminalArmV1::Effect(result) => !aborts || result.arm.is_kept_under_abort(),
                 },
             };
             if !legal {
@@ -2076,6 +2134,8 @@ impl core::fmt::Debug for EchoOperationNoCommitDecisionV1 {
             Self::Violated(violator) => f.debug_tuple("Violated").field(violator).finish(),
             Self::Pending(arm) => f.debug_tuple("Pending").field(arm).finish(),
             Self::ApertureStopAborted => f.write_str("ApertureStopAborted"),
+            Self::Effect(result) => f.debug_tuple("Effect").field(result).finish(),
+            Self::EffectKeyDeferral => f.write_str("EffectKeyDeferral"),
         }
     }
 }
@@ -2179,6 +2239,9 @@ impl SchedulerActionAttemptV1 {
                 Some(EchoOperationNoCommitDecisionV1::ApertureStopAborted) => {
                     AttemptArmV1::NoArm(NO_ARM_APERTURE_STOP_ABORTED)
                 }
+                Some(EchoOperationNoCommitDecisionV1::EffectKeyDeferral) => {
+                    AttemptArmV1::NoArm(NO_ARM_KEY_DEFERRAL)
+                }
                 Some(decision) => {
                     let ticket_digest = member.ticket_digest.ok_or_else(|| {
                         invalid_structure("a terminal attempt member has no ticket")
@@ -2261,7 +2324,18 @@ fn terminal_member(
                 None,
             )
         }
+        EchoOperationNoCommitDecisionV1::Effect(mut result) => {
+            result.coordinate = Some(coordinate);
+            let mut arm = result.clone();
+            arm.coordinate = None;
+            (
+                TerminalArmV1::Effect(arm),
+                EchoOperationActionOutcomeV1::Effect(result),
+                None,
+            )
+        }
         EchoOperationNoCommitDecisionV1::Pending(_)
+        | EchoOperationNoCommitDecisionV1::EffectKeyDeferral
         | EchoOperationNoCommitDecisionV1::ApertureStopAborted => {
             return Err(invalid_structure(
                 "a pending member has no terminal outcome",

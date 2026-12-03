@@ -2455,6 +2455,19 @@ impl TrustedRuntimeHost {
                     continue;
                 }
             };
+            // Recovery cannot yet replay an effect's evaluation and
+            // derivation (flyingrobots/echo#1227): a host with a WAL refuses
+            // an effect Action at admission rather than write records it
+            // could not recover (#1258).
+            if self.runtime_wal.is_some() && admitted.is_edict_effect() {
+                self.echo_operation_action_admission_obstructions.insert(
+                    submission.submission_id,
+                    crate::echo_operation::EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
+                );
+                self.pending_echo_operation_actions
+                    .remove(&submission.submission_id);
+                continue;
+            }
             // The grant a bounded read was admitted under is durable before
             // its admission is (C009 "Recovery"; C016 V8).
             if let (Some(runtime_wal), Some(grant)) =
@@ -5962,6 +5975,11 @@ fn validate_recovered_echo_operation_parent_states(
                         detail: "Action outcome scheduler transition has no retained patch",
                     })?;
                 let reconstructed = match outcome {
+                    EchoOperationActionOutcomeV1::Effect(_) => {
+                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "an effect outcome is never written to the WAL until #1227",
+                        })
+                    }
                     // C016 N4 rule 1: re-derived at the commit's parent by
                     // the function the writer calls; a record that differs
                     // is refused.
@@ -6161,6 +6179,7 @@ fn validate_recovered_echo_operation_parent_states(
                         }
                     }
                             let prepared = match &evaluation {
+                                EchoOperationPreparationV1::Effect(_) => return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch { detail: "an effect outcome is never written to the WAL until #1227" }),
                                 EchoOperationPreparationV1::Prepared(prepared) => {
                                     Some(prepared.clone())
                                 }
@@ -6244,6 +6263,11 @@ fn validate_recovered_echo_operation_parent_states(
                         },
                     )?;
                     let rule_id = match outcome {
+                        EchoOperationActionOutcomeV1::Effect(_) => {
+                            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "an effect outcome is never written to the WAL until #1227",
+                            })
+                        }
                         EchoOperationActionOutcomeV1::Committed(receipt) => {
                             receipt.installed_operation_id().as_hash()
                         }
@@ -6343,6 +6367,11 @@ fn validate_recovered_echo_operation_parent_states(
         let ordered_rule_ids = members
             .iter()
             .map(|(_, submission_id)| match outcomes.get(submission_id) {
+                Some(EchoOperationActionOutcomeV1::Effect(_)) => {
+                    Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                        detail: "an effect outcome is never written to the WAL until #1227",
+                    })
+                }
                 Some(EchoOperationActionOutcomeV1::Committed(receipt)) => {
                     Ok(receipt.installed_operation_id().as_hash())
                 }
@@ -6924,6 +6953,9 @@ fn validate_recovered_echo_operation_action_outcomes(
             return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
         }
         let invocation_admission_id = match outcome {
+            EchoOperationActionOutcomeV1::Effect(_) => {
+                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+            }
             EchoOperationActionOutcomeV1::Committed(receipt) => {
                 Some(receipt.invocation_admission_id())
             }
@@ -6954,6 +6986,9 @@ fn validate_recovered_echo_operation_action_outcomes(
             return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
         }
         match outcome {
+            EchoOperationActionOutcomeV1::Effect(_) => {
+                return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+            }
             EchoOperationActionOutcomeV1::Committed(receipt) => {
                 if validate_receipt_installation_v1(receipt, installed).is_err()
                     || validate_receipt_application_result_v1(receipt, installed, invocation_bytes)
@@ -7039,6 +7074,9 @@ fn validate_recovered_echo_operation_action_outcomes(
         // (C016 V8), whatever its outcome.
         if invocation.kind == crate::echo_operation::EchoOperationInvocationKind::BoundedRead {
             let (maximum, policy_id, admission_id) = match outcome {
+                EchoOperationActionOutcomeV1::Effect(_) => {
+                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+                }
                 EchoOperationActionOutcomeV1::Committed(receipt) => (
                     receipt.retained_invocation_admission_maximum_budget(),
                     receipt.retained_invocation_admission_policy_id(),
@@ -7110,6 +7148,7 @@ fn validate_recovered_echo_operation_action_outcomes(
         let committed_receipts = group
             .iter()
             .filter_map(|(_, outcome, _, _)| match outcome {
+                EchoOperationActionOutcomeV1::Effect(_) => None,
                 EchoOperationActionOutcomeV1::Committed(receipt) => Some(receipt.as_ref()),
                 EchoOperationActionOutcomeV1::Obstructed(_)
                 | EchoOperationActionOutcomeV1::BoundedRead(_)
@@ -7151,6 +7190,9 @@ fn validate_recovered_echo_operation_action_outcomes(
                 return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
             }
             match outcome {
+                EchoOperationActionOutcomeV1::Effect(_) => {
+                    return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+                }
                 EchoOperationActionOutcomeV1::Committed(receipt) => {
                     if tick_entry.disposition != TickReceiptDisposition::Applied
                         || !blockers.is_empty()
@@ -7537,6 +7579,11 @@ fn validate_recovered_action_attempts(
             let coordinate =
                 crate::EchoOperationActionCoordinateV1::Attempt(record.coordinate(index));
             let outcome = match terminal {
+                crate::echo_operation::TerminalArmV1::Effect(_) => {
+                    return Err(refuse(
+                        "an effect attempt is never written to the WAL until #1227",
+                    ))
+                }
                 crate::echo_operation::TerminalArmV1::BoundedRead(recorded) => {
                     if !is_bounded_read
                         || !bounded_read_arm_binds_invocation_v1(recorded, &invocation)
@@ -7703,6 +7750,11 @@ fn validate_pending_member_v1(
             )
     };
     match pending {
+        PendingArmV1::AbortedEffect { .. } => {
+            return Err(RecordError(
+                "an effect attempt is never written to the WAL until #1227",
+            ))
+        }
         PendingArmV1::AbortedAmbyte {
             invocation_id,
             observation,
@@ -7804,6 +7856,15 @@ fn action_decision_coordinate_matches_correlation_v1(
 
 fn wal_tick_decision_for_action_outcome(outcome: &EchoOperationActionOutcomeV1) -> WalTickDecision {
     match outcome {
+        EchoOperationActionOutcomeV1::Effect(result)
+            if matches!(
+                result.arm(),
+                crate::EchoOperationEffectArmV1::Committed { .. }
+            ) =>
+        {
+            WalTickDecision::Applied
+        }
+        EchoOperationActionOutcomeV1::Effect(_) => WalTickDecision::Obstructed,
         EchoOperationActionOutcomeV1::Committed(_) => WalTickDecision::Applied,
         EchoOperationActionOutcomeV1::Obstructed(_)
         | EchoOperationActionOutcomeV1::BoundedRead(_)
@@ -8113,6 +8174,7 @@ impl TrustedRuntimeWalRecovery {
             .members
             .iter()
             .map(|member| match &member.arm {
+                AttemptArmV1::Pending(PendingArmV1::AbortedEffect { .. }) => "130".to_owned(),
                 AttemptArmV1::NoArm(cause) => format!("0/{cause}"),
                 AttemptArmV1::Pending(PendingArmV1::AbortedAmbyte { .. }) => "128".to_owned(),
                 AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit { .. }) => {
@@ -8122,6 +8184,7 @@ impl TrustedRuntimeWalRecovery {
                     "129/2".to_owned()
                 }
                 AttemptArmV1::Terminal { arm, .. } => match arm {
+                    TerminalArmV1::Effect(_) => "11".to_owned(),
                     TerminalArmV1::Violation { .. } => "9".to_owned(),
                     TerminalArmV1::BoundedRead(Arm::RefusedStale { .. }) => "5".to_owned(),
                     TerminalArmV1::BoundedRead(Arm::Failed { .. }) => "6".to_owned(),
@@ -11341,6 +11404,12 @@ fn recovered_echo_operation_index_root(
     let mut members_by_commit = BTreeMap::<Hash, u32>::new();
     for (submission_id, ingress_id, outcome) in action_outcomes {
         let commit_id = match outcome {
+            EchoOperationActionOutcomeV1::Effect(result) => match result.coordinate() {
+                Some(crate::EchoOperationActionCoordinateV1::Commit(coordinate)) => {
+                    Some(coordinate.commit_id())
+                }
+                _ => None,
+            },
             EchoOperationActionOutcomeV1::Committed(receipt) => Some(receipt.commit_id()),
             EchoOperationActionOutcomeV1::Obstructed(obstruction) => obstruction
                 .decision_coordinate()

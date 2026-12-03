@@ -26,6 +26,7 @@
     )
 )]
 
+#[cfg(test)]
 use super::selection::{SelectionDecisionV1, SelectionPlanV1};
 use crate::edict_effects::{DeclaredEffectKeys, EffectKeyCoverageError};
 use crate::Footprint;
@@ -42,7 +43,12 @@ pub(super) enum EvaluatedEffectV1<'a> {
         /// The patch's operation count.
         operations: usize,
     },
-    /// The program completed with a language failure: nothing to settle.
+    /// The program completed with a language failure: nothing to settle
+    /// (the unit-test model; the Tick types its refusals before settlement).
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "constructed by the test model only")
+    )]
     Failed,
 }
 
@@ -106,7 +112,9 @@ impl OperationAllowanceV1 {
     }
 }
 
-/// What the effect pass decided for one effect of the batch.
+/// What the effect pass decided for one effect of the batch (the unit-test
+/// model of settlement's effect arm).
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EffectPassOutcomeV1 {
     /// Deferred under D3 by these earlier holdings; never evaluated.
@@ -121,6 +129,7 @@ pub(crate) enum EffectPassOutcomeV1 {
 /// of `operation_limit`. `evaluate` returns the derived footprint and
 /// operation count, or `None` for a language failure. Deferred effects are
 /// never evaluated.
+#[cfg(test)]
 pub(crate) fn effect_pass_v1(
     plan: &SelectionPlanV1,
     keys: &[(u32, &DeclaredEffectKeys)],

@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! This module owns the `EOACT004` bytes of an effect Action's terminal arm
+//! (tag 11) and of an evaluated effect held pending by an abort (tag 130),
+//! for flyingrobots/echo#1258.
+//!
+//! Tag 11 body: the invocation `H32`, a sub-tag, the sub-tag's fields, then
+//! the charge (`tariff` as a string, `units` as `u64`; provisional until
+//! flyingrobots/echo#1263). Sub-tags: 1 committed (patch digest, footprint
+//! digest); 2 refused outside the keys (detail); 3 evaluation refused
+//! (stage `u8`, detail); 4 derivation refused (kind `u8`, detail); 5 M1
+//! budget exceeded (operations `u64`, limit `u64`); 6 package changed; 7
+//! violated (kind `u8`, detail). Sub-tag 1 appears only under a Commit
+//! coordinate, sub-tag 7 only in an abort record. Tag 130 body: the
+//! invocation `H32` and the completed evaluation's output bytes.
+
+use super::super::effect_outcome::{
+    derivation_kind_code, derivation_kind_of_code, EchoOperationEffectArmV1 as Arm,
+    EchoOperationEffectChargeV1, EchoOperationEffectDerivationRefusalV1,
+    EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
+    EchoOperationEffectResultV1,
+};
+use super::{push_string_u64, Reader, RecordError, Site};
+use crate::ident::Hash;
+
+/// The terminal effect tag.
+pub(crate) const EFFECT_TAG: u8 = 11;
+/// The pending tag of an evaluated effect under an abort.
+pub(crate) const ABORTED_EFFECT_TAG: u8 = 130;
+
+fn push_derivation(out: &mut Vec<u8>, refusal: &EchoOperationEffectDerivationRefusalV1) {
+    out.push(derivation_kind_code(refusal.kind));
+    push_string_u64(out, &refusal.detail);
+}
+
+fn read_derivation(
+    reader: &mut Reader<'_>,
+) -> Result<EchoOperationEffectDerivationRefusalV1, RecordError> {
+    let kind = derivation_kind_of_code(reader.u8()?)
+        .ok_or(RecordError("unknown effect derivation kind"))?;
+    Ok(EchoOperationEffectDerivationRefusalV1 {
+        kind,
+        detail: reader.bounded_string_u64()?,
+    })
+}
+
+/// Writes tag 11 and its body, without a coordinate.
+pub(crate) fn push_effect_arm(
+    out: &mut Vec<u8>,
+    result: &EchoOperationEffectResultV1,
+) -> Result<(), RecordError> {
+    out.push(EFFECT_TAG);
+    out.extend_from_slice(&result.invocation_id);
+    match &result.arm {
+        Arm::Committed {
+            patch_digest,
+            footprint_digest,
+        } => {
+            out.push(1);
+            out.extend_from_slice(patch_digest);
+            out.extend_from_slice(footprint_digest);
+        }
+        Arm::RefusedOutsideKeys { detail } => {
+            out.push(2);
+            push_string_u64(out, detail);
+        }
+        Arm::EvaluationRefused(refusal) => {
+            out.push(3);
+            out.push(refusal.stage.code());
+            push_string_u64(out, &refusal.detail);
+        }
+        Arm::DerivationRefused(refusal) => {
+            if refusal.is_violation() {
+                return Err(RecordError("a violation is not a derivation refusal"));
+            }
+            out.push(4);
+            push_derivation(out, refusal);
+        }
+        Arm::BudgetExceeded { operations, limit } => {
+            out.push(5);
+            out.extend_from_slice(&operations.to_le_bytes());
+            out.extend_from_slice(&limit.to_le_bytes());
+        }
+        Arm::PackageChanged => out.push(6),
+        Arm::Violated(refusal) => {
+            if !refusal.is_violation() {
+                return Err(RecordError("a derivation refusal is not a violation"));
+            }
+            out.push(7);
+            push_derivation(out, refusal);
+        }
+    }
+    push_string_u64(out, &result.charge.tariff);
+    out.extend_from_slice(&result.charge.units.to_le_bytes());
+    Ok(())
+}
+
+/// Reads a tag 11 body at `site`, without a coordinate.
+pub(super) fn read_effect_arm(
+    site: Site,
+    reader: &mut Reader<'_>,
+) -> Result<EchoOperationEffectResultV1, RecordError> {
+    let result = read_effect_body(reader)?;
+    check_effect_site(&result.arm, site)?;
+    Ok(result)
+}
+
+/// A committed effect has a Commit coordinate; a violator appears only in
+/// an abort record (ruling C021 rule 7).
+pub(super) fn check_effect_site(arm: &Arm, site: Site) -> Result<(), RecordError> {
+    let legal = match arm {
+        Arm::Committed { .. } => site == Site::Commit,
+        Arm::Violated(_) => site != Site::Commit,
+        _ => true,
+    };
+    if legal {
+        Ok(())
+    } else {
+        Err(RecordError("an effect arm is illegal at its site"))
+    }
+}
+
+/// Reads a tag 11 body, without a coordinate or a site check.
+pub(super) fn read_effect_body(
+    reader: &mut Reader<'_>,
+) -> Result<EchoOperationEffectResultV1, RecordError> {
+    let invocation_id = reader.h32()?;
+    let sub_tag = reader.u8()?;
+    let arm = match sub_tag {
+        1 => Arm::Committed {
+            patch_digest: reader.h32()?,
+            footprint_digest: reader.h32()?,
+        },
+        2 => Arm::RefusedOutsideKeys {
+            detail: reader.bounded_string_u64()?,
+        },
+        3 => Arm::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
+            stage: EchoOperationEffectEvaluationStageV1::from_code(reader.u8()?)
+                .ok_or(RecordError("unknown effect evaluation stage"))?,
+            detail: reader.bounded_string_u64()?,
+        }),
+        4 => {
+            let refusal = read_derivation(reader)?;
+            if refusal.is_violation() {
+                return Err(RecordError("a violation is not a derivation refusal"));
+            }
+            Arm::DerivationRefused(refusal)
+        }
+        5 => Arm::BudgetExceeded {
+            operations: reader.u64()?,
+            limit: reader.u64()?,
+        },
+        6 => Arm::PackageChanged,
+        7 => {
+            let refusal = read_derivation(reader)?;
+            if !refusal.is_violation() {
+                return Err(RecordError("a derivation refusal is not a violation"));
+            }
+            Arm::Violated(refusal)
+        }
+        _ => return Err(RecordError("unknown effect sub-tag")),
+    };
+    let tariff = reader.bounded_string_u64()?;
+    let units = reader.u64()?;
+    Ok(EchoOperationEffectResultV1 {
+        invocation_id,
+        arm,
+        charge: EchoOperationEffectChargeV1 { tariff, units },
+        coordinate: None,
+    })
+}
+
+/// Writes tag 130: an evaluated effect held pending by an abort.
+pub(super) fn push_aborted_effect(out: &mut Vec<u8>, invocation_id: &Hash, output: &[u8]) {
+    out.push(ABORTED_EFFECT_TAG);
+    out.extend_from_slice(invocation_id);
+    super::push_observation(out, output);
+}
+
+/// Reads a tag 130 body.
+pub(super) fn read_aborted_effect(reader: &mut Reader<'_>) -> Result<(Hash, Vec<u8>), RecordError> {
+    Ok((reader.h32()?, reader.bytes_u64()?.to_vec()))
+}

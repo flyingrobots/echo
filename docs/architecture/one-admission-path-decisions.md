@@ -815,6 +815,30 @@ The subsection [Effect profile metadata](one-admission-path.md#effect-profile-me
 - **Rejected:** carrying the bound in `semanticBound` (amends P11); a host-supplied bound at install (the profile would come from outside the package); a default tariff for packages without one (guessing).
 - **Not ruled:** the byte layout, the `link` package's bound and tariff, the key declaration shape (flyingrobots/echo#1224).
 
+## Typing certificate (ruling C020)
+
+Ruling C020 of 2026-12-03, for flyingrobots/echo#1239 and flyingrobots/echo#1240. Claude made it under the owner's delegation, without counsel because codex was unavailable; a codex re-review is queued. The owner may overrule it.
+
+**Problem.** Echo's runtime calls neither the lowerer nor the verifier. Instead, `warp-core` repeats their typing and range-proof judgment twice at admission and once on every evaluation (`edict_effects/frame.rs:317`), and the evaluation pass is not charged. On the revised ReplaceRange each pass spends 176,081 program nodes. The cost grows with type references times expanded type size and with nodes times facts read, not linearly with the package. A larger node budget (flyingrobots/echo#1238, closed) would have kept that work.
+
+- **T1 Location.** The certificate is a canonical CBOR byte field, `typing_certificate`, in the authored-effect program envelope of the executable operation package, beside `compiled_program`. The package id covers it. Echo pins package bytes only; it trusts no compiler or verifier identity.
+- **T2 Status.** The certificate is a claim that Echo checks, never a verdict that Echo trusts. A certificate that is missing, malformed or wrong refuses the package with `effect-program.typing-certificate`.
+- **T3 Content (`echo.typing-certificate/v1`).**
+  - `types`: interned runtime types. An entry refers to its children by index, and only to lower indices, so one pass proves the table acyclic and well formed.
+  - `names`: each named Core type used, with its table index.
+  - `helpers`: each helper's parameter and result type indices.
+  - `bodies`: for each helper and then each intent, one record per expression or predicate node, in the runtime's pre-order. A record holds the node's type index and its proof.
+- **T4 Proofs.** A node that needs no fact carries no proof. A checked node names the single fact, carried ceiling or branch predicate, by index, that proves it. Echo checks the node against that one fact only. It makes no retries and no search.
+- **T5 One judgment.** The typing and proof rules exist once. They move from `warp-core` into a shared crate without I/O. `warp-core` links it to check a certificate; the lowerer links it to record one while it judges. The lowerer's separate judgment is not used to produce certificates, because two implementations of the proof rules would turn every disagreement between them into an admission failure.
+- **T6 Linear check.** Checking costs O(Core items + certificate entries). Each certificate entry is read once, and each type is built once and shared by index. Echo prepares the executable program once, at installation, and keeps it with the installed operation. Evaluation types nothing, and any check that remains on the evaluation path is charged exactly under the cost standard.
+- **T7 Transition.** A package without a certificate keeps today's admission until the cut-over that flyingrobots/echo#1241 decides.
+- **Rejected:**
+  - a larger or derived node budget, because it keeps the repeated, uncharged work (flyingrobots/echo#1238);
+  - memoized type expansion, because the copies stay unmetered;
+  - a pinned compiler or verifier verdict, because Echo would then trust a compiler identity instead of checking bytes;
+  - witnesses from the lowerer's own judgment (see T5).
+- **Not ruled:** the byte layout of each record, which is fixed by the shared crate's first implementation, and the cut-over date.
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

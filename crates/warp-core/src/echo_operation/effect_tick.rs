@@ -62,25 +62,15 @@ pub(crate) enum EffectTickResultV1 {
     },
 }
 
+// The C021 rule 8 fault witness lives in a test-only file, so this
+// production source declares no global state.
 #[cfg(all(test, feature = "trusted_runtime"))]
-thread_local! {
-    /// Invocations whose derivation reports `FootprintMismatch` (the C021
-    /// rule 8 fault witness).
-    static FOOTPRINT_MISMATCH_FAULTS: core::cell::RefCell<std::collections::BTreeSet<Hash>> =
-        const { core::cell::RefCell::new(std::collections::BTreeSet::new()) };
-}
-
-/// Injects the C021 rule 8 fault: the derivation of `invocation` reports
-/// `FootprintMismatch` on this thread.
+#[path = "effect_tick_faults.rs"]
+mod faults;
 #[cfg(all(test, feature = "trusted_runtime"))]
-pub(crate) fn inject_footprint_mismatch_for_test(invocation: Hash) {
-    FOOTPRINT_MISMATCH_FAULTS.with(|faults| faults.borrow_mut().insert(invocation));
-}
-
+pub(crate) use faults::inject_footprint_mismatch_for_test;
 #[cfg(all(test, feature = "trusted_runtime"))]
-fn injected_footprint_mismatch(invocation: Hash) -> bool {
-    FOOTPRINT_MISMATCH_FAULTS.with(|faults| faults.borrow().contains(&invocation))
-}
+use faults::injected_footprint_mismatch;
 
 #[cfg(all(not(test), feature = "trusted_runtime"))]
 const fn injected_footprint_mismatch(_invocation: Hash) -> bool {

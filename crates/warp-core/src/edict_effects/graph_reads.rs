@@ -15,6 +15,10 @@ use crate::{
     AttachmentKey, AttachmentValue, NodeKey, OutgoingEdgeRange, SlotId, SlotReading, TypeId,
 };
 
+#[cfg(test)]
+#[path = "peek_tests.rs"]
+mod peek_tests;
+
 /// Absence carries no type; an empty alpha slot is retained under this one.
 const NO_TYPE: TypeId = TypeId([0; 32]);
 
@@ -148,8 +152,8 @@ impl<'a> EffectRangeReadSession<'a> {
 
     /// What [`Self::record_graph_range`] would resolve, recording nothing,
     /// for the charge-only continuation after a failed read (echo#1263). It
-    /// refuses what the footprint law refuses; it does not walk a nested
-    /// warp's ancestry, which the recording read validates.
+    /// refuses what the footprint law refuses, including a source in a warp
+    /// no permitted portal reaches.
     pub(super) fn peek_graph_range(
         &self,
         range: OutgoingEdgeRange,
@@ -161,6 +165,7 @@ impl<'a> EffectRangeReadSession<'a> {
         {
             return Err(Error::FootprintLawViolation.into());
         }
+        self.peek_reachable(range.source.warp_id)?;
         let store = self.frontier.state().store(&range.source.warp_id);
         let Some(node) = store.and_then(|store| store.node(&range.source.local_id)) else {
             if !law.nodes.contains(&absent_type) {
@@ -197,6 +202,7 @@ impl<'a> EffectRangeReadSession<'a> {
         absent_type: TypeId,
         _max_bytes: u64,
     ) -> Result<Material<'a>, EffectFrameError> {
+        self.peek_reachable(key.warp_id)?;
         let law = self.law.as_ref().ok_or(Error::FootprintLawViolation)?;
         let frontier = self.frontier;
         let store = frontier.state().store(&key.warp_id);

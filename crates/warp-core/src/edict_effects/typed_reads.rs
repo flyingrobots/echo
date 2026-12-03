@@ -131,6 +131,50 @@ impl EffectRangeReadSession<'_> {
         Ok(())
     }
 
+    /// What [`Self::reachable`] decides, recording and charging nothing,
+    /// for the charge-only continuation (echo#1263): each portal from the
+    /// root to `target` must exist, descend into the next warp and be
+    /// permitted by the law.
+    pub(super) fn peek_reachable(&self, target: WarpId) -> Result<(), Error> {
+        let root = self.frontier.state().root().warp_id;
+        let law = self.law.as_ref().ok_or(Error::FootprintLawViolation)?;
+        let mut current = target;
+        let mut seen = BTreeSet::new();
+        while current != root && !self.validated_warps.contains(&current) {
+            if !seen.insert(current) {
+                return Err(Error::UnreachableWarp);
+            }
+            let parent = self
+                .frontier
+                .state()
+                .warp_state()
+                .instance(&current)
+                .and_then(|instance| instance.parent)
+                .ok_or(Error::UnreachableWarp)?;
+            let AttachmentOwner::Node(owner) = parent.owner else {
+                return Err(Error::FootprintLawViolation);
+            };
+            if parent.plane != AttachmentPlane::Alpha {
+                return Err(Error::FootprintLawViolation);
+            }
+            let store = self.frontier.state().store(&owner.warp_id);
+            let ty = store
+                .and_then(|store| store.node(&owner.local_id))
+                .ok_or(Error::UnreachableWarp)?
+                .ty;
+            if !law.portals.contains(&ty) {
+                return Err(Error::FootprintLawViolation);
+            }
+            if store.and_then(|store| store.node_attachment(&owner.local_id))
+                != Some(&AttachmentValue::Descend(current))
+            {
+                return Err(Error::UnreachableWarp);
+            }
+            current = owner.warp_id;
+        }
+        Ok(())
+    }
+
     fn portal(&mut self, owner: NodeKey, child: WarpId, meter: &mut Meter) -> Result<(), Error> {
         if !self.charge(1, 64, OBSERVATION_STORAGE_BYTES, Some(&mut *meter)) {
             return Err(Error::BudgetExceeded);

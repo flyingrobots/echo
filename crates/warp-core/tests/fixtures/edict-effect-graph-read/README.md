@@ -33,7 +33,7 @@ a substituted `echo.dpo@2` profile.
 
 | File | Domain-framed digest |
 | --- | --- |
-| `link-executable-operation-package.hex` | `echo:operation-package:v1` `cb362ed3001604563d6487e165d8fbc31e78c9bb87d633c6f8838bcf2fc6f6b3` |
+| `link-executable-operation-package.hex` | `echo:operation-package:v1` `a99b94b381afe32a8efc869346413f4c2949c318893659759d83885f359ae786` |
 
 `crates/warp-core/tests/executable_operation_pipeline/public_graph_read_effect.rs`
 fixes that pin independently of the bytes, admits the package under the

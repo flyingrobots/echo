@@ -285,6 +285,13 @@ fn program_envelope(value: &Value) -> Result<(), EvaluationError> {
     if field(value, "graph_reads").is_ok() {
         fields.push("graph_reads");
     }
+    // The typing certificate (ruling C020) is bytes beside
+    // `compiled_program`. Until flyingrobots/echo#1241 checks it, admission
+    // ignores its content (C020 T7).
+    if let Ok(certificate) = field(value, "typing_certificate") {
+        bytes(certificate)?;
+        fields.push("typing_certificate");
+    }
     // The Ambyte effect profile and its key declaration (ruling C022 rule 3).
     // Their pairing and contents are checked by `EffectProfileV1::decode`.
     for optional in ["effect_profile", "key_declaration"] {

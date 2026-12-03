@@ -177,10 +177,13 @@ fn effect_kind(intrinsic: &str) -> Option<&'static str> {
 ///
 /// # Errors
 /// Names the check that refused and the artifact path it was reading.
+/// Returns the program's typing certificate (`echo.typing-certificate/v1`,
+/// ruling C020) as canonical CBOR, recorded by the shared judgment
+/// Echo checks it with.
 pub(crate) fn judge(
     compiled_program: &[u8],
     graph: Option<GraphReads<'_>>,
-) -> Result<(), ProgramRefusal> {
+) -> Result<Vec<u8>, ProgramRefusal> {
     let mut trail = Trail::new();
     judge_on(compiled_program, graph, &mut trail).map_err(|()| trail.refusal())
 }
@@ -189,7 +192,7 @@ fn judge_on(
     compiled_program: &[u8],
     graph: Option<GraphReads<'_>>,
     trail: &mut Trail,
-) -> Check<()> {
+) -> Check<Vec<u8>> {
     trail.at(R::BundleEnvelope, &[]);
     let bundle = decode(compiled_program).map_err(|_| ())?;
     exact(
@@ -260,7 +263,47 @@ fn judge_on(
         graph,
         identity,
         trail,
+    )?;
+    trail.at(R::TypingCertificate, &["core", "intents", intent_name]);
+    certificate(&module, intent_name, lowered, &exports, &pairs, &sites)
+}
+
+/// Records the typing certificate with the shared judgment
+/// (`echo_edict_pure::instruction_relation`), the one Echo checks it with
+/// (C020 T5). Each effect step's signature is its site's input type.
+fn certificate(
+    module: &Value,
+    intent_name: &str,
+    lowered: &Value,
+    exports: &Value,
+    pairs: &[(&Value, &Value)],
+    sites: &BTreeMap<usize, EffectSite>,
+) -> Check<Vec<u8>> {
+    let mut signatures = Vec::new();
+    for (index, site) in sites {
+        let (_, step) = pairs.get(*index).ok_or(())?;
+        signatures.push((
+            string(get(step, "id")?)?,
+            Value::Map(vec![(
+                Value::Text("inputType".to_owned()),
+                Value::Text(site.input.clone()),
+            )]),
+        ));
+    }
+    let signatures = signatures
+        .iter()
+        .map(|(id, signature)| (*id, signature))
+        .collect::<BTreeMap<_, _>>();
+    let certificate = echo_edict_pure::instruction_relation::certify(
+        module,
+        intent_name,
+        lowered,
+        exports,
+        &signatures,
+        super::source_functions::WORK,
     )
+    .map_err(|_| ())?;
+    encode(&certificate).map_err(|_| ())
 }
 
 /// The three embedded artifacts and the Core pin the Target IR carries.

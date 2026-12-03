@@ -24,7 +24,7 @@ mod corpus;
 const PACKAGE: &str =
     include_str!("../fixtures/edict-helper-identity/helper-executable-operation-package.hex");
 /// `echo:operation-package:v1` identity of the retained package bytes.
-const PACKAGE_PIN: &str = "b346c00eab5c1fe244531fdb26717546c4726f526db3436323e86de6078ebdc6";
+const PACKAGE_PIN: &str = "7b46ed1592297f7303b328b3b7c1b1210291c7cf4fb03caefe937edbd2ef9cb5";
 const OPERATION: &str = "consumer.identity.program@1.ids";
 const AUTHORITY: &[u8] = b"consumer.identity.authority/v1";
 const STORED_TYPE: TypeId = TypeId([0x5b; 32]);

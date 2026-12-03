@@ -422,3 +422,6 @@ fn the_mutations_are_refused_under_the_echo_dpo_1_profile() {
         verifier_refusal(verification).contains("catalog is not the one the target profile pins")
     );
 }
+
+#[path = "public_mutation_effect/effect_profile.rs"]
+mod effect_profile;

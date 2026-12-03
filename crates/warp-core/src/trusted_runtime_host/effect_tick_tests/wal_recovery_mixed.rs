@@ -458,7 +458,7 @@ fn a_stale_effect_in_an_abort_keeps_its_exact_charge() {
     // peer, with the output its evaluation would give at the newer parent,
     // is refused. The writer compares the basis before evaluating.
     let output = oracle_output(&host, head, &installed);
-    let mut forged = recovery.clone();
+    let mut forged = recovery;
     let mut rewritten = 0;
     for attempt in &mut forged.action_attempts {
         for member in &mut attempt.record.members {

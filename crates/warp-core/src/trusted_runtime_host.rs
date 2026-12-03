@@ -8028,6 +8028,12 @@ fn validate_pending_member_v1(
                     "a pending effect is not bound to its invocation",
                 ));
             }
+            // The writer compares the basis before it evaluates: an effect
+            // whose basis is not the parent's is refused stale, terminal,
+            // and never evaluated, so it is never a pending peer (#1279).
+            if invocation.evaluation_basis != member.deciding_basis {
+                return Err(RecordError("a pending effect's basis is not its parent's"));
+            }
             let rederived = rederive_effect_at_v1(member, head, *recorded_admission, None)
                 .ok_or(RecordError("a pending effect cannot be re-derived"))?;
             // A refusal kept under an abort (a violation) is terminal there,

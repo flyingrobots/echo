@@ -41,6 +41,13 @@
   This changes the record format; no WAL holding effect records existed
   before. Tests cover a torn tail inside the deciding Tick and on-disk byte
   forgeries of an effect record.
+  Recovery also reopens the mixed units the writer produces (#1279 review): a
+  fixed Action blocked by an effect, an effect unit aborted by a fixed
+  violator, a key-deferred effect (tag 0, cause 4) in an abort, and an effect
+  refused in a unit that made no commit and did not abort, whose arm and
+  charge are re-derived. It refuses a stale effect whose recorded charge is
+  not zero units at the invocation's tariff, and a violated effect rewritten
+  as a pending tag 130 peer.
   Recovery needs the package each recorded effect names, as installed by the
   log. It copies the parent state once per recovered effect (follow-up
   flyingrobots/echo#1280).

@@ -6502,7 +6502,11 @@ fn validate_recovered_echo_operation_parent_states(
                 detail: "Action Tick patch omits or alters a reconstructed applied member",
             });
         }
-        for (index, (_, submission_id)) in members.iter().enumerate() {
+        // A Tick holding an effect has had every blocker checked already:
+        // the replayed settlement above reserves effect keys too, and its
+        // outcomes, blockers included, equal the recorded ones (#1279).
+        // This recomputation knows only fixed footprints.
+        for (index, (_, submission_id)) in members.iter().enumerate().filter(|_| !holds_effect) {
             let Some(EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict)) =
                 outcomes.get(submission_id)
             else {
@@ -7512,20 +7516,10 @@ fn validate_recovered_action_attempts(
                 return Err(refuse("an attempt member was accepted for another head"));
             }
         }
-        // N6-b: only a unit that holds a bounded read aborts, or one whose
-        // effect member is a violator (ruling C021 rule 7), so an abort
-        // record names a bounded-read member or a violated effect.
-        let names_violated_effect = record.members.iter().any(|member| {
-            matches!(
-                &member.arm,
-                crate::echo_operation::AttemptArmV1::Terminal {
-                    arm: crate::echo_operation::TerminalArmV1::Effect(result),
-                    ..
-                } if matches!(result.arm(), crate::EchoOperationEffectArmV1::Violated(_))
-            )
-        });
+        // N6-b: only a unit that holds a bounded read aborts, or one that
+        // holds an effect (ruling C021 rule 7), whatever member is the
+        // violator: a fixed violator aborts an effect-bearing unit too.
         if record.aborts()
-            && !names_violated_effect
             && !record.members.iter().any(|member| {
                 submissions
                     .get(&member.submission_id)
@@ -7534,12 +7528,15 @@ fn validate_recovered_action_attempts(
                     })
                     .and_then(|bytes| inspect_action_invocation_v1(bytes).ok())
                     .is_some_and(|invocation| {
-                        invocation.kind
-                            == crate::echo_operation::EchoOperationInvocationKind::BoundedRead
+                        matches!(
+                            invocation.kind,
+                            crate::echo_operation::EchoOperationInvocationKind::BoundedRead
+                                | crate::echo_operation::EchoOperationInvocationKind::EdictEffect
+                        )
                     })
             })
         {
-            return Err(refuse("an abort unit holds no bounded read"));
+            return Err(refuse("an abort unit holds no bounded read or effect"));
         }
         // N1 rules 4 and 7: the parent is what the frontier resolver gives
         // at the record's position, genesis included.
@@ -7577,6 +7574,16 @@ fn validate_recovered_action_attempts(
                 "an attempt's parent is not the frontier at its position",
             ));
         }
+        let unit_holds_effect = record.members.iter().any(|member| {
+            submissions
+                .get(&member.submission_id)
+                .and_then(|retained| echo_operation_action_invocation_bytes_v1(&retained.envelope))
+                .and_then(|bytes| inspect_action_invocation_v1(bytes).ok())
+                .is_some_and(|invocation| {
+                    invocation.kind
+                        == crate::echo_operation::EchoOperationInvocationKind::EdictEffect
+                })
+        });
         for (index, member) in record.members.iter().enumerate() {
             let retained = submissions
                 .get(&member.submission_id)
@@ -7659,10 +7666,20 @@ fn validate_recovered_action_attempts(
             } = &member.arm
             else {
                 // Tag 0 causes 1 to 3 (a void attempt, an aperture stop) are
-                // emitted for a bounded read only, and cause 4 for no member
-                // on this route (V20).
-                if let crate::echo_operation::AttemptArmV1::NoArm(_) = &member.arm {
-                    if !is_bounded_read {
+                // emitted for a bounded read only. Cause 4, a key deferral
+                // (V20), is emitted for an effect deferred behind another
+                // member's keys, and for a fixed member blocked only by an
+                // effect in a unit that makes no commit and does not abort
+                // (settlement's N6-b branch, #1279).
+                if let crate::echo_operation::AttemptArmV1::NoArm(cause) = &member.arm {
+                    let is_effect = invocation.kind
+                        == crate::echo_operation::EchoOperationInvocationKind::EdictEffect;
+                    let key_deferral =
+                        *cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
+                    let legal = is_bounded_read
+                        || (key_deferral && is_effect)
+                        || (key_deferral && !record.aborts() && unit_holds_effect);
+                    if !legal {
                         return Err(refuse("a fixed member records a tag 0 cause"));
                     }
                 }
@@ -7708,17 +7725,19 @@ fn validate_recovered_action_attempts(
                 crate::EchoOperationActionCoordinateV1::Attempt(record.coordinate(index));
             let outcome = match terminal {
                 // flyingrobots/echo#1227: an effect is terminal in an attempt
-                // record only under an abort, as the violator or a host
-                // refusal (C021 rule 7). The violation and its charge are
-                // re-derived at the parent by the writer's function; a
-                // stale refusal names the member's basis, which is not the
-                // parent's. A recorded `PackageChanged` contradicts the
-                // log, which shows the package installed (Baker Street F-1).
+                // record under an abort, as the violator or a host refusal
+                // kept there (C021 rule 7), or in a unit that makes no
+                // commit and does not abort, as settlement decided it
+                // (#1279). Either way it is re-derived at the parent by the
+                // writer's function, charge included; a stale refusal names
+                // the member's basis, which is not the parent's. A recorded
+                // `PackageChanged` contradicts the log, which shows the
+                // package installed (Baker Street F-1).
                 crate::echo_operation::TerminalArmV1::Effect(recorded) => {
                     if invocation.kind
                         != crate::echo_operation::EchoOperationInvocationKind::EdictEffect
                         || recorded.invocation_id() != invocation.invocation_id.as_hash()
-                        || !recorded.arm().is_kept_under_abort()
+                        || (record.aborts() && !recorded.arm().is_kept_under_abort())
                     {
                         return Err(refuse("an effect arm is not bound to its invocation"));
                     }
@@ -7737,42 +7756,68 @@ fn validate_recovered_action_attempts(
                     {
                         return Err(refuse("an effect's admission evidence is not its member's"));
                     }
-                    match recorded.arm() {
-                        crate::EchoOperationEffectArmV1::Violated(_) => {
-                            let rederived =
-                                rederive_effect_at_v1(&read_member, head, recorded.admission)
-                                    .ok_or_else(|| {
-                                        refuse("an effect cannot be re-derived at its parent")
-                                    })?;
-                            if !matches!(
-                                &rederived.result,
-                                crate::echo_operation::EffectTickResultV1::Refused { arm, units, .. }
-                                    if arm == recorded.arm() && *units == recorded.charge().units()
-                            ) || rederived.tariff != recorded.charge().tariff()
-                            {
-                                return Err(refuse(
-                                    "an effect violation differs from its re-derivation",
-                                ));
-                            }
-                        }
+                    let stale = match recorded.arm() {
                         crate::EchoOperationEffectArmV1::RefusedStale {
                             evaluation_basis_id,
-                        } if *evaluation_basis_id != member.evaluation_basis_id
-                            || invocation.evaluation_basis == deciding_basis =>
-                        {
-                            return Err(refuse("a stale effect's basis is the parent's"));
+                        } => {
+                            if *evaluation_basis_id != member.evaluation_basis_id
+                                || invocation.evaluation_basis == deciding_basis
+                            {
+                                return Err(refuse("a stale effect's basis is the parent's"));
+                            }
+                            Some(crate::echo_operation::EffectTickResultV1::stale(
+                                *evaluation_basis_id,
+                            ))
                         }
-                        crate::EchoOperationEffectArmV1::RefusedStale { .. } => {}
                         crate::EchoOperationEffectArmV1::PackageChanged
-                        | crate::EchoOperationEffectArmV1::Committed { .. }
-                        | crate::EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
-                        | crate::EchoOperationEffectArmV1::EvaluationRefused(_)
-                        | crate::EchoOperationEffectArmV1::DerivationRefused(_)
-                        | crate::EchoOperationEffectArmV1::BudgetExceeded { .. } => {
+                        | crate::EchoOperationEffectArmV1::Committed { .. } => {
                             return Err(refuse(
-                                "an abort record keeps no such effect arm, or one that contradicts the installation log",
+                                "an attempt record keeps no such effect arm, or one that contradicts the installation log",
                             ));
                         }
+                        crate::EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
+                        | crate::EchoOperationEffectArmV1::EvaluationRefused(_)
+                        | crate::EchoOperationEffectArmV1::DerivationRefused(_)
+                        | crate::EchoOperationEffectArmV1::BudgetExceeded { .. }
+                        | crate::EchoOperationEffectArmV1::Violated(_) => None,
+                    };
+                    let rederived =
+                        rederive_effect_at_v1(&read_member, head, recorded.admission, stale)
+                            .ok_or_else(|| {
+                                refuse("an effect cannot be re-derived at its parent")
+                            })?;
+                    // Under an abort the kept arm is the derivation's own
+                    // refusal; otherwise settlement decided it, and an
+                    // effect's terminal refusal depends on its own keys,
+                    // footprint and patch alone (C021 rules 4 and 6).
+                    let expected = if record.aborts() {
+                        match &rederived.result {
+                            crate::echo_operation::EffectTickResultV1::Refused {
+                                arm,
+                                units,
+                                ..
+                            } => Some((arm.clone(), *units, rederived.tariff.clone())),
+                            _ => None,
+                        }
+                    } else {
+                        crate::echo_operation::settlement::settle_effect_alone_v1(rederived).map(
+                            |settled| {
+                                (
+                                    settled.arm().clone(),
+                                    settled.charge().units(),
+                                    settled.charge().tariff().to_owned(),
+                                )
+                            },
+                        )
+                    };
+                    if expected.as_ref().is_none_or(|(arm, units, tariff)| {
+                        arm != recorded.arm()
+                            || *units != recorded.charge().units()
+                            || *tariff != recorded.charge().tariff()
+                    }) {
+                        return Err(refuse(
+                            "an effect's arm or charge differs from its re-derivation",
+                        ));
                     }
                     let mut result = (**recorded).clone();
                     result.coordinate = Some(coordinate);
@@ -7921,6 +7966,7 @@ fn rederive_effect_at_v1(
     member: &crate::echo_operation::violation_record::RecordedReadMember<'_>,
     head: crate::WriterHeadKey,
     admission: crate::echo_operation::EchoOperationEffectAdmissionV1,
+    refused: Option<crate::echo_operation::EffectTickResultV1>,
 ) -> Option<crate::echo_operation::EchoOperationEffectPreparationV1> {
     let mut frontier = crate::WorldlineFrontier::new(head.worldline_id, member.state.clone());
     frontier.frontier_tick = member.deciding_basis.worldline_tick();
@@ -7932,7 +7978,7 @@ fn rederive_effect_at_v1(
         member.policy_id,
         admission,
         member.grants,
-        None,
+        refused,
     )
 }
 
@@ -7982,15 +8028,19 @@ fn validate_pending_member_v1(
                     "a pending effect is not bound to its invocation",
                 ));
             }
-            let rederived = rederive_effect_at_v1(member, head, *recorded_admission)
+            let rederived = rederive_effect_at_v1(member, head, *recorded_admission, None)
                 .ok_or(RecordError("a pending effect cannot be re-derived"))?;
+            // A refusal kept under an abort (a violation) is terminal there,
+            // never a pending peer (`abort::effect_under_abort`, #1279).
             match &rederived.result {
                 crate::echo_operation::EffectTickResultV1::Derived {
                     output: rederived, ..
-                }
-                | crate::echo_operation::EffectTickResultV1::Refused {
-                    output: rederived, ..
                 } if rederived == output => Ok(()),
+                crate::echo_operation::EffectTickResultV1::Refused {
+                    output: rederived,
+                    arm,
+                    ..
+                } if rederived == output && !arm.is_kept_under_abort() => Ok(()),
                 _ => Err(RecordError(
                     "a pending effect's output differs from its re-derivation",
                 )),

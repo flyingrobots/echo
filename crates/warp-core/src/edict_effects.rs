@@ -66,6 +66,16 @@ use crate::{
 ///
 /// This is a deterministic logical storage ceiling, not an OS memory limit.
 pub const EFFECT_READ_STORAGE_CEILING_V1: u64 = 16 * 1024 * 1024;
+
+/// The frame and read-session allocation ceiling. Equal to
+/// [`EFFECT_READ_STORAGE_CEILING_V1`] except in the echo#1124 measurement
+/// harness (`measurement_ceilings`), which lifts it so a package over today's
+/// ceilings can run to completion and be measured.
+#[cfg(not(feature = "measurement_ceilings"))]
+pub(crate) const EFFECT_FRAME_STORAGE_CEILING: u64 = EFFECT_READ_STORAGE_CEILING_V1;
+/// Measurement harness only (echo#1124).
+#[cfg(feature = "measurement_ceilings")]
+pub(crate) const EFFECT_FRAME_STORAGE_CEILING: u64 = 1 << 40;
 /// Maximum emitted effects per whole authored operation, whether or not they write.
 pub const EFFECT_COUNT_CEILING_V1: usize = 1024;
 const OBSERVATION_STORAGE_BYTES: u64 = 128;
@@ -143,7 +153,7 @@ impl<'a> EffectRangeReadSession<'a> {
             allowed_types,
             max_range_edges,
             budget,
-            EFFECT_READ_STORAGE_CEILING_V1,
+            EFFECT_FRAME_STORAGE_CEILING,
         )
     }
 
@@ -159,7 +169,7 @@ impl<'a> EffectRangeReadSession<'a> {
         budget: EchoOperationBudgetV1,
         max_allocated_bytes: u64,
     ) -> Result<Self, EffectReadSetupError> {
-        if max_allocated_bytes > EFFECT_READ_STORAGE_CEILING_V1 {
+        if max_allocated_bytes > EFFECT_FRAME_STORAGE_CEILING {
             return Err(EffectReadSetupError::AllocationLimitTooLarge);
         }
         Ok(Self::prepare(

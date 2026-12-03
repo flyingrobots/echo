@@ -142,7 +142,12 @@ impl EffectProgram {
         &self,
         mut limits: crate::edict_pure::EvaluationLimits,
     ) -> Result<super::execution::Program, EvaluationError> {
-        limits.max_allocated_bytes = limits.max_allocated_bytes.min(self.max_allocated_bytes);
+        // The echo#1124 measurement harness runs a package past the
+        // allocation it declares (at most 16 MiB) to measure its whole charge.
+        #[cfg(not(feature = "measurement_ceilings"))]
+        {
+            limits.max_allocated_bytes = limits.max_allocated_bytes.min(self.max_allocated_bytes);
+        }
         limits.max_output_bytes = limits.max_output_bytes.min(self.max_result_bytes);
         self.compiled_contract
             .execution(limits, self.graph_reads.as_ref())

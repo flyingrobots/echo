@@ -15,6 +15,8 @@ mod byte_step_meter_tests;
 
 #[cfg(test)]
 mod checked_integer_tests;
+/// Measurement-harness cost attribution (echo#1124); empty without `cost_profile`.
+pub mod cost_profile;
 mod decode;
 pub(crate) mod evaluate;
 pub(crate) mod failure_sets;

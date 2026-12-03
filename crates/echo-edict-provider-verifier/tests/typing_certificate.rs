@@ -57,7 +57,9 @@ fn embedded(value: &V, key: &str) -> Vec<u8> {
 fn with_certificate(package: &[u8], certificate: Option<&[u8]>) -> Vec<u8> {
     let mut package = decode(package).expect("package");
     let mut program = decode(&embedded(&package, "program")).expect("program");
-    let V::Map(fields) = &mut program else { panic!("map") };
+    let V::Map(fields) = &mut program else {
+        panic!("map")
+    };
     fields.retain(|(k, _)| k != &V::Text("typing_certificate".into()));
     if let Some(certificate) = certificate {
         fields.push((
@@ -66,7 +68,9 @@ fn with_certificate(package: &[u8], certificate: Option<&[u8]>) -> Vec<u8> {
         ));
     }
     let program = encode(&program).expect("program");
-    let V::Map(fields) = &mut package else { panic!("map") };
+    let V::Map(fields) = &mut package else {
+        panic!("map")
+    };
     for (k, v) in fields.iter_mut() {
         if k == &V::Text("program".into()) {
             *v = V::Bytes(program.clone());
@@ -78,7 +82,8 @@ fn with_certificate(package: &[u8], certificate: Option<&[u8]>) -> Vec<u8> {
 /// The package and the lowerer's certificate for its program.
 fn certified(hex: &str) -> (Vec<u8>, Vec<u8>) {
     let package = hex::decode(hex.trim()).expect("hex");
-    let program = decode(&embedded(&decode(&package).expect("package"), "program")).expect("program");
+    let program =
+        decode(&embedded(&decode(&package).expect("package"), "program")).expect("program");
     let certificate =
         typing_certificate(&embedded(&program, "compiled_program")).expect("lowerer certificate");
     (package, certificate)
@@ -100,7 +105,9 @@ fn tamper(value: &mut V, change: &mut dyn FnMut(&V) -> Option<V>) -> bool {
 
 fn tampered(certificate: &[u8], key: &str, change: &mut dyn FnMut(&V) -> Option<V>) -> Vec<u8> {
     let mut value = decode(certificate).expect("certificate");
-    let V::Map(fields) = &mut value else { panic!("map") };
+    let V::Map(fields) = &mut value else {
+        panic!("map")
+    };
     let (_, entry) = fields
         .iter_mut()
         .find(|(k, _)| k == &V::Text(key.into()))
@@ -191,10 +198,14 @@ fn a_certificate_that_is_not_bytes_is_an_invalid_envelope() {
     let (package, _) = certified(ACCEPTED[0].1);
     let mut package = decode(&package).expect("package");
     let mut program = decode(&embedded(&package, "program")).expect("program");
-    let V::Map(fields) = &mut program else { panic!("map") };
+    let V::Map(fields) = &mut program else {
+        panic!("map")
+    };
     fields.push((V::Text("typing_certificate".into()), V::Text("x".into())));
     let program = encode(&program).expect("program");
-    let V::Map(fields) = &mut package else { panic!("map") };
+    let V::Map(fields) = &mut package else {
+        panic!("map")
+    };
     for (k, v) in fields.iter_mut() {
         if k == &V::Text("program".into()) {
             *v = V::Bytes(program.clone());

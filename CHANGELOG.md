@@ -7,6 +7,18 @@
 
 ### Added
 
+- The provider verifier checks the typing certificate (ruling C020,
+  flyingrobots/echo#1242). When an authored effect package's program carries
+  `typing_certificate`, `verify_effect_package` checks it with the shared
+  judgment the lowerer records it with
+  (`echo_edict_pure::instruction_relation::check_certificate`), under the
+  same step signatures and work limit, and refuses a wrong certificate with
+  `effect-program.typing-certificate`. A certificate that is not bytes is an
+  `InvalidEnvelope`. A package without one keeps its verdict (C020 T7). The
+  verifier component's expected package carries the submitted certificate
+  only after that check accepts it. The verifier's bytes change, so the
+  verifier component must be promoted again.
+
 - The provider lowerer emits a typing certificate, `typing_certificate`,
   beside `compiled_program` in the authored-effect program envelope (ruling
   C020, flyingrobots/echo#1240). The shared judgment in `echo-edict-pure`

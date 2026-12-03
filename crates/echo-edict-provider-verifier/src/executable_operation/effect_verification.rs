@@ -159,6 +159,8 @@ pub(super) fn verify(
         return Err(unsupported("Target IR lowers a different intent"));
     }
     let has_steps = !required_array(lowered, "steps", SUBJECT)?.is_empty();
+    let actual = &closure.package.artifact.artifact.bytes;
+    let certificate = carried_certificate(actual);
     let expected = expected_package(
         request,
         closure,
@@ -167,8 +169,8 @@ pub(super) fn verify(
         text_field(intent, "output").ok_or_else(|| unsupported("intent has no output type"))?,
         has_steps,
         &configuration,
+        certificate.as_deref(),
     )?;
-    let actual = &closure.package.artifact.artifact.bytes;
     let judged = crate::effect_package::verify_effect_package(actual);
     let refusal = if judged.is_err() {
         Some((REFUSED, "the effect-program judgment refuses the package"))
@@ -459,7 +461,36 @@ fn integer(value: u64) -> Value {
     Value::Integer(i128::from(value))
 }
 
-/// The exact package the request determines.
+/// The typing certificate (ruling C020) the submitted package's program
+/// carries, if it decodes to one. [`verify_effect_package`] checks it with the
+/// shared judgment that records it, so the expected package carries the same
+/// bytes only when that check accepts; a package without one keeps today's
+/// verdict (C020 T7).
+///
+/// [`verify_effect_package`]: crate::effect_package::verify_effect_package
+fn carried_certificate(package: &[u8]) -> Option<Vec<u8>> {
+    let field = |value: &Value, key: &str| match value {
+        Value::Map(fields) => fields
+            .iter()
+            .find(|(k, _)| matches!(k, Value::Text(text) if text == key))
+            .map(|(_, v)| v.clone()),
+        _ => None,
+    };
+    let Some(Value::Bytes(program)) = field(&decode_canonical_cbor_v1(package).ok()?, "program")
+    else {
+        return None;
+    };
+    match field(
+        &decode_canonical_cbor_v1(&program).ok()?,
+        "typing_certificate",
+    )? {
+        Value::Bytes(certificate) => Some(certificate),
+        _ => None,
+    }
+}
+
+/// The exact package the request determines, carrying `certificate` beside
+/// the compiled program when the submitted package carries one.
 #[allow(
     clippy::too_many_lines,
     reason = "The expected wire projection is kept in one place, field for field."
@@ -472,6 +503,7 @@ fn expected_package(
     output: &str,
     has_steps: bool,
     configuration: &Configuration<'_>,
+    certificate: Option<&[u8]>,
 ) -> Result<Vec<u8>, ProviderRefusalV1> {
     let encode = |value: &Value| {
         encode_canonical_cbor_v1(value)
@@ -535,6 +567,16 @@ fn expected_package(
     let program = match (program, configuration.graph_reads) {
         (Value::Map(mut fields), Some(declared)) => {
             fields.push((canonical_text("graph_reads"), declared.clone()));
+            Value::Map(fields)
+        }
+        (program, _) => program,
+    };
+    let program = match (program, certificate) {
+        (Value::Map(mut fields), Some(certificate)) => {
+            fields.push((
+                canonical_text("typing_certificate"),
+                Value::Bytes(certificate.to_vec()),
+            ));
             Value::Map(fields)
         }
         (program, _) => program,

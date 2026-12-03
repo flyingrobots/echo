@@ -58,7 +58,7 @@ The section [Reconciliation with the phase-1 bridge design](one-admission-path.m
 - **R7:** of flyingrobots/echo#1027's Decisions 0 to 7, Decisions 0 and 7 agree and Decisions 1 to 6 conflict, each with its disposition after these rulings.
 - **R8:** every `FootprintMismatch` exit of the deriver is an invariant violation under O10. Isolation needs evidence.
 
-Not ruled, waiting for the owner: whether the Ambyte effect profile is the admission contract for every `EdictEffect` input that flyingrobots/echo#1027 admits (R2 and R3 apply to every effect program only if it is); approval of flyingrobots/echo#1027 itself; and whether fixed operations retire.
+Ruled afterwards by [C017](#open-questions-of-ruling-c002) on 2026-12-02: the Ambyte effect profile governs every `EdictEffect` input (so R2 and R3 apply to every effect program); flyingrobots/echo#1027 is approved; fixed operations do not retire.
 
 ## Commit receipt identity
 
@@ -781,6 +781,29 @@ The design's "In the target IR" line and the record's U3 were already kept verba
     > It does not establish that the retained package fits: `R` is unproved, so admission refuses until `R` is derived from the source.
 
 - C012 record, "Rejected": "a structural guess and omission on refusal (unsound)" stays rejected: for a configuration without `graphReads`, C015 omits only on the domain check's refusal (the compiler's step 3), and a graph-read configuration omits the field at the compiler's step 1, by A1; and, for a configuration without `graphReads`, the lowerer, the verifier, the standalone decoder and installation each decide membership themselves, in the order of C015 rule 4; a graph-read configuration takes A1's path at step 2 instead.
+
+## Open questions of ruling C002
+
+Ruling C017 of 2026-12-02, made for flyingrobots/echo#1122. Claude made it under the owner's delegation, after independent counsel (codex) in two rounds. The owner may overrule it. It answers the three questions that [ruling C002](#reconciliation-with-the-phase-1-bridge-design) left open, and it changes no ruling the owner made. It was written at Echo `1aac89b8`, against the proposal at `3b594d28`.
+
+- **Q1: the Ambyte effect profile governs every `EdictEffect` input that flyingrobots/echo#1027 admits.** There is one effect contract. Both contracts admit the same nominal kind under the same exact-basis rule, and version-policy item 3 allows two contracts only as distinct current concepts, which differing metadata does not make (`one-admission-path.md:62`, `:939`). C002's R2 (key deferral) and R3 (oversized and non-fitting proposals) therefore apply to every effect program. The profile is selected by the installed package's trusted metadata, never by the invocation (`one-admission-path.md:1107`).
+- **Q2: the reconciled proposal is approved,** with C002's dispositions (Table 21) governing wherever its text differs, and with the proposal's "If approved, changes to accepted text" list approved in the one-current-version form. This ruling does not make those edits: the accepted text keeps its current wording (for example the allocation rule that still names `EFFECT_READ_STORAGE_CEILING_V1`) until the change that implements the matching decision under flyingrobots/echo#1026 edits it. Approval is not implementation, and it settles no item the proposal or the matrix leaves open (Table 21, rows U, S and V; the mixed-kind rule below).
+- **Q3: fixed operations do not retire.** `FixedOperation` stays a distinct current kind (Table 20). It is the existing executing write kind, and retiring it before an authored-effect path replaces it would remove the only write path that runs in a Tick. Native-rule retirement (O1) is separate and unaffected.
+
+**Consequences for flyingrobots/echo#1026.** Its decision blocker closes. Four conditions bind its implementation, and they are not new decisions:
+
+1. **Effect metadata.** Under Q1 an effect package needs the profile's verified bound and tariff, a scalar budget `B` on the invocation, and declared keys available before evaluation. No effect package has them today; the compiler-produced `link` package of `tests/public-effect-host-consumer` is one. The effect metadata contract is not specified here. It must be specified and implemented before an effect commits, and it must not reuse the `semanticBound` field on effect intents, which C015's P11 refuses; reusing it would amend P11.
+2. **Key selection first.** Effect execution waits for the key-selection contract (G4), as C002's R2 states. A key declaration must cover the range reads and the resulting dependencies without querying the graph.
+3. **Mixed kinds.** Before G5 lands, a rule must say how D3 reservations of effect programs meet the actual-footprint conflict of `FixedOperation` in one batch (`one-admission-path.md:1719`, `:1847`), with a fault witness that has a deferred peer and an evaluated peer.
+4. **Test plan.** The RED test of #1026 is no longer a compile failure: the host, WAL and recovery types export under `trusted_runtime` (`crates/warp-core/src/lib.rs`), and an authored-effect Action is refused as `ExecutionUnavailable`. The commit, receipt and fresh-host recovery witness uses the compiler-produced `link` package with its metadata, and separates a metadata refusal from the missing execution path. The acceptance plan's W4 and W8 follow R2 and R8 instead of terminal conflict and row L as an ordinary obstruction.
+
+**For the rope loop.** The `link` witness proves the integration route. The flat-text `ReplaceRange` witness is separate and is still needed for any claim about rope edits.
+
+**Rejected.** Q1 as a subset: two admission and settlement contracts for one concept, which C001's rule excludes, and R2 and R3 would apply to an undefined subset. Q2 as rejection: it rewrites a design whose conflicts C002 already dispositioned, and keeps #1026 blocked. Q3 as retirement now: it removes the only executing write kind and contradicts C002's R2 and C003's rules for fixed operations.
+
+**Reversible, and risk.** All three answers are documentation. Q1 is the costly one to reverse after packages carry the metadata. Its risk is that conservative declared keys defer work that does not conflict, and that no sound bound exists yet for `link`; neither is checked here.
+
+**Not checked.** No code was run; the answers rest on static reading. Whether G4 has its own tracked issue, and a sound tariff and bound for `link`, are unverified.
 
 ## What changed in the Ambyte oracle
 

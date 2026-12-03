@@ -13,6 +13,11 @@
   that bound before their storage is requested, nested evaluation counts
   together, and a request beyond it is a host fault. The semantic tariff, the
   package minima, field order and first-failure behaviour are unchanged.
+- Ruling C017 answers the three questions that C002 left open: the Ambyte
+  effect profile governs every `EdictEffect` input, the bridge proposal for
+  authored-effect execution is approved, and fixed operations do not retire.
+  Documentation only.
+
 - W9's two remaining limits are shown through the public API. A bounded-read
   violation reports its charge: `EchoOperationViolationV1::charge` is the
   completed charge for `ChargeExceedsBound` and 0 for every other violation

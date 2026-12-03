@@ -194,6 +194,15 @@ fn a_fixed_invocation_carrying_a_semantic_budget_is_refused() {
         ]),
     ));
     fields.sort_by_key(|(key, _)| encode(key).unwrap());
-    let bytes = encode(&CanonicalValueV1::Map(fields)).unwrap();
-    assert!(EchoOperationInvocation::from_canonical_bytes(&bytes).is_err());
+    let bytes = encode(&CanonicalValueV1::Map(fields.clone())).unwrap();
+    let error = EchoOperationInvocation::from_canonical_bytes(&bytes).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        EchoOperationArtifactErrorKindV1::InvalidStructure
+    );
+    // Control: the same map without the stray field decodes, so the refusal
+    // is the field, not the ordering of the rebuilt map.
+    fields.retain(|(key, _)| key != &t("semantic_budget"));
+    let control = encode(&CanonicalValueV1::Map(fields)).unwrap();
+    assert!(EchoOperationInvocation::from_canonical_bytes(&control).is_ok());
 }

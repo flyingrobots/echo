@@ -178,6 +178,12 @@ fn digest(domain: &str, value: &Value) -> Hash {
 /// `key_declaration`, and every identity that binds the changed Target IR is
 /// recomputed. Returns the bytes and the package identity.
 fn profiled_package() -> (Vec<u8>, Hash) {
+    profiled_package_carried_in("target_ir_artifact")
+}
+
+/// [`profiled_package`] with the carriage on the intent of the embedded
+/// artifact `carrier` (`core_artifact` or `target_ir_artifact`).
+fn profiled_package_carried_in(carrier: &str) -> (Vec<u8>, Hash) {
     let bytes = hex::decode(PACKAGE.trim()).expect("retained hex");
     let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
     let declaration = key_declaration();
@@ -191,11 +197,8 @@ fn profiled_package() -> (Vec<u8>, Hash) {
             let Value::Text(intent) = field(bundle, "intent").clone() else {
                 panic!("the intent is text");
             };
-            edit_embedded(bundle, "core_artifact", |module| {
-                core_identity = digest("edict.core.module/v1", module);
-            });
-            edit_embedded(bundle, "target_ir_artifact", |target| {
-                let carried = field(field(target, "intents"), &intent);
+            let carry = |artifact: &mut Value| {
+                let carried = field(field(artifact, "intents"), &intent);
                 insert(
                     carried,
                     "effectBound",
@@ -206,6 +209,21 @@ fn profiled_package() -> (Vec<u8>, Hash) {
                     ]),
                 );
                 insert(carried, "effectKeys", Value::Bytes(declaration.clone()));
+            };
+            edit_embedded(bundle, "core_artifact", |module| {
+                if carrier == "core_artifact" {
+                    carry(module);
+                }
+                core_identity = digest("edict.core.module/v1", module);
+            });
+            edit_embedded(bundle, "target_ir_artifact", |target| {
+                if carrier == "target_ir_artifact" {
+                    carry(target);
+                }
+                *field(
+                    field(field(target, "semanticClosure"), "sourceCore"),
+                    "digest",
+                ) = Value::Array(vec![t("sha256"), id(core_identity)]);
                 target_identity = digest("edict.target-ir.artifact/v1", target);
             });
         });
@@ -784,4 +802,16 @@ fn a_host_allocation_failure_leaves_the_effect_undecided() {
         .expect("basis");
     assert_eq!(after, before, "nothing commits");
     assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
+}
+
+/// flyingrobots/echo#1277: the compiler writes the C022 carriage on the
+/// Target IR intent. The same package with the carriage on the Core intent,
+/// every identity recomputed, is refused at preparation.
+#[test]
+fn a_carriage_on_the_core_intent_is_refused_at_preparation() {
+    let (bytes, identity) = profiled_package();
+    crate::ExecutableOperationPackage::prepare(&bytes, identity)
+        .expect("control: the Target IR carriage prepares");
+    let (bytes, identity) = profiled_package_carried_in("core_artifact");
+    assert!(crate::ExecutableOperationPackage::prepare(&bytes, identity).is_err());
 }

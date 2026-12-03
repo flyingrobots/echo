@@ -28,4 +28,4 @@ under a substituted `echo.dpo@2` profile.
 
 | File | Domain-framed digest |
 | --- | --- |
-| `helper-executable-operation-package.hex` | `echo:operation-package:v1` `b346c00eab5c1fe244531fdb26717546c4726f526db3436323e86de6078ebdc6` |
+| `helper-executable-operation-package.hex` | `echo:operation-package:v1` `7b46ed1592297f7303b328b3b7c1b1210291c7cf4fb03caefe937edbd2ef9cb5` |

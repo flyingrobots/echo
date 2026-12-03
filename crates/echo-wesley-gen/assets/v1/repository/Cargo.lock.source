@@ -649,6 +649,7 @@ dependencies = [
  "blake3",
  "echo-edict-canonical",
  "echo-edict-provider-lowerer",
+ "echo-edict-pure",
  "echo-edict-semantic-bound",
  "hex",
  "sha2",

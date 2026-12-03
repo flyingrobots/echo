@@ -109,8 +109,11 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # catalog-v3-only-v1 (CDDL 25bda7b4..., manifest 8a4ce5c8...), carries #401's
   # semanticBound emission (Echo rulings C010 and C015 rule 9; owner amendment
   # A2), #421's derived verifier input cap, and the byte-cost rules of #424 and
-  # #432, which this provider's lowerer and verifier charge.
-  readonly AMBLICIT_REVISION=9f6781a6e99b3dc7b12cb81fe717f82015a7221e
+  # #432, which this provider's lowerer and verifier charge. Moved to the merge
+  # of flyingrobots/amblicit#444, which adds #440, #441 and #442's 4 MiB
+  # application-artifact read limit: the certificate-carrying lowerer
+  # (1,181,031 bytes) and verifier (1,235,028 bytes) exceed the former 1 MiB.
+  readonly AMBLICIT_REVISION=bdf320bb5fa1aea75157877a31c0a5c43fcf3735
   # The predecessor provider: Echo's provider one generation behind this one,
   # main's at the merge of flyingrobots/echo#1248, before #1265 promoted the
   # current components.

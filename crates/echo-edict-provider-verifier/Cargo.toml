@@ -18,6 +18,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 blake3 = "1.0"
 echo-edict-canonical = { workspace = true }
+# The shared judgment that records and checks the typing certificate (C020 T5).
+echo-edict-pure = { workspace = true }
 echo-edict-semantic-bound = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

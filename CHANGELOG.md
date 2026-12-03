@@ -7,6 +7,11 @@
 
 ### Changed
 
+- The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
+  pins Amblicit `bdf320bb` (flyingrobots/amblicit#444), which reads
+  application artifacts up to 4 MiB (amblicit#442). The pinned compiler at
+  `9f6781a6` refused the certificate-carrying lowerer and verifier with
+  `ApplicationArtifactTooLarge`. Component bytes are unchanged.
 - Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
   charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
   The runtime meter, the provider lowerer and the provider verifier all apply
@@ -51,6 +56,36 @@
   Recovery needs the package each recorded effect names, as installed by the
   log. It copies the parent state once per recovered effect (follow-up
   flyingrobots/echo#1280).
+
+- The provider verifier checks the typing certificate (ruling C020,
+  flyingrobots/echo#1242). When an authored effect package's program carries
+  `typing_certificate`, `verify_effect_package` checks it with the shared
+  judgment the lowerer records it with
+  (`echo_edict_pure::instruction_relation::check_certificate`), under the
+  same step signatures and work limit, and refuses a wrong certificate with
+  `effect-program.typing-certificate`. A certificate that is not bytes is an
+  `InvalidEnvelope`. A package without one keeps its verdict (C020 T7). The
+  verifier component's expected package carries the submitted certificate
+  only after that check accepts it. The verifier's bytes change, so the
+  verifier component must be promoted again.
+
+- The provider lowerer emits a typing certificate, `typing_certificate`,
+  beside `compiled_program` in the authored-effect program envelope (ruling
+  C020, flyingrobots/echo#1240). The shared judgment in `echo-edict-pure`
+  records it while it judges (`instruction_relation::certify`): each
+  expression and predicate node's interned type, the fact, branch predicate
+  or carried ceiling that discharged each of its proof obligations, and each
+  loop's and fold's round bound (C022). The package id covers the certificate.
+  Echo's admission accepts the field and ignores it until flyingrobots/echo#1241
+  checks it. Layout v1 also names a signed path fact (source 3) behind a
+  byte lookup or a list or option operation, records the proven ceiling of
+  each unsigned operand of `+`, `min` and `max` on its node, and records each
+  `let`'s carried ceiling on its body (flyingrobots/echo#1241), so the linear
+  check needs no search. The revised ReplaceRange's certificate is 100,471 bytes, against a
+  Core artifact of 598,007 bytes. The lowerer's bytes change, so the lowerer
+  component must be promoted again. The retained current-effect-publication
+  controls are regenerated. The lowerer now refuses a program that the shared
+  judgment refuses (`effect-program.typing-certificate`).
 
 - The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
   meter (flyingrobots/echo#1263): `EffectEvaluationFrameV1::tariff_charge`.

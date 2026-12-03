@@ -87,7 +87,7 @@ fn a_renamed_input_field_leaves_the_shape() {
         panic!("the second instruction is the guard")
     };
     *right = Expr::Field(
-        Box::new(Expr::Local("arg.0".to_owned())),
+        Box::new(Expr::local("arg.0".to_owned())),
         "expect".to_owned(),
     );
     assert_eq!(retained_shape(&program), None);

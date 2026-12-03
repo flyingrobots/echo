@@ -244,9 +244,9 @@ fn byte_lookup_helper_admission_and_lazy_execution_keep_proof_scopes() -> Result
             let expr = super::model::Expr::Call(
                 "generic.lookup@1.lookup".into(),
                 vec![
-                    super::model::Expr::Constant(Value::Bytes(bytes.to_vec())),
-                    super::model::Expr::Constant(Value::Integer(index.into())),
-                    super::model::Expr::Constant(Value::Bytes(vec![])),
+                    super::model::Expr::constant(Value::Bytes(bytes.to_vec())),
+                    super::model::Expr::constant(Value::Integer(index.into())),
+                    super::model::Expr::constant(Value::Bytes(vec![])),
                 ],
             );
             let mut meter = Meter::new(limits(4096, 16384));

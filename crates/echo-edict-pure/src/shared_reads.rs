@@ -20,6 +20,7 @@
 //! The copying evaluator in `evaluate.rs` is unchanged and still meters every
 //! module without the capability.
 mod expression;
+mod logical_size;
 mod value;
 
 pub use expression::{Evaluator, Locals};
@@ -137,11 +138,11 @@ pub fn admit_helpers(
 
 pub fn admit_expression(expr: &Expr) -> Result<(), Error> {
     match expr {
-        Expr::Constant(Value::Bool(_) | Value::Integer(_) | Value::Bytes(_))
-        | Expr::Local(_)
+        Expr::Constant(Value::Bool(_) | Value::Integer(_) | Value::Bytes(_), _)
+        | Expr::Local(..)
         | Expr::Variant { payload: None, .. }
         | Expr::Fail(_) => Ok(()),
-        Expr::Constant(_) => Err(Error::UnsupportedProgram),
+        Expr::Constant(..) => Err(Error::UnsupportedProgram),
         Expr::ByteSlice {
             value, start, end, ..
         } => {

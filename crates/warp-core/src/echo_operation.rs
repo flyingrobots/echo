@@ -57,7 +57,7 @@ pub use effect_outcome::{
     EchoOperationEffectDerivationRefusalV1, EchoOperationEffectEvaluationRefusalV1,
     EchoOperationEffectEvaluationStageV1, EchoOperationEffectResultV1,
 };
-mod effect_tick;
+pub(crate) mod effect_tick;
 pub use effect_tick::EchoOperationEffectPreparationV1;
 pub(crate) use effect_tick::EffectTickResultV1;
 #[cfg(all(test, feature = "trusted_runtime"))]

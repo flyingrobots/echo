@@ -7,6 +7,12 @@
 
 ### Added
 
+- Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
+  and an effect Action is now refused at admission as
+  `EffectProfileMetadataMissing` instead of `ExecutionUnavailable`, so a missing
+  contract is distinct from a missing execution path (flyingrobots/echo#1223).
+  The consumer crate's `link` Action witnesses it. No package bytes change.
+
 - Ruling C017 answers the three questions that C002 left open: the Ambyte
   effect profile governs every `EdictEffect` input, the bridge proposal for
   authored-effect execution is approved, and fixed operations do not retire.

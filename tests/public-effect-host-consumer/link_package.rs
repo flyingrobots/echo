@@ -24,10 +24,11 @@ use warp_core::edict_pure::EvaluationLimits;
 use warp_core::{
     make_head_id, AdmittedEchoOperationInvocation, EchoOperationAdmissionErrorKind,
     EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1, EchoOperationBudgetV1,
-    EchoOperationEvaluationBasisV1, EchoOperationInvocationAdmissionPolicy, EdgeId, EdgeKey,
-    EdgeRecord, EffectPackageHost, EngineBuilder, GraphStore, InboxPolicy, InstalledEchoOperation,
-    NodeId, NodeKey, NodeRecord, PlaybackMode, TypeId, WarpId, WarpOp, WorldlineId,
-    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
+    EchoOperationEvaluationBasisV1, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationInvocationAdmissionPolicy, EdgeId, EdgeKey, EdgeRecord, EffectPackageHost,
+    EngineBuilder, GraphStore, InboxPolicy, InstalledEchoOperation, NodeId, NodeKey, NodeRecord,
+    PlaybackMode, TrustedRuntimeHost, TypeId, WarpId, WarpOp, WorldlineId, WorldlineRuntime,
+    WorldlineState, WriterHead, WriterHeadKey,
 };
 
 const PACKAGE: &str = include_str!(
@@ -97,7 +98,7 @@ fn link_edge() -> EdgeId {
 
 /// A portal-typed root, the source with one `E` edge to the target, and the
 /// node the program links from.
-fn host() -> (EffectPackageHost, WriterHeadKey) {
+fn parts() -> (WorldlineRuntime, warp_core::Engine, WriterHeadKey) {
     let mut store = GraphStore::new(WARP);
     store.insert_node(ROOT, NodeRecord { ty: PORTAL_TYPE });
     for node in [SOURCE, TARGET, FROM] {
@@ -131,6 +132,11 @@ fn host() -> (EffectPackageHost, WriterHeadKey) {
         ))
         .expect("writer head");
     let engine = EngineBuilder::new(store, ROOT).build();
+    (runtime, engine, head)
+}
+
+fn host() -> (EffectPackageHost, WriterHeadKey) {
+    let (runtime, engine, head) = parts();
     (EffectPackageHost::new(runtime, engine).expect("host"), head)
 }
 
@@ -340,4 +346,47 @@ fn a_trusted_runtime_consumer_cannot_derive_work_evaluated_by_another_host() {
         .derive_echo_operation_effects(&admitted_invocation, completed)
         .expect_err("another host's evidence is refused");
     assert_eq!(refusal.kind(), EffectDerivationKind::AuthorityMismatch);
+}
+
+/// An effect Action reaches admission through the runtime owner's Tick and
+/// stops there. The compiler-produced `link` package carries no Ambyte
+/// effect profile metadata (ruling C017, condition 1), so the refusal names
+/// that absence. It is not `ExecutionUnavailable`, which would conflate a
+/// missing contract with a missing execution path (echo#1223).
+#[test]
+fn a_link_action_is_refused_for_its_missing_profile_metadata() {
+    let (runtime, engine, head) = parts();
+    let mut owner = TrustedRuntimeHost::new(runtime, engine).expect("host");
+    let admitted = owner
+        .admit_echo_operation_package(&link_policy(), retained())
+        .expect("the exact policy admits the package");
+    let installed = owner
+        .install_admitted_echo_operation_package(admitted)
+        .expect("installation");
+    owner.install_echo_operation_action_admission_policy_v1(
+        EchoOperationInvocationAdmissionPolicy::new(authority(), GRANT, budget()),
+    );
+    let input = input();
+    let parent = owner
+        .echo_operation_evaluation_basis_v1(head, application_basis(&input))
+        .expect("basis");
+    let envelope = warp_core::echo_operation_action_envelope_v1(
+        warp_core::IngressTarget::ExactHead { key: head },
+        invocation(&installed, head, parent, &input),
+    )
+    .expect("public decoding accepts the invocation");
+    let submission_id = owner
+        .app()
+        .submit_intent(envelope)
+        .expect("the Action is submitted")
+        .submission_id;
+    let steps = owner.tick_once().expect("the admission pass runs");
+    assert!(steps.is_empty(), "nothing executes");
+    assert!(owner
+        .echo_operation_action_outcome_v1(&submission_id)
+        .is_none());
+    assert_eq!(
+        owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+        Some(EchoOperationInvocationAdmissionErrorKind::EffectProfileMetadataMissing)
+    );
 }

@@ -46,6 +46,10 @@ pub enum EffectProgramRefusal {
     /// own effect-program judgment.
     #[error("effect-program.compiled-binding")]
     CompiledBinding,
+    /// The package carries no typing certificate, or the certificate is not
+    /// the one the shared judgment records for its program (C020 T6).
+    #[error("effect-program.typing-certificate")]
+    TypingCertificate,
 }
 
 impl EffectProgramRefusal {
@@ -63,6 +67,7 @@ impl EffectProgramRefusal {
             Self::CompiledProgram => "effect-program.compiled-program",
             Self::GraphReadDeclaration => "effect-program.graph-read-declaration",
             Self::CompiledBinding => "effect-program.compiled-binding",
+            Self::TypingCertificate => "effect-program.typing-certificate",
         }
     }
 }

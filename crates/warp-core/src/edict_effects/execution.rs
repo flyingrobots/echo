@@ -8,7 +8,7 @@ mod shared;
 
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
-    functions::{self, CostSchedule},
+    functions::CostSchedule,
     model::{Expr, Helper, Predicate, RuntimeType, MAX_PROGRAM_NODES},
     syntax::Parser,
     values::{array, bytes, field, map, number, text, text_field},
@@ -121,16 +121,20 @@ impl Program {
         module: &Value,
         intent: &Value,
         target: &Value,
-        exports: &Value,
         mut limits: EvaluationLimits,
         graph_reads: Option<&GraphReads>,
+        checked: crate::edict_pure::instruction_relation::Checked,
     ) -> Result<Self, Error> {
+        // Prepared from the checked certificate: the helpers it judged and
+        // the declared types it certified, so nothing is judged or expanded
+        // again (C020 T6, #1241).
         let mut parser = Parser {
             types: field(module, "types")?,
             coordinate: text_field(module, "coordinate")?,
             remaining: MAX_PROGRAM_NODES,
+            certified: Some(std::sync::Arc::clone(&checked.types)),
         };
-        let (helpers, schedule) = functions::decode_pure(module, exports, &mut parser)?;
+        let (helpers, schedule) = (checked.helpers, checked.schedule);
         let budget = field(intent, "coreEvaluationBudget")?;
         limits.max_steps = limits.max_steps.min(number(field(budget, "maxSteps")?)?);
         limits.max_allocated_bytes = limits

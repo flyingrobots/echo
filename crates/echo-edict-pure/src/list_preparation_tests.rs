@@ -128,6 +128,7 @@ fn decode(
         types: &types,
         coordinate: COORDINATE,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     functions::decode(&core, &exports, &mut parser)
 }
@@ -212,6 +213,7 @@ fn list_capability_scan_preserves_supported_non_list_width() -> Result<(), Error
             types,
             coordinate: COORDINATE,
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         let prepared = functions::decode(&core, &exports, &mut parser);
         assert!(

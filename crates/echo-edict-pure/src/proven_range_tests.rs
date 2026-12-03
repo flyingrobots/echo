@@ -135,6 +135,7 @@ fn helpers(definition: Value) -> Result<BTreeMap<String, Helper>, Error> {
         types: &types,
         coordinate: MODULE,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     decode(&core, &exports, &mut parser)
 }

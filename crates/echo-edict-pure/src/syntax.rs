@@ -24,6 +24,10 @@ pub struct Parser<'a> {
     pub types: &'a Value,
     pub coordinate: &'a str,
     pub remaining: usize,
+    /// The declared types a checked typing certificate gives (C020 T6):
+    /// a declared name resolves to its certified type in one step instead
+    /// of being expanded again. `None` expands every name.
+    pub certified: Option<std::sync::Arc<BTreeMap<String, RuntimeType>>>,
 }
 
 /// Runtime-owned grammar; byte work is charged by the caller before scanning.
@@ -149,6 +153,15 @@ impl Parser<'_> {
             .strip_prefix(self.coordinate)
             .and_then(|name| name.strip_prefix('.'))
             .unwrap_or(name);
+        if let Some(ty) = self.certified.as_ref().and_then(|types| types.get(name)) {
+            return Ok(ty.clone());
+        }
+        self.definition(name, depth)
+    }
+
+    /// The type that the declaration of `name` defines, one level deep when
+    /// the declared names it reads are certified.
+    pub fn definition(&mut self, name: &str, depth: usize) -> Result<RuntimeType, Error> {
         let definition = field(self.types, name)?;
         match text_field(definition, "kind")? {
             "Bool" => Ok(RuntimeType::Bool),

@@ -69,6 +69,7 @@ fn run(source: &Value, steps: u64, bytes: u64) -> Result<(Value, (u64, u64)), Er
         types: &types,
         coordinate: "generic.worklist@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let expr = parser.expr(source, 0)?;
     let mut meter = Meter::new(EvaluationLimits {
@@ -322,6 +323,7 @@ fn list_concat_preparation_rejects_coherent_operand_widening() -> Result<(), Err
                 types: &types,
                 coordinate: "generic.worklist@1",
                 remaining: MAX_PROGRAM_NODES,
+                certified: None,
             };
             let result = super::functions::decode(&core, &exports, &mut parser);
             if indices.is_empty() {
@@ -356,6 +358,7 @@ fn list_inline_record_types_preserve_canonical_field_order() -> Result<(), Error
             types: &types,
             coordinate: "generic.worklist@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         let named = parser.ty("List<Row,max=2>", 0)?;
         let inline = parser.ty(&format!("List<Record<long:{item},z:U8>,max=2>"), 0)?;
@@ -381,6 +384,7 @@ fn list_inline_record_types_reject_malformed_or_unbounded_expansion() {
             types: &types,
             coordinate: "generic.worklist@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         assert!(parser.ty(invalid, 0).is_err(), "{invalid}");
     }
@@ -388,6 +392,7 @@ fn list_inline_record_types_reject_malformed_or_unbounded_expansion() {
         types: &types,
         coordinate: "generic.worklist@1",
         remaining: 3,
+        certified: None,
     };
     assert!(parser.ty("Record<long:U8,z:U8>", 0).is_err());
     let deep = format!("{}U8{}", "Record<x:".repeat(65), ">".repeat(65));
@@ -395,6 +400,7 @@ fn list_inline_record_types_reject_malformed_or_unbounded_expansion() {
         types: &types,
         coordinate: "generic.worklist@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     assert!(parser.ty(&deep, 0).is_err());
 }

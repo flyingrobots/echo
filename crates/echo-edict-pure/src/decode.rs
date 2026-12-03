@@ -128,6 +128,7 @@ pub(super) fn package(
         types: field(&core, "types")?,
         coordinate: text_field(&core, "coordinate")?,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let input_type = parser.boundary_ty(text_field(core_intent, "input")?, 0)?;
     let output_type = parser.boundary_ty(text_field(core_intent, "output")?, 0)?;

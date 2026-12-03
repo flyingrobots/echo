@@ -19,6 +19,7 @@ fn judged(core: &Value, exports: &Value) -> Result<(), Error> {
         types: field(core, "types")?,
         coordinate: "preconditions.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     decode(core, exports, &mut parser).map(|_| ())
 }

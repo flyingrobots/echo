@@ -112,6 +112,7 @@ fn source_fold_executes_exact_non_idempotent_iteration_count() -> Result<(), sup
             types: field(&core, "types")?,
             coordinate: "iteration.example@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         let helpers = functions::decode(&core, &exports, &mut parser)?;
         functions::check_roots(&helpers, [], [])?;
@@ -220,6 +221,7 @@ fn checked(
         types: field(core, "types")?,
         coordinate: "iteration.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let helpers = functions::decode(core, exports, &mut parser)?;
     functions::check_roots(&helpers, [], [])?;

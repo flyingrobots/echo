@@ -2529,9 +2529,7 @@ impl ExecutableOperationPackage {
                     self.semantic_closure.core_identity,
                     self.semantic_closure.application_schema_identity,
                 )
-                .map_err(|_| {
-                    program_refusal(crate::edict_effects::EffectProgramRefusal::CompiledBinding)
-                })?;
+                .map_err(program_refusal)?;
 
             if self.semantic_closure.target_ir_identity != effect.target_ir_identity()
                 || self.application_result_projection.is_some()

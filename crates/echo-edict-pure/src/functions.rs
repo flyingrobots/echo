@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Closed source/imported helper authority, lexical scopes, and runtime apertures.
-use super::certificate::{Discharge, Recorder, Witness};
+use super::certificate::{Cite, Discharge, Mark, Recorder, Witness};
 use super::function_preconditions;
 use super::proven_order::{length_of, proven_by, upper_limit};
 use super::{
@@ -337,7 +337,17 @@ fn decode_definitions(
             if !accepts(&ty, &actual) {
                 return Err(Error::InvalidArtifact);
             }
-            if let RuntimeType::Unsigned(max) = ty {
+            if let (RuntimeType::Unsigned(max), Some(recorder), Some(node)) = (
+                &ty,
+                recorder.filter(|r| r.borrow().is_checking()),
+                value_node,
+            ) {
+                if let Some(cap) =
+                    check_carried(value, node, *max, &caps, &facts, recorder, parser)?
+                {
+                    caps.insert(id, cap);
+                }
+            } else if let RuntimeType::Unsigned(max) = ty {
                 let cap = unsigned_ceiling(value, max, &caps, &facts, parser, 0)?;
                 if cap < max {
                     caps.insert(id, cap);
@@ -626,6 +636,41 @@ impl<'c, 'v> Proof<'c, 'v> {
             recorder.borrow_mut().prove(witness);
         }
     }
+    /// What this node may cite for its next obligation: every fact when
+    /// recording or judging, only the certified witness when checking.
+    pub(crate) fn cite(&self) -> Cite {
+        self.recorder
+            .map_or(Cite::Any, |recorder| recorder.borrow().cite())
+    }
+    /// The dominating facts and signed path facts a strict site may scan,
+    /// with the offsets that map an index in them back: all of them when
+    /// recording or judging, only the cited one when checking.
+    fn cited_views(&self) -> (&'c [&'v Value], usize, &'c [(&'v Value, bool)], usize) {
+        match self.cite() {
+            Cite::Any => (self.facts, 0, self.path, 0),
+            Cite::Only(Some(Witness::Fact(at))) if at < self.facts.len() => {
+                (&self.facts[at..=at], at, &[], 0)
+            }
+            Cite::Only(Some(Witness::Path(at))) if at < self.path.len() => {
+                (&[], 0, &self.path[at..=at], at)
+            }
+            Cite::Only(_) => (&[], 0, &[], 0),
+        }
+    }
+    /// Records `witness`, found in [`Proof::cited_views`], at its index in
+    /// the full facts or path.
+    fn prove_cited(&self, witness: Witness, facts: usize, path: usize) {
+        self.prove(match witness {
+            Witness::Fact(at) => Witness::Fact(at + facts),
+            Witness::Path(at) => Witness::Path(at + path),
+            other => other,
+        });
+    }
+    /// Whether this judgment checks a certificate.
+    pub(crate) fn checking(&self) -> bool {
+        self.recorder
+            .is_some_and(|recorder| recorder.borrow().is_checking())
+    }
     /// As [`Proof::new`], for a judgment's last attempt: an addition,
     /// subtraction or slice that the facts do not prove also reads the
     /// predicates of its enclosing `then` arms.
@@ -653,6 +698,25 @@ impl<'c, 'v> Proof<'c, 'v> {
         depth: usize,
     ) -> Result<bool, Error> {
         let branch = self.branch_facts();
+        if let Cite::Only(cited) = self.cite() {
+            // Checking: the cited fact or branch predicate alone, or none.
+            let (facts, source): (&[&Value], fn(usize) -> Witness) = match cited {
+                Some(Witness::Branch(_)) => (branch, Witness::Branch),
+                _ => (self.facts, Witness::Fact),
+            };
+            let range = Cite::Only(cited).indices(source, facts.len());
+            let start = range.start;
+            return Ok(
+                match proven_by(left, right, &facts[range], parser, depth)? {
+                    Some(Some(at)) => {
+                        self.prove(source(start + at));
+                        true
+                    }
+                    Some(None) => true,
+                    None => false,
+                },
+            );
+        }
         if let Some(by) = proven_by(left, right, self.facts, parser, depth)? {
             if let Some(index) = by {
                 self.prove(Witness::Fact(index));
@@ -1024,24 +1088,26 @@ fn infer_node<'v>(
                 let [item] = declared.as_slice() else {
                     return Err(Error::InvalidArtifact);
                 };
+                let (facts, fact_at, path, path_at) = proof.cited_views();
                 return super::option_operations::infer(
                     value,
                     &actual,
                     item,
-                    proof.facts,
-                    proof.path,
-                    &|witness| proof.prove(witness),
+                    facts,
+                    path,
+                    &|witness| proof.prove_cited(witness, fact_at, path_at),
                 );
             }
             if super::list_operations::is_operation(name) {
+                let (facts, fact_at, path, path_at) = proof.cited_views();
                 return super::list_operations::infer(
                     value,
                     &actual,
                     &declared,
-                    proof.facts,
-                    proof.path,
+                    facts,
+                    path,
                     parser,
-                    &|witness| proof.prove(witness),
+                    &|witness| proof.prove_cited(witness, fact_at, path_at),
                 );
             }
             match (name, actual.as_slice(), declared.as_slice()) {
@@ -1055,17 +1121,20 @@ fn infer_node<'v>(
                     [actual, RuntimeType::Unsigned(index_max)],
                     [expected @ RuntimeType::Bytes { min, .. }],
                 ) if *index_max == u64::MAX && accepts(expected, actual) => {
+                    let (facts, fact_at, path, path_at) = proof.cited_views();
                     match super::proven_order::strict_index(
                         &types[0],
                         arguments,
                         *min,
-                        proof.facts,
-                        proof.path,
+                        facts,
+                        path,
                         parser,
                         depth + 1,
                     )? {
                         None => return Err(Error::UnsupportedProgram),
-                        Some(Discharge::By(witness)) => proof.prove(witness),
+                        Some(Discharge::By(witness)) => {
+                            proof.prove_cited(witness, fact_at, path_at);
+                        }
                         Some(Discharge::Free) => {}
                     }
                     Ok(RuntimeType::Unsigned(u64::from(u8::MAX)))
@@ -1092,6 +1161,21 @@ fn infer_node<'v>(
                 ("core.integer.add", [left, right], [expected @ RuntimeType::Unsigned(max)])
                     if left == expected && right == expected =>
                 {
+                    if proof.checking() {
+                        // Checking: the operands' certified ceilings, each
+                        // verified from its own shape or one cited witness.
+                        let sum = proof
+                            .recorder
+                            .map(|recorder| {
+                                check_operand_ceilings(value, *max, proof, recorder, parser)
+                            })
+                            .transpose()?
+                            .flatten();
+                        if sum.is_none_or(|sum| sum > *max) {
+                            return Err(Error::UnsupportedProgram);
+                        }
+                        return Ok(expected.clone());
+                    }
                     // Judge the sum without facts first, at exactly the depth
                     // and cost it had before facts bounded additions; read the
                     // facts only when that does not fit.
@@ -1197,7 +1281,7 @@ fn operand_ceilings(
     max: u64,
     proof: Proof<'_, '_>,
     recorder: &RefCell<Recorder>,
-    parser: &Parser<'_>,
+    parser: &mut Parser<'_>,
 ) -> Result<(), Error> {
     if text_field(value, "kind")? != "call"
         || !matches!(
@@ -1205,6 +1289,10 @@ fn operand_ceilings(
             "core.integer.add" | "core.integer.min" | "core.integer.max"
         )
     {
+        return Ok(());
+    }
+    if proof.checking() {
+        check_operand_ceilings(value, max, proof, recorder, parser)?;
         return Ok(());
     }
     let arguments = array(field(value, "args")?)?;
@@ -1216,6 +1304,7 @@ fn operand_ceilings(
         types: parser.types,
         coordinate: parser.coordinate,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let facts = proof
         .facts
@@ -1231,6 +1320,177 @@ fn operand_ceilings(
         }
     }
     Ok(())
+}
+
+/// Checking: verifies the certified ceiling of each operand of the unsigned
+/// `+`, `min` or `max` at `value` (the innermost open node) and returns the
+/// node's own ceiling from them: the sum, the smaller or the larger.
+///
+/// An operand's ceiling is verified from its shape (a carried cap, a
+/// literal, a count's byte maximum, or a nested `+`, `min` or `max` from its
+/// own verified operands) or from the one witness the node cites for it.
+/// A ceiling the layout does not cite (a fact bound on a nested operand) is
+/// verified by one bounded rescan of the visible facts, charged per fact.
+/// An operand whose claim nothing verifies keeps its shape's ceiling.
+/// Runs once per node; a second call returns the stored result.
+fn check_operand_ceilings(
+    value: &Value,
+    max: u64,
+    proof: Proof<'_, '_>,
+    recorder: &RefCell<Recorder>,
+    parser: &mut Parser<'_>,
+) -> Result<Option<u64>, Error> {
+    let callee = text_field(value, "callee")?;
+    let arguments = array(field(value, "args")?)?;
+    let (children, own) = {
+        let recorder = recorder.borrow();
+        let children = recorder.children();
+        let own = recorder
+            .open_node()
+            .and_then(|node| recorder.own_ceiling(node));
+        (children, own)
+    };
+    if let Some(own) = own {
+        return Ok(Some(own));
+    }
+    if children.len() != arguments.len() {
+        return Err(Error::InvalidArtifact);
+    }
+    let mut ceilings = Vec::with_capacity(arguments.len());
+    for (operand, node) in arguments.iter().zip(children) {
+        let shape = shape_ceiling(operand, node, max, proof.caps, recorder, parser)?;
+        let claim = recorder.borrow().claimed_ceiling(node).unwrap_or(max);
+        let mut ceiling = shape;
+        // The witness the addition cites for this operand, if it applies.
+        if callee == "core.integer.add" {
+            let cited = recorder.borrow().cite();
+            let limit = match cited {
+                Cite::Only(Some(Witness::Ceiling(at))) => (text_field(operand, "kind")? == "local")
+                    .then(|| {
+                        let id = text_field(field(operand, "ref")?, "id")?;
+                        Ok::<_, Error>(
+                            proof
+                                .caps
+                                .iter()
+                                .position(|(key, _)| *key == id)
+                                .filter(|&position| position == at)
+                                .map(|_| proof.caps[id]),
+                        )
+                    })
+                    .transpose()?
+                    .flatten(),
+                Cite::Only(Some(Witness::Fact(at))) => match proof.facts.get(at) {
+                    Some(fact) => upper_limit(operand, &[*fact], parser, 0)?,
+                    None => None,
+                },
+                Cite::Only(Some(Witness::Branch(at))) => match proof.branch_facts().get(at) {
+                    Some(fact) => upper_limit(operand, &[*fact], parser, 0)?,
+                    None => None,
+                },
+                _ => None,
+            };
+            if let (Some(limit), Cite::Only(Some(witness))) = (limit, cited) {
+                if limit < max {
+                    proof.prove(witness);
+                    ceiling = ceiling.min(limit);
+                }
+            }
+        }
+        if ceiling > claim {
+            // The layout cites no witness for this bound; rescan the facts.
+            let visible = proof.facts.iter().chain(proof.branch_facts());
+            for fact in visible {
+                recorder.borrow_mut().spend(1);
+                if let Some(limit) = upper_limit(operand, &[*fact], parser, 0)? {
+                    if limit <= claim {
+                        ceiling = claim;
+                        break;
+                    }
+                }
+            }
+        }
+        recorder.borrow_mut().set_effective(node, ceiling);
+        ceilings.push(ceiling);
+    }
+    let own = match (callee, ceilings.as_slice()) {
+        ("core.integer.add", [left, right]) => left.checked_add(*right),
+        ("core.integer.min", [left, right]) => Some((*left).min(*right)),
+        ("core.integer.max", [left, right]) => Some((*left).max(*right)),
+        _ => return Err(Error::InvalidArtifact),
+    };
+    if let Some(own) = own {
+        let mut recorder = recorder.borrow_mut();
+        if let Some(node) = recorder.open_node() {
+            recorder.set_own_ceiling(node, own);
+        }
+    }
+    Ok(own)
+}
+
+/// Checking: the ceiling of the closed node at `node` from its shape alone.
+fn shape_ceiling(
+    value: &Value,
+    node: Mark,
+    max: u64,
+    caps: &Caps<'_>,
+    recorder: &RefCell<Recorder>,
+    parser: &mut Parser<'_>,
+) -> Result<u64, Error> {
+    parser.enter(0)?;
+    Ok(match text_field(value, "kind")? {
+        "local" => {
+            let id = text_field(field(value, "ref")?, "id")?;
+            caps.get(id).map_or(max, |cap| (*cap).min(max))
+        }
+        "const" => unsigned_literal(value)?,
+        "call" => match text_field(value, "callee")? {
+            "core.bytes.count" => {
+                let [coordinate] = array(field(value, "typeArgs")?)? else {
+                    return Err(Error::InvalidArtifact);
+                };
+                let RuntimeType::Bytes { max: bytes, .. } = parser.ty(text(coordinate)?, 1)? else {
+                    return Err(Error::InvalidArtifact);
+                };
+                bytes.min(max)
+            }
+            "core.integer.add" | "core.integer.min" | "core.integer.max" => {
+                recorder.borrow().own_ceiling(node).unwrap_or(max)
+            }
+            _ => max,
+        },
+        _ => max,
+    })
+}
+
+/// Checking: verifies a `let`'s certified carried ceiling. `value` is the
+/// bound value at node `node`, of an unsigned type that holds at most
+/// `max`. Returns the verified cap, `None` when the certificate carries
+/// none, or refuses a claim that nothing verifies.
+pub(crate) fn check_carried(
+    value: &Value,
+    node: Mark,
+    max: u64,
+    caps: &Caps<'_>,
+    facts: &[&Value],
+    recorder: &RefCell<Recorder>,
+    parser: &mut Parser<'_>,
+) -> Result<Option<u64>, Error> {
+    let Some(cap) = recorder.borrow_mut().take_carried(node) else {
+        return Ok(None);
+    };
+    if cap >= max {
+        return Err(Error::InvalidArtifact);
+    }
+    if shape_ceiling(value, node, max, caps, recorder, parser)? <= cap {
+        return Ok(Some(cap));
+    }
+    for fact in facts {
+        recorder.borrow_mut().spend(1);
+        if upper_limit(value, &[*fact], parser, 0)?.is_some_and(|limit| limit <= cap) {
+            return Ok(Some(cap));
+        }
+    }
+    Err(Error::InvalidArtifact)
 }
 
 /// Records, for each operand of an addition proven at `tier` (0: no facts,
@@ -1249,6 +1509,7 @@ fn addition_witnesses(
         types: parser.types,
         coordinate: parser.coordinate,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     for operand in arguments {
         let mut best: Option<(u64, Witness)> = None;
@@ -1860,6 +2121,7 @@ mod predicate_validation_tests {
             types: &types,
             coordinate: "generic.predicates@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         check_predicate(
             wire,
@@ -1936,6 +2198,7 @@ mod predicate_validation_tests {
                 types: &types,
                 coordinate: "generic.predicates@1",
                 remaining: MAX_PROGRAM_NODES,
+                certified: None,
             };
             let result = infer(
                 &call,
@@ -1999,6 +2262,7 @@ mod predicate_validation_tests {
                     types: &types,
                     coordinate: "generic.addition@1",
                     remaining: MAX_PROGRAM_NODES,
+                    certified: None,
                 };
                 let result = infer(
                     &call,

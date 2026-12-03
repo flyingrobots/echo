@@ -31,6 +31,7 @@ fn run(steps: u64, allocated: u64) -> Result<(Value, (u64, u64)), Error> {
         types: &types,
         coordinate: "generic.lists@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let values = [0, 255]
         .into_iter()
@@ -79,6 +80,7 @@ fn bounded_lists_validate_every_element_and_length() -> Result<(), Error> {
         types: &types,
         coordinate: "generic.lists@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let ty = parser.ty("List<U8,max=2>", 0)?;
     for value in [
@@ -187,6 +189,7 @@ fn bounded_lists_decode_and_execute_transitive_record_helpers() -> Result<(), Er
         types: &types,
         coordinate: "generic.lists@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     // This invokes helper inference and closure checks before evaluation.
     let helpers = super::functions::decode(&core, &exports, &mut parser)?;

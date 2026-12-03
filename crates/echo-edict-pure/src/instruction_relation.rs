@@ -35,6 +35,7 @@ pub fn validate<'a>(
         signatures,
         MAX_PROGRAM_NODES,
         None,
+        None,
     )
     .map(drop)
 }
@@ -68,6 +69,7 @@ pub fn certify<'a>(
         signatures,
         work,
         Some((Rc::clone(&recorder), intent_name)),
+        None,
     )?;
     let mut recorder = recorder.take();
     // Each declared Core type, typed on a scratch parser so the record
@@ -76,6 +78,7 @@ pub fn certify<'a>(
         types: field(module, "types")?,
         coordinate: text_field(module, "coordinate")?,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let mut names = Vec::new();
     for (name, _) in map(parser.types)? {
@@ -120,6 +123,122 @@ pub fn check_certificate<'a>(
     Ok(())
 }
 
+/// What a checked certificate leaves for preparation: the judged helpers,
+/// the module's cost schedule and the certified declared types, so the
+/// executable program is prepared without judging or expanding again.
+pub struct Checked {
+    /// The check's work: one unit per certificate entry and comparison.
+    pub work: u64,
+    /// The judged helpers, as [`functions::decode_pure`] returns them.
+    pub helpers: BTreeMap<String, Helper>,
+    /// The module's Core cost schedule.
+    pub schedule: functions::CostSchedule,
+    /// Each declared Core type name's certified type.
+    pub types: std::sync::Arc<BTreeMap<String, RuntimeType>>,
+    /// The judgment's node budget spent.
+    pub nodes: usize,
+}
+
+impl std::fmt::Debug for Checked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Checked")
+            .field("work", &self.work)
+            .field("nodes", &self.nodes)
+            .field("helpers", &self.helpers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Checks the typing certificate `certificate` of the intent named
+/// `intent_name` in one pass of the shared judgment (C020 T6, #1241): each
+/// record the judgment makes is compared with the certificate's entry at the
+/// same place, and each proof obligation reads only the fact the certificate
+/// cites for it, so no fact is searched and no judgment is retried. The
+/// declared names and helper signatures must be the certificate's.
+///
+/// Returns what preparation needs ([`Checked`]): the check's work, one unit
+/// per certificate entry and comparison, and the judgment's node budget
+/// spent, charged as for [`validate`].
+///
+/// # Errors
+/// [`Error::InvalidArtifact`] when the certificate is malformed or is not the
+/// one the judgment records; any refusal of the judgment itself.
+pub fn check<'a>(
+    module: &'a Value,
+    intent_name: &str,
+    target: &Value,
+    exports: &'a Value,
+    signatures: &BTreeMap<&str, &Value>,
+    certificate: &[u8],
+) -> Result<Checked, Error> {
+    let intent = field(field(module, "intents")?, intent_name)?;
+    let recorder = Recorder::checking(certificate)?;
+    // The declared names, in the module's order, each certified: a name's
+    // declaration, read one level with the certified types of the names it
+    // reads, is its certified type. Nothing is expanded twice.
+    let declared = map(field(module, "types")?)?;
+    let names = recorder.certified_names();
+    if names.len() != declared.len() {
+        return Err(Error::InvalidArtifact);
+    }
+    let certified = std::sync::Arc::new(
+        names
+            .iter()
+            .map(|(name, ty)| ((*name).to_owned(), (*ty).clone()))
+            .collect::<BTreeMap<_, _>>(),
+    );
+    let mut parser = Parser {
+        types: field(module, "types")?,
+        coordinate: text_field(module, "coordinate")?,
+        remaining: MAX_PROGRAM_NODES,
+        certified: Some(std::sync::Arc::clone(&certified)),
+    };
+    for ((name, _), (certified, ty)) in declared.iter().zip(&names) {
+        let name = text(name)?;
+        if name != *certified || parser.definition(name, 0)? != **ty {
+            return Err(Error::InvalidArtifact);
+        }
+    }
+    drop(names);
+    let recorder = Rc::new(RefCell::new(recorder));
+    let scope = validate_recorded(
+        module,
+        intent,
+        target,
+        exports,
+        signatures,
+        MAX_PROGRAM_NODES,
+        Some((Rc::clone(&recorder), intent_name)),
+        Some(std::sync::Arc::clone(&certified)),
+    )?;
+    let recorder = recorder.take();
+    if recorder.certified_helper_count() != scope.helpers.len() {
+        return Err(Error::InvalidArtifact);
+    }
+    for (name, helper) in &scope.helpers {
+        let (params, result) = recorder
+            .certified_helper(name)
+            .ok_or(Error::InvalidArtifact)?;
+        if params.len() != helper.params.len()
+            || params
+                .iter()
+                .zip(&helper.params)
+                .any(|(ty, param)| **ty != param.ty)
+            || *result != helper.ty
+        {
+            return Err(Error::InvalidArtifact);
+        }
+    }
+    let work = recorder.finish_check()?;
+    Ok(Checked {
+        work,
+        nodes: MAX_PROGRAM_NODES - scope.parser.remaining,
+        helpers: scope.helpers,
+        schedule: scope.schedule,
+        types: certified,
+    })
+}
+
 /// Where a recorded judgment writes its certificate, and the intent's name.
 type Recording<'n> = Option<(Rc<RefCell<Recorder>>, &'n str)>;
 
@@ -131,6 +250,7 @@ fn validate_recorded<'a>(
     signatures: &BTreeMap<&str, &Value>,
     work: usize,
     recording: Recording<'_>,
+    certified: Option<std::sync::Arc<BTreeMap<String, RuntimeType>>>,
 ) -> Result<Scope<'a>, Error> {
     let mut fields = vec![
         "operationProfile",
@@ -158,6 +278,7 @@ fn validate_recorded<'a>(
         text_field(intent, "input")?,
         work,
         recording,
+        certified,
     )?;
     scope.parser.ty(text_field(intent, "output")?, 0)?;
     if let Ok(basis) = field(intent, "basis") {
@@ -457,6 +578,7 @@ struct Scope<'a> {
     remaining_references: usize,
     definitions: BTreeMap<String, functions::Definition<'a>>,
     helpers: BTreeMap<String, Helper>,
+    schedule: functions::CostSchedule,
     /// Input constraints, which dominate the whole body.
     facts: Vec<&'a Value>,
     /// Earlier `let` bindings and their values, in body order. Their
@@ -479,15 +601,17 @@ impl<'a> Scope<'a> {
         input_type: &str,
         work: usize,
         recording: Recording<'_>,
+        certified: Option<std::sync::Arc<BTreeMap<String, RuntimeType>>>,
     ) -> Result<Self, Error> {
         let mut parser = Parser {
             types: field(module, "types")?,
             coordinate: text_field(module, "coordinate")?,
             remaining: work,
+            certified,
         };
         // Typing is schedule-independent; the executor meters the schedule.
         let recorder = recording.as_ref().map(|(recorder, _)| Rc::clone(recorder));
-        let (helpers, _) =
+        let (helpers, schedule) =
             functions::decode_pure_recorded(module, exports, &mut parser, recorder.as_deref())?;
         if let Some((recorder, name)) = &recording {
             recorder.borrow_mut().begin_body(format!("intent:{name}"));
@@ -513,6 +637,7 @@ impl<'a> Scope<'a> {
             remaining_references: work,
             definitions,
             helpers,
+            schedule,
             expressions: Vec::new(),
             predicates: Vec::new(),
             facts: Vec::new(),
@@ -582,6 +707,13 @@ impl<'a> Scope<'a> {
             }
             judged
         };
+        if recorder.is_some_and(|r| r.borrow().is_checking()) {
+            // Checking: one attempt, with everything visible here; each
+            // obligation reads only the witness the certificate cites.
+            self.carry_ceilings()?;
+            let (caps, facts) = (self.caps.clone(), self.facts.clone());
+            return attempt(self, functions::Proof::with_branch_facts(&caps, &facts));
+        }
         let none = functions::Caps::new();
         let facts = match attempt(self, functions::Proof::new(&none, &[])) {
             Err(Error::UnsupportedProgram) if !self.facts.is_empty() || !self.lets.is_empty() => {
@@ -609,6 +741,23 @@ impl<'a> Scope<'a> {
             else {
                 continue;
             };
+            if let (Some(recorder), Some(node)) = (
+                self.recorder.clone().filter(|r| r.borrow().is_checking()),
+                node,
+            ) {
+                if let Some(cap) = functions::check_carried(
+                    value,
+                    node,
+                    max,
+                    &self.caps,
+                    &self.facts,
+                    &recorder,
+                    &mut self.parser,
+                )? {
+                    self.caps.insert(text_field(binding, "id")?, cap);
+                }
+                continue;
+            }
             let cap = functions::unsigned_ceiling(
                 value,
                 max,

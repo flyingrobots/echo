@@ -35,6 +35,8 @@ pub struct EffectProgram {
     max_allocated_bytes: u64,
     /// The graph-read declaration, present exactly when a step reads the graph.
     graph_reads: Option<crate::edict_read::GraphReads>,
+    /// The typing certificate (C020), required at admission.
+    certificate: Option<Vec<u8>>,
     /// The executable program, prepared once when admission validates the
     /// compiled binding (C020 T6). Derived from the fields above.
     prepared: PreparedProgram,
@@ -133,6 +135,11 @@ impl EffectProgram {
             max_input_bytes,
             max_result_bytes,
             max_allocated_bytes,
+            certificate: field(value, "typing_certificate")
+                .ok()
+                .map(|certificate| bytes(certificate).map(<[u8]>::to_vec))
+                .transpose()
+                .map_err(envelope)?,
             prepared: PreparedProgram::default(),
         })
     }
@@ -141,14 +148,24 @@ impl EffectProgram {
         operation: &str,
         core_identity: [u8; 32],
         exports_identity: [u8; 32],
-    ) -> Result<(), EvaluationError> {
-        self.compiled_contract.validate_binding(
+    ) -> Result<(), super::EffectProgramRefusal> {
+        let checked = self.compiled_contract.validate_binding(
             operation,
             core_identity,
             self.target_ir,
             exports_identity,
             &self.output_type,
+            self.certificate.as_deref(),
         )?;
+        self.prepare(checked)
+            .map_err(|_| super::EffectProgramRefusal::CompiledBinding)
+    }
+    /// The graph-read declaration check and the one preparation of the
+    /// executable program, from the checked certificate.
+    fn prepare(
+        &self,
+        checked: crate::edict_pure::instruction_relation::Checked,
+    ) -> Result<(), EvaluationError> {
         // A graph read is a declared capability: admission refuses a graph
         // read without the declaration, a declaration no step uses, and a
         // closure without a declared selector among the module's helpers.
@@ -178,9 +195,9 @@ impl EffectProgram {
                 max_allocated_bytes: self.max_allocated_bytes,
                 max_output_bytes: self.max_result_bytes,
             };
-            let program = self
-                .compiled_contract
-                .execution(unbounded, self.graph_reads.as_ref())?;
+            let program =
+                self.compiled_contract
+                    .execution(unbounded, self.graph_reads.as_ref(), checked)?;
             let _ = self.prepared.0.set(program);
         }
         Ok(())
@@ -290,8 +307,8 @@ fn program_envelope(value: &Value) -> Result<(), EvaluationError> {
         fields.push("graph_reads");
     }
     // The typing certificate (ruling C020) is bytes beside
-    // `compiled_program`. Until flyingrobots/echo#1241 checks it, admission
-    // ignores its content (C020 T7).
+    // `compiled_program`; admission requires it and checks it when it binds
+    // the program (#1241).
     if let Ok(certificate) = field(value, "typing_certificate") {
         bytes(certificate)?;
         fields.push("typing_certificate");

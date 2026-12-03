@@ -44,6 +44,7 @@ fn run(source: &Value) -> Result<(Value, (u64, u64)), Error> {
         types: &types,
         coordinate: "generic.record@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let expr = parser.expr(source, 0)?;
     let mut meter = Meter::new(EvaluationLimits {

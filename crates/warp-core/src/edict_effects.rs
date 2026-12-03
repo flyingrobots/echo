@@ -27,6 +27,21 @@ mod program_refusal;
 pub use program_refusal::EffectProgramRefusal;
 mod runtime_abi;
 pub use package::{EffectPackageError, EffectProgram};
+
+/// The typing certificate (`echo.typing-certificate/v1`, ruling C020) that
+/// the shared judgment records for compiler-produced effect-program bytes,
+/// as canonical CBOR: what a package carries beside `compiled_program`.
+///
+/// This is the recording judgment, for tools and tests that assemble
+/// packages; admission never records, it checks (#1241).
+///
+/// # Errors
+/// Any refusal of the compiled program or of the judgment.
+pub fn typing_certificate(
+    compiled_program: &[u8],
+) -> Result<Vec<u8>, crate::edict_pure::EvaluationError> {
+    compiled_program::CompiledProgram::parse(compiled_program)?.certify()
+}
 mod completion;
 #[cfg(feature = "trusted_runtime")]
 pub(crate) mod derive;

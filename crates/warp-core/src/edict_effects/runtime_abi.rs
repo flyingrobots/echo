@@ -56,6 +56,7 @@ pub(super) fn validate(
         types: field(module, "types")?,
         coordinate: text_field(module, "coordinate")?,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let input_name = text_field(effect, "inputType")?;
     let input = parser.ty(input_name, 0)?;

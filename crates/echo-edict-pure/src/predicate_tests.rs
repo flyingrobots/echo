@@ -66,6 +66,7 @@ fn parse(value: &Value, remaining: usize) -> Result<Predicate, Error> {
         types: &Value::Map(vec![]),
         coordinate: "generic.predicates@1",
         remaining,
+        certified: None,
     }
     .predicate(value, 0)
 }

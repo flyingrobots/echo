@@ -11,7 +11,7 @@ checksum = "e9d4ee0d472d1cd2e28c97dfa124b3d8d992e10eb0a035f33f5d12e3a177ba3b"
 [[package]]
 name = "ambyte-oracle"
 version = "0.0.0"
-source = "git+https://github.com/flyingrobots/amblicit?rev=49da8e3b40abb4ea06a9d3dd43f008c1c339a7d4#49da8e3b40abb4ea06a9d3dd43f008c1c339a7d4"
+source = "git+https://github.com/flyingrobots/amblicit?rev=34d56fcb7747a28a14a96fea3f534f3d9b32ed8d#34d56fcb7747a28a14a96fea3f534f3d9b32ed8d"
 dependencies = [
  "sha2",
 ]
@@ -260,6 +260,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "echo-edict-canonical",
+ "echo-edict-pure",
  "echo-edict-semantic-bound",
  "wit-bindgen",
 ]
@@ -272,6 +273,14 @@ dependencies = [
  "echo-edict-canonical",
  "echo-edict-semantic-bound",
  "wit-bindgen",
+]
+
+[[package]]
+name = "echo-edict-pure"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "echo-edict-canonical",
 ]
 
 [[package]]
@@ -736,6 +745,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "echo-edict-canonical",
+ "echo-edict-pure",
  "echo-edict-semantic-bound",
  "echo-registry-api",
  "echo-runtime-schema",

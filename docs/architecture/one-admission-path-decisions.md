@@ -839,6 +839,60 @@ Ruling C020 of 2026-12-03, for flyingrobots/echo#1239 and flyingrobots/echo#1240
   - witnesses from the lowerer's own judgment (see T5).
 - **Not ruled:** the byte layout of each record, which is fixed by the shared crate's first implementation, and the cut-over date.
 
+## Declared-key selection contract (ruling C019)
+
+The subsection [Declared-key selection](one-admission-path.md#declared-key-selection-ruling-c019) of the design is ruling C019 of 2026-12-02, for flyingrobots/echo#1224. Claude ruled it as coordinator under the owner's delegation, without counsel: independent counsel (codex) is unavailable until 2026-12-08, and a codex re-review is queued. The owner may overrule it. It implements C017 condition 2 and changes no adopted decision or earlier ruling.
+
+- **K1:** keys are prefixes of injective slot paths `warp / class / local / sub`; overlap is prefix containment with a write on either side.
+- **K2:** a declaration is canonical templates whose components are constants or invocation-input paths; selection takes no graph.
+- **K3:** coverage checks the derived footprint; an uncovered slot is `RefusedOutsideKeys`, not a conflict.
+- **K4:** graph-derived selectors use a prefix key (the `link` target: every node of the WARP).
+- **Rejected:** keys computed by the footprint closure or a state view (B7: not graph-independent); one path class for nodes and their ranges (a node-record read would then block every range write of that node, and a range would need a node spelling); a richer resource algebra (O12 asks for the smallest representation that covers node, attachment, edge, absence and range).
+- **Not ruled:** declaration storage and resolution from `effect_profile`, compiler emission, Tick reservation and liveness.
+
+## Mixed fixed and effect candidates (ruling C021)
+
+The subsection [Mixed fixed and effect candidates](one-admission-path.md#mixed-fixed-and-effect-candidates-ruling-c021) of the design is ruling C021 of 2026-12-02, for flyingrobots/echo#1225. Claude ruled it as coordinator under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It implements C017 condition 3 and changes no adopted decision or earlier ruling; it closes open item 6 of C007.
+
+- **X1:** one ingress-ordered reservation set: an accepted fixed operation holds its actual footprint as exact C019 keys, a selected effect its declared keys, until the Tick attempt ends.
+- **X2:** each kind keeps its outcome: a blocked fixed operation is terminal `RejectedFootprintConflict` (C002), a blocked effect is deferred (D3); fixed against fixed is unchanged, so fixed-only batches are byte-identical.
+- **X3:** fixed operations take patch-operation capacity in the selection pass; effects settle against the rest (M1 terminal, M2 deferred).
+- **Accepted cost:** in `[E, F]`, `F` is terminally rejected even when `E` later fails or is deferred for capacity.
+- **X4:** an invariant violation of either kind in a batch holding an effect aborts the whole batch; C016's terminal host refusals stay terminal, and no terminal conflict is recorded in an aborted unit. The fault witness has a deferred peer (`E2`) and evaluated peers (`E3`, `F2`).
+- **Rejected:** a fixed operation deferring when an effect blocks it (amends C002 and adds a fixed lifecycle state); comparing fixed operations with effects' actual footprints after evaluation (a selection decision after evaluation, against D3); never mixing kinds in a batch (changes C003's partition).
+- **Not ruled:** the key-processing limit's value, deferral liveness, fixed-operation key declarations, the blocker encoding.
+
+Text that C021 replaces in the design, as at `e4a79c76`:
+
+- "Mixed kinds" paragraph, last sentence before the amendment note:
+
+    > This section does not settle how D3 key reservations of `EffectProgram` candidates interact with the actual-footprint conflict check of `FixedOperation` candidates in the same batch, because `FixedOperation` candidates declare no keys.
+
+- C007 "Not ruled" item 6:
+
+    > 6\. How D3 key deferral meets `FixedOperation`'s actual-footprint conflict in a batch that mixes kinds: open.
+
+## Effect bound and `effect_profile` layout (ruling C022)
+
+The subsection [Effect bound and the `effect_profile` layout](one-admission-path.md#effect-bound-and-the-effect_profile-layout-ruling-c022) of the design is ruling C022 of 2026-12-02, for flyingrobots/echo#1257. Claude ruled it as coordinator under the owner's delegation, without counsel; codex re-review queued (independent counsel is unavailable until 2026-12-08). The owner may overrule it. It settles what C018 left open (rule 1's calculation, rule 5's layout). It amends C018 rule 1 (the field's place and the bound's shape) and extends C020 T3 and T5 (a round-bound entry; the cost calculation in the shared crate). It changes no adopted decision.
+
+- **B1:** `U` is the compiler's static bound under the tariff: reads at `M`, loops and folds at their certified round bounds, branches at their most expensive arm. The runtime charges exactly `C_specified` under the cost standard of 2026-11-29.
+- **B2:** the certificate certifies each loop's round bound, and the cost calculation lives once in C020's shared crate (`echo_edict_semantic_bound` moves there). Installation recomputes `U` in the certificate pass and refuses a mismatch (`effect-program.bound-mismatch`) or a `U` over the policy's maximum `B`.
+- **B3:** `effect_profile = {profile, tariff, bound: {form: "constant", units}, keys}` sits in the program envelope beside `typing_certificate`, with the declaration bytes in `key_declaration`. Unknown fields or forms are refused. The effect profile accepts `ambyte-tariff/3` (the owner's ruling of 2026-12-02); the bounded-read rulings that name `ambyte-tariff/2` (C006, C008, C015) are unchanged by C022.
+- **B4:** admission requires `B` and `U <= B`. A later `form` (flyingrobots/echo#1256, input-length affine) adds a tag without changing any field. The extension is version-gated: an older Echo refuses the new form.
+- **Rejected:** trusting the carried bound unchecked (Echo checks bytes, never a compiler identity, C020 T2); a separate bound calculator in Echo (two implementations of one judgment); a reference-only `keys` field with out-of-band declarations (the reference might not resolve before evaluation, C018 rule 1); a bare integer bound (adding #1256's affine form would then break the format).
+- **Not ruled:** the affine form; the round-bound entry's byte layout.
+
+Text that C022 amends in the design, as at `25d2c6d1`:
+
+- C018 rule 1 (the note added after it is the only change):
+
+    > 1\. **Content.** An effect package under the Ambyte profile carries, in a package-level field named `effect_profile`: the profile identifier `ambyte.effect/v1`; the verified bound as a tagged value `{tariff, units}`, a compiler-computed and independently verifiable bound of the kind C008 carries for bounded reads. C008's proof domain excludes effect programs, so its calculation does not carry over: what is carried over is only that the compiler computes the bound, that installation checks it against pinned bytes without a second calculator, and that the tariff is one Echo implements. The effect-specific calculation is not ruled here and belongs to the follow-up that specifies the bound; and a reference (a 32-byte identity) to the declared-key declaration of the key-selection contract (flyingrobots/echo#1224). A reference is not availability: an effect Action whose reference does not resolve to a declaration Echo holds before evaluation does not execute, because C002's R2 requires key selection before execution and C017 requires keys available before evaluation. The field does not reuse `semanticBound` (an intent field) or `semantic_bound` (a bounded-read package field), so C015's P11 is neither amended nor weakened.
+
+- C018 rule 5:
+
+    > 5\. **Not fixed here.** The byte layout and its decoder (they arrive with the compiler's emission, a change to flyingrobots/amblicit and a generated contract pack, under the version policy); a sound bound and tariff for `link`; the key-declaration shape (#1224).
+
 ## What changed in the Ambyte oracle
 
 O10 and O11 change two rules that the Ambyte oracle and specification already had. Commit [`3ea0f74d`](https://github.com/flyingrobots/amblicit/commit/3ea0f74d) of `flyingrobots/amblicit` implements both, with tests that failed first. Commit [`21a8750e`](https://github.com/flyingrobots/amblicit/commit/21a8750e) pins O10's dispositions for every position of a candidate and fixes the parent identity so that it never wraps.

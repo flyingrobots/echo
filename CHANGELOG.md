@@ -7,13 +7,109 @@
 
 ### Added
 
+- The effect-body typing judgment (`instruction_relation`, with the Core and
+  Target order correspondence `control_order` it uses) now lives in
+  `echo-edict-pure` (flyingrobots/echo#1246). `warp-core` calls it through the
+  crate; behaviour, paths and reason codes are unchanged, and the lowerer
+  component's bytes are unchanged because it does not yet call it. The
+  decoding half of `Program::prepare` stays in `warp-core` (ruling R1246-1).
+- Echo's pure Core language (parsing, typing, range proofs and metered
+  evaluation) is now the crate `echo-edict-pure`, which does no I/O. It used
+  to be `warp-core::edict_pure` (flyingrobots/echo#1245). `warp-core`
+  re-exports it as `edict_pure`, so behaviour, charges and reason codes are
+  unchanged. The provider lowerer links it, so one typing judgment can both
+  record and check typing certificates (ruling C020). Identity law `1` moves
+  with it as `echo_edict_pure::content_address` over raw ids;
+  `warp-core::content_address_v1` keeps its typed interface and delegates to
+  it.
+  Accepted consequence: the language's internal modules (`evaluate`,
+  `functions`, `model` and the rest), which were private to `warp-core`, are
+  now public but hidden in this crate. With `trusted_runtime` they are reachable
+  as `warp_core::edict_pure::*`, and any crate in this workspace can depend on
+  `echo-edict-pure` directly, outside the `trusted_runtime` gate. The crate is
+  `publish = false`.
+- The provider lowerer component is promoted from the byte-equal G4
+  candidates of det-gates run 47072653546 at `64075dfe`, which links
+  `echo-edict-pure`: lowerer
+  `bb6965df1a053c47cd2747417cb9af57e3456e31d389bf805f0d352544c43468`
+  (876,556 bytes). The verifier is unchanged.
+
+- Ruling C022 fixes the effect bound and the `effect_profile` layout (C018's
+  open items): the compiler's static bound, recomputed and checked at
+  installation on the typing-certificate path, which C022 extends to
+  certify loop round bounds and share one cost calculation (C020); a tagged `bound` form
+  that leaves room for input-length admission (flyingrobots/echo#1256); the
+  key declaration carried beside it. Documentation only
+  (flyingrobots/echo#1257).
+- `authored-operation-effects.md` records the revised ReplaceRange against
+  the effect ceilings (echo#1124): its exact static minimums under v2, and its
+  runtime charge on jedit's schema-2 cases broken down by source, measured by
+  the harness on branch `measure/replace-range-runtime-1124`.
+- The Action batch's selection pass keeps one ingress-ordered reservation
+  set (ruling C021 rules 1 to 3): accepted fixed operations hold their actual
+  footprint, and an effect holding, once one exists, is compared by C019 key
+  interference with fixed footprints read as exact keys
+  (`DeclaredEffectKeys::exact_of_footprint`). Fixed-only batches are
+  unchanged; a pinned conflict batch guards it. No effect candidate reaches
+  the Tick yet (flyingrobots/echo#1249).
+- Ruling C021 states how one Action batch mixes `FixedOperation` and
+  effect candidates (C017 condition 3): one ingress-ordered reservation set in
+  C019 keys, terminal conflict for fixed operations and D3 deferral for
+  effects, fixed operations first for patch capacity, and a whole-batch abort
+  with a specified fault witness. Documentation only
+  (flyingrobots/echo#1225).
+- Ruling C019 specifies declared-key selection for effect programs (O12, G4;
+  C017 condition 2), and `warp-core` implements it in `edict_effects::keys`:
+  `EffectKeyDeclaration` selects slot-path prefix keys from the invocation
+  input alone, `DeclaredEffectKeys::check_coverage` refuses a derived read or
+  write outside the keys, and `interferes_with` decides key overlap. The
+  consumer crate witnesses the `link` keys against its derived footprint; a
+  property test checks that disjoint keys imply independent footprints. No
+  caller is on the Tick path yet (flyingrobots/echo#1224).
 - Ruling C018 specifies the effect profile metadata contract (C017 condition 1),
   and an effect Action is now refused at admission as
   `EffectProfileMetadataMissing` instead of `ExecutionUnavailable`, so a missing
   contract is distinct from a missing execution path (flyingrobots/echo#1223).
   The consumer crate's `link` Action witnesses it. No package bytes change.
 
-- Both provider components are promoted from the byte-equal G4 candidates of
+- The shared bound `U` (`echo-edict-semantic-bound`) widens from one typed
+  read to `N >= 1` straight-line reads of distinct declared atoms, each
+  followed by its own comparison and guard, with the compiler's formula
+  `U = sum(5 + M_i) + 3N` (flyingrobots/amblicit#411, head `dab33964`): two
+  reads of `M` = 1,048,576 give 2,097,168; one read still gives 1,048,584.
+  Two reads of one atom, a read without its own requirement, a reordered
+  sequence and reads under control flow stay refused. Nothing else changed
+  in the lowerer, the verifier or `warp-core`: they already walk an ordered
+  list of nodes. Tests over the compiler's two-read request
+  (flyingrobots/amblicit#411, `68968f75`/`28cd1e2d`) show the lowerer carries
+  U = 2,097,168, the verifier accepts it, reports it and refuses U - 1,
+  `warp-core` installs the package at U and refuses U - 1, and the standalone
+  evaluator runs both reads. The `pair` program is now inside the domain, so
+  its target IR is the compiler's output with the bound; `same-atom` is the
+  compiler-produced program outside it. The two-read lawpack declares the ceilings its program needs
+  (flyingrobots/amblicit#415, `34d56fcb`: 2,097,152 read bytes and 18,884,412
+  allocation bytes, from the operational requirement `R` that
+  `warp-core`'s `StraightLineReadShape` derives by the evaluator's charging
+  rule and reproduces for one read as Table 31g), so Echo admits the package.
+  `w9_typed_read_conformance` (`two_*` parts) runs five cases through
+  `tick_once` with observation, digest and charge equal to the oracle's (24,
+  16, 18, 18, 13), the verifier reports U and refuses U - 1, installation
+  records U, and `tick_once` refuses B = U - 1. Stated limit: the charge-U
+  run (both atoms of M bytes, 2,097,168) is not run through `tick_once`,
+  because its guards compare 1 MiB expectations and application input is
+  capped at 64 KiB; the single-read W9 does not run its U case either. U is
+  shown by the verifier, installation and admission, and the oracle's static
+  bound.
+
+- Both provider components are re-promoted from the byte-equal G4 candidates of
+  det-gates run 47048635311 at `580f9d70`, which links the widened shared bound
+  on top of main: lowerer
+  `8ca51669a71a4cb016e35c2b1dad99d1a9af4ec6aca0b50a02e5a134db6cae71`
+  (876,996 bytes), verifier
+  `f273ff75309bbf86a4a54cd1279efbf13d464762c0586b96726e833866031bfc`
+  (913,516 bytes); the provider package was regenerated by the documented
+  sequence.
+- (Superseded by the promotion above.) Both provider components were promoted from the byte-equal G4 candidates of
   det-gates run 47024652437 at `cb077879`, which admits `!=` on bytes and
   raises the helper judgment's work budget: lowerer
   `1e5526ce5ebc6aef30ff39a70574f0ac27ac41aea7264c8e95d780cb00166038`
@@ -986,6 +1082,18 @@
   Application cutover remains a separate gate.
 
 ### Changed
+
+- The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
+  pins flyingrobots/amblicit `e3924c98` (the merge of amblicit#420 on
+  `design/ambyte-language`), which adds amblicit#416 and amblicit#418 to the
+  previous pin `3733beda`. Echo's pinned artifacts are unchanged: the contract
+  pack `catalog-v3-only-v1` (CDDL `sha256:25bda7b4…0fa3`, manifest
+  `sha256:8a4ce5c8…598c`) and the retained `node-atom-read` package
+  (`sha256:a38f1b66…0e84`, 10,572 bytes), which the pinned compiler
+  reproduces byte for byte. The witness's predecessor control now builds
+  `node-atom-read/same-atom` (its source added beside its captures), because
+  the pinned compiler emits a `semanticBound` for the two-read `pair`
+  program, which the predecessor provider refuses.
 
 - One settlement function is the only commit authority for executable-operation
   Action batches (#1044, gate G2). The settlement module owns module-private

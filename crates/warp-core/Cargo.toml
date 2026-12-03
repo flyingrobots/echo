@@ -25,6 +25,7 @@ echo-wasm-abi = { workspace = true }
 echo-runtime-schema = { workspace = true }
 echo-registry-api = { workspace = true }
 echo-edict-canonical = { workspace = true }
+echo-edict-pure = { workspace = true }
 echo-edict-semantic-bound = { workspace = true }
 warp-math = { workspace = true }
 
@@ -36,6 +37,7 @@ cap-std = "=4.0.3"
 proptest = { version = "1.5" }
 echo-dry-tests = { workspace = true }
 echo-cas = { workspace = true }
+echo-edict-pure = { workspace = true, features = ["meter_inspection"] }
 
 [features]
 default = []
@@ -155,6 +157,10 @@ required-features = ["trusted_runtime"]
 
 [[test]]
 name = "bounded_read_invocation_tests"
+required-features = ["trusted_runtime"]
+
+[[test]]
+name = "ambyte_two_reads_evaluation"
 required-features = ["trusted_runtime"]
 
 [[test]]

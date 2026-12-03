@@ -231,12 +231,6 @@ const FRONTIERS: &[Frontier] = &[
         error: "OperationalRequirementExceeded { reason: NoProvedBound }",
         task: "R for the two-read shape",
     },
-    Frontier {
-        part: "two_both_at_the_maximum",
-        at: Step::EchoEnvelope,
-        error: "EchoOperationArtifactErrorV1 { kind: InvalidStructure, detail: \"application input exceeds the projected invocation byte ceiling\", reason: None }",
-        task: "MAX_APPLICATION_INPUT_BYTES is 64 KiB; the guards compare 1 MiB expectations, so a charge of U cannot be submitted",
-    },
 ];
 
 /// Every part, by name.
@@ -269,10 +263,6 @@ const TWO_PARTS: &[NamedPart] = &[
     ("two_second_missing", two_reads::two_second_missing),
     ("two_second_wrong_type", two_reads::two_second_wrong_type),
     ("two_first_guard_fails", two_reads::two_first_guard_fails),
-    (
-        "two_both_at_the_maximum",
-        two_reads::two_both_at_the_maximum,
-    ),
     (
         "two_admits_at_b_equal_u",
         two_reads::two_admits_at_b_equal_u,
@@ -2266,7 +2256,6 @@ mod part {
         two_second_missing,
         two_second_wrong_type,
         two_first_guard_fails,
-        two_both_at_the_maximum,
         two_admits_at_b_equal_u,
         two_refuses_at_b_below_u,
         two_u_agreement,

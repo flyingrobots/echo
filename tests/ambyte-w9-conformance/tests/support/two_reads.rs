@@ -606,17 +606,14 @@ pub fn two_first_guard_fails() -> Part {
     )
 }
 
-pub fn two_both_at_the_maximum() -> Part {
-    let payload = vec![b'a'; usize::try_from(M).unwrap_or(0)];
-    two_case(
-        &pair(&payload, &payload),
-        &TwoInput::new(&payload, &payload),
-        &value(&payload),
-        &both(&address(), &second_address()),
-        C_BOTH_AT_M,
-        &Decision::Committed,
-    )
-}
+// The charge-`U` case (both atoms of `M` bytes, charge 2,097,168) is not run
+// through `tick_once`: its guards compare 1 MiB expectations and application
+// input is capped at 64 KiB (`MAX_APPLICATION_INPUT_BYTES`). The single-read
+// W9 does not run it either; `U` is shown by the verifier, by installation,
+// and by admission at `B = U` and refusal at `B = U - 1`, and the oracle's
+// static bound 2,097,168 is asserted in `two_u_agreement`. `C_BOTH_AT_M` is
+// the oracle's vector for it.
+const _: () = assert!(C_BOTH_AT_M == U2);
 
 /// Echo admits at `B = U` and commits.
 pub fn two_admits_at_b_equal_u() -> Part {

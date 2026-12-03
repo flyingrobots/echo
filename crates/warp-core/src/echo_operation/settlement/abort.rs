@@ -136,7 +136,7 @@ fn effect_under_abort(effect: EchoOperationEffectPreparationV1) -> EchoOperation
         ..
     } = effect;
     match result {
-        EffectTickResultV1::Deferred => EchoOperationNoCommitDecisionV1::EffectKeyDeferral,
+        EffectTickResultV1::Deferred => EchoOperationNoCommitDecisionV1::KeyDeferral,
         EffectTickResultV1::Refused { arm, units, .. } if arm.is_kept_under_abort() => {
             EchoOperationNoCommitDecisionV1::Effect(Box::new(EchoOperationEffectResultV1 {
                 invocation_id,

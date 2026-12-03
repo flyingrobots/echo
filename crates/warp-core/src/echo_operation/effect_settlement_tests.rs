@@ -246,7 +246,7 @@ fn a_faulted_effect_aborts_the_mixed_unit_and_keeps_every_peer_pending() {
                 assert_eq!(result.charge.tariff, TARIFF);
                 assert!(!decision.is_pending());
             }
-            (E2, EchoOperationNoCommitDecisionV1::EffectKeyDeferral) => {
+            (E2, EchoOperationNoCommitDecisionV1::KeyDeferral) => {
                 assert!(decision.is_pending(), "E2 is pending and never evaluated");
             }
             (
@@ -387,4 +387,116 @@ fn a_changed_package_refuses_only_its_effect() {
         atom_of(&state, nodes.shared).as_deref(),
         Some(&b"before"[..])
     );
+}
+
+/// An ordinary terminal refusal of an evaluated effect, before a patch.
+fn refused() -> EffectTickResultV1 {
+    EffectTickResultV1::Refused {
+        arm: EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
+            stage: EchoOperationEffectEvaluationStageV1::Evaluation,
+            detail: "the program refused".to_owned(),
+        }),
+        units: 7,
+        output: Vec::new(),
+    }
+}
+
+/// #1258 review (recovery): a refused E1 still holds its keys, so F1 is
+/// rejected blocked by E1's refused entry (C021 rules 2 and 4). The receipt
+/// reconstructs from its retained parts, as provenance reads it back.
+#[test]
+fn a_refused_effect_blocker_reconstructs_from_retained_parts() {
+    let nodes = nodes();
+    let mut state = state_with(&[nodes.shared, nodes.fixed_only]);
+    let batch = vec![
+        effect(E1, &state, nodes.shared, refused()),
+        fixed(F1, &state, nodes.shared),
+        fixed(F2, &state, nodes.fixed_only),
+    ];
+    let EchoOperationActionBatchSettlementV1::Commit(material) = settle(batch, &mut state) else {
+        panic!("F2 commits");
+    };
+    let receipt = &material.tick_receipt;
+    assert_eq!(
+        receipt.entries()[0].disposition,
+        TickReceiptDisposition::Rejected(TickReceiptRejection::ExecutableOperationObstruction),
+        "E1 is refused"
+    );
+    assert_eq!(receipt.blocked_by(1), &[0], "F1 is blocked by E1");
+    let blocked_by = (0..receipt.entries().len())
+        .map(|entry| receipt.blocked_by(entry).to_vec())
+        .collect();
+    let retained =
+        TickReceipt::try_from_retained_parts(receipt.tx(), receipt.entries().to_vec(), blocked_by)
+            .expect("the retained receipt reconstructs");
+    assert_eq!(retained.entries(), receipt.entries());
+    assert_eq!(retained.blocked_by(1), &[0]);
+}
+
+/// #1258 review (no-commit path): E1 refused, F1 blocked by E1's keys and a
+/// stale bounded read: nothing commits. The unit records its attempt
+/// without a runtime error; F1 is a key deferral and stays pending (no
+/// receipt carries its blockers), E1 and the read stay terminal.
+#[test]
+fn an_effect_blocked_fixed_operation_in_a_no_commit_unit_stays_pending() {
+    let nodes = nodes();
+    let mut state = state_with(&[nodes.shared]);
+    let root_before = state.state_root();
+    let read = SchedulerEchoOperationCandidateV1 {
+        submission_id: [9; 32],
+        ingress_id: [9; 32],
+        scope: bounded_read_commit::synthetic_scope(
+            state.root().warp_id,
+            EchoOperationInvocationIdV1([0x99; 32]),
+        ),
+        rule_id: [0x5f; 32],
+        preparation: EchoOperationPreparationV1::BoundedRead(Box::new(
+            EchoOperationBoundedReadPreparationV1 {
+                arm: EchoOperationBoundedReadArmV1::RefusedStale {
+                    invocation_id: EchoOperationInvocationIdV1([0x99; 32]),
+                    evaluation_basis_id: EchoOperationEvaluationBasisIdV1([0x98; 32]),
+                },
+                observation: None,
+            },
+        )),
+    };
+    let batch = vec![
+        effect(E1, &state, nodes.shared, refused()),
+        fixed(F1, &state, nodes.shared),
+        read,
+    ];
+    let state_root_before = state.state_root();
+    let settled = settlement::settle_action_batch_v1(
+        batch,
+        writer_head(),
+        &mut state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+        true,
+    )
+    .expect("the unit settles without a runtime error");
+    let EchoOperationActionBatchSettlementV1::NoCommit(decisions) = settled else {
+        panic!("nothing commits");
+    };
+    assert_eq!(state.state_root(), root_before);
+    let arms = decisions
+        .iter()
+        .map(|(submission, _, decision)| (submission[0], decision))
+        .collect::<Vec<_>>();
+    let [(E1, EchoOperationNoCommitDecisionV1::Effect(result)), (F1, f1), (9, EchoOperationNoCommitDecisionV1::BoundedRead(_))] =
+        &arms[..]
+    else {
+        panic!("E1, F1 and the read, in ingress order: {arms:?}");
+    };
+    assert!(matches!(
+        result.arm,
+        EchoOperationEffectArmV1::EvaluationRefused(_)
+    ));
+    assert!(
+        matches!(f1, EchoOperationNoCommitDecisionV1::KeyDeferral),
+        "F1 is a key deferral: {f1:?}"
+    );
+    assert!(f1.is_pending());
 }

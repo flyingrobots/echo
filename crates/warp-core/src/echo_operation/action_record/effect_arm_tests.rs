@@ -64,7 +64,7 @@ fn derivation(kind: Kind) -> EchoOperationEffectDerivationRefusalV1 {
 }
 
 /// One arm per sub-tag, 1 to 7, in sub-tag order.
-fn every_arm() -> [EchoOperationEffectArmV1; 7] {
+fn every_arm() -> [EchoOperationEffectArmV1; 8] {
     [
         EchoOperationEffectArmV1::Committed {
             patch_digest: [0xd1; 32],
@@ -84,6 +84,9 @@ fn every_arm() -> [EchoOperationEffectArmV1; 7] {
         },
         EchoOperationEffectArmV1::PackageChanged,
         EchoOperationEffectArmV1::Violated(derivation(Kind::FootprintMismatch)),
+        EchoOperationEffectArmV1::RefusedStale {
+            evaluation_basis_id: [0xd3; 32],
+        },
     ]
 }
 
@@ -162,7 +165,7 @@ fn every_effect_sub_tag_round_trips_where_it_is_legal() {
             witnesses += 1;
         }
     }
-    assert_eq!(witnesses, 12, "every legal sub-tag and site");
+    assert_eq!(witnesses, 14, "every legal sub-tag and site");
 }
 
 /// The bytes of sub-tag 5, assembled from the stated layout, are what the

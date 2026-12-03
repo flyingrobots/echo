@@ -26,8 +26,8 @@
 use super::*;
 use crate::echo_operation::{
     echo_operation_action_envelope_v1, inject_footprint_mismatch_for_test,
-    recover_action_outcome_v1, retain_action_outcome_v1, EchoOperationEffectHostPolicyV1,
-    EchoOperationInvocationAdmissionErrorKind,
+    inject_host_allocation_failure_for_test, recover_action_outcome_v1, retain_action_outcome_v1,
+    EchoOperationEffectHostPolicyV1, EchoOperationInvocationAdmissionErrorKind,
 };
 use crate::edict_effects::TypedNodeRead;
 use crate::edict_pure::EvaluationLimits;
@@ -352,6 +352,17 @@ fn invocation(
     head: WriterHeadKey,
     installed: &InstalledEchoOperation,
 ) -> Vec<u8> {
+    invocation_with_steps(host, head, installed, 16_384)
+}
+
+/// As [`invocation`], with `steps` as its delegated step budget, so two
+/// invocations of the same input differ.
+fn invocation_with_steps(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+    steps: i128,
+) -> Vec<u8> {
     let basis = host
         .echo_operation_evaluation_basis_v1(head, application_basis())
         .expect("basis");
@@ -365,7 +376,7 @@ fn invocation(
         (
             "delegated_budget",
             map(vec![
-                ("steps", Value::Integer(16_384)),
+                ("steps", Value::Integer(steps)),
                 ("read_bytes", Value::Integer(4096)),
                 ("write_bytes", Value::Integer(4096)),
             ]),
@@ -673,4 +684,108 @@ fn a_host_with_a_wal_refuses_an_effect_action() {
         .echo_operation_evaluation_basis_v1(head, application_basis())
         .expect("basis");
     assert_eq!(after, before, "nothing commits");
+}
+
+/// #1258 review, P1: two effects of one input on one parent hold the same
+/// keys. The first in ingress order commits; the second is deferred (D3) and
+/// stays pending. At the next Tick it names a parent that is no longer the
+/// frontier, so it is refused `RefusedStale` before it reserves or is
+/// evaluated, never rebased onto the new parent (exact basis, O4).
+#[test]
+fn a_deferred_effect_on_an_old_parent_is_refused_stale() {
+    let (mut host, head, installed) = host();
+    let first = invocation_with_steps(&host, head, &installed, 16_384);
+    let second = invocation_with_steps(&host, head, &installed, 16_383);
+    let named = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let submissions = [
+        submit(&mut host, head, first),
+        submit(&mut host, head, second),
+    ];
+    host.tick_once().expect("the first Tick runs");
+    let decided = submissions
+        .iter()
+        .filter(|submission| host.echo_operation_action_outcome_v1(submission).is_some())
+        .collect::<Vec<_>>();
+    let [committed] = decided[..] else {
+        panic!("exactly one effect is decided in the first Tick: {decided:?}");
+    };
+    assert!(matches!(
+        effect_outcome(&host, committed).arm(),
+        EchoOperationEffectArmV1::Committed { .. }
+    ));
+    let deferred = submissions
+        .iter()
+        .find(|submission| *submission != committed)
+        .expect("the deferred effect");
+    let advanced = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    host.tick_once().expect("the second Tick runs");
+    let result = effect_outcome(&host, deferred);
+    assert_eq!(
+        result.arm(),
+        &EchoOperationEffectArmV1::RefusedStale {
+            evaluation_basis_id: named.identity().as_hash(),
+        },
+        "the deferred effect is refused stale"
+    );
+    assert_eq!(result.charge().units(), 0, "it is never evaluated");
+    let after = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    assert_eq!(
+        after.state_root(),
+        advanced.state_root(),
+        "the stale effect writes nothing"
+    );
+}
+
+/// #1258 review: a host allocation failure during a selected effect's
+/// evaluation is an infrastructure fault, not a terminal effect outcome.
+/// The Tick fails as an infrastructure fault: the pass restores its head,
+/// records a scheduler fault, decides nothing, and the submission stays
+/// pending, as for any other host fault of a pass.
+#[test]
+fn a_host_allocation_failure_leaves_the_effect_undecided() {
+    let (mut host, head, installed) = host();
+    let bytes = invocation(&host, head, &installed);
+    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
+    let before = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let submission = submit(&mut host, head, bytes);
+    inject_host_allocation_failure_for_test(invocation_id, true);
+    let failed = host.tick_once();
+    inject_host_allocation_failure_for_test(invocation_id, false);
+    assert!(
+        matches!(
+            &failed,
+            Err(TrustedRuntimeHostError::Runtime(error))
+                if matches!(
+                    error.as_ref(),
+                    RuntimeError::EchoOperationCommit(
+                        crate::EchoOperationCommitErrorV1::EffectHostAllocationFailed {
+                            invocation_id: faulted,
+                        }
+                    ) if *faulted == invocation_id
+                )
+        ),
+        "a host fault fails the Tick: {:?}",
+        failed.map(|_| ())
+    );
+    assert!(matches!(
+        host.runtime().observe_intent_outcome(&submission),
+        crate::IntentOutcomeObservation::Pending { .. }
+    ));
+    assert!(
+        host.echo_operation_action_outcome_v1(&submission).is_none(),
+        "no Action decision is retained"
+    );
+    let after = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    assert_eq!(after, before, "nothing commits");
+    assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
 }

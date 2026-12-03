@@ -62,18 +62,51 @@ pub(crate) enum EffectTickResultV1 {
     },
 }
 
+impl EffectTickResultV1 {
+    /// Whether the effect was refused stale before selection: it reserves
+    /// nothing and is never evaluated.
+    pub(crate) const fn is_stale(&self) -> bool {
+        matches!(
+            self,
+            Self::Refused {
+                arm: EchoOperationEffectArmV1::RefusedStale { .. },
+                ..
+            }
+        )
+    }
+
+    /// The refusal of an effect whose claimed basis is not the deciding
+    /// parent.
+    pub(crate) const fn stale(evaluation_basis_id: Hash) -> Self {
+        Self::Refused {
+            arm: EchoOperationEffectArmV1::RefusedStale {
+                evaluation_basis_id,
+            },
+            units: 0,
+            output: Vec::new(),
+        }
+    }
+}
+
 // The C021 rule 8 fault witness lives in a test-only file, so this
 // production source declares no global state.
 #[cfg(all(test, feature = "trusted_runtime"))]
 #[path = "effect_tick_faults.rs"]
 mod faults;
 #[cfg(all(test, feature = "trusted_runtime"))]
-pub(crate) use faults::inject_footprint_mismatch_for_test;
+pub(crate) use faults::{
+    inject_footprint_mismatch_for_test, inject_host_allocation_failure_for_test,
+};
 #[cfg(all(test, feature = "trusted_runtime"))]
-use faults::injected_footprint_mismatch;
+use faults::{injected_footprint_mismatch, injected_host_allocation_failure};
 
 #[cfg(all(not(test), feature = "trusted_runtime"))]
 const fn injected_footprint_mismatch(_invocation: Hash) -> bool {
+    false
+}
+
+#[cfg(all(not(test), feature = "trusted_runtime"))]
+const fn injected_host_allocation_failure(_invocation: Hash) -> bool {
     false
 }
 
@@ -109,7 +142,7 @@ pub(crate) fn evaluate_tick_effect_v1(
     keys: &DeclaredEffectKeys,
     basis: EchoOperationEvaluationBasisV1,
     policy_id: u32,
-) -> EffectTickResultV1 {
+) -> Result<EffectTickResultV1, super::EchoOperationCommitErrorV1> {
     use crate::edict_effects::{EffectEvaluationFrame, EffectRangeReadSession};
     use EchoOperationEffectEvaluationStageV1 as Stage;
     let changed = EffectTickResultV1::Refused {
@@ -117,8 +150,11 @@ pub(crate) fn evaluate_tick_effect_v1(
         units: 0,
         output: Vec::new(),
     };
+    let host_fault = || super::EchoOperationCommitErrorV1::EffectHostAllocationFailed {
+        invocation_id: admitted.invocation_id.as_hash(),
+    };
     let Some(installed) = installed else {
-        return changed;
+        return Ok(changed);
     };
     let (Some(program), Some(host)) = (
         installed
@@ -127,10 +163,10 @@ pub(crate) fn evaluate_tick_effect_v1(
             .filter(|program| program.has_profile_metadata()),
         installed.admission_policy.effect_host_policy(),
     ) else {
-        return changed;
+        return Ok(changed);
     };
     let Some(input) = admitted.invocation.application_input_bytes() else {
-        return changed;
+        return Ok(changed);
     };
     let budget = admitted.invocation.delegated_budget();
     let reads = EffectRangeReadSession::new(
@@ -148,19 +184,32 @@ pub(crate) fn evaluate_tick_effect_v1(
     .and_then(|frame| frame.with_footprint_law(program.footprint_law().clone()));
     let mut frame = match frame {
         Ok(frame) => frame,
-        Err(error) => return evaluation_refused(Stage::Setup, &error, 0),
+        Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, 0)),
     };
-    if let Err(error) =
-        frame.evaluate_effect(program, input, &keys.node_aperture(host.absent_node_type()))
-    {
+    let evaluated = if injected_host_allocation_failure(admitted.invocation_id.as_hash()) {
+        Err(crate::edict_effects::EffectFrameError::Read(
+            crate::edict_effects::EffectRangeReadError::HostAllocationFailed,
+        ))
+    } else {
+        frame
+            .evaluate_effect(program, input, &keys.node_aperture(host.absent_node_type()))
+            .map(|_| ())
+    };
+    if let Err(error) = evaluated {
+        if is_host_fault(&error) {
+            return Err(host_fault());
+        }
         let units = frame.consumed().steps;
-        return evaluation_refused(Stage::Evaluation, &error, units);
+        return Ok(evaluation_refused(Stage::Evaluation, &error, units));
     }
     let units = frame.consumed().steps;
     let cap = usize::try_from(host.limits().max_allocated_bytes).unwrap_or(usize::MAX);
     let completed = match frame.into_effect_evaluation(cap) {
         Ok(completed) => completed,
-        Err(error) => return evaluation_refused(Stage::Completion, &error, units),
+        Err(crate::edict_effects::EffectCompletionError::ReadImage(
+            crate::edict_effects::EffectReadImageError::HostAllocationFailed,
+        )) => return Err(host_fault()),
+        Err(error) => return Ok(evaluation_refused(Stage::Completion, &error, units)),
     };
     let output = completed.output().to_vec();
     let invocation = admitted.invocation_id.as_hash();
@@ -188,7 +237,7 @@ pub(crate) fn evaluate_tick_effect_v1(
             output: output.clone(),
         }
     };
-    match derived {
+    Ok(match derived {
         Ok(_) if injected_footprint_mismatch(invocation) => refusal(
             crate::edict_effects::EffectDerivationKind::FootprintMismatch,
             "injected fault: derived operations differ from their write set".to_owned(),
@@ -205,5 +254,22 @@ pub(crate) fn evaluate_tick_effect_v1(
             action_record::truncated_detail(&error.to_string()).to_owned(),
             error.consumed().steps,
         ),
-    }
+    })
+}
+
+/// Whether a frame failure is a host fault rather than the effect's own
+/// refusal: reserved storage could not be provisioned. Such a fault must
+/// never become an Action decision (`EffectRangeReadError::HostAllocationFailed`).
+#[cfg(feature = "trusted_runtime")]
+fn is_host_fault(error: &crate::edict_effects::EffectFrameError) -> bool {
+    use crate::edict_effects::{EffectFrameError as Frame, EffectRangeReadError as Read};
+    use crate::edict_pure::EvaluationError as Eval;
+    matches!(
+        error,
+        Frame::Read(Read::HostAllocationFailed)
+            | Frame::Evaluation(Eval::HostAllocationFailed)
+            | Frame::BoundedRead(crate::edict_read::ReadError::Evaluation(
+                Eval::HostAllocationFailed
+            ))
+    )
 }

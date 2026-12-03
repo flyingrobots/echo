@@ -50,6 +50,15 @@ pub(super) fn settle_effect(
     } = effect;
     let (arm, units, patch) = match (selected, result) {
         (SelectionDecisionV1::EffectDeferred(_), EffectTickResultV1::Deferred) => return Ok(None),
+        // Refused stale before selection: it reserved nothing (D2).
+        (
+            SelectionDecisionV1::Decided,
+            EffectTickResultV1::Refused {
+                arm: arm @ EchoOperationEffectArmV1::RefusedStale { .. },
+                units,
+                ..
+            },
+        ) => (arm, units, None),
         (SelectionDecisionV1::EffectSelected, EffectTickResultV1::Refused { arm, units, .. }) => {
             if matches!(arm, EchoOperationEffectArmV1::Violated(_)) {
                 // A violator aborts its unit before this pass.

@@ -902,6 +902,13 @@ The subsection [Effects in the Tick, second step](one-admission-path.md#effects-
 - **R8 (changed package).** A package that changed between admission and the Tick refuses only its effect, as the terminal host refusal `PackageChanged`, kept under an abort. This replaces the first step's `InvariantViolation`, which failed the whole Tick (#1266 review, finding 2).
 - **R9 (encoding).** `EOACT004` tag 11 and pending tag 130 as the design states. C016 V20 is amended: tag 0 cause 4 marks an effect's key deferral and is legal in any attempt record. The charge is `{tariff, units}`; until #1263 `units` is Echo's step reading.
 - **R10 (digests and WAL).** The rewrites digest appends committed effects only when one commits; the composition digest keeps its fixed-member form. A host with a WAL refuses effect Actions at admission until #1227.
+- **R11 (stale effects).** An effect's exact basis is checked before selection; a stale effect is `RefusedStale` (tag 11 sub-tag 8), reserves nothing and is not evaluated. Rejected: evaluating it on the current parent (it would mutate a parent it did not name). Codex review of #1266, P1.
+- **R12 (refused holders in receipts).** A retained receipt accepts a blocker that is `Applied` or `Rejected(ExecutableOperationObstruction)`, because a refused effect's reservation blocks (C021 rules 2 and 4). Rejected: dropping the refused effect from `blocked_by` (the receipt would hide why the fixed operation lost); a new rejection kind (a receipt format change for one case).
+- **R13 (no-commit blocked fixed operation).** In a unit that makes no commit, a fixed operation blocked by a refused effect stays pending as a key deferral (tag 0 cause 4, which now marks any key deferral). Rejected: a terminal conflict without a receipt to name its blockers.
+- **R14 (host faults).** A host allocation failure in a selected effect's evaluation or read-image export fails the Tick (`EffectHostAllocationFailed`) with nothing decided. Rejected: a terminal `EvaluationRefused` (consumes the Action for a fault that is not its own); voiding only the effect (settlement would rerun selection without its reservation and disagree with the coordinator).
+- **R15 (capacity deferral).** An M2-deferred effect's completed evaluation is not kept: the Tick that deferred it commits, so R11 refuses the effect stale when it is next considered, and the evaluation could never be used.
+
+R11 to R15 answer the codex review of #1266 and #1267. Ruled without counsel; codex re-review queued.
 
 
 ## Amendment of 2026-12-03: C010 requirement 3, the predecessor control

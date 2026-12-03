@@ -39,6 +39,10 @@ pub(crate) fn selection_input_v1(
             footprint: prepared.actual_footprint(),
             operations: prepared.patch().ops().len(),
         },
+        // A stale effect is refused before it reserves its keys (D2).
+        EchoOperationPreparationV1::Effect(effect) if effect.result.is_stale() => {
+            selection::SelectionInputV1::Decided
+        }
         EchoOperationPreparationV1::Effect(effect) => {
             selection::SelectionInputV1::Effect(&effect.keys)
         }
@@ -411,9 +415,15 @@ fn commit_scheduler_action_batch_to_state_v1(
                     SchedulerEchoOperationDecisionV1::BoundedRead(prepared) => {
                         EchoOperationNoCommitDecisionV1::BoundedRead(prepared)
                     }
+                    // Blocked only by an effect that committed nothing (an
+                    // applied blocker would have committed). No receipt
+                    // carries its blockers, and the parent does not advance,
+                    // so it stays pending as a key deferral (#1258 review).
+                    SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => {
+                        EchoOperationNoCommitDecisionV1::KeyDeferral
+                    }
                     SchedulerEchoOperationDecisionV1::Applied(_)
-                    | SchedulerEchoOperationDecisionV1::Effect { .. }
-                    | SchedulerEchoOperationDecisionV1::RejectedFootprintConflict(_) => {
+                    | SchedulerEchoOperationDecisionV1::Effect { .. } => {
                         return Err(EchoOperationCommitErrorV1::AttributionIncomplete {
                             decided,
                             entries: 0,
@@ -428,7 +438,7 @@ fn commit_scheduler_action_batch_to_state_v1(
             (
                 submission_id,
                 ingress_id,
-                EchoOperationNoCommitDecisionV1::EffectKeyDeferral,
+                EchoOperationNoCommitDecisionV1::KeyDeferral,
             )
         }));
         members.sort_by_key(|(_, ingress_id, _)| *ingress_id);

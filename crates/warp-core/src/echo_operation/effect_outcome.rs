@@ -263,6 +263,14 @@ pub enum EchoOperationEffectArmV1 {
     /// The derivation reported an invariant violation; the unit aborted
     /// (ruling C021 rule 7). Recorded only in an abort record.
     Violated(EchoOperationEffectDerivationRefusalV1),
+    /// The invocation's basis is not the deciding parent: refused under the
+    /// exact-basis profile before it reserves its keys or is evaluated, and
+    /// never rebased (one-admission-path.md, D2 and O4; #1258 review). A
+    /// terminal host refusal, kept under an abort.
+    RefusedStale {
+        /// The basis the invocation claimed.
+        evaluation_basis_id: Hash,
+    },
 }
 
 impl EchoOperationEffectArmV1 {
@@ -270,7 +278,10 @@ impl EchoOperationEffectArmV1 {
     /// rule 7): the violator and the host refusal.
     #[must_use]
     pub const fn is_kept_under_abort(&self) -> bool {
-        matches!(self, Self::Violated(_) | Self::PackageChanged)
+        matches!(
+            self,
+            Self::Violated(_) | Self::PackageChanged | Self::RefusedStale { .. }
+        )
     }
 }
 

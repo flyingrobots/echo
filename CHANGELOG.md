@@ -23,6 +23,11 @@
 
 ### Added
 
+- An effect Action whose claimed basis is not the frozen parent is refused
+  `RefusedStale` before selection; a refused effect's reservation is a valid
+  receipt blocker; a fixed operation blocked by it in a no-commit unit stays
+  pending; and a host allocation failure during effect evaluation fails the
+  Tick instead of refusing the effect (flyingrobots/echo#1258, review of #1266).
 - Effect Actions commit through the scheduler Tick (flyingrobots/echo#1258,
   second step). Settlement receives every effect, reruns the one selection
   plan over the whole unit, and commits a derived patch that passes C019

@@ -2135,7 +2135,7 @@ impl core::fmt::Debug for EchoOperationNoCommitDecisionV1 {
             Self::Pending(arm) => f.debug_tuple("Pending").field(arm).finish(),
             Self::ApertureStopAborted => f.write_str("ApertureStopAborted"),
             Self::Effect(result) => f.debug_tuple("Effect").field(result).finish(),
-            Self::EffectKeyDeferral => f.write_str("EffectKeyDeferral"),
+            Self::KeyDeferral => f.write_str("KeyDeferral"),
         }
     }
 }
@@ -2239,7 +2239,7 @@ impl SchedulerActionAttemptV1 {
                 Some(EchoOperationNoCommitDecisionV1::ApertureStopAborted) => {
                     AttemptArmV1::NoArm(NO_ARM_APERTURE_STOP_ABORTED)
                 }
-                Some(EchoOperationNoCommitDecisionV1::EffectKeyDeferral) => {
+                Some(EchoOperationNoCommitDecisionV1::KeyDeferral) => {
                     AttemptArmV1::NoArm(NO_ARM_KEY_DEFERRAL)
                 }
                 Some(decision) => {
@@ -2335,7 +2335,7 @@ fn terminal_member(
             )
         }
         EchoOperationNoCommitDecisionV1::Pending(_)
-        | EchoOperationNoCommitDecisionV1::EffectKeyDeferral
+        | EchoOperationNoCommitDecisionV1::KeyDeferral
         | EchoOperationNoCommitDecisionV1::ApertureStopAborted => {
             return Err(invalid_structure(
                 "a pending member has no terminal outcome",

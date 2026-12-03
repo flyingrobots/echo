@@ -11,7 +11,8 @@
 //! digest); 2 refused outside the keys (detail); 3 evaluation refused
 //! (stage `u8`, detail); 4 derivation refused (kind `u8`, detail); 5 M1
 //! budget exceeded (operations `u64`, limit `u64`); 6 package changed; 7
-//! violated (kind `u8`, detail). Sub-tag 1 appears only under a Commit
+//! violated (kind `u8`, detail); 8 refused stale (the claimed evaluation
+//! basis identity `H32`). Sub-tag 1 appears only under a Commit
 //! coordinate, sub-tag 7 only in an abort record. Tag 130 body: the
 //! invocation `H32` and the completed evaluation's output bytes.
 
@@ -90,6 +91,12 @@ pub(crate) fn push_effect_arm(
             out.push(7);
             push_derivation(out, refusal);
         }
+        Arm::RefusedStale {
+            evaluation_basis_id,
+        } => {
+            out.push(8);
+            out.extend_from_slice(evaluation_basis_id);
+        }
     }
     push_string_u64(out, &result.charge.tariff);
     out.extend_from_slice(&result.charge.units.to_le_bytes());
@@ -159,6 +166,9 @@ pub(super) fn read_effect_body(
             }
             Arm::Violated(refusal)
         }
+        8 => Arm::RefusedStale {
+            evaluation_basis_id: reader.h32()?,
+        },
         _ => return Err(RecordError("unknown effect sub-tag")),
     };
     let tariff = reader.bounded_string_u64()?;

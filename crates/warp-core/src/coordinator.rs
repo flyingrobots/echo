@@ -6046,7 +6046,7 @@ impl SchedulerCoordinator {
                                 &parent,
                                 &candidates,
                                 effects,
-                            );
+                            )?;
                             candidates.extend(effect_candidates);
                         }
                         // C003: a unit in which nothing is settled is not a commit:

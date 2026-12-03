@@ -58,10 +58,12 @@ pub use effect_outcome::{
     EchoOperationEffectEvaluationStageV1, EchoOperationEffectResultV1,
 };
 mod effect_tick;
-#[cfg(all(test, feature = "trusted_runtime"))]
-pub(crate) use effect_tick::inject_footprint_mismatch_for_test;
 pub use effect_tick::EchoOperationEffectPreparationV1;
 pub(crate) use effect_tick::EffectTickResultV1;
+#[cfg(all(test, feature = "trusted_runtime"))]
+pub(crate) use effect_tick::{
+    inject_footprint_mismatch_for_test, inject_host_allocation_failure_for_test,
+};
 #[cfg(test)]
 mod effect_settlement_tests;
 #[cfg(test)]
@@ -4834,6 +4836,11 @@ pub(crate) struct TickEffectMemberV1<'a> {
 /// exactly the selected effects on the frozen parent. Returns each effect
 /// as a settlement candidate; settlement decides coverage, capacity and the
 /// abort.
+///
+/// # Errors
+///
+/// `EffectHostAllocationFailed` when a selected effect's evaluation hits a
+/// host allocation failure: the Tick stops with nothing decided.
 #[cfg(feature = "trusted_runtime")]
 pub(crate) fn run_tick_effect_pass_v1(
     engine: &crate::Engine,
@@ -4841,7 +4848,7 @@ pub(crate) fn run_tick_effect_pass_v1(
     parent: &crate::coordinator::EchoOperationFrontierBasisV1,
     candidates: &[SchedulerEchoOperationCandidateV1],
     effects: Vec<TickEffectMemberV1<'_>>,
-) -> Vec<SchedulerEchoOperationCandidateV1> {
+) -> Result<Vec<SchedulerEchoOperationCandidateV1>, EchoOperationCommitErrorV1> {
     enum Member<'a> {
         Candidate(&'a SchedulerEchoOperationCandidateV1),
         Effect(usize),
@@ -4859,10 +4866,25 @@ pub(crate) fn run_tick_effect_pass_v1(
     members.sort_by_key(|(ingress, _)| *ingress);
     // A changed package's effect holds nothing and is refused alone.
     let no_keys = crate::edict_effects::DeclaredEffectKeys::default();
+    // Exact basis (D2, O4): an effect whose claimed basis is not the frozen
+    // parent is refused stale before it reserves keys or is evaluated, as
+    // `prepare_operation_v1` refuses a stale bounded read; it is never
+    // rebased onto the current parent (#1258 review, P1).
+    let stale = effects
+        .iter()
+        .map(|effect| {
+            let claimed = effect.admitted.evaluation_basis();
+            (claimed != parent.evaluation_basis(claimed.application_basis()))
+                .then(|| claimed.identity().as_hash())
+        })
+        .collect::<Vec<_>>();
     let inputs = members
         .iter()
         .map(|(_, member)| match member {
             Member::Candidate(candidate) => settlement::selection_input_v1(&candidate.preparation),
+            Member::Effect(index) if stale[*index].is_some() => {
+                settlement::SelectionInputV1::Decided
+            }
             Member::Effect(index) => settlement::SelectionInputV1::Effect(
                 effects[*index].keys.as_ref().unwrap_or(&no_keys),
             ),
@@ -4880,9 +4902,12 @@ pub(crate) fn run_tick_effect_pass_v1(
             continue;
         };
         let effect = &effects[*index];
-        let result = match decision {
-            settlement::SelectionDecisionV1::EffectDeferred(_) => EffectTickResultV1::Deferred,
-            _ => effect_tick::evaluate_tick_effect_v1(
+        let result = match (stale[*index], decision) {
+            (Some(claimed), _) => EffectTickResultV1::stale(claimed),
+            (None, settlement::SelectionDecisionV1::EffectDeferred(_)) => {
+                EffectTickResultV1::Deferred
+            }
+            (None, _) => effect_tick::evaluate_tick_effect_v1(
                 frontier,
                 engine
                     .installed_echo_operation_package(effect.admitted.package_id())
@@ -4891,11 +4916,11 @@ pub(crate) fn run_tick_effect_pass_v1(
                 effect.keys.as_ref().unwrap_or(&no_keys),
                 parent.evaluation_basis(effect.admitted.evaluation_basis().application_basis()),
                 engine.echo_operation_policy_id(),
-            ),
+            )?,
         };
         results[*index] = Some(result);
     }
-    effects
+    Ok(effects
         .into_iter()
         .zip(results)
         .filter_map(|(effect, result)| {
@@ -4920,7 +4945,7 @@ pub(crate) fn run_tick_effect_pass_v1(
                 )),
             })
         })
-        .collect()
+        .collect())
 }
 
 /// Whether an Action of `kind` has an execution path in a Tick. A fixed
@@ -8280,6 +8305,15 @@ pub enum EchoOperationCommitErrorV1 {
     /// (C014 K3 step 6): the scheduler keeps it out of the batch.
     #[error("a void executable-operation attempt reached Action batch settlement")]
     VoidCandidateSettled,
+    /// A selected effect's evaluation hit a host fault: storage the host
+    /// reserved could not be provisioned. This is an infrastructure fault,
+    /// never an Action decision; the Tick stops and the effect stays
+    /// undecided (#1258 review).
+    #[error("an effect's evaluation hit a host allocation failure")]
+    EffectHostAllocationFailed {
+        /// The effect invocation being evaluated.
+        invocation_id: Hash,
+    },
     /// Test-only scheduler fault injected before Action Tick construction.
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     #[error("injected executable-operation Action Tick construction failure")]
@@ -8366,8 +8400,11 @@ pub(crate) enum EchoOperationNoCommitDecisionV1 {
     ApertureStopAborted,
     /// An effect's terminal arm, kept in a unit that made no commit (tag 11).
     Effect(Box<EchoOperationEffectResultV1>),
-    /// An effect deferred under D3: pending (tag 0, cause 4).
-    EffectKeyDeferral,
+    /// A member deferred under D3 by a reservation it does not commit
+    /// against: an effect never evaluated, or a fixed operation blocked by a
+    /// refused effect's keys in a unit that made no commit. Pending (tag 0,
+    /// cause 4).
+    KeyDeferral,
 }
 
 impl EchoOperationNoCommitDecisionV1 {
@@ -8376,7 +8413,7 @@ impl EchoOperationNoCommitDecisionV1 {
     pub(crate) const fn is_pending(&self) -> bool {
         matches!(
             self,
-            Self::Pending(_) | Self::ApertureStopAborted | Self::EffectKeyDeferral
+            Self::Pending(_) | Self::ApertureStopAborted | Self::KeyDeferral
         )
     }
 }

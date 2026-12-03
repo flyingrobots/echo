@@ -136,6 +136,10 @@ const BYTE_OPERATIONS: [&str; 6] = [
     "core.bytes.concat",
 ];
 
+/// The byte operations that read their byte operand in place and charge it
+/// one cell (amblicit#423): `len` reads a stored length, `at` one octet.
+const READS_IN_PLACE: [&str; 2] = ["core.bytes.length", "core.bytes.at"];
+
 /// The prelude calls Echo admits under the shared-read schedule that build a
 /// new value (amblicit#340): integer, `Option` and byte operations.
 fn builds_value(callee: &str) -> bool {
@@ -692,9 +696,16 @@ impl<'a> Judgment<'a> {
     /// A prelude call's copying charge: one step per operand cell plus the
     /// bytes of its operands and result (Amblicit's `call`).
     fn copying_call(&self, value: &Value) -> Check<Cost> {
+        let callee = string(get(value, "callee")?)?;
         let mut cost = self.size(value)?.bytes;
-        for argument in list(get(value, "args")?)? {
-            let size = self.size(argument)?;
+        for (position, argument) in list(get(value, "args")?)?.iter().enumerate() {
+            // `len` and `at` read a stored length or one octet, so their byte
+            // operand is one cell, not its bytes (amblicit#423).
+            let size = if position == 0 && READS_IN_PLACE.contains(&callee) {
+                CELL
+            } else {
+                self.size(argument)?
+            };
             cost = cost
                 .checked_add(size.cells)
                 .and_then(|cost| cost.checked_add(size.bytes))

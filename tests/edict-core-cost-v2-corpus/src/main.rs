@@ -33,7 +33,7 @@ struct Program {
     budget: &'static str,
 }
 
-const PROGRAMS: [Program; 7] = [
+const PROGRAMS: [Program; 8] = [
     Program {
         name: "reads",
         intent: "run",
@@ -66,6 +66,12 @@ const PROGRAMS: [Program; 7] = [
     },
     Program {
         name: "bytes",
+        intent: "run",
+        profile: "p.read",
+        budget: "p.b",
+    },
+    Program {
+        name: "atom-reads",
         intent: "run",
         profile: "p.read",
         budget: "p.b",

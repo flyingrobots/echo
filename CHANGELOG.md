@@ -5,6 +5,17 @@
 
 ## Unreleased
 
+### Changed
+
+- Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
+  charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
+  The runtime meter, the provider lowerer and the provider verifier all apply
+  this rule. `len` costs 129 call steps and `at` 194, each plus the integer it
+  builds, whatever the operand's length. They used to cost about 4,500 steps
+  each on a 4,352-byte atom. The cost corpus is regenerated with the matching
+  compiler and gains `atom-reads`. The `payload-loop-bytes` minimum falls
+  from (1134, 3608) to (1086, 3608).
+
 ### Added
 
 - Echo's pure Core language (parsing, typing, range proofs and metered

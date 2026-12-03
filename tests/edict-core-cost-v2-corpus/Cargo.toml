@@ -14,7 +14,7 @@ description = "Producer of the shared edict.core-cost/v2 corpus from the pinned 
 resolver = "2"
 
 [dependencies]
-amblicit-syntax = { git = "https://github.com/flyingrobots/amblicit", rev = "26a201e7fe9d07beb60655463fb8e25270e10150" }
+amblicit-syntax = { git = "https://github.com/flyingrobots/amblicit", rev = "37222e4b77eb282d27b777a20cc138b3bb41c860" }
 
 [lints.rust]
 missing_docs = "deny"

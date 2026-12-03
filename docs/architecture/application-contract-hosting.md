@@ -781,7 +781,7 @@ What is pinned, all with the shared-read capability:
   (131, 2227), the record payload `{at: {value}}` on an `attempt` (151, 2621)
   and a `require` (137, 2557), and six `require` loops bounded 3: scalar
   item (300, 3200), record payload (318, 4190), nested 3 by 3 (783, 5144),
-  two-field record item (336, 3998), bytes item (1134, 3608), and a body of
+  two-field record item (336, 3998), bytes item (1086, 3608), and a body of
   `let`, `require` and `ensureNode` (339, 4232). The closure-read witness's minimum is the compiler's,
   (10814, 194487), plus a residual of (0, 0). The verifier measures the same
   minimums. The packages live in

@@ -321,11 +321,12 @@ impl<'p> Evaluator<'p, '_> {
                 )?;
                 Shared::Bool(std::str::from_utf8(&bytes).is_ok())
             }
+            // `len` and `at` read a stored length or one octet, so their byte
+            // operand is charged one cell, not its bytes (amblicit#423).
             Expr::ByteLength { min, max, value } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
-                self.meter.charge_steps(
-                    work(&[&bytes], 0, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
-                )?;
+                self.meter
+                    .charge_steps(work(&[], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?)?;
                 Shared::Integer(i128::try_from(bytes.len()).map_err(|_| Error::InvalidArtifact)?)
             }
             Expr::ByteCount {
@@ -351,9 +352,8 @@ impl<'p> Evaluator<'p, '_> {
             } => {
                 let bytes = self.bytes(value, (*min, *max), locals, depth)?;
                 let index = self.index(index, locals, depth)?;
-                self.meter.charge_steps(
-                    work(&[&bytes], 1, CELL.bytes).ok_or(Error::StepBudgetExceeded)?,
-                )?;
+                self.meter
+                    .charge_steps(work(&[], 2, CELL.bytes).ok_or(Error::StepBudgetExceeded)?)?;
                 Shared::Integer(i128::from(*bytes.get(index).ok_or(Error::InvalidArtifact)?))
             }
             Expr::ByteSlice {

@@ -134,7 +134,7 @@ payload `{ at: row }`), `payload-loop-entry-*` (items of a two-field record
 `{ value: U64, limit: U64 }`, `require item.value <= item.limit`),
 `payload-loop-bytes-*` (items `Bytes<max=8>`, `require len(item) <= input.end`)
 and `payload-loop-mixed-*` (a body of a `let`, a `require` and an
-`ensureNode`). The compiler reports (783, 5144), (336, 3998), (1134, 3608)
+`ensureNode`). The compiler reports (783, 5144), (336, 3998), (1086, 3608)
 and (339, 4232); Echo's lowerer and verifier measure the same, and the
 lowerer admits each at exactly that budget and refuses it one unit below.
 `the_loop_programs_run_within_the_compiler_minimum_on_every_path` in

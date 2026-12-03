@@ -637,8 +637,8 @@ fn byte_operation_minimums_under_each_schedule() {
     assert_eq!(
         measured,
         [
-            ("slice-proven", (195, 3383), (873, 971)),
-            ("typed-failure-control", (74, 3312), (374, 1231)),
+            ("slice-proven", (195, 3383), (809, 971)),
+            ("typed-failure-control", (74, 3312), (310, 1231)),
         ]
     );
 }
@@ -896,7 +896,7 @@ const COMPILER_V2_MINIMUMS: [(&str, (u64, u64)); 16] = [
     ("payload-loop-record-v2-admission", (318, 4_190)),
     ("payload-loop-nested-v2-admission", (783, 5_144)),
     ("payload-loop-entry-v2-admission", (336, 3_998)),
-    ("payload-loop-bytes-v2-admission", (1_134, 3_608)),
+    ("payload-loop-bytes-v2-admission", (1_086, 3_608)),
     ("payload-loop-mixed-v2-admission", (339, 4_232)),
 ];
 

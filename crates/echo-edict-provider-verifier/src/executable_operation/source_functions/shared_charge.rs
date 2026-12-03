@@ -29,7 +29,8 @@
 //!   cell plus its operand and result bytes;
 //! - a byte operation (`length`, `slice`, `at`, `count`, `isUtf8`,
 //!   `concat`) keeps the same copying charge and is charged the value it
-//!   builds;
+//!   builds, except that `length` and `at` charge their byte operand one
+//!   cell, not its bytes (amblicit#423);
 //! - a comparison scans both operands at their full static size;
 //! - a payload binder costs one tick, and dispatch one per arm plus one;
 //! - the intent's input and output cost two ticks per cell and their bytes;
@@ -95,6 +96,12 @@ fn keeps_copying_charge(callee: &str) -> bool {
             | "core.option.unwrap"
             | "core.option.default"
     )
+}
+
+/// The byte operations that read their byte operand in place and charge it
+/// one cell (amblicit#423): `len` reads a stored length, `at` one octet.
+fn reads_in_place(callee: &str) -> bool {
+    matches!(callee, "core.bytes.length" | "core.bytes.at")
 }
 
 /// An ordered record's entries as (name, value) pairs, in authored order.
@@ -655,8 +662,15 @@ impl<'a> Checker<'a, '_> {
             // result.
             _ if keeps_copying_charge(callee) => {
                 let mut charge = self.footprint(node)?.bytes;
-                for argument in arguments {
-                    let footprint = self.footprint(argument)?;
+                for (position, argument) in arguments.iter().enumerate() {
+                    // `len` and `at` read a stored length or one octet, so
+                    // their byte operand is one cell, not its bytes
+                    // (amblicit#423).
+                    let footprint = if position == 0 && reads_in_place(callee) {
+                        Footprint::CELL
+                    } else {
+                        self.footprint(argument)?
+                    };
                     charge = charge
                         .checked_add(footprint.cells)
                         .and_then(|charge| charge.checked_add(footprint.bytes))

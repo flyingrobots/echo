@@ -21,7 +21,7 @@ use warp_core::{
 const PACKAGE: &str =
     include_str!("../fixtures/edict-effect-mutations/write-executable-operation-package.hex");
 /// `echo:operation-package:v1` identity of the retained package bytes.
-const PACKAGE_PIN: &str = "950c880f7be26473e6a54fbf6f0fe4e09b4f8099a6fd7165e50440c9ab3ae436";
+const PACKAGE_PIN: &str = "e788fd3a08badd1057b97bb10006c5bf6e6c70d8775a4ffc2cc9560022b3c69a";
 const OPERATION: &str = "consumer.writes.program@1.write";
 const AUTHORITY_LABEL: &[u8] = b"consumer.writes.authority/v1";
 const NODE_TYPE: TypeId = TypeId([0x5b; 32]);

@@ -277,7 +277,7 @@ impl Shared<'_> {
             },
             RuntimeType::Record(types) => match self {
                 Self::Record(fields) if fields.len() == types.len() => {
-                    for (name, ty) in types {
+                    for (name, ty) in types.iter() {
                         let value = fields
                             .iter()
                             .find_map(|(key, value)| (*key == name).then_some(value))
@@ -786,10 +786,10 @@ mod charge_tests {
                     cases: BTreeMap::from([
                         ("some".into(), Some(T::Bytes { min: 0, max: 8 })),
                         ("none".into(), None),
-                    ]),
+                    ]).into(),
                 },
             ),
-        ]);
+        ].into());
         let value = V::Map(vec![
             (text("flag"), V::Bool(true)),
             (text("count"), V::Integer(7)),
@@ -871,7 +871,7 @@ mod charge_tests {
         let bytes = T::Bytes { min: 0, max: 64 };
         let choice = T::Variant {
             identity: "pkg@1.Choice".into(),
-            cases: BTreeMap::from([("some".into(), Some(bytes.clone())), ("none".into(), None)]),
+            cases: BTreeMap::from([("some".into(), Some(bytes.clone())), ("none".into(), None)]).into(),
         };
         T::Record(vec![
             ("a".into(), bytes.clone()),
@@ -887,7 +887,7 @@ mod charge_tests {
             ("e".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
             ("f".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
             ("g".into(), T::Bool),
-        ])
+        ].into())
     }
 
     /// A guide that shares one payload four times is validated in place
@@ -1013,12 +1013,12 @@ mod charge_tests {
             cases: BTreeMap::from([
                 ("some".into(), Some(opt(word.clone()))),
                 ("none".into(), None),
-            ]),
+            ]).into(),
         };
         let record = T::Record(vec![
             ("a".into(), opt(bytes.clone())),
             ("b".into(), list(opt(word.clone()), 2)),
-        ]);
+        ].into());
         let variant = |case: &str, payload: Option<V>| {
             let mut entries = vec![
                 (text("type"), text("pkg@1.Choice")),

@@ -83,7 +83,7 @@ impl IdentityIntrinsic {
                     item: Some(std::sync::Arc::new(RuntimeType::Record(vec![
                         ("to".to_owned(), id_type()),
                         ("edgeType".to_owned(), id_type()),
-                    ]))),
+                    ].into()))),
                     max: MAX_OUTGOING_EDGES,
                 },
             ],

@@ -592,7 +592,7 @@ pub(super) fn join(left: RuntimeType, right: RuntimeType) -> Result<RuntimeType,
             for (name, ty) in left.iter() {
                 let other = right
                     .iter()
-                    .find(|(key, _)| key == &name)
+                    .find(|(key, _)| key == name)
                     .ok_or(Error::UnsupportedProgram)?;
                 fields.push((name.clone(), join(ty.clone(), other.1.clone())?));
             }
@@ -903,9 +903,9 @@ fn infer_node<'v>(
                 return Err(Error::InvalidArtifact);
             };
             fields
-                .into_iter()
+                .iter()
                 .find_map(|(name, ty)| {
-                    (text_field(value, "field") == Ok(name.as_str())).then_some(ty)
+                    (text_field(value, "field") == Ok(name.as_str())).then(|| ty.clone())
                 })
                 .ok_or(Error::InvalidArtifact)
         }
@@ -944,7 +944,7 @@ fn infer_node<'v>(
                     ))
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
-            Ok(RuntimeType::Record(fields))
+            Ok(RuntimeType::Record(fields.into()))
         }
         "orderedRecord" => super::ordered_records::infer(
             value,
@@ -1298,6 +1298,7 @@ pub(crate) fn bound_witness(
         types: parser.types,
         coordinate: parser.coordinate,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     for (index, fact) in facts.iter().enumerate() {
         match upper_limit(value, &[*fact], &mut scratch, 0) {

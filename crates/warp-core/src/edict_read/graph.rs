@@ -524,7 +524,7 @@ impl Walk<'_> {
             return Err(Error::InvalidArtifact);
         }
         let mut fields = Vec::new();
-        for (name, ty) in types {
+        for (name, ty) in types.iter() {
             let value = match name.as_str() {
                 "guide" => &current.guide,
                 "depth" => &depth_word,

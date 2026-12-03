@@ -851,7 +851,7 @@ pub fn validate(
             Ok(())
         }
         (Value::Map(fields), RuntimeType::Record(types)) if fields.len() == types.len() => {
-            for (name, ty) in types {
+            for (name, ty) in types.iter() {
                 let value = fields
                     .iter()
                     .find_map(|(key, value)| {

@@ -147,7 +147,7 @@ impl Parser<'_> {
             // Named records arrive in canonical CBOR text-key order. Structural
             // coordinates spell fields lexically; normalize for exact type equality.
             fields.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-            return Ok(RuntimeType::Record(fields));
+            return Ok(RuntimeType::Record(fields.into()));
         }
         let name = name
             .strip_prefix(self.coordinate)
@@ -177,7 +177,7 @@ impl Parser<'_> {
                 }
                 Ok(RuntimeType::Nominal(
                     contract.to_owned(),
-                    Box::new(self.ty(text_field(definition, "representation")?, depth + 1)?),
+                    std::sync::Arc::new(self.ty(text_field(definition, "representation")?, depth + 1)?),
                 ))
             }
             "Bytes" => {
@@ -209,7 +209,7 @@ impl Parser<'_> {
                 for (key, value) in map(field(definition, "fields")?)? {
                     fields.push((text(key)?.to_owned(), self.ty(text(value)?, depth + 1)?));
                 }
-                Ok(RuntimeType::Record(fields))
+                Ok(RuntimeType::Record(fields.into()))
             }
             _ => Err(Error::UnsupportedProgram),
         }

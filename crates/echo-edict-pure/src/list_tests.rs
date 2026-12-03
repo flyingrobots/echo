@@ -208,7 +208,7 @@ fn bounded_lists_decode_and_execute_transitive_record_helpers() -> Result<(), Er
 #[test]
 fn bounded_lists_record_joins_preserve_field_names_and_nominals() -> Result<(), Error> {
     use super::{functions::join, model::RuntimeType as Ty};
-    let row = |name: &str, value| Ty::Record(vec![(name.into(), value)]);
+    let row = |name: &str, value| Ty::Record(vec![(name.into(), value)].into());
     let bytes = |length| Ty::Bytes {
         min: length,
         max: length,

@@ -50,7 +50,7 @@ impl Parser<'_> {
         } else {
             format!("{}.{key}", self.coordinate)
         };
-        let ty = RuntimeType::Variant { identity, cases };
+        let ty = RuntimeType::Variant { identity, cases: cases.into() };
         storage_bound(&ty).ok_or(Error::UnsupportedProgram)?;
         Ok(ty)
     }
@@ -176,7 +176,7 @@ fn storage_bound(ty: &RuntimeType) -> Option<u64> {
         RuntimeType::Variant { identity, cases } => {
             let mut maximum = VALUE_CELL_BYTES;
             let mut label = 0;
-            for (name, ty) in cases {
+            for (name, ty) in cases.iter() {
                 label = label.max(name.len() as u64);
                 if let Some(ty) = ty {
                     maximum = maximum.max(storage_bound(ty)?);

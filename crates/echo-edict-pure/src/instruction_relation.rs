@@ -2,7 +2,7 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Ordered or structured Core/Target correspondence and exact lexical local
 //! identities, with nested loop and branch scopes.
-use crate::edict_pure::{
+use crate::{
     functions,
     model::{Expr, Helper, Predicate, RuntimeType, MAX_DEPTH, MAX_PROGRAM_NODES},
     syntax::Parser,
@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// proofs of its expressions. Each input constraint is checked with no facts.
 /// All of them then hold for the whole body, and an unsigned `let` carries
 /// its proven ceiling to later nodes. A `require` adds no fact.
-pub(super) fn validate<'a>(
+pub fn validate<'a>(
     module: &'a Value,
     intent: &'a Value,
     target: &Value,
@@ -65,7 +65,7 @@ pub(super) fn validate<'a>(
     }
     // The order tree corresponds to Core node for node; this pairs each Core
     // instruction with its Target instruction by identity.
-    let lowered = super::control_order::instructions(intent, target)?
+    let lowered = crate::control_order::instructions(intent, target)?
         .into_iter()
         .map(|(node, target)| (std::ptr::from_ref(node), target))
         .collect::<BTreeMap<_, _>>();

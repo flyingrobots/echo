@@ -13,11 +13,9 @@
 //! one exact full parent. Physical arena guarantees, scheduler integration and
 //! Action/receipt/WAL decision recovery remain unfinished.
 mod compiled_program;
-mod control_order;
 mod execution;
 mod failure_names;
 mod imported_types;
-mod instruction_relation;
 mod intrinsic_contract;
 mod intrinsic_names;
 mod lowering_relation;

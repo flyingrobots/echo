@@ -320,8 +320,9 @@ the same tolerance the bounded-read route already has.
 The lowerer accepts exactly two target profiles: `echo.dpo@1` and the effect
 profile `echo.dpo@2` (#985). `echo.dpo@2` admits only this route; every other
 route refuses it with `echo.dpo@2 admits only authored effect programs`. Its
-catalog, `echo.dpo.intrinsics/v2`, declares the runtime's effect intrinsics as
-`echo.dpo@2.*` and it names `echo.span-ir/v2`, so effect steps can pass the
-judgment under it. The configuration's catalog must be the one the selected
+catalog, `echo.dpo.intrinsics/v3`, declares the runtime's effect intrinsics as
+`echo.dpo@2.*` and the profile names `echo.span-ir/v3`; the lowerer still accepts
+ordered `echo.span-ir/v2` Target IR, so effect steps can pass the judgment
+under it. The configuration's catalog must be the one the selected
 profile pins, and the judgment keys its intrinsic tables on the operation below
 either namespace.

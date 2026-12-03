@@ -1347,7 +1347,7 @@ introduce a gap into the retained frame sequence.
 
 ### Provider artifact boundary
 
-Echo's contract-pack admission authenticates one [current upstream publication](../../schemas/edict-provider/contracts/v1/README.md), `effect-cost-catalog-v1` from Amblicit merge `aa8c7cbface8816cd930dca57252487eaa86f008` (PR #352). The sole entry point fixes the schema and manifest digests, manifest size and inventories. Historical pairs, among them the predecessor `typed-failures-v1`, are rejection-test evidence, not production choices.
+Echo's contract-pack admission authenticates one [current upstream publication](../../schemas/edict-provider/contracts/v1/README.md), `catalog-v3-only-v1` from Amblicit merge `3733beda15eaf03017cd8ac3a7c312922c2b0310` (PR #412), whose `intrinsics-document` root admits only `/v3` catalogs and which carries the `semanticBound` arm. The sole entry point fixes the schema and manifest digests, manifest size and inventories. Historical pairs, among them `effect-cost-catalog-v1` (PR #352) and `typed-failures-v1`, are rejection-test evidence, not production choices.
 
 The current schema includes the authenticated source closure, bounded fold
 expressions and structured Target IR, with phased-domain collision refusals.
@@ -1695,8 +1695,8 @@ profiles and resolved effect write classes. Their canonical byte contract is
 Edict-owned and landed under Edict #157 in Edict PR #159. Generated resource
 declarations carry no output digests. Standard Edict resources and the
 self-contained provider CDDL are explicit trusted inputs from the Apache-2.0
-current Amblicit contract pack `effect-cost-catalog-v1` from PR #352 (revision
-`aa8c7cbface8816cd930dca57252487eaa86f008`). Echo admits its exact CDDL,
+current Amblicit contract pack `catalog-v3-only-v1` from PR #412 (revision
+`3733beda15eaf03017cd8ac3a7c312922c2b0310`). Echo admits its exact CDDL,
 manifest, contract/domain inventories, resource bytes, digests, and provenance
 before generation without searching a filesystem, registry, or network. Schema
 instance validation is a separate output-admission step: exact

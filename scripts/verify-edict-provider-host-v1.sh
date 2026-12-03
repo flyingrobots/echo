@@ -100,7 +100,8 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # an effect step under the echo.dpo@2 effect target profile.
 # The unmodified Amblicit compiler, built from a pinned public revision,
 # compiles authored source through the checked provider package and its
-# separate verifier; the predecessor package must refuse the same source.
+# separate verifier; the predecessor package must refuse the byte-read
+# control (effect_v2_admission, C010 requirement 3).
 # Building the compiler is heavy, so a local run must opt in explicitly.
 if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
   # One compiler for every profile: the merge commit of flyingrobots/amblicit#435

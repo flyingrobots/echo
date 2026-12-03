@@ -8,7 +8,7 @@
 //! unmodified Amblicit compiler binary and a selected provider package. It
 //! never constructs Core or Target IR. With `--check` it also requires the
 //! fresh package, report and source bytes to equal the retained fixtures.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
@@ -222,11 +222,9 @@ fn lawpack_pin(vendor: &Path) -> Result<String> {
 /// control of C010 requirement 3 moved to `effect_v2_admission` on
 /// 2026-12-03, where it uses a program that exercises the changed rule.)
 ///
-/// `program` names the authored program under `--control`'s parent: the
-/// same-atom `same-atom/ReplaceRange.edict`, which lies outside the bound's
-/// domain, so the compiler emits no `semanticBound` for it (Echo ruling C015
-/// rule 1); or the single read
-/// `source/ReplaceRange.edict`, which carries the bound.
+/// `program` names the authored program under `--control`'s parent; its one
+/// caller passes the single read `source/ReplaceRange.edict`, which carries
+/// the bound.
 fn control_build(
     arguments: &Arguments,
     name: &str,

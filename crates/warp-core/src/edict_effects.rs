@@ -43,6 +43,12 @@ pub use read_image::{
 };
 mod schema;
 pub use schema::{EffectGraphSchema, EffectGraphSchemaError, EffectNodeAddressing};
+mod keys;
+pub use keys::{
+    DeclaredEffectKeys, EffectKeyClass, EffectKeyCoverageError, EffectKeyDeclaration,
+    EffectKeyError, EffectKeyMode, EffectKeyPath, EFFECT_KEY_BYTES_LIMIT_V1,
+    EFFECT_KEY_INPUT_PATH_LIMIT_V1, EFFECT_KEY_TEMPLATE_LIMIT_V1,
+};
 mod law;
 mod typed_reads;
 pub use law::{EffectFootprintLaw, EffectLawError};

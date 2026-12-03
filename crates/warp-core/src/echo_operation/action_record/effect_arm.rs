@@ -6,8 +6,8 @@
 //! for flyingrobots/echo#1258.
 //!
 //! Tag 11 body: the invocation `H32`, a sub-tag, the sub-tag's fields, then
-//! the charge (`tariff` as a string, `units` as `u64`; provisional until
-//! flyingrobots/echo#1263). Sub-tags: 1 committed (patch digest, footprint
+//! the charge (`tariff` as a string, `units` as `u64`: the `ambyte-tariff/3`
+//! charge, flyingrobots/echo#1263). Sub-tags: 1 committed (patch digest, footprint
 //! digest); 2 refused outside the keys (detail); 3 evaluation refused
 //! (stage `u8`, detail); 4 derivation refused (kind `u8`, detail); 5 M1
 //! budget exceeded (operations `u64`, limit `u64`); 6 package changed; 7

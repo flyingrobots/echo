@@ -25,7 +25,7 @@ use warp_core::{
 const PACKAGE: &str =
     include_str!("../fixtures/edict-option-value/option-executable-operation-package.hex");
 /// `echo:operation-package:v1` identity of the retained package bytes.
-const PACKAGE_PIN: &str = "1cc35ca7b89543c2f50ff017f6e43470e69ed7e24ad0ad5538a967d35aef95e1";
+const PACKAGE_PIN: &str = "c1ad96f18775f02d3f757666386e882f286e4976c20fd92c40f6257594ad6d8f";
 const OPERATION: &str = "consumer.effect.program@1.settle";
 const AUTHORITY_LABEL: &[u8] = b"consumer.effect.authority/v1";
 

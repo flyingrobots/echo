@@ -850,6 +850,8 @@ Ruling C020 of 2026-12-03, for flyingrobots/echo#1239 and flyingrobots/echo#1240
 - **Disagreement is a refusal.** A program that the lowerer's own judgment accepts but the shared judgment refuses is refused as `effect-program.typing-certificate` (T5). The only case found was a test helper that declared `core.cost.shared-reads/v1` twice. Echo refuses a repeated capability, and the lowerer used to accept it.
 - **Reference check.** `instruction_relation::check_certificate` records the certificate again and compares the bytes. The linear check must agree with it.
 
+**Provider verifier (flyingrobots/echo#1242).** The verifier checks a carried certificate with `check_certificate`, under the lowerer's step signatures and work limit, and refuses a wrong one as `effect-program.typing-certificate`. It follows T7 as the runtime does: a package without a certificate keeps its verdict. The verifier component rebuilds the expected package with the submitted certificate, so the bytes it compares are covered by that check and the judgment does not run twice. Ruled without counsel; a codex re-review is queued.
+
 ## Declared-key selection contract (ruling C019)
 
 The subsection [Declared-key selection](one-admission-path.md#declared-key-selection-ruling-c019) of the design is ruling C019 of 2026-12-02, for flyingrobots/echo#1224. Claude ruled it as coordinator under the owner's delegation, without counsel: independent counsel (codex) is unavailable until 2026-12-08, and a codex re-review is queued. The owner may overrule it. It implements C017 condition 2 and changes no adopted decision or earlier ruling.

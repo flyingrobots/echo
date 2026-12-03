@@ -7,6 +7,11 @@
 
 ### Changed
 
+- The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
+  pins Amblicit `bdf320bb` (flyingrobots/amblicit#444), which reads
+  application artifacts up to 4 MiB (amblicit#442). The pinned compiler at
+  `9f6781a6` refused the certificate-carrying lowerer and verifier with
+  `ApplicationArtifactTooLarge`. Component bytes are unchanged.
 - Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
   charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
   The runtime meter, the provider lowerer and the provider verifier all apply
@@ -22,6 +27,18 @@
   steps.
 
 ### Added
+
+- The provider verifier checks the typing certificate (ruling C020,
+  flyingrobots/echo#1242). When an authored effect package's program carries
+  `typing_certificate`, `verify_effect_package` checks it with the shared
+  judgment the lowerer records it with
+  (`echo_edict_pure::instruction_relation::check_certificate`), under the
+  same step signatures and work limit, and refuses a wrong certificate with
+  `effect-program.typing-certificate`. A certificate that is not bytes is an
+  `InvalidEnvelope`. A package without one keeps its verdict (C020 T7). The
+  verifier component's expected package carries the submitted certificate
+  only after that check accepts it. The verifier's bytes change, so the
+  verifier component must be promoted again.
 
 - The provider lowerer emits a typing certificate, `typing_certificate`,
   beside `compiled_program` in the authored-effect program envelope (ruling
@@ -40,6 +57,71 @@
   component must be promoted again. The retained current-effect-publication
   controls are regenerated. The lowerer now refuses a program that the shared
   judgment refuses (`effect-program.typing-certificate`).
+
+- The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
+  meter (flyingrobots/echo#1263): `EffectEvaluationFrameV1::tariff_charge`.
+  Each authored source event costs `5 + t` for the `t` logical bytes it touches
+  (the operands and result it uses). A local reference or a key that only
+  locates a slot is not counted. A read that delivers nothing costs 5, and a
+  fold costs 5 for each round it enters. After a read fails, the events that do
+  not depend on it are still charged, as the specified semantics run them. The
+  basis and the input constraints are admission checks and are not charged. For
+  `link`, the charges equal the Ambyte oracle's: 2,247 with one edge, 2,418
+  with no edges and 1,621 with a missing source. The step meter still enforces
+  the frame's ceilings.
+  - An integer is its type's width (Table 1): a local is sized by the static
+    type its Target IR `ref` carries (`Expr::Local` keeps it as a
+    `StaticType`, which never affects structural equality), a field by its
+    record field's type, an integer literal by its width, integer arithmetic
+    by its width. A constructed record, list, variant or option is the sum
+    of its operands. A call's result is sized by its helper's declared
+    type, a fold's by its state type, an option's `unwrap` or `default` by
+    its item type, and a `match` by what its taken arm produced. Untyped
+    values still count an integer as 8.
+  - A failed `core.integer.add` or `subtract` charges `5 +` its two
+    operands at their width, as the oracle charges a failed arithmetic
+    event.
+  - A `match` selection costs `5 +` its active payload's size (a variant's
+    labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
+    `5 + k + 1` for the `k` items evaluated before the short-circuit.
+  - A statement branch charges its selection (6) and a loop 5 per entered
+    round. After a failed read, independent later atom reads are performed
+    through a read whose access and footprint the frame does not keep, and
+    are charged what they deliver (5 if they fail, making their dependents inactive);
+    independent branches and loops are charged as they run. Independent
+    outgoing-edge and closure reads are performed the same way; only a graph read that would end the
+    frame (a footprint-law or budget refusal) ends that walk. The walk's
+    atom read refuses what the recording typed atom read refuses (a warp no
+    permitted portal reaches, a node, portal or atom type the footprint law
+    does not grant, a node outside the aperture or a schema violation) and
+    stops there.
+    A read that fails inside a branch or loop also charges the loop's
+    remaining rounds, the enclosing blocks' independent rest and the result.
+    The walk's reads are the recording reads, performed on a copy of the
+    read session, so they count toward the footprint law's `max_reads` and
+    the session's read budget as the run's own reads do.
+    After a failed read, a `match` whose scrutinee depends on it selects
+    nothing (0), and one whose taken arm depends on it charges only its
+    selection. A guard that is false, or depends on the failure, blocks the
+    rest of its block and the block's result, as the oracle gates a
+    region's steps on its guards.
+  - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
+    charges it. The terminal reason a failed `require` or `attempt` ends
+    with is not an event, and its payload is not charged.
+  - A call costs its 5 when it starts, so it keeps it when its helper body
+    fails.
+  - An absent `checked*` result has size 0, so its event costs `5 +` its two
+    operands, as the oracle charges arithmetic that delivers nothing.
+  - The charge-only walk runs under the frame's step and allocation
+    ceilings, from zero usage, and shares the evaluation's one scan
+    allowance. A walk that crosses a ceiling refuses the frame as over
+    budget.
+  - The shared-read schedule meters tariff/3 with the same events and gives
+    the copying schedule's charge.
+  - An effect receipt's `{tariff, units}` is final: `units` is the frame's
+    tariff/3 charge, `tariff` the admitted `ambyte-tariff/3`. A charge that
+    overflows `u64` refuses the effect as over budget with units `u64::MAX`.
+    Receipts and golden digests that include `units` change.
 
 - An effect Action whose claimed basis is not the frozen parent is refused
   `RefusedStale` before selection; a refused effect's reservation is a valid

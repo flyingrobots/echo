@@ -73,6 +73,8 @@ mod shared_reads_tests;
 #[doc(hidden)]
 pub mod syntax;
 #[doc(hidden)]
+pub mod tariff_size;
+#[doc(hidden)]
 pub mod values;
 #[cfg(test)]
 mod variant_tests;
@@ -202,3 +204,15 @@ mod byte_at_tests;
 
 #[cfg(test)]
 mod ordered_record_tests;
+
+#[cfg(test)]
+mod tariff3_tests;
+
+#[cfg(test)]
+mod tariff3_control_tests;
+
+#[cfg(test)]
+mod tariff3_schedule_tests;
+
+#[cfg(test)]
+mod tariff3_typed_result_tests;

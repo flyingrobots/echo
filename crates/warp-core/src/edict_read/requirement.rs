@@ -35,7 +35,7 @@ pub struct RetainedReadShape {
 ///   `binding == arg.0.expected`;
 /// - the result `binding`, and the output type bytes from 0 to `M`.
 pub(super) fn retained_shape(program: &Program) -> Option<RetainedReadShape> {
-    let local = |name: &str| Expr::Local(name.to_owned());
+    let local = |name: &str| Expr::local(name.to_owned());
     let field = |base: Expr, name: &str| Expr::Field(Box::new(base), name.to_owned());
     let bytes = |ty: &RuntimeType| match ty.representation() {
         RuntimeType::Bytes { min: 0, max } => Some(*max),
@@ -139,7 +139,7 @@ pub struct StraightLineReadShape {
 /// is the first read's address `nodeId`; the result is one read's binding and
 /// the output type that read's.
 pub(super) fn straight_line_shape(program: &Program) -> Option<StraightLineReadShape> {
-    let local = |name: &str| Expr::Local(name.to_owned());
+    let local = |name: &str| Expr::local(name.to_owned());
     let field = |base: Expr, name: &str| Expr::Field(Box::new(base), name.to_owned());
     let bytes = |ty: &RuntimeType| match ty.representation() {
         RuntimeType::Bytes { min: 0, max } => Some(*max),

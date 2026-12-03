@@ -17,6 +17,7 @@ use super::{
     Program, RecordedNodeAccess,
 };
 use crate::edict_effects::mutations::{EffectMutation, MutationKind};
+use crate::edict_pure::tariff_size::typed_size;
 use crate::edict_pure::{
     evaluate::{validate, Meter, VALUE_CELL_BYTES},
     model::{Expr, Predicate, RuntimeType},
@@ -91,6 +92,10 @@ struct Run<'p, 'm, 'a, 'b> {
     schema: &'m EffectGraphSchema,
     meter: &'m mut Meter,
     usage: GraphReadUsage,
+    /// The binding of the read whose failure ends the evaluation.
+    failed_read: Option<&'p str>,
+    /// The continuations' reads of that failure, on a copy of the session.
+    peeked: Option<super::super::node_reads::PeekedNodeAccess<'a, 'b>>,
 }
 
 impl<'p> Run<'p, '_, '_, '_> {
@@ -100,6 +105,19 @@ impl<'p> Run<'p, '_, '_, '_> {
             meter: &mut *self.meter,
         }
         .expression(expr, &mut self.locals, 0)
+    }
+
+    /// A terminal reason's payload: metered, but no tariff/3 event, as in
+    /// the copying schedule (`reason_payload`, R3-F7 of #1268).
+    fn reason_payload(
+        &mut self,
+        program: &'p Program,
+        payload: &'p Expr,
+    ) -> Result<Shared<'p>, Error> {
+        let tariff = *self.meter;
+        let value = self.value(program, payload)?;
+        self.meter.adopt_tariff(&tariff);
+        Ok(value)
     }
 
     fn holds(&mut self, program: &'p Program, condition: &'p Predicate) -> Result<bool, Error> {
@@ -141,7 +159,12 @@ pub(super) fn run_body(
         schema,
         meter,
         usage: GraphReadUsage::default(),
+        failed_read: None,
+        peeked: None,
     };
+    // The basis and the input constraints are admission checks, not events
+    // of the authored body, so they are not tariff/3 charges.
+    let before_admission = *run.meter;
     if let Some(basis) = &program.basis {
         let Shared::Bytes(basis) = run.value(program, basis)? else {
             return Err(Error::InvalidInput.into());
@@ -155,6 +178,7 @@ pub(super) fn run_body(
             return Err(Error::InputConstraintFailed(name.clone()).into());
         }
     }
+    run.meter.adopt_tariff(&before_admission);
     block(program, &program.instructions, &mut run, 0)?;
     let result = run.value(program, &program.result)?;
     // The output crosses the same boundary.
@@ -183,7 +207,124 @@ fn block<'p>(
     run: &mut Run<'p, '_, '_, '_>,
     depth: usize,
 ) -> Result<(), EffectFrameError> {
-    for instruction in instructions {
+    for (index, instruction) in instructions.iter().enumerate() {
+        let outcome = run_instruction(program, instruction, run, depth);
+        if let Err(error @ EffectFrameError::AuthoredObstruction { .. }) = &outcome {
+            let failed = match instruction {
+                Instruction::Read { binding, .. }
+                | Instruction::GraphRead { binding, .. }
+                | Instruction::Attempt { binding, .. } => Some(binding.name.as_str()),
+                // A read failed inside the branch or loop.
+                Instruction::Branch { .. } | Instruction::For { .. } => run.failed_read,
+                _ => None,
+            };
+            if let Some(failed) = failed {
+                run.failed_read = Some(failed);
+                if charge_independent(
+                    program,
+                    failed,
+                    instructions.get(index + 1..).unwrap_or_default(),
+                    depth == 0,
+                    run,
+                ) {
+                    return Err(Error::StepBudgetExceeded.into());
+                }
+            }
+            return Err(error.clone());
+        }
+        outcome?;
+    }
+    Ok(())
+}
+
+/// After a read fails, charges the tariff/3 events of the rest of the block
+/// that do not depend on it, as the copying executor does
+/// (`tariff_continuation`); only the tariff charge of that walk is kept.
+fn charge_independent<'p>(
+    program: &'p Program,
+    failed: &'p str,
+    rest: &'p [Instruction],
+    with_result: bool,
+    run: &mut Run<'p, '_, '_, '_>,
+) -> bool {
+    let locals = run
+        .locals
+        .iter()
+        .map(|(name, value)| (*name, value.to_value()))
+        .collect();
+    let mut peeks = super::ContinuationReads {
+        reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
+        program,
+        schema: run.schema,
+        usage: run.usage.clone(),
+    };
+    let mut continuation = super::tariff_continuation::Continuation::new(
+        &program.helpers,
+        locals,
+        failed,
+        run.meter.for_tariff_continuation(),
+        &mut peeks,
+    );
+    let _finished = continuation.block(rest);
+    if with_result {
+        continuation.result(&program.result);
+    }
+    run.meter.adopt_tariff(continuation.meter());
+    // The specified events past the frame's ceilings make it over budget.
+    let exceeded = continuation.meter().exceeded();
+    // One scan allowance per evaluation: the next continuation of this
+    // failure starts from what this one used.
+    run.usage = peeks.usage;
+    run.peeked = Some(peeks.reads);
+    exceeded
+}
+
+/// As `charge_independent`, for the rounds of a loop that remain after a
+/// read failed in its body.
+fn charge_rounds<'p>(
+    program: &'p Program,
+    failed: &'p str,
+    binder: &'p str,
+    items: Vec<echo_edict_canonical::CanonicalValueV1>,
+    body: &'p [Instruction],
+    run: &mut Run<'p, '_, '_, '_>,
+) -> bool {
+    let locals = run
+        .locals
+        .iter()
+        .map(|(name, value)| (*name, value.to_value()))
+        .collect();
+    let mut peeks = super::ContinuationReads {
+        reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
+        program,
+        schema: run.schema,
+        usage: run.usage.clone(),
+    };
+    let mut continuation = super::tariff_continuation::Continuation::new(
+        &program.helpers,
+        locals,
+        failed,
+        run.meter.for_tariff_continuation(),
+        &mut peeks,
+    );
+    let _finished = continuation.rounds(binder, items, body);
+    run.meter.adopt_tariff(continuation.meter());
+    // The specified events past the frame's ceilings make it over budget.
+    let exceeded = continuation.meter().exceeded();
+    // One scan allowance per evaluation: the next continuation of this
+    // failure starts from what this one used.
+    run.usage = peeks.usage;
+    run.peeked = Some(peeks.reads);
+    exceeded
+}
+
+fn run_instruction<'p>(
+    program: &'p Program,
+    instruction: &'p Instruction,
+    run: &mut Run<'p, '_, '_, '_>,
+    depth: usize,
+) -> Result<(), EffectFrameError> {
+    {
         if !matches!(instruction, Instruction::Mutation { .. }) {
             run.meter.step(depth)?;
         }
@@ -201,10 +342,20 @@ fn block<'p>(
                 if u64::try_from(items.len()).map_err(|_| Error::InvalidArtifact)? > *bound {
                     return Err(Error::InvalidArtifact.into());
                 }
-                for item in items.iter() {
+                for (index, item) in items.iter().enumerate() {
                     run.meter.step(depth + 1)?;
+                    // tariff/3: one loop-round event per entered round.
+                    run.meter.tariff_event(0);
                     run.locals.insert(binder, item.clone());
-                    block(program, body, run, depth + 1)?;
+                    if let Err(error) = block(program, body, run, depth + 1) {
+                        if let Some(failed) = run.failed_read {
+                            let rest = items.iter().skip(index + 1).map(Shared::to_value);
+                            if charge_rounds(program, failed, binder, rest.collect(), body, run) {
+                                return Err(Error::StepBudgetExceeded.into());
+                            }
+                        }
+                        return Err(error);
+                    }
                     forget(body, &mut run.locals);
                     run.locals.remove(binder.as_str());
                 }
@@ -214,11 +365,10 @@ fn block<'p>(
                 then_body,
                 else_body,
             } => {
-                let body = if run.holds(program, condition)? {
-                    then_body
-                } else {
-                    else_body
-                };
+                let selected = run.holds(program, condition)?;
+                // tariff/3: the branch-selection event touches its Bool.
+                run.meter.tariff_event(1);
+                let body = if selected { then_body } else { else_body };
                 block(program, body, run, depth + 1)?;
                 forget(body, &mut run.locals);
             }
@@ -243,7 +393,7 @@ fn block<'p>(
                         // Only the selected arm's payload is evaluated.
                         let reason = arms.get(&failure).ok_or(Error::InvalidArtifact)?;
                         // The encoding copy is admitted before it is materialized.
-                        let payload = run.value(program, &reason.payload)?;
+                        let payload = run.reason_payload(program, &reason.payload)?;
                         payload.charge_canonical(run.meter, 0)?;
                         return Err(program.obstruct_charged(&reason.name, &payload.to_value())?);
                     }
@@ -252,9 +402,12 @@ fn block<'p>(
                 run.locals.insert(binding.name.as_str(), value);
             }
             Instruction::Require { condition, reason } => {
-                if !run.holds(program, condition)? {
+                let held = run.holds(program, condition)?;
+                // tariff/3: the guard event touches its Bool.
+                run.meter.tariff_event(1);
+                if !held {
                     // The encoding copy is admitted before it is materialized.
-                    let payload = run.value(program, &reason.payload)?;
+                    let payload = run.reason_payload(program, &reason.payload)?;
                     payload.charge_canonical(run.meter, 0)?;
                     return Err(program.obstruct_charged(&reason.name, &payload.to_value())?);
                 }
@@ -271,6 +424,8 @@ fn emit<'p>(
     run: &mut Run<'p, '_, '_, '_>,
 ) -> Result<(), EffectFrameError> {
     let input = run.value(program, &binding.value)?;
+    // tariff/3: the payload's logical size by its static type (Table 1).
+    let payload_size = run.meter.last_produced();
     if run.mutations.len() >= super::super::EFFECT_COUNT_CEILING_V1 {
         return Err(EffectFrameError::BudgetExceeded);
     }
@@ -286,6 +441,8 @@ fn emit<'p>(
         return Err(Error::InvalidArtifact.into());
     }
     run.mutations.push(mutation);
+    // tariff/3: a graph write touches the payload it writes.
+    run.meter.tariff_event(payload_size);
     let result = Value::Map(Vec::new());
     run.meter.charge(&result, 0)?;
     run.bind(binding.name.as_str(), &binding.ty, &result)?;
@@ -327,6 +484,8 @@ fn read<'p>(
     let value = match run.access.atom(node, expected, max_bytes, run.meter)? {
         Ok(value) => {
             let count = value.len() as u64;
+            // tariff/3: a typed atom read touches the bytes it delivers.
+            run.meter.tariff_event(count);
             run.meter.charge_steps(count)?;
             run.meter.allocate(
                 VALUE_CELL_BYTES
@@ -336,6 +495,8 @@ fn read<'p>(
             run.meter.copy_precharged_read_bytes(value)?
         }
         Err(cause) => {
+            // tariff/3: a read that delivers nothing costs `a`.
+            run.meter.tariff_event(0);
             let tag = match cause {
                 ReadObstruction::Missing => "echo.atom-missing/v1",
                 ReadObstruction::AtomRequired => "echo.atom-required/v1",
@@ -413,8 +574,15 @@ fn graph_read<'p>(
         },
     };
     let value = match outcome {
-        Ok(value) => value,
+        Ok(value) => {
+            // tariff/3: a scan touches the list it delivers, sized by the
+            // binding's type (Table 1).
+            run.meter.tariff_event(typed_size(&value, &binding.ty));
+            value
+        }
         Err(cause) => {
+            // tariff/3: an attempt that delivers nothing costs `a`.
+            run.meter.tariff_event(0);
             return Err(program.obstruct(
                 failures
                     .get(cause.runtime_tag())

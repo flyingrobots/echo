@@ -53,6 +53,8 @@ use crate::refusal_reason::{RefusalReason as R, Trail};
 use echo_edict_canonical::CanonicalValueV1 as Value;
 pub(super) use effect_intent::{judge as judge_effect_intent, EffectSite};
 use std::collections::{BTreeMap, BTreeSet};
+/// The lowerer records the typing certificate under the same work limit.
+pub(super) use types::PROOF_WORK;
 use types::{Charge, Schema, Types};
 type Check<T> = Result<T, ()>;
 

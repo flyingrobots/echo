@@ -110,6 +110,20 @@ const fn injected_host_allocation_failure(_invocation: Hash) -> bool {
     false
 }
 
+/// A receipt's units are the frame's `ambyte-tariff/3` charge of the
+/// authored evaluation (derivation is host work, not an authored event).
+/// A charge that overflowed `u64` is above every ceiling: this refusal
+/// refuses the effect as over budget, with the saturated reading `u64::MAX`
+/// as its units, never a smaller made-up charge.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn overflowed_tariff_refusal() -> EffectTickResultV1 {
+    evaluation_refused(
+        EchoOperationEffectEvaluationStageV1::Evaluation,
+        &crate::edict_effects::EffectFrameError::BudgetExceeded,
+        u64::MAX,
+    )
+}
+
 #[cfg(feature = "trusted_runtime")]
 fn evaluation_refused(
     stage: EchoOperationEffectEvaluationStageV1,
@@ -199,10 +213,14 @@ pub(crate) fn evaluate_tick_effect_v1(
         if is_host_fault(&error) {
             return Err(host_fault());
         }
-        let units = frame.consumed().steps;
-        return Ok(evaluation_refused(Stage::Evaluation, &error, units));
+        return Ok(match frame.tariff_charge() {
+            Some(units) => evaluation_refused(Stage::Evaluation, &error, units),
+            None => overflowed_tariff_refusal(),
+        });
     }
-    let units = frame.consumed().steps;
+    let Some(units) = frame.tariff_charge() else {
+        return Ok(overflowed_tariff_refusal());
+    };
     let cap = usize::try_from(host.limits().max_allocated_bytes).unwrap_or(usize::MAX);
     let completed = match frame.into_effect_evaluation(cap) {
         Ok(completed) => completed,
@@ -246,13 +264,13 @@ pub(crate) fn evaluate_tick_effect_v1(
         Ok(derived) => EffectTickResultV1::Derived {
             patch: derived.patch().clone(),
             footprint: derived.footprint().clone(),
-            units: derived.consumed().steps,
+            units,
             output,
         },
         Err(error) => refusal(
             error.kind(),
             action_record::truncated_detail(&error.to_string()).to_owned(),
-            error.consumed().steps,
+            units,
         ),
     })
 }

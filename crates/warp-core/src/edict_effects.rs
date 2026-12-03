@@ -112,7 +112,7 @@ pub enum EffectRangeReadError {
 /// Reads resolve by full WARP/source/type keys, including unreachable records.
 /// The caller cannot supply or alter the transcript. Values are host-owned
 /// materializations; this API does not claim a bounded interpreter arena.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct EffectRangeReadSession<'a> {
     frontier: &'a WorldlineFrontier,
     basis: ReadBasis,

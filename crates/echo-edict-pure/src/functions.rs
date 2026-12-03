@@ -1635,7 +1635,7 @@ impl Heights<'_> {
     fn expr(&mut self, expression: &Expr, depth: usize) -> Result<usize, Error> {
         self.enter(depth)?;
         let height = match expression {
-            Expr::Constant(_) | Expr::Local(_) | Expr::Fail(_) => 0,
+            Expr::Constant(..) | Expr::Local(..) | Expr::Fail(_) => 0,
             Expr::Variant { payload, .. } => match payload {
                 Some(payload) => self.expr(payload, depth + 1)? + 1,
                 None => 1,

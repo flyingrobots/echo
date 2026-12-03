@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
-use super::model::{Comparison, Expr, IdentityIntrinsic, Predicate, RuntimeType, MAX_DEPTH};
+use super::model::{
+    Comparison, Expr, IdentityIntrinsic, Predicate, RuntimeType, StaticType, MAX_DEPTH,
+};
 use super::values::{array, bytes, exact_fields, field, map, number, text, text_field};
 use super::EvaluationError as Error;
 
@@ -188,6 +190,18 @@ impl Parser<'_> {
         }
     }
 
+    /// The static type a local `ref` carries (`id`, `alphaName`, `type`), if
+    /// any. The type only sizes values under `ambyte-tariff/3`, so a missing
+    /// or unknown `type` is no type, never a refusal, and parsing it spends
+    /// none of the program's node budget.
+    fn reference_type(&mut self, reference: &Value, depth: usize) -> Option<RuntimeType> {
+        let name = text_field(reference, "type").ok()?;
+        let remaining = self.remaining;
+        let ty = self.ty(name, depth + 1).ok();
+        self.remaining = remaining;
+        ty
+    }
+
     pub fn expr(&mut self, value: &Value, depth: usize) -> Result<Expr, Error> {
         self.enter(depth)?;
         match text_field(value, "kind")? {
@@ -195,8 +209,11 @@ impl Parser<'_> {
             "variant" => self.variant_expression(value, depth),
             "local" => {
                 exact_fields(value, &["kind", "ref"])?;
+                let reference = field(value, "ref")?;
+                let ty = self.reference_type(reference, depth);
                 Ok(Expr::Local(
-                    text_field(field(value, "ref")?, "id")?.to_owned(),
+                    text_field(reference, "id")?.to_owned(),
+                    StaticType(ty),
                 ))
             }
             "field" => {
@@ -501,7 +518,7 @@ impl Parser<'_> {
                         .ok_or(Error::InvalidArtifact)?,
                     _ => return Err(Error::UnsupportedProgram),
                 };
-                let mut expression = Expr::Local(id.to_owned());
+                let mut expression = Expr::local(id.to_owned());
                 for (index, segment) in array(field(value, "path")?)?.iter().enumerate() {
                     self.enter(depth + index + 1)?;
                     expression = Expr::Field(Box::new(expression), text(segment)?.to_owned());
@@ -519,11 +536,11 @@ fn constant(literal: &Value) -> Result<Expr, Error> {
         let Value::Bool(value) = field(literal, "value")? else {
             return Err(Error::InvalidArtifact);
         };
-        return Ok(Expr::Constant(Value::Bool(*value)));
+        return Ok(Expr::constant(Value::Bool(*value)));
     }
     if text_field(literal, "kind")? == "bytes" {
         exact_fields(literal, &["kind", "value"])?;
-        return Ok(Expr::Constant(Value::Bytes(
+        return Ok(Expr::constant(Value::Bytes(
             bytes(field(literal, "value")?)?.to_vec(),
         )));
     }
@@ -532,13 +549,14 @@ fn constant(literal: &Value) -> Result<Expr, Error> {
         return Err(Error::UnsupportedProgram);
     }
     let number = number(field(literal, "value")?)?;
-    match text_field(literal, "width")? {
-        "U8" if u8::try_from(number).is_ok() => {}
-        "U32" if u32::try_from(number).is_ok() => {}
-        "U64" => {}
+    // The literal's width sizes it under `ambyte-tariff/3` (Table 1).
+    let width = match text_field(literal, "width")? {
+        "U8" if u8::try_from(number).is_ok() => 1,
+        "U32" if u32::try_from(number).is_ok() => 4,
+        "U64" => 8,
         _ => return Err(Error::UnsupportedProgram),
-    }
-    Ok(Expr::Constant(Value::Integer(number.into())))
+    };
+    Ok(Expr::Constant(Value::Integer(number.into()), Some(width)))
 }
 
 // Core's canonical structural Bytes coordinates are self-describing. They do

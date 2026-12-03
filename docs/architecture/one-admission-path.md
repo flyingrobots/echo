@@ -916,7 +916,9 @@ flyingrobots/echo#1037 reconciles these identifiers with the repository's existi
 
 **Ruled 2026-11-30.** This section is ruling C002 of 2026-11-30, made for flyingrobots/echo#1037. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It is recorded in the [decision record](one-admission-path-decisions.md#reconciliation-with-the-phase-1-bridge-design). It refines this design and supersedes nothing. It does not edit the text of flyingrobots/echo#1027.
 
-**Not ruled; waiting for the owner:**
+**Ruled afterwards.** Ruling C017 of 2026-12-02 answers the three items below: the Ambyte effect profile governs every `EdictEffect` input, flyingrobots/echo#1027 is approved, and fixed operations do not retire ([record](one-admission-path-decisions.md#open-questions-of-ruling-c002)). The list is kept as C002 wrote it.
+
+**Not ruled when C002 was made; waiting for the owner:**
 
 1. Whether the Ambyte effect profile is the admission contract for every `EdictEffect` input that flyingrobots/echo#1027 admits, or only a subset. The footprint-conflict and oversized-proposal rulings below apply to every effect program only if it is.
 2. Approval of flyingrobots/echo#1027 itself, which this reconciliation does not give.

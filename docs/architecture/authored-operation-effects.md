@@ -1950,14 +1950,15 @@ propose `ReplaceEdge B -canonicalHead-> expected H1`.
 
 ## Executing bridge Actions on generic Echo
 
-- **Status:** Proposal for
-  [flyingrobots/echo#1026](https://github.com/flyingrobots/echo/issues/1026),
-  awaiting owner approval. Nothing here is implemented except Decision 0,
+- **Status:** Approved on 2026-12-02 by ruling C017
+  ([flyingrobots/echo#1122](https://github.com/flyingrobots/echo/issues/1122)),
+  with the dispositions of ruling C002 governing where this text differs, for
+  [flyingrobots/echo#1026](https://github.com/flyingrobots/echo/issues/1026).
+  Nothing here is implemented except Decision 0,
   which [flyingrobots/echo#1030](https://github.com/flyingrobots/echo/pull/1030)
   delivered (commit `90a55286`) after this revision was written; Decisions 1
-  to 7 remain unapproved and unimplemented. It refines how the
-  accepted architecture above maps onto today's code, and it governs only after
-  the owner approves it. Revised in phase 4 against the owner's brief and
+  to 7 are unimplemented. It refines how the
+  accepted architecture above maps onto today's code, and it governs as approved. Revised in phase 4 against the owner's brief and
   the two reviews on
   [flyingrobots/echo#1027](https://github.com/flyingrobots/echo/pull/1027).
   This revision was written against Echo commit `53c78e8a` (the base of

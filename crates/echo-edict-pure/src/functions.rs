@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Closed source/imported helper authority, lexical scopes, and runtime apertures.
-use super::certificate::{Recorder, Witness};
+use super::certificate::{Discharge, Recorder, Witness};
 use super::function_preconditions;
 use super::proven_order::{length_of, proven_by, upper_limit};
 use super::{
@@ -317,6 +317,7 @@ fn decode_definitions(
             }
             let value = field(binding, "value")?;
             let ty = parser.ty(text_field(declaration, "type")?, 0)?;
+            let value_node = recorder.map(|recorder| recorder.borrow().mark());
             let actual = typed(
                 value,
                 &ty,
@@ -340,6 +341,9 @@ fn decode_definitions(
                 let cap = unsigned_ceiling(value, max, &caps, &facts, parser, 0)?;
                 if cap < max {
                     caps.insert(id, cap);
+                    if let (Some(recorder), Some(node)) = (recorder, value_node) {
+                        recorder.borrow_mut().carried(node, cap);
+                    }
                 }
             }
             bindings.push(Binding {
@@ -692,6 +696,9 @@ pub fn infer<'v>(
     };
     let mark = recorder.borrow_mut().open();
     let judged = infer_node(value, scope, proof, definitions, source, parser, depth);
+    if let Ok(RuntimeType::Unsigned(max)) = &judged {
+        operand_ceilings(value, *max, proof, recorder, parser)?;
+    }
     match &judged {
         Ok(ty) => recorder.borrow_mut().close(Some(ty)),
         Err(_) => recorder.borrow_mut().rollback(mark),
@@ -1023,6 +1030,7 @@ fn infer_node<'v>(
                     item,
                     proof.facts,
                     proof.path,
+                    &|witness| proof.prove(witness),
                 );
             }
             if super::list_operations::is_operation(name) {
@@ -1033,6 +1041,7 @@ fn infer_node<'v>(
                     proof.facts,
                     proof.path,
                     parser,
+                    &|witness| proof.prove(witness),
                 );
             }
             match (name, actual.as_slice(), declared.as_slice()) {
@@ -1046,7 +1055,7 @@ fn infer_node<'v>(
                     [actual, RuntimeType::Unsigned(index_max)],
                     [expected @ RuntimeType::Bytes { min, .. }],
                 ) if *index_max == u64::MAX && accepts(expected, actual) => {
-                    if !super::proven_order::strict_index(
+                    match super::proven_order::strict_index(
                         &types[0],
                         arguments,
                         *min,
@@ -1055,7 +1064,9 @@ fn infer_node<'v>(
                         parser,
                         depth + 1,
                     )? {
-                        return Err(Error::UnsupportedProgram);
+                        None => return Err(Error::UnsupportedProgram),
+                        Some(Discharge::By(witness)) => proof.prove(witness),
+                        Some(Discharge::Free) => {}
                     }
                     Ok(RuntimeType::Unsigned(u64::from(u8::MAX)))
                 }
@@ -1175,6 +1186,51 @@ fn infer_node<'v>(
         }
         _ => Err(Error::UnsupportedProgram),
     }
+}
+
+/// Records, when `value` is an unsigned `+`, `min` or `max`, the proven
+/// ceiling of each operand on the operand's own node, from the carried
+/// ceilings and the facts visible here. It judges on a scratch parser, so
+/// recording spends none of the judgment's own work budget.
+fn operand_ceilings(
+    value: &Value,
+    max: u64,
+    proof: Proof<'_, '_>,
+    recorder: &RefCell<Recorder>,
+    parser: &Parser<'_>,
+) -> Result<(), Error> {
+    if text_field(value, "kind")? != "call"
+        || !matches!(
+            text_field(value, "callee")?,
+            "core.integer.add" | "core.integer.min" | "core.integer.max"
+        )
+    {
+        return Ok(());
+    }
+    let arguments = array(field(value, "args")?)?;
+    let children = recorder.borrow().children();
+    if children.len() != arguments.len() {
+        return Err(Error::InvalidArtifact);
+    }
+    let mut scratch = Parser {
+        types: parser.types,
+        coordinate: parser.coordinate,
+        remaining: MAX_PROGRAM_NODES,
+    };
+    let facts = proof
+        .facts
+        .iter()
+        .chain(proof.branch_facts())
+        .copied()
+        .collect::<Vec<_>>();
+    for (operand, node) in arguments.iter().zip(children) {
+        match unsigned_ceiling(operand, max, proof.caps, &facts, &mut scratch, 0) {
+            Ok(bound) => recorder.borrow_mut().ceiling(node, bound),
+            Err(Error::UnsupportedProgram) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Records, for each operand of an addition proven at `tier` (0: no facts,

@@ -10,6 +10,7 @@ use super::{
     values::{array, field, text, text_field},
     EvaluationError as Error,
 };
+use crate::certificate::Witness;
 use echo_edict_canonical::{CanonicalValueV1 as Value, MAX_CANONICAL_NESTING_DEPTH_V1};
 pub(super) use evaluate::evaluate;
 
@@ -118,6 +119,7 @@ pub(super) fn infer(
     facts: &[&Value],
     path: &[(&Value, bool)],
     parser: &mut Parser<'_>,
+    prove: &dyn Fn(Witness),
 ) -> Result<RuntimeType, Error> {
     let name = text_field(call, "callee")?;
     let coordinates = array(field(call, "typeArgs")?)?;
@@ -135,7 +137,7 @@ pub(super) fn infer(
                 item: Some(item), ..
             }],
         ) if accepts(ty, value) => {
-            domain(&coordinates[0], args, None, facts, path, parser)?;
+            prove(domain(&coordinates[0], args, None, facts, path, parser)?);
             Ok(*item.clone())
         }
         (
@@ -146,7 +148,14 @@ pub(super) fn infer(
                 max,
             }],
         ) if ty == value && accepts(item, entry) => {
-            domain(&coordinates[0], args, Some(*max), facts, path, parser)?;
+            prove(domain(
+                &coordinates[0],
+                args,
+                Some(*max),
+                facts,
+                path,
+                parser,
+            )?);
             Ok(ty.clone())
         }
         (
@@ -202,7 +211,7 @@ fn domain(
     facts: &[&Value],
     path: &[(&Value, bool)],
     parser: &mut Parser<'_>,
-) -> Result<(), Error> {
+) -> Result<Witness, Error> {
     let [value, operand] = args else {
         return Err(Error::InvalidArtifact);
     };
@@ -230,11 +239,16 @@ fn domain(
         .map_or((operand, &length), |capacity| (&length, capacity));
     let lower = proven_order::key(lower, parser)?;
     let upper = proven_order::key(upper, parser)?;
-    for (predicate, truth) in facts.iter().map(|p| (*p, true)).chain(path.iter().copied()) {
-        // This rescans an already checked ancestor predicate. Its nesting and
-        // the descendant call's nesting are disjoint evaluation branches.
-        if proven_order::strict_fact(predicate, truth, &lower, &upper, parser, 0)? {
-            return Ok(());
+    // This rescans an already checked ancestor predicate. Its nesting and
+    // the descendant call's nesting are disjoint evaluation branches.
+    for (at, predicate) in facts.iter().enumerate() {
+        if proven_order::strict_fact(predicate, true, &lower, &upper, parser, 0)? {
+            return Ok(Witness::Fact(at));
+        }
+    }
+    for (at, (predicate, truth)) in path.iter().enumerate() {
+        if proven_order::strict_fact(predicate, *truth, &lower, &upper, parser, 0)? {
+            return Ok(Witness::Path(at));
         }
     }
     Err(Error::UnsupportedProgram)

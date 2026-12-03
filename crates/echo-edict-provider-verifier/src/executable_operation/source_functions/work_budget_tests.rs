@@ -71,16 +71,16 @@ fn fits(count: usize) -> bool {
     prepare(&core, &exports, &mut types, 0, false, &mut Trail::new()).is_ok()
 }
 #[test]
-fn the_budget_is_two_to_the_twentieth() {
-    assert_eq!(PROOF_WORK, 1_048_576);
+fn the_budget_is_two_to_the_twenty_first() {
+    assert_eq!(PROOF_WORK, 2_097_152);
 }
 #[test]
 fn a_judgment_over_the_old_budget_and_under_the_new_one_is_admitted() {
-    // 100 helpers need about 77,000 units: over 65,536, well under 524,288.
+    // 100 helpers need about 77,000 units: over 65,536, well under the budget.
     assert!(fits(100));
 }
 #[test]
 fn a_judgment_over_the_new_budget_is_still_refused() {
-    // 3,000 helpers need more than 1,048,576 units under the audit's accounting.
+    // 3,000 helpers need about 2,300,000 units, over the budget.
     assert!(!fits(3_000));
 }

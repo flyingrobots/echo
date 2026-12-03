@@ -212,9 +212,9 @@ impl Schema {
 /// The proof-work budget of one module's audit: one unit per node judged, per
 /// type-text byte parsed and per type node copied. A host safety limit, not a
 /// tariff: no charge derives from it, and exhausting it refuses the package.
-/// Twice the largest measured need (the revised ReplaceRange's helpers need
-/// 271,901), rounded up to a power of two.
-pub(super) const PROOF_WORK: usize = 1_048_576;
+/// Twice the largest measured need (the whole revised ReplaceRange, helpers and
+/// effect body, needs 697,971), rounded up to a power of two.
+pub(super) const PROOF_WORK: usize = 2_097_152;
 
 pub(super) struct Types<'a> {
     pub module: &'a Value,

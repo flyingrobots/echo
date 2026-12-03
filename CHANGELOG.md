@@ -14,12 +14,13 @@
   (871,518 bytes), verifier
   `3e2cef0187618b3e742fbdd242ed590a93b9a2fb4de4731ed40f2ba7198f1c91`
   (908,419 bytes).
-- The helper judgment's work budget is 524,288 in the lowerer and 1,048,576 in
-  the verifier (flyingrobots/echo#1231), from 65,536 in each. It is a host
-  safety limit, not a tariff: no charge derives from it. Each value is twice the
-  largest measured need of the revised ReplaceRange's helpers (219,468 in the
-  lowerer, 271,901 in the verifier), rounded up to a power of two. A package
-  that needs more is still refused with the same reason code.
+- The helper judgment's work budget is 2,097,152 in the lowerer and in the
+  verifier (flyingrobots/echo#1231), from 65,536 in each. It is a host safety
+  limit, not a tariff: no charge derives from it. Each value is twice the
+  largest measured need of the whole revised ReplaceRange (645,516 in the
+  lowerer, 697,971 in the verifier, helpers and effect body), rounded up to a
+  power of two. A package that needs more is still refused with the same
+  reason code.
 - The checked effect and pure profile admits `!=` on `Bytes` and `Bool`
   (flyingrobots/echo#1232). The lowerer, the verifier, the copying evaluator
   and the shared-read evaluator treat it as the negation of `==` at the same

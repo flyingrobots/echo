@@ -60,9 +60,9 @@ const DEPTH: usize = 64;
 /// The helper judgment's work budget: one unit per node judged, per type-text
 /// byte parsed and per type node copied. A host safety limit, not a tariff: no
 /// charge derives from it, and exhausting it refuses the package. Twice the
-/// largest measured need (the revised ReplaceRange's helpers need 219,468),
-/// rounded up to a power of two.
-const WORK: usize = 524_288;
+/// largest measured need (the whole revised ReplaceRange, helpers and effect
+/// body, needs 645,516), rounded up to a power of two.
+const WORK: usize = 2_097_152;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Bool,

@@ -24,7 +24,8 @@
 //!   --compiler <amblicit 2b09e4ab or later> \
 //!   --provider schemas/edict-provider/package/v1 \
 //!   --fixtures crates/warp-core/tests/fixtures/edict-effect-closure-read \
-//!   --work-root <new directory>
+//!   --work-root <new directory> \\
+//!   [--old-provider <predecessor provider package>]
 //! ```
 //!
 //! Nothing here rewrites a fixture.
@@ -41,6 +42,10 @@ struct Arguments {
     provider: PathBuf,
     fixtures: PathBuf,
     work_root: PathBuf,
+    /// The provider one generation behind `provider`. When given, it must
+    /// refuse the program built at the compiler's minimum cleanly (Echo
+    /// ruling C010 requirement 3, amended 2026-12-03).
+    old_provider: Option<PathBuf>,
 }
 
 fn arguments() -> Result<Arguments> {
@@ -65,6 +70,7 @@ fn arguments() -> Result<Arguments> {
         provider: take("--provider")?,
         fixtures: take("--fixtures")?,
         work_root: take("--work-root")?,
+        old_provider: values.remove("--old-provider"),
     };
     ensure!(values.is_empty(), "unknown arguments: {values:?}");
     Ok(parsed)
@@ -147,6 +153,16 @@ fn compile(
     budget: (u64, u64),
     label: &str,
 ) -> Result<Build> {
+    compile_through(arguments, &arguments.provider, lawpack, budget, label)
+}
+
+fn compile_through(
+    arguments: &Arguments,
+    provider: &Path,
+    lawpack: &serde_json::Value,
+    budget: (u64, u64),
+    label: &str,
+) -> Result<Build> {
     let source = arguments.fixtures.join("source");
     let root = arguments.work_root.join(label);
     let mut lawpack = lawpack.clone();
@@ -201,7 +217,7 @@ fn compile(
     fs::create_dir_all(app.join("src"))?;
     fs::write(app.join("src/Program.edict"), pinned)?;
     copy_tree(&lawpack_root.join(vendor), &app.join(vendor))?;
-    copy_tree(&arguments.provider, &app.join("provider"))?;
+    copy_tree(provider, &app.join("provider"))?;
     let mut application: serde_json::Value =
         serde_json::from_slice(&read(&source.join("edict.application.json"))?)?;
     application["coreCostSchedule"] = "edict.core-cost/v2".into();
@@ -303,6 +319,30 @@ fn summary(built: &Build) -> String {
     )
 }
 
+/// A clean, typed refusal before admission: nonzero exit, every diagnostic
+/// names a kind, at least one beyond the CLI's own summary, and no package.
+fn predecessor_refusal(built: &Build, package_written: bool) -> Result<()> {
+    ensure!(built.exit_code != 0, "the predecessor provider accepted it");
+    ensure!(!package_written, "a refused build wrote a package");
+    let kinds: Vec<&str> = built
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic["kind"].as_str().unwrap_or_default())
+        .collect();
+    ensure!(
+        !kinds.is_empty() && kinds.iter().all(|kind| !kind.is_empty()),
+        "the refusal is not typed: {}",
+        summary(built)
+    );
+    ensure!(
+        kinds
+            .iter()
+            .any(|kind| *kind != "ApplicationCompilationFailed"),
+        "only the CLI summary, no typed refusal: {kinds:?}"
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let arguments = arguments()?;
     ensure!(
@@ -348,6 +388,17 @@ fn main() -> Result<()> {
             below_minimum_refusal(&built, (steps, bytes), budget, package.exists())
                 .with_context(|| format!("the {label} control {budget:?}"))?;
         }
+    }
+    if let Some(old_provider) = &arguments.old_provider {
+        // The predecessor control: the provider one generation behind refuses
+        // the same program at the same budget with a clean, typed refusal
+        // before admission. The stage that refuses is not asserted.
+        let label = "old-provider-at-minimum";
+        let built = compile_through(&arguments, old_provider, &lawpack, (steps, bytes), label)?;
+        println!("EFFECT_V2_{label} {}", summary(&built));
+        let written = arguments.work_root.join(label).join(PACKAGE).exists();
+        predecessor_refusal(&built, written).with_context(|| format!("the {label} control"))?;
+        println!("EFFECT_V2_PREDECESSOR_REFUSAL_OK");
     }
     let package = read(&arguments.work_root.join("at-minimum").join(PACKAGE))?;
     fs::write(

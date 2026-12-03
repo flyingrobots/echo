@@ -103,12 +103,18 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # separate verifier; the predecessor package must refuse the same source.
 # Building the compiler is heavy, so a local run must opt in explicitly.
 if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
-  # One compiler for every profile: the merge commit of flyingrobots/amblicit#412
+  # One compiler for every profile: the merge commit of flyingrobots/amblicit#435
   # on design/ambyte-language, which admits only /v3 catalogs, publishes
-  # catalog-v3-only-v1 and carries #401's semanticBound emission (Echo rulings
-  # C010 and C015 rule 9; owner amendment A2).
-  readonly AMBLICIT_REVISION=3733beda15eaf03017cd8ac3a7c312922c2b0310
-  readonly OLD_PROVIDER_REVISION=089c849f766d5331835e7d10148a378cdb1237d5
+  # catalog-v3-only-v1 (CDDL 25bda7b4..., manifest 8a4ce5c8...), carries #401's
+  # semanticBound emission (Echo rulings C010 and C015 rule 9; owner amendment
+  # A2), #421's derived verifier input cap, and the byte-cost rules of #424 and
+  # #432, which this provider's lowerer and verifier charge.
+  readonly AMBLICIT_REVISION=9f6781a6e99b3dc7b12cb81fe717f82015a7221e
+  # The predecessor provider: Echo's provider one generation behind this one,
+  # main's before flyingrobots/echo#1265 promoted the current components.
+  # It must refuse the pinned compiler's output cleanly (C010 requirement 3,
+  # amended 2026-12-03).
+  readonly OLD_PROVIDER_REVISION=a3d7f81ab035ce0a0f7f3e08a96bb84fcd4c3e68
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"
 
@@ -134,11 +140,26 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   cargo +1.96.0 run --locked -p xtask --example graph_read_publication -- \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
-    --old-provider "$witness_dir/old-provider/schemas/edict-provider/package/v1" \
     --fixtures "$GRAPH_READ_FIXTURES" \
     --control "$ROOT/crates/echo-edict-provider-lowerer/tests/fixtures/node-atom-read/source" \
     --work-root "$witness_dir/run" \
     --check
+
+  # Predecessor control (C010 requirement 3, amended 2026-12-03): the provider
+  # one generation behind refuses, cleanly and typed, a program that exercises
+  # the rule that changed, built by the pinned compiler at its new minimum.
+  # The control program is chosen per pin move to exercise the changed rule;
+  # a control the predecessor accepts is not a control. For amblicit#424 and
+  # #432 it is payload-loop-bytes (`len` on bytes under edict.core-cost/v2).
+  mkdir -p "$witness_dir/byte-control/source"
+  cp "$ROOT/crates/warp-core/tests/fixtures/edict-effect-v2-admission/payload-loop-bytes-source/"* \
+    "$witness_dir/byte-control/source/"
+  cargo +1.96.0 run --locked -p xtask --example effect_v2_admission -- \
+    --compiler "$AMBLICIT_ROOT/bin/amblicit" \
+    --provider "$ROOT/schemas/edict-provider/package/v1" \
+    --old-provider "$witness_dir/old-provider/schemas/edict-provider/package/v1" \
+    --fixtures "$witness_dir/byte-control" \
+    --work-root "$witness_dir/byte-control-run"
 
   # Public compiler witness for a flat authored effect program: the checked
   # lowerer emits an edict-effect-program/v1 package and the separate verifier

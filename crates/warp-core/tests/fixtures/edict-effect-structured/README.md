@@ -21,7 +21,7 @@ Target IR. `scripts/verify-edict-provider-host-v1.sh` reruns the producer with
 
 | File | Domain-framed digest |
 | --- | --- |
-| `structured-executable-operation-package.hex` | `echo:operation-package:v1` `4c85550661f0ab6071e62bc7eab33bf5adf24d096554ad0f2e229477a7e6cb1b` |
+| `structured-executable-operation-package.hex` | `echo:operation-package:v1` `ea95c185792c03083e3031865b7f3e97a9103044e4d4feaf82e2601936c490da` |
 
 The intended runtime input sets `initial` to node A and supplies two items:
 `{create: true, node: B}`, then `{create: false, node: A}`. A successful private

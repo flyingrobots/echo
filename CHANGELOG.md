@@ -19,7 +19,7 @@
   byte lookup or a list or option operation, records the proven ceiling of
   each unsigned operand of `+`, `min` and `max` on its node, and records each
   `let`'s carried ceiling on its body (flyingrobots/echo#1241), so the linear
-  check needs no search. The revised ReplaceRange's certificate is 100,284 bytes, against a
+  check needs no search. The revised ReplaceRange's certificate is 100,471 bytes, against a
   Core artifact of 598,007 bytes. The lowerer's bytes change, so the lowerer
   component must be promoted again. The retained current-effect-publication
   controls are regenerated. The lowerer now refuses a program that the shared

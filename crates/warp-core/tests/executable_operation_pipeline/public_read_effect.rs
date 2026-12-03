@@ -27,7 +27,7 @@ use warp_core::{
 const PACKAGE: &str =
     include_str!("../fixtures/edict-effect-step/read-executable-operation-package.hex");
 /// `echo:operation-package:v1` identity of the retained package bytes.
-const PACKAGE_PIN: &str = "8fc5912bda4f589ae12e7ca72e875022e6de9fa67254ba4397eea9281783e957";
+const PACKAGE_PIN: &str = "b6a3e6fb57530d1ffc695ab3dca015d543c1d0fb78acb37f867b0aa47b8d97e2";
 const OPERATION: &str = "consumer.effects.program@1.read";
 const AUTHORITY_LABEL: &[u8] = b"consumer.effects.authority/v1";
 /// The node and atom types the program's graph schema and footprint law name.

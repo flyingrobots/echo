@@ -214,7 +214,7 @@ fn the_revised_replace_range_carries_a_typing_certificate() {
 
 /// C020 T6: the certificate grows with the Core artifact, not with type
 /// references times expanded type size. The bound is the Core's own size;
-/// measured at this commit, the certificate is 100,284 bytes against a Core
+/// measured at this commit, the certificate is 100,471 bytes against a Core
 /// artifact of 598,007.
 #[test]
 fn the_typing_certificate_is_linear_in_the_core_artifact() {

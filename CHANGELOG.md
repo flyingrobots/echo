@@ -7,6 +7,19 @@
 
 ### Added
 
+- The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
+  meter (flyingrobots/echo#1263): `EffectEvaluationFrameV1::tariff_charge`.
+  Each authored source event costs `5 + t` for the `t` logical bytes it touches
+  (the operands and result it uses). A local reference or a key that only
+  locates a slot is not counted. A read that delivers nothing costs 5, and a
+  fold costs 5 for each round it enters. After a read fails, the events that do
+  not depend on it are still charged, as the specified semantics run them. The
+  basis and the input constraints are admission checks and are not charged. For
+  `link`, the charges equal the Ambyte oracle's: 2,247 with one edge, 2,418
+  with no edges and 1,621 with a missing source. The step meter still enforces
+  the frame's ceilings. The shared-read schedule does not meter tariff/3 yet
+  and reports `None`.
+
 - Echo's pure Core language (parsing, typing, range proofs and metered
   evaluation) is now the crate `echo-edict-pure`, which does no I/O. It used
   to be `warp-core::edict_pure` (flyingrobots/echo#1245). `warp-core`

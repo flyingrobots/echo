@@ -836,3 +836,13 @@ fn link_with_a_missing_source_charges_what_the_oracle_charges() {
     assert!(run.output.is_err());
     assert_eq!(run.tariff, Some(1_621));
 }
+
+/// The shared-read schedule does not meter tariff/3 yet, so it reports no
+/// charge rather than a partial one (echo#1263).
+#[test]
+fn the_shared_schedule_reports_no_tariff_charge() {
+    let (bytes, identity) = shared_schedule_package();
+    let run = run_package(bytes, identity, &Shape::root(vec![TARGET]), SOURCE);
+    assert!(run.output.is_ok(), "{:?}", run.output);
+    assert_eq!(run.tariff, None);
+}

@@ -5,9 +5,10 @@
 use super::mutations::{EffectMutation, MutationKind};
 use super::{EffectFrameError, EffectGraphSchema, RecordedNodeAccess};
 mod shared;
+mod tariff_continuation;
 
 use crate::edict_pure::{
-    evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
+    evaluate::{expression, logical_size, predicate, validate, Meter, VALUE_CELL_BYTES},
     functions::{self, CostSchedule},
     model::{Expr, Helper, Predicate, RuntimeType, MAX_PROGRAM_NODES},
     syntax::Parser,
@@ -166,7 +167,13 @@ impl Program {
     ) -> Result<Evaluation, EffectFrameError> {
         meter.with_component(self.limits, |meter| match self.schedule {
             CostSchedule::Copying => self.run_body(input, access, schema, meter),
-            CostSchedule::SharedReads => shared::run_body(self, input, access, schema, meter),
+            CostSchedule::SharedReads => {
+                // The shared-read evaluator does not meter tariff/3 yet
+                // (echo#1263 follow-up): report no charge rather than a
+                // partial one.
+                meter.tariff_unmetered();
+                shared::run_body(self, input, access, schema, meter)
+            }
         })
     }
     fn run_body(
@@ -186,6 +193,9 @@ impl Program {
         meter.charge(&input, 0)?;
         let locals = BTreeMap::from([("arg.0", input)]);
         let helpers = &self.helpers;
+        // The basis and the input constraints are admission checks, not
+        // events of the authored body, so they are not tariff/3 charges.
+        let before_admission = *meter;
         if let Some(basis) = &self.basis {
             let basis = expression(basis, &locals, helpers, meter, 0)?;
             if bytes(&basis)?.len() != 32 {
@@ -197,6 +207,7 @@ impl Program {
                 return Err(Error::InputConstraintFailed(name.clone()).into());
             }
         }
+        meter.adopt_tariff(&before_admission);
         let mut run = Run {
             locals,
             mutations: Vec::new(),
@@ -223,7 +234,59 @@ impl Program {
         run: &mut Run<'p, '_, '_, '_>,
         depth: usize,
     ) -> Result<(), EffectFrameError> {
-        for instruction in instructions {
+        for (index, instruction) in instructions.iter().enumerate() {
+            let outcome = self.run_instruction(instruction, run, depth);
+            if let Err(error @ EffectFrameError::AuthoredObstruction { .. }) = &outcome {
+                let failed = match instruction {
+                    Instruction::Read { binding, .. }
+                    | Instruction::GraphRead { binding, .. }
+                    | Instruction::Attempt { binding, .. } => Some(binding.name.as_str()),
+                    _ => None,
+                };
+                if let Some(failed) = failed {
+                    self.charge_independent(
+                        failed,
+                        instructions.get(index + 1..).unwrap_or_default(),
+                        depth == 0,
+                        run,
+                    );
+                }
+                return Err(error.clone());
+            }
+            outcome?;
+        }
+        Ok(())
+    }
+    /// After a read fails, charges the tariff/3 events of the rest of the
+    /// block that do not depend on it, as the specified semantics run them
+    /// (`tariff_continuation`). Steps and allocations of that walk are
+    /// discarded; only the tariff charge is kept.
+    fn charge_independent<'p>(
+        &'p self,
+        failed: &'p str,
+        rest: &'p [Instruction],
+        with_result: bool,
+        run: &mut Run<'p, '_, '_, '_>,
+    ) {
+        let mut continuation = tariff_continuation::Continuation::new(
+            &self.helpers,
+            run.locals.clone(),
+            failed,
+            run.meter.for_tariff_continuation(),
+        );
+        continuation.block(rest);
+        if with_result {
+            continuation.result(&self.result);
+        }
+        run.meter.adopt_tariff(continuation.meter());
+    }
+    fn run_instruction<'p>(
+        &'p self,
+        instruction: &'p Instruction,
+        run: &mut Run<'p, '_, '_, '_>,
+        depth: usize,
+    ) -> Result<(), EffectFrameError> {
+        {
             // Mutation's fixed step is admitted atomically with its write
             // bytes and row reservation after evaluating its argument.
             if !matches!(instruction, Instruction::Mutation { .. }) {
@@ -347,6 +410,7 @@ impl Program {
         if run.mutations.len() >= super::EFFECT_COUNT_CEILING_V1 {
             return Err(EffectFrameError::BudgetExceeded);
         }
+        let value_size_source = value.clone();
         let mutation = kind.emit(value)?;
         let write_bytes = mutation
             .emission_write_bytes()
@@ -356,6 +420,8 @@ impl Program {
             .try_reserve(1)
             .map_err(|_| Error::HostAllocationFailed)?;
         run.mutations.push(mutation);
+        // tariff/3: a graph write touches the payload it writes.
+        run.meter.tariff_event(logical_size(&value_size_source));
         let result = Value::Map(Vec::new());
         run.meter.charge(&result, 0)?;
         validate(&result, &binding.ty, run.meter, 0)?;
@@ -377,6 +443,8 @@ impl Program {
         let value = match run.access.atom(node, expected, max_bytes, run.meter)? {
             Ok(value) => {
                 let count = value.len() as u64;
+                // tariff/3: a typed atom read touches the bytes it delivers.
+                run.meter.tariff_event(count);
                 run.meter.charge_steps(count)?;
                 run.meter.allocate(
                     VALUE_CELL_BYTES
@@ -386,6 +454,7 @@ impl Program {
                 run.meter.copy_precharged_read_bytes(value)?
             }
             Err(cause) => {
+                run.meter.tariff_event(0);
                 let tag = match cause {
                     ReadObstruction::Missing => "echo.atom-missing/v1",
                     ReadObstruction::AtomRequired => "echo.atom-required/v1",
@@ -439,8 +508,14 @@ impl Program {
             GraphRead::Closure(shape) => closure_read(shape, &input, &mut session)?,
         };
         let value = match outcome {
-            Ok(value) => value,
+            Ok(value) => {
+                // tariff/3: a scan touches the list it delivers.
+                run.meter.tariff_event(logical_size(&value));
+                value
+            }
             Err(cause) => {
+                // tariff/3: an attempt that delivers nothing costs `a`.
+                run.meter.tariff_event(0);
                 return Err(self.obstruct(
                     failures
                         .get(cause.runtime_tag())

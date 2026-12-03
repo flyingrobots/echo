@@ -43,17 +43,59 @@ pub enum ByteStepMeter {
     BoundedRead,
 }
 
+/// The lookup fee `a` of `ambyte-tariff/3`; the byte price `b` is 1.
+const TARIFF3_LOOKUP: u64 = 5;
+
+/// The logical size of a value under `ambyte-tariff/3` (Table 1 of the
+/// decision): Bool 1, an integer 8 (its width when the site knows it is
+/// narrower, see [`unsigned_width`]), bytes and text their length, a list or
+/// record the sum of its elements or field values. Keys, framing and
+/// encodings never count.
+#[must_use]
+pub fn logical_size(value: &Value) -> u64 {
+    match value {
+        Value::Bool(_) => 1,
+        Value::Integer(_) => 8,
+        Value::Bytes(bytes) => bytes.len() as u64,
+        Value::Text(text) => text.len() as u64,
+        Value::Array(items) => items.iter().map(logical_size).fold(0, u64::saturating_add),
+        Value::Map(fields) => fields
+            .iter()
+            .map(|(_, value)| logical_size(value))
+            .fold(0, u64::saturating_add),
+        Value::Null => 0,
+    }
+}
+
+/// The byte width of an unsigned integer whose maximum is `max`.
+#[must_use]
+pub const fn unsigned_width(max: u64) -> u64 {
+    if max <= u8::MAX as u64 {
+        1
+    } else if max <= u16::MAX as u64 {
+        2
+    } else if max <= u32::MAX as u64 {
+        4
+    } else {
+        8
+    }
+}
+
 /// The `ambyte-tariff/3` counter (amblicit `docs/design/ambyte-tariff-3-decision.md`).
 #[derive(Debug, Clone, Copy)]
 struct Tariff3 {
     charge: u64,
     overflowed: bool,
+    /// Logical bytes of the values the current expression's operands
+    /// produced, collected as each operand returns.
+    operands: u64,
 }
 
 impl Tariff3 {
     const ZERO: Self = Self {
         charge: 0,
         overflowed: false,
+        operands: 0,
     };
 }
 
@@ -107,7 +149,8 @@ impl Meter {
 
     /// The `ambyte-tariff/3` charge so far, in tariff units: each source event
     /// costs `5 + t` for the `t` logical bytes it touches. `None` once the
-    /// charge has overflowed a `u64`. It runs beside the step meter and never
+    /// charge has overflowed a `u64` or when the evaluator that ran does not meter
+    /// it. It runs beside the step meter and never
     /// decides a step, allocation or output ceiling.
     #[must_use]
     pub const fn tariff_charge(&self) -> Option<u64> {
@@ -120,8 +163,54 @@ impl Meter {
 
     /// Charges one source event that touches `touched` logical bytes.
     pub fn tariff_event(&mut self, touched: u64) {
-        let _ = self;
-        let _ = touched;
+        match touched
+            .checked_add(TARIFF3_LOOKUP)
+            .and_then(|price| self.tariff.charge.checked_add(price))
+        {
+            Some(charge) => self.tariff.charge = charge,
+            None => self.tariff.overflowed = true,
+        }
+    }
+
+    /// Marks the tariff/3 charge as unavailable: an evaluator that does not
+    /// meter it reports `None`, never a partial charge.
+    pub fn tariff_unmetered(&mut self) {
+        self.tariff.overflowed = true;
+    }
+
+    /// A copy for a charge-only continuation (echo#1263): its step and
+    /// allocation ceilings are lifted, since its usage is discarded and only
+    /// its tariff charge is adopted back.
+    #[must_use]
+    pub const fn for_tariff_continuation(&self) -> Self {
+        let mut copy = *self;
+        copy.limits.max_steps = u64::MAX;
+        copy.limits.max_allocated_bytes = u64::MAX;
+        copy.atomic_charges = false;
+        copy
+    }
+
+    /// Takes the tariff/3 charge another meter accumulated from this one, so a
+    /// charge-only continuation can run on a copy whose steps are discarded.
+    pub fn adopt_tariff(&mut self, other: &Self) {
+        self.tariff.charge = other.tariff.charge;
+        self.tariff.overflowed = other.tariff.overflowed;
+    }
+
+    /// Starts collecting operand sizes for one event; returns the outer
+    /// collection for [`Meter::end_operands`].
+    fn begin_operands(&mut self) -> u64 {
+        std::mem::replace(&mut self.tariff.operands, 0)
+    }
+
+    /// Ends a collection started by [`Meter::begin_operands`], returning the
+    /// operand bytes collected.
+    fn end_operands(&mut self, outer: u64) -> u64 {
+        std::mem::replace(&mut self.tariff.operands, outer)
+    }
+
+    fn produced(&mut self, bytes: u64) {
+        self.tariff.operands = self.tariff.operands.saturating_add(bytes);
     }
 
     pub fn new_atomic(limits: EvaluationLimits) -> Self {
@@ -378,7 +467,56 @@ fn run_body(program: &Program, input: Value, meter: &mut Meter) -> Result<Evalua
     })
 }
 
+/// Evaluates one expression and charges its `ambyte-tariff/3` event: `5 + t`
+/// for the logical bytes `t` it touches (Table 2 of the decision). A local
+/// reference is no event; a constant, list, record or variant counts only the
+/// value built; a list length only its result; a list index the `u64` index
+/// and the element; a branch its selection (charged where the condition is
+/// decided); a call its overhead (its body is charged as its own events);
+/// anything else its operands and its result.
 pub fn expression(
+    expr: &Expr,
+    locals: &BTreeMap<&str, Value>,
+    helpers: &BTreeMap<String, Helper>,
+    meter: &mut Meter,
+    depth: usize,
+) -> Result<Value, Error> {
+    let outer = meter.begin_operands();
+    let result = evaluate_expression(expr, locals, helpers, meter, depth);
+    let operands = meter.end_operands(outer);
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => {
+            if matches!(expr, Expr::Fail(_)) {
+                meter.tariff_event(0);
+            }
+            return Err(error);
+        }
+    };
+    let size = logical_size(&value);
+    let touched = match expr {
+        Expr::Local(_) | Expr::If(..) | Expr::Match(..) | Expr::Fold { .. } => None,
+        Expr::Constant(_)
+        | Expr::Record(_)
+        | Expr::OrderedRecord(_)
+        | Expr::List(_)
+        | Expr::Variant { .. }
+        | Expr::ListLength { .. } => Some(size),
+        Expr::ListAt { .. } => Some(size.saturating_add(8)),
+        Expr::Call(..) => Some(0),
+        Expr::UnsignedAdd { max, .. }
+        | Expr::UnsignedSubtract { max, .. }
+        | Expr::Integer { max, .. } => Some(unsigned_width(*max).saturating_mul(3)),
+        _ => Some(operands.saturating_add(size)),
+    };
+    if let Some(touched) = touched {
+        meter.tariff_event(touched);
+    }
+    meter.produced(size);
+    Ok(value)
+}
+
+fn evaluate_expression(
     expr: &Expr,
     locals: &BTreeMap<&str, Value>,
     helpers: &BTreeMap<String, Helper>,
@@ -495,11 +633,10 @@ pub fn expression(
             Ok(Value::Map(values))
         }
         Expr::If(condition, yes, no) => {
-            let branch = if predicate(condition, locals, helpers, meter, depth + 1)? {
-                yes
-            } else {
-                no
-            };
+            let selected = predicate(condition, locals, helpers, meter, depth + 1)?;
+            // The branch-selection event touches its Bool condition.
+            meter.tariff_event(1);
+            let branch = if selected { yes } else { no };
             expression(branch, locals, helpers, meter, depth + 1)
         }
         Expr::Fold {
@@ -521,6 +658,8 @@ pub fn expression(
             validate(&value, state, meter, depth + 1)?;
             for _ in 0..*bound {
                 meter.step(depth + 1)?;
+                // One loop-round event per entered round.
+                meter.tariff_event(0);
                 validate(&value, &helper.params[0].ty, meter, depth + 1)?;
                 let frame = BTreeMap::from([(helper.params[0].id.as_str(), value)]);
                 value = helper_body(helper, frame, helpers, meter, depth + 1)?;
@@ -818,8 +957,16 @@ pub fn predicate(
         }
     };
     let (left_expr, right_expr) = (left, right);
-    let left = expression(left_expr, locals, helpers, meter, depth + 1)?;
-    let right = expression(right_expr, locals, helpers, meter, depth + 1)?;
+    let outer = meter.begin_operands();
+    let operands = (|| {
+        let left = expression(left_expr, locals, helpers, meter, depth + 1)?;
+        let right = expression(right_expr, locals, helpers, meter, depth + 1)?;
+        Ok::<_, Error>((left, right))
+    })();
+    let touched = meter.end_operands(outer);
+    let (left, right) = operands?;
+    // A comparison touches both operands and its Bool result.
+    meter.tariff_event(touched.saturating_add(1));
     match (op, left, right) {
         (Comparison::Equal, Value::Bool(left), Value::Bool(right)) => Ok(left == right),
         (Comparison::NotEqual, Value::Bool(left), Value::Bool(right)) => Ok(left != right),
@@ -1045,6 +1192,7 @@ mod tests {
             max_output_bytes: 1024,
         };
         let mut meter = Meter {
+            tariff: Tariff3::ZERO,
             limits,
             steps: 0,
             allocated: 0,
@@ -1060,6 +1208,7 @@ mod tests {
         );
         assert_eq!((meter.steps, meter.allocated), (4, 67));
         let mut work = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_steps: 2,
                 ..limits
@@ -1078,6 +1227,7 @@ mod tests {
         );
         assert_eq!(work.allocated, 0);
         let mut storage = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_allocated_bytes: 66,
                 ..limits
@@ -1100,6 +1250,7 @@ mod tests {
     #[test]
     fn byte_length_charges_operand_validation_and_u64_result() -> Result<(), Error> {
         let mut meter = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_package_bytes: 1024,
                 max_input_bytes: 1024,
@@ -1133,6 +1284,7 @@ mod tests {
     #[test]
     fn unsigned_subtraction_charges_operands_validation_and_result() -> Result<(), Error> {
         let mut meter = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_package_bytes: 1024,
                 max_input_bytes: 1024,
@@ -1166,6 +1318,7 @@ mod tests {
     #[test]
     fn value_storage_meter_uses_architecture_independent_units() -> Result<(), Error> {
         let mut meter = Meter {
+            tariff: Tariff3::ZERO,
             limits: EvaluationLimits {
                 max_package_bytes: 1024,
                 max_input_bytes: 1024,

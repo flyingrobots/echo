@@ -189,7 +189,7 @@ The separate hidden `commit_prepared_echo_operation_v1` (`trusted_runtime_host.r
 
 `effect_evaluation_frame_v1` (`trusted_runtime_host.rs:1224`; `effect_package_host.rs:374`) exposes `EffectEvaluationFrame::evaluate_effect` (`edict_effects/frame.rs:289`), `evaluate_read` (`:416`), and `evaluate_typed_read` (`:447`). Bounded reads reach `edict_read::evaluate_recorded` (`edict_read.rs:204`) from `frame.rs:503`.
 
-The frame returns output bytes, buffered `EffectMutation`s, and a read-set image. A shared meter and read session expose `EchoOperationBudgetV1` through `consumed()` (`frame.rs:549`). Its rustdoc explicitly excludes package admission, installed dispatch, and mutation authority (`trusted_runtime_host.rs:1210–1218`). The reported callers are effect-package tests and `tests/executable_operation_pipeline/public_graph_read_effect.rs`.
+The frame returns output bytes, buffered `EffectMutation`s, and a read-set image. A shared meter and read session expose `EchoOperationBudgetV1` through `consumed()` (`frame.rs:549`). Its rustdoc explicitly excludes package admission, installed dispatch, and mutation authority (`trusted_runtime_host.rs:1210–1218`). The reported callers are effect-package tests and `tests/executable_operation_pipeline/public_graph_read_effect.rs`. Beside it, `tariff_charge()` reports the `ambyte-tariff/3` charge in tariff units (echo#1263). That charge is compared with the compiler's `U` and reported in the receipt; the step meter only enforces the frame's ceilings.
 
 ### R5. Effect derivation
 

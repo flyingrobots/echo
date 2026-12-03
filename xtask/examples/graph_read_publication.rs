@@ -270,7 +270,7 @@ fn control_build(
 /// a program through its own components with the pinned compiler. The
 /// control must carry no bound, because the predecessor provider refuses the
 /// `semanticBound` the compiler emits for a program inside the bound's
-/// domain. Since flyingrobots/amblicit#411 and #415 the domain covers distinct
+/// domain. Since flyingrobots/amblicit#411 the compiler's domain covers distinct
 /// reads, so the two-read `pair` program carries a bound; the control is
 /// `same-atom`, whose two reads name one atom, outside the domain.
 fn predecessor_control(arguments: &Arguments) -> Result<()> {

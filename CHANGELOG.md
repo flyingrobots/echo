@@ -25,7 +25,11 @@
   `key_declaration`.
 - Provider components promoted from det-gates run 47177853122 (G4 candidates
   byte-equal): lowerer `d6a02748…` (880,756 bytes), verifier `d1de93c2…`
-  (921,296 bytes); package digest `557d7527…`.
+  (921,296 bytes); package digest `557d7527…`. The lowerer binds the
+  regenerated provider schema digest (`2a959a0a…`), so every package it
+  writes gets a new identity, including packages without the carriage, whose
+  content is unchanged. Downstream pins of the old provider digest need a
+  rebuild.
 - The public compiler witness pins Amblicit `11dcb097`. Its predecessor
   control is `link` with adapter key templates, which the provider at
   `fe06a8ef` refuses at request validation.

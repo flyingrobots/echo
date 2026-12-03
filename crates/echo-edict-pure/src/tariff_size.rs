@@ -69,7 +69,7 @@ pub fn scrutinee_size(value: &Value, ty: Option<&RuntimeType>) -> u64 {
 #[must_use]
 pub fn static_type(expr: &Expr) -> Option<&RuntimeType> {
     match expr {
-        Expr::Local(_, ty) => ty.as_ref(),
+        Expr::Local(_, ty) => ty.0.as_ref(),
         Expr::Field(base, name) => match static_type(base)?.representation() {
             RuntimeType::Record(fields) => fields
                 .iter()

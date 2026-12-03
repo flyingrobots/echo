@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
-use super::model::{Comparison, Expr, IdentityIntrinsic, Predicate, RuntimeType, MAX_DEPTH};
+use super::model::{
+    Comparison, Expr, IdentityIntrinsic, Predicate, RuntimeType, StaticType, MAX_DEPTH,
+};
 use super::values::{array, bytes, exact_fields, field, map, number, text, text_field};
 use super::EvaluationError as Error;
 
@@ -209,7 +211,10 @@ impl Parser<'_> {
                 exact_fields(value, &["kind", "ref"])?;
                 let reference = field(value, "ref")?;
                 let ty = self.reference_type(reference, depth);
-                Ok(Expr::Local(text_field(reference, "id")?.to_owned(), ty))
+                Ok(Expr::Local(
+                    text_field(reference, "id")?.to_owned(),
+                    StaticType(ty),
+                ))
             }
             "field" => {
                 exact_fields(value, &["kind", "base", "field"])?;

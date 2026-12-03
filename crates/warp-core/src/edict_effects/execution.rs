@@ -170,13 +170,7 @@ impl Program {
     ) -> Result<Evaluation, EffectFrameError> {
         meter.with_component(self.limits, |meter| match self.schedule {
             CostSchedule::Copying => self.run_body(input, access, schema, meter),
-            CostSchedule::SharedReads => {
-                // The shared-read evaluator does not meter tariff/3 yet
-                // (echo#1263 follow-up): report no charge rather than a
-                // partial one.
-                meter.tariff_unmetered();
-                shared::run_body(self, input, access, schema, meter)
-            }
+            CostSchedule::SharedReads => shared::run_body(self, input, access, schema, meter),
         })
     }
     fn run_body(

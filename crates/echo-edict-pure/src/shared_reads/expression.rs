@@ -7,7 +7,9 @@
 //! pays one step per parameter plus two, and a fold pays one step per
 //! iteration plus the call. Each charge is admitted before the work it pays
 //! for, and none exceeds the schedule's static rule for the same node.
+use super::logical_size;
 use super::value::{Shared, Size, Tagged, CELL};
+use crate::tariff_size::{event_touched, produced_size, static_type};
 use crate::{
     evaluate::Meter,
     integer_operations,
@@ -75,7 +77,41 @@ impl<'p> Evaluator<'p, '_> {
         Shared::Present(Rc::new(item))
     }
 
+    /// Evaluates one expression and charges its `ambyte-tariff/3` event as
+    /// the copying schedule does (`crate::evaluate::expression`): the same
+    /// events, with values sized by [`logical_size`].
     pub fn expression(
+        &mut self,
+        expr: &'p Expr,
+        locals: &mut Locals<'p>,
+        depth: usize,
+    ) -> Result<Shared<'p>, Error> {
+        let outer = self.meter.begin_operands();
+        let result = self.evaluate_expression(expr, locals, depth);
+        let operands = self.meter.end_operands(outer);
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                if matches!(expr, Expr::Fail(_)) {
+                    self.meter.tariff_event(0);
+                }
+                return Err(error);
+            }
+        };
+        let size = produced_size(
+            expr,
+            operands,
+            |ty| logical_size::typed(&value, ty),
+            || logical_size::untyped(&value),
+        );
+        if let Some(touched) = event_touched(expr, size, operands) {
+            self.meter.tariff_event(touched);
+        }
+        self.meter.produced(size);
+        Ok(value)
+    }
+
+    fn evaluate_expression(
         &mut self,
         expr: &'p Expr,
         locals: &mut Locals<'p>,
@@ -151,11 +187,10 @@ impl<'p> Evaluator<'p, '_> {
             }
             Expr::Match(scrutinee, arms) => self.dispatch(scrutinee, arms, locals, depth),
             Expr::If(condition, yes, no) => {
-                let branch = if self.predicate(condition, locals, depth + 1)? {
-                    yes
-                } else {
-                    no
-                };
+                let selected = self.predicate(condition, locals, depth + 1)?;
+                // The branch-selection event touches its Bool condition.
+                self.meter.tariff_event(1);
+                let branch = if selected { yes } else { no };
                 self.expression(branch, locals, depth + 1)
             }
             Expr::Fold {
@@ -551,7 +586,15 @@ impl<'p> Evaluator<'p, '_> {
         locals: &mut Locals<'p>,
         depth: usize,
     ) -> Result<Shared<'p>, Error> {
-        let Shared::Variant(tagged) = self.expression(scrutinee, locals, depth + 1)? else {
+        let value = self.expression(scrutinee, locals, depth + 1)?;
+        // tariff/3: one branch-selection event touching the scrutinee's
+        // active payload (0 without one), not its tag.
+        let selection = static_type(scrutinee).map_or_else(
+            || logical_size::untyped(&value),
+            |ty| logical_size::typed(&value, ty),
+        );
+        self.meter.tariff_event(selection);
+        let Shared::Variant(tagged) = value else {
             return Err(Error::InvalidArtifact);
         };
         // Dispatch scans at most every arm.
@@ -597,6 +640,8 @@ impl<'p> Evaluator<'p, '_> {
         let mut value = self.expression(initial, locals, depth + 1)?;
         for _ in 0..bound {
             self.meter.step(depth + 1)?;
+            // One loop-round event per entered round.
+            self.meter.tariff_event(0);
             value = self.call(helper, std::iter::once(value), depth + 1)?;
         }
         Ok(value)
@@ -727,26 +772,25 @@ impl<'p> Evaluator<'p, '_> {
         self.meter.step(depth)?;
         let (op, left, right) = match predicate {
             Predicate::Compare { op, left, right } => (op, left, right),
-            Predicate::Not(value) => return self.predicate(value, locals, depth + 1).map(|v| !v),
-            Predicate::Any(values) => {
-                for value in values {
-                    if self.predicate(value, locals, depth + 1)? {
-                        return Ok(true);
-                    }
-                }
-                return Ok(false);
+            Predicate::Not(value) => {
+                let value = self.predicate(value, locals, depth + 1)?;
+                // tariff/3: one event touching its operand and result Bools.
+                self.meter.tariff_event(2);
+                return Ok(!value);
             }
-            Predicate::All(values) => {
-                for value in values {
-                    if !self.predicate(value, locals, depth + 1)? {
-                        return Ok(false);
-                    }
-                }
-                return Ok(true);
-            }
+            Predicate::Any(values) => return self.junction(values, true, locals, depth),
+            Predicate::All(values) => return self.junction(values, false, locals, depth),
         };
-        let left = self.expression(left, locals, depth + 1)?;
-        let right = self.expression(right, locals, depth + 1)?;
+        let outer = self.meter.begin_operands();
+        let operands = (|| {
+            let left = self.expression(left, locals, depth + 1)?;
+            let right = self.expression(right, locals, depth + 1)?;
+            Ok::<_, Error>((left, right))
+        })();
+        let touched = self.meter.end_operands(outer);
+        let (left, right) = operands?;
+        // A comparison touches both operands and its Bool result.
+        self.meter.tariff_event(touched.saturating_add(1));
         // A comparison scans at most its shorter operand: unequal lengths
         // differ without a scan (amblicit#430).
         let scanned = left.full_size()?.bytes.min(right.full_size()?.bytes);
@@ -772,6 +816,31 @@ impl<'p> Evaluator<'p, '_> {
             (Comparison::NotEqual, Shared::Bytes(left), Shared::Bytes(right)) => Ok(left != right),
             _ => Err(Error::UnsupportedProgram),
         }
+    }
+}
+
+impl<'p> Evaluator<'p, '_> {
+    /// `Any` (`decisive` true) or `All` (`decisive` false), as the copying
+    /// schedule charges it: one event touching the `k` operand Bools it
+    /// evaluated before the short-circuit and its result, `5 + k + 1`.
+    fn junction(
+        &mut self,
+        items: &'p [Predicate],
+        decisive: bool,
+        locals: &mut Locals<'p>,
+        depth: usize,
+    ) -> Result<bool, Error> {
+        let mut evaluated = 0_u64;
+        let mut result = !decisive;
+        for item in items {
+            evaluated = evaluated.saturating_add(1);
+            if self.predicate(item, locals, depth + 1)? == decisive {
+                result = decisive;
+                break;
+            }
+        }
+        self.meter.tariff_event(evaluated.saturating_add(1));
+        Ok(result)
     }
 }
 

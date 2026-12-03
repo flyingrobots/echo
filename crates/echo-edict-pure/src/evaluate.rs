@@ -154,8 +154,7 @@ impl Meter {
 
     /// The `ambyte-tariff/3` charge so far, in tariff units: each source event
     /// costs `5 + t` for the `t` logical bytes it touches. `None` once the
-    /// charge has overflowed a `u64` or when the evaluator that ran does not meter
-    /// it. It runs beside the step meter and never
+    /// charge has overflowed a `u64`. It runs beside the step meter and never
     /// decides a step, allocation or output ceiling.
     #[must_use]
     pub const fn tariff_charge(&self) -> Option<u64> {
@@ -175,12 +174,6 @@ impl Meter {
             Some(charge) => self.tariff.charge = charge,
             None => self.tariff.overflowed = true,
         }
-    }
-
-    /// Marks the tariff/3 charge as unavailable: an evaluator that does not
-    /// meter it reports `None`, never a partial charge.
-    pub fn tariff_unmetered(&mut self) {
-        self.tariff.overflowed = true;
     }
 
     /// A copy for a charge-only continuation (echo#1263): its step and

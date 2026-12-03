@@ -24,7 +24,7 @@ pub enum Expr {
     /// A local reference and its static type when the Target IR's `ref`
     /// carries one this parser knows; it sizes the value under
     /// `ambyte-tariff/3` (echo#1263).
-    Local(String, Option<RuntimeType>),
+    Local(String, StaticType),
     Field(Box<Expr>, String),
     List(Vec<Expr>),
     ListLength {
@@ -125,10 +125,32 @@ pub enum Expr {
     Identity(IdentityIntrinsic, Vec<Expr>),
 }
 
+/// A local's static type, when the Target IR's `ref` carries one. It sizes
+/// the local's value under `ambyte-tariff/3` and is an annotation, not part
+/// of the expression's structure: it never affects equality, so a structural
+/// matcher that compares with an untyped local still recognises a typed one.
+#[derive(Debug, Default)]
+pub struct StaticType(pub Option<RuntimeType>);
+
+impl StaticType {
+    /// A known static type.
+    pub const fn of(ty: RuntimeType) -> Self {
+        Self(Some(ty))
+    }
+}
+
+impl PartialEq for StaticType {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for StaticType {}
+
 impl Expr {
     /// A local reference with no static type.
     pub const fn local(id: String) -> Self {
-        Self::Local(id, None)
+        Self::Local(id, StaticType(None))
     }
 
     /// A literal with no recorded integer width.

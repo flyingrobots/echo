@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{
     evaluate::{expression, predicate, Meter},
-    model::{Comparison, Expr, MatchArm, Predicate, RuntimeType},
+    model::{StaticType, Comparison, Expr, MatchArm, Predicate, RuntimeType},
     EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -75,7 +75,7 @@ fn variant_value(case: &str, payload: Option<Value>) -> Value {
 
 fn match_on_v() -> Expr {
     Expr::Match(
-        Box::new(Expr::Local("v".into(), Some(option_u8()))),
+        Box::new(Expr::Local("v".into(), StaticType::of(option_u8()))),
         vec![
             MatchArm {
                 case: "none".into(),

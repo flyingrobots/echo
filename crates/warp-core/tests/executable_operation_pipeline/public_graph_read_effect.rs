@@ -837,12 +837,15 @@ fn link_with_a_missing_source_charges_what_the_oracle_charges() {
     assert_eq!(run.tariff, Some(1_621));
 }
 
-/// The shared-read schedule does not meter tariff/3 yet, so it reports no
-/// charge rather than a partial one (echo#1263).
+/// The shared-read schedule meters tariff/3 with the copying schedule's
+/// events, so the same `link` program charges the oracle's 2,247 under it
+/// (echo#1263).
 #[test]
-fn the_shared_schedule_reports_no_tariff_charge() {
+fn the_shared_schedule_charges_what_the_copying_schedule_charges() {
     let (bytes, identity) = shared_schedule_package();
-    let run = run_package(bytes, identity, &Shape::root(vec![TARGET]), SOURCE);
-    assert!(run.output.is_ok(), "{:?}", run.output);
-    assert_eq!(run.tariff, None);
+    let shared = run_package(bytes, identity, &Shape::root(vec![TARGET]), SOURCE);
+    let copying = run(&Shape::root(vec![TARGET]), SOURCE);
+    assert!(shared.output.is_ok(), "{:?}", shared.output);
+    assert_eq!(shared.tariff, copying.tariff);
+    assert_eq!(shared.tariff, Some(2_247));
 }

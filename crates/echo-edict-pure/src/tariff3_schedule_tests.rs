@@ -7,7 +7,7 @@
 use super::{
     evaluate::{run_with_meter, Meter},
     functions::CostSchedule,
-    model::{Binding, Comparison, Expr, MatchArm, Predicate, Program, RuntimeType},
+    model::{StaticType, Binding, Comparison, Expr, MatchArm, Predicate, Program, RuntimeType},
     EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -36,7 +36,7 @@ fn input_type() -> RuntimeType {
 
 fn field(name: &str) -> Expr {
     Expr::Field(
-        Box::new(Expr::Local("in".into(), Some(input_type()))),
+        Box::new(Expr::Local("in".into(), StaticType::of(input_type()))),
         name.into(),
     )
 }
@@ -85,7 +85,7 @@ fn program(schedule: CostSchedule) -> Program {
         }),
     );
     let matched = Expr::Match(
-        Box::new(Expr::Local("v".into(), Some(variant.clone()))),
+        Box::new(Expr::Local("v".into(), StaticType::of(variant.clone()))),
         vec![
             MatchArm {
                 case: "none".into(),

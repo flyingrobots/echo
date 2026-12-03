@@ -20,6 +20,7 @@
 //! The copying evaluator in `evaluate.rs` is unchanged and still meters every
 //! module without the capability.
 mod expression;
+mod logical_size;
 mod value;
 
 pub use expression::{Evaluator, Locals};

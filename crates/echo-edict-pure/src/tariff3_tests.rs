@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{
     evaluate::{expression, predicate, Meter},
-    model::{Comparison, Expr, Predicate, RuntimeType},
+    model::{StaticType, Comparison, Expr, Predicate, RuntimeType},
     EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -94,8 +94,8 @@ fn u64_addition_charges_eight_bytes_per_integer() {
 
 #[test]
 fn typed_locals_are_sized_by_their_static_type() {
-    let x = Expr::Local("x".into(), Some(RuntimeType::Unsigned(U16)));
-    let y = Expr::Local("y".into(), Some(RuntimeType::Unsigned(U16)));
+    let x = Expr::Local("x".into(), StaticType::of(RuntimeType::Unsigned(U16)));
+    let y = Expr::Local("y".into(), StaticType::of(RuntimeType::Unsigned(U16)));
     let locals = BTreeMap::from([("x", Value::Integer(3)), ("y", Value::Integer(4))]);
     // Table 2: locals are no event; the compare touches two u16 and a Bool:
     // 5 + 2 + 2 + 1.
@@ -111,7 +111,7 @@ fn a_field_is_sized_by_its_field_type_through_a_nominal_record() {
             ("b".into(), RuntimeType::Unsigned(u64::MAX)),
         ])),
     );
-    let field = Expr::Field(Box::new(Expr::Local("r".into(), Some(record))), "a".into());
+    let field = Expr::Field(Box::new(Expr::Local("r".into(), StaticType::of(record))), "a".into());
     let locals = BTreeMap::from([(
         "r",
         Value::Map(vec![
@@ -131,7 +131,7 @@ fn a_record_is_the_sum_of_its_typed_operands() {
         ("a".into(), int(1, 1)),
         (
             "b".into(),
-            Expr::Local("x".into(), Some(RuntimeType::Unsigned(U16))),
+            Expr::Local("x".into(), StaticType::of(RuntimeType::Unsigned(U16))),
         ),
     ]);
     let locals = BTreeMap::from([("x", Value::Integer(3))]);

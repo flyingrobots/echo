@@ -464,8 +464,8 @@ fn integer(value: u64) -> Value {
 /// The typing certificate (ruling C020) the submitted package's program
 /// carries, if it decodes to one. [`verify_effect_package`] checks it with the
 /// shared judgment that records it, so the expected package carries the same
-/// bytes only when that check accepts; a package without one keeps today's
-/// verdict (C020 T7).
+/// bytes only when that check accepts; a package without one is refused
+/// (flyingrobots/echo#1241).
 ///
 /// [`verify_effect_package`]: crate::effect_package::verify_effect_package
 fn carried_certificate(package: &[u8]) -> Option<Vec<u8>> {

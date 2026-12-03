@@ -7,8 +7,8 @@
 //!
 //! Oracle: the lowerer's own certificate for each accepted program is
 //! accepted; the same certificate changed in one entry is refused as
-//! `effect-program.typing-certificate`; a package without one keeps its
-//! verdict (T7).
+//! `effect-program.typing-certificate`, and so is a package without one, as
+//! admission refuses it since the cut-over (flyingrobots/echo#1241).
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, encode_canonical_cbor_v1 as encode, CanonicalValueV1 as V,
 };
@@ -137,13 +137,19 @@ fn the_verifier_accepts_the_lowerers_certificate() {
     }
 }
 
+/// The cut-over (flyingrobots/echo#1241): admission refuses a package
+/// without a certificate as `effect-program.typing-certificate`, and so does
+/// the verifier.
 #[test]
-fn a_package_without_a_certificate_keeps_its_verdict() {
+fn a_package_without_a_certificate_is_refused_with_the_runtime_reason() {
     for (name, hex) in ACCEPTED {
         let (package, _) = certified(hex);
-        assert_eq!(
-            verify_effect_package(&with_certificate(&package, None)),
-            Ok(()),
+        assert!(
+            matches!(
+                verify_effect_package(&with_certificate(&package, None)),
+                Err(EffectPackageRefusal::UnsupportedProgram(refusal))
+                    if refusal.reason().code() == REFUSAL
+            ),
             "{name}"
         );
     }

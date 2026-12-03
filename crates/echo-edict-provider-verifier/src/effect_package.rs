@@ -89,7 +89,8 @@ pub fn verify_effect_package(package: &[u8]) -> Result<(), EffectPackageRefusal>
         .map(crate::executable_operation::effect_program::graph_reads)
         .transpose()
         .map_err(|()| E)?;
-    // C020 T7: a package without a typing certificate keeps today's verdict.
+    // A package without a typing certificate is refused as
+    // `effect-program.typing-certificate`, as admission refuses it (#1241).
     let certificate = get(&program, "typing_certificate", E)
         .ok()
         .map(|certificate| bytes(certificate, E))

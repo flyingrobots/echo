@@ -745,7 +745,12 @@ fn edited(
         let V::Array(capabilities) = field_mut(&mut module, "requiredCoreCapabilities") else {
             panic!("capabilities")
         };
-        capabilities.push(V::Text(capability.into()));
+        // Echo refuses a repeated capability (C020 T5), so a program that
+        // already declares it keeps the one declaration.
+        let capability = V::Text(capability.into());
+        if !capabilities.contains(&capability) {
+            capabilities.push(capability);
+        }
     }
     let mut target =
         decode(&bytes_of(field_mut(&mut bundle, "target_ir_artifact"))).expect("Target IR");
@@ -791,7 +796,7 @@ fn edited(
 
 /// Records `program`'s carried certificate again for its edited
 /// `compiled` program, as the lowerer would. A program the lowerer refuses
-/// gets none, and the verifier judges it without one (T7).
+/// gets none, which the verifier refuses as admission does.
 fn recertify(program: &mut V, compiled: &[u8]) {
     let V::Map(fields) = program else {
         panic!("program")
@@ -799,8 +804,15 @@ fn recertify(program: &mut V, compiled: &[u8]) {
     let key = V::Text("typing_certificate".into());
     if fields.iter().any(|(field, _)| field == &key) {
         fields.retain(|(field, _)| field != &key);
+        let graph_reads = fields
+            .iter()
+            .find(|(field, _)| field == &V::Text("graph_reads".into()))
+            .map(|(_, reads)| reads.clone());
         if let Ok(certificate) =
-            echo_edict_provider_lowerer::effect_publication::typing_certificate(compiled)
+            echo_edict_provider_lowerer::effect_publication::typing_certificate_with_graph_reads(
+                compiled,
+                graph_reads.as_ref(),
+            )
         {
             fields.push((key, V::Bytes(certificate)));
         }

@@ -1121,7 +1121,17 @@
   `Program::prepare`. A program that fails preparation is now refused at
   admission rather than on its first evaluation: the provider-corpus entry
   `constraint-without-coordinate` moves from "refused when it runs" to
-  "refused at preparation". The certificate check itself is not done yet.
+  "refused at preparation". Admission then checks the program's typing
+  certificate in one linear pass and refuses a package without one as
+  `effect-program.typing-certificate`.
+
+- The provider verifier follows the same cut-over (flyingrobots/echo#1241):
+  `verify_effect_package` refuses a package whose program carries no typing
+  certificate as `effect-program.typing-certificate`, as Echo's admission
+  does, instead of keeping its earlier verdict (C020 T7).
+  `both_judges_refuse_every_accepted_package_without_its_certificate` holds
+  the two judges to it. `typing_certificate_with_graph_reads` in the
+  lowerer records the certificate of a program that declares graph reads.
 
 - `warp_core::edict_effects::typing_certificate_spend` and
   `echo_edict_pure::instruction_relation::certify_spending` report the node

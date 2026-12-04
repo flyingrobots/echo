@@ -957,5 +957,5 @@ pub(super) fn continuation_refusal(meter: &Meter) -> Option<Error> {
     probe
         .charge_steps(0)
         .err()
-        .or_else(|| probe.allocate(0).err().map(|_| Error::StepBudgetExceeded))
+        .or_else(|| probe.allocate(0).err())
 }

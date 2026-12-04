@@ -7,6 +7,12 @@
 
 ### Changed
 
+- An effect frame whose charge-only continuation (tariff/3, after a failed
+  read) passes the allocation ceiling now refuses with
+  `AllocationBudgetExceeded`, not `StepBudgetExceeded`, under both the
+  copying and the shared-read executors (flyingrobots/echo#1285). A
+  continuation past the step ceiling still reports steps, and steps win when
+  both are passed. Component bytes are unchanged.
 - The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
   pins Amblicit `bdf320bb` (flyingrobots/amblicit#444), which reads
   application artifacts up to 4 MiB (amblicit#442). The pinned compiler at

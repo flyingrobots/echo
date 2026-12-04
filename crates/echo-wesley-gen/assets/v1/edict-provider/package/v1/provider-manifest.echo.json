@@ -3,7 +3,7 @@
   "providerAbi": "edict:target-provider@1.0.0",
   "provider": {
     "coordinate": "echo.edict-provider@1",
-    "digest": "sha256:35bed8f5f6e2b402650e6744fc09d3004817d1d69e85aacdec502c2d1eb4b9e8"
+    "digest": "sha256:928a68e891ed5d8a3cfe52168af3ff9853691d403fe9abe7ceef5fc327c84865"
   },
   "artifacts": [
     {

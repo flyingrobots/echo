@@ -17,7 +17,8 @@
   same bound.
   Components promoted from det-gates run 47393335536, built at `c562aa78`
   (G4 candidates byte-equal): lowerer `a27b9ad8…` (1,356,717 bytes),
-  verifier `39615f96…` (1,286,347 bytes).
+  verifier `39615f96…` (1,286,347 bytes); package digest `928a68e8…`,
+  manifest `de3b0d6f…`.
 
 - The provider verifier refuses an authored effect package whose program
   `max_allocated_bytes` is below the program's verified static allocation

@@ -228,3 +228,78 @@ fn atom(fields: &mut BTreeMap<String, Value>) -> Result<AtomPayload, Error> {
         bytes: take(fields, "atomBytes")?.into(),
     })
 }
+
+/// The domain of [`staged_proposal_digest`].
+#[cfg(feature = "trusted_runtime")]
+const STAGED_PROPOSAL_DOMAIN: &[u8] = b"echo:effect-staged-proposal:v1\0";
+
+/// The digest of intents a failed authored run staged, in emission order
+/// (flyingrobots/echo#1290): the count, then each intent's kind byte and
+/// fixed-width fields, an atom as its type and length-prefixed bytes. It is
+/// evidence of the failure, not a proposal.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn staged_proposal_digest(mutations: &[EffectMutation]) -> Hash {
+    fn atom(hasher: &mut blake3::Hasher, atom: &AtomPayload) {
+        hasher.update(&atom.type_id.0);
+        hasher.update(&(atom.bytes.len() as u64).to_le_bytes());
+        hasher.update(&atom.bytes);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(STAGED_PROPOSAL_DOMAIN);
+    hasher.update(&(mutations.len() as u64).to_le_bytes());
+    for mutation in mutations {
+        match mutation {
+            EffectMutation::EnsureNode {
+                node,
+                ty,
+                atom: payload,
+            }
+            | EffectMutation::CreateNode {
+                node,
+                ty,
+                atom: payload,
+            } => {
+                hasher.update(&[if matches!(mutation, EffectMutation::EnsureNode { .. }) {
+                    1
+                } else {
+                    2
+                }]);
+                hasher.update(&node.warp_id.0);
+                hasher.update(&node.local_id.0);
+                hasher.update(&ty.0);
+                atom(&mut hasher, payload);
+            }
+            EffectMutation::ReplaceAtom {
+                node,
+                expected,
+                atom: payload,
+            } => {
+                hasher.update(&[3]);
+                hasher.update(&node.warp_id.0);
+                hasher.update(&node.local_id.0);
+                hasher.update(expected);
+                atom(&mut hasher, payload);
+            }
+            EffectMutation::EnsureEdge { edge, from, to, ty } => {
+                hasher.update(&[4]);
+                hasher.update(&edge.warp_id.0);
+                hasher.update(&edge.local_id.0);
+                hasher.update(&from.0);
+                hasher.update(&to.0);
+                hasher.update(&ty.0);
+            }
+            EffectMutation::ReplaceEdge {
+                edge,
+                expected_to,
+                to,
+            } => {
+                hasher.update(&[5]);
+                hasher.update(&edge.warp_id.0);
+                hasher.update(&edge.local_id.0);
+                hasher.update(&expected_to.0);
+                hasher.update(&to.0);
+            }
+        }
+    }
+    hasher.finalize().into()
+}

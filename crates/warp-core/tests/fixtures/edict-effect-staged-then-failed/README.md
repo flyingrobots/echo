@@ -35,4 +35,6 @@ has not landed. The test therefore adds them the way `profiled_package` in
 `link`, and recomputes the identities. Its keys are narrow, the shape of
 amblicit#431's key templates, so the program does not interfere with the
 `link` peer. The test is
-`a_staged_then_failed_effect_is_terminal_and_publishes_nothing`.
+`a_staged_then_failed_effect_is_terminal_and_publishes_nothing`. It also
+checks that the failure keeps its read and staged-proposal digests
+(flyingrobots/echo#1290).

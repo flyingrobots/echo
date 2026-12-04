@@ -17,6 +17,7 @@ use super::effect_outcome::EchoOperationEffectArmV1;
 use super::effect_outcome::{
     EchoOperationEffectDerivationKindV1, EchoOperationEffectDerivationRefusalV1,
     EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
+    EchoOperationEffectFailedObservationV1,
 };
 #[cfg(feature = "trusted_runtime")]
 use super::{
@@ -116,12 +117,31 @@ const fn injected_host_allocation_failure(_invocation: Hash) -> bool {
 /// refuses the effect as over budget, with the saturated reading `u64::MAX`
 /// as its units, never a smaller made-up charge.
 #[cfg(feature = "trusted_runtime")]
-pub(crate) fn overflowed_tariff_refusal() -> EffectTickResultV1 {
+pub(crate) fn overflowed_tariff_refusal(
+    observation: EchoOperationEffectFailedObservationV1,
+) -> EffectTickResultV1 {
     evaluation_refused(
         EchoOperationEffectEvaluationStageV1::Evaluation,
         &crate::edict_effects::EffectFrameError::BudgetExceeded,
         u64::MAX,
+        Some(observation),
     )
+}
+
+/// What a failed authored evaluation keeps (Table 11, flyingrobots/echo#1290):
+/// the digest of its recorded read footprint and of the intents it staged.
+/// `staged` is never published.
+#[cfg(feature = "trusted_runtime")]
+fn kept_observation(
+    frame: &crate::edict_effects::EffectEvaluationFrame<'_>,
+    staged: &[crate::edict_effects::EffectMutation],
+) -> EchoOperationEffectFailedObservationV1 {
+    EchoOperationEffectFailedObservationV1 {
+        reads_digest: super::footprint_digest(frame.footprint()),
+        staged_digest: crate::edict_effects::staged_proposal_digest(staged),
+        // The count ceiling (`EFFECT_COUNT_CEILING_V1`) is far below `u32::MAX`.
+        staged_count: u32::try_from(staged.len()).unwrap_or(u32::MAX),
+    }
 }
 
 #[cfg(feature = "trusted_runtime")]
@@ -129,11 +149,13 @@ fn evaluation_refused(
     stage: EchoOperationEffectEvaluationStageV1,
     error: &impl core::fmt::Debug,
     units: u64,
+    observation: Option<EchoOperationEffectFailedObservationV1>,
 ) -> EffectTickResultV1 {
     EffectTickResultV1::Refused {
         arm: EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
             stage,
             detail: action_record::truncated_detail(&format!("{error:?}")).to_owned(),
+            observation,
         }),
         units,
         output: Vec::new(),
@@ -198,7 +220,7 @@ pub(crate) fn evaluate_tick_effect_v1(
     .and_then(|frame| frame.with_footprint_law(program.footprint_law().clone()));
     let mut frame = match frame {
         Ok(frame) => frame,
-        Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, 0)),
+        Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, 0, None)),
     };
     let evaluated = if injected_host_allocation_failure(admitted.invocation_id.as_hash()) {
         Err(crate::edict_effects::EffectFrameError::Read(
@@ -213,13 +235,17 @@ pub(crate) fn evaluate_tick_effect_v1(
         if is_host_fault(&error) {
             return Err(host_fault());
         }
+        let observation = kept_observation(&frame, frame.failed_staging());
         return Ok(match frame.tariff_charge() {
-            Some(units) => evaluation_refused(Stage::Evaluation, &error, units),
-            None => overflowed_tariff_refusal(),
+            Some(units) => evaluation_refused(Stage::Evaluation, &error, units, Some(observation)),
+            None => overflowed_tariff_refusal(observation),
         });
     }
     let Some(units) = frame.tariff_charge() else {
-        return Ok(overflowed_tariff_refusal());
+        return Ok(overflowed_tariff_refusal(kept_observation(
+            &frame,
+            frame.buffered_mutations(),
+        )));
     };
     let cap = usize::try_from(host.limits().max_allocated_bytes).unwrap_or(usize::MAX);
     let completed = match frame.into_effect_evaluation(cap) {
@@ -227,7 +253,7 @@ pub(crate) fn evaluate_tick_effect_v1(
         Err(crate::edict_effects::EffectCompletionError::ReadImage(
             crate::edict_effects::EffectReadImageError::HostAllocationFailed,
         )) => return Err(host_fault()),
-        Err(error) => return Ok(evaluation_refused(Stage::Completion, &error, units)),
+        Err(error) => return Ok(evaluation_refused(Stage::Completion, &error, units, None)),
     };
     let output = completed.output().to_vec();
     let invocation = admitted.invocation_id.as_hash();

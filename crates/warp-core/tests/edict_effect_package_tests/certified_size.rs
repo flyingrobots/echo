@@ -30,7 +30,10 @@ fn wide_length(item: &V) -> V {
         ),
         (
             "args",
-            V::Array(vec![map([("kind", text("list")), ("values", V::Array(items))])]),
+            V::Array(vec![map([
+                ("kind", text("list")),
+                ("values", V::Array(items)),
+            ])]),
         ),
     ])
 }

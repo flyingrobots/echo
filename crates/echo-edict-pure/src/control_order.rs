@@ -150,3 +150,64 @@ impl<'a> Walk<'a> {
         self.block(body, order, depth)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "test code fails loudly")]
+mod tests {
+    use super::{instructions, MAX_PROGRAM_NODES};
+    use crate::EvaluationError as Error;
+    use echo_edict_canonical::CanonicalValueV1 as Value;
+
+    fn map(fields: Vec<(&str, Value)>) -> Value {
+        Value::Map(
+            fields
+                .into_iter()
+                .map(|(key, value)| (Value::Text(key.to_owned()), value))
+                .collect(),
+        )
+    }
+
+    /// A Core intent of `count` `let` nodes and its Target form, each node
+    /// paired with its pure binding.
+    fn lets(count: usize) -> (Value, Value) {
+        let ids: Vec<Value> = (0..count)
+            .map(|i| Value::Text(format!("let.{i}")))
+            .collect();
+        let node = map(vec![("kind", Value::Text("let".to_owned()))]);
+        let intent = map(vec![(
+            "body",
+            map(vec![
+                ("locals", Value::Array(vec![])),
+                ("nodes", Value::Array(vec![node; count])),
+                ("result", Value::Null),
+            ]),
+        )]);
+        let target = map(vec![
+            ("steps", Value::Array(vec![])),
+            ("requirements", Value::Array(vec![])),
+            (
+                "pureBindings",
+                Value::Array(ids.iter().map(|id| map(vec![("id", id.clone())])).collect()),
+            ),
+            ("executionOrder", Value::Array(ids)),
+        ]);
+        (intent, target)
+    }
+
+    /// The walk's budget is kept at the runtime's node budget (#1243): it
+    /// runs in the recording and the checking judgment alike, so it never
+    /// splits them. At the budget it pairs every node; one over is refused.
+    #[test]
+    fn the_control_order_walk_pairs_exactly_the_node_budget() {
+        let (intent, target) = lets(MAX_PROGRAM_NODES);
+        assert_eq!(
+            instructions(&intent, &target).map(|pairs| pairs.len()),
+            Ok(MAX_PROGRAM_NODES)
+        );
+        let (intent, target) = lets(MAX_PROGRAM_NODES + 1);
+        assert_eq!(
+            instructions(&intent, &target).map(|pairs| pairs.len()),
+            Err(Error::UnsupportedProgram)
+        );
+    }
+}

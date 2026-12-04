@@ -659,6 +659,44 @@ mod tests {
         ])
     }
 
+    /// A list literal of `items` U8 constants: `1 + items` parser nodes.
+    fn literal(items: usize) -> Value {
+        let item = Value::Map(vec![
+            (Value::Text("kind".into()), Value::Text("const".into())),
+            (Value::Text("value".into()), integer(Value::Integer(1))),
+        ]);
+        Value::Map(vec![
+            (Value::Text("kind".into()), Value::Text("list".into())),
+            (
+                Value::Text("values".into()),
+                Value::Array(vec![item; items]),
+            ),
+        ])
+    }
+
+    /// The parser's node budget, `MAX_PROGRAM_NODES`, is kept where no
+    /// certificate covers the walk (#1243): the runtime ABI and imported
+    /// types, the declared names, a bounded-read program and the judgment's
+    /// operand scans. A program of exactly the budget parses; one node more
+    /// is refused.
+    #[test]
+    fn the_parser_admits_exactly_its_node_budget() {
+        use crate::model::MAX_PROGRAM_NODES;
+        let empty = Value::Map(vec![]);
+        let parse = |items| {
+            super::Parser {
+                types: &empty,
+                coordinate: "app",
+                remaining: MAX_PROGRAM_NODES,
+                certified: None,
+            }
+            .expr(&literal(items), 0)
+            .map(drop)
+        };
+        assert_eq!(parse(MAX_PROGRAM_NODES - 1), Ok(()));
+        assert_eq!(parse(MAX_PROGRAM_NODES), Err(Error::UnsupportedProgram));
+    }
+
     #[test]
     fn source_u8_literals_decode_and_materialize_with_existing_scalar_cost() -> Result<(), Error> {
         let limits = EvaluationLimits {

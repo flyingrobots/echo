@@ -16,7 +16,7 @@ mkdir -p "$work/bin"
 cat > "$work/bin/stub.py" <<'PY'
 import json, os, sys
 COMPACT = {"separators": (",", ":")}
-STEPS, BYTES = 62392116, 139937630
+STEPS, BYTES = 62448675, 140027481
 mode = os.environ.get("STUB_MODE", "exact")
 open(os.environ["STUB_LOG"], "a").write("ran\n")
 request = json.loads(sys.stdin.readline())
@@ -49,7 +49,7 @@ if budget["maxSteps"] < STEPS or budget["maxAllocatedBytes"] < BYTES:
     refuse("InvalidBound", f"shared-read Core work steps={STEPS}, "
            f"allocatedBytes={BYTES} exceeds operation budget")
 if config["maxAllocatedBytes"] < BYTES:
-    bound = "1399376300" if mode == "long-bound" else str(BYTES)
+    bound = "1400274810" if mode == "long-bound" else str(BYTES)
     refuse("ProviderLowererRefused", "provider lowerer refused application semantics: "
            f"configured maxAllocatedBytes {config['maxAllocatedBytes']} is below "
            f"the program's static allocation bound {bound}")
@@ -99,7 +99,7 @@ fi
 
 # A longer number that merely contains the bound is not the bound.
 if run longbound "$work/bin/amblicit" "$provider" long-bound; then
-  fail "static allocation bound 1399376300 was taken for 139937630" longbound
+  fail "static allocation bound 1400274810 was taken for 140027481" longbound
 fi
 
 # A refusal message that is not the terminal result does not count: the

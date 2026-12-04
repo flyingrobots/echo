@@ -52,6 +52,14 @@
   (1,348,648 bytes), verifier `6be2887f…` (1,271,276 bytes); package digest
   `ba3937dc…`, manifest `a3872fde…`.
 
+- The ReplaceRange bound cross-check fixture now holds the sources of Jedit
+  `5c0214a`, which closed flyingrobots/jedit#473 (every schedule row named in
+  order; `decodeBuffer` refuses a `bufferKey` over 4,096 bytes)
+  (flyingrobots/echo#1355). Echo's static bound for them is 62,448,675 steps /
+  140,027,481 bytes, under the v1 ceilings; Ambyte `1f46a521` admits exactly
+  that and refuses one step or byte less, and Echo's lowerer names the same
+  byte bound. No component changes.
+
 - A host-contract cross-check pins compiler bound = Echo bound for Jim's
   ReplaceRange (flyingrobots/echo#1334, ruling on flyingrobots/echo#1326).
   `scripts/replace-range-bound-crosscheck.sh` builds the retained source

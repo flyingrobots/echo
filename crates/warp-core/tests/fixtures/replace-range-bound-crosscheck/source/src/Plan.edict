@@ -1,19 +1,20 @@
 package jedit.text.plan@1;
 
 use target echo.dpo@2 digest "sha256:4e60b1297d4d5e38bb9029d225a7074c9e0a7932792cb8644276cdf7ceeb173c" as echo;
-use module jedit.text.codec@1 digest "sha256:31bb25521604d0642c6acb8bae97dd9d130f330f9910fad82aeee96c1c65cefd" as codec;
+use module jedit.text.codec@1 digest "sha256:4978566fd030ba37cb484d2a1f313c5fffaaea47544463600504a74d3583d25e" as codec;
 use module jedit.text.identity@1 digest "sha256:2a961081b996598a5ae969aa6e683d5ad65827c477995180eef8fa0ec1bdffce" as ids;
 use module jedit.text.rope@1 digest "sha256:f7fcda669b53e2d3461c8b0bb3086ab34570b1f1d7b6e3252af5ede1b990010e" as rope;
 use module jedit.text.flat@1 digest "sha256:4342d22ed8796987b8da3136d1967a5377dc7bb8c92afb82883252e095581ae9" as flat;
-use module jedit.text.build@1 digest "sha256:2e282a4fd7f91461098faaf7ef77f8d07febf3b1957584360d2f50de995a99a5" as build;
-use module jedit.text.closure@1 digest "sha256:3491dbf14621b3bd75f02d25dbcb662bfad47514ec16ef8f8a8e08d6acf37df8" as closure;
-use module jedit.text.proposal@1 digest "sha256:59393bc3eec890eec1e34accfabec3d5c5391d6587d5e1c4cd15cbebeed22cef" as proposal;
+use module jedit.text.build@1 digest "sha256:390ee75c890e848cb2a2631da3aaf5124c77fa55ed6a32605e066c7e97358d73" as build;
+use module jedit.text.closure@1 digest "sha256:edd1e6928523fff8d069eb8d7198ef5aa3354eb3dcb0a987ce213e93e9629ad4" as closure;
+use module jedit.text.proposal@1 digest "sha256:17663f792ea1716f6418df9f147e8df315f33ec3de324afcfac6e01d5911eb2c" as proposal;
 
 // The pure ReplaceRange plan over one checked edit schedule: Head checks, the
 // validated arena, construction, character boundaries, the no-op check,
 // counters and the normalized proposal. Its `code` names the first failing
-// check in the documented precedence; the intent maps each code to its
-// typed obstruction.
+// check in the documented precedence and `check` names that check as a
+// row's `decidingCheck` spells it (DL-0159, #460); the intent maps each code
+// to its typed obstruction and passes `check` as the refusal payload.
 
 type Id = Bytes<exact=32>;
 // `anchors` counts the basis Head's anchor edges; exactly one is lawful.
@@ -36,8 +37,12 @@ fn arithmeticOverflow() -> U64 { return 8u64; }
 fn boundaryInvalid() -> U64 { return 9u64; }
 fn noOp() -> U64 { return 10u64; }
 
+// A deciding check's name, as `jedit.text@2.Decided` carries it.
+type Check = Bytes<max=24>;
+type Decided = { code: U64, check: Check };
+
 type Plan = {
-  code: U64, head: codec.HeadFact, rooted: Bool, rootId: Id, proposal: proposal.Proposal,
+  code: U64, check: Check, head: codec.HeadFact, rooted: Bool, rootId: Id, proposal: proposal.Proposal,
 };
 
 // The code of a fold fault.
@@ -52,6 +57,15 @@ fn faultCode(fault: U64) -> U64 {
     else if fault == rope.factFault() then factMalformed()
     else if fault == rope.identityFault() then identityMismatch()
     else committed();
+}
+
+// The check a construction, no-op or proposal fault is decided at: running
+// out of rounds or capacity is the envelope, an overflow is the counters, and
+// anything else is the stated closure.
+fn faultCheck(fault: U64) -> Check {
+  return if fault == rope.incompleteFault() || fault == rope.capacityFault() then b"envelope"
+    else if fault == rope.overflowFault() then b"counters"
+    else b"closure-validation";
 }
 
 // ---- leaf bytes by closure row ----
@@ -153,24 +167,26 @@ fn plan(c: closure.Closure, q: Request) -> Plan {
   let lineCount = checkedAdd(if rope.present(tree.arena, tree.root) then top.lineBreaks else 0u64, 1u64);
   let sequence = checkedAdd(head.fact.sequence, 1u64);
   let p = proposal.propose(c, built.pieces, q.warp, tree.arena, tree.root);
-  let code = if !head.ok || headRow.atomType != ids.headAtomType() || headRow.nodeType != ids.headType() then headMalformed()
-    else if head.fact.byteLength < q.end then rangeOutOfBounds()
-    else if !identity then identityMismatch()
-    else if loaded.fault != rope.ok() then faultCode(loaded.fault)
-    else if !shape then malformedRope()
-    else if rooted && 14u64 < root.height then resourceLimit()
-    else if built.tree.fault != rope.ok() then faultCode(built.tree.fault)
-    else if same.fault != rope.ok() then faultCode(same.fault)
-    else if splits(loaded.arena, c, q.start) || splits(loaded.arena, c, q.end) then boundaryInvalid()
-    else if same.equal then noOp()
-    else if !isSome(lineCount) || !isSome(sequence) then arithmeticOverflow()
-    else if p.fault != rope.ok() then faultCode(p.fault)
-    else if rope.present(tree.arena, tree.root) && 14u64 < top.height then resourceLimit()
-    else if !proposal.fitsEcho(p) then resourceLimit()
-    else committed();
+  let decided: Decided = if !head.ok || headRow.atomType != ids.headAtomType() || headRow.nodeType != ids.headType()
+      then { code: headMalformed(), check: b"closure-validation" }
+    else if head.fact.byteLength < q.end then { code: rangeOutOfBounds(), check: b"range-bounds" }
+    else if !identity then { code: identityMismatch(), check: b"closure-validation" }
+    else if loaded.fault != rope.ok() then { code: faultCode(loaded.fault), check: b"closure-validation" }
+    else if !shape then { code: malformedRope(), check: b"closure-validation" }
+    else if rooted && 14u64 < root.height then { code: resourceLimit(), check: b"envelope" }
+    else if built.tree.fault != rope.ok() then { code: faultCode(built.tree.fault), check: faultCheck(built.tree.fault) }
+    else if same.fault != rope.ok() then { code: faultCode(same.fault), check: faultCheck(same.fault) }
+    else if splits(loaded.arena, c, q.start) || splits(loaded.arena, c, q.end)
+      then { code: boundaryInvalid(), check: b"character-boundary" }
+    else if same.equal then { code: noOp(), check: b"no-op" }
+    else if !isSome(lineCount) || !isSome(sequence) then { code: arithmeticOverflow(), check: b"counters" }
+    else if p.fault != rope.ok() then { code: faultCode(p.fault), check: faultCheck(p.fault) }
+    else if rope.present(tree.arena, tree.root) && 14u64 < top.height then { code: resourceLimit(), check: b"envelope" }
+    else if !proposal.fitsEcho(p) then { code: resourceLimit(), check: b"envelope" }
+    else { code: committed(), check: b"" };
   let next: codec.HeadFact = {
     byteLength: if rope.present(tree.arena, tree.root) then top.byteLength else 0u64,
     lineCount: default(lineCount, 0u64), sequence: default(sequence, 0u64),
   };
-  return { code, head: next, rooted: rope.present(tree.arena, tree.root), rootId: p.rootId, proposal: p };
+  return { code: decided.code, check: decided.check, head: next, rooted: rope.present(tree.arena, tree.root), rootId: p.rootId, proposal: p };
 }

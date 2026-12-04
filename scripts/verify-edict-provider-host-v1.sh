@@ -483,7 +483,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
     --check
 
   # Compiler bound = Echo bound for Jim's ReplaceRange (echo#1334): the
-  # pinned compiler admits exactly Echo's 62,392,116 steps / 139,937,630
+  # pinned compiler admits exactly Echo's 62,448,675 steps / 140,027,481
   # bytes and refuses one less, and Echo's lowerer names the same byte bound.
   bash "$ROOT/scripts/tests/replace_range_bound_crosscheck_test.sh"
   "$ROOT/scripts/replace-range-bound-crosscheck.sh" \

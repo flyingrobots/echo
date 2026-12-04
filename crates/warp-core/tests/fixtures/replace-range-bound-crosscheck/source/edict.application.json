@@ -13,6 +13,7 @@
     "src/Codec.edict",
     "src/Octets.edict"
   ],
+  "coreCostSchedule": "edict.core-cost/v2",
   "lawpacks": [
     {
       "manifest": "vendor/jedit-text-2/manifest.cbor",
@@ -46,6 +47,5 @@
       ]
     }
   },
-  "outputDirectory": ".build/application",
-  "coreCostSchedule": "edict.core-cost/v2"
+  "outputDirectory": ".build/application"
 }

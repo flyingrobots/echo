@@ -42,8 +42,8 @@
           "definition": "Bytes<max=4201>"
         },
         {
-          "coordinate": "jedit.text@2.Detail",
-          "definition": "String<max=256,canonical=raw-utf8>"
+          "coordinate": "jedit.text@2.Decided",
+          "definition": "Record<check:Bytes<max=24>>"
         },
         {
           "coordinate": "jedit.text@2.Written",
@@ -300,67 +300,67 @@
         {
           "coordinate": "jedit.text@2.FactMissing",
           "authorityClass": "resourceFault",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.FactMalformed",
           "authorityClass": "integrityFault",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.BasisNotCanonical",
           "authorityClass": "domainMappable",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.RangeOrderInvalid",
           "authorityClass": "domainMappable",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.ReplacementNotUtf8",
           "authorityClass": "domainMappable",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.RangeOutOfBounds",
           "authorityClass": "domainMappable",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.ResourceLimitExceeded",
           "authorityClass": "resourceFault",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.ContentIdentityMismatch",
           "authorityClass": "integrityFault",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.MalformedRope",
           "authorityClass": "integrityFault",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.ClosureInsufficient",
           "authorityClass": "domainMappable",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.Utf8BoundaryInvalid",
           "authorityClass": "domainMappable",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.NoOp",
           "authorityClass": "domainMappable",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         },
         {
           "coordinate": "jedit.text@2.ArithmeticOverflow",
           "authorityClass": "integrityFault",
-          "payloadSchema": "jedit.text@2.Detail"
+          "payloadSchema": "jedit.text@2.Decided"
         }
       ],
       "operationProfiles": {
@@ -424,7 +424,37 @@
               "required": "atomRequired",
               "wrongType": "atomTypeMismatch",
               "tooLarge": "atomByteBoundExceeded"
-            }
+            },
+            "keyTemplates": [
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "node",
+                "local": {
+                  "input": [
+                    "nodeId"
+                  ]
+                }
+              },
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "nodeAttachment",
+                "local": {
+                  "input": [
+                    "nodeId"
+                  ]
+                }
+              }
+            ]
           },
           "jedit.text@2.outgoing": {
             "targetIntrinsic": "echo.dpo@2.outgoing-edge-read",
@@ -438,7 +468,66 @@
               "sourceMissing": "edgeSourceMissing",
               "edgeBound": "edgeBoundExceeded",
               "scanBound": "edgeScanBoundExceeded"
-            }
+            },
+            "keyTemplates": [
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "node",
+                "local": {
+                  "input": [
+                    "nodeId"
+                  ]
+                }
+              },
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "node"
+              },
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "outgoingRange",
+                "local": {
+                  "input": [
+                    "nodeId"
+                  ]
+                },
+                "sub": {
+                  "const": "888e7a21b61991786e03ce126175ab097a9146183afbb454e2de12c6c63ab775"
+                }
+              },
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "outgoingRange",
+                "local": {
+                  "input": [
+                    "nodeId"
+                  ]
+                },
+                "sub": {
+                  "const": "02443815798ab1c21df3b8970d6c0fd13f5fd8b49cffc7accb7674db4644686e"
+                }
+              }
+            ]
           },
           "jedit.text@2.closure": {
             "targetIntrinsic": "echo.dpo@2.closure-read",
@@ -466,7 +555,27 @@
             "writeClass": "ensure",
             "footprintObligation": "jedit.text@2.replaceRangeFootprint",
             "costObligation": "jedit.text@2.replaceRangeBudget",
-            "failureMappings": {}
+            "failureMappings": {},
+            "keyTemplates": [
+              {
+                "mode": "write",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "node"
+              },
+              {
+                "mode": "write",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "nodeAttachment"
+              }
+            ]
           },
           "jedit.text@2.ensureEdge": {
             "targetIntrinsic": "echo.dpo@2.ensure-edge",
@@ -476,7 +585,36 @@
             "writeClass": "ensure",
             "footprintObligation": "jedit.text@2.replaceRangeFootprint",
             "costObligation": "jedit.text@2.replaceRangeBudget",
-            "failureMappings": {}
+            "failureMappings": {},
+            "keyTemplates": [
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "node"
+              },
+              {
+                "mode": "write",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "edge"
+              },
+              {
+                "mode": "write",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "outgoingRange"
+              }
+            ]
           },
           "jedit.text@2.replaceAtom": {
             "targetIntrinsic": "echo.dpo@2.replace-atom",
@@ -486,7 +624,37 @@
             "writeClass": "replace",
             "footprintObligation": "jedit.text@2.replaceRangeFootprint",
             "costObligation": "jedit.text@2.replaceRangeBudget",
-            "failureMappings": {}
+            "failureMappings": {},
+            "keyTemplates": [
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "node",
+                "local": {
+                  "input": [
+                    "nodeId"
+                  ]
+                }
+              },
+              {
+                "mode": "write",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "nodeAttachment",
+                "local": {
+                  "input": [
+                    "nodeId"
+                  ]
+                }
+              }
+            ]
           },
           "jedit.text@2.replaceEdge": {
             "targetIntrinsic": "echo.dpo@2.replace-edge",
@@ -496,13 +664,42 @@
             "writeClass": "replace",
             "footprintObligation": "jedit.text@2.replaceRangeFootprint",
             "costObligation": "jedit.text@2.replaceRangeBudget",
-            "failureMappings": {}
+            "failureMappings": {},
+            "keyTemplates": [
+              {
+                "mode": "read",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "node"
+              },
+              {
+                "mode": "write",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "edge"
+              },
+              {
+                "mode": "write",
+                "warp": {
+                  "input": [
+                    "warpId"
+                  ]
+                },
+                "class": "outgoingRange"
+              }
+            ]
           }
         },
         "budgets": {
           "jedit.text@2.replaceRangeBudget": {
-            "maxSteps": 62392116,
-            "maxAllocatedBytes": 139937630,
+            "maxSteps": 62448675,
+            "maxAllocatedBytes": 140027481,
             "maxOutputBytes": 1048576
           }
         }
@@ -546,9 +743,9 @@
           },
           "maxInputBytes": 65536,
           "maxResultBytes": 4096,
-          "maxAllocatedBytes": 268435456,
+          "maxAllocatedBytes": 140027481,
           "budgetCeiling": {
-            "steps": 62392116,
+            "steps": 62448675,
             "readBytes": 4194304,
             "writeBytes": 4194304
           },

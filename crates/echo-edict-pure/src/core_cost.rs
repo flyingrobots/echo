@@ -5,9 +5,8 @@
 //! ordered lexical frames and conservative whole-operation charges.
 //!
 //! It moved here from Echo's provider verifier (flyingrobots/echo#1331) so
-//! the verifier and runtime installation compute one static allocation
-//! bound in bytes ([`allocation_bound`]), as [`crate::certified_bound`] does
-//! for `U` (flyingrobots/echo#1325).
+//! the verifier and installation (#1325) compute one static bound in bytes
+//! ([`allocation_bound`]), as [`crate::certified_bound`] does for `U`.
 //! The provider lowerer keeps its own copy, held equal to this one by a test
 //! (flyingrobots/echo#1332). A branch arm's statement result (Core's
 //! `null`) costs nothing: the runtime drops it when it decodes the arm

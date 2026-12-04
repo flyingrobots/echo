@@ -480,13 +480,26 @@ pub(super) fn infer_arm<'v>(
     parser: &mut Parser<'_>,
     depth: usize,
 ) -> Result<Option<RuntimeType>, Error> {
-    if text_field(value, "kind")? == "fail" {
+    if text_field(value, "kind")? != "fail" {
+        return infer(value, scope, proof, definitions, source, parser, depth).map(Some);
+    }
+    // A `fail` is an expression node too: it has a record, with no type
+    // (#1284).
+    let judge = |parser: &mut Parser<'_>| {
         parser.enter(depth)?;
         exact_fields(value, &["kind", "failure"])?;
-        text_field(value, "failure")?;
-        return Ok(None);
+        text_field(value, "failure").map(drop)
+    };
+    let Some(recorder) = proof.recorder else {
+        return judge(parser).map(|()| None);
+    };
+    let mark = recorder.borrow_mut().open();
+    let judged = judge(parser);
+    match &judged {
+        Ok(()) => recorder.borrow_mut().close(None),
+        Err(_) => recorder.borrow_mut().rollback(mark),
     }
-    infer(value, scope, proof, definitions, source, parser, depth).map(Some)
+    judged.map(|()| None)
 }
 
 /// Infers a helper binding or result, where `expected` types a `fail`.
@@ -504,17 +517,28 @@ fn typed<'v>(
     parser: &mut Parser<'_>,
 ) -> Result<RuntimeType, Error> {
     if text_field(value, "kind")? == "orderedRecord" {
-        parser.enter(0)?;
-        return super::ordered_records::infer(
-            value,
-            Some(expected),
-            scope,
-            proof,
-            definitions,
-            source,
-            parser,
-            0,
-        );
+        // Typed by `expected`, outside `infer`, so it opens its own record
+        // (#1284).
+        let mark = proof.recorder.map(|recorder| recorder.borrow_mut().open());
+        let judged = parser.enter(0).and_then(|()| {
+            super::ordered_records::infer(
+                value,
+                Some(expected),
+                scope,
+                proof,
+                definitions,
+                source,
+                parser,
+                0,
+            )
+        });
+        if let (Some(recorder), Some(mark)) = (proof.recorder, mark) {
+            match &judged {
+                Ok(ty) => recorder.borrow_mut().close(Some(ty)),
+                Err(_) => recorder.borrow_mut().rollback(mark),
+            }
+        }
+        return judged;
     }
     Ok(
         infer_arm(value, scope, proof, definitions, source, parser, 0)?

@@ -443,3 +443,120 @@ fn a_wrong_ceiling_round_or_call_site_leaf_is_refused() {
         );
     }
 }
+
+const ORDERED_RECORD_Z_FIRST: &str =
+    include_str!("fixtures/effect-programs/ordered-record-z-first.hex");
+
+/// The node table of the body named `name` in `certificate`.
+fn body_nodes<'a>(certificate: &'a V, name: &str) -> &'a Vec<V> {
+    let V::Array(bodies) = get(certificate, "bodies") else {
+        panic!("bodies")
+    };
+    let body = bodies
+        .iter()
+        .find(|body| matches!(body, V::Array(body) if body[0] == V::Text(name.into())))
+        .unwrap_or_else(|| panic!("body {name}"));
+    let V::Array(body) = body else { panic!("body") };
+    let V::Array(nodes) = &body[1] else {
+        panic!("nodes")
+    };
+    nodes
+}
+
+/// A helper whose result is typed contextually (an `orderedRecord` result
+/// typed by the declared result type) records its expression nodes like any
+/// other body, and a certificate without them is refused (#1284).
+#[test]
+fn a_contextually_typed_helper_result_has_node_records() {
+    let certificate = certify(ORDERED_RECORD_Z_FIRST).expect("certified");
+    assert!(
+        !body_nodes(&certificate, "helper:app.pair").is_empty(),
+        "helper:app.pair has no node records"
+    );
+    let mut stripped = certificate.clone();
+    let V::Map(entries) = &mut stripped else {
+        panic!("map")
+    };
+    let (_, V::Array(bodies)) = entries
+        .iter_mut()
+        .find(|(k, _)| k == &V::Text("bodies".into()))
+        .expect("bodies")
+    else {
+        panic!("bodies")
+    };
+    for body in bodies.iter_mut() {
+        let V::Array(body) = body else { panic!("body") };
+        if body[0] == V::Text("helper:app.pair".into()) {
+            body[1] = V::Array(Vec::new());
+        }
+    }
+    refused(check(ORDERED_RECORD_Z_FIRST, &stripped));
+}
+
+/// Declared types are resolved under the caller's recording limit, not the
+/// runtime's 65,536-node budget (#1284): five unused record types of ten
+/// fields, each over the previous one, expand past 65,536 nodes, and the
+/// program still certifies under 2,097,152.
+#[test]
+fn declared_types_resolve_under_the_recording_limit() {
+    let (mut module, target, exports, name) = program(SLICE_PROVEN);
+    let V::Map(entries) = &mut module else {
+        panic!("module")
+    };
+    let (_, V::Map(types)) = entries
+        .iter_mut()
+        .find(|(k, _)| k == &V::Text("types".into()))
+        .expect("types")
+    else {
+        panic!("types")
+    };
+    for level in 1..=5 {
+        let item = if level == 1 {
+            "U8".to_owned()
+        } else {
+            format!("Nested{}", level - 1)
+        };
+        let fields = (0..10)
+            .map(|field| (V::Text(format!("f{field}")), V::Text(item.clone())))
+            .collect();
+        types.push((
+            V::Text(format!("Nested{level}")),
+            V::Map(vec![
+                (V::Text("kind".into()), V::Text("Record".into())),
+                (V::Text("fields".into()), V::Map(fields)),
+            ]),
+        ));
+    }
+    let key = |entry: &(V, V)| match &entry.0 {
+        V::Text(text) => (text.len(), text.clone()),
+        _ => panic!("text key"),
+    };
+    types.sort_by_key(key);
+    // Canonical CBOR also orders the record's own keys.
+    for (_, ty) in types.iter_mut() {
+        if let V::Map(fields) = ty {
+            fields.sort_by_key(key);
+        }
+    }
+    let lowered = get(get(&target, "intents"), &name);
+    let certified = instruction_relation::certify(
+        &module,
+        &name,
+        lowered,
+        &exports,
+        &BTreeMap::new(),
+        2_097_152,
+    );
+    assert!(certified.is_ok(), "{certified:?}");
+    // Echo's linear check accepts the same certificate.
+    let signatures = signatures(get(get(&module, "intents"), &name), lowered, &exports);
+    let checked = instruction_relation::check(
+        &module,
+        &name,
+        lowered,
+        &exports,
+        &signatures,
+        &encode(&certified.expect("certified")).expect("canonical"),
+    );
+    assert!(checked.is_ok(), "{:?}", checked.map(|checked| checked.work));
+}

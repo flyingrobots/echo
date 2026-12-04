@@ -91,11 +91,12 @@ pub fn certify_spending<'a>(
     )?;
     let mut recorder = recorder.take();
     // Each declared Core type, typed on a scratch parser so the record
-    // spends none of the judgment's budget.
+    // spends none of the judgment's budget. The scratch parser has the
+    // recording limit `work`, not the runtime's node budget (#1284).
     let mut parser = Parser {
         types: field(module, "types")?,
         coordinate: text_field(module, "coordinate")?,
-        remaining: MAX_PROGRAM_NODES,
+        remaining: work,
         certified: None,
     };
     let mut names = Vec::new();

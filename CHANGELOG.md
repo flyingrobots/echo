@@ -7,6 +7,13 @@
 
 ### Changed
 
+- The typing certificate records every expression node (flyingrobots/echo#1284).
+  A helper result typed by its declared type (`orderedRecord`) and a `fail`
+  arm now each open a record; before, `helper:app.pair` in
+  `ordered-record-z-first` had an empty node table and the check could not
+  demand it. Certifying resolves the declared Core types under the caller's
+  recording limit, not the runtime's 65,536-node budget, so five unused
+  ten-field records nested over each other certify under 2,097,152.
 - The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
   pins Amblicit `bdf320bb` (flyingrobots/amblicit#444), which reads
   application artifacts up to 4 MiB (amblicit#442). The pinned compiler at

@@ -1822,3 +1822,6 @@ mod imported_failures;
 #[cfg(feature = "native_rule_bootstrap")]
 #[path = "edict_effect_package_tests/ordered_records.rs"]
 mod ordered_records;
+
+#[path = "edict_effect_package_tests/certified_size.rs"]
+mod certified_size;

@@ -665,7 +665,11 @@ fn a_torn_effect_record_tail_recovers_the_accepted_action() {
     )
     .expect("the outcome encodes");
     let effect_end = effect + encoded.len();
-    assert_eq!(&bytes[effect..effect_end], &encoded[..], "the effect record");
+    assert_eq!(
+        &bytes[effect..effect_end],
+        &encoded[..],
+        "the effect record"
+    );
     // Tear the segment inside the final record's payload, after the whole
     // effect record was written: the Tick's transaction is left partial.
     let (_, _, last_payload) = records.last().cloned().expect("a record");

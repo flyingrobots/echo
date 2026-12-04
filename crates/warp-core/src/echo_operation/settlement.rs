@@ -52,41 +52,6 @@ pub(crate) fn selection_input_v1(
     }
 }
 
-/// The terminal result an effect member is decided with when it is settled
-/// alone (flyingrobots/echo#1279): recovery's check of an effect refused in
-/// a unit that made no commit and did not abort. A refusal depends on the
-/// member alone: a stale basis is refused before selection (D2), and a
-/// selected effect's evaluation, derivation, key coverage and operation
-/// count above the Tick's limit (C021 rules 4 and 6, M1) never depend on
-/// its peers. `None` for anything that is not a terminal refusal.
-#[cfg(feature = "trusted_runtime")]
-pub(crate) fn settle_effect_alone_v1(
-    effect: EchoOperationEffectPreparationV1,
-) -> Option<EchoOperationEffectResultV1> {
-    let selected = if effect.result.is_stale() {
-        selection::SelectionDecisionV1::Decided
-    } else {
-        selection::SelectionDecisionV1::EffectSelected
-    };
-    let mut allowance =
-        effects::OperationAllowanceV1::after_fixed(ACTION_BATCH_OPERATION_LIMIT_V1, 0);
-    match effect_members::settle_effect(
-        effect,
-        &selected,
-        &mut allowance,
-        ACTION_BATCH_OPERATION_LIMIT_V1,
-    ) {
-        Ok(Some((
-            _,
-            SchedulerEchoOperationDecisionV1::Effect {
-                result,
-                patch: None,
-            },
-        ))) => Some(*result),
-        _ => None,
-    }
-}
-
 #[cfg(feature = "trusted_runtime")]
 pub(crate) use authority::commit_direct_seam_prepared_until_g6;
 #[cfg(test)]

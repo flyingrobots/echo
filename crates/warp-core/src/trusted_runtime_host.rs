@@ -5861,123 +5861,151 @@ fn validate_recovered_echo_operation_parent_states(
                     "Action parent state cannot be reconstructed",
                     &mut work,
                 )?;
-                // The origin basis is the parent unless the Action was
-                // decided after its origin, or on another worldline. Then
-                // the origin state is a transient replay, so that a stale
-                // basis never rewinds the cursor (#837).
-                let basis_state = if basis_worldline_id == parent_worldline_id
-                    && basis.worldline_tick() == tick_before
-                {
-                    parent_state
-                } else {
-                    let key = (basis_worldline_id, basis.worldline_tick());
-                    if transient_origin
-                        .as_ref()
-                        .is_none_or(|(cached, _)| *cached != key)
-                    {
-                        let (state, applied) =
-                            crate::provenance_store::replay_worldline_state_at_with_work(
-                                recovered_provenance,
-                                basis_worldline_id,
-                                frontier.state(),
-                                basis.worldline_tick(),
-                            )
-                            .map_err(|_| {
-                                TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                                    detail: "Action basis state cannot be reconstructed",
-                                }
-                            })?;
-                        work.replay_count += 1;
-                        work.replayed_patches += applied;
-                        transient_origin = Some((key, state));
-                    }
-                    let (_, state) = transient_origin.as_ref().ok_or(
-                        TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                            detail: "Action basis state cannot be reconstructed",
-                        },
-                    )?;
-                    #[cfg(any(test, feature = "host_test"))]
-                    work.note_states([parent_state, state].into_iter());
-                    state
-                };
-                let basis_selection = action_application_basis_matches_state_v1(
-                    installed,
-                    invocation_bytes,
-                    basis_state,
-                );
-                if basis_selection.as_ref().is_err_and(
-                    crate::echo_operation::EchoOperationInvocationAdmissionError::is_void,
-                ) {
-                    // An interrupted selection decides nothing about the
-                    // record (ruling C016); recovery cannot proceed.
-                    return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                        detail: "Action basis selection was interrupted",
-                    });
-                }
-                if basis_state.state_root() != basis.state_root()
-                    || !basis_selection.unwrap_or(false)
-                    || !evaluation_basis_matches_recovered_coordinate(basis, &entries)
-                {
-                    return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                        detail: "Action basis disagrees with reconstructed causal state",
-                    });
-                }
-                let basis_is_current = basis.writer_head() == correlation.head_key
-                    && basis.worldline_tick() == tick_before;
-                let basis_changed = matches!(
-                    outcome,
-                    EchoOperationActionOutcomeV1::Obstructed(obstruction)
-                        if obstruction.kind() == crate::EchoOperationObstructionKindV1::BasisChanged
-                ) || matches!(
-                    outcome,
-                    EchoOperationActionOutcomeV1::BoundedRead(result)
-                        if matches!(result.arm(), crate::EchoOperationBoundedReadArmV1::RefusedStale { .. })
-                ) || matches!(
+                // D2 (#1289 review, Codex P1): the writer refuses an effect
+                // stale exactly when its claimed basis is not the frozen
+                // parent's, whatever that claim names, before selection. Its
+                // claimed origin need not be a state the log holds, so a
+                // stale effect refusal is checked against the parent only.
+                let effect_stale = matches!(
                     outcome,
                     EchoOperationActionOutcomeV1::Effect(result)
                         if matches!(result.arm(), crate::EchoOperationEffectArmV1::RefusedStale { .. })
                 );
-                // An Action decided after its origin tick commits only under
-                // dependency-scoped validity (#837). Recovery recomputes that
-                // rule at the reconstructed parent state; it does not trust
-                // the recorded outcome.
-                let scoped = !basis_is_current
-                    && basis.writer_head() == correlation.head_key
-                    && basis.worldline_tick() < tick_before
-                    && {
-                        let (scanned_to, written) = written_since
-                            .entry((basis_worldline_id, basis.worldline_tick()))
-                            .or_insert_with(|| (basis.worldline_tick(), Some(BTreeSet::new())));
-                        if *scanned_to > tick_before {
-                            *scanned_to = basis.worldline_tick();
-                            *written = Some(BTreeSet::new());
-                        }
-                        crate::echo_operation::extend_echo_operation_written_slots_v1(
-                            recovered_provenance,
-                            basis_worldline_id,
-                            written,
-                            *scanned_to,
+                let basis_is_current = basis.writer_head() == correlation.head_key
+                    && basis.worldline_tick() == tick_before;
+                let basis_changed = if effect_stale {
+                    if basis
+                        == parent_evaluation_basis_v1(
+                            correlation.head_key,
                             tick_before,
-                        );
-                        *scanned_to = tick_before;
-                        crate::echo_operation::recovered_origin_corroborated_v1(
-                            recovered_provenance,
-                            invocation_bytes,
-                            written.as_ref(),
+                            parent_state.state_root(),
+                            &entries,
+                            basis.application_basis(),
                         )
+                    {
+                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "a stale effect names its parent's basis",
+                        });
                     }
-                    && crate::echo_operation::scoped_action_basis_holds_for_bytes_v1(
+                    true
+                } else {
+                    // The origin basis is the parent unless the Action was
+                    // decided after its origin, or on another worldline. Then
+                    // the origin state is a transient replay, so that a stale
+                    // basis never rewinds the cursor (#837).
+                    let basis_state = if basis_worldline_id == parent_worldline_id
+                        && basis.worldline_tick() == tick_before
+                    {
+                        parent_state
+                    } else {
+                        let key = (basis_worldline_id, basis.worldline_tick());
+                        if transient_origin
+                            .as_ref()
+                            .is_none_or(|(cached, _)| *cached != key)
+                        {
+                            let (state, applied) =
+                                crate::provenance_store::replay_worldline_state_at_with_work(
+                                    recovered_provenance,
+                                    basis_worldline_id,
+                                    frontier.state(),
+                                    basis.worldline_tick(),
+                                )
+                                .map_err(|_| {
+                                    TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                        detail: "Action basis state cannot be reconstructed",
+                                    }
+                                })?;
+                            work.replay_count += 1;
+                            work.replayed_patches += applied;
+                            transient_origin = Some((key, state));
+                        }
+                        let (_, state) = transient_origin.as_ref().ok_or(
+                            TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "Action basis state cannot be reconstructed",
+                            },
+                        )?;
+                        #[cfg(any(test, feature = "host_test"))]
+                        work.note_states([parent_state, state].into_iter());
+                        state
+                    };
+                    let basis_selection = action_application_basis_matches_state_v1(
                         installed,
                         invocation_bytes,
-                        correlation.head_key,
-                        tick_before,
-                        parent_state,
+                        basis_state,
                     );
-                if basis_changed == (basis_is_current || scoped) {
-                    return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                        detail: "Action basis posture disagrees with the scheduler Tick parent",
-                    });
-                }
+                    if basis_selection.as_ref().is_err_and(
+                        crate::echo_operation::EchoOperationInvocationAdmissionError::is_void,
+                    ) {
+                        // An interrupted selection decides nothing about the
+                        // record (ruling C016); recovery cannot proceed.
+                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "Action basis selection was interrupted",
+                        });
+                    }
+                    if basis_state.state_root() != basis.state_root()
+                        || !basis_selection.unwrap_or(false)
+                        || !evaluation_basis_matches_recovered_coordinate(basis, &entries)
+                    {
+                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "Action basis disagrees with reconstructed causal state",
+                        });
+                    }
+                    let basis_changed = matches!(
+                        outcome,
+                        EchoOperationActionOutcomeV1::Obstructed(obstruction)
+                            if obstruction.kind() == crate::EchoOperationObstructionKindV1::BasisChanged
+                    ) || matches!(
+                        outcome,
+                        EchoOperationActionOutcomeV1::BoundedRead(result)
+                            if matches!(result.arm(), crate::EchoOperationBoundedReadArmV1::RefusedStale { .. })
+                    ) || matches!(
+                        outcome,
+                        EchoOperationActionOutcomeV1::Effect(result)
+                            if matches!(result.arm(), crate::EchoOperationEffectArmV1::RefusedStale { .. })
+                    );
+                    // An Action decided after its origin tick commits only under
+                    // dependency-scoped validity (#837). Recovery recomputes that
+                    // rule at the reconstructed parent state; it does not trust
+                    // the recorded outcome.
+                    let scoped = !basis_is_current
+                        && basis.writer_head() == correlation.head_key
+                        && basis.worldline_tick() < tick_before
+                        && {
+                            let (scanned_to, written) = written_since
+                                .entry((basis_worldline_id, basis.worldline_tick()))
+                                .or_insert_with(|| (basis.worldline_tick(), Some(BTreeSet::new())));
+                            if *scanned_to > tick_before {
+                                *scanned_to = basis.worldline_tick();
+                                *written = Some(BTreeSet::new());
+                            }
+                            crate::echo_operation::extend_echo_operation_written_slots_v1(
+                                recovered_provenance,
+                                basis_worldline_id,
+                                written,
+                                *scanned_to,
+                                tick_before,
+                            );
+                            *scanned_to = tick_before;
+                            crate::echo_operation::recovered_origin_corroborated_v1(
+                                recovered_provenance,
+                                invocation_bytes,
+                                written.as_ref(),
+                            )
+                        }
+                        && crate::echo_operation::scoped_action_basis_holds_for_bytes_v1(
+                            installed,
+                            invocation_bytes,
+                            correlation.head_key,
+                            tick_before,
+                            parent_state,
+                        );
+                    if basis_changed == (basis_is_current || scoped) {
+                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "Action basis posture disagrees with the scheduler Tick parent",
+                        });
+                    }
+                    basis_changed
+                };
                 let transition = entries
                     .get(&(correlation.head_key.worldline_id, tick_before))
                     .ok_or(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
@@ -7596,44 +7624,7 @@ fn validate_recovered_action_attempts(
                 "an attempt's parent is not the frontier at its position",
             ));
         }
-        // The holdings the writer's selection pass took, in member order
-        // (C021 rules 1 to 3), as far as the record shows them: a selected
-        // effect holds its keys (a terminal arm other than a stale refusal,
-        // or a pending tag 130 peer); a fixed peer that would have
-        // committed (tag 129 sub-tag 1) holds a footprint the record does
-        // not carry, so it is taken as holding (#1279 review).
-        let holdings =
-            record
-                .members
-                .iter()
-                .map(|member| {
-                    let keys = || {
-                        let retained = submissions.get(&member.submission_id)?;
-                        let bytes = echo_operation_action_invocation_bytes_v1(&retained.envelope)?;
-                        let invocation = inspect_action_invocation_v1(bytes).ok()?;
-                        let installed = installations.get(&invocation.package_id)?;
-                        crate::echo_operation::recorded_effect_keys_v1(installed, bytes)
-                    };
-                    match &member.arm {
-                    crate::echo_operation::AttemptArmV1::Terminal {
-                        arm: crate::echo_operation::TerminalArmV1::Effect(result),
-                        ..
-                    } if !matches!(
-                        result.arm(),
-                        crate::EchoOperationEffectArmV1::RefusedStale { .. }
-                    ) => keys().map(EffectHolding::Keys),
-                    crate::echo_operation::AttemptArmV1::Pending(
-                        crate::echo_operation::action_record::PendingArmV1::AbortedEffect { .. },
-                    ) => keys().map(EffectHolding::Keys),
-                    crate::echo_operation::AttemptArmV1::Pending(
-                        crate::echo_operation::action_record::PendingArmV1::AbortedWouldCommit {
-                            ..
-                        },
-                    ) => Some(EffectHolding::Fixed),
-                    _ => None,
-                }
-                })
-                .collect::<Vec<_>>();
+        let mut replay = Vec::with_capacity(record.members.len());
         let unit_holds_effect = record.members.iter().any(|member| {
             submissions
                 .get(&member.submission_id)
@@ -7660,6 +7651,17 @@ fn validate_recovered_action_attempts(
             let installed = installations
                 .get(&invocation.package_id)
                 .ok_or_else(|| refuse("an attempt member names no installation"))?;
+            // As on the Tick outcome path: the writer admits an Action only
+            // under a package installed before its Tick (#1289 review).
+            if recovery
+                .installation_positions
+                .get(&invocation.package_id)
+                .is_none_or(|installed_at| *installed_at >= attempt.position)
+            {
+                return Err(refuse(
+                    "an attempt member's package is not installed before its attempt",
+                ));
+            }
             if member.evaluation_basis_id != invocation.evaluation_basis.identity().as_hash() {
                 return Err(refuse("an attempt member's basis is not its invocation's"));
             }
@@ -7719,6 +7721,15 @@ fn validate_recovered_action_attempts(
                     "a bounded read's grant digest is not the one its invocation names",
                 ));
             }
+            replay.push(ReplayMemberV1 {
+                recorded: member,
+                kind: invocation.kind,
+                installed,
+                invocation_bytes,
+                grants,
+                deciding_basis,
+                origin_corroborated: read_member.origin_corroborated,
+            });
             let crate::echo_operation::AttemptArmV1::Terminal {
                 arm: terminal,
                 ticket_digest,
@@ -7726,37 +7737,19 @@ fn validate_recovered_action_attempts(
             } = &member.arm
             else {
                 // Tag 0 causes 1 to 3 (a void attempt, an aperture stop) are
-                // emitted for a bounded read only. Cause 4, a key deferral
-                // (V20), is emitted for an effect deferred behind another
-                // member's keys, and for a fixed member blocked only by an
-                // effect in a unit that makes no commit and does not abort
-                // (settlement's N6-b branch, #1279).
+                // emitted for a bounded read only. Cause 4, a key deferral,
+                // is decided by the unit's replay below (#1289); a fixed
+                // member takes it only in a record that does not abort and
+                // holds an effect, which this structural check names first.
                 if let crate::echo_operation::AttemptArmV1::NoArm(cause) = &member.arm {
-                    let is_effect = invocation.kind
-                        == crate::echo_operation::EchoOperationInvocationKind::EdictEffect;
                     let key_deferral =
                         *cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
-                    // A deferred effect's keys interfere with an earlier
-                    // holding (D3); the record admits no other reason.
-                    // Freshness comes first: a stale effect is refused
-                    // before selection and is never deferred.
-                    let deferred_effect = key_deferral
-                        && is_effect
-                        && invocation.evaluation_basis == deciding_basis
-                        && crate::echo_operation::recorded_effect_keys_v1(
-                            installed,
-                            invocation_bytes,
-                        )
-                        .is_some_and(|keys| {
-                            holdings[..index].iter().flatten().any(|held| match held {
-                                EffectHolding::Keys(held) => keys.interferes_with(held),
-                                EffectHolding::Fixed => true,
-                            })
-                        });
-                    let legal = is_bounded_read
-                        || deferred_effect
-                        || (key_deferral && !is_effect && !record.aborts() && unit_holds_effect);
-                    if !legal {
+                    let is_effect = invocation.kind
+                        == crate::echo_operation::EchoOperationInvocationKind::EdictEffect;
+                    if !is_bounded_read
+                        && !is_effect
+                        && (!key_deferral || record.aborts() || !unit_holds_effect)
+                    {
                         return Err(refuse("a fixed member records a tag 0 cause"));
                     }
                 }
@@ -7833,7 +7826,7 @@ fn validate_recovered_action_attempts(
                     {
                         return Err(refuse("an effect's admission evidence is not its member's"));
                     }
-                    let stale = match recorded.arm() {
+                    match recorded.arm() {
                         crate::EchoOperationEffectArmV1::RefusedStale {
                             evaluation_basis_id,
                         } => {
@@ -7842,9 +7835,6 @@ fn validate_recovered_action_attempts(
                             {
                                 return Err(refuse("a stale effect's basis is the parent's"));
                             }
-                            Some(crate::echo_operation::EffectTickResultV1::stale(
-                                *evaluation_basis_id,
-                            ))
                         }
                         crate::EchoOperationEffectArmV1::PackageChanged
                         | crate::EchoOperationEffectArmV1::Committed { .. } => {
@@ -7854,7 +7844,8 @@ fn validate_recovered_action_attempts(
                         }
                         // Evaluated arms: the writer compares the basis
                         // first, so an effect whose basis is not the
-                        // parent's is stale and never evaluated.
+                        // parent's is stale and never evaluated. Arm and
+                        // charge are decided by the unit's replay below.
                         crate::EchoOperationEffectArmV1::RefusedOutsideKeys { .. }
                         | crate::EchoOperationEffectArmV1::EvaluationRefused(_)
                         | crate::EchoOperationEffectArmV1::DerivationRefused(_)
@@ -7865,46 +7856,7 @@ fn validate_recovered_action_attempts(
                                     "an evaluated effect's basis is not its parent's",
                                 ));
                             }
-                            None
                         }
-                    };
-                    let rederived =
-                        rederive_effect_at_v1(&read_member, head, recorded.admission, stale)
-                            .ok_or_else(|| {
-                                refuse("an effect cannot be re-derived at its parent")
-                            })?;
-                    // Under an abort the kept arm is the derivation's own
-                    // refusal; otherwise settlement decided it, and an
-                    // effect's terminal refusal depends on its own keys,
-                    // footprint and patch alone (C021 rules 4 and 6).
-                    let expected = if record.aborts() {
-                        match &rederived.result {
-                            crate::echo_operation::EffectTickResultV1::Refused {
-                                arm,
-                                units,
-                                ..
-                            } => Some((arm.clone(), *units, rederived.tariff.clone())),
-                            _ => None,
-                        }
-                    } else {
-                        crate::echo_operation::settlement::settle_effect_alone_v1(rederived).map(
-                            |settled| {
-                                (
-                                    settled.arm().clone(),
-                                    settled.charge().units(),
-                                    settled.charge().tariff().to_owned(),
-                                )
-                            },
-                        )
-                    };
-                    if expected.as_ref().is_none_or(|(arm, units, tariff)| {
-                        arm != recorded.arm()
-                            || *units != recorded.charge().units()
-                            || *tariff != recorded.charge().tariff()
-                    }) {
-                        return Err(refuse(
-                            "an effect's arm or charge differs from its re-derivation",
-                        ));
                     }
                     let mut result = (**recorded).clone();
                     result.coordinate = Some(coordinate);
@@ -8012,6 +7964,25 @@ fn validate_recovered_action_attempts(
                 .outcomes
                 .push((member.submission_id, member.ingress_id, outcome));
         }
+        // flyingrobots/echo#1289: the unit as a whole, replayed in the
+        // writer's order by the writer's functions, must give this record.
+        replay_attempt_unit_v1(
+            record,
+            &replay,
+            &parent_state,
+            |package_id| installations.get(&package_id).copied(),
+            |application_basis| {
+                parent_evaluation_basis_v1(
+                    head,
+                    record.parent_frontier_tick,
+                    parent_state.state_root(),
+                    &entries,
+                    application_basis,
+                )
+            },
+            policy_id,
+        )
+        .map_err(refuse)?;
     }
     published.next_sequence = last_sequence.map_or(0, |last| last.saturating_add(1));
     Ok(published)
@@ -8047,10 +8018,283 @@ fn fixed_evidence_binds_member_v1(
         .is_some()
 }
 
-/// A holding of the writer's selection pass, as an attempt record shows it.
-enum EffectHolding {
-    Keys(crate::edict_effects::DeclaredEffectKeys),
-    Fixed,
+/// One member of an attempt record, bound and resolved, as the unit's
+/// replay needs it (flyingrobots/echo#1289).
+struct ReplayMemberV1<'a> {
+    recorded: &'a crate::echo_operation::action_record::AttemptMemberV1,
+    kind: crate::echo_operation::EchoOperationInvocationKind,
+    installed: &'a InstalledEchoOperation,
+    invocation_bytes: &'a [u8],
+    grants: crate::echo_operation::RecordedBoundedReadGrantsV1<'a>,
+    deciding_basis: crate::EchoOperationEvaluationBasisV1,
+    origin_corroborated: bool,
+}
+
+/// Replays a unit that made no commit as the writer's Tick ran it, and
+/// refuses its record unless the replay gives that record exactly
+/// (flyingrobots/echo#1289). In the writer's order: each member is admitted
+/// again (against the admission evidence its arm keeps, or, for an arm that
+/// keeps none, under its delegated budget); a fixed operation or bounded
+/// read is prepared at the parent by `prepare_operation_v1`, and a void
+/// member is carried forward; then the effect pass (`effect_pass_v1`)
+/// compares each effect's basis with the parent, runs `plan_v1` over the
+/// whole unit in ingress order and evaluates exactly the selected effects;
+/// then `settle_action_batch_v1` settles the unit, and the attempt record
+/// is assembled from its decisions as the writer assembles it.
+///
+/// Attested, not re-derived: a void member's cause (a host fault), and a
+/// fixed invariant violator's evidence (an evaluation-authority mismatch
+/// depends on the writer's engine authority); their bindings are checked
+/// by the member loop.
+fn replay_attempt_unit_v1<'i>(
+    record: &crate::echo_operation::AttemptRecordV1,
+    members: &[ReplayMemberV1<'_>],
+    parent_state: &crate::WorldlineState,
+    installed: impl Fn(crate::EchoOperationPackageIdV1) -> Option<&'i InstalledEchoOperation>,
+    parent_basis: impl Fn(
+        crate::EchoOperationApplicationBasisV1,
+    ) -> crate::EchoOperationEvaluationBasisV1,
+    policy_id: u32,
+) -> Result<(), &'static str> {
+    use crate::echo_operation::action_record::{
+        PendingArmV1, NO_ARM_VOID_INFRASTRUCTURE, NO_ARM_VOID_LIMIT,
+    };
+    use crate::echo_operation::{
+        AttemptArmV1, EchoOperationInvocationKind, EchoOperationPreparationV1,
+        EchoOperationVoidCauseV1, TerminalArmV1,
+    };
+    let head = record.writer_head;
+    let warp_id = parent_state.root().warp_id;
+    let mut void_causes = BTreeMap::new();
+    let mut candidates = Vec::with_capacity(members.len());
+    let mut effects = Vec::new();
+    let mut unit_holds_bounded_read = false;
+    for member in members {
+        let recorded = member.recorded;
+        let is_bounded_read = member.kind == EchoOperationInvocationKind::BoundedRead;
+        unit_holds_bounded_read |= is_bounded_read;
+        match recorded.arm {
+            AttemptArmV1::NoArm(NO_ARM_VOID_LIMIT) => {
+                void_causes.insert(
+                    recorded.ingress_id,
+                    EchoOperationVoidCauseV1::OperationalLimit,
+                );
+                continue;
+            }
+            AttemptArmV1::NoArm(NO_ARM_VOID_INFRASTRUCTURE) => {
+                void_causes.insert(
+                    recorded.ingress_id,
+                    EchoOperationVoidCauseV1::Infrastructure,
+                );
+                continue;
+            }
+            _ => {}
+        }
+        let fixed_evidence = |obstruction: &crate::EchoOperationObstructionV1| {
+            (
+                obstruction.invocation_admission_maximum_budget(),
+                obstruction.invocation_admission_policy_id(),
+                obstruction.invocation_admission_id(),
+            )
+        };
+        let evidence = match &recorded.arm {
+            AttemptArmV1::Terminal {
+                arm: TerminalArmV1::Effect(result),
+                ..
+            } => Some((
+                result.admission.maximum_budget,
+                result.admission.policy_id,
+                result.admission.admission_id,
+            )),
+            AttemptArmV1::Pending(PendingArmV1::AbortedEffect { admission, .. }) => Some((
+                admission.maximum_budget,
+                admission.policy_id,
+                admission.admission_id,
+            )),
+            AttemptArmV1::Terminal {
+                arm: TerminalArmV1::Fixed(obstruction),
+                ..
+            } => Some(fixed_evidence(obstruction)),
+            AttemptArmV1::Terminal {
+                arm:
+                    TerminalArmV1::Violation {
+                        violation: crate::EchoOperationViolationV1::FixedInvariant(obstruction),
+                        ..
+                    },
+                ..
+            } => Some(fixed_evidence(obstruction)),
+            AttemptArmV1::Pending(
+                PendingArmV1::AbortedWouldCommit { evidence, .. }
+                | PendingArmV1::AbortedFixedLanguage { evidence, .. },
+            ) => Some((
+                evidence.maximum_budget,
+                evidence.admission_policy_id,
+                crate::echo_operation::EchoOperationInvocationAdmissionIdV1::from_recorded(
+                    evidence.admission_id,
+                ),
+            )),
+            _ => None,
+        };
+        let admitted = match evidence {
+            _ if is_bounded_read => crate::echo_operation::readmit_bounded_read_v1(
+                member.installed,
+                member.invocation_bytes,
+                member.grants,
+            )
+            .map(|admitted| *admitted),
+            Some((maximum_budget, admission_policy_id, admission_id)) => {
+                crate::echo_operation::readmit_recorded_action_v1(
+                    member.installed,
+                    member.invocation_bytes,
+                    maximum_budget,
+                    admission_policy_id,
+                    admission_id,
+                    member.grants,
+                )
+            }
+            None => crate::echo_operation::readmit_under_delegated_budget_v1(
+                member.installed,
+                member.invocation_bytes,
+                member.grants,
+            )
+            .map(|admitted| *admitted),
+        }
+        .ok_or("the unit's replay cannot admit a member again")?;
+        let scope = admitted
+            .settlement_scope(warp_id)
+            .ok_or("the unit's replay finds no settlement scope for a member")?;
+        if member.kind == EchoOperationInvocationKind::EdictEffect {
+            effects.push((recorded.submission_id, recorded.ingress_id, scope, admitted));
+            continue;
+        }
+        let rule_id = admitted.installed_operation_id().as_hash();
+        let preparation = match &recorded.arm {
+            AttemptArmV1::Terminal {
+                arm:
+                    TerminalArmV1::Violation {
+                        violation: crate::EchoOperationViolationV1::FixedInvariant(obstruction),
+                        ..
+                    },
+                ..
+            } if !is_bounded_read => {
+                let mut refused = (**obstruction).clone();
+                refused.decision_coordinate = None;
+                EchoOperationPreparationV1::Violated(Box::new(
+                    crate::echo_operation::EchoOperationViolatorV1 {
+                        violation: crate::EchoOperationViolationV1::FixedInvariant(
+                            obstruction.clone(),
+                        ),
+                        obstruction: refused,
+                    },
+                ))
+            }
+            _ => {
+                let authority = admitted.admitted_evaluation_authority().clone();
+                crate::echo_operation::prepare_operation_v1(
+                    Some(member.installed),
+                    admitted,
+                    member.deciding_basis,
+                    parent_state,
+                    policy_id,
+                    &authority,
+                    member.origin_corroborated,
+                )
+            }
+        };
+        candidates.push(crate::echo_operation::SchedulerEchoOperationCandidateV1 {
+            submission_id: recorded.submission_id,
+            ingress_id: recorded.ingress_id,
+            scope,
+            rule_id,
+            preparation,
+        });
+    }
+    let (mut candidates, carried) =
+        crate::echo_operation::settlement::carry_void_forward_v1(candidates);
+    void_causes.extend(carried);
+    if !effects.is_empty() {
+        let mut frontier = crate::WorldlineFrontier::new(head.worldline_id, parent_state.clone());
+        frontier.frontier_tick = record.parent_frontier_tick;
+        let effects = effects
+            .iter()
+            .map(|(submission_id, ingress_id, scope, admitted)| {
+                crate::echo_operation::TickEffectMemberV1 {
+                    submission_id: *submission_id,
+                    ingress_id: *ingress_id,
+                    scope: *scope,
+                    admitted,
+                    keys: crate::echo_operation::tick_effect_keys_v1(
+                        installed(admitted.package_id()),
+                        admitted,
+                    ),
+                }
+            })
+            .collect();
+        let evaluated = crate::echo_operation::effect_pass_v1(
+            &installed,
+            policy_id,
+            &frontier,
+            &parent_basis,
+            &candidates,
+            effects,
+        )
+        .map_err(|_| "the unit's replay cannot run its effect pass")?;
+        candidates.extend(evaluated);
+    }
+    if candidates.is_empty() {
+        return Err("the unit's replay is all void, which the writer never records");
+    }
+    let mut state = parent_state.clone();
+    let state_root_before = state.state_root();
+    let crate::echo_operation::EchoOperationActionBatchSettlementV1::NoCommit(decided) =
+        settle_action_batch_v1(
+            candidates,
+            head,
+            &mut state,
+            &mut crate::tick_patch::StateJournal::default(),
+            state_root_before,
+            record.pass_global_tick,
+            policy_id,
+            unit_holds_bounded_read,
+        )
+        .map_err(|_| "the unit's replay cannot settle it")?
+    else {
+        return Err("the unit's replay commits, but its record is an attempt");
+    };
+    let bound = members
+        .iter()
+        .map(|member| {
+            (
+                member.recorded.ingress_id,
+                crate::echo_operation::SchedulerActionAttemptMemberV1::recorded(member.recorded),
+            )
+        })
+        .collect();
+    let (replayed, _) = crate::echo_operation::SchedulerActionAttemptV1::assemble(
+        0,
+        head,
+        record.parent_commit_id,
+        record.parent_frontier_tick,
+        record.pass_global_tick,
+        bound,
+        decided,
+        &void_causes,
+    )
+    .map_err(|_| "the unit's replay decides members the record does not hold")?
+    .into_record(record.attempt_sequence)
+    .map_err(|_| "the unit's replay decides a member terminal that its record does not")?;
+    // Compared as the record's canonical encoding, which is what the log
+    // holds: an embedded arm carries no coordinate, its position gives it.
+    if replayed.encode().ok()
+        != Some(
+            record
+                .encode()
+                .map_err(|_| "an attempt record cannot be encoded")?,
+        )
+    {
+        return Err("an attempt record differs from the writer's replay of its unit");
+    }
+    Ok(())
 }
 
 /// Re-derives a recorded effect member at its attempt's parent by the

@@ -4554,6 +4554,13 @@ impl AdmittedEchoOperationInvocation {
         self.invocation.kind == EchoOperationInvocationKind::BoundedRead
     }
 
+    /// The evaluation authority this invocation was admitted with, which
+    /// recovery prepares a re-admitted member under (#1289).
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn admitted_evaluation_authority(&self) -> &EchoOperationEvaluationAuthorityV1 {
+        &self.evaluation_authority
+    }
+
     #[cfg(feature = "trusted_runtime")]
     pub(crate) fn is_edict_effect(&self) -> bool {
         self.invocation.kind == EchoOperationInvocationKind::EdictEffect
@@ -4822,26 +4829,6 @@ pub(crate) fn tick_effect_keys_v1(
         .ok()
 }
 
-/// The keys a recorded effect invocation selects from its installed
-/// profile (recovery's check of a key deferral, #1279); `None` for another
-/// kind, or when the keys cannot be selected.
-#[cfg(feature = "trusted_runtime")]
-pub(crate) fn recorded_effect_keys_v1(
-    installed: &InstalledEchoOperation,
-    canonical_invocation_bytes: &[u8],
-) -> Option<crate::edict_effects::DeclaredEffectKeys> {
-    let invocation =
-        EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes).ok()?;
-    if invocation.kind != EchoOperationInvocationKind::EdictEffect {
-        return None;
-    }
-    let profile = installed.program.as_effect_program()?.effect_profile()?;
-    profile
-        .declaration()
-        .select(invocation.application_input_bytes()?)
-        .ok()
-}
-
 /// One admitted effect of a Tick's Action unit, before its effect pass.
 #[cfg(feature = "trusted_runtime")]
 pub(crate) struct TickEffectMemberV1<'a> {
@@ -4873,6 +4860,34 @@ pub(crate) fn run_tick_effect_pass_v1(
     candidates: &[SchedulerEchoOperationCandidateV1],
     effects: Vec<TickEffectMemberV1<'_>>,
 ) -> Result<Vec<SchedulerEchoOperationCandidateV1>, EchoOperationCommitErrorV1> {
+    effect_pass_v1(
+        |package_id| engine.installed_echo_operation_package(package_id),
+        engine.echo_operation_policy_id(),
+        frontier,
+        |application_basis| parent.evaluation_basis(application_basis),
+        candidates,
+        effects,
+    )
+}
+
+/// The effect pass of [`run_tick_effect_pass_v1`] over an installation
+/// lookup and the parent's evaluation basis. The writer's Tick runs it on
+/// the engine's packages; recovery runs it on the log's installations at
+/// an attempt's reconstructed parent, so both select and evaluate alike
+/// (flyingrobots/echo#1289).
+///
+/// # Errors
+///
+/// As [`run_tick_effect_pass_v1`].
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn effect_pass_v1<'i>(
+    installed: impl Fn(EchoOperationPackageIdV1) -> Option<&'i InstalledEchoOperation>,
+    policy_id: u32,
+    frontier: &crate::WorldlineFrontier,
+    parent_basis: impl Fn(EchoOperationApplicationBasisV1) -> EchoOperationEvaluationBasisV1,
+    candidates: &[SchedulerEchoOperationCandidateV1],
+    effects: Vec<TickEffectMemberV1<'_>>,
+) -> Result<Vec<SchedulerEchoOperationCandidateV1>, EchoOperationCommitErrorV1> {
     enum Member<'a> {
         Candidate(&'a SchedulerEchoOperationCandidateV1),
         Effect(usize),
@@ -4898,7 +4913,7 @@ pub(crate) fn run_tick_effect_pass_v1(
         .iter()
         .map(|effect| {
             let claimed = effect.admitted.evaluation_basis();
-            (claimed != parent.evaluation_basis(claimed.application_basis()))
+            (claimed != parent_basis(claimed.application_basis()))
                 .then(|| claimed.identity().as_hash())
         })
         .collect::<Vec<_>>();
@@ -4933,13 +4948,11 @@ pub(crate) fn run_tick_effect_pass_v1(
             }
             (None, _) => effect_tick::evaluate_tick_effect_v1(
                 frontier,
-                engine
-                    .installed_echo_operation_package(effect.admitted.package_id())
-                    .filter(|_| effect.keys.is_some()),
+                installed(effect.admitted.package_id()).filter(|_| effect.keys.is_some()),
                 effect.admitted,
                 effect.keys.as_ref().unwrap_or(&no_keys),
-                parent.evaluation_basis(effect.admitted.evaluation_basis().application_basis()),
-                engine.echo_operation_policy_id(),
+                parent_basis(effect.admitted.evaluation_basis().application_basis()),
+                policy_id,
             )?,
         };
         results[*index] = Some(result);
@@ -6216,6 +6229,24 @@ pub(crate) fn readmit_bounded_read_v1(
     if invocation.kind != EchoOperationInvocationKind::BoundedRead {
         return None;
     }
+    readmit_under_delegated_budget_v1(installed, canonical_invocation_bytes, recorded)
+}
+
+/// A recorded Action admitted again under a policy rebuilt with the
+/// invocation's delegated budget as its maximum, for a member whose record
+/// keeps no admission evidence (a bounded read's non-committing arm, a key
+/// deferral, a void member; flyingrobots/echo#1289). Evaluation, selection
+/// and the pending or deferred decision depend on the policy only through
+/// the delegated budget, which the invocation carries; the admission
+/// identity this gives is not the writer's, so the caller binds the
+/// member's own admission identity, never this one.
+pub(crate) fn readmit_under_delegated_budget_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    recorded: RecordedBoundedReadGrantsV1<'_>,
+) -> Option<Box<AdmittedEchoOperationInvocation>> {
+    let invocation =
+        EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes).ok()?;
     let policy = EchoOperationInvocationAdmissionPolicy::new(
         installed.authority_profile_identity,
         invocation.authority_grant_identity,

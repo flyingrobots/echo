@@ -224,7 +224,8 @@ fn a_deferred_effect_rewritten_as_evaluated_is_refused() {
 fn a_deferred_effect_rewritten_as_a_pending_peer_is_refused() {
     let dir = wal_dir();
     let (mut host, head, link) = host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
-    let mut effects = [16_384, 16_383].map(|steps| invocation_with_steps(&host, head, &link, steps));
+    let mut effects =
+        [16_384, 16_383].map(|steps| invocation_with_steps(&host, head, &link, steps));
     effects.sort_by_key(|bytes| ingress(head, bytes));
     inject_footprint_mismatch_for_test(invocation_id(&effects[0]));
     let [first, second] = effects;
@@ -330,8 +331,7 @@ fn an_attempt_before_its_package_installation_is_refused() {
 fn a_stale_refusal_with_a_bad_claimed_origin_recovers() {
     let dir = wal_dir();
     let (effect, written) = {
-        let (mut host, head, link) =
-            host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
+        let (mut host, head, link) = host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
         let mut value =
             decode_canonical_cbor_v1(&invocation(&host, head, &link)).expect("canonical");
         *field(field(&mut value, "evaluation_basis"), "state_root") = id([0x5a; 32]);

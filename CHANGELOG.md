@@ -62,6 +62,16 @@
   Recovery needs the package each recorded effect names, as installed by the
   log. It copies the parent state once per recovered effect (follow-up
   flyingrobots/echo#1280).
+  Recovery now replays each attempt record's unit as a whole, in the writer's
+  order and with the writer's functions (flyingrobots/echo#1289): re-admission,
+  the basis comparison, `plan_v1` over the whole unit, evaluation of exactly the
+  selected effects, then `settle_action_batch_v1`. It refuses any record whose
+  canonical encoding differs from the replay's, which replaces the per-member
+  selection checks. It refuses a fixed obstruction rewritten as a key deferral,
+  a deferred effect rewritten as evaluated or as a pending peer, and an attempt
+  whose package was installed at or after it. A stale effect refusal whose
+  claimed basis names no real state now reopens; it used to make the WAL
+  unreopenable.
 
 - Tests witness each failure row of the effect profile in an Action batch
   (flyingrobots/echo#1251): a language failure, a non-violating derivation

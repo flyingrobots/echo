@@ -2106,6 +2106,32 @@ impl SchedulerActionAttemptMemberV1 {
             contract: ticketed.and_then(|ticketed| ticketed.contract.clone()),
         }
     }
+
+    /// The binding a recorded member names, for recovery's replay of its
+    /// unit (flyingrobots/echo#1289): its identities as recorded, and the
+    /// ticket and contract of a terminal arm. A member the replay decides
+    /// terminal but the record does not has no ticket, so its record is
+    /// refused.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn recorded(member: &AttemptMemberV1) -> Self {
+        let (ticket_digest, contract) = match &member.arm {
+            AttemptArmV1::Terminal {
+                ticket_digest,
+                contract,
+                ..
+            } => (Some(*ticket_digest), contract.clone()),
+            _ => (None, None),
+        };
+        Self {
+            submission_id: member.submission_id,
+            ingress_id: member.ingress_id,
+            admission_id: member.admission_id,
+            grant_digest: member.grant_digest,
+            evaluation_basis_id: member.evaluation_basis_id,
+            ticket_digest,
+            contract,
+        }
+    }
 }
 
 /// A unit that made no commit, before the host gives it its attempt

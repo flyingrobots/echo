@@ -49,7 +49,15 @@ const AUTHORITY_LABEL: &[u8] = b"consumer.links.authority/v1";
 const GRANT: Hash = [9; 32];
 const TARIFF: &str = "ambyte-tariff/3";
 /// The profile's constant bound `U`, and the invocation's budget `B = U`.
-const BOUND: u64 = 100_000;
+/// Installation recomputes `U` and refuses any other carried value (C022
+/// rule 2). Oracle: the compiler's `effectBound` for `link`, 2,674
+/// `ambyte-tariff/3` units (Amblicit `11dcb097`; the lowerer's
+/// `echo_prices_link_as_the_compiler_does`).
+const BOUND: u64 = 2_674;
+/// The staged-then-failed program's `U`. No pinned compiler emits a bound
+/// for it (see its fixture README), so this is Echo's shared calculation
+/// (`echo_edict_pure::certified_bound`), pinned so a pricing change shows.
+const STAGED_BOUND: u64 = 2_615;
 const NODE_TYPE: TypeId = TypeId([0x6b; 32]);
 const PORTAL_TYPE: TypeId = TypeId([0x6c; 32]);
 const EDGE_TYPE: TypeId = TypeId([0x6d; 32]);
@@ -192,13 +200,19 @@ fn profiled_package_under(authority: Hash) -> (Vec<u8>, Hash) {
 /// The retained link package carrying `units` as its bound, in both the
 /// Target IR intent's `effectBound` and the package's `effect_profile`.
 fn profiled_package_carrying(units: u64) -> (Vec<u8>, Hash) {
-    profiled_package_with(PACKAGE, key_declaration(), None, "target_ir_artifact", units)
+    profiled_package_with(
+        PACKAGE,
+        key_declaration(),
+        None,
+        "target_ir_artifact",
+        units,
+    )
 }
 
 /// As [`profiled_package_under`], for any retained effect package hex and
 /// key declaration, keeping the package's own authority profile.
-fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, Hash) {
-    profiled_package_with(package_hex, declaration, None, "target_ir_artifact", BOUND)
+fn profiled_package_from(package_hex: &str, declaration: Vec<u8>, units: u64) -> (Vec<u8>, Hash) {
+    profiled_package_with(package_hex, declaration, None, "target_ir_artifact", units)
 }
 
 /// The retained package with the carriage on the intent of the embedded
@@ -1185,8 +1199,8 @@ fn staged_host(
     InstalledEchoOperation,
 ) {
     let (mut host, head) = try_bare_host_on(wal, staged_state()).expect("the host opens");
-    let mut install = |hex: &str, declaration: Vec<u8>, operation: &str| {
-        let (bytes, identity) = profiled_package_from(hex, declaration);
+    let mut install = |hex: &str, declaration: Vec<u8>, operation: &str, units: u64| {
+        let (bytes, identity) = profiled_package_from(hex, declaration, units);
         let policy =
             EchoOperationAdmissionPolicy::exact(identity, operation, authority(), budget())
                 .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
@@ -1200,8 +1214,13 @@ fn staged_host(
         host.install_admitted_echo_operation_package(admitted)
             .expect("installation")
     };
-    let link = install(PACKAGE, narrow_link_declaration(), OPERATION);
-    let staged = install(STAGED_PACKAGE, staged_declaration(), STAGED_OPERATION);
+    let link = install(PACKAGE, narrow_link_declaration(), OPERATION, BOUND);
+    let staged = install(
+        STAGED_PACKAGE,
+        staged_declaration(),
+        STAGED_OPERATION,
+        STAGED_BOUND,
+    );
     (host, head, link, staged)
 }
 
@@ -1421,14 +1440,15 @@ fn an_effect_bound_above_the_policy_maximum_is_refused_at_installation() {
 #[test]
 fn a_carried_bound_that_differs_from_the_recomputed_one_is_refused() {
     for units in [BOUND - 1, BOUND + 1] {
-        let (mut host, _head) = bare_host(None);
+        let (host, _head) = bare_host(None);
         let (bytes, identity) = profiled_package_carrying(units);
-        let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
-            .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
-                MAX_RANGE_EDGES,
-                NODE_TYPE,
-                limits(),
-            ));
+        let policy =
+            EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+                .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
+                    MAX_RANGE_EDGES,
+                    NODE_TYPE,
+                    limits(),
+                ));
         let error = host
             .admit_echo_operation_package(&policy, bytes)
             .expect_err(&format!("a carried U of {units} is refused"));

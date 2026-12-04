@@ -162,7 +162,7 @@ impl EffectProgram {
         core_identity: [u8; 32],
         exports_identity: [u8; 32],
     ) -> Result<(), super::EffectProgramRefusal> {
-        let checked = self.compiled_contract.validate_binding(
+        let (checked, recomputed) = self.compiled_contract.validate_binding(
             operation,
             core_identity,
             self.target_ir,
@@ -170,6 +170,14 @@ impl EffectProgram {
             &self.output_type,
             self.certificate.as_deref(),
         )?;
+        // C022 rule 2: the carried `U` must be the recomputed one. A program
+        // the shared calculation cannot price has no bound to agree with.
+        if let (Some(profile), Some(recomputed)) = (&self.profile, recomputed) {
+            let super::EffectBoundV1::Constant { units } = profile.bound();
+            if recomputed.ok() != Some(units) {
+                return Err(super::EffectProgramRefusal::BoundMismatch);
+            }
+        }
         self.prepare(checked)
             .map_err(|_| super::EffectProgramRefusal::CompiledBinding)
     }

@@ -261,7 +261,13 @@ impl CompiledProgram {
         expected_exports: [u8; 32],
         output_type: &str,
         certificate: Option<&[u8]>,
-    ) -> Result<crate::edict_pure::instruction_relation::Checked, super::EffectProgramRefusal> {
+    ) -> Result<
+        (
+            crate::edict_pure::instruction_relation::Checked,
+            Option<Result<u64, crate::edict_pure::static_bound::BoundError>>,
+        ),
+        super::EffectProgramRefusal,
+    > {
         use super::EffectProgramRefusal as R;
         let (target, signatures) = self
             .bind(
@@ -275,7 +281,7 @@ impl CompiledProgram {
         // One path (C020 cut-over): the certificate is required, and the
         // linear check replaces the runtime judgment at admission.
         let certificate = certificate.ok_or(R::TypingCertificate)?;
-        crate::edict_pure::instruction_relation::check(
+        let checked = crate::edict_pure::instruction_relation::check(
             &self.module,
             &self.intent,
             target,
@@ -283,7 +289,22 @@ impl CompiledProgram {
             &signatures,
             certificate,
         )
-        .map_err(|_| R::TypingCertificate)
+        .map_err(|_| R::TypingCertificate)?;
+        // C022 rule 2: a carried `U` is recomputed from the checked
+        // certificate in the same pass, with the one shared calculation the
+        // lowerer uses (flyingrobots/echo#1262). Preparation requires the
+        // carriage and the package's `effect_profile` together.
+        let priced = matches!(self.effect_carriage(), Ok(Some(_)));
+        let bound = priced.then(|| {
+            crate::edict_pure::certified_bound::checked_bound(
+                &self.module,
+                &self.intent,
+                target,
+                &checked,
+                certificate,
+            )
+        });
+        Ok((checked, bound))
     }
     /// The binding checks that come before the typing certificate: the
     /// identities, the selected intent and its Target form, and the lowering

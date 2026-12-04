@@ -36,6 +36,17 @@
 
 ### Changed
 
+- Installation recomputes an effect package's bound `U` (ruling C022 rule 2,
+  flyingrobots/echo#1262). In the same pass as the typing-certificate check,
+  `warp-core` prices the certified program with `echo-edict-pure`'s
+  `ambyte-tariff/3` calculation (`certified_bound::checked_bound`, which
+  takes the checked certificate instead of checking it again) and refuses an
+  `effect_profile` bound that differs, or a program it cannot price, as
+  `effect-program.bound-mismatch`. The scalar maximum `B` is then compared
+  with a recomputed `U`. Recovery re-runs this admission, so a retained
+  installation with a wrong bound no longer recovers. Test fixtures that
+  carried an arbitrary `U` now carry the computed one (`link` 2,674, the
+  staged-then-failed program 2,615).
 - An effect program that its typing certificate accepts is no longer refused
   or faulted by the old 65,536-node limits (flyingrobots/echo#1243).
   Preparation, the helper-height walk, the check's reading of declared names

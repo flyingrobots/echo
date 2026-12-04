@@ -217,10 +217,18 @@ fn a_refused_stale_effect_recovers_terminal() {
         host.tick_once().expect("the second Tick");
         let first = effect_outcome(&host, &ids[0]);
         let second = effect_outcome(&host, &ids[1]);
-        assert!(matches!(
-            second.arm(),
-            EchoOperationEffectArmV1::RefusedStale { .. }
-        ));
+        // Ingress order follows the submission ids, not the submit order:
+        // whichever runs first commits and the other is refused stale.
+        let committed = |o: &crate::EchoOperationEffectResultV1| {
+            matches!(o.arm(), EchoOperationEffectArmV1::Committed { .. })
+        };
+        let stale = |o: &crate::EchoOperationEffectResultV1| {
+            matches!(o.arm(), EchoOperationEffectArmV1::RefusedStale { .. })
+        };
+        assert!(
+            (committed(&first) && stale(&second)) || (stale(&first) && committed(&second)),
+            "one commits and one is refused stale: {first:?} {second:?}"
+        );
         ((ids[0], first), (ids[1], second), head)
     };
     let (fresh, _) = reopen(dir.path());

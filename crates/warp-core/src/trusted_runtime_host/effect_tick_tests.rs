@@ -1401,8 +1401,8 @@ fn recovery_of_a_retained_installation_preserves_the_effect_maximum() {
     let installed = host
         .install_admitted_echo_operation_package(admitted)
         .expect("installs");
-    let retained = crate::echo_operation::retain_operation_installation(&installed)
-        .expect("retained");
+    let retained =
+        crate::echo_operation::retain_operation_installation(&installed).expect("retained");
     let recovered =
         crate::echo_operation::recover_operation_installation(&retained).expect("recovered");
     assert_eq!(

@@ -54,6 +54,10 @@ pub enum EffectProgramRefusal {
     /// inconsistent, or only one of them is present (ruling C022 rule 3).
     #[error("effect-program.effect-profile")]
     EffectProfile,
+    /// The `effect_profile` bound `U` is above the installed admission
+    /// policy's scalar effect maximum `B` (ruling C022 rule 2).
+    #[error("effect-program.bound-above-maximum")]
+    BoundAboveMaximum,
 }
 
 impl EffectProgramRefusal {
@@ -73,6 +77,7 @@ impl EffectProgramRefusal {
             Self::CompiledBinding => "effect-program.compiled-binding",
             Self::TypingCertificate => "effect-program.typing-certificate",
             Self::EffectProfile => "effect-program.effect-profile",
+            Self::BoundAboveMaximum => "effect-program.bound-above-maximum",
         }
     }
 }

@@ -59,9 +59,11 @@
 
 - Echo's runtime charges a failing `require` or `attempt` reason payload
   under `ambyte-tariff/3` on both executors (flyingrobots/echo#1311), as the
-  Ambyte oracle at `a448baf2` does: a `3u64` payload constant adds 13, so
-  the failing run of the oracle's `reason` program reports 67, equal to its
-  bound. Before, the runtime evaluated the payload but dropped its charge.
+  Ambyte oracle at `a448baf2` does: each payload field is charged (a `3u64`
+  field adds 13, the oracle's payload share of its 67) and the reason
+  envelope is no event, so an empty payload still costs 0, as the static
+  bound prices it. Before, the runtime evaluated the payload but dropped its
+  charge.
 
 - `echo-edict-pure`'s `effect_bound` prices a failing guard's payload as the
   Ambyte compiler does since `a448baf2` (flyingrobots/amblicit#447,

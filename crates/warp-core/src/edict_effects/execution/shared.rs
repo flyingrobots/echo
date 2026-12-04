@@ -604,5 +604,23 @@ pub(super) fn reason_payload<'p>(
     locals: &mut Locals<'p>,
     payload: &'p Expr,
 ) -> Result<Shared<'p>, Error> {
-    Evaluator { helpers, meter }.expression(payload, locals, 0)
+    let before = *meter;
+    let value = Evaluator {
+        helpers,
+        meter: &mut *meter,
+    }
+    .expression(payload, locals, 0)?;
+    // The envelope is no event, as on the copying path.
+    if let Expr::Record(fields) = payload {
+        let mut fields_only = before;
+        let mut evaluator = Evaluator {
+            helpers,
+            meter: &mut fields_only,
+        };
+        for (_, field) in fields {
+            evaluator.expression(field, locals, 1)?;
+        }
+        meter.adopt_tariff(&fields_only);
+    }
+    Ok(value)
 }

@@ -969,8 +969,8 @@ impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
     }
 }
 
-/// A terminal reason's payload, evaluated and charged under
-/// `ambyte-tariff/3` like any expression: the Ambyte oracle at `a448baf2`
+/// A terminal reason's payload, evaluated and its fields charged under
+/// `ambyte-tariff/3`; the reason envelope is no event: the Ambyte oracle at `a448baf2`
 /// (#1307) prices the payload's events on the failing path, so the runtime
 /// reports that charge exactly (#1311; supersedes R3-F7 of #1268).
 fn reason_payload(
@@ -979,7 +979,18 @@ fn reason_payload(
     helpers: &BTreeMap<String, Helper>,
     meter: &mut Meter,
 ) -> Result<Value, Error> {
-    expression(payload, locals, helpers, meter, 0)
+    let before = *meter;
+    let value = expression(payload, locals, helpers, meter, 0)?;
+    // The envelope is no event: the charge is the fields' alone, priced on
+    // a copy whose steps and allocations are discarded.
+    if let Expr::Record(fields) = payload {
+        let mut fields_only = before;
+        for (_, field) in fields {
+            expression(field, locals, helpers, &mut fields_only, 1)?;
+        }
+        meter.adopt_tariff(&fields_only);
+    }
+    Ok(value)
 }
 
 fn address_value(value: &Value) -> Result<(NodeKey, TypeId), Error> {

@@ -280,7 +280,23 @@ fn invocation(
     input: &[u8],
 ) -> Vec<u8> {
     let app = basis.application_basis();
-    publication::encoded(&publication::map([
+    // A package with the Ambyte effect profile is invoked with its own
+    // static bound as the semantic budget (ruling C022).
+    let semantic_budget = installed
+        .program()
+        .as_effect_program()
+        .and_then(|program| program.effect_profile())
+        .map(|profile| {
+            let warp_core::edict_effects::EffectBoundV1::Constant { units } = profile.bound()
+            else {
+                panic!("a constant bound")
+            };
+            publication::map([
+                ("units", Value::Integer(i128::from(units))),
+                ("tariff", publication::text(profile.tariff())),
+            ])
+        });
+    let mut fields = vec![
         ("schema", publication::text("echo.operation-invocation/v1")),
         ("kind", publication::text("edict-effect-program/v1")),
         ("package_id", id(installed.package_identity())),
@@ -317,7 +333,11 @@ fn invocation(
                 ("application_basis_value_identity", id(app.value_identity())),
             ]),
         ),
-    ]))
+    ];
+    if let Some(budget) = semantic_budget {
+        fields.push(("semantic_budget", budget));
+    }
+    publication::encoded(&publication::map(fields))
 }
 
 /// Admits and installs the public package under the owner's exact policy,
@@ -883,4 +903,207 @@ fn the_shared_schedule_charges_what_the_copying_schedule_charges() {
     assert!(shared.output.is_ok(), "{:?}", shared.output);
     assert_eq!(shared.tariff, copying.tariff);
     assert_eq!(shared.tariff, Some(2_247));
+}
+
+/// `link` whose read arms build obstruction payloads (flyingrobots/echo#1312),
+/// compiled by Amblicit `a4e17b69` (flyingrobots/amblicit#453) under the
+/// shared-read schedule at its minimum and lowered by Echo's lowerer
+/// (`crates/echo-edict-provider-lowerer/tests/arm_payloads.rs` retains it):
+/// `sourceMissing(query) => fx.SourceMissing({ check: b"presence" })`,
+/// `edgeBound(query) => fx.EdgeBoundExceeded({ anchor: input.anchor,
+/// node: query.nodeId })`, `scanBound(query) => fx.ScanBoundExceeded`.
+const ARM_PAYLOAD_PACKAGE: &str = include_str!(
+    "../fixtures/edict-effect-v2-admission/link-arm-payload-executable-operation-package.hex"
+);
+/// The compiler's shared-read minimum for it, (steps, bytes).
+const ARM_PAYLOAD_MINIMUM: (u64, u64) = (257, 8_836);
+
+fn arm_payload_package() -> (Vec<u8>, [u8; 32]) {
+    let bytes = hex::decode(ARM_PAYLOAD_PACKAGE.trim()).expect("retained hex");
+    let identity = publication::hash(b"echo:operation-package:v1\0", &bytes);
+    (bytes, identity)
+}
+
+fn arm_payload_run(shape: &Shape, source: NodeId) -> Run {
+    let (bytes, identity) = arm_payload_package();
+    run_package(bytes, identity, shape, source)
+}
+
+/// On each failure the runtime builds the arm's payload from the arm binder
+/// (the read's query) and the intent's input, and reports it; a bare arm
+/// still reports the empty record. Oracle: the authored arms, by hand.
+#[test]
+fn each_failure_arm_reports_the_payload_it_builds() {
+    let obstruction = |reason: &str, payload: Value| {
+        Err(EffectFrameError::AuthoredObstruction {
+            reason_kind: format!("fx.{reason}"),
+            payload: publication::encoded(&payload),
+        })
+    };
+    let missing = NodeId([0x70; 32]);
+    assert_eq!(
+        arm_payload_run(&Shape::root(vec![TARGET]), missing).output,
+        obstruction(
+            "SourceMissing",
+            publication::map([("check", Value::Bytes(b"presence".to_vec()))])
+        )
+    );
+    assert_eq!(
+        arm_payload_run(&Shape::root(vec![TARGET; 5]), SOURCE).output,
+        obstruction(
+            "EdgeBoundExceeded",
+            publication::map([
+                ("anchor", Value::Bytes(vec![0x5a; 32])),
+                ("node", id(SOURCE.0)),
+            ])
+        )
+    );
+    assert_eq!(
+        arm_payload_run(&Shape::root(vec![TARGET; 9]), SOURCE).output,
+        obstruction("ScanBoundExceeded", publication::map([]))
+    );
+}
+
+/// The payload's fields are charged under `ambyte-tariff/3`, the envelope is
+/// no event (the tariff/3 decision, "Effect arm payloads"): a missing source
+/// charges the bare-armed link's 1,621 plus the constant `b"presence"`,
+/// 5 + 8 = 13. A bare arm adds nothing. Every charge stays within the
+/// compiler's `U` and its shared-read minimum.
+#[test]
+fn an_arm_payload_is_charged_its_fields() {
+    let missing = NodeId([0x70; 32]);
+    let run = arm_payload_run(&Shape::root(vec![TARGET]), missing);
+    assert_eq!(run.tariff, Some(1_621 + 13));
+    let nine = Shape::root(vec![TARGET; 9]);
+    assert_eq!(
+        arm_payload_run(&nine, SOURCE).tariff,
+        run_package(
+            shared_schedule_package().0,
+            shared_schedule_package().1,
+            &nine,
+            SOURCE
+        )
+        .tariff
+    );
+    let (steps, bytes_) = ARM_PAYLOAD_MINIMUM;
+    for (shape, source) in [
+        (Shape::root(vec![TARGET]), SOURCE),
+        (Shape::root(vec![]), SOURCE),
+        (Shape::root(vec![TARGET]), missing),
+        (Shape::root(vec![TARGET; 5]), SOURCE),
+        (Shape::root(vec![TARGET; 9]), SOURCE),
+    ] {
+        let run = arm_payload_run(&shape, source);
+        let (charged_steps, charged_bytes) = run.charged;
+        assert!(
+            charged_steps <= steps && charged_bytes <= bytes_,
+            "runtime charge ({charged_steps}, {charged_bytes}) exceeds ({steps}, {bytes_})"
+        );
+    }
+}
+
+/// `bytes` with `edit` applied to the read's `sourceMissing` arm in Core and
+/// its lowered `edgeSourceMissing` arm alike, every pin recomputed.
+/// SYNTHETIC.
+fn arm_edited_package_of(bytes: &[u8], edit: impl Fn(&mut Value)) -> (Vec<u8>, [u8; 32]) {
+    let mut package = echo_edict_canonical::decode_canonical_cbor_v1(bytes).expect("package");
+    let mut program = decoded(publication::get(&package, "program"));
+    let mut bundle = decoded(publication::get(&program, "compiled_program"));
+    let mut core = decoded(publication::get(&bundle, "core_artifact"));
+    let mut target = decoded(publication::get(&bundle, "target_ir_artifact"));
+    let old_core = identity_of("edict.core.module/v1", &core);
+    {
+        let Value::Map(intents) = entry_mut(&mut core, "intents") else {
+            panic!("intents")
+        };
+        let Value::Array(nodes) = entry_mut(entry_mut(&mut intents[0].1, "body"), "nodes") else {
+            panic!("nodes")
+        };
+        edit(entry_mut(
+            entry_mut(&mut nodes[0], "obstructionMap"),
+            "sourceMissing",
+        ));
+    }
+    {
+        let Value::Map(intents) = entry_mut(&mut target, "intents") else {
+            panic!("intents")
+        };
+        let Value::Array(steps) = entry_mut(&mut intents[0].1, "steps") else {
+            panic!("steps")
+        };
+        edit(entry_mut(
+            entry_mut(&mut steps[0], "obstructionArms"),
+            "edgeSourceMissing",
+        ));
+    }
+    let new_core = identity_of("edict.core.module/v1", &core);
+    *entry_mut(
+        entry_mut(entry_mut(&mut target, "semanticClosure"), "sourceCore"),
+        "digest",
+    ) = Value::Array(vec![publication::text("sha256"), new_core.clone()]);
+    let new_target = identity_of("edict.target-ir.artifact/v1", &target);
+    publication::set(
+        &mut bundle,
+        "core_artifact",
+        Value::Bytes(publication::encoded(&core)),
+    );
+    publication::set(
+        &mut bundle,
+        "target_ir_artifact",
+        Value::Bytes(publication::encoded(&target)),
+    );
+    publication::set(
+        &mut program,
+        "compiled_program",
+        Value::Bytes(publication::encoded(&bundle)),
+    );
+    publication::set(&mut program, "target_ir_identity", new_target.clone());
+    publication::set(
+        &mut package,
+        "program",
+        Value::Bytes(publication::encoded(&program)),
+    );
+    let closure = entry_mut(&mut package, "semantic_closure");
+    publication::set(closure, "core_identity", new_core.clone());
+    publication::set(closure, "target_ir_identity", new_target);
+    if *publication::get(closure, "canonical_meaning_identity") == old_core {
+        publication::set(closure, "canonical_meaning_identity", new_core);
+    }
+    let bytes = publication::encoded(&package);
+    let identity = publication::hash(b"echo:operation-package:v1\0", &bytes);
+    (bytes, identity)
+}
+
+/// warp-core never ignores an arm key: an arm with a key it does not execute,
+/// or with an empty payload, is refused at admission, in Core and Target IR
+/// alike. The unedited repin is admitted, so the edit is what is refused.
+#[test]
+fn an_arm_with_a_key_the_runtime_does_not_execute_is_refused() {
+    let (bytes, _) = arm_payload_package();
+    let admits = |(bytes, identity): (Vec<u8>, [u8; 32])| {
+        let (mut host, _) = host(state(&Shape::root(vec![TARGET])));
+        let policy =
+            EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget());
+        host.admit_echo_operation_package(&policy, bytes)
+            .ok()
+            .is_some_and(|admitted| {
+                host.install_admitted_echo_operation_package(admitted)
+                    .is_ok()
+            })
+    };
+    assert!(admits(arm_edited_package_of(&bytes, |_| {})));
+    assert!(!admits(arm_edited_package_of(&bytes, |arm| {
+        let Value::Map(fields) = arm else {
+            panic!("arm")
+        };
+        fields.push((publication::text("extra"), Value::Null));
+        fields.sort_by(|a, b| publication::encoded(&a.0).cmp(&publication::encoded(&b.0)));
+    })));
+    assert!(!admits(arm_edited_package_of(&bytes, |arm| {
+        *entry_mut(arm, "payload") = publication::map([]);
+    })));
+    // A bare arm that names `payload` with a value that is not a map.
+    assert!(!admits(arm_edited_package_of(&bytes, |arm| {
+        *entry_mut(arm, "payload") = Value::Null;
+    })));
 }

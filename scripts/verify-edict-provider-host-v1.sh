@@ -324,6 +324,19 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --work-root "$witness_dir/effect-staged-then-failed-run" \
     --check
 
+  # The same witness for `link` with a failing `require` whose reason carries
+  # a payload, and with a payload-free reason, under each cost schedule
+  # (echo#1321); the Tick test compares their charges.
+  for name in require-payload require-payload-shared require-reason require-reason-shared; do
+    cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+      --name "$name" \
+      --compiler "$AMBLICIT_ROOT/bin/amblicit" \
+      --provider "$ROOT/schemas/edict-provider/package/v1" \
+      --fixtures "$ROOT/crates/warp-core/tests/fixtures/edict-effect-$name" \
+      --work-root "$witness_dir/effect-$name-run" \
+      --check
+  done
+
   # The same witness for a program that reads a guided closure through
   # echo.dpo@2.closure-read with a declared selector (echo#1016).
   cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \

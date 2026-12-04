@@ -14,7 +14,7 @@ mod tariff_continuation_tests;
 use crate::edict_pure::{
     evaluate::{expression, predicate, validate, Meter, VALUE_CELL_BYTES},
     functions::CostSchedule,
-    model::{Expr, Helper, Predicate, RuntimeType, MAX_PROGRAM_NODES},
+    model::{Expr, Helper, Predicate, RuntimeType, CERTIFIED_WORK},
     syntax::Parser,
     tariff_size::typed_size,
     values::{array, bytes, field, map, number, text, text_field},
@@ -133,11 +133,13 @@ impl Program {
     ) -> Result<Self, Error> {
         // Prepared from the checked certificate: the helpers it judged and
         // the declared types it certified, so nothing is judged or expanded
-        // again (C020 T6, #1241).
+        // again (C020 T6, #1241). The body was judged under `CERTIFIED_WORK`
+        // when the certificate was checked, so it is parsed again under the
+        // same budget, never a smaller one (#1243).
         let mut parser = Parser {
             types: field(module, "types")?,
             coordinate: text_field(module, "coordinate")?,
-            remaining: MAX_PROGRAM_NODES,
+            remaining: CERTIFIED_WORK,
             certified: Some(std::sync::Arc::clone(&checked.types)),
         };
         let (helpers, schedule) = (checked.helpers, checked.schedule);

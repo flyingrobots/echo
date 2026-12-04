@@ -1875,6 +1875,11 @@ fn check_predicate_node<'v>(
 
 /// Prove the actual combined expression/predicate/call aperture before running
 /// any instruction. Suffix height is intrinsic, independent of traversal order.
+///
+/// The walk visits each decoded node once, so its budget only has to cover
+/// the largest decode budget: [`CERTIFIED_WORK`](super::model::CERTIFIED_WORK),
+/// under which an effect program's helpers are judged at installation
+/// (flyingrobots/echo#1243). It never refuses a program its decoder accepted.
 pub fn check_roots<'a>(
     helpers: &BTreeMap<String, Helper>,
     expressions: impl IntoIterator<Item = &'a Expr>,
@@ -1884,7 +1889,7 @@ pub fn check_roots<'a>(
         helpers,
         completed: BTreeMap::new(),
         visiting: BTreeSet::new(),
-        remaining: MAX_PROGRAM_NODES,
+        remaining: super::model::CERTIFIED_WORK,
     };
     for name in helpers.keys() {
         if heights.helper(name, 1)? + 1 > MAX_DEPTH {

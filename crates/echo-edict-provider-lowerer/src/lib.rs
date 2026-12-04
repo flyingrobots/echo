@@ -14,6 +14,9 @@ use echo_edict_canonical::{
     digest_canonical_value_bytes_v1, encode_canonical_cbor_v1, CanonicalValueV1,
 };
 
+/// The shared ReplaceRange request fixtures name this crate by its path.
+#[cfg(test)]
+extern crate self as echo_edict_provider_lowerer;
 mod artifact_binding;
 #[cfg(target_arch = "wasm32")]
 mod component;

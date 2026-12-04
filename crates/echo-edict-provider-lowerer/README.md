@@ -237,6 +237,12 @@ model over declared types that does not bound the runtime's meter. It does not
 judge graph-law semantics or grant authority. The verifier judges the same programs
 independently in `effect_package::verify_effect_package`.
 
+The lowerer keeps its own static allocation bound in bytes. The verifier and
+runtime installation share one, `echo_edict_pure::core_cost::allocation_bound`
+(flyingrobots/echo#1331), and a unit test holds the lowerer's bound equal to
+it on every retained-corpus program the lowerer accepts and on Jim's
+effect-bound ReplaceRange, 139,937,630 bytes (flyingrobots/echo#1332).
+
 ## Refusal reasons
 
 `UnsupportedProgram` carries a `refusal_reason::ProgramRefusal` that names the

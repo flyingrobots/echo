@@ -19,6 +19,10 @@
   branch arm's statement result costs no cell (ruling on
   flyingrobots/echo#1326).
 
+- The lowerer keeps its own static allocation bound, and a unit test holds
+  it equal to `core_cost::allocation_bound` on every retained-corpus program
+  it accepts and on ReplaceRange (flyingrobots/echo#1332).
+
 - The lowerer and verifier refuse an effect arm whose payload does not match
   its obstruction's `payloadSchema` in the lawpack exports: a renamed,
   missing or extra field, or a field whose type the schema does not accept

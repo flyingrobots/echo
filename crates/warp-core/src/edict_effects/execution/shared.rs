@@ -121,17 +121,14 @@ impl<'p> Run<'p, '_, '_, '_> {
         .expression(expr, &mut self.locals, 0)
     }
 
-    /// A terminal reason's payload: metered, but no tariff/3 event, as in
-    /// the copying schedule (`reason_payload`, R3-F7 of #1268).
+    /// A terminal reason's payload, charged as in the copying schedule
+    /// (`reason_payload`).
     fn reason_payload(
         &mut self,
         program: &'p Program,
         payload: &'p Expr,
     ) -> Result<Shared<'p>, Error> {
-        let tariff = *self.meter;
-        let value = self.value(program, payload)?;
-        self.meter.adopt_tariff(&tariff);
-        Ok(value)
+        reason_payload(&program.helpers, self.meter, &mut self.locals, payload)
     }
 
     fn holds(&mut self, program: &'p Program, condition: &'p Predicate) -> Result<bool, Error> {
@@ -663,5 +660,34 @@ fn arm_payload<'p>(
         }
     }
     meter.adopt_tariff(&fields_only);
+    Ok(value)
+}
+
+/// A terminal reason's payload on the shared-read path, charged under
+/// `ambyte-tariff/3` as on the copying path (#1311).
+pub(super) fn reason_payload<'p>(
+    helpers: &'p BTreeMap<String, Helper>,
+    meter: &mut Meter,
+    locals: &mut Locals<'p>,
+    payload: &'p Expr,
+) -> Result<Shared<'p>, Error> {
+    let before = *meter;
+    let value = Evaluator {
+        helpers,
+        meter: &mut *meter,
+    }
+    .expression(payload, locals, 0)?;
+    // The envelope is no event, as on the copying path.
+    if let Expr::Record(fields) = payload {
+        let mut fields_only = before;
+        let mut evaluator = Evaluator {
+            helpers,
+            meter: &mut fields_only,
+        };
+        for (_, field) in fields {
+            evaluator.expression(field, locals, 1)?;
+        }
+        meter.adopt_tariff(&fields_only);
+    }
     Ok(value)
 }

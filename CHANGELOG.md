@@ -7,6 +7,21 @@
 
 ### Added
 
+- An effect Tick proof for a payload-carrying failing `require`
+  (flyingrobots/echo#1321). Ambyte `4805882c` builds `link` with
+  `require n < 9u64 else fx.Traced({ at: n, k: 3u64 })` after its edge
+  write, and the same program with the payload-free `fx.SourceMissing`, each
+  under both cost schedules (`edict-effect-require-payload`,
+  `edict-effect-require-reason`, and their `-shared` twins). The compiler
+  carries 2,741 and 2,728. On 0 to 4 source edges, one real `tick_once`
+  refuses each run with its authored reason and an obstruction receipt
+  entry. The receipt carries the frame's exact `ambyte-tariff/3` charge,
+  which is never above the carried bound. The payload adds exactly its
+  static price, 13. The charge does not equal the bound: the constant bound
+  prices the read at its maximum, while a run reads the edges that exist,
+  and five edges refuse at the read first. `effect_step_publication` expects
+  the profile refusal for a shared-read program that requires no intrinsic.
+
 - Effect failure arms that build obstruction payloads (flyingrobots/echo#1312).
   Echo adopts Amblicit's `arm-payloads-v1` contract pack (Amblicit
   `4805882c`, flyingrobots/amblicit#453; CDDL `642f6cde…`, manifest
@@ -26,6 +41,13 @@
   The public compiler witness moves to Amblicit `4805882c`, its predecessor
   provider to Echo `fad3e7cf`, and its control to `link-arm-payload-source`.
   The bounded-read route still refuses an arm with a payload.
+
+- The downstream consumer `tests/public-effect-host-consumer/`, built with
+  `trusted_runtime` only, commits the compiler-built `link` package
+  (`edict-effect-link-keys`) through one real `tick_once` and reads its
+  `Applied` receipt entry, and a fresh host recovers it from a filesystem
+  WAL without applying it twice (flyingrobots/echo#1315). No public surface
+  was missing. The missing-profile refusal stays on the older package.
 
 - The compiler-built `link` package with its profile
   (`crates/warp-core/tests/fixtures/edict-effect-link-keys`,
@@ -76,6 +98,15 @@
   refused.
 
 ### Changed
+
+- Echo's runtime charges a failing `require` or `attempt` reason payload
+  under `ambyte-tariff/3` on both executors (flyingrobots/echo#1311), by the
+  payload rule of Ambyte `a448baf2`'s tariff decision and Echo's static bound:
+  each payload field is charged (a `3u64` field adds 13, the payload share of
+  that rule's 67-unit cross-check) and the reason
+  envelope is no event, so an empty payload still costs 0, as the static
+  bound prices it. Before, the runtime evaluated the payload but dropped its
+  charge.
 
 - `echo-edict-pure`'s `effect_bound` prices a failing guard's payload as the
   Ambyte compiler does since `a448baf2` (flyingrobots/amblicit#447,

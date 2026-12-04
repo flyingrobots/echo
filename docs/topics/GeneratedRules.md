@@ -724,7 +724,10 @@ no scheduler, WAL, commit or native rule authoring, and its evaluation
 authority is private to each host value, so derivation refuses work evaluated
 by another host. `tests/public-effect-host-consumer/` is the downstream
 witness: a package outside the workspace that depends on warp-core with
-`trusted_runtime` only and runs Echo's retained public `link` package. It sits
+`trusted_runtime` only and runs Echo's retained public `link` package. Through
+`TrustedRuntimeHost` it also commits the compiler-built `link` package
+(`edict-effect-link-keys`) in a real `tick_once`, reads its `Applied` receipt
+entry, and recovers it from a filesystem WAL in a fresh host (echo#1315). It sits
 outside the workspace because warp-core's own test targets inherit
 `native_rule_bootstrap` from the `echo-dry-tests` dev-dependency. Echo's
 `public_*` effect witnesses run through the same host in the

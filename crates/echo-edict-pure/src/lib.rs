@@ -71,6 +71,10 @@ pub mod shared_reads;
 #[cfg(test)]
 mod shared_reads_tests;
 #[doc(hidden)]
+pub mod static_bound;
+#[cfg(test)]
+mod static_bound_tests;
+#[doc(hidden)]
 pub mod syntax;
 #[doc(hidden)]
 pub mod tariff_size;

@@ -5,6 +5,19 @@
 
 ## Unreleased
 
+### Added
+
+- `echo-edict-pure` prices the pure part of a program under `ambyte-tariff/3`
+  (`static_bound`, flyingrobots/echo#1298): a port of the compiler's
+  `effectBound` expression rules (Amblicit `effect_bound.rs` at `bdf320bb`)
+  over Echo's model. A helper body is priced once at its parameters' maxima,
+  a fold per round, a branch or `match` at its costliest arm, any other call
+  as one event over its operands and result. A value with no static maximum,
+  an unknown or recursive helper, and overflow are refused, never priced as
+  zero. Nothing calls it yet: the certificate-driven reads and loops
+  (flyingrobots/echo#1299) and the agreement check (flyingrobots/echo#1296)
+  follow.
+
 ### Changed
 
 - The package admission policy can carry the scalar effect maximum `B`

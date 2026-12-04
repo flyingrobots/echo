@@ -32,10 +32,11 @@
   bare arm stays admitted against any schema, as the compiler admits it
   (flyingrobots/amblicit#450). `link-arm-payload` is still admitted at the
   same bound.
-  Components promoted from det-gates run 47400463593, built at `a86ca47f`
-  (G4 candidates byte-equal): lowerer `4dcf504f…` (1,356,717 bytes),
-  verifier `b327ee3f…` (1,286,347 bytes); package digest `1660af7a…`,
-  manifest `7c4ddd46…`.
+  One promotion carries this change with flyingrobots/echo#1331 and #1332
+  (flyingrobots/echo#1335): components from det-gates run 47412999629,
+  built at `03a0c744` (G4 candidates byte-equal): lowerer `4559a84f…`
+  (1,348,648 bytes), verifier `6be2887f…` (1,271,276 bytes); package digest
+  `ba3937dc…`, manifest `a3872fde…`.
 
 - An effect Tick proof for a payload-carrying failing `require`
   (flyingrobots/echo#1321). Ambyte `4805882c` builds `link` with

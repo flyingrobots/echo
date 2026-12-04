@@ -560,3 +560,28 @@ fn declared_types_resolve_under_the_recording_limit() {
     );
     assert!(checked.is_ok(), "{:?}", checked.map(|checked| checked.work));
 }
+
+/// A certificate's type table cannot build a type nested deeper than any
+/// judgment produces: a chain of 50,000 `option` entries, each over the
+/// previous one, is refused as an invalid artifact instead of being built
+/// (and overflowing the stack when it is dropped).
+#[test]
+fn a_type_table_nested_past_the_judgment_depth_is_refused() {
+    let mut certificate = certify(SLICE_PROVEN).expect("certified");
+    let V::Map(entries) = &mut certificate else {
+        panic!("map")
+    };
+    let (_, types) = entries
+        .iter_mut()
+        .find(|(k, _)| k == &V::Text("types".into()))
+        .expect("types");
+    let mut chain = vec![V::Array(vec![V::Text("bool".into())])];
+    for at in 0..50_000_i128 {
+        chain.push(V::Array(vec![V::Text("option".into()), V::Integer(at)]));
+    }
+    *types = V::Array(chain);
+    assert!(matches!(
+        check(SLICE_PROVEN, &certificate),
+        Err(EvaluationError::InvalidArtifact)
+    ));
+}

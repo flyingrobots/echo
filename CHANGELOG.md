@@ -14,6 +14,10 @@
   demand it. Certifying resolves the declared Core types under the caller's
   recording limit, not the runtime's 65,536-node budget, so five unused
   ten-field records nested over each other certify under 2,097,152.
+- A typing certificate whose type table nests deeper than any judgment can
+  produce (130 levels) is refused as an invalid artifact before its types are
+  built. A chain of 50,000 `option` entries used to build, then overflow the
+  stack when dropped, aborting the host at installation.
 - An effect frame whose charge-only continuation (tariff/3, after a failed
   read) passes the allocation ceiling now refuses with
   `AllocationBudgetExceeded`, not `StepBudgetExceeded`, under both the

@@ -47,7 +47,7 @@
 //!   equal operands, ordered literals), else `[fact, path]`, the index of the
 //!   dominating fact at the call and the conjunct indices, outermost first,
 //!   that lead through nested `all`s to the comparison that proves it.
-use crate::model::RuntimeType;
+use crate::model::{RuntimeType, MAX_DEPTH};
 use crate::values::{array, exact_fields, field, number, require_text, text as text_of};
 use crate::EvaluationError as Error;
 use echo_edict_canonical::{
@@ -215,10 +215,16 @@ impl Recorder {
         require_text(&value, "schema", SCHEMA).map_err(|_| Error::InvalidArtifact)?;
         let mut work = 0_u64;
         let mut types: Vec<RuntimeType> = Vec::new();
+        let mut depths: Vec<usize> = Vec::new();
         for entry in array(field(&value, "types")?)? {
             work += 1;
+            // Bound the nesting before building the type, so a table of
+            // backward references cannot build (and later drop) a type
+            // deeper than any judgment produces.
+            let depth = type_depth(entry, &depths)?;
             let ty = decode_type(entry, &types)?;
             types.push(ty);
+            depths.push(depth);
         }
         let index = |value: &Value| -> Result<u64, Error> {
             let at = number(value)?;
@@ -941,6 +947,50 @@ fn optional_witness(value: &Value) -> Result<Option<Witness>, Error> {
         Value::Null => Ok(None),
         value => decode_witness(value).map(Some),
     }
+}
+
+/// The deepest nesting a certified type may have. A declared type nests at
+/// most [`MAX_DEPTH`] + 1 levels (the parser refuses deeper ones), and an
+/// expression adds at most one level per enclosing node, again at most
+/// [`MAX_DEPTH`] + 1; anything deeper is not a type the judgment records.
+const MAX_TYPE_DEPTH: usize = 2 * (MAX_DEPTH + 1);
+
+/// The nesting depth of the type-table `entry`, from the depths of the
+/// lower entries it references, or a refusal past [`MAX_TYPE_DEPTH`].
+fn type_depth(entry: &Value, lower: &[usize]) -> Result<usize, Error> {
+    let child = |value: &Value| -> Result<usize, Error> {
+        match value {
+            Value::Null => Ok(0),
+            value => usize::try_from(number(value)?)
+                .ok()
+                .and_then(|at| lower.get(at).copied())
+                .ok_or(Error::InvalidArtifact),
+        }
+    };
+    let pair = |entry: &Value| -> Result<usize, Error> {
+        let [_, ty] = array(entry)? else {
+            return Err(Error::InvalidArtifact);
+        };
+        child(ty)
+    };
+    let parts = array(entry)?;
+    let (kind, rest) = parts.split_first().ok_or(Error::InvalidArtifact)?;
+    let inner = match (text_of(kind)?, rest) {
+        ("list", [item, _]) | ("nominal", [_, item]) | ("option", [item]) => child(item)?,
+        ("record", [fields]) | ("variant", [_, fields]) => {
+            let mut deepest = 0;
+            for entry in array(fields)? {
+                deepest = deepest.max(pair(entry)?);
+            }
+            deepest
+        }
+        _ => 0,
+    };
+    let depth = inner + 1;
+    if depth > MAX_TYPE_DEPTH {
+        return Err(Error::InvalidArtifact);
+    }
+    Ok(depth)
 }
 
 fn decode_type(entry: &Value, lower: &[RuntimeType]) -> Result<RuntimeType, Error> {

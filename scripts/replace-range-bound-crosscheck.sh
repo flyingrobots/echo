@@ -5,18 +5,18 @@
 # Compiler bound = Echo bound for Jim's ReplaceRange (flyingrobots/echo#1334,
 # ruling on flyingrobots/echo#1326). With the pinned compiler and this
 # checkout's provider package:
-#   1. at exactly 62,392,116 steps / 139,937,630 bytes the compiler admits the
+#   1. at exactly 62,448,675 steps / 140,027,481 bytes the compiler admits the
 #      program and Echo's checked lowerer and verifier accept it, with the
 #      target configuration's maxAllocatedBytes equal to that byte bound;
 #   2. one step or one byte less, the compiler refuses, naming its shared-read
 #      Core work as exactly those figures;
 #   3. with the configuration one byte below the bound, Echo's lowerer refuses,
-#      naming its static allocation bound as 139,937,630.
+#      naming its static allocation bound as 140,027,481.
 # Usage: replace-range-bound-crosscheck.sh <amblicit> <provider-package> <work-dir>
 set -euo pipefail
 
-readonly STEPS=62392116
-readonly BYTES=139937630
+readonly STEPS=62448675
+readonly BYTES=140027481
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly ROOT
 readonly FIXTURE="$ROOT/crates/warp-core/tests/fixtures/replace-range-bound-crosscheck/source"

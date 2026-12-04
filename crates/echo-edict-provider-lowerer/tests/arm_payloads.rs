@@ -99,3 +99,38 @@ fn an_effect_arm_with_a_payload_lowers_at_the_compilers_bound() {
         Ok(compiler_bound())
     );
 }
+
+/// Where warp-core and the verifier read the lowered package.
+fn retained_package_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../warp-core/tests/fixtures/edict-effect-v2-admission/link-arm-payload-executable-operation-package.hex",
+    )
+}
+
+fn lowered_bytes() -> Vec<u8> {
+    let success = lower(link_arm_payload()).expect("lowered");
+    success.outputs[0].artifact.bytes.clone()
+}
+
+/// The retained copy is exactly what the lowerer emits now.
+#[test]
+fn the_retained_arm_payload_package_is_the_lowered_one() {
+    let retained = std::fs::read_to_string(retained_package_path()).expect("retained package");
+    assert_eq!(
+        retained.trim(),
+        hex::encode(lowered_bytes()),
+        "regenerate with `retain_the_arm_payload_package -- --ignored`"
+    );
+}
+
+/// Rewrites the retained copy. Run explicitly after a lowering change:
+/// `cargo test ... retain_the_arm_payload_package -- --ignored`.
+#[test]
+#[ignore = "explicit fixture regeneration only"]
+fn retain_the_arm_payload_package() {
+    std::fs::write(
+        retained_package_path(),
+        format!("{}\n", hex::encode(lowered_bytes())),
+    )
+    .expect("written");
+}

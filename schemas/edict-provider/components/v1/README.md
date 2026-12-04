@@ -23,7 +23,7 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 1,203,882 bytes with SHA-256
+The checked component is 1,332,529 bytes with SHA-256
 `d9f15afc025e02cf1c840fdf1e0b1e163dce8de35b258f75fa22cb69d9a4f8ff`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
@@ -35,7 +35,7 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 1,257,371 bytes
+`wit-component` version recorded above. Its checked component is 1,257,291 bytes
 with SHA-256
 `2bf77d5a8651b2ec7694cacf16d90b0ca29140e400c58e92e06c4d1ac11b255e`.
 Its sole contract attestation is the top-level custom section

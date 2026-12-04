@@ -167,6 +167,17 @@ impl Parser<'_> {
     /// the declared names it reads are certified.
     pub fn definition(&mut self, name: &str, depth: usize) -> Result<RuntimeType, Error> {
         let definition = field(self.types, name)?;
+        self.definition_of(name, definition, depth)
+    }
+
+    /// [`Self::definition`] of the declaration `definition` of `name`, already
+    /// in hand: no lookup in the declarations.
+    pub fn definition_of(
+        &mut self,
+        name: &str,
+        definition: &Value,
+        depth: usize,
+    ) -> Result<RuntimeType, Error> {
         match text_field(definition, "kind")? {
             "Bool" => Ok(RuntimeType::Bool),
             kind @ ("U8" | "U16" | "U32" | "U64") => {

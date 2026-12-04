@@ -145,6 +145,10 @@ fi
 # separate verifier; the predecessor package must refuse the byte-read
 # control (effect_v2_admission, C010 requirement 3).
 # Building the compiler is heavy, so a local run must opt in explicitly.
+if [[ "$PHASE" == witness && "${CI:-}" != "true" && "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" != "1" ]]; then
+  echo "the witness phase needs CI=true or ECHO_GRAPH_READ_PUBLIC_WITNESS=1" >&2
+  exit 2
+fi
 if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
   # One compiler for every profile: originally the merge commit of flyingrobots/amblicit#440
   # on design/ambyte-language, which admits only /v3 catalogs, publishes

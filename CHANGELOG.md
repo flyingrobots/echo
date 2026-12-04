@@ -41,6 +41,15 @@
 
 ### Added
 
+- A compiler-built effect program, `stageThenRead`, that stages an edge write
+  and then fails its read (flyingrobots/echo#1283). Ambyte `bdf320bb` built it
+  through the checked provider package, and CI rebuilds it. A real
+  `tick_once` settles it beside a committing `link` peer: the failure is
+  terminal as `EvaluationRefused` with the authored `SourceMissing`, it
+  carries the frame's charge and an obstruction receipt entry, and its staged
+  edge is not published. The outcome keeps the charge only, not the rest of
+  Table 11's observation (reads and staged proposal).
+
 - Tests witness each failure row of the effect profile in an Action batch
   (flyingrobots/echo#1251): a language failure, a non-violating derivation
   refusal, an oversized patch (M1, terminal `BudgetExceeded`, with the

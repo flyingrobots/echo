@@ -44,6 +44,12 @@ use echo_edict_canonical::{
 const PACKAGE: &str = include_str!(
     "../../tests/fixtures/edict-effect-graph-read/link-executable-operation-package.hex"
 );
+/// The `link` package as Ambyte `bdf320bb` built it through Echo's checked
+/// provider, with the compiler's `effectBound` and `effectKeys` and the
+/// lowerer's `effect_profile` and `key_declaration` (flyingrobots/echo#1260).
+const COMPILER_PACKAGE: &str = include_str!(
+    "../../tests/fixtures/edict-effect-link-keys/link-keys-executable-operation-package.hex"
+);
 const OPERATION: &str = "consumer.links.program@1.link";
 const AUTHORITY_LABEL: &[u8] = b"consumer.links.authority/v1";
 const GRANT: Hash = [9; 32];
@@ -1386,6 +1392,7 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
     );
 }
 
+mod compiler_link;
 mod wal_recovery;
 mod wal_recovery_mixed;
 

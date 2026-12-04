@@ -174,6 +174,7 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --old-provider "$witness_dir/old-provider/schemas/edict-provider/package/v1" \
+    --expect-refusal "InvalidProviderInvocation:ArtifactSchemaMismatch@core.artifact,ArtifactSchemaMismatch@semantic_inputs.artifact.artifact#06-target-ir" \
     --fixtures "$witness_dir/arm-payload-control" \
     --work-root "$witness_dir/arm-payload-control-run"
 

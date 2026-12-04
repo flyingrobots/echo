@@ -25,8 +25,14 @@
 //!   --provider schemas/edict-provider/package/v1 \
 //!   --fixtures crates/warp-core/tests/fixtures/edict-effect-closure-read \
 //!   --work-root <new directory> \\
-//!   [--old-provider <predecessor provider package>]
+//!   [--old-provider <predecessor provider package> \\
+//!    --expect-refusal <KIND>:<FAILURE>@<FIELD>[#<ROLE>][,...]]
 //! ```
+//!
+//! `--expect-refusal` names the refusal the predecessor control must give:
+//! the diagnostic kind, then every validation failure in the CLI's report as
+//! its kind, field and, when the failure carries one, role. A predecessor
+//! refused for any other reason fails the control (echo#1322).
 //!
 //! Nothing here rewrites a fixture.
 use anyhow::{bail, ensure, Context, Result};
@@ -46,6 +52,71 @@ struct Arguments {
     /// refuse the program built at the compiler's minimum cleanly (Echo
     /// ruling C010 requirement 3, amended 2026-12-03).
     old_provider: Option<PathBuf>,
+    /// The refusal the predecessor must give; required with `old_provider`.
+    expected_refusal: Option<ExpectedRefusal>,
+}
+
+/// The refusal a predecessor control must give: one diagnostic of `kind`
+/// whose validation report lists exactly `failures`.
+#[derive(Debug)]
+struct ExpectedRefusal {
+    kind: String,
+    failures: Vec<ExpectedFailure>,
+}
+
+/// One validation failure the expected refusal's report must list.
+#[derive(Debug)]
+struct ExpectedFailure {
+    kind: String,
+    field: String,
+    role: Option<String>,
+}
+
+impl ExpectedRefusal {
+    /// Parses `KIND:FAILURE@FIELD[#ROLE][,FAILURE@FIELD[#ROLE]...]`.
+    fn parse(text: &str) -> Result<Self> {
+        let (kind, failures) = text
+            .split_once(':')
+            .context("--expect-refusal needs KIND:FAILURE@FIELD[#ROLE][,...]")?;
+        ensure!(!kind.is_empty(), "--expect-refusal names no kind");
+        let failures = failures
+            .split(',')
+            .map(|failure| {
+                let (kind, rest) = failure
+                    .split_once('@')
+                    .with_context(|| format!("{failure:?} needs FAILURE@FIELD"))?;
+                let (field, role) = match rest.split_once('#') {
+                    Some((field, role)) => (field, Some(role.to_owned())),
+                    None => (rest, None),
+                };
+                ensure!(
+                    !kind.is_empty() && !field.is_empty(),
+                    "{failure:?} needs a failure kind and a field"
+                );
+                Ok(ExpectedFailure {
+                    kind: kind.to_owned(),
+                    field: field.to_owned(),
+                    role,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            kind: kind.to_owned(),
+            failures,
+        })
+    }
+
+    /// The failure as the CLI's validation report prints it.
+    fn rendered(failure: &ExpectedFailure) -> String {
+        let role = failure
+            .role
+            .as_ref()
+            .map_or_else(|| "None".to_owned(), |role| format!("Some({role:?})"));
+        format!(
+            "ProviderInvocationValidationFailure {{ kind: {}, field: {:?}, role: {role},",
+            failure.kind, failure.field
+        )
+    }
 }
 
 fn arguments() -> Result<Arguments> {
@@ -71,7 +142,15 @@ fn arguments() -> Result<Arguments> {
         fixtures: take("--fixtures")?,
         work_root: take("--work-root")?,
         old_provider: values.remove("--old-provider"),
+        expected_refusal: values
+            .remove("--expect-refusal")
+            .map(|text| ExpectedRefusal::parse(&text.to_string_lossy()))
+            .transpose()?,
     };
+    ensure!(
+        parsed.old_provider.is_some() == parsed.expected_refusal.is_some(),
+        "--old-provider and --expect-refusal go together"
+    );
     ensure!(values.is_empty(), "unknown arguments: {values:?}");
     Ok(parsed)
 }
@@ -320,8 +399,14 @@ fn summary(built: &Build) -> String {
 }
 
 /// A clean, typed refusal before admission: nonzero exit, every diagnostic
-/// names a kind, at least one beyond the CLI's own summary, and no package.
-fn predecessor_refusal(built: &Build, package_written: bool) -> Result<()> {
+/// names a kind, at least one beyond the CLI's own summary, and no package;
+/// and the refusal is the expected one: a diagnostic of the expected kind
+/// whose validation report lists exactly the expected failures.
+fn predecessor_refusal(
+    built: &Build,
+    package_written: bool,
+    expected: &ExpectedRefusal,
+) -> Result<()> {
     ensure!(built.exit_code != 0, "the predecessor provider accepted it");
     ensure!(!package_written, "a refused build wrote a package");
     let kinds: Vec<&str> = built
@@ -339,6 +424,23 @@ fn predecessor_refusal(built: &Build, package_written: bool) -> Result<()> {
             .iter()
             .any(|kind| *kind != "ApplicationCompilationFailed"),
         "only the CLI summary, no typed refusal: {kinds:?}"
+    );
+    let matches = |diagnostic: &serde_json::Value| {
+        let message = diagnostic["message"].as_str().unwrap_or_default();
+        diagnostic["kind"] == expected.kind.as_str()
+            && message
+                .matches("ProviderInvocationValidationFailure {")
+                .count()
+                == expected.failures.len()
+            && expected
+                .failures
+                .iter()
+                .all(|failure| message.contains(&ExpectedRefusal::rendered(failure)))
+    };
+    ensure!(
+        built.diagnostics.iter().any(matches),
+        "the refusal is not the expected {expected:?}: {}",
+        summary(built)
     );
     Ok(())
 }
@@ -397,7 +499,12 @@ fn main() -> Result<()> {
         let built = compile_through(&arguments, old_provider, &lawpack, (steps, bytes), label)?;
         println!("EFFECT_V2_{label} {}", summary(&built));
         let written = arguments.work_root.join(label).join(PACKAGE).exists();
-        predecessor_refusal(&built, written).with_context(|| format!("the {label} control"))?;
+        let expected = arguments
+            .expected_refusal
+            .as_ref()
+            .context("--old-provider needs --expect-refusal")?;
+        predecessor_refusal(&built, written, expected)
+            .with_context(|| format!("the {label} control"))?;
         println!("EFFECT_V2_PREDECESSOR_REFUSAL_OK");
     }
     let package = read(&arguments.work_root.join("at-minimum").join(PACKAGE))?;
@@ -410,7 +517,7 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{below_minimum_refusal, predecessor_refusal, Build};
+    use super::{below_minimum_refusal, predecessor_refusal, Build, ExpectedRefusal};
 
     fn refused(diagnostic: serde_json::Value) -> Build {
         Build {
@@ -487,9 +594,19 @@ mod tests {
         })
     }
 
+    /// The expectation the witness script passes for the arm-payload control.
+    fn expected() -> ExpectedRefusal {
+        ExpectedRefusal::parse(
+            "InvalidProviderInvocation:ArtifactSchemaMismatch@core.artifact,\
+             ArtifactSchemaMismatch@semantic_inputs.artifact.artifact#06-target-ir",
+        )
+        .expect("expectation parses")
+    }
+
     #[test]
     fn the_predecessor_schema_refusal_is_the_control() {
-        predecessor_refusal(&refused(schema_mismatch()), false).expect("schema mismatch");
+        predecessor_refusal(&refused(schema_mismatch()), false, &expected())
+            .expect("schema mismatch");
     }
 
     // Calibration (echo#1322): a predecessor refused for a reason other than
@@ -501,6 +618,26 @@ mod tests {
             "kind": "LawpackInvalid",
             "message": "edict.lawpack.json: expected an object",
         }));
-        assert!(predecessor_refusal(&malformed, false).is_err());
+        assert!(predecessor_refusal(&malformed, false, &expected()).is_err());
+        // The right kind with a failure on another field, a missing role, or
+        // an extra failure is not the control either.
+        for (from, to) in [
+            ("\"core.artifact\"", "\"core.lawpack\""),
+            ("Some(\"06-target-ir\")", "None"),
+            (
+                "] }",
+                ", ProviderInvocationValidationFailure { kind: Other, field: \"x\", role: None, obligation: \"x\" }] }",
+            ),
+        ] {
+            let mut other = schema_mismatch();
+            let message = other["message"].as_str().expect("message").replace(from, to);
+            other["message"] = serde_json::Value::String(message);
+            assert!(
+                predecessor_refusal(&refused(other), false, &expected()).is_err(),
+                "{from} -> {to}"
+            );
+        }
+        // A refusal that wrote a package is not clean.
+        assert!(predecessor_refusal(&refused(schema_mismatch()), true, &expected()).is_err());
     }
 }

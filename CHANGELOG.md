@@ -26,6 +26,11 @@
   The public compiler witness moves to Amblicit `4805882c`, its predecessor
   provider to Echo `fad3e7cf`, and its control to `link-arm-payload-source`.
   The bounded-read route still refuses an arm with a payload.
+  Components promoted from det-gates run 47318641837, built at `5e0ca7fe`
+  (G4 candidates byte-equal): lowerer `343a1282…` (1,352,151 bytes),
+  verifier `be5c74ca…` (1,276,912 bytes); package digest `2f586087…`,
+  manifest `8b751798…`. Arm payloads are charged by the same function as
+  #1311's reason payloads.
 
 - The provider lowerer refuses an authored-effect configuration whose
   `maxAllocatedBytes` is below the program's verified static allocation

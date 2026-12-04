@@ -40,9 +40,12 @@ fn bytes_of(value: &V) -> Vec<u8> {
     bytes.clone()
 }
 
+/// An arm payload's fields, in canonical key order.
+type Payload = Vec<(V, V)>;
+
 /// Applies `edit` to the payload of every arm whose obstruction value calls
 /// `callee`.
-fn edit_payload(value: &mut V, callee: &str, edit: &dyn Fn(&mut Vec<(V, V)>)) {
+fn edit_payload(value: &mut V, callee: &str, edit: &dyn Fn(&mut Payload)) {
     match value {
         V::Map(fields) => {
             let calls = fields.iter().any(|(key, value)| {
@@ -79,7 +82,7 @@ fn bytes_const(bytes: &[u8]) -> V {
     ])
 }
 
-fn set(payload: &mut Vec<(V, V)>, name: &str, value: V) {
+fn set(payload: &mut Payload, name: &str, value: V) {
     let key = V::Text(name.into());
     match payload.iter_mut().find(|(k, _)| k == &key) {
         Some((_, item)) => *item = value,
@@ -97,7 +100,7 @@ fn set(payload: &mut Vec<(V, V)>, name: &str, value: V) {
 /// Core and Target IR alike, every Core and Target IR pin recomputed and its
 /// typing certificate recorded again, as the lowerer would. A program the
 /// lowerer refuses to certify keeps no certificate.
-fn edited(callee: &str, edit: impl Fn(&mut Vec<(V, V)>)) -> Vec<u8> {
+fn edited(callee: &str, edit: impl Fn(&mut Payload)) -> Vec<u8> {
     let mut package = decode(&package()).expect("package");
     let mut program = decode(&bytes_of(field_mut(&mut package, "program"))).expect("program");
     let mut bundle =

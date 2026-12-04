@@ -137,9 +137,12 @@ fn retain_the_arm_payload_package() {
     .expect("written");
 }
 
+/// An arm payload's fields, in canonical key order.
+type Payload = Vec<(V, V)>;
+
 /// Applies `edit` to the payload of every arm, in Core and Target IR alike,
 /// whose obstruction value calls `callee`.
-fn edit_payload(value: &mut V, callee: &str, edit: &dyn Fn(&mut Vec<(V, V)>)) {
+fn edit_payload(value: &mut V, callee: &str, edit: &dyn Fn(&mut Payload)) {
     match value {
         V::Map(fields) => {
             let calls = fields.iter().any(|(key, value)| {
@@ -178,7 +181,7 @@ fn bytes_const(bytes: &[u8]) -> V {
 }
 
 /// Sets `name`'s field expression, adding the field when it is absent.
-fn set(payload: &mut Vec<(V, V)>, name: &str, value: V) {
+fn set(payload: &mut Payload, name: &str, value: V) {
     let key = V::Text(name.into());
     match payload.iter_mut().find(|(k, _)| k == &key) {
         Some((_, item)) => *item = value,
@@ -196,7 +199,7 @@ fn set(payload: &mut Vec<(V, V)>, name: &str, value: V) {
 /// builds, repinned.
 fn edited(
     callee: &str,
-    edit: impl Fn(&mut Vec<(V, V)>),
+    edit: impl Fn(&mut Payload),
 ) -> echo_edict_provider_lowerer::LoweringRequestV1 {
     with_edited_ir(link_arm_payload(), |value| {
         edit_payload(value, callee, &edit)

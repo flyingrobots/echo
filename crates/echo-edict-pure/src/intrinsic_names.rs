@@ -20,8 +20,9 @@ pub struct Namespace {
     /// (owner decision on flyingrobots/echo#947).
     pub structured: bool,
     /// The catalog API the profile's catalog carries: the frozen
-    /// `echo.dpo@1` catalog stays API v1; `echo.dpo@2`'s is catalog v2, which
-    /// may also publish named types.
+    /// `echo.dpo@1` catalog stays API v1; `echo.dpo@2`'s is
+    /// `edict.target-profile.intrinsics/v3`, which carries its template
+    /// `parameters` and may also publish named types.
     pub catalog_api: &'static str,
 }
 

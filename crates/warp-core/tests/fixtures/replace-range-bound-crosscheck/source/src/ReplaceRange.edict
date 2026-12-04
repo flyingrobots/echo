@@ -1,0 +1,127 @@
+package jedit.text.replace_range@2;
+
+use lawpack jedit.text@2 digest "sha256:0e0f0cc421582686fc7f6d4ed5e30684c67f867e668d16756cc2253a00af5926" as text;
+use target echo.dpo@2 digest "sha256:4e60b1297d4d5e38bb9029d225a7074c9e0a7932792cb8644276cdf7ceeb173c" as echo;
+use module jedit.text.codec@1 digest "sha256:31bb25521604d0642c6acb8bae97dd9d130f330f9910fad82aeee96c1c65cefd" as codec;
+use module jedit.text.identity@1 digest "sha256:2a961081b996598a5ae969aa6e683d5ad65827c477995180eef8fa0ec1bdffce" as ids;
+use module jedit.text.closure@1 digest "sha256:3491dbf14621b3bd75f02d25dbcb662bfad47514ec16ef8f8a8e08d6acf37df8" as closure;
+use module jedit.text.proposal@1 digest "sha256:59393bc3eec890eec1e34accfabec3d5c5391d6587d5e1c4cd15cbebeed22cef" as proposal;
+use module jedit.text.plan@1 digest "sha256:3117db3c7685d27183c98c370c5ab73fc999bf713fe1f42b74e33cc2af183e2c" as plan;
+
+// The authored persistent-rope ReplaceRange (DL-0159, #296).
+//
+// 1. Read the Buffer and its canonicalHead; require the invocation basis.
+// 2. Check the range order and the replacement; the replacement bound is its type.
+// 3. The checked edit schedule from the input (jedit#432): Jim names every
+//    node row the edit visits; nothing here reads or searches the tree.
+// 4. The pure plan: Head checks, the schedule's validated arena,
+//    construction, boundaries, no-op, counters and the normalized proposal.
+// 5. Ensure every fresh node and edge, the new Head with its root and anchor,
+//    retarget canonicalHead and bump Buffer.version, all in one atomic proposal.
+//
+// The Buffer version bump replaces the atom it read, guarded by Echo's
+// attachment-value digest of those exact bytes.
+
+type Input = {
+  warpId: text.NodeId, bufferId: text.NodeId, basisHeadId: text.NodeId,
+  startByte: U64, endByte: U64, replacement: text.Replacement,
+  schedule: closure.Schedule,
+};
+type Output = { headId: text.NodeId, byteLength: U64, lineCount: U64, sequence: U64 };
+
+// The closure selector the lowering configuration names; no closure is read.
+fn select(candidate: closure.Candidate) -> closure.Decision { return closure.select(candidate); }
+
+intent replaceRange(input: Input) returns Output
+  profile text.replaceRange
+  basis input.basisHeadId
+  budget <= text.replaceRangeBudget
+{
+  let bufferAtom: text.Atom = text.readAtom({ nodeId: input.bufferId, typeId: ids.bufferAtomType(), warpId: input.warpId })
+    else {
+      missing(query) => text.FactMissing,
+      required(query) => text.FactMalformed,
+      wrongType(query) => text.FactMalformed,
+      tooLarge(query) => text.FactMalformed,
+    };
+  let buffer = codec.decodeBuffer(bufferAtom) else text.FactMalformed;
+  let canonical: text.Edges = text.outgoing({ edgeType: ids.canonicalHeadEdge(), nodeId: input.bufferId, warpId: input.warpId })
+    else {
+      sourceMissing(query) => text.FactMissing,
+      edgeBound(query) => text.ResourceLimitExceeded,
+      scanBound(query) => text.ResourceLimitExceeded,
+    };
+  let current = if listLen(canonical) == 1u64 && 0u64 < listLen(canonical) then listAt(canonical, 0u64).toId else ids.leafType();
+  require current == input.basisHeadId else text.BasisNotCanonical;
+  require input.startByte <= input.endByte else text.RangeOrderInvalid;
+  require isUtf8(input.replacement) else text.ReplacementNotUtf8;
+
+  let anchors: text.Edges = text.outgoing({ edgeType: ids.anchorEdge(), nodeId: input.basisHeadId, warpId: input.warpId })
+    else {
+      sourceMissing(query) => text.FactMissing,
+      edgeBound(query) => text.ResourceLimitExceeded,
+      scanBound(query) => text.ResourceLimitExceeded,
+    };
+  let anchor = if 0u64 < listLen(anchors) then listAt(anchors, 0u64).toId else ids.leafType();
+  require input.schedule.version == closure.scheduleVersion() else text.ClosureInsufficient;
+
+  let p = plan.plan(input.schedule.rows, {
+    warp: input.warpId, basis: input.basisHeadId, anchor, anchors: listLen(anchors),
+    start: input.startByte, end: input.endByte, replacement: input.replacement,
+    witness: input.schedule.witness,
+  });
+  require p.code != plan.headMalformed() else text.FactMalformed;
+  require p.code != plan.rangeOutOfBounds() else text.RangeOutOfBounds;
+  require p.code != plan.identityMismatch() else text.ContentIdentityMismatch;
+  require p.code != plan.factMalformed() else text.FactMalformed;
+  require p.code != plan.malformedRope() else text.MalformedRope;
+  require p.code != plan.resourceLimit() else text.ResourceLimitExceeded;
+  require p.code != plan.closureInsufficient() else text.ClosureInsufficient;
+  require p.code != plan.arithmeticOverflow() else text.ArithmeticOverflow;
+  require p.code != plan.boundaryInvalid() else text.Utf8BoundaryInvalid;
+  require p.code != plan.noOp() else text.NoOp;
+  require p.code == plan.committed() else text.MalformedRope;
+
+  // Leaves and branches in separate loops, so a branch's write is not charged
+  // a leaf's atom bound. Echo orders the effects canonically before it
+  // derives the patch, so the loop order is not observable.
+  for index in p.proposal.leaves bounded 16 {
+    let node: text.NodeWrite = proposal.leafWrite(p.proposal.context, index);
+    let ensured: text.Written = text.ensureNode(node);
+  }
+  for index in p.proposal.branches bounded 128 {
+    let node: text.NodeWrite = proposal.branchWrite(p.proposal.context, index);
+    let ensured: text.Written = text.ensureNode(node);
+    let leftEdge: text.EdgeWrite = proposal.childWrite(p.proposal.context, index, false);
+    let leftEnsured: text.Written = text.ensureEdge(leftEdge);
+    let rightEdge: text.EdgeWrite = proposal.childWrite(p.proposal.context, index, true);
+    let rightEnsured: text.Written = text.ensureEdge(rightEdge);
+  }
+  let headAtom = codec.headAtom(p.head);
+  let headId = if p.rooted then ids.rootedHeadId(input.warpId, headAtom, p.rootId, anchor)
+    else ids.emptyHeadId(input.warpId, headAtom, anchor);
+  let headNode: text.NodeWrite = { atomBytes: headAtom, atomType: ids.headAtomType(), nodeId: headId,
+    nodeType: ids.headType(), warpId: input.warpId };
+  let headEnsured: text.Written = text.ensureNode(headNode);
+  if p.rooted {
+    let rootEnsured: text.Written = text.ensureEdge({ edgeId: ids.edgeId(input.warpId, headId, ids.rootEdge(), p.rootId),
+      edgeType: ids.rootEdge(), fromId: headId, toId: p.rootId, warpId: input.warpId });
+  }
+  let anchorEnsured: text.Written = text.ensureEdge({ edgeId: ids.edgeId(input.warpId, headId, ids.anchorEdge(), anchor),
+    edgeType: ids.anchorEdge(), fromId: headId, toId: anchor, warpId: input.warpId });
+  let retargeted: text.Written = text.replaceEdge({ edgeId: ids.canonicalHeadSlot(input.warpId, input.bufferId),
+    expectedToId: input.basisHeadId, toId: headId, warpId: input.warpId });
+
+  let version = checkedAdd(buffer.version, 1u64);
+  require isSome(version) else text.ArithmeticOverflow;
+  let bumped = codec.bufferAtom({ version: default(version, 0u64), encodedKey: buffer.encodedKey });
+  let expectedAtomDigest = echo.attachmentValueDigest(ids.bufferAtomType(), bufferAtom);
+  let bump: text.AtomReplace = { atomBytes: bumped, atomType: ids.bufferAtomType(), expectedAtomDigest,
+    nodeId: input.bufferId, warpId: input.warpId };
+  let replaced: text.Written = text.replaceAtom(bump);
+
+  let byteLength = p.head.byteLength;
+  let lineCount = p.head.lineCount;
+  let sequence = p.head.sequence;
+  return { headId, byteLength, lineCount, sequence };
+}

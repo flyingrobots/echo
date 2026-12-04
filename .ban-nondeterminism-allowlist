@@ -59,3 +59,5 @@ std-fs crates/echo-edict-provider-lowerer/tests/revised_replace_range.rs test-on
 std-fs crates/warp-core/tests/recertify_retained_packages.rs explicit ignored regeneration that recertifies retained package fixtures.
 std-env crates/warp-core/src/trusted_runtime_host/effect_tick_tests/wal_recovery.rs effect WAL recovery fixture temp directory selection only.
 std-fs crates/warp-core/src/trusted_runtime_host/effect_tick_tests/wal_recovery.rs effect WAL recovery fixture I/O (segment tear and byte-forgery) only.
+std-fs crates/echo-edict-provider-verifier/src/executable_operation/shared_bound_tests.rs retained-corpus fixture reads in a cfg(test) module only; sorted before use.
+std-fs crates/echo-edict-provider-lowerer/src/executable_operation/shared_bound_tests.rs retained-corpus fixture reads in a cfg(test) module only; sorted before use.

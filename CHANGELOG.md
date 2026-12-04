@@ -16,10 +16,10 @@
   bare arm stays admitted against any schema, as the compiler admits it
   (flyingrobots/amblicit#450). `link-arm-payload` is still admitted at the
   same bound.
-  Components promoted from det-gates run 47393335536, built at `c562aa78`
-  (G4 candidates byte-equal): lowerer `a27b9ad8…` (1,356,717 bytes),
-  verifier `39615f96…` (1,286,347 bytes); package digest `928a68e8…`,
-  manifest `de3b0d6f…`.
+  Components promoted from det-gates run 47400463593, built at `a86ca47f`
+  (G4 candidates byte-equal): lowerer `4dcf504f…` (1,356,717 bytes),
+  verifier `b327ee3f…` (1,286,347 bytes); package digest `1660af7a…`,
+  manifest `7c4ddd46…`.
 
 - The C010 predecessor control in `xtask --example effect_v2_admission`
   takes `--expect-refusal KIND:FAILURE@FIELD[#ROLE][,...]` and passes only

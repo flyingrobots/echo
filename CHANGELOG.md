@@ -31,6 +31,10 @@
   verifier `be5c74ca…` (1,276,912 bytes); package digest `2f586087…`,
   manifest `8b751798…`. Arm payloads are charged by the same function as
   #1311's reason payloads.
+  After a failure, a later independent read that fails charges the payload
+  fields of the arm it selects in the charge-only continuation as well (#1320
+  review). Checking arm payloads against the obstruction's `payloadSchema` is
+  flyingrobots/echo#1327.
 
 - The provider lowerer refuses an authored-effect configuration whose
   `maxAllocatedBytes` is below the program's verified static allocation

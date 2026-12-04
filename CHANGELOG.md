@@ -38,6 +38,25 @@
   (1,348,648 bytes), verifier `6be2887f…` (1,271,276 bytes); package digest
   `ba3937dc…`, manifest `a3872fde…`.
 
+- A host-contract cross-check pins compiler bound = Echo bound for Jim's
+  ReplaceRange (flyingrobots/echo#1334, ruling on flyingrobots/echo#1326).
+  `scripts/replace-range-bound-crosscheck.sh` builds the retained source
+  (`crates/warp-core/tests/fixtures/replace-range-bound-crosscheck`) with the
+  pinned compiler. At 62,392,116 steps / 139,937,630 bytes the compiler
+  admits it and Echo's lowerer and verifier accept it. One step or one byte
+  less, the compiler refuses with exactly those figures. A configuration one
+  byte below makes Echo's lowerer name its static allocation bound,
+  139,937,630. The witness compiler moves to Ambyte `1f46a521`
+  (flyingrobots/amblicit#455), which stopped charging a branch arm's `null`
+  block result; `4805882c` needed 62,392,118 / 139,937,694.
+  The script refuses a work directory that is not empty, so a stale build or
+  provider copy can't stand in for the current run
+  (`scripts/tests/replace_range_bound_crosscheck_test.sh`, run by the host
+  contract before the cross-check). Each case compares the build's terminal
+  result exactly, so a bound that only contains 139,937,630 as a prefix no
+  longer passes. A relative compiler path works, and a failed input copy
+  stops the case.
+
 - An effect Tick proof for a payload-carrying failing `require`
   (flyingrobots/echo#1321). Ambyte `4805882c` builds `link` with
   `require n < 9u64 else fx.Traced({ at: n, k: 3u64 })` after its edge
@@ -174,6 +193,21 @@
   refused.
 
 ### Changed
+
+- CI runs the "Tests (warp-core)" steps as six parallel matrix parts grouped
+  by feature set, and builds them with line-table debug info only
+  (flyingrobots/echo#1346). Every step keeps its exact command and feature
+  set; "Tests (warp-core)" is now an aggregate check that passes only when
+  every part passes.
+
+- CI runs the Edict provider host contract as three parallel jobs
+  (flyingrobots/echo#1345): host tests, components with package tests and the
+  core-cost corpus, and the pinned compiler witnesses. Each has its own
+  rust-cache key, and the witness job caches the installed compiler under its
+  revision. The required check "Edict provider host contract (Rust 1.96)" now
+  passes only when all three pass. `scripts/verify-edict-provider-host-v1.sh`
+  takes an optional phase (`host`, `package`, `witness`; default all) and
+  prints each step's time.
 
 - Echo's runtime charges a failing `require` or `attempt` reason payload
   under `ambyte-tariff/3` on both executors (flyingrobots/echo#1311), by the

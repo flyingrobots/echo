@@ -1,0 +1,204 @@
+package jedit.text.closure@1;
+
+use target echo.dpo@2 digest "sha256:4e60b1297d4d5e38bb9029d225a7074c9e0a7932792cb8644276cdf7ceeb173c" as echo;
+use module jedit.text.codec@1 digest "sha256:31bb25521604d0642c6acb8bae97dd9d130f330f9910fad82aeee96c1c65cefd" as codec;
+use module jedit.text.identity@1 digest "sha256:2a961081b996598a5ae969aa6e683d5ad65827c477995180eef8fa0ec1bdffce" as ids;
+use module jedit.text.rope@1 digest "sha256:f7fcda669b53e2d3461c8b0bb3086ab34570b1f1d7b6e3252af5ede1b990010e" as rope;
+
+// The checked edit schedule (jedit#432, rope-pains §6d Q2), schedule version 1.
+//
+// Jim computes the schedule on the caller side and sends it in the
+// invocation input; Ambyte reads no tree and discovers nothing. The schedule
+// names unique node rows (`nodes`), the occurrences of those rows in the
+// arena (`edges`: arena position p is edge row p, whose parent is occurrence
+// `from` and whose slot is 0 for the Head's root, 1 left or 2 right), and the
+// expanded occurrences (`occurrences`: occurrence 0 is the Head, and every
+// later occurrence k is an expanded branch whose left and right edge rows are
+// 2k - 1 and 2k). A row that occurs twice is one value with two occurrences.
+//
+// Validation scope of version 1. Ambyte checks, and refuses otherwise:
+// - the Head through its root (`rootedHeadId`, in the plan);
+// - every branch row by content address over its atom and its stated child
+//   ids, and every leaf row by content address over its whole atom;
+// - every expanded occurrence's children: their parent and slot, and that
+//   each child row's id is the parent's stated left or right id;
+// - that every occurrence names the row of its edge, and that occurrence 0
+//   names the basis Head's row (in the plan);
+// - that every edge row is the root or a child of an expanded occurrence,
+//   and that every listed occurrence is used;
+// - length, line-break and height consistency and the AVL balance condition
+//   at every expanded branch.
+// It checks nothing outside the named rows. An algorithm that needs a row the
+// schedule does not expand refuses with a closure fault; it never searches.
+
+type Id = Bytes<exact=32>;
+// `left` and `right` are a branch row's stated child ids; other rows ignore them.
+type NodeRow = { atomBytes: Bytes<max=4352>, atomType: Bytes<max=32>, nodeId: Id, nodeType: Id, left: Id, right: Id };
+type EdgeRow = { from: U64, node: U64, slot: U64 };
+type Occurrence = { edge: U64, node: U64 };
+type Closure = { nodes: List<NodeRow, max=256>, edges: List<EdgeRow, max=256>, occurrences: List<Occurrence, max=128> };
+// The equal-length non-no-op witness: an offset in [start, end) whose basis
+// byte differs from the replacement's. It can only skip the comparison for
+// an edit that differs; a missing or wrong witness falls back to it.
+type Witness = { given: Bool, offset: U64 };
+type Schedule = { version: U64, rows: Closure, witness: Witness };
+
+fn scheduleVersion() -> U64 { return 1u64; }
+
+// The lowering configuration still names a closure selector; no closure is read.
+type Guide = { lo: U64, hi: U64, mode: U64, start: U64, end: U64, range: Bool };
+type Candidate = { guide: Guide, depth: U64, slot: U64, parent: NodeRow, child: NodeRow };
+type Decision = { expand: Bool, guide: Guide, wellFormed: Bool, sufficient: Bool };
+fn select(candidate: Candidate) -> Decision {
+  return { expand: false, guide: candidate.guide, wellFormed: true, sufficient: true };
+}
+
+type Outgoing = { edgeType: Id, to: Id };
+
+fn leftSlot() -> U64 { return 1u64; }
+fn rightSlot() -> U64 { return 2u64; }
+
+// ---- the arena of a schedule ----
+//
+// Arena position p is edge row p, so the root is position 0. Occurrence k's
+// children are positions 2k - 1 and 2k. Each position's row is decoded,
+// typed and identity-checked.
+
+type Load = { closure: Closure, warp: Id, stored: List<rope.Stored, max=256>, k: U64, fault: U64 };
+
+fn rowAt(c: Closure, p: U64) -> U64 { return if p < listLen(c.edges) then listAt(c.edges, p).node else 4294967295u64; }
+fn rowOf(c: Closure, index: U64) -> NodeRow {
+  let empty: NodeRow = { atomBytes: b"", atomType: b"", nodeId: ids.leafType(), nodeType: ids.leafType(),
+    left: ids.leafType(), right: ids.leafType() };
+  return if index < listLen(c.nodes) then listAt(c.nodes, index) else empty;
+}
+fn edgeAt(c: Closure, e: U64) -> EdgeRow {
+  let missing: EdgeRow = { from: 4294967295u64, node: 4294967295u64, slot: 4294967295u64 };
+  return if e < listLen(c.edges) then listAt(c.edges, e) else missing;
+}
+// Whether arena position p is occurrence k.
+fn isOccurrence(c: Closure, p: U64, k: U64) -> Bool {
+  return k < listLen(c.occurrences) && listAt(c.occurrences, k).edge == p && 1u64 <= k;
+}
+// Whether occurrence k names row `source`, the row of its edge.
+fn occurrenceNames(c: Closure, k: U64, source: U64) -> Bool {
+  return k < listLen(c.occurrences) && listAt(c.occurrences, k).node == source;
+}
+
+fn stored(leaf: Bool, byteLength: U64, lineBreaks: U64, height: U64, children: Bool, k: U64, source: U64) -> rope.Stored {
+  let left = if children && 1u64 <= k && k <= 1000u64 then default(checkedAdd(k, k - 1u64), 4294967295u64) else rope.absent();
+  let right = if children && k <= 1000u64 then k + k else rope.absent();
+  return { leaf, expanded: children, byteLength, lineBreaks, height, left, right, row: source };
+}
+
+fn leafNode(s: Load, r: NodeRow, source: U64) -> Load {
+  let parsed = codec.leafFact(r.atomBytes);
+  let bytes = parsed.fact.bytes;
+  let id = echo.contentAddress(s.warp, ids.leafType(), ids.leafAtomType(), r.atomBytes, []);
+  let fault = if !parsed.ok || r.atomType != ids.leafAtomType() then rope.factFault()
+    else if id != r.nodeId then rope.identityFault()
+    else if len(bytes) == 0u64 || 4096u64 < len(bytes) || !isUtf8(bytes) || count(bytes, b"\n") != parsed.fact.lineBreaks
+      then rope.malformedFault()
+    else rope.ok();
+  return append(s, stored(true, len(bytes), parsed.fact.lineBreaks, 1u64, false, 0u64, source), false, fault);
+}
+
+// Every branch row is authenticated over its stated child ids; an expanded
+// one also has its two child occurrences checked against those ids.
+fn branchNode(s: Load, r: NodeRow, source: U64, expanded: Bool) -> Load {
+  let parsed = codec.branchFact(r.atomBytes);
+  let k = s.k;
+  let first = if 1u64 <= k && k <= 1000u64 then default(checkedAdd(k, k - 1u64), 4294967295u64) else 4294967295u64;
+  let left = edgeAt(s.closure, first);
+  let right = edgeAt(s.closure, if first < 4294967295u64 then first + 1u64 else first);
+  let edges: List<Outgoing, max=2> = [{ edgeType: ids.leftEdge(), to: r.left }, { edgeType: ids.rightEdge(), to: r.right }];
+  let id = echo.contentAddress(s.warp, ids.branchType(), ids.branchAtomType(), r.atomBytes, edges);
+  let shaped = left.from == k && left.slot == leftSlot() && right.from == k && right.slot == rightSlot();
+  let linked = rowOf(s.closure, left.node).nodeId == r.left && rowOf(s.closure, right.node).nodeId == r.right;
+  let fault = if !parsed.ok || r.atomType != ids.branchAtomType() then rope.factFault()
+    else if id != r.nodeId then rope.identityFault()
+    else if expanded && (!shaped || !occurrenceNames(s.closure, k, source)) then rope.closureFault()
+    else if expanded && !linked then rope.identityFault()
+    else rope.ok();
+  let f = parsed.fact;
+  return append(s, stored(false, f.byteLength, f.lineBreaks, f.height, expanded, k, source), expanded, fault);
+}
+
+fn append(s: Load, n: rope.Stored, advance: Bool, fault: U64) -> Load {
+  return if listLen(s.stored) < 256u64 && s.k < 1000u64
+    then { closure: s.closure, warp: s.warp, stored: listAppend(s.stored, n), k: if advance then s.k + 1u64 else s.k,
+      fault: max(s.fault, fault) }
+    else { closure: s.closure, warp: s.warp, stored: s.stored, k: s.k, fault: rope.capacityFault() };
+}
+
+// The root edge row comes from the Head (occurrence 0) in slot 0.
+fn rootShaped(c: Closure) -> Bool {
+  let root = edgeAt(c, 0u64);
+  return root.from == 0u64 && root.slot == 0u64;
+}
+
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn verifyStep(s: Load) -> Load { return if s.fault != rope.ok() || !(listLen(s.stored) < listLen(s.closure.edges)) then s else verifyStepLive(s); }
+fn verifyStepLive(s: Load) -> Load {
+  let p = listLen(s.stored);
+  let source = rowAt(s.closure, p);
+  let r = rowOf(s.closure, source);
+  return if s.fault != rope.ok() || !(p < listLen(s.closure.edges)) then s
+    else if !(source < listLen(s.closure.nodes)) then { closure: s.closure, warp: s.warp, stored: s.stored, k: s.k, fault: rope.closureFault() }
+    else if r.nodeType == ids.leafType() then leafNode(s, r, source)
+    else if r.nodeType == ids.branchType() then branchNode(s, r, source, isOccurrence(s.closure, p, s.k))
+    else { closure: s.closure, warp: s.warp, stored: s.stored, k: s.k, fault: rope.factFault() };
+}
+
+// ---- rope invariants over the expanded branches ----
+
+type Check = { arena: rope.Arena, next: U64, fault: U64 };
+
+fn consistent(arena: rope.Arena, n: rope.Node) -> Bool {
+  let l = rope.node(arena, n.left);
+  let r = rope.node(arena, n.right);
+  let length = checkedAdd(l.byteLength, r.byteLength);
+  let breaks = checkedAdd(l.lineBreaks, r.lineBreaks);
+  let taller = max(l.height, r.height);
+  let balanced = rope.notTaller(l.height, r.height) && rope.notTaller(r.height, l.height);
+  return isSome(length) && isSome(breaks) && unwrap(length) == n.byteLength && unwrap(breaks) == n.lineBreaks
+    && taller < 255u64 && n.height == taller + 1u64 && balanced;
+}
+
+// Distinguishes an extent sum that overflows from one that disagrees.
+fn overflows(arena: rope.Arena, n: rope.Node) -> Bool {
+  let l = rope.node(arena, n.left);
+  let r = rope.node(arena, n.right);
+  return !isSome(checkedAdd(l.byteLength, r.byteLength)) || !isSome(checkedAdd(l.lineBreaks, r.lineBreaks));
+}
+
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn checkStep(s: Check) -> Check { return if !(s.fault == rope.ok() && s.next < listLen(s.arena.stored) && s.next < 256u64) then s else checkStepLive(s); }
+fn checkStepLive(s: Check) -> Check {
+  let n = rope.node(s.arena, s.next);
+  let fault = if !(n.stored && n.expanded) || consistent(s.arena, n) then rope.ok()
+    else if overflows(s.arena, n) then rope.overflowFault() else rope.malformedFault();
+  return if s.fault == rope.ok() && s.next < listLen(s.arena.stored) && s.next < 256u64
+    then { arena: s.arena, next: s.next + 1u64, fault } else s;
+}
+
+type Loaded = { arena: rope.Arena, fault: U64 };
+
+// The arena of a schedule, with every row it names validated. Every edge
+// row must be the root or a child of an expanded occurrence, and every
+// listed occurrence must be used: an empty Head has no edge rows, and a
+// rooted one has 2 * (expanded branches) + 1.
+fn load(c: Closure, warp: Id) -> Loaded {
+  let initial: Load = { closure: c, warp, stored: [], k: 1u64, fault: rope.ok() };
+  let loaded = fold(initial, verifyStep, 256u64);
+  let expanded = if 1u64 <= loaded.k then loaded.k - 1u64 else 0u64;
+  let edges = if 0u64 < listLen(c.edges) then default(checkedAdd(default(checkedAdd(expanded, expanded), 0u64), 1u64), 0u64) else 0u64;
+  let complete = listLen(c.edges) == edges && loaded.k == max(listLen(c.occurrences), 1u64)
+    && (listLen(c.edges) == 0u64 || rootShaped(c));
+  let shapeFault = if loaded.fault == rope.ok() && !complete then rope.closureFault() else loaded.fault;
+  let arena = rope.emptyArena(loaded.stored);
+  let checked = fold({ arena, next: 0u64, fault: shapeFault }, checkStep, 256u64);
+  return { arena, fault: checked.fault };
+}

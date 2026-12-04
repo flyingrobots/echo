@@ -334,8 +334,29 @@ jobs:
             - name: W9 low-U mutation run (echo#1085 option 3)
               run: scripts/ambyte-w9-low-u-mutation.sh
 
-    edict-provider-host-v1:
-        name: Edict provider host contract (Rust 1.96)
+    # The host contract runs as three parallel parts (flyingrobots/echo#1345);
+    # the job named "Edict provider host contract (Rust 1.96)" below, which the
+    # ruleset requires, passes only when every part passes.
+    edict-provider-host-v1-host:
+        name: Edict provider host contract (host tests)
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: false
+            - uses: dtolnay/rust-toolchain@1.96.0
+              with:
+                  components: clippy, rustfmt
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: edict-provider-host-v1-host
+                  workspaces: |
+                      tests/edict-provider-host-v1 -> target/edict-provider-host-v1
+            - name: conformance, host and generated-helper contract tests
+              run: scripts/verify-edict-provider-host-v1.sh host
+
+    edict-provider-host-v1-package:
+        name: Edict provider host contract (components, package, corpus)
         runs-on: ubuntu-24.04
         steps:
             - uses: actions/checkout@v4
@@ -349,11 +370,70 @@ jobs:
                   components: clippy, rustfmt
             - uses: Swatinem/rust-cache@v2
               with:
+                  key: edict-provider-host-v1-package
                   workspaces: |
                       .
                       tests/edict-provider-host-v1 -> target/edict-provider-host-v1
-            - name: invoke and replay through the exact Edict host
-              run: scripts/verify-edict-provider-host-v1.sh
+                      tests/edict-core-cost-v2-corpus -> target/edict-core-cost-v2-corpus
+            - name: components, package and resource tests, clippy, corpus
+              run: scripts/verify-edict-provider-host-v1.sh package
+
+    edict-provider-host-v1-witness:
+        name: Edict provider host contract (compiler witnesses)
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: false
+            - uses: dtolnay/rust-toolchain@1.96.0
+              with:
+                  components: clippy, rustfmt
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: edict-provider-host-v1-witness
+                  workspaces: |
+                      .
+            # The pinned compiler takes about 3 minutes to build; cache the
+            # installed binary under its revision.
+            - name: read the pinned compiler revision
+              id: amblicit
+              run: |
+                  rev="$(sed -n 's/^ *readonly AMBLICIT_REVISION=\([0-9a-f]\{40\}\)$/\1/p' scripts/verify-edict-provider-host-v1.sh)"
+                  test -n "$rev"
+                  echo "revision=$rev" >> "$GITHUB_OUTPUT"
+            - uses: actions/cache@v4
+              with:
+                  path: target/amblicit-${{ steps.amblicit.outputs.revision }}
+                  key: amblicit-cli-${{ runner.os }}-rust-1.96.0-${{ steps.amblicit.outputs.revision }}
+            - name: pinned public compiler witnesses
+              run: scripts/verify-edict-provider-host-v1.sh witness
+
+    edict-provider-host-v1:
+        name: Edict provider host contract (Rust 1.96)
+        runs-on: ubuntu-latest
+        needs:
+            - edict-provider-host-v1-host
+            - edict-provider-host-v1-package
+            - edict-provider-host-v1-witness
+        if: always()
+        steps:
+            - name: Require every host contract part to pass
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  status=0
+                  for part in "host=${{ needs.edict-provider-host-v1-host.result }}" \
+                    "package=${{ needs.edict-provider-host-v1-package.result }}" \
+                    "witness=${{ needs.edict-provider-host-v1-witness.result }}"; do
+                    if [[ "${part#*=}" != "success" ]]; then
+                      echo "host contract part ${part%%=*}: ${part#*=}" >&2
+                      status=1
+                    fi
+                  done
+                  if [[ "$status" -eq 0 ]]; then
+                    echo "All host contract parts passed."
+                  fi
+                  exit "$status"
 
     build-echo-cas-wasm:
         name: Build echo-cas (wasm32)
@@ -373,9 +453,28 @@ jobs:
             - name: cargo build (echo-cas, wasm32)
               run: cargo build --target wasm32-unknown-unknown -p echo-cas
 
-    test-warp-core:
-        name: Tests (warp-core)
+    test-warp-core-parts:
+        # One part per group of feature sets, so each part compiles warp-core
+        # for only a few feature combinations. Every step keeps its exact
+        # command; `if:` picks the part that runs it (#1346).
+        name: Tests (warp-core, ${{ matrix.part }})
         runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                part:
+                    - default
+                    - host
+                    - trusted
+                    - application-root-shadow
+                    - application-root-profile
+                    - delta-footprint
+        env:
+            # Rust 1.96 already links with rust-lld on x86_64 Linux. Line
+            # tables keep panic backtraces readable and shrink what the
+            # linker writes for each feature set's test binaries (#1346).
+            CARGO_PROFILE_DEV_DEBUG: line-tables-only
+            CARGO_PROFILE_TEST_DEBUG: line-tables-only
         steps:
             - uses: actions/checkout@v4
               with:
@@ -385,53 +484,67 @@ jobs:
                   components: rustfmt, clippy
             - uses: Swatinem/rust-cache@v2
               with:
+                  key: warp-core-${{ matrix.part }}
                   workspaces: |
                       .
             - name: Install cargo-nextest
+              if: matrix.part == 'default'
               uses: taiki-e/install-action@5ab5d1729c22acd8f798b267eadcfe5e5be6f5c2 # v2.68.27
               with:
                   tool: nextest
             - name: cargo nextest run (warp-core)
+              if: matrix.part == 'default'
               run: cargo nextest run -p warp-core
             - name: cargo test (warp-core host_test admission fixtures)
+              if: matrix.part == 'host'
               run: |
                   cargo test -p warp-core --features host_test --test causal_fact_publication_tests
                   cargo test -p warp-core --features host_test --test optic_invocation_admission_tests
                   cargo test -p warp-core --features host_test --test admission_comparison_tests
             - name: cargo test (warp-core installed contract intent pipeline)
+              if: matrix.part == 'host'
               run: cargo test -p warp-core --features native_rule_bootstrap,host_test --test installed_contract_intent_pipeline_tests
             - name: cargo test (warp-core provider proposal admission)
+              if: matrix.part == 'trusted'
               run: cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test --test provider_contract_admission_tests
             - name: cargo test (scheduler-owned executable Actions)
+              if: matrix.part == 'trusted'
               run: |
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime --test executable_operation_pipeline_tests --test edict_effect_admission_tests
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test --test executable_operation_pipeline_tests --test edict_effect_admission_tests
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime --doc admit_echo_operation_package_v2
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime --doc install_admitted_echo_operation_package_v2
             - name: cargo test (compiler-produced compare-and-set recovery)
+              if: matrix.part == 'trusted'
               run: |
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime --test edict_projected_cas_tests
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test --test edict_projected_cas_tests
             - name: cargo test (trusted host loop and WAL fault injection)
+              if: matrix.part == 'host'
               run: |
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test --test trusted_runtime_host_loop_tests
                   cargo test -p warp-core --features host_test --test causal_wal_hardening_tests
             - name: cargo test (benchmark scene fixtures)
+              if: matrix.part == 'trusted'
               run: cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime --test scene_fixture_tests
             - name: cargo test (experimental application root, M1)
+              if: matrix.part == 'application-root-shadow'
               run: |
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,application_root_shadow --test scene_fixture_tests
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test,application_root_shadow --lib application_root
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,application_root_shadow,delta_validate --test application_root_shadow_tests
             - name: cargo test (experimental application-root commitment profile, M2)
+              if: matrix.part == 'application-root-profile'
               run: |
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test,application_root_profile --lib application_
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test,application_root_profile,delta_validate --test application_root_profile_tests --test trusted_runtime_host_loop_tests --test executable_operation_pipeline_tests
             - name: cargo test (compiler-produced pure evaluation)
+              if: matrix.part == 'trusted'
               run: |
                   cargo test -p warp-core --features trusted_runtime --test edict_pure_evaluation_tests --test edict_pure_predicates_tests --test edict_pure_unsigned_subtraction_tests --test edict_unsigned_addition_tests --test edict_pure_byte_length_tests --test edict_byte_equality_tests --test edict_byte_slice_tests --test edict_node_read_tests --test edict_effect_range_reads --test edict_effect_frame_tests --test edict_effect_read_image_tests --test edict_effect_graph_schema_tests --test edict_effect_package_tests --test current_operation_publication_tests --test public_effect_host_tests --test edict_byte_concat_tests --test edict_byte_literal_tests --test edict_source_functions_tests --test ambyte_node_atom_read_fixture --test bounded_read_installation_tests --test bounded_read_invocation_tests --test ambyte_two_reads_evaluation --test replace_range_admission_tests --test recertify_retained_packages
                   cargo test -p warp-core --features trusted_runtime --lib edict_pure::
             - name: cargo test (downstream consumer of the public effect-package host)
+              if: matrix.part == 'default'
               env:
                   CARGO_TARGET_DIR: target/public-effect-host-consumer
               run: |
@@ -439,35 +552,65 @@ jobs:
                   cargo clippy --manifest-path tests/public-effect-host-consumer/Cargo.toml --locked --all-targets -- -D warnings
                   cargo test --manifest-path tests/public-effect-host-consumer/Cargo.toml --locked
             - name: cargo test (delta validation and the canonical delta merge)
+              if: matrix.part == 'delta-footprint'
               run: |
                   cargo test -p warp-core --features delta_validate --lib
                   cargo test -p warp-core --features delta_validate --test parallel_parallel_exec --test parallel_merge_tripwire --test parallel_merge_warpopkey --test parallel_engine_integration_multiwarp --test parallel_engine_worker_invariance --test parallel_stress_multiwarp --test parallel_openportal_rules
             - name: cargo test (trusted runtime consumer and fault-recovery fixtures)
+              if: matrix.part == 'trusted'
               run: |
                   cargo test -p warp-core --features trusted_runtime --test scheduler_fault_recovery_authority
                   cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime --test causal_anchor_external_consumer_tests --test external_consumer_contract_fixture_tests
             - name: cargo test (warp-core unit tests and inbox under host_test)
+              if: matrix.part == 'host'
               run: cargo test -p warp-core --features host_test --lib --test inbox
             - name: cargo check (footprint enforcement feature lanes)
+              if: matrix.part == 'delta-footprint'
               run: |
                   # Enforcement is already on in debug builds; the feature exists
                   # for release builds, so that is the profile to check.
                   cargo check -p warp-core --release --features footprint_enforce_release --all-targets
                   cargo check -p warp-core --features unsafe_graph --all-targets
             - name: cargo test (warp-wasm engine kernel)
+              if: matrix.part == 'default'
               run: cargo test -p warp-wasm --features engine
             - name: cargo test --doc (warp-core)
+              if: matrix.part == 'default'
               run: cargo test -p warp-core --doc
             - name: PRNG golden regression (warp-math)
+              if: matrix.part == 'default'
               run: cargo test -p warp-math --features golden_prng --test prng_golden_regression
             - name: cargo test (feature-gated targets no other step runs)
+              if: matrix.part == 'host'
               run: cargo test -p warp-core --features native_rule_bootstrap --test installed_contract_registry_tests
             - name: cargo test (allocation witnesses, ordinary build)
+              if: matrix.part == 'default'
               env:
                   ECHO_ALLOC_WITNESS_REQUIRED: "1"
               run: cargo test -p echo-alloc-witness
             - name: cargo test (warp-core commit touch log)
+              if: matrix.part == 'host'
               run: cargo test -p warp-core --features native_rule_bootstrap --test commit_touch_log
+
+    test-warp-core:
+        # The required "Tests (warp-core)" check: it passes only when every
+        # matrix part passed.
+        name: Tests (warp-core)
+        runs-on: ubuntu-latest
+        needs:
+            - test-warp-core-parts
+        if: always()
+        steps:
+            - name: Require every warp-core part to pass
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  result="${{ needs.test-warp-core-parts.result }}"
+                  if [[ "$result" != "success" ]]; then
+                    echo "warp-core parts result: $result" >&2
+                    exit 1
+                  fi
+                  echo "All warp-core parts passed."
 
     test:
         name: Tests

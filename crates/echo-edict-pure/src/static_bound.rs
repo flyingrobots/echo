@@ -74,7 +74,8 @@ fn count(n: usize) -> Result<u64> {
     u64::try_from(n).map_err(|_| BoundError::Overflow)
 }
 
-/// A value's static maximum: logical bytes, kept per field and per item.
+/// The largest size a value can have, in logical bytes, kept per field and
+/// per item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
     Leaf(u64),

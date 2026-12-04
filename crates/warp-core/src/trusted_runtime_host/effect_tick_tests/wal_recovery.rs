@@ -654,14 +654,26 @@ fn a_torn_effect_record_tail_recovers_the_accepted_action() {
     let bytes = std::fs::read(&path).expect("the segment reads");
     let records = disk_records(&bytes);
     let effect = effect_record_at(&bytes);
-    // Tear the segment inside the final record's payload, after the effect
-    // record was written: the Tick's transaction is left partial.
+    // The effect record's end, from the `EOACT004` layout: the writer's
+    // outcome encoded again under the submission and ingress it names.
+    let ingress: Hash = bytes[effect + 40..effect + 72].try_into().unwrap();
+    let encoded = crate::echo_operation::action_record::encode_outcome_record(
+        submission,
+        ingress,
+        &EchoOperationActionOutcomeV1::Effect(reference.clone()),
+        None,
+    )
+    .expect("the outcome encodes");
+    let effect_end = effect + encoded.len();
+    assert_eq!(&bytes[effect..effect_end], &encoded[..], "the effect record");
+    // Tear the segment inside the final record's payload, after the whole
+    // effect record was written: the Tick's transaction is left partial.
     let (_, _, last_payload) = records.last().cloned().expect("a record");
+    let torn = usize::midpoint(last_payload.start.max(effect_end), last_payload.end);
     assert!(
-        effect < last_payload.end,
-        "the effect record precedes the tear"
+        effect_end <= torn && torn < last_payload.end,
+        "the tear is after the complete effect record and inside the final payload"
     );
-    let torn = usize::midpoint(last_payload.start, last_payload.end);
     std::fs::OpenOptions::new()
         .write(true)
         .open(&path)

@@ -70,6 +70,16 @@ fn mixed_host(
         return (host, head, None);
     }
     let link = install_link(&mut host, authority(), budget());
+    let fixed = install_fixed(&mut host, authority(), budget());
+    (host, head, Some((link, fixed)))
+}
+
+/// Installs the fixed compare-and-set package under `authority`.
+fn install_fixed(
+    host: &mut TrustedRuntimeHost,
+    authority: Hash,
+    budget: EchoOperationBudgetV1,
+) -> InstalledEchoOperation {
     let package = crate::ExecutableOperationPackage::new(
         FIXED_COORDINATE,
         "echo.fixture.EffectWal.Obstruction/v1",
@@ -84,8 +94,8 @@ fn mixed_host(
             [0x76; 32],
         ),
         crate::echo_operation_target_profile_identity_v1(),
-        authority(),
-        budget(),
+        authority,
+        budget,
         crate::EchoOperationProgram::anchored_node_attachment_compare_and_set(
             NODE_TYPE,
             document(),
@@ -99,16 +109,14 @@ fn mixed_host(
             &EchoOperationAdmissionPolicy::exact(
                 crate::echo_operation_package_id_v1(&package).as_hash(),
                 FIXED_COORDINATE,
-                authority(),
-                budget(),
+                authority,
+                budget,
             ),
             package,
         )
         .expect("the fixed package is admitted");
-    let fixed = host
-        .install_admitted_echo_operation_package(admitted)
-        .expect("the fixed package installs");
-    (host, head, Some((link, fixed)))
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("the fixed package installs")
 }
 
 /// A fixed compare-and-set of `DOC`'s `hello` to `replacement`, on the
@@ -117,6 +125,20 @@ fn fixed_invocation(
     host: &TrustedRuntimeHost,
     head: WriterHeadKey,
     fixed: &InstalledEchoOperation,
+    replacement: &[u8],
+) -> Vec<u8> {
+    fixed_invocation_with(host, head, fixed, GRANT, b"hello", replacement)
+}
+
+/// A fixed compare-and-set of `DOC` expecting `expected`, under `grant`,
+/// on the host's current parent. `DOC` holds `hello`, so any other
+/// `expected` fails the precondition.
+fn fixed_invocation_with(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    fixed: &InstalledEchoOperation,
+    grant: Hash,
+    expected: &[u8],
     replacement: &[u8],
 ) -> Vec<u8> {
     let basis = host
@@ -129,10 +151,10 @@ fn fixed_invocation(
         fixed.package_id(),
         fixed.operation_coordinate(),
         basis,
-        GRANT,
+        grant,
         EchoOperationBudgetV1::new(16, 4_096, 4_096),
         doc(),
-        crate::echo_operation_atom_value_digest_v1(document(), b"hello"),
+        crate::echo_operation_atom_value_digest_v1(document(), expected),
         replacement.to_vec(),
     )
     .to_canonical_bytes()
@@ -849,6 +871,7 @@ fn a_stale_effect_rewritten_as_evaluated_in_a_no_commit_attempt_is_refused() {
     recovery
         .validate_action_attempts_for_test(&host)
         .expect("the untouched attempt record is accepted");
+    let written = [stale, c].map(|id| host.echo_operation_action_outcome_v1(&id).cloned());
     let mut forged = recovery;
     for attempt in &mut forged.action_attempts {
         for member in &mut attempt.record.members {
@@ -868,4 +891,19 @@ fn a_stale_effect_rewritten_as_evaluated_in_a_no_commit_attempt_is_refused() {
         .validate_action_attempts_for_test(&host)
         .expect_err("a stale effect recorded as evaluated is refused");
     assert!(error.to_string().contains("basis"), "{error}");
+    // CodeRabbit (control): a fresh host reopens the untouched WAL and
+    // restores both refusals as the writer published them.
+    drop(host);
+    let (fresh, _) = try_bare_host_on(
+        Some(TrustedRuntimeWalConfig::filesystem(dir.path())),
+        mixed_state(),
+    )
+    .expect("the WAL reopens");
+    assert_eq!(
+        [stale, c].map(|id| fresh.echo_operation_action_outcome_v1(&id).cloned()),
+        written
+    );
 }
+
+#[path = "wal_recovery_unit.rs"]
+mod unit;

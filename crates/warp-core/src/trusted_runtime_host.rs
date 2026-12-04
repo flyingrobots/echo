@@ -574,6 +574,10 @@ pub struct TrustedRuntimeWalRecovery {
     action_attempts: Vec<RecoveredActionAttemptV1>,
     /// The transaction ordinal of each submission's durable acceptance.
     submission_positions: BTreeMap<Hash, usize>,
+    /// The transaction ordinal of each package's first installation, so an
+    /// attempt is checked against the packages installed before it, as the
+    /// Tick outcome path is (#1289).
+    installation_positions: BTreeMap<crate::EchoOperationPackageIdV1, usize>,
     /// The ordinal and coordinate of every scheduler commit, in log order,
     /// so an attempt's parent is resolved at its position (C016 N1 rule 7); a
     /// direct-seam commit is one too.
@@ -584,6 +588,22 @@ pub struct TrustedRuntimeWalRecovery {
         Hash,
         crate::GlobalTick,
     )>,
+}
+
+/// The transaction ordinal of each package's first installation.
+fn recover_installation_positions(
+    report: &RecoveryScanReport,
+) -> Result<BTreeMap<crate::EchoOperationPackageIdV1, usize>, TrustedRuntimeWalError> {
+    let mut positions = BTreeMap::new();
+    for (position, transaction) in report.transactions.iter().enumerate() {
+        if transaction.commit.transaction_kind
+            == WalTransactionKind::ExecutableOperationInstallation
+        {
+            let (installed, _) = operation_installation_from_transaction(transaction)?;
+            positions.entry(installed.package_id()).or_insert(position);
+        }
+    }
+    Ok(positions)
 }
 
 /// The transaction ordinal of each submission's durable acceptance.
@@ -3628,6 +3648,7 @@ impl TrustedRuntimeWal {
         let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
         let (action_attempts, scheduler_commit_positions) = recover_action_attempts(&report)?;
         let submission_positions = recover_submission_positions(&report)?;
+        let installation_positions = recover_installation_positions(&report)?;
         let submissions = recover_submission_index(&report).map_err(WalRecoveryError::from)?;
         let receipts = recover_receipt_index(&report).map_err(WalRecoveryError::from)?;
         let (causal_anchor_history, causal_history_frontiers) =
@@ -3695,6 +3716,7 @@ impl TrustedRuntimeWal {
             echo_operation_action_positions,
             action_attempts,
             submission_positions,
+            installation_positions,
             scheduler_commit_positions,
         })
     }

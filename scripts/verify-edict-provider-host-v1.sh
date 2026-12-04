@@ -164,6 +164,9 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # `payload`, which the predecessor's package schema refuses
   # (ArtifactSchemaMismatch at request validation). The current provider
   # builds it at the compiler's minimum, (257, 8836).
+  # The example's own controls (below-minimum and predecessor refusals)
+  # are unit-tested; CI runs no other `cargo test` over xtask examples.
+  cargo +1.96.0 test --locked -p xtask --example effect_v2_admission
   mkdir -p "$witness_dir/arm-payload-control/source"
   cp "$ROOT/crates/warp-core/tests/fixtures/edict-effect-v2-admission/link-arm-payload-source/"* \
     "$witness_dir/arm-payload-control/source/"
@@ -171,6 +174,7 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --old-provider "$witness_dir/old-provider/schemas/edict-provider/package/v1" \
+    --expect-refusal "InvalidProviderInvocation:ArtifactSchemaMismatch@core.artifact,ArtifactSchemaMismatch@semantic_inputs.artifact.artifact#06-target-ir" \
     --fixtures "$witness_dir/arm-payload-control" \
     --work-root "$witness_dir/arm-payload-control-run"
 

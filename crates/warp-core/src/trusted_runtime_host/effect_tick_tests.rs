@@ -178,9 +178,14 @@ fn digest(domain: &str, value: &Value) -> Hash {
 /// `key_declaration`, and every identity that binds the changed Core module
 /// and Target IR is recomputed. Returns the bytes and the package identity.
 fn profiled_package() -> (Vec<u8>, Hash) {
-    let bytes = hex::decode(PACKAGE.trim()).expect("retained hex");
+    profiled_package_from(PACKAGE, key_declaration())
+}
+
+/// As [`profiled_package`], for any retained effect package hex and key
+/// declaration.
+fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, Hash) {
+    let bytes = hex::decode(package_hex.trim()).expect("retained hex");
     let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
-    let declaration = key_declaration();
     let keys = crate::edict_effects::EffectKeyDeclaration::from_canonical_bytes(&declaration)
         .expect("the declaration decodes")
         .identity();
@@ -336,12 +341,16 @@ fn input() -> Vec<u8> {
 }
 
 fn application_basis() -> EchoOperationApplicationBasisV1 {
+    basis_for(&input())
+}
+
+fn basis_for(input: &[u8]) -> EchoOperationApplicationBasisV1 {
     EchoOperationApplicationBasisV1::new(
         hash(
             b"echo:operation-profile:v1\0",
             b"echo.operation.basis.edict-effect/v1",
         ),
-        hash(b"echo:operation-edict-effect-basis:v1\0", &input()),
+        hash(b"echo:operation-edict-effect-basis:v1\0", input),
     )
 }
 
@@ -363,8 +372,19 @@ fn invocation_with_steps(
     installed: &InstalledEchoOperation,
     steps: i128,
 ) -> Vec<u8> {
+    invocation_of(host, head, installed, steps, &input())
+}
+
+/// As [`invocation_with_steps`], with `input` as its application input.
+fn invocation_of(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+    steps: i128,
+    input: &[u8],
+) -> Vec<u8> {
     let basis = host
-        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .echo_operation_evaluation_basis_v1(head, basis_for(input))
         .expect("basis");
     let app = basis.application_basis();
     encode_canonical_cbor_v1(&map(vec![
@@ -388,7 +408,7 @@ fn invocation_with_steps(
                 ("units", Value::Integer(i128::from(BOUND))),
             ]),
         ),
-        ("application_input_bytes", Value::Bytes(input())),
+        ("application_input_bytes", Value::Bytes(input.to_vec())),
         (
             "evaluation_basis",
             map(vec![
@@ -943,4 +963,257 @@ fn effect_batch_decisions_are_independent_of_submission_order() {
             ),
         }
     }
+}
+
+/// The compiler-built `stageThenRead` program (flyingrobots/echo#1283): it
+/// stages `ensureEdge(fromId -> toId)` and then reads `read.nodeId`'s `E`
+/// edges, mapping a missing source to the authored `SourceMissing`
+/// obstruction. Built by Ambyte `bdf320bb` through Echo's checked provider
+/// package; see the fixture's README.
+const STAGED_PACKAGE: &str = include_str!(
+    "../../tests/fixtures/edict-effect-staged-then-failed/staged-then-failed-executable-operation-package.hex"
+);
+const STAGED_OPERATION: &str = "consumer.links.program@1.stageThenRead";
+/// A node that never exists, so the read after the staged write fails.
+const MISSING: NodeId = NodeId([0x67; 32]);
+/// Where the failing program stages its edge.
+const STAGED_FROM: NodeId = NodeId([0x68; 32]);
+const STAGED_EDGE: EdgeId = EdgeId([0x69; 32]);
+
+/// A C019 key over `read.warpId`.
+fn key(mode: i128, class: i128, local: Value, sub: Option<Value>) -> Value {
+    let mut fields = vec![
+        ("mode", Value::Integer(mode)),
+        ("warp", input_path(&["read", "warpId"])),
+        ("class", Value::Integer(class)),
+        ("local", local),
+    ];
+    if let Some(sub) = sub {
+        fields.push(("sub", sub));
+    }
+    map(fields)
+}
+
+/// Narrow keys for the committing `link` peer (as `link_declaration` in
+/// `edict_effects/keys_tests.rs`): reads the source, its `E` range and
+/// every node (the link target comes from graph data), and writes its edge
+/// and `fromId`'s `E` range.
+fn narrow_link_declaration() -> Vec<u8> {
+    let edge_type = || Some(input_path(&["read", "edgeType"]));
+    encode_canonical_cbor_v1(&map(vec![(
+        "keys",
+        Value::Array(vec![
+            key(0, 0, input_path(&["read", "nodeId"]), None),
+            key(0, 4, input_path(&["read", "nodeId"]), edge_type()),
+            map(vec![
+                ("mode", Value::Integer(0)),
+                ("warp", input_path(&["read", "warpId"])),
+                ("class", Value::Integer(0)),
+            ]),
+            key(1, 1, input_path(&["edgeId"]), None),
+            key(1, 4, input_path(&["fromId"]), edge_type()),
+        ]),
+    )]))
+    .unwrap()
+}
+
+/// The staged program's keys: it reads the source and its `E` range, and
+/// writes its edge and `fromId`'s `E` range. Disjoint from the peer's
+/// writes and reads.
+fn staged_declaration() -> Vec<u8> {
+    let edge_type = || Some(input_path(&["read", "edgeType"]));
+    encode_canonical_cbor_v1(&map(vec![(
+        "keys",
+        Value::Array(vec![
+            key(0, 0, input_path(&["read", "nodeId"]), None),
+            key(0, 4, input_path(&["read", "nodeId"]), edge_type()),
+            key(1, 1, input_path(&["edgeId"]), None),
+            key(1, 4, input_path(&["fromId"]), edge_type()),
+        ]),
+    )]))
+    .unwrap()
+}
+
+/// The failing program's input: stage `STAGED_FROM -> TARGET`, then read
+/// the `E` edges of `MISSING`.
+fn staged_input() -> Vec<u8> {
+    encode_canonical_cbor_v1(&map(vec![
+        ("anchor", Value::Bytes(vec![0x5a; 32])),
+        (
+            "read",
+            map(vec![
+                ("edgeType", id(EDGE_TYPE.0)),
+                ("nodeId", id(MISSING.0)),
+                ("warpId", id(ROOT_WARP.0)),
+            ]),
+        ),
+        ("edgeId", id(STAGED_EDGE.0)),
+        ("fromId", id(STAGED_FROM.0)),
+        ("toId", id(TARGET.0)),
+    ]))
+    .unwrap()
+}
+
+/// A host holding the `link` peer and the staged-then-failed program, both
+/// with narrow, disjoint keys, so neither defers the other.
+fn mixed_host() -> (
+    TrustedRuntimeHost,
+    WriterHeadKey,
+    InstalledEchoOperation,
+    InstalledEchoOperation,
+) {
+    let mut state = state();
+    let mut store = state.store(&ROOT_WARP).expect("root store").clone();
+    store.insert_node(STAGED_FROM, NodeRecord { ty: NODE_TYPE });
+    state = WorldlineState::from_root_store(store.clone(), ROOT).expect("root state");
+    let head = WriterHeadKey {
+        worldline_id: WorldlineId::from_bytes([0x6a; 32]),
+        head_id: make_head_id("effect-tick"),
+    };
+    let mut runtime = WorldlineRuntime::new();
+    runtime
+        .register_worldline(head.worldline_id, state)
+        .expect("worldline");
+    runtime
+        .register_writer_head(WriterHead::with_routing(
+            head,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            true,
+        ))
+        .expect("head");
+    let engine = EngineBuilder::new(store, ROOT).build();
+    let mut host = TrustedRuntimeHost::new(runtime, engine).expect("host");
+    let mut install = |hex: &str, declaration: Vec<u8>, operation: &str| {
+        let (bytes, identity) = profiled_package_from(hex, declaration);
+        let policy =
+            EchoOperationAdmissionPolicy::exact(identity, operation, authority(), budget())
+                .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
+                    MAX_RANGE_EDGES,
+                    NODE_TYPE,
+                    limits(),
+                ));
+        let admitted = host
+            .admit_echo_operation_package(&policy, bytes)
+            .expect("the profiled package is admitted");
+        host.install_admitted_echo_operation_package(admitted)
+            .expect("installation")
+    };
+    let link = install(PACKAGE, narrow_link_declaration(), OPERATION);
+    let staged = install(STAGED_PACKAGE, staged_declaration(), STAGED_OPERATION);
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    (host, head, link, staged)
+}
+
+/// The tariff/3 charge the frame reports for the staged program, which
+/// refuses after its write: evaluated as the Tick does, on the same parent.
+fn staged_oracle_tariff(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+) -> u64 {
+    let program = installed
+        .program()
+        .as_effect_program()
+        .expect("an effect program")
+        .clone();
+    let parent = host
+        .echo_operation_evaluation_basis_v1(head, basis_for(&staged_input()))
+        .expect("basis");
+    let mut frame = host
+        .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], MAX_RANGE_EDGES, budget(), limits())
+        .expect("frame")
+        .with_footprint_law(program.footprint_law().clone())
+        .expect("law");
+    assert!(
+        frame
+            .evaluate_effect(
+                &program,
+                &staged_input(),
+                &[TypedNodeRead {
+                    node: NodeKey {
+                        warp_id: ROOT_WARP,
+                        local_id: MISSING,
+                    },
+                    absent_node_type: NODE_TYPE,
+                }],
+            )
+            .is_err(),
+        "the program fails after staging"
+    );
+    frame.tariff_charge().expect("no overflow")
+}
+
+/// flyingrobots/echo#1283, Table 11's language-failure row through a real
+/// Tick: a compiler-built program stages an edge write and then fails its
+/// read. It is terminal (`EvaluationRefused` at the evaluation stage, with
+/// its charge and an obstruction receipt entry), and its staged edge is not
+/// published, while a `link` peer in the same Tick commits.
+#[test]
+fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
+    let (mut host, head, link, staged) = mixed_host();
+    let link_bytes = invocation(&host, head, &link);
+    let staged_bytes = invocation_of(&host, head, &staged, 16_384, &staged_input());
+    let charge = staged_oracle_tariff(&host, head, &staged);
+    let before = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let link_submission = submit(&mut host, head, link_bytes);
+    let staged_submission = submit(&mut host, head, staged_bytes);
+    host.tick_once().expect("the Tick runs");
+
+    let failed = effect_outcome(&host, &staged_submission);
+    assert!(
+        matches!(
+            failed.arm(),
+            EchoOperationEffectArmV1::EvaluationRefused(refusal)
+                if refusal.stage() == crate::EchoOperationEffectEvaluationStageV1::Evaluation
+        ),
+        "the language failure is terminal: {failed:?}"
+    );
+    assert_eq!(failed.charge().tariff(), TARIFF);
+    assert_eq!(failed.charge().units(), charge, "the frame's charge");
+
+    let committed = effect_outcome(&host, &link_submission);
+    assert!(
+        matches!(committed.arm(), EchoOperationEffectArmV1::Committed { .. }),
+        "the peer commits: {committed:?}"
+    );
+    let after = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    assert_eq!(
+        after.worldline_tick().as_u64(),
+        before.worldline_tick().as_u64() + 1,
+        "the Tick commits"
+    );
+    let receipt = crate::ProvenanceStore::entry(
+        host.provenance(),
+        head.worldline_id,
+        crate::WorldlineTick::ZERO,
+    )
+    .expect("the Tick is retained")
+    .tick_receipt
+    .expect("a scheduler Tick retains its receipt");
+    assert!(
+        receipt.entries().iter().any(|entry| entry.disposition
+            == crate::TickReceiptDisposition::Rejected(
+                crate::TickReceiptRejection::ExecutableOperationObstruction
+            )),
+        "an obstruction entry for the failure: {receipt:?}"
+    );
+
+    let store = root_store(&host, head);
+    assert!(
+        store.edges_from(&STAGED_FROM).next().is_none(),
+        "the staged edge is not published"
+    );
+    assert!(store.node(&MISSING).is_none());
+    assert!(
+        store
+            .edges_from(&FROM)
+            .any(|edge| edge.id == new_edge() && edge.to == TARGET),
+        "the peer's link is published"
+    );
 }

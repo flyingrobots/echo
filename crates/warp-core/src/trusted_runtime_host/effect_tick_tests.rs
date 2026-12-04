@@ -1106,9 +1106,11 @@ fn mixed_host() -> (
     (host, head, link, staged)
 }
 
-/// The tariff/3 charge the frame reports for the staged program, which
-/// refuses after its write: evaluated as the Tick does, on the same parent.
-fn staged_oracle_tariff(
+/// The staged program evaluated as the Tick does, on the same parent: it
+/// must fail with the authored `SourceMissing` obstruction, which only the
+/// read after its `ensureEdge` can raise. Returns the frame's tariff/3
+/// charge.
+fn staged_oracle(
     host: &TrustedRuntimeHost,
     head: WriterHeadKey,
     installed: &InstalledEchoOperation,
@@ -1126,36 +1128,46 @@ fn staged_oracle_tariff(
         .expect("frame")
         .with_footprint_law(program.footprint_law().clone())
         .expect("law");
+    let error = frame
+        .evaluate_effect(
+            &program,
+            &staged_input(),
+            &[TypedNodeRead {
+                node: NodeKey {
+                    warp_id: ROOT_WARP,
+                    local_id: MISSING,
+                },
+                absent_node_type: NODE_TYPE,
+            }],
+        )
+        .expect_err("the program fails after staging");
     assert!(
-        frame
-            .evaluate_effect(
-                &program,
-                &staged_input(),
-                &[TypedNodeRead {
-                    node: NodeKey {
-                        warp_id: ROOT_WARP,
-                        local_id: MISSING,
-                    },
-                    absent_node_type: NODE_TYPE,
-                }],
-            )
-            .is_err(),
-        "the program fails after staging"
+        format!("{error:?}").contains("fx.SourceMissing"),
+        "the authored obstruction: {error:?}"
+    );
+    // Effects run in source order (`echo.span-ir/v2` is ordered), and only
+    // the read's failure map produces `SourceMissing`, so the `ensureEdge`
+    // before it ran. Failure never publishes a partial intent buffer.
+    assert!(
+        frame.buffered_mutations().is_empty(),
+        "the staged write is discarded with the failure"
     );
     frame.tariff_charge().expect("no overflow")
 }
 
 /// flyingrobots/echo#1283, Table 11's language-failure row through a real
 /// Tick: a compiler-built program stages an edge write and then fails its
-/// read. It is terminal (`EvaluationRefused` at the evaluation stage, with
-/// its charge and an obstruction receipt entry), and its staged edge is not
-/// published, while a `link` peer in the same Tick commits.
+/// read. It is terminal (`EvaluationRefused` at the evaluation stage with
+/// the authored `SourceMissing`, its charge and an obstruction receipt
+/// entry), and its staged edge is not published, while a `link` peer in the
+/// same Tick commits. The host outcome records the charge only; the rest of
+/// Table 11's kept observation (reads, staged proposal) is not on it.
 #[test]
 fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
     let (mut host, head, link, staged) = mixed_host();
     let link_bytes = invocation(&host, head, &link);
     let staged_bytes = invocation_of(&host, head, &staged, 16_384, &staged_input());
-    let charge = staged_oracle_tariff(&host, head, &staged);
+    let charge = staged_oracle(&host, head, &staged);
     let before = host
         .echo_operation_evaluation_basis_v1(head, application_basis())
         .expect("basis");
@@ -1169,8 +1181,9 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
             failed.arm(),
             EchoOperationEffectArmV1::EvaluationRefused(refusal)
                 if refusal.stage() == crate::EchoOperationEffectEvaluationStageV1::Evaluation
+                    && refusal.detail().contains("fx.SourceMissing")
         ),
-        "the language failure is terminal: {failed:?}"
+        "the authored failure is terminal: {failed:?}"
     );
     assert_eq!(failed.charge().tariff(), TARIFF);
     assert_eq!(failed.charge().units(), charge, "the frame's charge");
@@ -1196,12 +1209,15 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
     .expect("the Tick is retained")
     .tick_receipt
     .expect("a scheduler Tick retains its receipt");
-    assert!(
-        receipt.entries().iter().any(|entry| entry.disposition
-            == crate::TickReceiptDisposition::Rejected(
-                crate::TickReceiptRejection::ExecutableOperationObstruction
-            )),
-        "an obstruction entry for the failure: {receipt:?}"
+    let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) = failed.coordinate() else {
+        panic!("the failure is decided in the committing Tick: {failed:?}");
+    };
+    assert_eq!(
+        receipt.entries()[coordinate.member_index() as usize].disposition,
+        crate::TickReceiptDisposition::Rejected(
+            crate::TickReceiptRejection::ExecutableOperationObstruction
+        ),
+        "the failing member's entry is an obstruction"
     );
 
     let store = root_store(&host, head);

@@ -22,7 +22,6 @@
   and five edges refuse at the read first. `effect_step_publication` expects
   the profile refusal for a shared-read program that requires no intrinsic.
 
-
 - The C010 predecessor control in `xtask --example effect_v2_admission`
   takes `--expect-refusal KIND:FAILURE@FIELD[#ROLE][,...]` and passes only
   when the predecessor refuses with that diagnostic kind and exactly those

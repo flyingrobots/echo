@@ -5,6 +5,13 @@
 
 ## Unreleased
 
+### Added
+
+- Tests that Echo's installation check of a typing certificate is linear
+  (flyingrobots/echo#1239): a program twice as wide adds exactly twice the
+  check work, and a chain of named records whose full expansion doubles at
+  each link adds check work linear in its length.
+
 ### Changed
 
 - An effect program that its typing certificate accepts is no longer refused

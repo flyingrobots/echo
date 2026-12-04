@@ -63,9 +63,10 @@ pub fn certify<'a>(
         .map(|(certificate, _)| certificate)
 }
 
-/// [`certify`], also returning the judgment's node budget spent: what the
-/// recording pass charges the program against `work`, refused attempts
-/// included. Tests measure judgment costs with it.
+/// [`certify`], also returning the recording pass's node budget spent: the
+/// judgment's spend against `work`, refused attempts included, plus the
+/// spend typing the declared names on their own scratch parser. Tests
+/// measure recording costs with it.
 ///
 /// # Errors
 /// As [`certify`].
@@ -119,7 +120,9 @@ pub fn certify_spending<'a>(
             (name.clone(), params, recorder.intern(&helper.ty))
         })
         .collect();
-    let spent = work - scope.parser.remaining;
+    // The judgment's spend plus the declared names' typing (#1305), each
+    // under its own `work`.
+    let spent = (work - scope.parser.remaining) + (work - parser.remaining);
     Ok((recorder.finish(names, helpers), spent))
 }
 

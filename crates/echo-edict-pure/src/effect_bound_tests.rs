@@ -376,15 +376,14 @@ fn a_require_reason_payload_is_priced() {
     // Amblicit `a448baf2` `a_require_reason_payload_is_priced`: the `let`
     // 5 + 8 = 13, the comparison 13 + 22 = 35 and the guard 6: 41, so the
     // compiler's `link` goes 2,674 -> 2,728 (+54). The reason `{ at: n, k:
-    // 3u64 }` adds the local 0 and the constant 13: 2,741 (+13). Here, with
-    // the body's `null` result 5: 59 without the payload, 72 with it.
+    // 3u64 }` adds the local 0 and the constant 13: 2,741 (+13). This model
+    // mirrors those increments, not the `link` total: with the body's
+    // `null` result 5, 59 without the payload and 72 with it.
     assert_eq!(bound(&require_reason(Vec::new())).unwrap(), 59);
     assert_eq!(
         bound(&require_reason(vec![typed("n", U64), u64_const(3)])).unwrap(),
         72
     );
-    assert_eq!(72 - 59, 2_741 - 2_728);
-    assert_eq!(59 - 5, 2_728 - 2_674);
 }
 
 #[test]
@@ -392,7 +391,8 @@ fn a_fold_in_a_require_reason_is_priced_round_by_round() {
     // Amblicit `a448baf2`: `{ at: fold(0u64, step, 3u64) }` is 205, so
     // `link` is 2,728 + 205 = 2,933. The fold: the initial value 13, and
     // per round 5 + 5 + the body (predicate 35, selection 6, costliest arm
-    // `0u64` 13: 54) = 64, three rounds 192: 205. 59 + 205 = 264. The
+    // `0u64` 13: 54) = 64, three rounds 192: 205, the compiler's increment.
+    // 59 + 205 = 264. The
     // reason's fold is certified after the predicate, so the certificate
     // names its 3 rounds; any other rounds are refused.
     let fold = Expr::Fold {
@@ -404,7 +404,6 @@ fn a_fold_in_a_require_reason_is_priced_round_by_round() {
     let none = BTreeMap::new();
     let program = require_reason(vec![fold]);
     assert_eq!(effect_bound(&program, &step(), &none, &[3]).unwrap(), 264);
-    assert_eq!(264 - 59, 2_933 - 2_728);
     assert!(matches!(
         effect_bound(&program, &step(), &none, &[]),
         Err(BoundError::Unsupported(_))

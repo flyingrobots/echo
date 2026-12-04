@@ -2805,6 +2805,7 @@ pub struct EchoOperationAdmissionPolicy {
     maximum_budget: EchoOperationBudgetV1,
     bounded_read_host: Option<EchoOperationBoundedReadHostPolicyV1>,
     effect_host: Option<EchoOperationEffectHostPolicyV1>,
+    maximum_effect_units: Option<u64>,
 }
 
 impl EchoOperationAdmissionPolicy {
@@ -2823,7 +2824,25 @@ impl EchoOperationAdmissionPolicy {
             maximum_budget,
             bounded_read_host: None,
             effect_host: None,
+            maximum_effect_units: None,
         }
+    }
+
+    /// Adds the scalar effect maximum `B` (ruling C022 rule 2): installation
+    /// refuses an effect package whose `effect_profile` bound `U` is above
+    /// it, as `effect-program.bound-above-maximum`. Without it, installation
+    /// checks no scalar maximum and the invocation's own budget is the only
+    /// `U <= B` check.
+    #[must_use]
+    pub const fn with_maximum_effect_units(mut self, units: u64) -> Self {
+        self.maximum_effect_units = Some(units);
+        self
+    }
+
+    /// The scalar effect maximum `B`, if any (ruling C022 rule 2).
+    #[must_use]
+    pub const fn maximum_effect_units(&self) -> Option<u64> {
+        self.maximum_effect_units
     }
 
     /// Adds the effect host policy (ruling C023): the range-edge cap, the
@@ -2873,6 +2892,12 @@ impl EchoOperationAdmissionPolicy {
         if let Some(host) = &self.effect_host {
             host.hash_into(&mut hasher);
         }
+        // Domain-tagged and fixed-width, so it cannot be read as either host
+        // suffix, and a policy without `B` keeps its identity.
+        if let Some(units) = self.maximum_effect_units {
+            hasher.update(b"echo:operation-admission-policy:maximum-effect-units:v1\0");
+            hasher.update(&units.to_be_bytes());
+        }
         hasher.finalize().into()
     }
 
@@ -2913,6 +2938,38 @@ impl EchoOperationAdmissionPolicy {
         Ok(())
     }
 
+    /// C022 rule 2: an effect package whose `effect_profile` bound `U` is
+    /// above `B` is refused. A policy without `B`, or a package without an
+    /// effect profile, passes unchanged.
+    fn validate_effect_maximum(
+        &self,
+        package: &ExecutableOperationPackage,
+    ) -> Result<(), EchoOperationAdmissionError> {
+        let Some(maximum) = self.maximum_effect_units else {
+            return Ok(());
+        };
+        let Some(profile) = package
+            .program
+            .as_effect_program()
+            .and_then(crate::edict_effects::EffectProgram::effect_profile)
+        else {
+            return Ok(());
+        };
+        let crate::edict_effects::EffectBoundV1::Constant { units } = profile.bound();
+        if units <= maximum {
+            return Ok(());
+        }
+        let artifact =
+            program_refusal(crate::edict_effects::EffectProgramRefusal::BoundAboveMaximum);
+        Err(EchoOperationAdmissionError {
+            kind: EchoOperationAdmissionErrorKind::ArtifactInvalid,
+            detail: format!(
+                "effect_profile bound {units} is above the admission policy maximum {maximum}: {artifact}"
+            ),
+            artifact: Some(artifact),
+        })
+    }
+
     pub(crate) fn to_value(&self) -> CanonicalValueV1 {
         let mut fields = vec![
             (
@@ -2931,6 +2988,12 @@ impl EchoOperationAdmissionPolicy {
         }
         if let Some(host) = &self.effect_host {
             fields.push(("effect_host_policy", host.to_value()));
+        }
+        if let Some(units) = self.maximum_effect_units {
+            fields.push((
+                "maximum_effect_units",
+                CanonicalValueV1::Integer(i128::from(units)),
+            ));
         }
         CanonicalValueV1::Map(
             fields
@@ -2958,6 +3021,10 @@ impl EchoOperationAdmissionPolicy {
         if has_effect_host {
             names.push("effect_host_policy");
         }
+        let has_maximum = present.contains_key("maximum_effect_units");
+        if has_maximum {
+            names.push("maximum_effect_units");
+        }
         let mut fields = exact_text_map(value, &names)?;
         let bounded_read_host = if has_host {
             Some(EchoOperationBoundedReadHostPolicyV1::from_value(
@@ -2974,9 +3041,15 @@ impl EchoOperationAdmissionPolicy {
         } else {
             None
         };
+        let maximum_effect_units = if has_maximum {
+            Some(take_u64(&mut fields, "maximum_effect_units")?)
+        } else {
+            None
+        };
         let policy = Self {
             bounded_read_host,
             effect_host,
+            maximum_effect_units,
             expected_package_id: take_hash(&mut fields, "expected_package_id")?,
             expected_operation_coordinate: take_text(&mut fields, "expected_operation_coordinate")?,
             expected_authority_profile_identity: take_hash(
@@ -3325,6 +3398,7 @@ fn admit_operation_package_unchecked(
         package.authority_profile_identity,
         installed_budget_ceiling,
     )?;
+    policy.validate_effect_maximum(&package)?;
     let program_id =
         package
             .program

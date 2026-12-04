@@ -590,22 +590,6 @@ pub struct TrustedRuntimeWalRecovery {
     )>,
 }
 
-/// The transaction ordinal of each package's first installation.
-fn recover_installation_positions(
-    report: &RecoveryScanReport,
-) -> Result<BTreeMap<crate::EchoOperationPackageIdV1, usize>, TrustedRuntimeWalError> {
-    let mut positions = BTreeMap::new();
-    for (position, transaction) in report.transactions.iter().enumerate() {
-        if transaction.commit.transaction_kind
-            == WalTransactionKind::ExecutableOperationInstallation
-        {
-            let (installed, _) = operation_installation_from_transaction(transaction)?;
-            positions.entry(installed.package_id()).or_insert(position);
-        }
-    }
-    Ok(positions)
-}
-
 /// The transaction ordinal of each submission's durable acceptance.
 fn recover_submission_positions(
     report: &RecoveryScanReport,
@@ -3648,7 +3632,6 @@ impl TrustedRuntimeWal {
         let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
         let (action_attempts, scheduler_commit_positions) = recover_action_attempts(&report)?;
         let submission_positions = recover_submission_positions(&report)?;
-        let installation_positions = recover_installation_positions(&report)?;
         let submissions = recover_submission_index(&report).map_err(WalRecoveryError::from)?;
         let receipts = recover_receipt_index(&report).map_err(WalRecoveryError::from)?;
         let (causal_anchor_history, causal_history_frontiers) =
@@ -3666,6 +3649,7 @@ impl TrustedRuntimeWal {
             runtime_state.echo_operation_action_installation_order;
         let missing_runtime_state_deltas = runtime_state.missing_runtime_state_deltas;
         let installed_echo_operations = operation_material.installations;
+        let installation_positions = operation_material.installation_positions;
         let echo_operation_receipts = operation_material.receipts;
         validate_recovered_causal_parent_evidence(&witnessed_submissions, &receipt_correlations)?;
         validate_recovered_echo_operation_action_outcomes(
@@ -5228,6 +5212,8 @@ fn restore_provenance_entries(
 
 struct RecoveredEchoOperationMaterial {
     installations: Vec<InstalledEchoOperation>,
+    /// The transaction ordinal of each package's first installation.
+    installation_positions: BTreeMap<crate::EchoOperationPackageIdV1, usize>,
     receipts: Vec<EchoOperationReceiptV1>,
 }
 
@@ -5239,15 +5225,19 @@ fn recover_echo_operation_material(
     let mut operations = BTreeMap::new();
     let mut receipts_by_digest = BTreeMap::new();
     let mut receipts = Vec::new();
+    let mut installation_positions = BTreeMap::new();
     let provenance_by_coordinate = provenance_entries
         .iter()
         .map(|entry| ((entry.worldline_id, entry.worldline_tick), entry))
         .collect::<BTreeMap<_, _>>();
 
-    for transaction in &report.transactions {
+    for (position, transaction) in report.transactions.iter().enumerate() {
         match transaction.commit.transaction_kind {
             WalTransactionKind::ExecutableOperationInstallation => {
                 let (installed, _) = operation_installation_from_transaction(transaction)?;
+                installation_positions
+                    .entry(installed.package_id())
+                    .or_insert(position);
                 restore_operation_catalog_entry(&mut installations, &mut operations, installed)?;
             }
             WalTransactionKind::ExecutableOperationTick => {
@@ -5281,6 +5271,7 @@ fn recover_echo_operation_material(
 
     Ok(RecoveredEchoOperationMaterial {
         installations: installations.into_values().collect(),
+        installation_positions,
         receipts,
     })
 }

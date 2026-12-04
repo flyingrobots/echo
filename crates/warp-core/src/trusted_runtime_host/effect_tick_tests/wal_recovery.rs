@@ -727,17 +727,23 @@ fn an_on_disk_forged_effect_record_is_refused() {
     let mut flipped = original.clone();
     flipped[policy_byte] ^= 1;
     std::fs::write(&path, &flipped).expect("the segment writes");
-    assert!(
-        try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path()))).is_err(),
-        "a flipped byte under the disk digest is refused"
-    );
+    let disk_error = try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path())))
+        .err()
+        .expect("a flipped byte under the disk digest is refused")
+        .to_string();
 
     let digest = disk_record_digest(kind, &flipped[payload.clone()]);
     flipped[payload.end..payload.end + 32].copy_from_slice(&digest);
     std::fs::write(&path, &flipped).expect("the segment writes");
-    assert!(
-        try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path()))).is_err(),
-        "a re-digested forgery is refused by the embedded frame check"
+    let frame_error = try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path())))
+        .err()
+        .expect("a re-digested forgery is refused")
+        .to_string();
+    // CodeRabbit (#1279): each forgery is refused at its own layer. The
+    // re-digested one passes the disk digest, so its refusal differs.
+    assert_ne!(
+        frame_error, disk_error,
+        "the re-digested forgery is refused by the embedded frame check, not the disk digest"
     );
 
     std::fs::write(&path, &original).expect("the segment writes");

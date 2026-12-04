@@ -291,12 +291,19 @@ fn an_effect_unit_aborted_by_a_fixed_violator_recovers() {
             host.echo_operation_action_outcome_v1(&violator).cloned(),
         )
     };
-    let (fresh, _, _) = mixed_host(dir.path(), false);
+    let (mut fresh, _, _) = mixed_host(dir.path(), false);
     assert_eq!(
         fresh.echo_operation_action_outcome_v1(&violator).cloned(),
         outcome
     );
     assert!(fresh.echo_operation_action_outcome_v1(&effect).is_none());
+    // CodeRabbit (#1279): the restored effect is pending, not dropped. The
+    // abort did not advance the parent, so the next Tick commits it once.
+    fresh.tick_once().expect("the Tick runs");
+    assert!(matches!(
+        effect_outcome(&fresh, &effect).arm(),
+        EchoOperationEffectArmV1::Committed { .. }
+    ));
 }
 
 /// Codex P2 and CodeRabbit (pending violator): in an abort a fixed
@@ -446,6 +453,10 @@ fn a_stale_effect_in_an_abort_keeps_its_exact_charge() {
         outcome.arm(),
         EchoOperationEffectArmV1::RefusedStale { .. }
     ));
+    // The writer's stale charge, before it is used as the reference: no
+    // units, at the invocation's tariff.
+    assert_eq!(outcome.charge().units(), 0);
+    assert_eq!(outcome.charge().tariff(), TARIFF);
     let recovery = host
         .runtime_wal()
         .expect("the WAL")

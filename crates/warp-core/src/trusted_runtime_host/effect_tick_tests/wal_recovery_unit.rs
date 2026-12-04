@@ -373,3 +373,55 @@ fn a_stale_refusal_with_a_bad_claimed_origin_recovers() {
     let (fresh, _) = reopen_link(dir.path());
     assert_eq!(effect_outcome(&fresh, &effect), written);
 }
+
+/// Codex P2 (void causes): in the unit of [`two_refused_effects`], the
+/// selected effect's terminal refusal rewritten as a void member (tag 0,
+/// cause 1 or 2) is refused. The writer never voids an effect: a host fault
+/// while evaluating one fails the whole Tick.
+#[test]
+fn an_effect_rewritten_as_void_is_refused() {
+    let dir = wal_dir();
+    let (host, _, ids, _) = two_refused_effects(dir.path());
+    let recovery = recover(&host);
+    for cause in [
+        crate::echo_operation::action_record::NO_ARM_VOID_LIMIT,
+        crate::echo_operation::action_record::NO_ARM_VOID_INFRASTRUCTURE,
+    ] {
+        let forged = rewrite(
+            &recovery,
+            ids[1],
+            &crate::echo_operation::AttemptArmV1::NoArm(cause),
+        );
+        let error = forged
+            .validate_action_attempts_for_test(&host)
+            .expect_err("a void effect is refused");
+        assert!(error.to_string().contains("tag 0"), "{error}");
+    }
+}
+
+/// Codex P1 (unknown claimed worldline): an effect whose claimed basis
+/// names a worldline the host never had is admitted and refused stale by
+/// the Tick. A fresh host reopens that WAL and recovers the refusal: only
+/// the deciding parent's worldline is needed.
+#[test]
+fn a_stale_refusal_naming_an_unknown_worldline_recovers() {
+    let dir = wal_dir();
+    let (effect, written) = {
+        let (mut host, head, link) =
+            host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
+        let mut value =
+            decode_canonical_cbor_v1(&invocation(&host, head, &link)).expect("canonical");
+        *field(field(&mut value, "evaluation_basis"), "worldline_id") = id([0x5b; 32]);
+        let bytes = encode_canonical_cbor_v1(&value).unwrap();
+        let effect = durable(&mut host, head, bytes);
+        host.tick_once().expect("the Tick runs");
+        let written = effect_outcome(&host, &effect);
+        assert!(
+            matches!(written.arm(), EchoOperationEffectArmV1::RefusedStale { .. }),
+            "{written:?}"
+        );
+        (effect, written)
+    };
+    let (fresh, _) = reopen_link(dir.path());
+    assert_eq!(effect_outcome(&fresh, &effect), written);
+}

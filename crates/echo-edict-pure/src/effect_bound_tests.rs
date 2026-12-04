@@ -68,8 +68,10 @@ fn intent(nodes: Vec<EffectNode>) -> EffectIntent {
     }
 }
 
+/// The bound of an intent with no loop or fold: the certificate names no
+/// rounds.
 fn bound(intent: &EffectIntent) -> Result<u64, BoundError> {
-    effect_bound(intent, &BTreeMap::new(), &BTreeMap::new(), None)
+    effect_bound(intent, &BTreeMap::new(), &BTreeMap::new(), &[])
 }
 
 fn a_equals_one() -> Predicate {
@@ -128,7 +130,10 @@ fn a_loop_is_its_iterable_and_each_round_at_its_bound() {
     // Per round: the round event 5, the add 5 + 3 = 8, the body's `null`
     // result 5: 18. Four rounds 72; the iterable is a local, 0; the
     // intent's result 5. Total 77.
-    assert_eq!(bound(&counting_loop(4)).unwrap(), 77);
+    assert_eq!(
+        effect_bound(&counting_loop(4), &BTreeMap::new(), &BTreeMap::new(), &[4]).unwrap(),
+        77
+    );
 }
 
 #[test]
@@ -163,7 +168,7 @@ fn an_attempt_is_its_call_and_a_guard_event() {
         Expr::Call("double".into(), vec![u8_const(7)]),
     ))]);
     assert_eq!(
-        effect_bound(&attempt, &helpers, &BTreeMap::new(), None).unwrap(),
+        effect_bound(&attempt, &helpers, &BTreeMap::new(), &[]).unwrap(),
         30
     );
 }
@@ -231,11 +236,86 @@ fn loop_bounds_are_the_ones_the_certificate_names() {
     assert_eq!(rounds, vec![4]);
     let looping = counting_loop(4);
     assert_eq!(
-        effect_bound(&looping, &BTreeMap::new(), &BTreeMap::new(), Some(&rounds)).unwrap(),
+        effect_bound(&looping, &BTreeMap::new(), &BTreeMap::new(), &rounds).unwrap(),
         77
     );
     assert!(matches!(
-        effect_bound(&looping, &BTreeMap::new(), &BTreeMap::new(), Some(&[5])),
+        effect_bound(&looping, &BTreeMap::new(), &BTreeMap::new(), &[5]),
+        Err(BoundError::Unsupported(_))
+    ));
+}
+
+fn list_of(max: u64) -> RuntimeType {
+    RuntimeType::List {
+        item: Some(Arc::new(U8)),
+        max,
+    }
+}
+
+fn empty_loop(iterable: Expr, bound: u64) -> EffectNode {
+    EffectNode::For {
+        binder: "i".into(),
+        item: U8,
+        iterable,
+        bound,
+        body: block(Vec::new()),
+    }
+}
+
+#[test]
+fn loop_bounds_are_compared_in_the_certificate_order_not_as_a_set() {
+    // Two loops of 3 and 5 rounds. Certified in that order: priced (each
+    // round 5 + its `null` 5 = 10; 30 + 50 + the result 5 = 85). Certified
+    // swapped: refused (Baker Street finding 1 on #1301).
+    let two = intent(vec![
+        empty_loop(typed("xs", list_of(3)), 3),
+        empty_loop(typed("ys", list_of(5)), 5),
+    ]);
+    let none = BTreeMap::new();
+    assert_eq!(
+        effect_bound(&two, &BTreeMap::new(), &none, &[3, 5]).unwrap(),
+        85
+    );
+    assert!(matches!(
+        effect_bound(&two, &BTreeMap::new(), &none, &[5, 3]),
+        Err(BoundError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn a_fold_in_a_loop_iterable_is_certified_before_the_loop() {
+    // The judgment types the iterable before it records the loop's bound,
+    // so a fold there comes first. Iterable: `fold([1u8], grow, 2)` with
+    // `grow(s) = s`: the list literal 6 + (5 + 1) = 12, two rounds of 5 +
+    // 5 + 0: 20; 32. Loop: three rounds of 5 + 5 = 30. Result 5. Total 67.
+    let helpers = BTreeMap::from([(
+        "grow".to_owned(),
+        Helper {
+            source_owned: true,
+            fold_capability: true,
+            params: vec![Parameter {
+                id: "s".into(),
+                ty: list_of(3),
+            }],
+            bindings: Vec::new(),
+            result: Expr::local("s".into()),
+            ty: list_of(3),
+        },
+    )]);
+    let fold = Expr::Fold {
+        initial: Box::new(Expr::List(vec![u8_const(1)])),
+        step: "grow".into(),
+        bound: 2,
+        state: list_of(3),
+    };
+    let looping = intent(vec![empty_loop(fold, 3)]);
+    let none = BTreeMap::new();
+    assert_eq!(
+        effect_bound(&looping, &helpers, &none, &[2, 3]).unwrap(),
+        67
+    );
+    assert!(matches!(
+        effect_bound(&looping, &helpers, &none, &[3, 2]),
         Err(BoundError::Unsupported(_))
     ));
 }

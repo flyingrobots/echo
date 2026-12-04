@@ -20,9 +20,13 @@
 //!
 //! C022 rule 2 takes each round bound from the fact the certificate names.
 //! The judgment has already checked every authored bound against the
-//! certificate's `rounds`; given the intent body's certified rounds,
-//! [`effect_bound`] also refuses a model whose loop and fold bounds are not
-//! exactly those, so the bound priced is the certified one.
+//! certificate's `rounds`; [`effect_bound`] takes the intent body's
+//! certified rounds and refuses a model whose loop and fold bounds are not
+//! exactly those, in the order the judgment records them (a loop's
+//! iterable, then its bound, then its body; a fold's bound, then its initial
+//! value). A fold in a `require` reason or an attempt's failure payload,
+//! which the compiler does not price and this model does not keep, makes
+//! the orders differ: such an intent is refused, never mispriced.
 use crate::model::{Binding, Expr, Helper, Predicate, RuntimeType, MAX_DEPTH};
 use crate::static_bound::{BoundError, Pricer, Scope};
 use std::collections::BTreeMap;
@@ -79,9 +83,10 @@ fn event(t: u64) -> Result<u64> {
     add(5, t)
 }
 
-/// The intent's static bound `U` under `ambyte-tariff/3`. `rounds`, when
-/// given, is the certificate's `rounds` bounds for the intent's body
-/// ([`crate::certificate::Recorder::certified_rounds`]).
+/// The intent's static bound `U` under `ambyte-tariff/3`. `rounds` is the
+/// certificate's `rounds` bounds for the intent's body, in order
+/// ([`crate::certificate::Recorder::certified_rounds`]); every caller must
+/// pass them.
 ///
 /// # Errors
 /// [`BoundError`] when a construct is unpriced or unsized, arithmetic
@@ -90,22 +95,17 @@ pub fn effect_bound(
     intent: &EffectIntent,
     helpers: &BTreeMap<String, Helper>,
     named: &BTreeMap<String, RuntimeType>,
-    rounds: Option<&[u64]>,
+    rounds: &[u64],
 ) -> Result<u64> {
     if !intent.constraints.is_empty() {
         return Err(BoundError::Unsupported("input constraints".into()));
     }
-    if let Some(certified) = rounds {
-        let mut authored = Vec::new();
-        block_bounds(&intent.body, &mut authored, 0)?;
-        let mut certified = certified.to_vec();
-        authored.sort_unstable();
-        certified.sort_unstable();
-        if authored != certified {
-            return Err(BoundError::Unsupported(
-                "round bounds the certificate does not name".into(),
-            ));
-        }
+    let mut authored = Vec::new();
+    block_bounds(&intent.body, &mut authored, 0)?;
+    if authored != rounds {
+        return Err(BoundError::Unsupported(
+            "round bounds the certificate does not name".into(),
+        ));
     }
     let pricer = Pricer::new(helpers, named);
     let mut scope = Scope::from([(intent.input_id.clone(), intent.input_type.clone())]);
@@ -125,21 +125,25 @@ impl Meter<'_, '_> {
         for node in &block.nodes {
             total = add(total, self.node(node, scope, depth)?)?;
         }
-        add(total, self.pricer.expr(&block.result, scope)?.0)
+        add(
+            total,
+            self.pricer.expr_at(&block.result, scope, depth + 1)?.0,
+        )
     }
 
     fn node(&self, node: &EffectNode, scope: &mut Scope, depth: usize) -> Result<u64> {
         Ok(match node {
             EffectNode::Let(binding) => {
-                let charge = self.pricer.expr(&binding.value, scope)?.0;
+                let charge = self.pricer.expr_at(&binding.value, scope, depth + 1)?.0;
                 scope.insert(binding.id.clone(), binding.ty.clone());
                 charge
             }
-            EffectNode::Require(predicate) => {
-                add(self.pricer.predicate(predicate, scope)?, event(1)?)?
-            }
+            EffectNode::Require(predicate) => add(
+                self.pricer.predicate_at(predicate, scope, depth + 1)?,
+                event(1)?,
+            )?,
             EffectNode::Effect { binding, writes } => {
-                let (charge, input) = self.pricer.expr(&binding.value, scope)?;
+                let (charge, input) = self.pricer.expr_at(&binding.value, scope, depth + 1)?;
                 // A read touches what it delivers (at most its output type);
                 // a write the whole value it stores.
                 let touched = if *writes {
@@ -151,7 +155,7 @@ impl Meter<'_, '_> {
                 add(charge, event(touched)?)?
             }
             EffectNode::Attempt(binding) => {
-                let charge = self.pricer.expr(&binding.value, scope)?.0;
+                let charge = self.pricer.expr_at(&binding.value, scope, depth + 1)?.0;
                 scope.insert(binding.id.clone(), binding.ty.clone());
                 add(charge, event(1)?)?
             }
@@ -164,7 +168,10 @@ impl Meter<'_, '_> {
                     .block(then_body, &mut scope.clone(), depth + 1)?
                     .max(self.block(else_body, &mut scope.clone(), depth + 1)?);
                 add(
-                    add(self.pricer.predicate(condition, scope)?, event(1)?)?,
+                    add(
+                        self.pricer.predicate_at(condition, scope, depth + 1)?,
+                        event(1)?,
+                    )?,
                     arms,
                 )?
             }
@@ -179,7 +186,7 @@ impl Meter<'_, '_> {
                 inner.insert(binder.clone(), item.clone());
                 let per_round = add(event(0)?, self.block(body, &mut inner, depth + 1)?)?;
                 add(
-                    self.pricer.expr(iterable, scope)?.0,
+                    self.pricer.expr_at(iterable, scope, depth + 1)?.0,
                     per_round.checked_mul(*bound).ok_or(BoundError::Overflow)?,
                 )?
             }
@@ -208,8 +215,8 @@ fn block_bounds(block: &EffectBlock, out: &mut Vec<u64>, depth: usize) -> Result
                 body,
                 ..
             } => {
-                out.push(*bound);
                 expr_bounds(iterable, out, depth + 1)?;
+                out.push(*bound);
                 block_bounds(body, out, depth + 1)?;
             }
             EffectNode::Branch {

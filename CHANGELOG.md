@@ -22,9 +22,9 @@
   `EffectNode`, `EffectBlock`) priced as the compiler's `Meter::{block, node}`
   prices it: a read at its maximum, a write at the value it stores, a loop at
   its bound, `require` and attempts as guard events, a branch at its
-  costliest arm. Given the certificate's `rounds` for the intent body
-  (`Recorder::certified_rounds`), a model whose loop and fold bounds are not
-  exactly those is refused. An external action and input constraints are
+  costliest arm. It takes the certificate's `rounds` for the intent body
+  (`Recorder::certified_rounds`) and refuses a model whose loop and fold
+  bounds are not exactly those, in the judgment's order. An external action and input constraints are
   refused.
 
 ### Changed

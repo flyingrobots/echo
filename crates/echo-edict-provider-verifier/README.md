@@ -125,7 +125,7 @@ The `wasm32` guest adapter vendors Edict's exact frozen
 `edict:target-provider/verifier@1.0.0` WIT world and performs only exhaustive
 transport-to-model conversion. Its reproducibly built 1,257,371-byte checked
 component has SHA-256
-`4ca7cec7ec21054d89f15ca669c1b7c0af7128fba1f9ef1836fbcfd3d8c1d345`.
+`a8280c7e26d03898f4c2c5fcdb65db2e797fc79222f2756f7b207acef73201d8`.
 Component identity and admitted host replay remain separate propositions: the
 pinned Edict host preflights the request artifacts and declared output schema,
 invokes the checked component, then admits and manifests each returned accepted

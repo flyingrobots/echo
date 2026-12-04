@@ -168,3 +168,43 @@ fn render(name: &str, value: &Value, remaining: &mut usize) -> Result<String, Er
         _ => Err(Error::UnsupportedProgram),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{validate, MAX_PROGRAM_NODES};
+    use crate::edict_pure::EvaluationError as Error;
+    use echo_edict_canonical::CanonicalValueV1 as Value;
+
+    fn text(value: &str) -> Value {
+        Value::Text(value.to_owned())
+    }
+
+    /// Exports declaring `count` types, and a Core module that imports none.
+    fn declaring(count: usize) -> (Value, Value) {
+        let types = (0..count)
+            .map(|i| {
+                Value::Map(vec![
+                    (text("coordinate"), text(&format!("lib.T{i}"))),
+                    (text("definition"), text("U8")),
+                ])
+            })
+            .collect();
+        let exports = Value::Map(vec![(text("types"), Value::Array(types))]);
+        let module = Value::Map(vec![(text("types"), Value::Map(vec![]))]);
+        (module, exports)
+    }
+
+    /// Kept at the runtime's node budget (#1243): it bounds the walk over
+    /// the lawpack's exported declarations, which the typing certificate
+    /// does not cover. At the budget the walk completes; one over is refused.
+    #[test]
+    fn the_imported_type_walk_admits_exactly_the_node_budget() {
+        let (module, exports) = declaring(MAX_PROGRAM_NODES);
+        assert_eq!(validate(&module, &exports, "lib"), Ok(()));
+        let (module, exports) = declaring(MAX_PROGRAM_NODES + 1);
+        assert_eq!(
+            validate(&module, &exports, "lib"),
+            Err(Error::UnsupportedProgram)
+        );
+    }
+}

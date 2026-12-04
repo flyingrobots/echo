@@ -140,7 +140,7 @@ remain a separate bounded observer/optic path and must never be represented as
 synthetic mutations.
 
 The refreshed 1,203,882-byte checked lowerer component has SHA-256
-`c9f65730f50daa83bab64d144f78b8f58b65ab4e10ba4ed439e304462455cf7d` and has
+`ce094b9b37a22f6c99f5a8b865c8528e24d84fc250e8b3fa06a11681f3f7a559` and has
 crossed the reproducible promotion boundary. The pinned Edict host admits its
 generated envelope under the owning `generated-artifact` CDDL root, and the
 isolated host fixture exercises the exact helper binding, typed codecs, EINT

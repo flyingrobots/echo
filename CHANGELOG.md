@@ -36,6 +36,19 @@
 
 ### Changed
 
+- An effect program that its typing certificate accepts is no longer refused
+  or faulted by the old 65,536-node limits (flyingrobots/echo#1243).
+  Preparation, the helper-height walk, the check's reading of declared names
+  and the shared-read scratch bound now use `CERTIFIED_WORK` (2,097,152), the
+  budget the certificate is recorded and checked under. Before, a list
+  literal of 65,537 local reads was certified and then refused at
+  installation, or faulted at evaluation with `HostAllocationFailed`. The
+  other 65,536 limits are kept with a stated reason, and each reachable one
+  has a boundary test (`docs/architecture/one-admission-path-decisions.md`).
+- Provider components promoted from det-gates run 47264568639, built at
+  `165c816f` (#1294 with main merged; G4 candidates byte-equal): lowerer
+  `ce094b9b…` (1,203,882 bytes), verifier `a8280c7e…` (1,257,371 bytes);
+  package digest `028dd4be…`, manifest `f1ff8759…`.
 - The package admission policy can carry the scalar effect maximum `B`
   (`with_maximum_effect_units`, ruling C022 rule 2, flyingrobots/echo#1295).
   Installation refuses an effect package whose `effect_profile` bound is

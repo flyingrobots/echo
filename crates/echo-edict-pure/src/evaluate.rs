@@ -6,7 +6,7 @@ use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 
 
 use super::functions::CostSchedule;
 use super::model::{
-    Comparison, Expr, Helper, Predicate, Program, RuntimeType, MAX_DEPTH, MAX_PROGRAM_NODES,
+    Comparison, Expr, Helper, Predicate, Program, RuntimeType, CERTIFIED_WORK, MAX_DEPTH,
 };
 use super::tariff_size::{event_touched, produced_size, typed_size};
 use super::{EvaluationError as Error, EvaluationLimits, EvaluationResult};
@@ -19,15 +19,20 @@ pub const VALUE_CELL_BYTES: u64 = 64;
 ///
 /// This is host scratch, outside the semantic tariff: no charge depends on
 /// it and no package minimum includes it. Each slot holds the result of one
-/// program node that is being evaluated, and a decoded program has at most
-/// `MAX_PROGRAM_NODES` nodes in all (one parser budget). Helper graphs are
-/// closed and acyclic, so a node is on the evaluation stack at most once, and
-/// the slots live together never exceed the node count. A slot is at most
-/// 48 bytes (a record's `(&str, Shared)`), so the bound is at most 3 MiB of
-/// operand storage. A fold round passes its one argument without a heap
-/// buffer, and the ordered-record sort is in place. It is reserved before the storage
-/// is created, and a request beyond it is a host fault, not an obstruction.
-pub const MAX_SCRATCH_SLOTS: usize = MAX_PROGRAM_NODES;
+/// program node that is being evaluated. Helper graphs are closed and
+/// acyclic, so a node is on the evaluation stack at most once, and the slots
+/// live together never exceed the program's node count. That count is
+/// bounded by [`CERTIFIED_WORK`]: an effect program's helpers and body are
+/// all judged once under that budget when its typing certificate is checked
+/// at installation (C020 T6), and every other program is decoded under the
+/// smaller [`MAX_PROGRAM_NODES`](super::model::MAX_PROGRAM_NODES) (flyingrobots/echo#1243). A slot is at most
+/// 48 bytes (a record's `(&str, Shared)`), so the bound is at most 96 MiB of
+/// operand storage, reached only by a program whose own canonical bytes hold
+/// as many nodes. A fold round passes its one argument without a heap
+/// buffer, and the ordered-record sort is in place. It is reserved before
+/// the storage is created, and a request beyond it is a host fault, not an
+/// obstruction; no installed program can make that request.
+pub const MAX_SCRATCH_SLOTS: usize = CERTIFIED_WORK;
 
 /// Which program kind's step meter applies to per-byte delivery and bytes
 /// equality (ruling C011 of `docs/architecture/one-admission-path.md`).

@@ -208,10 +208,13 @@ pub fn check<'a>(
             .map(|(name, ty)| ((*name).to_owned(), (*ty).clone()))
             .collect::<BTreeMap<_, _>>(),
     );
+    // Recording typed these names under `CERTIFIED_WORK`; reading them one
+    // level here never costs more, so the same budget never refuses what
+    // the lowerer certified (#1243).
     let mut parser = Parser {
         types: field(module, "types")?,
         coordinate: text_field(module, "coordinate")?,
-        remaining: MAX_PROGRAM_NODES,
+        remaining: CERTIFIED_WORK,
         certified: Some(std::sync::Arc::clone(&certified)),
     };
     for ((name, _), (certified, ty)) in declared.iter().zip(&names) {

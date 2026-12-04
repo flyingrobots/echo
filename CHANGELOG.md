@@ -7,6 +7,15 @@
 
 ### Added
 
+- The provider verifier refuses an authored effect package whose program
+  `max_allocated_bytes` is below the program's verified static allocation
+  bound, with `EffectPackageRefusal::AllocationBelowBound` naming both values
+  in the lowerer's message (flyingrobots/echo#1319). A package built outside
+  the lowerer below its bound is no longer verified. The verifier and the
+  lowerer agree on the effect-bound ReplaceRange bound, 139,937,630 bytes.
+  Runtime admission still does not compare the two (no static byte bound is
+  computed at installation); that is tracked separately.
+
 - The provider lowerer refuses an authored-effect configuration whose
   `maxAllocatedBytes` is below the program's verified static allocation
   bound, with `EffectPublicationError::AllocationBelowBound` naming both

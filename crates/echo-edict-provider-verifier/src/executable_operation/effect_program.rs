@@ -149,6 +149,9 @@ pub(crate) struct Judged {
     pub(crate) exports_identity: Value,
     pub(crate) operation: String,
     pub(crate) output: String,
+    /// The program's verified static allocation bound in bytes
+    /// (flyingrobots/echo#1319).
+    pub(crate) allocation_bound: u64,
 }
 
 /// A graph-read declaration: the record both the bounded-read and the
@@ -276,7 +279,7 @@ fn judge_on(
         return Err(());
     }
     trail.at(R::TypeTable, &["core", "types"]);
-    judge_effect_intent(
+    let allocation_bound = judge_effect_intent(
         &module,
         &exports,
         (intent_name, intent),
@@ -304,6 +307,7 @@ fn judge_on(
         exports_identity: identity("edict.lawpack-exports/v1", &exports)?,
         operation: format!("{}.{intent_name}", string(get(&module, "coordinate")?)?),
         output: string(get(intent, "output")?)?.to_owned(),
+        allocation_bound,
     })
 }
 

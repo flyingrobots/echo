@@ -1127,8 +1127,5 @@ fn the_verifier_refuses_a_package_allocation_below_the_static_bound() {
         }
         .to_string()
     );
-    assert_eq!(
-        verdict(below),
-        ("rejected".to_owned(), REFUSED.to_owned())
-    );
+    assert_eq!(verdict(below), ("rejected".to_owned(), REFUSED.to_owned()));
 }

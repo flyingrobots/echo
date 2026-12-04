@@ -144,6 +144,16 @@ pub fn verify_effect_package(package: &[u8]) -> Result<(), EffectPackageRefusal>
     {
         return Err(B);
     }
+    // flyingrobots/echo#1319: a program that cannot hold its own worst-case
+    // allocation is refused here, as the lowerer refuses its configuration
+    // (flyingrobots/echo#1313), rather than at run time.
+    let configured = unsigned(get(&program, "max_allocated_bytes", E)?)?;
+    if configured < judged.allocation_bound {
+        return Err(EffectPackageRefusal::AllocationBelowBound {
+            configured,
+            bound: judged.allocation_bound,
+        });
+    }
     let mut footprint = blake3::Hasher::new();
     footprint.update(b"echo:operation-footprint-law:v1\0");
     footprint.update(bytes(get(&program, "footprint_law", E)?, E)?);

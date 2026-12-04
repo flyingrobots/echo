@@ -265,20 +265,104 @@ fn judge_on(
         trail,
     )?;
     trail.at(R::TypingCertificate, &["core", "intents", intent_name]);
-    certificate(&module, intent_name, lowered, &exports, &pairs, &sites)
+    let signatures = signatures(&pairs, &sites)?;
+    let certificate = certificate(&module, intent_name, lowered, &exports, &signatures)?;
+    // flyingrobots/echo#1296: a carried bound is the one Echo's shared
+    // calculation gives, or the program is refused.
+    if let Some(bound) = map_field(lowered, "effectBound") {
+        trail.at(
+            R::EffectBound,
+            &["target", "intents", intent_name, "effectBound"],
+        );
+        let carried = number(get(bound, "units")?)?;
+        let shared = shared_units(
+            &module,
+            intent_name,
+            lowered,
+            &exports,
+            &signatures,
+            &certificate,
+        )?;
+        if carried != shared {
+            return Err(());
+        }
+    }
+    Ok(certificate)
 }
 
-/// Records the typing certificate with the shared judgment
-/// (`echo_edict_pure::instruction_relation`), the one Echo checks it with
-/// (C020 T5). Each effect step's signature is its site's input type.
-fn certificate(
+/// `U` of a judged effect program, from Echo's shared calculation
+/// (`echo_edict_pure::certified_bound`, flyingrobots/echo#1296), whether or
+/// not its intent carries a bound.
+pub(crate) fn units(
+    compiled_program: &[u8],
+    graph: Option<GraphReads<'_>>,
+) -> Result<u64, ProgramRefusal> {
+    let mut trail = Trail::new();
+    let certificate =
+        judge_on(compiled_program, graph, &mut trail).map_err(|()| trail.refusal())?;
+    trail.at(R::EffectBound, &["bundle"]);
+    let priced = (|| {
+        let bundle = decode(compiled_program).map_err(|_| ())?;
+        let intent_name = nonempty(get(&bundle, "intent")?)?;
+        let embedded = |key| decode(bytes(get(&bundle, key)?)?).map_err(|_| ());
+        let module = embedded("core_artifact")?;
+        let target = embedded("target_ir_artifact")?;
+        let exports = embedded("lawpack_exports_artifact")?;
+        let lowered = get(get(&target, "intents")?, intent_name)?;
+        let intent = get(get(&module, "intents")?, intent_name)?;
+        let structured = string(get(&target, "domain")?)? == STRUCTURED_TARGET_IR;
+        let mut scratch = Trail::new();
+        let pairs = correspondence(intent, lowered, structured, &mut scratch)?;
+        let (sites, _) = relation(
+            &module,
+            (intent_name, intent),
+            &target,
+            &pairs,
+            &exports,
+            get(&bundle, "lowering_artifacts")?,
+            &mut scratch,
+        )?;
+        let signatures = signatures(&pairs, &sites)?;
+        shared_units(
+            &module,
+            intent_name,
+            lowered,
+            &exports,
+            &signatures,
+            &certificate,
+        )
+    })();
+    priced.map_err(|()| trail.refusal())
+}
+
+fn shared_units(
     module: &Value,
     intent_name: &str,
     lowered: &Value,
     exports: &Value,
-    pairs: &[(&Value, &Value)],
+    signatures: &[(&str, Value)],
+    certificate: &[u8],
+) -> Check<u64> {
+    let signatures = signatures
+        .iter()
+        .map(|(id, signature)| (*id, signature))
+        .collect::<BTreeMap<_, _>>();
+    echo_edict_pure::certified_bound::certified_bound(
+        module,
+        intent_name,
+        lowered,
+        exports,
+        &signatures,
+        certificate,
+    )
+    .map_err(|_| ())
+}
+
+/// Each effect step's signature: its site's input type.
+fn signatures<'a>(
+    pairs: &[(&'a Value, &'a Value)],
     sites: &BTreeMap<usize, EffectSite>,
-) -> Check<Vec<u8>> {
+) -> Check<Vec<(&'a str, Value)>> {
     let mut signatures = Vec::new();
     for (index, site) in sites {
         let (_, step) = pairs.get(*index).ok_or(())?;
@@ -290,6 +374,19 @@ fn certificate(
             )]),
         ));
     }
+    Ok(signatures)
+}
+
+/// Records the typing certificate with the shared judgment
+/// (`echo_edict_pure::instruction_relation`), the one Echo checks it with
+/// (C020 T5). Each effect step's signature is its site's input type.
+fn certificate(
+    module: &Value,
+    intent_name: &str,
+    lowered: &Value,
+    exports: &Value,
+    signatures: &[(&str, Value)],
+) -> Check<Vec<u8>> {
     let signatures = signatures
         .iter()
         .map(|(id, signature)| (*id, signature))

@@ -1112,6 +1112,14 @@ fn staged_input() -> Vec<u8> {
     .unwrap()
 }
 
+/// The link fixture's state with `STAGED_FROM`, where the failing program
+/// stages its edge.
+fn staged_state() -> WorldlineState {
+    let mut store = state().store(&ROOT_WARP).expect("root store").clone();
+    store.insert_node(STAGED_FROM, NodeRecord { ty: NODE_TYPE });
+    WorldlineState::from_root_store(store, ROOT).expect("root state")
+}
+
 /// A host holding the `link` peer and the staged-then-failed program, both
 /// with narrow, disjoint keys, so neither defers the other.
 fn mixed_host() -> (
@@ -1120,29 +1128,20 @@ fn mixed_host() -> (
     InstalledEchoOperation,
     InstalledEchoOperation,
 ) {
-    let mut state = state();
-    let mut store = state.store(&ROOT_WARP).expect("root store").clone();
-    store.insert_node(STAGED_FROM, NodeRecord { ty: NODE_TYPE });
-    state = WorldlineState::from_root_store(store.clone(), ROOT).expect("root state");
-    let head = WriterHeadKey {
-        worldline_id: WorldlineId::from_bytes([0x6a; 32]),
-        head_id: make_head_id("effect-tick"),
-    };
-    let mut runtime = WorldlineRuntime::new();
-    runtime
-        .register_worldline(head.worldline_id, state)
-        .expect("worldline");
-    runtime
-        .register_writer_head(WriterHead::with_routing(
-            head,
-            PlaybackMode::Play,
-            InboxPolicy::AcceptAll,
-            None,
-            true,
-        ))
-        .expect("head");
-    let engine = EngineBuilder::new(store, ROOT).build();
-    let mut host = TrustedRuntimeHost::new(runtime, engine).expect("host");
+    staged_host(None)
+}
+
+/// As [`mixed_host`], on the WAL configuration `wal`
+/// (flyingrobots/echo#1292).
+fn staged_host(
+    wal: Option<TrustedRuntimeWalConfig>,
+) -> (
+    TrustedRuntimeHost,
+    WriterHeadKey,
+    InstalledEchoOperation,
+    InstalledEchoOperation,
+) {
+    let (mut host, head) = try_bare_host_on(wal, staged_state()).expect("the host opens");
     let mut install = |hex: &str, declaration: Vec<u8>, operation: &str| {
         let (bytes, identity) = profiled_package_from(hex, declaration);
         let policy =
@@ -1160,7 +1159,6 @@ fn mixed_host() -> (
     };
     let link = install(PACKAGE, narrow_link_declaration(), OPERATION);
     let staged = install(STAGED_PACKAGE, staged_declaration(), STAGED_OPERATION);
-    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
     (host, head, link, staged)
 }
 

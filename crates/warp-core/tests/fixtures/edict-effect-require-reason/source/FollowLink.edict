@@ -1,0 +1,21 @@
+package consumer.links.program@1;
+use lawpack consumer.links@1 digest "sha256:29829a38a45d4c0e9e4eb1cd553c8e95d17ce05ccea09aacfda258b9b953d74e" as fx;
+type Input = { anchor: Bytes<exact=32>, read: fx.EdgeQuery, edgeId: Bytes<exact=32>, fromId: Bytes<exact=32> };
+intent link(input: Input) returns fx.Edges
+  profile fx.graphEffects
+  basis input.anchor
+  budget <= fx.budget
+{
+  let observed: fx.Edges = fx.outgoing(input.read)
+    else {
+      sourceMissing(query) => fx.SourceMissing,
+      edgeBound(query) => fx.EdgeBoundExceeded,
+      scanBound(query) => fx.ScanBoundExceeded,
+    };
+  let target: Bytes<exact=32> = if 0u64 < listLen(observed) then listAt(observed, 0u64).toId else input.read.nodeId;
+  let write: fx.EdgeWrite = { warpId: input.read.warpId, edgeId: input.edgeId, fromId: input.fromId, toId: target, edgeType: input.read.edgeType };
+  let linked: fx.Written = fx.ensureEdge(write);
+  let n: U64 = 11u64;
+  require n < 9u64 else fx.SourceMissing;
+  return observed;
+}

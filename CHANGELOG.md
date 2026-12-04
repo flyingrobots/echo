@@ -21,6 +21,21 @@
   verifier `b327ee3f…` (1,286,347 bytes); package digest `1660af7a…`,
   manifest `7c4ddd46…`.
 
+- An effect Tick proof for a payload-carrying failing `require`
+  (flyingrobots/echo#1321). Ambyte `4805882c` builds `link` with
+  `require n < 9u64 else fx.Traced({ at: n, k: 3u64 })` after its edge
+  write, and the same program with the payload-free `fx.SourceMissing`, each
+  under both cost schedules (`edict-effect-require-payload`,
+  `edict-effect-require-reason`, and their `-shared` twins). The compiler
+  carries 2,741 and 2,728. On 0 to 4 source edges, one real `tick_once`
+  refuses each run with its authored reason and an obstruction receipt
+  entry. The receipt carries the frame's exact `ambyte-tariff/3` charge,
+  which is never above the carried bound on 0 to 5 edges (at most 2,506). The charges are pinned and equal on both schedules. The payload adds exactly its
+  static price, 13. The charge does not equal the bound: the constant bound
+  prices the read at its maximum, while a run reads the edges that exist,
+  and five edges refuse at the read first. `effect_step_publication` expects
+  the profile refusal for a shared-read program that requires no intrinsic.
+
 - The C010 predecessor control in `xtask --example effect_v2_admission`
   takes `--expect-refusal KIND:FAILURE@FIELD[#ROLE][,...]` and passes only
   when the predecessor refuses with that diagnostic kind and exactly those

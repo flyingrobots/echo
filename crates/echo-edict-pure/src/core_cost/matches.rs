@@ -29,7 +29,7 @@ impl<'a> Checker<'a, '_> {
             if !remaining.remove(tag) {
                 return Err(());
             }
-            let binder = super::super::map_field(arm, "binder");
+            let binder = super::map_field(arm, "binder");
             exact(
                 arm,
                 if binder.is_none() {

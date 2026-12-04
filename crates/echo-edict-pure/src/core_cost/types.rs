@@ -214,7 +214,7 @@ impl Schema {
 /// tariff: no charge derives from it, and exhausting it refuses the package.
 /// Twice the largest measured need (the whole revised ReplaceRange, helpers and
 /// effect body, needs 697,971), rounded up to a power of two.
-pub(in crate::executable_operation) const PROOF_WORK: usize = 2_097_152;
+pub const PROOF_WORK: usize = 2_097_152;
 
 pub(super) struct Types<'a> {
     pub module: &'a Value,
@@ -340,7 +340,7 @@ impl<'a> Types<'a> {
         {
             self.proof_work(spec.len())?;
             let mut fields = BTreeMap::new();
-            for (field, ty) in super::super::record_type::fields(spec)? {
+            for (field, ty) in super::record_type::fields(spec)? {
                 fields.insert(field.to_owned(), self.resolve(ty, depth + 1)?);
             }
             return Ok(Schema::Fields(fields));
@@ -372,7 +372,7 @@ impl<'a> Types<'a> {
             }
             "Bytes" => {
                 let high = unsigned(get(definition, "max")?)?;
-                let low = super::super::map_field(definition, "min")
+                let low = super::map_field(definition, "min")
                     .map(unsigned)
                     .transpose()?
                     .unwrap_or(0);

@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 1,352,151 bytes with SHA-256
-`343a12821ba8372445221270b0814f0a7dfbbce04486222ed300854037d78687`.
+The checked component is 1,348,648 bytes with SHA-256
+`4559a84f5e003ef1b3eae1452869a7cd41f03e8115a30e7049dc325aa2103e2e`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 1,281,781 bytes
+`wit-component` version recorded above. Its checked component is 1,271,276 bytes
 with SHA-256
-`2e14dd12c8619ba0e8d996369a76527b435509b2f2b98d43a965faa6d68114bd`.
+`6be2887f08628e076491bf0b925dd0b51540844cc2d0b0700fcca6d9638855fc`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -65,15 +65,15 @@ it charges `len`, `at` and `slice` their byte operand one cell and a
 comparison its shorter operand. The lowerer also links `echo-edict-pure`
 (flyingrobots/echo#1245), and both carry the C022 effect profile (flyingrobots/echo#1258); the lowerer emits and the verifier checks the C020 typing certificate (flyingrobots/echo#1240, #1242), and the effect carriage is read from the
 Target IR intent under the `effect-bound-v1` provider schema with the 256 MiB and 2^29-step
-effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243), and the lowerer refuses an `effectBound` that disagrees with the `ambyte-tariff/3` bound computed in `echo-edict-pure` (flyingrobots/echo#1298, #1299, #1296), and the check reports the spend of reading declared type names (flyingrobots/echo#1239), and `certified_bound` delegates to `checked_bound`, which installation calls (flyingrobots/echo#1262), and the bound prices guard failure payloads and certificate recording types each declared name once (flyingrobots/echo#1307, #1305), and the lowerer refuses a configuration whose `maxAllocatedBytes` is below the judged static allocation bound (flyingrobots/echo#1313), and both admit, type and charge effect arm payloads (flyingrobots/echo#1312), and the verifier refuses a package whose `max_allocated_bytes` is below the judged static allocation bound (flyingrobots/echo#1319). Both were built from source commit
-`26298404` (#1324 with main merged) by the two
+effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243), and the lowerer refuses an `effectBound` that disagrees with the `ambyte-tariff/3` bound computed in `echo-edict-pure` (flyingrobots/echo#1298, #1299, #1296), and the check reports the spend of reading declared type names (flyingrobots/echo#1239), and `certified_bound` delegates to `checked_bound`, which installation calls (flyingrobots/echo#1262), and the bound prices guard failure payloads and certificate recording types each declared name once (flyingrobots/echo#1307, #1305), and the lowerer refuses a configuration whose `maxAllocatedBytes` is below the judged static allocation bound (flyingrobots/echo#1313), and both admit, type and charge effect arm payloads (flyingrobots/echo#1312), and the verifier refuses a package whose `max_allocated_bytes` is below the judged static allocation bound (flyingrobots/echo#1319), and both refuse an effect arm payload that does not match its obstruction's `payloadSchema` (flyingrobots/echo#1327). Both were built from source commit
+`03a0c744` (#1344: #1327, #1331 and #1332 combined) by the two
 G4 candidate jobs of
-[det-gates run 47365480532](https://github.com/flyingrobots/echo/actions/runs/47365480532);
+[det-gates run 47412999629](https://github.com/flyingrobots/echo/actions/runs/47412999629);
 both candidates were byte-identical for each component: lowerer
-`343a12821ba8372445221270b0814f0a7dfbbce04486222ed300854037d78687`
-(1,352,151 bytes), verifier
-`2e14dd12c8619ba0e8d996369a76527b435509b2f2b98d43a965faa6d68114bd`
-(1,281,781 bytes).
+`4559a84f5e003ef1b3eae1452869a7cd41f03e8115a30e7049dc325aa2103e2e`
+(1,348,648 bytes), verifier
+`6be2887f08628e076491bf0b925dd0b51540844cc2d0b0700fcca6d9638855fc`
+(1,271,276 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

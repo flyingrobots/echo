@@ -398,7 +398,8 @@ it did before.
 On the bounded-read route the provider lowerer
 (`crates/echo-edict-provider-lowerer/src/executable_operation/source_functions.rs`)
 and verifier
-(`crates/echo-edict-provider-verifier/src/executable_operation/source_functions.rs`)
+(`crates/echo-edict-pure/src/core_cost.rs`, the shared judgment it calls
+since flyingrobots/echo#1331)
 judge the same bodies independently with input-constraint facts and `let`
 ceilings, and the three judgments must agree. They differ in one way today:
 the providers let a constraint use the constraints before it, where Edict and

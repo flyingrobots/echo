@@ -139,8 +139,8 @@ proposal constructor supports mutations and refuses a `Query`; authored reads
 remain a separate bounded observer/optic path and must never be represented as
 synthetic mutations.
 
-The refreshed 1,352,151-byte checked lowerer component has SHA-256
-`343a12821ba8372445221270b0814f0a7dfbbce04486222ed300854037d78687` and has
+The refreshed 1,348,648-byte checked lowerer component has SHA-256
+`4559a84f5e003ef1b3eae1452869a7cd41f03e8115a30e7049dc325aa2103e2e` and has
 crossed the reproducible promotion boundary. The pinned Edict host admits its
 generated envelope under the owning `generated-artifact` CDDL root, and the
 isolated host fixture exercises the exact helper binding, typed codecs, EINT
@@ -236,6 +236,13 @@ the body's types, proven ranges and declared Core budget, under a static cost
 model over declared types that does not bound the runtime's meter. It does not
 judge graph-law semantics or grant authority. The verifier judges the same programs
 independently in `effect_package::verify_effect_package`.
+
+The lowerer keeps its own static allocation bound in bytes. The verifier uses
+the shared one, `echo_edict_pure::core_cost::allocation_bound`
+(flyingrobots/echo#1331), which runtime installation is to call under
+flyingrobots/echo#1325. A unit test holds the lowerer's bound equal to it on
+every retained-corpus program the verifier accepts and on Jim's effect-bound
+ReplaceRange, 139,937,630 bytes (flyingrobots/echo#1332).
 
 ## Refusal reasons
 

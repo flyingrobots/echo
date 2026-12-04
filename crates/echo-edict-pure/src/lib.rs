@@ -27,6 +27,8 @@ mod checked_integer_tests;
 #[doc(hidden)]
 pub mod control_order;
 #[doc(hidden)]
+pub mod core_cost;
+#[doc(hidden)]
 pub mod decode;
 #[doc(hidden)]
 pub mod effect_bound;
@@ -51,6 +53,8 @@ pub mod instruction_relation;
 #[doc(hidden)]
 pub mod integer_operations;
 #[doc(hidden)]
+pub mod intrinsic_names;
+#[doc(hidden)]
 pub mod list_operations;
 #[cfg(test)]
 mod list_operations_tests;
@@ -72,6 +76,8 @@ mod option_value_tests;
 pub mod ordered_records;
 #[doc(hidden)]
 pub mod proven_order;
+#[doc(hidden)]
+pub mod refusal_reason;
 #[doc(hidden)]
 pub mod shared_reads;
 #[cfg(test)]

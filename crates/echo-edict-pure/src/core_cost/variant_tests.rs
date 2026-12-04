@@ -109,7 +109,7 @@ fn fixture(result: Value, ty: &str) -> (Value, Value) {
 }
 fn refused(core: &Value, exports: &Value) {
     assert!(
-        matches!(validate(core, exports, false, 0),Err(refusal) if refusal.kind==crate::ProviderRefusalKind::UnsupportedSemantics)
+        matches!(validate(core, exports, false, 0),Err(refusal) if refusal.kind==super::ProviderRefusalKind::UnsupportedSemantics)
     );
 }
 

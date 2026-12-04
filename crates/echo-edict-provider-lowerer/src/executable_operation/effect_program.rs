@@ -18,6 +18,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Check<T> = Result<T, ()>;
 
+#[cfg(test)]
+#[path = "shared_bound_tests.rs"]
+mod shared_bound_tests;
+
 const PROFILE_GRAPH_EFFECTS: &str = "continuum.profile.graph-effects/v1";
 /// The ordered Target IR contract: a flat order of instruction ids.
 const ORDERED_TARGET_IR: &str = "echo.span-ir/v2";

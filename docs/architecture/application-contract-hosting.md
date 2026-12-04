@@ -690,7 +690,8 @@ evaluator is unchanged. Under the schedule:
 The lowerer
 ([`shared_reads.rs`](../../crates/echo-edict-provider-lowerer/src/executable_operation/source_functions/shared_reads.rs))
 and the verifier
-([`shared_charge.rs`](../../crates/echo-edict-provider-verifier/src/executable_operation/source_functions/shared_charge.rs))
+([`shared_charge.rs`](../../crates/echo-edict-pure/src/core_cost/shared_charge.rs),
+in the shared `echo-edict-pure` judgment since flyingrobots/echo#1331)
 each apply Amblicit's static rules from
 `target_ir/fold_work/shared_reads.rs`, so their minimum budget equals the
 compiler's. Each static rule charges at least what the runtime charges for the
@@ -747,6 +748,16 @@ require     = (1, 0) + predicate
             + (2 + n, 64 + sum of (64 + key length))
             + copying size of the payload record type
 ```
+
+An effect arm's payload must match the `payloadSchema` its obstruction
+declares in the lawpack exports (flyingrobots/echo#1327). The shared judgment
+in `echo-edict-pure` types each payload field with the arm binder available,
+then requires the record to have exactly the schema's fields, each of a type
+the schema's field type accepts; the lowerer and the verifier refuse any
+other record when they record or check the typing certificate, and so does
+Echo's runtime installation, which runs the same judgment. A bare arm, which
+builds the empty record, stays admitted against any schema, as the compiler
+admits it; refusing it is flyingrobots/amblicit#450.
 
 `n` is the number of payload fields. The `(2 + n, ...)` term is the payload
 record's expression step plus its shell, one cell and one keyed cell per

@@ -3,7 +3,15 @@
 //! Independent verifier parsing of canonical structural record references.
 //! The caller debits the coordinate's bytes before this bounded scan.
 
-pub(super) fn fields(mut input: &str) -> Result<Vec<(&str, &str)>, ()> {
+/// The `(name, type)` fields of a structural record reference.
+///
+/// # Errors
+/// `()` when `input` is not a record type expression.
+#[allow(
+    clippy::result_unit_err,
+    reason = "A malformed spelling has one cause."
+)]
+pub fn fields(mut input: &str) -> Result<Vec<(&str, &str)>, ()> {
     let mut fields = Vec::new();
     while !input.is_empty() {
         let mut level = 0_i32;

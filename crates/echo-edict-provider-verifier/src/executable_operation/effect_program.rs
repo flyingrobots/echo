@@ -18,6 +18,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Check<T> = Result<T, ()>;
 
+#[cfg(test)]
+#[path = "shared_bound_tests.rs"]
+mod shared_bound_tests;
+
 const PROFILE_GRAPH_EFFECTS: &str = "continuum.profile.graph-effects/v1";
 /// The ordered contract: one flat order of instruction ids.
 const ORDERED_DOMAIN: &str = "echo.span-ir/v2";
@@ -154,15 +158,8 @@ pub(crate) struct Judged {
     pub(crate) allocation_bound: u64,
 }
 
-/// A graph-read declaration: the record both the bounded-read and the
-/// authored-effect configurations carry (echo#982).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GraphReads<'a> {
-    /// Bucket edges one evaluation may inspect, matching or not.
-    pub(crate) max_edge_scans: u64,
-    /// Module-local name of the source helper deciding each closure child.
-    pub(crate) selector: Option<&'a str>,
-}
+/// A graph-read declaration (echo#982); the shared judgment owns its shape.
+pub(crate) use echo_edict_pure::core_cost::GraphReads;
 
 /// Audits one `graphReads` record: exactly its three ceilings, within the
 /// bounded-read bounds, and an optional nonempty selector name.

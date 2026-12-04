@@ -7,6 +7,37 @@
 
 ### Added
 
+- `echo_edict_pure::core_cost::allocation_bound` returns the static
+  allocation bound in bytes of a certified effect intent from the inputs
+  `instruction_relation::check` takes, plus the graph-read declaration and
+  whether the catalog admits identity contracts (flyingrobots/echo#1331). The verifier's source-function and core-cost
+  judgment moved into `echo-edict-pure` as `core_cost` unchanged, so the
+  verifier and, next, runtime installation (flyingrobots/echo#1325) compute
+  one figure; the lowerer keeps its own copy. A test holds the shared bound
+  equal to the verifier's judged bound on every accepted retained-corpus
+  package and pins Jim's effect-bound ReplaceRange at 139,937,630 bytes: a
+  branch arm's statement result costs no cell (ruling on
+  flyingrobots/echo#1326).
+
+- The lowerer keeps its own static allocation bound, and a unit test holds
+  it equal to `core_cost::allocation_bound` on every retained-corpus program
+  it accepts and on ReplaceRange (flyingrobots/echo#1332).
+
+- The lowerer and verifier refuse an effect arm whose payload does not match
+  its obstruction's `payloadSchema` in the lawpack exports: a renamed,
+  missing or extra field, or a field whose type the schema does not accept
+  (flyingrobots/echo#1327). The check is in the shared judgment in
+  `echo-edict-pure`, so both refuse when recording or checking the typing
+  certificate, and so does Echo's runtime installation, which runs it too. A
+  bare arm stays admitted against any schema, as the compiler admits it
+  (flyingrobots/amblicit#450). `link-arm-payload` is still admitted at the
+  same bound.
+  One promotion carries this change with flyingrobots/echo#1331 and #1332
+  (flyingrobots/echo#1335): components from det-gates run 47412999629,
+  built at `03a0c744` (G4 candidates byte-equal): lowerer `4559a84f…`
+  (1,348,648 bytes), verifier `6be2887f…` (1,271,276 bytes); package digest
+  `ba3937dc…`, manifest `a3872fde…`.
+
 - A host-contract cross-check pins compiler bound = Echo bound for Jim's
   ReplaceRange (flyingrobots/echo#1334, ruling on flyingrobots/echo#1326).
   `scripts/replace-range-bound-crosscheck.sh` builds the retained source

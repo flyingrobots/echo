@@ -119,7 +119,7 @@ fn entries(node: &Value) -> Check<Vec<(&str, &Value)>> {
 
 /// Whether the module requires the shared-read schedule.
 pub(super) fn required(module: &Value) -> Check<bool> {
-    let Some(capabilities) = super::super::map_field(module, "requiredCoreCapabilities") else {
+    let Some(capabilities) = super::map_field(module, "requiredCoreCapabilities") else {
         return Ok(false);
     };
     Ok(sequence(capabilities)?
@@ -223,7 +223,7 @@ impl<'a> Checker<'a, '_> {
         for constraint in sequence(get(intent, "inputConstraints")?)? {
             charge.append(self.shared_condition(get(constraint, "predicate")?)?)?;
         }
-        if let Some(basis) = super::super::map_field(intent, "basis") {
+        if let Some(basis) = super::map_field(intent, "basis") {
             charge.append(self.shared_value(basis)?)?;
         }
         let body = get(intent, "body")?;
@@ -534,7 +534,7 @@ impl<'a> Checker<'a, '_> {
             // A failure builds nothing: its own tick is all it costs.
             "local" | "const" | "fail" => Charge::default(),
             "field" => self.shared_value(get(node, "base")?)?,
-            "variant" => match super::super::map_field(node, "payload") {
+            "variant" => match super::map_field(node, "payload") {
                 Some(payload) => self.shared_value(payload)?,
                 None => Charge::default(),
             },
@@ -578,7 +578,7 @@ impl<'a> Checker<'a, '_> {
                 let mut worst = Charge::default();
                 for arm in arms {
                     let mut arm_charge = self.shared_value(get(arm, "body")?)?;
-                    if super::super::map_field(arm, "binder").is_some() {
+                    if super::map_field(arm, "binder").is_some() {
                         arm_charge.append(ticks(1))?;
                     }
                     worst = Charge::choice(worst, arm_charge);

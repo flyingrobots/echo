@@ -8,12 +8,12 @@
 //! cap to later nodes, earlier conjuncts of one `all` prove later ones, and a
 //! `require` proves nothing.
 use super::effect_block::Audit;
+use super::GraphReads;
 use super::{
     exact, get, members, prepare, sequence, string, unsigned, Charge, Check, Checker, Frame,
     Schema, Types, Value,
 };
-use crate::executable_operation::effect_program::GraphReads;
-use crate::executable_operation::intrinsic_names::operation;
+use crate::intrinsic_names::operation;
 use crate::refusal_reason::{RefusalReason as R, Trail};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,15 +38,18 @@ const SECOND_ROW_BYTES: u128 = 128;
 const NODE_RECORDS: u128 = 384;
 
 /// What the verifier's relation established about one effect node.
-pub(in crate::executable_operation) struct EffectSite {
-    pub(in crate::executable_operation) intrinsic: String,
-    pub(in crate::executable_operation) input: String,
-    pub(in crate::executable_operation) output: String,
+pub struct EffectSite {
+    /// The target intrinsic the effect's step calls.
+    pub intrinsic: String,
+    /// The Core type name of the effect's input.
+    pub input: String,
+    /// The Core type name of what the effect delivers.
+    pub output: String,
 }
 
 impl EffectSite {
     /// The graph-read operation the site calls, if it calls one.
-    pub(in crate::executable_operation) fn graph_read(&self) -> Option<&'static str> {
+    pub fn graph_read(&self) -> Option<&'static str> {
         match operation(&self.intrinsic) {
             Some("outgoing-edge-read") => Some("outgoing-edge-read"),
             Some("closure-read") => Some("closure-read"),
@@ -58,7 +61,11 @@ impl EffectSite {
 /// Audits the selected intent's body against the module's helpers and
 /// returns its verified static allocation bound in bytes
 /// (flyingrobots/echo#1319).
-pub(in crate::executable_operation) fn judge(
+///
+/// # Errors
+/// `()`, with `trail` naming the check that refused and where.
+#[allow(clippy::result_unit_err, reason = "The trail carries the refusal.")]
+pub fn judge(
     core: &Value,
     exports: &Value,
     (intent_name, intent): (&str, &Value),
@@ -69,10 +76,10 @@ pub(in crate::executable_operation) fn judge(
 ) -> Check<u64> {
     // Core names an unsigned width directly; the runtime has no `Int` kind.
     // A nominal entry has exactly its kind, contract and representation.
-    if let Some(types) = super::super::map_field(core, "types") {
+    if let Some(types) = super::map_field(core, "types") {
         for (name, definition) in members(types)? {
             trail.at(R::TypeTable, &["core", "types", string(name)?]);
-            match super::super::map_field(definition, "kind") {
+            match super::map_field(definition, "kind") {
                 Some(Value::Text(kind)) if kind == "Int" => return Err(()),
                 Some(Value::Text(kind)) if kind == "Nominal" => {
                     exact(definition, &["kind", "contract", "representation"])?;
@@ -151,7 +158,7 @@ impl<'a> Checker<'a, '_> {
         let input_type = self.types.local(input)?;
         let mut charge = self.boundary(&input_type)?;
         frame.define(input, input_type)?;
-        if let Some(basis) = super::super::map_field(intent, "basis") {
+        if let Some(basis) = super::map_field(intent, "basis") {
             trail.at(R::Basis, &["core", "intents", intent_name, "basis"]);
             let checked = self.expression(basis, &frame, 0)?;
             // The runtime refuses any evaluation basis but exactly 32 bytes.

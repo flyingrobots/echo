@@ -25,7 +25,7 @@ impl Types<'_> {
             }) {
                 return Err(());
             }
-            let child = if let Some(reference) = super::super::map_field(entry, "payload") {
+            let child = if let Some(reference) = super::map_field(entry, "payload") {
                 exact(entry, &["payload"])?;
                 Some(self.resolve(string(reference)?, depth + 1)?)
             } else {
@@ -57,7 +57,7 @@ impl<'a> Checker<'a, '_> {
         frame: &Frame<'a>,
         depth: usize,
     ) -> Check<Expression> {
-        let payload = super::super::map_field(value, "payload");
+        let payload = super::map_field(value, "payload");
         exact(
             value,
             if payload.is_none() {

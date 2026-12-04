@@ -500,3 +500,6 @@ fn an_effect_blocked_fixed_operation_in_a_no_commit_unit_stays_pending() {
     );
     assert!(f1.is_pending());
 }
+
+#[path = "effect_failure_rows_tests.rs"]
+mod failure_rows;

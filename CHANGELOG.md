@@ -17,6 +17,15 @@
   zero. Nothing calls it yet: the certificate-driven reads and loops
   (flyingrobots/echo#1299) and the agreement check (flyingrobots/echo#1296)
   follow.
+- `echo-edict-pure` prices an effect intent (`effect_bound`,
+  flyingrobots/echo#1299): a minimal effect-intent shape (`EffectIntent`,
+  `EffectNode`, `EffectBlock`) priced as the compiler's `Meter::{block, node}`
+  prices it: a read at its maximum, a write at the value it stores, a loop at
+  its bound, `require` and attempts as guard events, a branch at its
+  costliest arm. Given the certificate's `rounds` for the intent body
+  (`Recorder::certified_rounds`), a model whose loop and fold bounds are not
+  exactly those is refused. An external action and input constraints are
+  refused.
 
 ### Changed
 

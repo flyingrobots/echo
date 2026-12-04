@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+//! This module owns the static `ambyte-tariff/3` bound `U` of an effect
+//! intent (echo#1299; placement ruled on echo#1296).
+//!
+//! It ports the compiler's `Meter::{block, node}` (Amblicit
+//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `bdf320bb`) on
+//! top of the pure pricing of [`crate::static_bound`]. The effect-intent
+//! nodes are modelled in `warp-core`, so this module gives the shared crate
+//! the minimal shape it needs ([`EffectIntent`]); `warp-core` and Echo's
+//! provider lowerer both build it and call [`effect_bound`].
+//!
+//! The rules: a block is its nodes, then its result. A read touches what it
+//! delivers, at its type's maximum `M`; a write touches the whole value it
+//! stores. A loop is its iterable plus, for each of its rounds, a
+//! loop-round event and its body. A `require` and an attempt add a guard
+//! event `5 + 1`. A branch is its predicate, a selection event `5 + 1` and
+//! its costliest arm. An external action and input constraints are
+//! refused, as the compiler refuses them, never priced as zero.
+//!
+//! C022 rule 2 takes each round bound from the fact the certificate names.
+//! The judgment has already checked every authored bound against the
+//! certificate's `rounds`; given the intent body's certified rounds,
+//! [`effect_bound`] also refuses a model whose loop and fold bounds are not
+//! exactly those, so the bound priced is the certified one.
+use crate::model::{Binding, Expr, Helper, Predicate, RuntimeType, MAX_DEPTH};
+use crate::static_bound::{BoundError, Pricer, Scope};
+use std::collections::BTreeMap;
+
+/// A block: its nodes, then its result expression.
+pub struct EffectBlock {
+    pub nodes: Vec<EffectNode>,
+    pub result: Expr,
+}
+
+/// One node of an effect intent's body, as Core states it.
+pub enum EffectNode {
+    Let(Binding),
+    /// An effect call: `binding.value` is its input, `binding.ty` what it
+    /// delivers. `writes` when the adapter says the effect writes.
+    Effect {
+        binding: Binding,
+        writes: bool,
+    },
+    Require(Predicate),
+    /// A call to a failing helper, guarded on its outcome.
+    Attempt(Binding),
+    For {
+        binder: String,
+        item: RuntimeType,
+        iterable: Expr,
+        bound: u64,
+        body: EffectBlock,
+    },
+    Branch {
+        condition: Predicate,
+        then_body: EffectBlock,
+        else_body: EffectBlock,
+    },
+    /// An external action request, which this calculation does not price.
+    ExternalAction,
+}
+
+/// An effect intent: its input, its input constraints and its body.
+pub struct EffectIntent {
+    pub input_id: String,
+    pub input_type: RuntimeType,
+    pub constraints: Vec<(String, Predicate)>,
+    pub body: EffectBlock,
+}
+
+type Result<T> = std::result::Result<T, BoundError>;
+
+fn add(a: u64, b: u64) -> Result<u64> {
+    a.checked_add(b).ok_or(BoundError::Overflow)
+}
+
+fn event(t: u64) -> Result<u64> {
+    add(5, t)
+}
+
+/// The intent's static bound `U` under `ambyte-tariff/3`. `rounds`, when
+/// given, is the certificate's `rounds` bounds for the intent's body
+/// ([`crate::certificate::Recorder::certified_rounds`]).
+///
+/// # Errors
+/// [`BoundError`] when a construct is unpriced or unsized, arithmetic
+/// overflows, or the loop and fold bounds are not the certified ones.
+pub fn effect_bound(
+    intent: &EffectIntent,
+    helpers: &BTreeMap<String, Helper>,
+    named: &BTreeMap<String, RuntimeType>,
+    rounds: Option<&[u64]>,
+) -> Result<u64> {
+    if !intent.constraints.is_empty() {
+        return Err(BoundError::Unsupported("input constraints".into()));
+    }
+    if let Some(certified) = rounds {
+        let mut authored = Vec::new();
+        block_bounds(&intent.body, &mut authored, 0)?;
+        let mut certified = certified.to_vec();
+        authored.sort_unstable();
+        certified.sort_unstable();
+        if authored != certified {
+            return Err(BoundError::Unsupported(
+                "round bounds the certificate does not name".into(),
+            ));
+        }
+    }
+    let pricer = Pricer::new(helpers, named);
+    let mut scope = Scope::from([(intent.input_id.clone(), intent.input_type.clone())]);
+    Meter { pricer: &pricer }.block(&intent.body, &mut scope, 0)
+}
+
+struct Meter<'a, 'p> {
+    pricer: &'a Pricer<'p>,
+}
+
+impl Meter<'_, '_> {
+    fn block(&self, block: &EffectBlock, scope: &mut Scope, depth: usize) -> Result<u64> {
+        if depth > MAX_DEPTH {
+            return Err(BoundError::Unsupported("nesting".into()));
+        }
+        let mut total = 0;
+        for node in &block.nodes {
+            total = add(total, self.node(node, scope, depth)?)?;
+        }
+        add(total, self.pricer.expr(&block.result, scope)?.0)
+    }
+
+    fn node(&self, node: &EffectNode, scope: &mut Scope, depth: usize) -> Result<u64> {
+        Ok(match node {
+            EffectNode::Let(binding) => {
+                let charge = self.pricer.expr(&binding.value, scope)?.0;
+                scope.insert(binding.id.clone(), binding.ty.clone());
+                charge
+            }
+            EffectNode::Require(predicate) => {
+                add(self.pricer.predicate(predicate, scope)?, event(1)?)?
+            }
+            EffectNode::Effect { binding, writes } => {
+                let (charge, input) = self.pricer.expr(&binding.value, scope)?;
+                // A read touches what it delivers (at most its output type);
+                // a write the whole value it stores.
+                let touched = if *writes {
+                    input.bytes()?
+                } else {
+                    crate::static_bound::type_shape(&binding.ty)?.bytes()?
+                };
+                scope.insert(binding.id.clone(), binding.ty.clone());
+                add(charge, event(touched)?)?
+            }
+            EffectNode::Attempt(binding) => {
+                let charge = self.pricer.expr(&binding.value, scope)?.0;
+                scope.insert(binding.id.clone(), binding.ty.clone());
+                add(charge, event(1)?)?
+            }
+            EffectNode::Branch {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                let arms = self
+                    .block(then_body, &mut scope.clone(), depth + 1)?
+                    .max(self.block(else_body, &mut scope.clone(), depth + 1)?);
+                add(
+                    add(self.pricer.predicate(condition, scope)?, event(1)?)?,
+                    arms,
+                )?
+            }
+            EffectNode::For {
+                binder,
+                item,
+                iterable,
+                bound,
+                body,
+            } => {
+                let mut inner = scope.clone();
+                inner.insert(binder.clone(), item.clone());
+                let per_round = add(event(0)?, self.block(body, &mut inner, depth + 1)?)?;
+                add(
+                    self.pricer.expr(iterable, scope)?.0,
+                    per_round.checked_mul(*bound).ok_or(BoundError::Overflow)?,
+                )?
+            }
+            EffectNode::ExternalAction => {
+                return Err(BoundError::Unsupported("external action".into()))
+            }
+        })
+    }
+}
+
+/// The round bounds of every loop and fold in `block`, helpers excluded
+/// (their folds are certified in their own bodies).
+fn block_bounds(block: &EffectBlock, out: &mut Vec<u64>, depth: usize) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(BoundError::Unsupported("nesting".into()));
+    }
+    for node in &block.nodes {
+        match node {
+            EffectNode::Let(binding)
+            | EffectNode::Attempt(binding)
+            | EffectNode::Effect { binding, .. } => expr_bounds(&binding.value, out, depth + 1)?,
+            EffectNode::Require(predicate) => predicate_bounds(predicate, out, depth + 1)?,
+            EffectNode::For {
+                iterable,
+                bound,
+                body,
+                ..
+            } => {
+                out.push(*bound);
+                expr_bounds(iterable, out, depth + 1)?;
+                block_bounds(body, out, depth + 1)?;
+            }
+            EffectNode::Branch {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                predicate_bounds(condition, out, depth + 1)?;
+                block_bounds(then_body, out, depth + 1)?;
+                block_bounds(else_body, out, depth + 1)?;
+            }
+            EffectNode::ExternalAction => {}
+        }
+    }
+    expr_bounds(&block.result, out, depth + 1)
+}
+
+fn predicate_bounds(predicate: &Predicate, out: &mut Vec<u64>, depth: usize) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(BoundError::Unsupported("nesting".into()));
+    }
+    match predicate {
+        Predicate::Compare { left, right, .. } => {
+            expr_bounds(left, out, depth + 1)?;
+            expr_bounds(right, out, depth + 1)
+        }
+        Predicate::All(items) | Predicate::Any(items) => items
+            .iter()
+            .try_for_each(|item| predicate_bounds(item, out, depth + 1)),
+        Predicate::Not(inner) => predicate_bounds(inner, out, depth + 1),
+    }
+}
+
+fn expr_bounds(expr: &Expr, out: &mut Vec<u64>, depth: usize) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(BoundError::Unsupported("nesting".into()));
+    }
+    let mut each = |exprs: &[&Expr]| {
+        exprs
+            .iter()
+            .try_for_each(|e| expr_bounds(e, out, depth + 1))
+    };
+    match expr {
+        Expr::Constant(..) | Expr::Local(..) | Expr::Fail(_) => Ok(()),
+        Expr::Variant { payload, .. } => payload.as_deref().map_or(Ok(()), |p| each(&[p])),
+        Expr::Match(scrutinee, arms) => {
+            let mut all: Vec<&Expr> = vec![scrutinee];
+            all.extend(arms.iter().map(|arm| &arm.body));
+            each(&all)
+        }
+        Expr::Field(base, _) => each(&[base]),
+        Expr::List(values) | Expr::Call(_, values) | Expr::Identity(_, values) => {
+            each(&values.iter().collect::<Vec<_>>())
+        }
+        Expr::Option { args, .. } => each(&args.iter().collect::<Vec<_>>()),
+        Expr::Record(fields) | Expr::OrderedRecord(fields) => {
+            each(&fields.iter().map(|(_, v)| v).collect::<Vec<_>>())
+        }
+        Expr::If(condition, yes, no) => {
+            predicate_bounds(condition, out, depth + 1)?;
+            expr_bounds(yes, out, depth + 1)?;
+            expr_bounds(no, out, depth + 1)
+        }
+        Expr::Fold { initial, bound, .. } => {
+            out.push(*bound);
+            expr_bounds(initial, out, depth + 1)
+        }
+        Expr::ListLength { value, .. }
+        | Expr::ByteUtf8 { value, .. }
+        | Expr::ByteLength { value, .. }
+        | Expr::ByteCount { value, .. } => each(&[value]),
+        Expr::ListAt { value, index, .. } | Expr::ByteAt { value, index, .. } => {
+            each(&[value, index])
+        }
+        Expr::ListAppend { value, item, .. } => each(&[value, item]),
+        Expr::ByteSlice {
+            value, start, end, ..
+        } => each(&[value, start, end]),
+        Expr::ListConcat { left, right, .. }
+        | Expr::ByteConcat { left, right, .. }
+        | Expr::UnsignedAdd { left, right, .. }
+        | Expr::UnsignedSubtract { left, right, .. }
+        | Expr::Integer { left, right, .. } => each(&[left, right]),
+    }
+}

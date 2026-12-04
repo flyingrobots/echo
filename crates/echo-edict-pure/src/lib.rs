@@ -27,6 +27,10 @@ pub mod control_order;
 #[doc(hidden)]
 pub mod decode;
 #[doc(hidden)]
+pub mod effect_bound;
+#[cfg(test)]
+mod effect_bound_tests;
+#[doc(hidden)]
 pub mod evaluate;
 #[doc(hidden)]
 pub mod failure_sets;

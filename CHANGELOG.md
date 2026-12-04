@@ -13,6 +13,9 @@
   each link adds check work linear in its length. `instruction_relation::Checked`
   reports `declared_nodes`, the node budget spent reading declared type names,
   so re-expanding named types at installation fails the chain test.
+  Components promoted from det-gates run 47277224473 at `7d6de6af` (G4
+  candidates byte-equal): lowerer `d9f15afc...` (1,332,529 bytes), verifier
+  `2bf77d5a...` (1,257,291 bytes); provider package `6a01a1f8...`.
 - `echo-edict-pure` prices the pure part of a program under `ambyte-tariff/3`
   (`static_bound`, flyingrobots/echo#1298): a port of the compiler's
   `effectBound` expression rules (Amblicit `effect_bound.rs` at `bdf320bb`)

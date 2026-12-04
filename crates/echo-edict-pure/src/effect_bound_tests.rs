@@ -245,6 +245,16 @@ fn loop_bounds_are_the_ones_the_certificate_names() {
     ));
 }
 
+#[test]
+fn a_loop_without_a_certified_bound_is_refused() {
+    // flyingrobots/echo#1262: no certified round bound for the loop, so no
+    // `U`; installation refuses the carried bound as `bound-mismatch`.
+    assert!(matches!(
+        effect_bound(&counting_loop(4), &BTreeMap::new(), &BTreeMap::new(), &[]),
+        Err(BoundError::Unsupported(_))
+    ));
+}
+
 fn list_of(max: u64) -> RuntimeType {
     RuntimeType::List {
         item: Some(Arc::new(U8)),

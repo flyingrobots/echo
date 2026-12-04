@@ -1461,6 +1461,28 @@ fn a_carried_bound_that_differs_from_the_recomputed_one_is_refused() {
     }
 }
 
+/// A package whose carried `U` is both wrong and above `B` is refused as
+/// `bound-mismatch`: `B` only ever judges a recomputed `U`.
+#[test]
+fn a_mismatch_is_reported_before_the_policy_maximum() {
+    let (host, _head) = bare_host(None);
+    let (bytes, identity) = profiled_package_carrying(BOUND + 1);
+    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+        .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
+            MAX_RANGE_EDGES,
+            NODE_TYPE,
+            limits(),
+        ))
+        .with_maximum_effect_units(BOUND);
+    let error = host
+        .admit_echo_operation_package(&policy, bytes)
+        .expect_err("refused");
+    assert_eq!(
+        error.artifact().expect("an artifact refusal").reason_code(),
+        "effect-program.bound-mismatch"
+    );
+}
+
 /// A policy without `B` keeps today's behaviour, and its identity is
 /// unchanged by the new field's absence.
 #[test]

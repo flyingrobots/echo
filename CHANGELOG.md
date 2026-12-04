@@ -44,7 +44,13 @@
   `effect_profile` bound that differs, or a program it cannot price, as
   `effect-program.bound-mismatch`. The scalar maximum `B` is then compared
   with a recomputed `U`. Recovery re-runs this admission, so a retained
-  installation with a wrong bound no longer recovers. Test fixtures that
+  installation with a wrong bound no longer recovers: reopening a runtime WAL
+  that holds one fails as a whole, it is not skipped. Every package the
+  provider lowerer built since flyingrobots/echo#1300 carries the shared
+  calculation's `U`, and no production path persists an effect installation
+  yet; a WAL written by tests or by hand with an arbitrary `U` must be
+  rewritten. Rolling back to a binary from before flyingrobots/echo#1297
+  still refuses a retained policy that carries `B`. Test fixtures that
   carried an arbitrary `U` now carry the computed one (`link` 2,674, the
   staged-then-failed program 2,615).
 - An effect program that its typing certificate accepts is no longer refused

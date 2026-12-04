@@ -10,7 +10,7 @@
 //! for the rest of a block (`charge_independent`) and for the remaining
 //! rounds of a loop (`charge_rounds`).
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
-use super::{Binding, CostSchedule, Instruction, Program};
+use super::{Binding, CostSchedule, Instruction, Prepared, Program};
 use crate::edict_effects::{
     EffectFootprintLaw, EffectFrameError, EffectGraphSchema, EffectRangeReadSession, NodeAperture,
     RecordedNodeAccess, TypedNodeRead,
@@ -107,16 +107,18 @@ fn constant_bytes(name: &str, size: usize) -> Instruction {
 
 fn program(schedule: CostSchedule, instructions: Vec<Instruction>) -> Program {
     Program {
-        input: RuntimeType::Bool,
-        output: RuntimeType::Bool,
-        basis: None,
-        constraints: Vec::new(),
-        instructions,
-        helpers: BTreeMap::new(),
-        result: Expr::constant(Value::Bool(true)),
+        prepared: std::sync::Arc::new(Prepared {
+            input: RuntimeType::Bool,
+            output: RuntimeType::Bool,
+            basis: None,
+            constraints: Vec::new(),
+            instructions,
+            helpers: BTreeMap::new(),
+            result: Expr::constant(Value::Bool(true)),
+            graph_reads: None,
+            schedule,
+        }),
         limits: limits(),
-        graph_reads: None,
-        schedule,
     }
 }
 

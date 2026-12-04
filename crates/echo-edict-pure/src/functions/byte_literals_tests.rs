@@ -45,6 +45,7 @@ fn checked(literal: Value, result_type: &str) -> Result<BTreeMap<String, Helper>
         types: field(&core, "types")?,
         coordinate: "consumer.bytes@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     decode(&core, &exports, &mut parser)
 }

@@ -178,6 +178,7 @@ fn parsed(wire: &Value) -> Result<super::model::Expr, Error> {
         types: &types,
         coordinate: "ids.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     parser.expr(wire, 0)
 }
@@ -527,6 +528,7 @@ fn helpers(functions: Vec<(&'static str, Value)>, coordinate: &str) -> Result<()
         types: &types,
         coordinate,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     decode(&core, &exports, &mut parser).map(|_| ())
 }

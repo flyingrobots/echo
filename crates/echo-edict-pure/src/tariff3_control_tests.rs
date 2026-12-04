@@ -60,10 +60,10 @@ fn predicate_charge(condition: &Predicate, locals: &BTreeMap<&str, Value>) -> u6
 fn option_u8() -> RuntimeType {
     RuntimeType::Variant {
         identity: "O".into(),
-        cases: BTreeMap::from([
+        cases: std::sync::Arc::new(BTreeMap::from([
             ("none".into(), None),
             ("some".into(), Some(RuntimeType::Unsigned(U8))),
-        ]),
+        ])),
     }
 }
 

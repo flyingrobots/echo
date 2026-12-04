@@ -99,6 +99,7 @@ fn checked(core: &Value) -> Result<BTreeMap<String, Helper>, Error> {
         types: field(core, "types")?,
         coordinate: "choices.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let helpers = functions::decode(core, &exports, &mut parser)?;
     functions::check_roots(&helpers, [], [])?;
@@ -514,6 +515,7 @@ fn match_parser_rejects_duplicate_and_empty_arm_lists() -> Result<(), Error> {
             types: field(&source, "types")?,
             coordinate: "choices.example@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         assert!(
             matches!(parser.expr(&value, 0), Err(Error::InvalidArtifact)),
@@ -540,6 +542,7 @@ fn match_parser_leaves_typed_coverage_to_provider_judgments() -> Result<(), Erro
             types: field(&source, "types")?,
             coordinate: "choices.example@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         let expr = parser.expr(&value, 0)?;
         let result = expression(
@@ -651,6 +654,7 @@ fn match_populated_frame_accounting() -> Result<(), Error> {
                 types: field(&f.core, "types")?,
                 coordinate: "choices.example@1",
                 remaining: MAX_PROGRAM_NODES,
+                certified: None,
             };
             let expr = parser.expr(&f.expression, 0)?;
             let locals: BTreeMap<_, _> = ["word", "bytes", "record", "choice"]

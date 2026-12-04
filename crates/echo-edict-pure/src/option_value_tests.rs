@@ -24,6 +24,7 @@ fn judged(case: &Case) -> Result<BTreeMap<String, Helper>, Error> {
         types: field(&case.core, "types")?,
         coordinate: "options.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let intent = field(field(&case.core, "intents")?, "evaluate")?;
     for boundary in ["input", "output"] {

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Raw single-byte counting, its structural needle and its helper-frame bound.
+#![allow(clippy::expect_used, reason = "test code fails loudly")]
+#![allow(clippy::panic, reason = "test code fails loudly")]
 use super::{
     evaluate::{expression, Meter},
     functions::{check_roots, decode},
     model::MAX_PROGRAM_NODES,
     syntax::Parser,
+    values::field,
     EvaluationError as Error, EvaluationLimits,
 };
 use echo_edict_canonical::CanonicalValueV1 as Value;
@@ -93,6 +96,7 @@ fn parsed(wire: &Value) -> Result<super::model::Expr, Error> {
         types: &types,
         coordinate: "count.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     parser.expr(wire, 0)
 }
@@ -193,6 +197,7 @@ fn helpers(functions: Vec<(&'static str, Value)>) -> Result<(), Error> {
         types: &types,
         coordinate: "count.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     decode(&core, &exports, &mut parser).map(|_| ())
 }
@@ -426,6 +431,7 @@ fn certified_body(helper: Value) -> Vec<Value> {
         types: &types,
         coordinate: "count.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let recorder = std::cell::RefCell::new(crate::certificate::Recorder::default());
     super::functions::decode_pure_recorded(&core, &exports, &mut parser, Some(&recorder))
@@ -491,4 +497,227 @@ fn a_carried_let_ceiling_and_the_operand_ceilings_are_recorded() {
         ])]),
         "the let's value is node 0 and carries 32, bounded by its shape"
     );
+}
+
+/// The helper module `lines`, with `types` declared, and its exports.
+fn module(helper: Value, types: Value) -> (Value, Value) {
+    (
+        map([
+            ("functions", map([("lines", helper)])),
+            ("intents", Value::Map(vec![])),
+            ("types", types),
+        ]),
+        map([
+            ("pureFunctions", Value::Array(vec![])),
+            ("effects", Value::Array(vec![])),
+        ]),
+    )
+}
+
+/// Records the helper module's certificate (its body and its declared
+/// names), then checks it in check mode as installation does: the names
+/// one level each, the body against its records. Returns the parser nodes
+/// recording spent, and the parser nodes plus certificate work the check
+/// spent.
+fn record_then_check(helper: Value, types: Value) -> (usize, u64) {
+    let (core, exports) = module(helper, types);
+    let (recorded, checked) = record_and_check(&core, &exports, "count.example@1", |_| {});
+    (recorded, checked.expect("the certificate checks"))
+}
+
+/// Records the module's helper certificate (its bodies and its declared
+/// names), lets `tamper` change the encoded-to-be certificate, then checks
+/// it in check mode as installation does: the names one level each, the
+/// bodies against their records. Returns the parser nodes recording spent,
+/// and the check's verdict: the parser nodes plus certificate work it spent.
+pub(super) fn record_and_check(
+    core: &Value,
+    exports: &Value,
+    coordinate: &str,
+    tamper: impl FnOnce(&mut Value),
+) -> (usize, Result<u64, Error>) {
+    use crate::certificate::Recorder;
+    use std::cell::RefCell;
+    let types = field(core, "types").expect("types").clone();
+    let recording = |certified| Parser {
+        types: &types,
+        coordinate,
+        remaining: usize::MAX,
+        certified,
+    };
+    let mut parser = recording(None);
+    let recorder = RefCell::new(Recorder::default());
+    super::functions::decode_pure_recorded(core, exports, &mut parser, Some(&recorder))
+        .expect("accepted");
+    let mut recorder = recorder.into_inner();
+    let names = super::values::map(&types)
+        .expect("types")
+        .iter()
+        .map(|(name, _)| {
+            let name = super::values::text(name).expect("name");
+            (
+                name.to_owned(),
+                recorder.intern(&parser.ty(name, 0).expect("type")),
+            )
+        })
+        .collect();
+    let recorded = usize::MAX - parser.remaining;
+    let mut certificate = recorder.finish(names, Vec::new());
+    tamper(&mut certificate);
+    let certificate =
+        echo_edict_canonical::encode_canonical_cbor_v1(&certificate).expect("canonical");
+
+    let checked = (|| {
+        let checker = Recorder::checking(&certificate)?;
+        let certified = std::sync::Arc::new(
+            checker
+                .certified_names()
+                .into_iter()
+                .map(|(name, ty)| (name.to_owned(), ty.clone()))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        let mut parser = recording(Some(std::sync::Arc::clone(&certified)));
+        for (name, ty) in certified.iter() {
+            if &parser.definition(name, 0)? != ty {
+                return Err(Error::InvalidArtifact);
+            }
+        }
+        let checker = RefCell::new(checker);
+        super::functions::decode_pure_recorded(core, exports, &mut parser, Some(&checker))?;
+        let work = checker.into_inner().finish_check()?;
+        Ok((usize::MAX - parser.remaining) as u64 + work)
+    })();
+    (recorded, checked)
+}
+
+/// The certificate's only body, as a mutable `[label, nodes, rounds,
+/// ceilings]`.
+fn only_body(certificate: &mut Value) -> &mut Vec<Value> {
+    let Value::Map(fields) = certificate else {
+        panic!("map")
+    };
+    let Some((_, Value::Array(bodies))) = fields.iter_mut().find(|(k, _)| k == &text("bodies"))
+    else {
+        panic!("bodies")
+    };
+    let [Value::Array(body)] = bodies.as_mut_slice() else {
+        panic!("one body")
+    };
+    body
+}
+
+/// A `let` cap one lower than its value's shape proves is refused (#1241):
+/// the cap has one reading, so the check cannot accept a lowered ceiling.
+#[test]
+fn a_lowered_let_cap_is_refused() {
+    let types = Value::Map(vec![]);
+    let breaks = local("local.0", "U64");
+    let helper = function(
+        vec![(
+            breaks.clone(),
+            count(reference(&local("arg.0", "Bytes<max=32>"))),
+        )],
+        add(reference(&breaks), integer(7)),
+    );
+    let (core, exports) = module(helper, types);
+    let (_, untampered) = record_and_check(&core, &exports, "count.example@1", |_| {});
+    assert!(untampered.is_ok(), "{untampered:?}");
+    for cap in [31, 33] {
+        let (_, checked) = record_and_check(&core, &exports, "count.example@1", |certificate| {
+            let Value::Array(lets) = &mut only_body(certificate)[3] else {
+                panic!("lets")
+            };
+            let Value::Array(entry) = &mut lets[0] else {
+                panic!("let")
+            };
+            assert_eq!(entry[1], Value::Integer(32));
+            entry[1] = Value::Integer(cap);
+        });
+        assert!(checked.is_err(), "a let cap of {cap} was accepted");
+    }
+}
+
+/// `n` lets, each one more than the last, from a count: a program whose
+/// size doubles with `n`.
+fn chain(n: usize) -> Value {
+    let text_bytes = reference(&local("arg.0", "Bytes<max=32>"));
+    let mut bindings = Vec::new();
+    let mut previous = local("local.0", "U64");
+    bindings.push((previous.clone(), count(text_bytes)));
+    for at in 1..n {
+        let next = local(&format!("local.{at}"), "U64");
+        bindings.push((next.clone(), add(reference(&previous), integer(1))));
+        previous = next;
+    }
+    function(bindings, reference(&previous))
+}
+
+/// The installation check of a certificate does linear work (#1241): one
+/// unit per Core node and certificate entry, with no search, so doubling
+/// the program doubles the work.
+#[test]
+fn doubling_a_program_doubles_the_certificate_check_work() {
+    let (_, small) = record_then_check(chain(16), Value::Map(vec![]));
+    let (_, large) = record_then_check(chain(32), Value::Map(vec![]));
+    let (_, larger) = record_then_check(chain(64), Value::Map(vec![]));
+    // Linear: each doubling adds the same work again, give or take the
+    // fixed cost of the helper's frame.
+    let first = large - small;
+    let second = larger - large;
+    assert!(
+        second <= 2 * first + 8 && second + 8 >= 2 * first,
+        "work {small} -> {large} -> {larger} is not linear"
+    );
+    assert!(larger <= 4 * small + 64, "work {small} -> {larger}");
+}
+
+/// Declared types `T0 = Bytes<max=4>` and `Tk = Record<a:Tk-1,b:Tk-1>`:
+/// each name doubles the expanded size of the one before.
+fn doubling_types(depth: usize) -> Value {
+    let mut types = vec![(
+        text("T0"),
+        map([("kind", text("Bytes")), ("max", Value::Integer(4))]),
+    )];
+    for k in 1..=depth {
+        let child = format!("T{}", k - 1);
+        types.push((
+            text(&format!("T{k}")),
+            map([
+                ("kind", text("Record")),
+                ("fields", map([("a", text(&child)), ("b", text(&child))])),
+            ]),
+        ));
+    }
+    Value::Map(types)
+}
+
+/// The identity helper over `Tdepth`.
+fn identity_over(depth: usize) -> Value {
+    let ty = format!("T{depth}");
+    map([
+        ("params", Value::Array(vec![local("arg.0", &ty)])),
+        ("returnType", text(&ty)),
+        (
+            "body",
+            map([
+                ("locals", Value::Array(vec![])),
+                ("bindings", Value::Array(vec![])),
+                ("result", reference(&local("arg.0", &ty))),
+            ]),
+        ),
+    ])
+}
+
+/// A doubling type chain costs the check linear work: each declared name is
+/// read one level deep, its children from their certified types, while the
+/// recording judgment expands each name again (exponential in the depth).
+#[test]
+fn a_doubling_type_chain_checks_in_linear_work() {
+    let (recorded_small, small) = record_then_check(identity_over(6), doubling_types(6));
+    let (recorded_large, large) = record_then_check(identity_over(12), doubling_types(12));
+    assert!(
+        recorded_large > 32 * recorded_small,
+        "the recording judgment expands: {recorded_small} -> {recorded_large}"
+    );
+    assert!(large <= 2 * small + 16, "check work {small} -> {large}");
 }

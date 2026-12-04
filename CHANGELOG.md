@@ -7,6 +7,17 @@
 
 ### Changed
 
+- The typing certificate records every expression node (flyingrobots/echo#1284).
+  A helper result typed by its declared type (`orderedRecord`) and a `fail`
+  arm now each open a record; before, `helper:app.pair` in
+  `ordered-record-z-first` had an empty node table and the check could not
+  demand it. Certifying resolves the declared Core types under the caller's
+  recording limit, not the runtime's 65,536-node budget, so five unused
+  ten-field records nested over each other certify under 2,097,152.
+- A typing certificate whose type table nests deeper than any judgment can
+  produce (130 levels) is refused as an invalid artifact before its types are
+  built. A chain of 50,000 `option` entries used to build, then overflow the
+  stack when dropped, aborting the host at installation.
 - An effect frame whose charge-only continuation (tariff/3, after a failed
   read) passes the allocation ceiling now refuses with
   `AllocationBudgetExceeded`, not `StepBudgetExceeded`, under both the
@@ -1319,6 +1330,37 @@
   Application cutover remains a separate gate.
 
 ### Changed
+
+- Echo prepares an authored effect program once, when admission validates
+  the package's compiled binding, and keeps it with the installed program
+  (ruling C020 T6, flyingrobots/echo#1241, first step). Evaluation shares the
+  prepared program under the tighter of its own limits and the frame's, and
+  never enters the typing parser; `edict_effects/frame.rs` no longer calls
+  `Program::prepare`. A program that fails preparation is now refused at
+  admission rather than on its first evaluation: the provider-corpus entry
+  `constraint-without-coordinate` moves from "refused when it runs" to
+  "refused at preparation". Admission then checks the program's typing
+  certificate in one linear pass and refuses a package without one as
+  `effect-program.typing-certificate`.
+
+- The provider verifier follows the same cut-over (flyingrobots/echo#1241):
+  `verify_effect_package` refuses a package whose program carries no typing
+  certificate as `effect-program.typing-certificate`, as Echo's admission
+  does, instead of keeping its earlier verdict (C020 T7).
+  `both_judges_refuse_every_accepted_package_without_its_certificate` holds
+  the two judges to it. `typing_certificate_with_graph_reads` in the
+  lowerer records the certificate of a program that declares graph reads.
+
+- `warp_core::edict_effects::typing_certificate_spend` and
+  `echo_edict_pure::instruction_relation::certify_spending` report the node
+  budget the recording judgment spends on a program, refused attempts
+  included (flyingrobots/echo#1241). The branch-fact cost tests in
+  `proven_ranges.rs` compare those spends per sum instead of bisecting
+  program sizes, which stopped finding a limit once recording ran under
+  `CERTIFIED_WORK`, and which were bound by the reference walk, not by the
+  judgment. A `then`-arm sum that needs only the input constraint costs the
+  same `else`-arm sum less the judgment of the `then` arm's `0`, which the
+  refused fact-free attempt reaches first in the `else` layout.
 
 - The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
   pins flyingrobots/amblicit `e3924c98` (the merge of amblicit#420 on

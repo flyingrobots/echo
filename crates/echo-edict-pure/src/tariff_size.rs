@@ -115,7 +115,7 @@ pub fn static_size(
         } => Some(typed(&RuntimeType::Unsigned(*max))),
         // A `checked*` result is an option: absent, it has size 0 (R3-F5
         // of #1268).
-        Expr::Integer { max, .. } => Some(typed(&RuntimeType::Option(Box::new(
+        Expr::Integer { max, .. } => Some(typed(&RuntimeType::Option(std::sync::Arc::new(
             RuntimeType::Unsigned(*max),
         )))),
         _ => static_type(expr, helpers).map(typed),

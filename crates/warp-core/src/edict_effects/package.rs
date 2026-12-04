@@ -35,8 +35,30 @@ pub struct EffectProgram {
     max_allocated_bytes: u64,
     /// The graph-read declaration, present exactly when a step reads the graph.
     graph_reads: Option<crate::edict_read::GraphReads>,
+    /// The typing certificate (C020), required at admission.
+    certificate: Option<Vec<u8>>,
+    /// The executable program, prepared once when admission validates the
+    /// compiled binding (C020 T6). Derived from the fields above.
+    prepared: PreparedProgram,
     /// The Ambyte effect profile (C022), present with its key declaration.
     profile: Option<super::EffectProfileV1>,
+}
+/// The admitted program's executable form. Equality and identity come from
+/// the package bytes it was prepared from, so it compares equal always.
+#[derive(Clone, Default)]
+struct PreparedProgram(std::sync::OnceLock<super::execution::Program>);
+impl PartialEq for PreparedProgram {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for PreparedProgram {}
+impl std::fmt::Debug for PreparedProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PreparedProgram")
+            .field(&self.0.get().is_some())
+            .finish()
+    }
 }
 impl EffectProgram {
     /// Whether the package carries the Ambyte effect profile metadata of
@@ -126,6 +148,12 @@ impl EffectProgram {
             max_input_bytes,
             max_result_bytes,
             max_allocated_bytes,
+            certificate: field(value, "typing_certificate")
+                .ok()
+                .map(|certificate| bytes(certificate).map(<[u8]>::to_vec))
+                .transpose()
+                .map_err(envelope)?,
+            prepared: PreparedProgram::default(),
         })
     }
     pub(crate) fn validate_compiled_binding(
@@ -133,14 +161,24 @@ impl EffectProgram {
         operation: &str,
         core_identity: [u8; 32],
         exports_identity: [u8; 32],
-    ) -> Result<(), EvaluationError> {
-        self.compiled_contract.validate_binding(
+    ) -> Result<(), super::EffectProgramRefusal> {
+        let checked = self.compiled_contract.validate_binding(
             operation,
             core_identity,
             self.target_ir,
             exports_identity,
             &self.output_type,
+            self.certificate.as_deref(),
         )?;
+        self.prepare(checked)
+            .map_err(|_| super::EffectProgramRefusal::CompiledBinding)
+    }
+    /// The graph-read declaration check and the one preparation of the
+    /// executable program, from the checked certificate.
+    fn prepare(
+        &self,
+        checked: crate::edict_pure::instruction_relation::Checked,
+    ) -> Result<(), EvaluationError> {
         // A graph read is a declared capability: admission refuses a graph
         // read without the declaration, a declaration no step uses, and a
         // closure without a declared selector among the module's helpers.
@@ -164,37 +202,54 @@ impl EffectProgram {
         // copied by the lowerer (ruling C022 rule 6): neither without the
         // other, and the same bound, tariff and declaration bytes.
         match (self.compiled_contract.effect_carriage()?, &self.profile) {
-            (None, None) => Ok(()),
+            (None, None) => {}
             (Some((bound, keys)), Some(profile)) => {
                 let tariff = text(field(bound, "tariff")?)?;
                 let form = text(field(bound, "form")?)?;
                 let units = number(field(bound, "units")?)?;
                 exact_fields(bound, &["tariff", "form", "units"])?;
                 let super::EffectBoundV1::Constant { units: declared } = profile.bound();
-                if tariff == profile.tariff()
+                if !(tariff == profile.tariff()
                     && form == "constant"
                     && units == declared
-                    && keys == profile.declaration_bytes()
+                    && keys == profile.declaration_bytes())
                 {
-                    Ok(())
-                } else {
-                    Err(EvaluationError::InvalidArtifact)
+                    return Err(EvaluationError::InvalidArtifact);
                 }
             }
-            _ => Err(EvaluationError::InvalidArtifact),
+            _ => return Err(EvaluationError::InvalidArtifact),
         }
+        // Prepare the executable program once, here at admission; every
+        // evaluation shares it and types nothing (C020 T6).
+        if self.prepared.0.get().is_none() {
+            let unbounded = crate::edict_pure::EvaluationLimits {
+                max_package_bytes: usize::MAX,
+                max_input_bytes: usize::MAX,
+                max_steps: u64::MAX,
+                max_allocated_bytes: self.max_allocated_bytes,
+                max_output_bytes: self.max_result_bytes,
+            };
+            let program =
+                self.compiled_contract
+                    .execution(unbounded, self.graph_reads.as_ref(), checked)?;
+            let _ = self.prepared.0.set(program);
+        }
+        Ok(())
     }
     pub(super) const fn identity(&self) -> crate::Hash {
         self.identity
     }
+    /// The program prepared at admission, under `limits`. Parses and types
+    /// nothing; a program that admission did not prepare is refused.
     pub(super) fn execution(
         &self,
-        mut limits: crate::edict_pure::EvaluationLimits,
+        limits: crate::edict_pure::EvaluationLimits,
     ) -> Result<super::execution::Program, EvaluationError> {
-        limits.max_allocated_bytes = limits.max_allocated_bytes.min(self.max_allocated_bytes);
-        limits.max_output_bytes = limits.max_output_bytes.min(self.max_result_bytes);
-        self.compiled_contract
-            .execution(limits, self.graph_reads.as_ref())
+        self.prepared
+            .0
+            .get()
+            .map(|program| program.within(limits))
+            .ok_or(EvaluationError::UnsupportedProgram)
     }
     pub(crate) fn to_value(&self) -> Value {
         self.value.clone()
@@ -286,8 +341,8 @@ fn program_envelope(value: &Value) -> Result<(), EvaluationError> {
         fields.push("graph_reads");
     }
     // The typing certificate (ruling C020) is bytes beside
-    // `compiled_program`. Until flyingrobots/echo#1241 checks it, admission
-    // ignores its content (C020 T7).
+    // `compiled_program`; admission requires it and checks it when it binds
+    // the program (#1241).
     if let Ok(certificate) = field(value, "typing_certificate") {
         bytes(certificate)?;
         fields.push("typing_certificate");

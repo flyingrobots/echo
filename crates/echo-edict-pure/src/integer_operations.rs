@@ -91,7 +91,7 @@ pub(super) fn infer(
     let word = RuntimeType::Unsigned(max);
     match actual {
         [left, right] if *left == word && *right == word => Ok(if checked {
-            RuntimeType::Option(Box::new(word))
+            RuntimeType::Option(std::sync::Arc::new(word))
         } else {
             word
         }),

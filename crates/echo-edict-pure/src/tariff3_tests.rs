@@ -112,10 +112,13 @@ fn typed_locals_are_sized_by_their_static_type() {
 fn a_field_is_sized_by_its_field_type_through_a_nominal_record() {
     let record = RuntimeType::Nominal(
         "R".into(),
-        Box::new(RuntimeType::Record(vec![
-            ("a".into(), RuntimeType::Unsigned(U8)),
-            ("b".into(), RuntimeType::Unsigned(u64::MAX)),
-        ])),
+        std::sync::Arc::new(RuntimeType::Record(
+            vec![
+                ("a".into(), RuntimeType::Unsigned(U8)),
+                ("b".into(), RuntimeType::Unsigned(u64::MAX)),
+            ]
+            .into(),
+        )),
     );
     let field = Expr::Field(
         Box::new(Expr::Local("r".into(), StaticType::of(record))),

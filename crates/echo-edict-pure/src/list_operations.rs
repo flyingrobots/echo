@@ -138,7 +138,7 @@ pub(super) fn infer(
             }],
         ) if accepts(ty, value) => {
             prove(domain(&coordinates[0], args, None, facts, path, parser)?);
-            Ok(*item.clone())
+            Ok((**item).clone())
         }
         (
             "core.list.append",

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Closed source/imported helper authority, lexical scopes, and runtime apertures.
-use super::certificate::{Discharge, Recorder, Witness};
+use super::certificate::{Cite, Discharge, Mark, Recorder, Witness};
 use super::function_preconditions;
 use super::proven_order::{length_of, proven_by, upper_limit};
 use super::{
@@ -337,7 +337,17 @@ fn decode_definitions(
             if !accepts(&ty, &actual) {
                 return Err(Error::InvalidArtifact);
             }
-            if let RuntimeType::Unsigned(max) = ty {
+            if let (RuntimeType::Unsigned(max), Some(recorder), Some(node)) = (
+                &ty,
+                recorder.filter(|r| r.borrow().is_checking()),
+                value_node,
+            ) {
+                if let Some(cap) =
+                    check_carried(value, node, *max, &caps, &facts, recorder, parser)?
+                {
+                    caps.insert(id, cap);
+                }
+            } else if let RuntimeType::Unsigned(max) = ty {
                 let cap = unsigned_ceiling(value, max, &caps, &facts, parser, 0)?;
                 if cap < max {
                     caps.insert(id, cap);
@@ -440,13 +450,20 @@ fn decode_definitions(
             )
         })
         .collect();
-    let calls =
-        function_preconditions::check_calls(core, &contracts).map_err(|refusal| match refusal {
-            function_preconditions::Refusal::Malformed => Error::InvalidArtifact,
-            function_preconditions::Refusal::Unproven => Error::UnsupportedProgram,
-        })?;
-    if let Some(recorder) = recorder {
-        recorder.borrow_mut().calls(calls);
+    let refused = |refusal| match refusal {
+        function_preconditions::Refusal::Malformed => Error::InvalidArtifact,
+        function_preconditions::Refusal::Unproven => Error::UnsupportedProgram,
+    };
+    let cited = recorder.and_then(|recorder| recorder.borrow_mut().take_calls());
+    if let Some(cited) = cited {
+        // Checking: each call-site obligation tests only its cited fact.
+        function_preconditions::check_calls_cited(core, &contracts, cited)
+            .map_err(|_| Error::InvalidArtifact)?;
+    } else {
+        let calls = function_preconditions::check_calls(core, &contracts).map_err(refused)?;
+        if let Some(recorder) = recorder {
+            recorder.borrow_mut().calls(calls);
+        }
     }
     check_roots(&helpers, basis_roots.iter(), std::iter::empty())?;
     Ok(helpers)
@@ -463,13 +480,26 @@ pub(super) fn infer_arm<'v>(
     parser: &mut Parser<'_>,
     depth: usize,
 ) -> Result<Option<RuntimeType>, Error> {
-    if text_field(value, "kind")? == "fail" {
+    if text_field(value, "kind")? != "fail" {
+        return infer(value, scope, proof, definitions, source, parser, depth).map(Some);
+    }
+    // A `fail` is an expression node too: it has a record, with no type
+    // (#1284).
+    let judge = |parser: &mut Parser<'_>| {
         parser.enter(depth)?;
         exact_fields(value, &["kind", "failure"])?;
-        text_field(value, "failure")?;
-        return Ok(None);
+        text_field(value, "failure").map(drop)
+    };
+    let Some(recorder) = proof.recorder else {
+        return judge(parser).map(|()| None);
+    };
+    let mark = recorder.borrow_mut().open();
+    let judged = judge(parser);
+    match &judged {
+        Ok(()) => recorder.borrow_mut().close(None),
+        Err(_) => recorder.borrow_mut().rollback(mark),
     }
-    infer(value, scope, proof, definitions, source, parser, depth).map(Some)
+    judged.map(|()| None)
 }
 
 /// Infers a helper binding or result, where `expected` types a `fail`.
@@ -487,17 +517,28 @@ fn typed<'v>(
     parser: &mut Parser<'_>,
 ) -> Result<RuntimeType, Error> {
     if text_field(value, "kind")? == "orderedRecord" {
-        parser.enter(0)?;
-        return super::ordered_records::infer(
-            value,
-            Some(expected),
-            scope,
-            proof,
-            definitions,
-            source,
-            parser,
-            0,
-        );
+        // Typed by `expected`, outside `infer`, so it opens its own record
+        // (#1284).
+        let mark = proof.recorder.map(|recorder| recorder.borrow_mut().open());
+        let judged = parser.enter(0).and_then(|()| {
+            super::ordered_records::infer(
+                value,
+                Some(expected),
+                scope,
+                proof,
+                definitions,
+                source,
+                parser,
+                0,
+            )
+        });
+        if let (Some(recorder), Some(mark)) = (proof.recorder, mark) {
+            match &judged {
+                Ok(ty) => recorder.borrow_mut().close(Some(ty)),
+                Err(_) => recorder.borrow_mut().rollback(mark),
+            }
+        }
+        return judged;
     }
     Ok(
         infer_arm(value, scope, proof, definitions, source, parser, 0)?
@@ -561,25 +602,31 @@ pub(super) fn join(left: RuntimeType, right: RuntimeType) -> Result<RuntimeType,
         (RuntimeType::List { item: a, max: n }, RuntimeType::List { item: b, max: m }) => {
             Ok(RuntimeType::List {
                 item: match (a, b) {
-                    (Some(a), Some(b)) => Some(Box::new(join(*a, *b)?)),
+                    (Some(a), Some(b)) => Some(std::sync::Arc::new(join(
+                        std::sync::Arc::unwrap_or_clone(a),
+                        std::sync::Arc::unwrap_or_clone(b),
+                    )?)),
                     (a, b) => a.or(b),
                 },
                 max: n.max(m),
             })
         }
         (RuntimeType::Option(left), RuntimeType::Option(right)) => {
-            Ok(RuntimeType::Option(Box::new(join(*left, *right)?)))
+            Ok(RuntimeType::Option(std::sync::Arc::new(join(
+                std::sync::Arc::unwrap_or_clone(left),
+                std::sync::Arc::unwrap_or_clone(right),
+            )?)))
         }
         (RuntimeType::Record(left), RuntimeType::Record(right)) if left.len() == right.len() => {
             let mut fields = Vec::new();
-            for (name, ty) in left {
+            for (name, ty) in left.iter() {
                 let other = right
                     .iter()
-                    .find(|(key, _)| key == &name)
+                    .find(|(key, _)| key == name)
                     .ok_or(Error::UnsupportedProgram)?;
-                fields.push((name, join(ty, other.1.clone())?));
+                fields.push((name.clone(), join(ty.clone(), other.1.clone())?));
             }
-            Ok(RuntimeType::Record(fields))
+            Ok(RuntimeType::Record(fields.into()))
         }
         (left, right) if left == right => Ok(left),
         _ => Err(Error::UnsupportedProgram),
@@ -631,6 +678,41 @@ impl<'c, 'v> Proof<'c, 'v> {
             recorder.borrow_mut().prove(witness);
         }
     }
+    /// What this node may cite for its next obligation: every fact when
+    /// recording or judging, only the certified witness when checking.
+    pub(crate) fn cite(&self) -> Cite {
+        self.recorder
+            .map_or(Cite::Any, |recorder| recorder.borrow().cite())
+    }
+    /// The dominating facts and signed path facts a strict site may scan,
+    /// with the offsets that map an index in them back: all of them when
+    /// recording or judging, only the cited one when checking.
+    fn cited_views(&self) -> (&'c [&'v Value], usize, &'c [(&'v Value, bool)], usize) {
+        match self.cite() {
+            Cite::Any => (self.facts, 0, self.path, 0),
+            Cite::Only(Some(Witness::Fact(at))) if at < self.facts.len() => {
+                (&self.facts[at..=at], at, &[], 0)
+            }
+            Cite::Only(Some(Witness::Path(at))) if at < self.path.len() => {
+                (&[], 0, &self.path[at..=at], at)
+            }
+            Cite::Only(_) => (&[], 0, &[], 0),
+        }
+    }
+    /// Records `witness`, found in [`Proof::cited_views`], at its index in
+    /// the full facts or path.
+    fn prove_cited(&self, witness: Witness, facts: usize, path: usize) {
+        self.prove(match witness {
+            Witness::Fact(at) => Witness::Fact(at + facts),
+            Witness::Path(at) => Witness::Path(at + path),
+            other => other,
+        });
+    }
+    /// Whether this judgment checks a certificate.
+    pub(crate) fn checking(&self) -> bool {
+        self.recorder
+            .is_some_and(|recorder| recorder.borrow().is_checking())
+    }
     /// As [`Proof::new`], for a judgment's last attempt: an addition,
     /// subtraction or slice that the facts do not prove also reads the
     /// predicates of its enclosing `then` arms.
@@ -658,6 +740,25 @@ impl<'c, 'v> Proof<'c, 'v> {
         depth: usize,
     ) -> Result<bool, Error> {
         let branch = self.branch_facts();
+        if let Cite::Only(cited) = self.cite() {
+            // Checking: the cited fact or branch predicate alone, or none.
+            let (facts, source): (&[&Value], fn(usize) -> Witness) = match cited {
+                Some(Witness::Branch(_)) => (branch, Witness::Branch),
+                _ => (self.facts, Witness::Fact),
+            };
+            let range = Cite::Only(cited).indices(source, facts.len());
+            let start = range.start;
+            return Ok(
+                match proven_by(left, right, &facts[range], parser, depth)? {
+                    Some(Some(at)) => {
+                        self.prove(source(start + at));
+                        true
+                    }
+                    Some(None) => true,
+                    None => false,
+                },
+            );
+        }
         if let Some(by) = proven_by(left, right, self.facts, parser, depth)? {
             if let Some(index) = by {
                 self.prove(Witness::Fact(index));
@@ -832,20 +933,20 @@ fn infer_node<'v>(
                 return Err(Error::InvalidArtifact);
             };
             fields
-                .into_iter()
+                .iter()
                 .find_map(|(name, ty)| {
-                    (text_field(value, "field") == Ok(name.as_str())).then_some(ty)
+                    (text_field(value, "field") == Ok(name.as_str())).then(|| ty.clone())
                 })
                 .ok_or(Error::InvalidArtifact)
         }
         "list" => {
             exact_fields(value, &["kind", "values"])?;
             let values = array(field(value, "values")?)?;
-            let mut item: Option<Box<RuntimeType>> = None;
+            let mut item: Option<std::sync::Arc<RuntimeType>> = None;
             for value in values {
                 let next = infer(value, scope, proof, definitions, source, parser, depth + 1)?;
-                item = Some(Box::new(match item {
-                    Some(previous) => join(*previous, next)?,
+                item = Some(std::sync::Arc::new(match item {
+                    Some(previous) => join(std::sync::Arc::unwrap_or_clone(previous), next)?,
                     None => next,
                 }));
             }
@@ -873,7 +974,7 @@ fn infer_node<'v>(
                     ))
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
-            Ok(RuntimeType::Record(fields))
+            Ok(RuntimeType::Record(fields.into()))
         }
         "orderedRecord" => super::ordered_records::infer(
             value,
@@ -1029,24 +1130,26 @@ fn infer_node<'v>(
                 let [item] = declared.as_slice() else {
                     return Err(Error::InvalidArtifact);
                 };
+                let (facts, fact_at, path, path_at) = proof.cited_views();
                 return super::option_operations::infer(
                     value,
                     &actual,
                     item,
-                    proof.facts,
-                    proof.path,
-                    &|witness| proof.prove(witness),
+                    facts,
+                    path,
+                    &|witness| proof.prove_cited(witness, fact_at, path_at),
                 );
             }
             if super::list_operations::is_operation(name) {
+                let (facts, fact_at, path, path_at) = proof.cited_views();
                 return super::list_operations::infer(
                     value,
                     &actual,
                     &declared,
-                    proof.facts,
-                    proof.path,
+                    facts,
+                    path,
                     parser,
-                    &|witness| proof.prove(witness),
+                    &|witness| proof.prove_cited(witness, fact_at, path_at),
                 );
             }
             match (name, actual.as_slice(), declared.as_slice()) {
@@ -1060,17 +1163,20 @@ fn infer_node<'v>(
                     [actual, RuntimeType::Unsigned(index_max)],
                     [expected @ RuntimeType::Bytes { min, .. }],
                 ) if *index_max == u64::MAX && accepts(expected, actual) => {
+                    let (facts, fact_at, path, path_at) = proof.cited_views();
                     match super::proven_order::strict_index(
                         &types[0],
                         arguments,
                         *min,
-                        proof.facts,
-                        proof.path,
+                        facts,
+                        path,
                         parser,
                         depth + 1,
                     )? {
                         None => return Err(Error::UnsupportedProgram),
-                        Some(Discharge::By(witness)) => proof.prove(witness),
+                        Some(Discharge::By(witness)) => {
+                            proof.prove_cited(witness, fact_at, path_at);
+                        }
                         Some(Discharge::Free) => {}
                     }
                     Ok(RuntimeType::Unsigned(u64::from(u8::MAX)))
@@ -1097,6 +1203,21 @@ fn infer_node<'v>(
                 ("core.integer.add", [left, right], [expected @ RuntimeType::Unsigned(max)])
                     if left == expected && right == expected =>
                 {
+                    if proof.checking() {
+                        // Checking: the operands' certified ceilings, each
+                        // verified from its own shape or one cited witness.
+                        let sum = proof
+                            .recorder
+                            .map(|recorder| {
+                                check_operand_ceilings(value, *max, proof, recorder, parser)
+                            })
+                            .transpose()?
+                            .flatten();
+                        if sum.is_none_or(|sum| sum > *max) {
+                            return Err(Error::UnsupportedProgram);
+                        }
+                        return Ok(expected.clone());
+                    }
                     // Judge the sum without facts first, at exactly the depth
                     // and cost it had before facts bounded additions; read the
                     // facts only when that does not fit.
@@ -1207,6 +1328,7 @@ pub(crate) fn bound_witness(
         types: parser.types,
         coordinate: parser.coordinate,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     for (index, fact) in facts.iter().enumerate() {
         match upper_limit(value, &[*fact], &mut scratch, 0) {
@@ -1227,7 +1349,7 @@ fn operand_ceilings(
     max: u64,
     proof: Proof<'_, '_>,
     recorder: &RefCell<Recorder>,
-    parser: &Parser<'_>,
+    parser: &mut Parser<'_>,
 ) -> Result<(), Error> {
     if text_field(value, "kind")? != "call"
         || !matches!(
@@ -1235,6 +1357,10 @@ fn operand_ceilings(
             "core.integer.add" | "core.integer.min" | "core.integer.max"
         )
     {
+        return Ok(());
+    }
+    if proof.checking() {
+        check_operand_ceilings(value, max, proof, recorder, parser)?;
         return Ok(());
     }
     let arguments = array(field(value, "args")?)?;
@@ -1246,6 +1372,7 @@ fn operand_ceilings(
         types: parser.types,
         coordinate: parser.coordinate,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let facts = proof
         .facts
@@ -1273,6 +1400,192 @@ fn operand_ceilings(
     Ok(())
 }
 
+/// Checking: verifies the certified ceiling of each operand of the unsigned
+/// `+`, `min` or `max` at `value` (the innermost open node) and returns the
+/// node's own ceiling from them: the sum, the smaller or the larger.
+///
+/// An operand's ceiling is verified from its shape (a carried cap, a
+/// literal, a count's byte maximum, or a nested `+`, `min` or `max` from its
+/// own verified operands) or from the one witness the node cites for it.
+/// A bound neither gives is verified from the one fact or branch predicate
+/// the certificate cites for the operand's ceiling, with no search.
+/// A claim that neither its shape nor its cited witness proves is refused.
+/// Runs once per node; a second call returns the stored result.
+fn check_operand_ceilings(
+    value: &Value,
+    max: u64,
+    proof: Proof<'_, '_>,
+    recorder: &RefCell<Recorder>,
+    parser: &mut Parser<'_>,
+) -> Result<Option<u64>, Error> {
+    let callee = text_field(value, "callee")?;
+    let arguments = array(field(value, "args")?)?;
+    let (children, own) = {
+        let recorder = recorder.borrow();
+        let children = recorder.children();
+        let own = recorder
+            .open_node()
+            .and_then(|node| recorder.own_ceiling(node));
+        (children, own)
+    };
+    if let Some(own) = own {
+        return Ok(Some(own));
+    }
+    if children.len() != arguments.len() {
+        return Err(Error::InvalidArtifact);
+    }
+    let mut ceilings = Vec::with_capacity(arguments.len());
+    for (operand, node) in arguments.iter().zip(children) {
+        let shape = shape_ceiling(operand, node, max, proof.caps, recorder, parser)?;
+        let (claim, bounded_by) = recorder
+            .borrow()
+            .claimed_ceiling(node)
+            .unwrap_or((max, None));
+        let mut ceiling = shape;
+        // The witness the addition cites for this operand, if it applies.
+        if callee == "core.integer.add" {
+            let cited = recorder.borrow().cite();
+            let limit = match cited {
+                Cite::Only(Some(Witness::Ceiling(at))) => (text_field(operand, "kind")? == "local")
+                    .then(|| {
+                        let id = text_field(field(operand, "ref")?, "id")?;
+                        Ok::<_, Error>(
+                            proof
+                                .caps
+                                .iter()
+                                .position(|(key, _)| *key == id)
+                                .filter(|&position| position == at)
+                                .map(|_| proof.caps[id]),
+                        )
+                    })
+                    .transpose()?
+                    .flatten(),
+                Cite::Only(Some(Witness::Fact(at))) => match proof.facts.get(at) {
+                    Some(fact) => upper_limit(operand, &[*fact], parser, 0)?,
+                    None => None,
+                },
+                Cite::Only(Some(Witness::Branch(at))) => match proof.branch_facts().get(at) {
+                    Some(fact) => upper_limit(operand, &[*fact], parser, 0)?,
+                    None => None,
+                },
+                _ => None,
+            };
+            if let (Some(limit), Cite::Only(Some(witness))) = (limit, cited) {
+                if limit < max {
+                    proof.prove(witness);
+                    ceiling = ceiling.min(limit);
+                }
+            }
+        }
+        // The one fact or branch predicate the certificate cites for this
+        // bound, and no other, is read. A cited witness must prove it.
+        if let Some(witness) = bounded_by {
+            let fact = match witness {
+                Witness::Fact(at) => proof.facts.get(at),
+                Witness::Branch(at) => proof.branch_facts().get(at),
+                Witness::Ceiling(_) | Witness::Path(_) => None,
+            }
+            .ok_or(Error::InvalidArtifact)?;
+            recorder.borrow_mut().spend(1);
+            if upper_limit(operand, &[*fact], parser, 0)?.is_none_or(|limit| limit > claim) {
+                return Err(Error::InvalidArtifact);
+            }
+            ceiling = ceiling.min(claim);
+        } else if ceiling > claim {
+            // Nothing the certificate cites proves the claimed ceiling.
+            return Err(Error::InvalidArtifact);
+        }
+        recorder.borrow_mut().set_effective(node, ceiling);
+        ceilings.push(ceiling);
+    }
+    let own = match (callee, ceilings.as_slice()) {
+        ("core.integer.add", [left, right]) => left.checked_add(*right),
+        ("core.integer.min", [left, right]) => Some((*left).min(*right)),
+        ("core.integer.max", [left, right]) => Some((*left).max(*right)),
+        _ => return Err(Error::InvalidArtifact),
+    };
+    if let Some(own) = own {
+        let mut recorder = recorder.borrow_mut();
+        if let Some(node) = recorder.open_node() {
+            recorder.set_own_ceiling(node, own);
+        }
+    }
+    Ok(own)
+}
+
+/// Checking: the ceiling of the closed node at `node` from its shape alone.
+fn shape_ceiling(
+    value: &Value,
+    node: Mark,
+    max: u64,
+    caps: &Caps<'_>,
+    recorder: &RefCell<Recorder>,
+    parser: &mut Parser<'_>,
+) -> Result<u64, Error> {
+    parser.enter(0)?;
+    Ok(match text_field(value, "kind")? {
+        "local" => {
+            let id = text_field(field(value, "ref")?, "id")?;
+            caps.get(id).map_or(max, |cap| (*cap).min(max))
+        }
+        "const" => unsigned_literal(value)?,
+        "call" => match text_field(value, "callee")? {
+            "core.bytes.count" => {
+                let [coordinate] = array(field(value, "typeArgs")?)? else {
+                    return Err(Error::InvalidArtifact);
+                };
+                let RuntimeType::Bytes { max: bytes, .. } = parser.ty(text(coordinate)?, 1)? else {
+                    return Err(Error::InvalidArtifact);
+                };
+                bytes.min(max)
+            }
+            "core.integer.add" | "core.integer.min" | "core.integer.max" => {
+                recorder.borrow().own_ceiling(node).unwrap_or(max)
+            }
+            _ => max,
+        },
+        _ => max,
+    })
+}
+
+/// Checking: verifies a `let`'s certified carried ceiling. `value` is the
+/// bound value at node `node`, of an unsigned type that holds at most
+/// `max`. Returns the verified cap, `None` when the certificate carries
+/// none, or refuses a claim that nothing verifies.
+pub(crate) fn check_carried(
+    value: &Value,
+    node: Mark,
+    max: u64,
+    caps: &Caps<'_>,
+    facts: &[&Value],
+    recorder: &RefCell<Recorder>,
+    parser: &mut Parser<'_>,
+) -> Result<Option<u64>, Error> {
+    let Some((cap, bounded_by)) = recorder.borrow_mut().take_carried(node) else {
+        return Ok(None);
+    };
+    if cap >= max {
+        return Err(Error::InvalidArtifact);
+    }
+    // The one fact the certificate cites for this cap, and no other, is
+    // read; a cited fact must prove it. Without one, the shape must.
+    let Some(witness) = bounded_by else {
+        if shape_ceiling(value, node, max, caps, recorder, parser)? <= cap {
+            return Ok(Some(cap));
+        }
+        return Err(Error::InvalidArtifact);
+    };
+    let Witness::Fact(at) = witness else {
+        return Err(Error::InvalidArtifact);
+    };
+    let fact = facts.get(at).ok_or(Error::InvalidArtifact)?;
+    recorder.borrow_mut().spend(1);
+    if upper_limit(value, &[*fact], parser, 0)?.is_some_and(|limit| limit <= cap) {
+        return Ok(Some(cap));
+    }
+    Err(Error::InvalidArtifact)
+}
+
 /// Records, for each operand of an addition proven at `tier` (0: no facts,
 /// 1: dominating facts, 2: and branch predicates), the one carried ceiling,
 /// fact or branch predicate that gives its smallest bound below `max`.
@@ -1289,6 +1602,7 @@ fn addition_witnesses(
         types: parser.types,
         coordinate: parser.coordinate,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     for operand in arguments {
         let mut best: Option<(u64, Witness)> = None;
@@ -1900,6 +2214,7 @@ mod predicate_validation_tests {
             types: &types,
             coordinate: "generic.predicates@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         check_predicate(
             wire,
@@ -1976,6 +2291,7 @@ mod predicate_validation_tests {
                 types: &types,
                 coordinate: "generic.predicates@1",
                 remaining: MAX_PROGRAM_NODES,
+                certified: None,
             };
             let result = infer(
                 &call,
@@ -2039,6 +2355,7 @@ mod predicate_validation_tests {
                     types: &types,
                     coordinate: "generic.addition@1",
                     remaining: MAX_PROGRAM_NODES,
+                    certified: None,
                 };
                 let result = infer(
                     &call,

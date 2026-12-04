@@ -10,138 +10,16 @@
 //! flyingrobots/echo#1124. Under the old budget of 65,536 the lowerer refused it
 //! at `effect-program.helpers.function`; the whole package needs 645,516.
 
-use echo_edict_canonical::{
-    decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
-    CanonicalValueV1 as V,
-};
-use echo_edict_provider_lowerer::{
-    lower, Artifact, BoundArtifact, Digest, DigestAlgorithm, LoweringOutputKind,
-    LoweringOutputRequest, LoweringRequestV1, ProtocolVersionV1, ResourceRef, ResponseLimitsV1,
-    SemanticInput, SemanticInputKind,
-};
+mod replace_range_request;
+
+use echo_edict_canonical::{decode_canonical_cbor_v1 as decode, CanonicalValueV1 as V};
+use echo_edict_provider_lowerer::lower;
+use replace_range_request::revised_replace_range;
 
 macro_rules! fixture {
     ($name:literal) => {
         include_bytes!(concat!("fixtures/replace-range-revised/", $name, ".cbor")).to_vec()
     };
-}
-
-/// Bind canonical bytes under their recomputed identity.
-fn bound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> BoundArtifact {
-    let value = decode(&bytes).expect("fixture artifact is canonical");
-    let identity = digest(domain, &value).expect("artifact identity").to_vec();
-    BoundArtifact {
-        reference: ResourceRef {
-            coordinate: coordinate.to_owned(),
-            digest: Digest {
-                algorithm: DigestAlgorithm::Sha256,
-                bytes: identity,
-            },
-        },
-        artifact: Artifact {
-            domain: domain.to_owned(),
-            bytes,
-        },
-    }
-}
-
-fn input(role: &str, kind: SemanticInputKind, artifact: BoundArtifact) -> SemanticInput {
-    SemanticInput {
-        role: role.to_owned(),
-        kind,
-        artifact,
-    }
-}
-
-fn auxiliary(name: &str) -> SemanticInputKind {
-    SemanticInputKind::Auxiliary(name.to_owned())
-}
-
-fn revised_replace_range() -> LoweringRequestV1 {
-    LoweringRequestV1 {
-        protocol_version: ProtocolVersionV1 {
-            major: 1,
-            minor: 0,
-            patch: 0,
-        },
-        core: bound(
-            "jedit.text.replace_range@2",
-            "edict.core.module/v1",
-            fixture!("core"),
-        ),
-        target_profile: bound("echo.dpo@2", "edict.target-profile/v1", fixture!("profile")),
-        semantic_inputs: vec![
-            input(
-                "01-lawpack-adapter",
-                auxiliary("lawpack-adapter"),
-                bound(
-                    "jedit.text.echo-adapter/v2",
-                    "edict.lawpack-adapter/v1",
-                    fixture!("01-lawpack-adapter"),
-                ),
-            ),
-            input(
-                "02-lawpack-exports",
-                auxiliary("lawpack-exports"),
-                bound(
-                    "jedit.text.exports/v2",
-                    "edict.lawpack-exports/v1",
-                    fixture!("02-lawpack-exports"),
-                ),
-            ),
-            input(
-                "03-lawpack",
-                SemanticInputKind::Lawpack,
-                bound("jedit.text@2", "edict.lawpack/v1", fixture!("03-lawpack")),
-            ),
-            input(
-                "04-source",
-                auxiliary("edict-source-closure"),
-                bound(
-                    "jedit.text.replace_range@2",
-                    "edict.source-closure/v1",
-                    fixture!("04-source"),
-                ),
-            ),
-            input(
-                "05-target-configuration",
-                auxiliary("target-configuration"),
-                bound(
-                    "echo.operation-lowering-configuration/v1",
-                    "echo.operation-lowering-configuration/v1",
-                    fixture!("05-target-configuration"),
-                ),
-            ),
-            input(
-                "06-target-ir",
-                auxiliary("target-ir"),
-                bound(
-                    "echo.span-ir/v3",
-                    "edict.target-ir.artifact/v1",
-                    fixture!("06-target-ir"),
-                ),
-            ),
-            input(
-                "07-result-projection",
-                auxiliary("result-projection"),
-                bound(
-                    "jedit.text.replace_range@2.replaceRange",
-                    "edict.result-projection.artifact/v1",
-                    fixture!("07-result-projection"),
-                ),
-            ),
-        ],
-        requested_outputs: vec![LoweringOutputRequest {
-            role: "executable-operation-package.echo".to_owned(),
-            kind: LoweringOutputKind::GeneratedArtifact,
-            domain: "echo.operation-package/v1".to_owned(),
-        }],
-        limits: ResponseLimitsV1 {
-            max_output_count: 1,
-            max_total_response_bytes: 1024 * 1024,
-            max_diagnostic_count: 8,
-        },
-    }
 }
 
 #[test]
@@ -316,4 +194,32 @@ fn the_certificate_records_path_facts_operand_ceilings_and_let_ceilings() {
     // Each carried `let` ceiling names a node of its body's range.
     let nodes = i128::try_from(records.nodes.len()).expect("count");
     assert!(records.ceilings.iter().all(|(node, _)| *node < nodes));
+}
+
+/// Where warp-core retains the lowered package, for admission through
+/// `EffectPackageHost` (#1241).
+fn retained_package_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../warp-core/tests/fixtures/replace-range-revised/executable-operation-package.hex")
+}
+
+/// warp-core's retained copy is exactly what the lowerer emits now.
+#[test]
+fn warp_cores_retained_package_is_the_lowered_one() {
+    let retained = std::fs::read_to_string(retained_package_path()).expect("retained package");
+    assert_eq!(
+        retained.trim(),
+        hex::encode(lowered().0),
+        "regenerate with `retain_the_revised_replace_range_package -- --ignored`"
+    );
+}
+
+/// Rewrites warp-core's retained copy. Run explicitly after a lowering
+/// change: `cargo test ... retain_the_revised_replace_range_package -- --ignored`.
+#[test]
+#[ignore = "explicit fixture regeneration only"]
+fn retain_the_revised_replace_range_package() {
+    let path = retained_package_path();
+    std::fs::create_dir_all(path.parent().expect("directory")).expect("fixture directory");
+    std::fs::write(path, format!("{}\n", hex::encode(lowered().0))).expect("written");
 }

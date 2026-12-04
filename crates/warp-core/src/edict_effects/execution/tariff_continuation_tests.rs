@@ -183,7 +183,7 @@ fn graph_read(name: &str, input: Expr) -> Instruction {
         binding: Binding {
             name: name.into(),
             ty: RuntimeType::List {
-                item: Some(Box::new(RuntimeType::Bool)),
+                item: Some(std::sync::Arc::new(RuntimeType::Bool)),
                 max: 2,
             },
             value: input,

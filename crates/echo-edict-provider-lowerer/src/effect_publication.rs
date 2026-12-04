@@ -75,6 +75,20 @@ pub fn typing_certificate(compiled_program: &[u8]) -> Result<Vec<u8>, EffectPubl
     judge_with_graph_reads(compiled_program, None)
 }
 
+/// [`typing_certificate`] for a program that declares graph reads with
+/// `graph_reads`, the bounded-read `graphReads` record its package carries.
+///
+/// # Errors
+/// As [`typing_certificate`], and
+/// [`EffectPublicationError::InvalidConfiguration`] for a malformed
+/// `graph_reads`.
+pub fn typing_certificate_with_graph_reads(
+    compiled_program: &[u8],
+    graph_reads: Option<&V>,
+) -> Result<Vec<u8>, EffectPublicationError> {
+    judge_with_graph_reads(compiled_program, graph_reads)
+}
+
 /// The same judgment for a program whose configuration declares graph reads
 /// with `graph_reads`, the bounded-read `graphReads` record.
 /// Returns the program's typing certificate bytes.

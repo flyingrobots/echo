@@ -47,8 +47,13 @@
 //!   equal operands, ordered literals), else `[fact, path]`, the index of the
 //!   dominating fact at the call and the conjunct indices, outermost first,
 //!   that lead through nested `all`s to the comparison that proves it.
-use crate::model::RuntimeType;
-use echo_edict_canonical::{encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value};
+use crate::model::{RuntimeType, MAX_DEPTH};
+use crate::values::{array, exact_fields, field, number, require_text, text as text_of};
+use crate::EvaluationError as Error;
+use echo_edict_canonical::{
+    decode_canonical_cbor_v1 as decode_value, encode_canonical_cbor_v1 as encode,
+    CanonicalValueV1 as Value,
+};
 use std::collections::BTreeMap;
 
 /// The certificate's schema identifier.
@@ -65,6 +70,16 @@ pub enum Witness {
     Ceiling(usize),
     /// A signed path fact, by index, outermost first.
     Path(usize),
+}
+
+impl Witness {
+    /// The witness's index into its own source.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Fact(at) | Self::Branch(at) | Self::Ceiling(at) | Self::Path(at) => at,
+        }
+    }
 }
 
 /// How a judgment discharged an obligation it proved.
@@ -95,14 +110,79 @@ struct Open {
     children: Vec<usize>,
 }
 
-/// Collects the certificate while the judgment runs.
+/// Collects the certificate while the judgment runs, or, in check mode
+/// ([`Recorder::checking`]), compares each record the judgment makes with
+/// the certificate's entry at the same place.
 #[derive(Default)]
 pub struct Recorder {
     types: Vec<Value>,
     interned: BTreeMap<Vec<u8>, u64>,
     bodies: Vec<Body>,
     open: Vec<Open>,
+    check: Option<Box<Check>>,
     calls: Vec<Vec<Leaf>>,
+}
+
+/// What a judgment site may read to discharge one obligation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cite {
+    /// Recording: search every visible fact.
+    Any,
+    /// Checking: only the cited witness, or, when `None`, no fact at all.
+    Only(Option<Witness>),
+}
+
+impl Cite {
+    /// The indices of `source`'s `len` visible entries this site may test:
+    /// all of them when recording, else at most the one cited.
+    #[must_use]
+    pub fn indices(self, source: fn(usize) -> Witness, len: usize) -> std::ops::Range<usize> {
+        match self {
+            Self::Any => 0..len,
+            Self::Only(Some(witness)) => {
+                let at = witness.index();
+                if at < len && source(at) == witness {
+                    at..at + 1
+                } else {
+                    0..0
+                }
+            }
+            Self::Only(None) => 0..0,
+        }
+    }
+}
+
+/// A decoded certificate and the check's place in it.
+struct Check {
+    types: Vec<RuntimeType>,
+    names: Vec<(String, u64)>,
+    helpers: Vec<(String, Vec<u64>, u64)>,
+    bodies: Vec<Body>,
+    /// The body being checked, or `None` before the first.
+    body: Option<usize>,
+    /// The next node record of the current body.
+    next: usize,
+    /// How many of each open node's proofs have been consumed.
+    used: Vec<usize>,
+    /// How many of the current body's rounds and ceilings have been consumed.
+    rounds: usize,
+    ceilings: usize,
+    /// Each node's verified unsigned ceiling, once its parent has checked it.
+    effective: Vec<Option<u64>>,
+    /// Each `+`, `min` or `max` node's ceiling from its verified operands.
+    own: Vec<Option<u64>>,
+    /// The certified call-site leaves, until the call-site check takes them.
+    calls: Option<Vec<Vec<Leaf>>>,
+    /// Whether any record disagreed with the certificate.
+    refused: bool,
+    /// Work spent: one unit per certificate entry and per comparison.
+    work: u64,
+}
+
+impl Check {
+    fn current(&self) -> Option<&Body> {
+        self.body.and_then(|body| self.bodies.get(body))
+    }
 }
 
 /// How one leaf obligation of a helper call-site precondition is
@@ -116,8 +196,383 @@ pub type Leaf = Option<(usize, Vec<usize>)>;
 pub struct Mark(usize);
 
 impl Recorder {
+    /// A recorder that checks the judgment against `certificate` instead of
+    /// recording it. The types table is decoded once, each entry from lower
+    /// entries only.
+    ///
+    /// # Errors
+    /// [`Error::InvalidArtifact`] when the bytes are not a well-formed
+    /// `echo.typing-certificate/v1` value.
+    pub fn checking(certificate: &[u8]) -> Result<Self, Error> {
+        let value = decode_value(certificate).map_err(|_| Error::InvalidArtifact)?;
+        if encode(&value).map_err(|_| Error::InvalidArtifact)? != certificate {
+            return Err(Error::InvalidArtifact);
+        }
+        exact_fields(
+            &value,
+            &["schema", "types", "names", "helpers", "bodies", "calls"],
+        )?;
+        require_text(&value, "schema", SCHEMA).map_err(|_| Error::InvalidArtifact)?;
+        let mut work = 0_u64;
+        let mut types: Vec<RuntimeType> = Vec::new();
+        let mut depths: Vec<usize> = Vec::new();
+        for entry in array(field(&value, "types")?)? {
+            work += 1;
+            // Bound the nesting before building the type, so a table of
+            // backward references cannot build (and later drop) a type
+            // deeper than any judgment produces.
+            let depth = type_depth(entry, &depths)?;
+            let ty = decode_type(entry, &types)?;
+            types.push(ty);
+            depths.push(depth);
+        }
+        let index = |value: &Value| -> Result<u64, Error> {
+            let at = number(value)?;
+            if usize::try_from(at).map_or(true, |at| at >= types.len()) {
+                return Err(Error::InvalidArtifact);
+            }
+            Ok(at)
+        };
+        let mut names = Vec::new();
+        for entry in array(field(&value, "names")?)? {
+            work += 1;
+            let [name, ty] = array(entry)? else {
+                return Err(Error::InvalidArtifact);
+            };
+            names.push((text_of(name)?.to_owned(), index(ty)?));
+        }
+        let mut helpers = Vec::new();
+        for entry in array(field(&value, "helpers")?)? {
+            work += 1;
+            let [name, params, result] = array(entry)? else {
+                return Err(Error::InvalidArtifact);
+            };
+            let params = array(params)?
+                .iter()
+                .map(&index)
+                .collect::<Result<Vec<_>, _>>()?;
+            helpers.push((text_of(name)?.to_owned(), params, index(result)?));
+        }
+        let mut bodies = Vec::new();
+        for entry in array(field(&value, "bodies")?)? {
+            let [label, nodes, rounds, ceilings] = array(entry)? else {
+                return Err(Error::InvalidArtifact);
+            };
+            let mut body = Body {
+                label: text_of(label)?.to_owned(),
+                nodes: Vec::new(),
+                rounds: Vec::new(),
+                ceilings: Vec::new(),
+            };
+            for node in array(nodes)? {
+                work += 1;
+                let [ty, proofs, ceiling] = array(node)? else {
+                    return Err(Error::InvalidArtifact);
+                };
+                let ty = match ty {
+                    Value::Null => None,
+                    ty => Some(index(ty)?),
+                };
+                let proofs = array(proofs)?
+                    .iter()
+                    .map(decode_witness)
+                    .collect::<Result<Vec<_>, _>>()?;
+                work += proofs.len() as u64;
+                let ceiling = match ceiling {
+                    Value::Null => None,
+                    ceiling => {
+                        let [cap, witness] = array(ceiling)? else {
+                            return Err(Error::InvalidArtifact);
+                        };
+                        Some((number(cap)?, optional_witness(witness)?))
+                    }
+                };
+                body.nodes.push(Node {
+                    ty,
+                    proofs,
+                    ceiling,
+                });
+            }
+            let node_index = |value: &Value, len: usize| -> Result<usize, Error> {
+                usize::try_from(number(value)?)
+                    .ok()
+                    .filter(|&at| at < len)
+                    .ok_or(Error::InvalidArtifact)
+            };
+            for round in array(rounds)? {
+                work += 1;
+                let [bound, node] = array(round)? else {
+                    return Err(Error::InvalidArtifact);
+                };
+                body.rounds
+                    .push((number(bound)?, node_index(node, body.nodes.len())?));
+            }
+            for ceiling in array(ceilings)? {
+                work += 1;
+                let [node, cap, witness] = array(ceiling)? else {
+                    return Err(Error::InvalidArtifact);
+                };
+                body.ceilings.push((
+                    node_index(node, body.nodes.len())?,
+                    number(cap)?,
+                    optional_witness(witness)?,
+                ));
+            }
+            bodies.push(body);
+        }
+        let mut calls = Vec::new();
+        for entry in array(field(&value, "calls")?)? {
+            work += 1;
+            let leaves = array(entry)?
+                .iter()
+                .map(|leaf| {
+                    Ok(match leaf {
+                        Value::Null => None,
+                        leaf => {
+                            let [fact, path] = array(leaf)? else {
+                                return Err(Error::InvalidArtifact);
+                            };
+                            let path = array(path)?
+                                .iter()
+                                .map(|at| {
+                                    usize::try_from(number(at)?).map_err(|_| Error::InvalidArtifact)
+                                })
+                                .collect::<Result<Vec<_>, _>>()?;
+                            let fact = usize::try_from(number(fact)?)
+                                .map_err(|_| Error::InvalidArtifact)?;
+                            Some((fact, path))
+                        }
+                    })
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            work += leaves.len() as u64;
+            calls.push(leaves);
+        }
+        Ok(Self {
+            check: Some(Box::new(Check {
+                types,
+                names,
+                helpers,
+                bodies,
+                body: None,
+                next: 0,
+                used: Vec::new(),
+                rounds: 0,
+                ceilings: 0,
+                effective: Vec::new(),
+                own: Vec::new(),
+                calls: Some(calls),
+                refused: false,
+                work,
+            })),
+            ..Self::default()
+        })
+    }
+
+    /// Whether this recorder checks a certificate rather than recording one.
+    #[must_use]
+    pub fn is_checking(&self) -> bool {
+        self.check.is_some()
+    }
+
+    /// The certified type of each declared Core type name, in the
+    /// certificate's order (check mode only).
+    #[must_use]
+    pub fn certified_names(&self) -> Vec<(&str, &RuntimeType)> {
+        self.check.as_ref().map_or_else(Vec::new, |check| {
+            check
+                .names
+                .iter()
+                .filter_map(|(name, ty)| {
+                    let ty = check.types.get(usize::try_from(*ty).ok()?)?;
+                    Some((name.as_str(), ty))
+                })
+                .collect()
+        })
+    }
+
+    /// How many helper signatures the certificate holds (check mode only).
+    #[must_use]
+    pub fn certified_helper_count(&self) -> usize {
+        self.check.as_ref().map_or(0, |check| check.helpers.len())
+    }
+
+    /// The certified signature of helper `name` (check mode only).
+    #[must_use]
+    pub fn certified_helper(&self, name: &str) -> Option<(Vec<&RuntimeType>, &RuntimeType)> {
+        let check = self.check.as_ref()?;
+        let (_, params, result) = check.helpers.iter().find(|(helper, ..)| helper == name)?;
+        let ty = |at: &u64| check.types.get(usize::try_from(*at).ok()?);
+        Some((
+            params.iter().map(ty).collect::<Option<Vec<_>>>()?,
+            ty(result)?,
+        ))
+    }
+
+    /// What the innermost open node may cite for its next obligation.
+    #[must_use]
+    pub fn cite(&self) -> Cite {
+        let Some(check) = &self.check else {
+            return Cite::Any;
+        };
+        let (Some(open), Some(&used), Some(body)) =
+            (self.open.last(), check.used.last(), check.current())
+        else {
+            return Cite::Only(None);
+        };
+        Cite::Only(
+            body.nodes
+                .get(open.node)
+                .and_then(|node| node.proofs.get(used))
+                .copied(),
+        )
+    }
+
+    /// The certified unsigned ceiling claimed for the node at `node`, and
+    /// the witness cited for it.
+    #[must_use]
+    pub fn claimed_ceiling(&self, node: Mark) -> Option<(u64, Option<Witness>)> {
+        let check = self.check.as_ref()?;
+        check.current()?.nodes.get(node.0)?.ceiling
+    }
+
+    /// The verified ceiling of the node at `node`, once checked.
+    #[must_use]
+    pub fn effective_ceiling(&self, node: Mark) -> Option<u64> {
+        self.check
+            .as_ref()?
+            .effective
+            .get(node.0)
+            .copied()
+            .flatten()
+    }
+
+    /// Records the verified ceiling of the node at `node` (check mode).
+    pub fn set_effective(&mut self, node: Mark, bound: u64) {
+        if let Some(check) = &mut self.check {
+            if check.effective.len() <= node.0 {
+                check.effective.resize(node.0 + 1, None);
+            }
+            check.effective[node.0] = Some(bound);
+        }
+    }
+
+    /// The innermost open node.
+    #[must_use]
+    pub fn open_node(&self) -> Option<Mark> {
+        self.open.last().map(|open| Mark(open.node))
+    }
+
+    /// The ceiling of the `+`, `min` or `max` at `node` from its verified
+    /// operands, once checked.
+    #[must_use]
+    pub fn own_ceiling(&self, node: Mark) -> Option<u64> {
+        self.check.as_ref()?.own.get(node.0).copied().flatten()
+    }
+
+    /// Records the ceiling of the `+`, `min` or `max` at `node` (check mode).
+    pub fn set_own_ceiling(&mut self, node: Mark, bound: u64) {
+        if let Some(check) = &mut self.check {
+            if check.own.len() <= node.0 {
+                check.own.resize(node.0 + 1, None);
+            }
+            check.own[node.0] = Some(bound);
+        }
+    }
+
+    /// The next certified `let` ceiling and its cited witness, if it names
+    /// the value node at `value`; consuming it (check mode).
+    pub fn take_carried(&mut self, value: Mark) -> Option<(u64, Option<Witness>)> {
+        let check = self.check.as_mut()?;
+        let body = check.body.and_then(|body| check.bodies.get(body))?;
+        let &(node, cap, witness) = body.ceilings.get(check.ceilings)?;
+        if node != value.0 {
+            return None;
+        }
+        check.ceilings += 1;
+        check.work += 1;
+        Some((cap, witness))
+    }
+
+    /// Takes the certified call-site leaves for the call-site check (check
+    /// mode; once).
+    pub fn take_calls(&mut self) -> Option<Vec<Vec<Leaf>>> {
+        self.check.as_mut()?.calls.take()
+    }
+
+    /// Spends `units` of check work, for a bounded rescan the layout does
+    /// not cite.
+    pub fn spend(&mut self, units: u64) {
+        if let Some(check) = &mut self.check {
+            check.work = check.work.saturating_add(units);
+        }
+    }
+
+    /// Marks the check refused.
+    pub fn refuse(&mut self) {
+        if let Some(check) = &mut self.check {
+            check.refused = true;
+        }
+    }
+
+    /// Ends a check: every body, node, round and ceiling consumed, nothing
+    /// disagreed. Returns the work spent.
+    ///
+    /// # Errors
+    /// [`Error::InvalidArtifact`] when the certificate is not the one the
+    /// judgment records.
+    pub fn finish_check(mut self) -> Result<u64, Error> {
+        self.end_body();
+        let check = self.check.ok_or(Error::InvalidArtifact)?;
+        let all = check.body.map_or(0, |body| body + 1);
+        let unchecked_calls = check.calls.as_ref().is_some_and(|calls| !calls.is_empty());
+        if check.refused || unchecked_calls || all != check.bodies.len() {
+            return Err(Error::InvalidArtifact);
+        }
+        Ok(check.work)
+    }
+
+    /// Checks that the current body was consumed whole.
+    fn end_body(&mut self) {
+        let Some(check) = &mut self.check else {
+            return;
+        };
+        if let Some(body) = check.current() {
+            if check.next != body.nodes.len()
+                || check.rounds != body.rounds.len()
+                || check.ceilings != body.ceilings.len()
+                || !self.open.is_empty()
+            {
+                check.refused = true;
+            }
+        }
+    }
+
     /// Starts the records of the next body.
     pub fn begin_body(&mut self, label: String) {
+        if self.check.is_some() {
+            self.end_body();
+            self.open.clear();
+            if let Some(check) = &mut self.check {
+                let body = check.body.map_or(0, |body| body + 1);
+                check.body = Some(body);
+                check.next = 0;
+                check.used.clear();
+                check.rounds = 0;
+                check.ceilings = 0;
+                check.effective.clear();
+                check.own.clear();
+                check.work += 1;
+                if check
+                    .bodies
+                    .get(body)
+                    .is_none_or(|body| body.label != label)
+                {
+                    check.refused = true;
+                }
+            }
+            return;
+        }
         self.bodies.push(Body {
             label,
             nodes: Vec::new(),
@@ -133,11 +588,34 @@ impl Recorder {
 
     /// The number of node records in the current body.
     pub fn mark(&self) -> Mark {
+        if let Some(check) = &self.check {
+            return Mark(check.next);
+        }
         Mark(self.bodies.last().map_or(0, |body| body.nodes.len()))
     }
 
     /// Discards the records of a refused attempt and its loop bounds.
     pub fn rollback(&mut self, mark: Mark) {
+        if let Some(check) = &mut self.check {
+            check.next = check.next.min(mark.0);
+            if let Some(body) = check.body.and_then(|body| check.bodies.get(body)) {
+                while check.rounds > 0 && body.rounds[check.rounds - 1].1 >= mark.0 {
+                    check.rounds -= 1;
+                }
+                while check.ceilings > 0 && body.ceilings[check.ceilings - 1].0 >= mark.0 {
+                    check.ceilings -= 1;
+                }
+            }
+            check.effective.truncate(mark.0);
+            check.own.truncate(mark.0);
+            let mut kept = 0;
+            for open in &self.open {
+                if open.node < mark.0 {
+                    kept += 1;
+                }
+            }
+            check.used.truncate(kept);
+        }
         if let Some(body) = self.body() {
             body.nodes.truncate(mark.0);
             body.rounds.retain(|&(_, node)| node < mark.0);
@@ -152,6 +630,17 @@ impl Recorder {
     /// Opens a node record in pre-order and returns where it began.
     pub(crate) fn open(&mut self) -> Mark {
         let mark = self.mark();
+        if let Some(check) = &mut self.check {
+            check.next += 1;
+            check.work += 1;
+            check.used.push(0);
+            if check
+                .current()
+                .is_none_or(|body| mark.0 >= body.nodes.len())
+            {
+                check.refused = true;
+            }
+        }
         if let Some(body) = self.body() {
             body.nodes.push(Node {
                 ty: None,
@@ -171,6 +660,29 @@ impl Recorder {
 
     /// Closes the innermost node with its type, `None` for a predicate.
     pub(crate) fn close(&mut self, ty: Option<&RuntimeType>) {
+        if let Some(check) = &mut self.check {
+            let used = check.used.pop();
+            let Some(open) = self.open.pop() else {
+                check.refused = true;
+                return;
+            };
+            let expected = check.current().and_then(|body| body.nodes.get(open.node));
+            let agrees = expected.is_some_and(|node| {
+                Some(node.proofs.len()) == used
+                    && match (node.ty, ty) {
+                        (None, None) => true,
+                        (Some(at), Some(ty)) => usize::try_from(at)
+                            .ok()
+                            .and_then(|at| check.types.get(at))
+                            .is_some_and(|certified| certified == ty),
+                        _ => false,
+                    }
+            });
+            if !agrees {
+                check.refused = true;
+            }
+            return;
+        }
         let ty = ty.map(|ty| self.intern(ty));
         if let (Some(open), Some(body)) = (self.open.pop(), self.bodies.last_mut()) {
             if let Some(record) = body.nodes.get_mut(open.node) {
@@ -191,6 +703,9 @@ impl Recorder {
     /// one fact or branch predicate that bounds it, `None` when its shape
     /// alone does.
     pub(crate) fn ceiling(&mut self, node: Mark, bound: u64, witness: Option<Witness>) {
+        if self.check.is_some() {
+            return;
+        }
         if let Some(record) = self.body().and_then(|body| body.nodes.get_mut(node.0)) {
             record.ceiling = Some((bound, witness));
         }
@@ -200,6 +715,9 @@ impl Recorder {
     /// `cap` to later nodes, and the one fact that bounds it, `None` when
     /// its shape alone does.
     pub fn carried(&mut self, value: Mark, cap: u64, witness: Option<Witness>) {
+        if self.check.is_some() {
+            return;
+        }
         if let Some(body) = self.body() {
             body.ceilings.push((value.0, cap, witness));
         }
@@ -213,6 +731,23 @@ impl Recorder {
 
     /// Records that `witness` discharged an obligation of the innermost node.
     pub(crate) fn prove(&mut self, witness: Witness) {
+        if let Some(check) = &mut self.check {
+            let (Some(open), Some(used)) = (self.open.last(), check.used.last_mut()) else {
+                check.refused = true;
+                return;
+            };
+            let cited = check
+                .body
+                .and_then(|body| check.bodies.get(body))
+                .and_then(|body| body.nodes.get(open.node))
+                .and_then(|node| node.proofs.get(*used));
+            if cited != Some(&witness) {
+                check.refused = true;
+            }
+            *used += 1;
+            check.work += 1;
+            return;
+        }
         if let (Some(open), Some(body)) = (self.open.last(), self.bodies.last_mut()) {
             if let Some(record) = body.nodes.get_mut(open.node) {
                 record.proofs.push(witness);
@@ -222,6 +757,11 @@ impl Recorder {
 
     /// Records a fold's round bound, certified by the innermost node.
     pub(crate) fn fold_round(&mut self, bound: u64) {
+        if self.check.is_some() {
+            let node = self.open.last().map(|open| open.node);
+            self.round(bound, node);
+            return;
+        }
         if let (Some(open), Some(body)) = (self.open.last(), self.bodies.last_mut()) {
             body.rounds.push((bound, open.node));
         }
@@ -229,8 +769,28 @@ impl Recorder {
 
     /// Records a loop's round bound, certified by the node at `iterable`.
     pub fn loop_round(&mut self, bound: u64, iterable: Mark) {
+        if self.check.is_some() {
+            self.round(bound, Some(iterable.0));
+            return;
+        }
         if let Some(body) = self.body() {
             body.rounds.push((bound, iterable.0));
+        }
+    }
+
+    /// Checks the next certified round bound (check mode).
+    fn round(&mut self, bound: u64, node: Option<usize>) {
+        if let Some(check) = &mut self.check {
+            let certified = check
+                .body
+                .and_then(|body| check.bodies.get(body))
+                .and_then(|body| body.rounds.get(check.rounds))
+                .copied();
+            if node.is_none() || certified != node.map(|node| (bound, node)) {
+                check.refused = true;
+            }
+            check.rounds += 1;
+            check.work += 1;
         }
     }
 
@@ -363,6 +923,136 @@ impl Recorder {
             (text("calls"), Value::Array(calls)),
         ])
     }
+}
+
+/// One `types` entry, whose children name lower entries only.
+/// A witness from `[source, index]`.
+fn decode_witness(value: &Value) -> Result<Witness, Error> {
+    let [source, at] = array(value)? else {
+        return Err(Error::InvalidArtifact);
+    };
+    let at = usize::try_from(number(at)?).map_err(|_| Error::InvalidArtifact)?;
+    Ok(match number(source)? {
+        0 => Witness::Fact(at),
+        1 => Witness::Branch(at),
+        2 => Witness::Ceiling(at),
+        3 => Witness::Path(at),
+        _ => return Err(Error::InvalidArtifact),
+    })
+}
+
+/// `null`, or a witness.
+fn optional_witness(value: &Value) -> Result<Option<Witness>, Error> {
+    match value {
+        Value::Null => Ok(None),
+        value => decode_witness(value).map(Some),
+    }
+}
+
+/// The deepest nesting a certified type may have. A declared type nests at
+/// most [`MAX_DEPTH`] + 1 levels (the parser refuses deeper ones), and an
+/// expression adds at most one level per enclosing node, again at most
+/// [`MAX_DEPTH`] + 1; anything deeper is not a type the judgment records.
+const MAX_TYPE_DEPTH: usize = 2 * (MAX_DEPTH + 1);
+
+/// The nesting depth of the type-table `entry`, from the depths of the
+/// lower entries it references, or a refusal past [`MAX_TYPE_DEPTH`].
+fn type_depth(entry: &Value, lower: &[usize]) -> Result<usize, Error> {
+    let child = |value: &Value| -> Result<usize, Error> {
+        match value {
+            Value::Null => Ok(0),
+            value => usize::try_from(number(value)?)
+                .ok()
+                .and_then(|at| lower.get(at).copied())
+                .ok_or(Error::InvalidArtifact),
+        }
+    };
+    let pair = |entry: &Value| -> Result<usize, Error> {
+        let [_, ty] = array(entry)? else {
+            return Err(Error::InvalidArtifact);
+        };
+        child(ty)
+    };
+    let parts = array(entry)?;
+    let (kind, rest) = parts.split_first().ok_or(Error::InvalidArtifact)?;
+    let inner = match (text_of(kind)?, rest) {
+        ("list", [item, _]) | ("nominal", [_, item]) | ("option", [item]) => child(item)?,
+        ("record", [fields]) | ("variant", [_, fields]) => {
+            let mut deepest = 0;
+            for entry in array(fields)? {
+                deepest = deepest.max(pair(entry)?);
+            }
+            deepest
+        }
+        _ => 0,
+    };
+    let depth = inner + 1;
+    if depth > MAX_TYPE_DEPTH {
+        return Err(Error::InvalidArtifact);
+    }
+    Ok(depth)
+}
+
+fn decode_type(entry: &Value, lower: &[RuntimeType]) -> Result<RuntimeType, Error> {
+    let child = |value: &Value| -> Result<RuntimeType, Error> {
+        usize::try_from(number(value)?)
+            .ok()
+            .and_then(|at| lower.get(at))
+            .cloned()
+            .ok_or(Error::InvalidArtifact)
+    };
+    let parts = array(entry)?;
+    let (kind, rest) = parts.split_first().ok_or(Error::InvalidArtifact)?;
+    Ok(match (text_of(kind)?, rest) {
+        ("bool", []) => RuntimeType::Bool,
+        ("unsigned", [max]) => RuntimeType::Unsigned(number(max)?),
+        ("bytes", [min, max]) => RuntimeType::Bytes {
+            min: number(min)?,
+            max: number(max)?,
+        },
+        ("list", [item, max]) => RuntimeType::List {
+            item: match item {
+                Value::Null => None,
+                item => Some(std::sync::Arc::new(child(item)?)),
+            },
+            max: number(max)?,
+        },
+        ("record", [fields]) => RuntimeType::Record(
+            array(fields)?
+                .iter()
+                .map(|entry| {
+                    let [name, ty] = array(entry)? else {
+                        return Err(Error::InvalidArtifact);
+                    };
+                    Ok((text_of(name)?.to_owned(), child(ty)?))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .into(),
+        ),
+        ("nominal", [name, inner]) => RuntimeType::Nominal(
+            text_of(name)?.to_owned(),
+            std::sync::Arc::new(child(inner)?),
+        ),
+        ("variant", [identity, cases]) => RuntimeType::Variant {
+            identity: text_of(identity)?.to_owned(),
+            cases: array(cases)?
+                .iter()
+                .map(|entry| {
+                    let [name, payload] = array(entry)? else {
+                        return Err(Error::InvalidArtifact);
+                    };
+                    let payload = match payload {
+                        Value::Null => None,
+                        payload => Some(child(payload)?),
+                    };
+                    Ok((text_of(name)?.to_owned(), payload))
+                })
+                .collect::<Result<BTreeMap<_, _>, _>>()?
+                .into(),
+        },
+        ("option", [item]) => RuntimeType::Option(std::sync::Arc::new(child(item)?)),
+        _ => return Err(Error::InvalidArtifact),
+    })
 }
 
 fn text(value: &str) -> Value {

@@ -64,6 +64,7 @@ fn run(bytes: &[u8], index: i128, limit: EvaluationLimits) -> Result<(Value, (u6
         types: &types,
         coordinate: "generic.lookup@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let expr = parser.expr(&lookup(bytes, index), 0)?;
     let mut meter = Meter::new(limit);
@@ -222,6 +223,7 @@ fn checked_helpers(
         types: &types,
         coordinate: "generic.lookup@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     super::functions::decode(core, exports, &mut parser)
 }

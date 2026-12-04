@@ -50,7 +50,7 @@ fn current_package_binds_program_and_executes_its_schema_relations() {
             .identity()
             .expect("program identity")
             .as_hash(),
-        hash(b"echo:operation-program:v1\0", &encoded(&p))
+        hash(b"echo:operation-program:v1\0", &encoded(&certified(&p)))
     );
     assert!(package
         .program()
@@ -1635,7 +1635,11 @@ fn publication_from_parts(core: &V, target: &V, exports: &V, lowering: &V) -> V 
     let mut bundle = compiled_bundle(core, target, exports, "replaceRange");
     set(&mut bundle, "lowering_artifacts", lowering.clone());
     set(&mut program, "compiled_program", V::Bytes(encoded(&bundle)));
-    set(&mut publication, "program", V::Bytes(encoded(&program)));
+    set(
+        &mut publication,
+        "program",
+        V::Bytes(encoded(&certified(&program))),
+    );
     publication
 }
 #[test]

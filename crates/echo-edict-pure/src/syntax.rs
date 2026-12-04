@@ -10,10 +10,26 @@ use super::model::{
 use super::values::{array, bytes, exact_fields, field, map, number, text, text_field};
 use super::EvaluationError as Error;
 
+#[cfg(any(test, feature = "parse_probe"))]
+thread_local! {
+    static PARSER_ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many nodes the typing parser has entered on this thread (test only).
+#[cfg(any(test, feature = "parse_probe"))]
+#[must_use]
+pub fn parser_entries() -> u64 {
+    PARSER_ENTRIES.with(std::cell::Cell::get)
+}
+
 pub struct Parser<'a> {
     pub types: &'a Value,
     pub coordinate: &'a str,
     pub remaining: usize,
+    /// The declared types a checked typing certificate gives (C020 T6):
+    /// a declared name resolves to its certified type in one step instead
+    /// of being expanded again. `None` expands every name.
+    pub certified: Option<std::sync::Arc<BTreeMap<String, RuntimeType>>>,
 }
 
 /// Runtime-owned grammar; byte work is charged by the caller before scanning.
@@ -72,6 +88,8 @@ impl Parser<'_> {
     }
 
     pub fn enter(&mut self, depth: usize) -> Result<(), Error> {
+        #[cfg(any(test, feature = "parse_probe"))]
+        PARSER_ENTRIES.with(|entries| entries.set(entries.get() + 1));
         if depth > MAX_DEPTH {
             return Err(Error::UnsupportedProgram);
         }
@@ -106,7 +124,7 @@ impl Parser<'_> {
                 return Err(Error::InvalidArtifact);
             }
             return Ok(RuntimeType::List {
-                item: Some(Box::new(self.ty(item, depth + 1)?)),
+                item: Some(std::sync::Arc::new(self.ty(item, depth + 1)?)),
                 max,
             });
         }
@@ -114,7 +132,9 @@ impl Parser<'_> {
             .strip_prefix("Option<")
             .and_then(|s| s.strip_suffix('>'))
         {
-            return Ok(RuntimeType::Option(Box::new(self.ty(item, depth + 1)?)));
+            return Ok(RuntimeType::Option(std::sync::Arc::new(
+                self.ty(item, depth + 1)?,
+            )));
         }
         if let Some(spec) = name
             .strip_prefix("Record<")
@@ -131,12 +151,21 @@ impl Parser<'_> {
             // Named records arrive in canonical CBOR text-key order. Structural
             // coordinates spell fields lexically; normalize for exact type equality.
             fields.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-            return Ok(RuntimeType::Record(fields));
+            return Ok(RuntimeType::Record(fields.into()));
         }
         let name = name
             .strip_prefix(self.coordinate)
             .and_then(|name| name.strip_prefix('.'))
             .unwrap_or(name);
+        if let Some(ty) = self.certified.as_ref().and_then(|types| types.get(name)) {
+            return Ok(ty.clone());
+        }
+        self.definition(name, depth)
+    }
+
+    /// The type that the declaration of `name` defines, one level deep when
+    /// the declared names it reads are certified.
+    pub fn definition(&mut self, name: &str, depth: usize) -> Result<RuntimeType, Error> {
         let definition = field(self.types, name)?;
         match text_field(definition, "kind")? {
             "Bool" => Ok(RuntimeType::Bool),
@@ -152,7 +181,9 @@ impl Parser<'_> {
                 }
                 Ok(RuntimeType::Nominal(
                     contract.to_owned(),
-                    Box::new(self.ty(text_field(definition, "representation")?, depth + 1)?),
+                    std::sync::Arc::new(
+                        self.ty(text_field(definition, "representation")?, depth + 1)?,
+                    ),
                 ))
             }
             "Bytes" => {
@@ -166,14 +197,14 @@ impl Parser<'_> {
             "Variant" => self.variant_type(definition, name, depth),
             "Option" => {
                 exact_fields(definition, &["kind", "item"])?;
-                Ok(RuntimeType::Option(Box::new(
+                Ok(RuntimeType::Option(std::sync::Arc::new(
                     self.ty(text_field(definition, "item")?, depth + 1)?,
                 )))
             }
             "List" => {
                 exact_fields(definition, &["kind", "item", "max"])?;
                 Ok(RuntimeType::List {
-                    item: Some(Box::new(
+                    item: Some(std::sync::Arc::new(
                         self.ty(text_field(definition, "item")?, depth + 1)?,
                     )),
                     max: number(field(definition, "max")?)?,
@@ -184,7 +215,7 @@ impl Parser<'_> {
                 for (key, value) in map(field(definition, "fields")?)? {
                     fields.push((text(key)?.to_owned(), self.ty(text(value)?, depth + 1)?));
                 }
-                Ok(RuntimeType::Record(fields))
+                Ok(RuntimeType::Record(fields.into()))
             }
             _ => Err(Error::UnsupportedProgram),
         }

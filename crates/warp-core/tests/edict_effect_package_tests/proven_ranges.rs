@@ -157,6 +157,32 @@ pub(super) fn package_importing(
     target_edit: impl FnOnce(&mut V),
     exports: V,
 ) -> V {
+    let (core, target) = lowered(constraints, nodes, result, core_edit, target_edit);
+    bound_compiler_package(&core, &target, &exports, "update@1")
+}
+
+/// The node budget the recording judgment spends on the effect program
+/// `package` builds, refused attempts included.
+pub(super) fn recording_cost(constraints: Vec<V>, nodes: Vec<Node>, result: V) -> usize {
+    let (core, target) = lowered(constraints, nodes, result, |_| {}, |_| {});
+    let compiled = encoded(&compiled_bundle(
+        &core,
+        &target,
+        &compiled_exports(),
+        "update@1",
+    ));
+    warp_core::edict_effects::typing_certificate_spend(&compiled)
+        .expect("the program records a certificate")
+}
+
+/// The Core and lowered target `package_importing` binds.
+fn lowered(
+    constraints: Vec<V>,
+    nodes: Vec<Node>,
+    result: V,
+    core_edit: impl FnOnce(&mut V),
+    target_edit: impl FnOnce(&mut V),
+) -> (V, V) {
     let mut core = compiled_core();
     set(
         &mut core,
@@ -282,7 +308,7 @@ pub(super) fn package_importing(
     set(selected, "requirements", V::Array(requirements));
     set(selected, "executionOrder", V::Array(order));
     target_edit(selected);
-    bound_compiler_package(&core, &target, &exports, "update@1")
+    (core, target)
 }
 
 pub(super) fn ok_binding() -> V {
@@ -673,7 +699,7 @@ fn an_equality_constraint_bounds_a_term_from_either_side() {
 
 /// A chain of `lets` unsigned additions over a count, whose sum is never
 /// bounded by `constraints` input constraints over `at`, which no node reads.
-fn unread_constraint_chain(constraints: u64, lets: usize) -> V {
+fn unread_constraint_chain(constraints: u64, lets: usize) -> (Vec<V>, Vec<Node>, V) {
     let mut nodes = Vec::new();
     let mut previous = call(
         "core.bytes.count",
@@ -698,7 +724,7 @@ fn unread_constraint_chain(constraints: u64, lets: usize) -> V {
         ok_binding(),
         is_true_value(at_most(previous.clone(), previous)),
     ));
-    package(
+    (
         (0..constraints)
             .map(|index| at_most(input("at"), int(10 + index)))
             .collect(),
@@ -707,39 +733,34 @@ fn unread_constraint_chain(constraints: u64, lets: usize) -> V {
     )
 }
 
-/// The longest chain that prepares, by bisection over `1..=4096`.
-fn longest_accepted_chain(constraints: u64) -> usize {
-    let (mut accepted, mut refused) = (1, 4097);
-    prepare(&unread_constraint_chain(constraints, accepted)).expect("a one-let chain prepares");
-    while refused - accepted > 1 {
-        let middle = accepted + (refused - accepted) / 2;
-        if prepare(&unread_constraint_chain(constraints, middle)).is_ok() {
-            accepted = middle;
-        } else {
-            refused = middle;
-        }
-    }
-    accepted
-}
-
 /// The facts are consulted only when the judgment without them refuses, so
-/// constraints a body never needs cost only their own size. Before that
-/// rule, one unread constraint cut the longest accepted chain from 1281
-/// lets to 80, and sixteen cut it to 9; `main` accepted 1269 with sixteen.
+/// constraints a body never needs cost only their own size: each `let` of
+/// the chain costs the recording judgment the same under 16 unread
+/// constraints as under none. (Before that rule, one unread constraint cut
+/// the longest accepted chain from 1281 lets to 80.)
 #[test]
 fn unread_input_constraints_leave_the_proof_budget_to_the_body() {
-    let unconstrained = longest_accepted_chain(0);
-    assert!(unconstrained > 1, "the bisection found a real limit");
-    let constrained = longest_accepted_chain(16);
-    assert!(
-        constrained >= unconstrained - unconstrained / 16,
-        "16 unread constraints cut the longest chain from {unconstrained} to {constrained}"
-    );
+    let per_let = |constraints| {
+        let cost = |lets| {
+            let (constraints, nodes, result) = unread_constraint_chain(constraints, lets);
+            recording_cost(constraints, nodes, result)
+        };
+        cost(65) - cost(64)
+    };
+    let unconstrained = per_let(0);
+    assert!(unconstrained > 0, "a let costs something");
+    assert_eq!(per_let(16), unconstrained, "unread constraints cost a let");
 }
 
 /// A program whose only node requires `predicate`.
 fn requiring(predicate: V) -> V {
-    package(
+    let (constraints, nodes, result) = requiring_parts(predicate);
+    package(constraints, nodes, result)
+}
+
+/// The parts of [`requiring`]'s program, for [`recording_cost`].
+fn requiring_parts(predicate: V) -> (Vec<V>, Vec<Node>, V) {
+    (
         Vec::new(),
         vec![Node::Require(predicate)],
         map([
@@ -778,7 +799,7 @@ fn unread_guards(guards: u64) -> Vec<V> {
 /// `size` conjuncts, each a sum that fits by its own literals, either after
 /// or before 64 guards it never needs. As earlier conjuncts the guards are
 /// facts, but a sum that fits without them must not pay to read them.
-fn wide_sums(guards_first: bool, size: usize) -> V {
+fn wide_sums(guards_first: bool, size: usize) -> (Vec<V>, Vec<Node>, V) {
     let sum = at_most(add(int(1), int(1)), int(2));
     let sums = std::iter::repeat_n(sum, size);
     let conjuncts = if guards_first {
@@ -786,18 +807,26 @@ fn wide_sums(guards_first: bool, size: usize) -> V {
     } else {
         sums.chain(unread_guards(64)).collect()
     };
-    requiring(all(conjuncts))
+    requiring_parts(all(conjuncts))
 }
 
-/// The same sums and guards in either order fit the same proof budget.
+/// The same sums cost the recording judgment the same after or before the
+/// guards they never need.
 #[test]
 fn unneeded_earlier_conjuncts_cost_a_later_sum_nothing() {
-    let guards_after = largest_accepted(4096, |size| wide_sums(false, size));
-    assert!(guards_after > 1, "the bisection found a real limit");
-    let guards_first = largest_accepted(4096, |size| wide_sums(true, size));
-    assert!(
-        guards_first >= guards_after,
-        "unneeded guards cut the conjunction from {guards_after} sums to {guards_first}"
+    let per_sum = |guards_first| {
+        let cost = |size| {
+            let (constraints, nodes, result) = wide_sums(guards_first, size);
+            recording_cost(constraints, nodes, result)
+        };
+        cost(65) - cost(64)
+    };
+    let guards_after = per_sum(false);
+    assert!(guards_after > 0, "a sum costs something");
+    assert_eq!(
+        per_sum(true),
+        guards_after,
+        "unneeded guards cost a later sum"
     );
 }
 
@@ -960,7 +989,7 @@ fn a_branch_predicate_orders_a_subtraction_in_its_then_arm() {
 /// `size` sums that fit by their own literals, judged in an inner `if`
 /// predicate that sits in the `then` arm of 64 bounds on `at` it never needs,
 /// or in the `else` arm, where those bounds are not facts.
-fn sums_under_a_branch(guarded: bool, size: usize) -> V {
+fn sums_under_a_branch(guarded: bool, size: usize) -> (Vec<V>, Vec<Node>, V) {
     let sums = branch(
         all(std::iter::repeat_n(at_most(add(int(1), int(1)), int(2)), size).collect()),
         truth(true),
@@ -972,24 +1001,27 @@ fn sums_under_a_branch(guarded: bool, size: usize) -> V {
     } else {
         branch(guards, truth(false), sums)
     };
-    package(
+    (
         Vec::new(),
         vec![Node::Let(ok_binding(), value)],
         local(&ok_binding()),
     )
 }
 
-/// A sum that fits without the branch facts never reads them, so the same
-/// sums fit the same proof budget in either arm.
+/// A sum that fits without the branch facts never reads them, so each sum
+/// costs the recording judgment the same in either arm.
 #[test]
 fn unneeded_branch_facts_cost_a_sum_nothing() {
-    let outside = largest_accepted(4096, |size| sums_under_a_branch(false, size));
-    assert!(
-        (2..4096).contains(&outside),
-        "the bisection found a real limit: {outside}"
-    );
-    let inside = largest_accepted(4096, |size| sums_under_a_branch(true, size));
-    assert_eq!(inside, outside, "unneeded branch facts changed the budget");
+    let per_sum = |guarded| {
+        let cost = |size| {
+            let (constraints, nodes, result) = sums_under_a_branch(guarded, size);
+            recording_cost(constraints, nodes, result)
+        };
+        cost(65) - cost(64)
+    };
+    let outside = per_sum(false);
+    assert!(outside > 0, "a sum costs something");
+    assert_eq!(per_sum(true), outside, "unneeded branch facts cost a sum");
 }
 
 /// The sum `1 + 0` under `depth` negations, in the `then` arm of an unneeded
@@ -1033,7 +1065,7 @@ fn an_unneeded_branch_fact_leaves_a_deep_sum_its_depth() {
 
 /// `size` lets `at + 1`, each needing the input constraint `at <= 10`, inside
 /// the `then` arm of `at != 5`, which bounds nothing, or inside its `else` arm.
-fn constrained_sums_under_a_branch(guarded: bool, size: usize) -> V {
+fn constrained_sums_under_a_branch(guarded: bool, size: usize) -> (Vec<V>, Vec<Node>, V) {
     let mut nodes = Vec::new();
     for index in 0..size {
         let binding = declared(&format!("local.s{index}"), "U64");
@@ -1052,25 +1084,48 @@ fn constrained_sums_under_a_branch(guarded: bool, size: usize) -> V {
         nodes.push(Node::Let(binding, value));
     }
     nodes.push(Node::Let(ok_binding(), truth(true)));
-    package(
+    (
         vec![at_most(input("at"), int(10))],
         nodes,
         local(&ok_binding()),
     )
 }
 
-/// A node judged again with the input constraints never pays for branch facts
-/// first: sums that need a constraint, not a branch fact, fit the same proof
-/// budget in either arm, as they did before branch facts existed.
+/// A node judged again with the input constraints never pays for branch
+/// facts first: the sums need the constraint `at <= 10`, never the branch
+/// fact `at != 5`, so a sum in the `then` arm costs what the same sum costs
+/// in the `else` arm, less the judgment of the `0` there. Both arms are judged `then` first,
+/// so the refused fact-free attempt reaches an `else` sum only after it has
+/// judged the `then` arm's `0`, and a `then` sum before the `else` arm's.
 #[test]
 fn constraint_proven_sums_pay_nothing_for_branch_facts() {
-    let outside = largest_accepted(4096, |size| constrained_sums_under_a_branch(false, size));
-    assert!(
-        (2..4096).contains(&outside),
-        "the bisection found a real limit: {outside}"
+    let per_sum = |guarded| {
+        let cost = |size| {
+            let (constraints, nodes, result) = constrained_sums_under_a_branch(guarded, size);
+            recording_cost(constraints, nodes, result)
+        };
+        cost(65) - cost(64)
+    };
+    let zero = {
+        let types = V::Map(Vec::new());
+        let mut parser = warp_core::edict_pure::syntax::Parser {
+            types: &types,
+            coordinate: "app",
+            remaining: 64,
+            certified: None,
+        };
+        // The judgment spends a `U64` literal's node and its width.
+        parser.enter(0).expect("the literal's node");
+        parser.ty("U64", 0).expect("the literal's width");
+        64 - parser.remaining
+    };
+    let outside = per_sum(false);
+    assert!(zero > 0, "a literal costs something");
+    assert_eq!(
+        per_sum(true) + zero,
+        outside,
+        "branch facts changed what a constraint-proven sum costs"
     );
-    let inside = largest_accepted(4096, |size| constrained_sums_under_a_branch(true, size));
-    assert_eq!(inside, outside, "branch facts changed the budget");
 }
 
 /// The last attempt keeps the input constraints: under `at <= 10`,

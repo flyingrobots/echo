@@ -27,7 +27,7 @@
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
 mod call_sites;
-pub use call_sites::check_calls;
+pub use call_sites::{check_calls, check_calls_cited};
 
 /// The most precondition conjuncts a function may hold, counted through
 /// nested `all` (`MAX_FUNCTION_PRECONDITION_CONJUNCTS`).

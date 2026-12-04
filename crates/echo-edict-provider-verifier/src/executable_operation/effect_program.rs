@@ -285,18 +285,18 @@ fn judge_on(
         identity_admitted,
         trail,
     )?;
-    if let Some(certificate) = certificate {
-        trail.at(R::TypingCertificate, &["core", "intents", intent_name]);
-        check_certificate(
-            &module,
-            intent_name,
-            lowered,
-            &exports,
-            &instructions,
-            &sites,
-            certificate,
-        )?;
-    }
+    // The cut-over (flyingrobots/echo#1241): admission refuses a package
+    // without a certificate, so the verifier does too.
+    trail.at(R::TypingCertificate, &["core", "intents", intent_name]);
+    check_certificate(
+        &module,
+        intent_name,
+        lowered,
+        &exports,
+        &instructions,
+        &sites,
+        certificate.ok_or(())?,
+    )?;
     trail.at(R::BundleEnvelope, &[]);
     Ok(Judged {
         core_identity: identity("edict.core.module/v1", &module)?,

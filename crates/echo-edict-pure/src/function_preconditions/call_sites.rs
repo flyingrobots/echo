@@ -27,8 +27,32 @@ pub fn check_calls(
     core: &Value,
     contracts: &BTreeMap<String, Contract<'_>>,
 ) -> Judged<Vec<Vec<Leaf>>> {
+    walk_calls(core, contracts, None)
+}
+
+/// Checks every call to a function of `contracts` in `core` against the
+/// certified leaves `cited` (one entry per call, in walk order): each leaf
+/// obligation tests only the one fact and conjunct its leaf names, so the
+/// check does no search. Refuses when a leaf does not prove its obligation
+/// or the entries do not match the calls one for one.
+pub fn check_calls_cited(
+    core: &Value,
+    contracts: &BTreeMap<String, Contract<'_>>,
+    cited: Vec<Vec<Leaf>>,
+) -> Judged<()> {
+    walk_calls(core, contracts, Some(cited)).map(|_| ())
+}
+
+fn walk_calls(
+    core: &Value,
+    contracts: &BTreeMap<String, Contract<'_>>,
+    cited: Option<Vec<Vec<Leaf>>>,
+) -> Judged<Vec<Vec<Leaf>>> {
     if contracts.is_empty() {
-        return Ok(Vec::new());
+        return match cited {
+            Some(cited) if !cited.is_empty() => Err(Refusal::Unproven),
+            _ => Ok(Vec::new()),
+        };
     }
     let coordinate = text(core, "coordinate").ok_or(Refusal::Malformed)?;
     let mut walk = Walk {
@@ -38,6 +62,8 @@ pub fn check_calls(
         args: &[],
         leaves: Vec::new(),
         calls: Vec::new(),
+        cited: cited.map(Vec::into_iter),
+        current: Vec::new().into_iter(),
     };
     if let Some(Value::Map(functions)) = field(core, "functions") {
         for (name, function) in functions {
@@ -78,6 +104,13 @@ pub fn check_calls(
             0,
         )?;
     }
+    if walk
+        .cited
+        .as_mut()
+        .is_some_and(|cited| cited.next().is_some())
+    {
+        return Err(Refusal::Unproven);
+    }
     Ok(walk.calls)
 }
 
@@ -92,6 +125,10 @@ struct Walk<'c, 'v> {
     leaves: Vec<Leaf>,
     /// The leaves of each call re-proven so far.
     calls: Vec<Vec<Leaf>>,
+    /// Checking: the certified leaves of the calls not yet reached.
+    cited: Option<std::vec::IntoIter<Vec<Leaf>>>,
+    /// Checking: the certified leaves of the call being re-proven.
+    current: std::vec::IntoIter<Leaf>,
 }
 
 /// A Core value read either as written or, inside a callee's precondition,
@@ -212,6 +249,9 @@ impl<'v> Walk<'_, 'v> {
             return Err(Refusal::Malformed);
         }
         (self.params, self.args) = (contract.params, args);
+        if let Some(cited) = &mut self.cited {
+            self.current = cited.next().ok_or(Refusal::Unproven)?.into_iter();
+        }
         let mut judged = Ok(());
         for precondition in contract.preconditions {
             let obligation = View {
@@ -228,6 +268,9 @@ impl<'v> Walk<'_, 'v> {
             }
         }
         (self.params, self.args) = (&[], &[]);
+        if judged.is_ok() && self.cited.is_some() && self.current.next().is_some() {
+            judged = Err(Refusal::Unproven);
+        }
         let leaves = std::mem::take(&mut self.leaves);
         self.calls.push(leaves);
         judged
@@ -289,6 +332,9 @@ impl<'v> Walk<'_, 'v> {
         let value = obligation.value;
         match (text(value, "kind"), text(value, "op")) {
             (Some("true"), _) => {
+                if self.cited.is_some() {
+                    return Ok(self.current.next() == Some(None));
+                }
                 self.leaves.push(None);
                 Ok(true)
             }
@@ -306,12 +352,28 @@ impl<'v> Walk<'_, 'v> {
                     return Err(Refusal::Malformed);
                 };
                 let (left, right) = (obligation.inside(left), obligation.inside(right));
+                let (big, small) = if op == "<=" {
+                    (right, left)
+                } else {
+                    (left, right)
+                };
+                if self.cited.is_some() {
+                    let leaf = self.current.next().ok_or(Refusal::Unproven)?;
+                    return self.ordered_cited(big, small, facts, leaf);
+                }
                 let leaf = if op == "<=" {
                     self.ordered(right, left, facts)?
                 } else {
                     self.ordered(left, right, facts)?
                 };
                 Ok(leaf.map(|leaf| self.leaves.push(leaf)).is_some())
+            }
+            _ if self.cited.is_some() => {
+                let Some(Some((at, path))) = self.current.next() else {
+                    return Err(Refusal::Unproven);
+                };
+                let fact = *facts.get(at).ok_or(Refusal::Unproven)?;
+                self.contains_cited(fact, obligation, &path)
             }
             _ => {
                 for (index, fact) in facts.iter().enumerate() {
@@ -322,6 +384,59 @@ impl<'v> Walk<'_, 'v> {
                     }
                 }
                 Ok(false)
+            }
+        }
+    }
+
+    /// The conjunct of `fact` that `path` names through nested `all`s.
+    fn conjunct(&mut self, fact: &'v Value, path: &[usize]) -> Judged<&'v Value> {
+        let mut at = fact;
+        for &index in path {
+            self.spend(1)?;
+            if text(at, "kind") != Some("all") {
+                return Err(Refusal::Unproven);
+            }
+            at = items(at, "values")?.get(index).ok_or(Refusal::Unproven)?;
+        }
+        Ok(at)
+    }
+
+    /// Checking: `big >= small` from its certified leaf alone: without a
+    /// fact, or from the one comparison the leaf names.
+    fn ordered_cited(
+        &mut self,
+        big: View<'v>,
+        small: View<'v>,
+        facts: &[Fact<'v>],
+        leaf: Leaf,
+    ) -> Judged<bool> {
+        let Some((at, path)) = leaf else {
+            if self.equal(big, small)? {
+                return Ok(true);
+            }
+            let (high, low) = (self.literal(big), self.literal(small));
+            return Ok(low == Some(0) || matches!((high, low), (Some(a), Some(b)) if a >= b));
+        };
+        let Some(Fact::Holds(fact)) = facts.get(at).copied() else {
+            return Ok(false);
+        };
+        let comparison = self.conjunct(fact, &path)?;
+        if text(comparison, "kind") != Some("compare") {
+            return Ok(false);
+        }
+        self.orders(comparison, big, small, &mut Vec::new())
+    }
+
+    /// Checking: whether the one conjunct of `fact` that `path` names proves
+    /// the non-order `wanted`.
+    fn contains_cited(&mut self, fact: Fact<'v>, wanted: View<'v>, path: &[usize]) -> Judged<bool> {
+        match fact {
+            Fact::Negated(_) if !path.is_empty() => Ok(false),
+            Fact::Negated(_) => self.contains(fact, wanted, &mut Vec::new()),
+            Fact::Holds(fact) => {
+                let conjunct = self.conjunct(fact, path)?;
+                self.spend(1)?;
+                Ok(self.equal(View::plain(conjunct), wanted)? || self.mirrors(conjunct, wanted)?)
             }
         }
     }

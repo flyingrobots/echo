@@ -129,7 +129,6 @@ const REFUSED_WHEN_RUN: &[&str] = &[
     "mutation-allocation-short",
     "require-payload-over-output",
     "mutation-count-over",
-    "constraint-without-coordinate",
     "basis-not-bytes",
     "read-allocation-short",
     "read-captured-budget",
@@ -253,6 +252,61 @@ fn the_provider_and_runtime_admission_agree_on_the_whole_corpus() {
         }
     }
     assert_eq!(disagreements, Vec::<String>::new());
+}
+
+/// `bytes` with its program's typing certificate removed.
+fn without_certificate(bytes: &[u8]) -> Vec<u8> {
+    use echo_edict_canonical::encode_canonical_cbor_v1 as encode;
+    let V::Map(mut package) = decode(bytes).expect("canonical package") else {
+        panic!("package map")
+    };
+    for (key, value) in &mut package {
+        if key != &V::Text("program".into()) {
+            continue;
+        }
+        let V::Bytes(program) = value else {
+            panic!("program bytes")
+        };
+        let V::Map(mut fields) = decode(program).expect("program") else {
+            panic!("program map")
+        };
+        fields.retain(|(field, _)| field != &V::Text("typing_certificate".into()));
+        *value = V::Bytes(encode(&V::Map(fields)).expect("program"));
+    }
+    encode(&V::Map(package)).expect("package")
+}
+
+/// The cut-over (flyingrobots/echo#1241): every package both judges accept
+/// is refused by both, for the typing certificate, once its certificate is
+/// removed. No package is accepted by one judge for lack of a certificate.
+#[test]
+fn both_judges_refuse_every_accepted_package_without_its_certificate() {
+    let mut checked = 0;
+    for (name, hex) in RETAINED {
+        let bytes = hex::decode(hex.trim()).expect("hex");
+        if verify_effect_package(&bytes).is_err() || admit(&bytes).is_err() {
+            continue;
+        }
+        let stripped = without_certificate(&bytes);
+        assert_ne!(stripped, bytes, "{name} carries a certificate");
+        let provider = verify_effect_package(&stripped);
+        assert!(
+            matches!(
+                &provider,
+                Err(EffectPackageRefusal::UnsupportedProgram(refusal))
+                    if refusal.reason().code() == "effect-program.typing-certificate"
+            ),
+            "{name}: provider {provider:?}"
+        );
+        let runtime = admit(&stripped).map_err(|refusal| refusal.reason_code().to_owned());
+        assert_eq!(
+            runtime,
+            Err("effect-program.typing-certificate".to_owned()),
+            "{name}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 20, "{checked} accepted packages checked");
 }
 
 /// Every entry refused only when run is in the corpus, refused by the

@@ -69,6 +69,7 @@ fn utf8_validity_and_metering_cover_complete_valid_and_invalid_sequences() -> Re
             types: &types,
             coordinate: "utf8.example@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         let expr = parser.expr(&call(bytes), 0)?;
         check_roots(&BTreeMap::new(), [&expr], [])?;
@@ -110,6 +111,7 @@ fn boolean_values_are_typed_and_integer_substitution_is_refused() -> Result<(), 
         types: &types,
         coordinate: "utf8.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let ty = parser.ty("Bool", 0)?;
     for expected in [false, true] {
@@ -143,6 +145,7 @@ fn utf8_boolean_predicates_compare_truth_and_refuse_boolean_ordering() -> Result
             types: &types,
             coordinate: "utf8.example@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         let wire = map([
             ("kind", Value::Text("compare".into())),
@@ -167,6 +170,7 @@ fn utf8_boolean_predicates_compare_truth_and_refuse_boolean_ordering() -> Result
         types: &types,
         coordinate: "utf8.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let wire = map([
         ("kind", Value::Text("compare".into())),

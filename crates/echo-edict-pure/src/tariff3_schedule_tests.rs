@@ -24,11 +24,14 @@ fn limits() -> EvaluationLimits {
 }
 
 fn input_type() -> RuntimeType {
-    RuntimeType::Record(vec![
-        ("a".into(), RuntimeType::Unsigned(u64::from(u8::MAX))),
-        ("b".into(), RuntimeType::Unsigned(u64::MAX)),
-        ("c".into(), RuntimeType::Bytes { min: 0, max: 16 }),
-    ])
+    RuntimeType::Record(
+        vec![
+            ("a".into(), RuntimeType::Unsigned(u64::from(u8::MAX))),
+            ("b".into(), RuntimeType::Unsigned(u64::MAX)),
+            ("c".into(), RuntimeType::Bytes { min: 0, max: 16 }),
+        ]
+        .into(),
+    )
 }
 
 fn field(name: &str) -> Expr {
@@ -60,13 +63,13 @@ fn program(schedule: CostSchedule) -> Program {
     ]);
     let variant = RuntimeType::Variant {
         identity: "V".into(),
-        cases: BTreeMap::from([
+        cases: std::sync::Arc::new(BTreeMap::from([
             ("none".into(), None),
             (
                 "some".into(),
                 Some(RuntimeType::Unsigned(u64::from(u8::MAX))),
             ),
-        ]),
+        ])),
     };
     let chosen = Expr::If(
         Box::new(condition),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
@@ -8,6 +9,15 @@ use super::EvaluationLimits;
 
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_PROGRAM_NODES: usize = 65_536;
+/// The typing judgment's node budget when a package's typing certificate is
+/// recorded (by the lowerer) or checked (by Echo at installation): one unit
+/// per node judged, per type-text byte parsed and per type node copied. A
+/// host safety limit, not a tariff: no charge derives from it, and
+/// exhausting it refuses the package. Twice the largest measured need (the
+/// whole revised ReplaceRange, helpers and effect body, needs 645,516),
+/// rounded up to a power of two. Recording and checking share it, so a
+/// certificate the lowerer records is never refused for budget alone.
+pub const CERTIFIED_WORK: usize = 2_097_152;
 pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -224,7 +234,12 @@ pub enum Comparison {
     NotEqual,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A runtime type. Its parts are shared (`Arc`), so a type that names the
+/// same part many times, such as a chain of records each holding two copies
+/// of the one before, takes memory linear in its distinct parts, and
+/// cloning it is constant time (#1241). Equality compares shared parts by
+/// pointer first and by structure only when the pointers differ.
+#[derive(Clone, Debug, Eq)]
 pub enum RuntimeType {
     Bool,
     Unsigned(u64),
@@ -233,17 +248,65 @@ pub enum RuntimeType {
         max: u64,
     },
     List {
-        item: Option<Box<RuntimeType>>,
+        item: Option<Arc<RuntimeType>>,
         max: u64,
     },
-    Record(Vec<(String, RuntimeType)>),
-    Nominal(String, Box<RuntimeType>),
+    Record(Arc<[(String, RuntimeType)]>),
+    Nominal(String, Arc<RuntimeType>),
     Variant {
         identity: String,
-        cases: BTreeMap<String, Option<RuntimeType>>,
+        cases: Arc<BTreeMap<String, Option<RuntimeType>>>,
     },
     /// `Option<T>`: a runtime `null` when absent, a one-item array when present.
-    Option(Box<RuntimeType>),
+    Option(Arc<RuntimeType>),
+}
+
+/// Whether two shared parts are equal: the same allocation, or equal parts.
+fn same<T: PartialEq + ?Sized>(left: &Arc<T>, right: &Arc<T>) -> bool {
+    Arc::ptr_eq(left, right) || **left == **right
+}
+
+impl PartialEq for RuntimeType {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bool, Self::Bool) => true,
+            (Self::Unsigned(left), Self::Unsigned(right)) => left == right,
+            (
+                Self::Bytes { min, max },
+                Self::Bytes {
+                    min: other_min,
+                    max: other_max,
+                },
+            ) => min == other_min && max == other_max,
+            (
+                Self::List { item, max },
+                Self::List {
+                    item: other_item,
+                    max: other_max,
+                },
+            ) => {
+                max == other_max
+                    && match (item, other_item) {
+                        (None, None) => true,
+                        (Some(left), Some(right)) => same(left, right),
+                        _ => false,
+                    }
+            }
+            (Self::Record(left), Self::Record(right)) => same(left, right),
+            (Self::Nominal(name, left), Self::Nominal(other, right)) => {
+                name == other && same(left, right)
+            }
+            (
+                Self::Variant { identity, cases },
+                Self::Variant {
+                    identity: other,
+                    cases: other_cases,
+                },
+            ) => identity == other && same(cases, other_cases),
+            (Self::Option(left), Self::Option(right)) => same(left, right),
+            _ => false,
+        }
+    }
 }
 
 impl RuntimeType {

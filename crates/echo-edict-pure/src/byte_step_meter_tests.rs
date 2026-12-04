@@ -215,7 +215,7 @@ fn cases(length: usize) -> Vec<(Expr, u64)> {
         (
             Expr::ListAt {
                 ty: RuntimeType::List {
-                    item: Some(Box::new(bytes_type())),
+                    item: Some(std::sync::Arc::new(bytes_type())),
                     max: 4,
                 },
                 value: Box::new(Expr::List(vec![local("a")])),

@@ -78,7 +78,7 @@ fn program(r: Expr, schedule: CostSchedule) -> Program {
     ]);
     Program {
         input_id: "in".into(),
-        input_type: RuntimeType::Record(Vec::new()),
+        input_type: RuntimeType::Record(Vec::new().into()),
         output_type: U8,
         constraints: Vec::new(),
         bindings: Vec::new(),
@@ -202,7 +202,7 @@ fn an_absent_checked_result_touches_only_its_operands() {
     };
     let charges = [CostSchedule::Copying, CostSchedule::SharedReads].map(|schedule| {
         let mut program = program(u8c(1), schedule);
-        program.output_type = RuntimeType::Option(Box::new(U8));
+        program.output_type = RuntimeType::Option(std::sync::Arc::new(U8));
         program.result = checked();
         let mut meter = Meter::new(limits());
         let _ = run_with_meter(&program, Value::Map(Vec::new()), &mut meter);

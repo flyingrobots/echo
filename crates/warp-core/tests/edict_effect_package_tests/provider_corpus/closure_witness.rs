@@ -234,7 +234,11 @@ pub(super) fn repinned_with(
     let closure = value_field_mut(&mut repinned, "semantic_closure");
     set(closure, "core_identity", core_identity(&program));
     set(closure, "target_ir_identity", target_identity(&program));
-    set(&mut repinned, "program", V::Bytes(encoded(&program)));
+    set(
+        &mut repinned,
+        "program",
+        V::Bytes(encoded(&certified(&program))),
+    );
     repinned
 }
 

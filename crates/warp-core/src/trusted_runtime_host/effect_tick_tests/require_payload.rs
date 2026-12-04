@@ -17,8 +17,10 @@
 //!
 //! The issue asked for the receipt to equal the carried bound. It cannot: the
 //! bound is one constant over every path, priced with the read at its
-//! maximum, while a run reads the edges that exist, and the read refuses
-//! above its edge bound before the guard runs. Ruled on
+//! maximum, while a run reads the edges that exist, and above its edge
+//! bound the read refuses first: the reason payload is never built, though
+//! the tariff-only continuation still charges the `require` condition and
+//! the guard event. Ruled on
 //! flyingrobots/echo#1321 (without counsel; codex re-review queued): the test
 //! checks what the cost standard requires of a run instead. The receipt
 //! carries the frame's exact charge. That charge never exceeds the carried
@@ -39,6 +41,9 @@ const PAYLOAD_CHARGES: [u64; 6] = [2_485, 2_314, 2_378, 2_442, 2_506, 1_675];
 /// The most `E` edges the read admits before it refuses with
 /// `EdgeBoundExceeded`.
 const ADMITTED_EDGES: u8 = 4;
+/// The payload `{ at: 11, k: 3 }` in canonical CBOR (`k` sorts before `at`),
+/// as the refusal's detail renders it.
+const PAYLOAD_DETAIL: &str = "a2616b036261740b";
 
 const COPYING_PAYLOAD: &str = include_str!(
     "../../../tests/fixtures/edict-effect-require-payload/require-payload-executable-operation-package.hex"
@@ -178,6 +183,12 @@ fn frame_charge(
 /// refusal carries `reason`, its receipt entry is an obstruction, nothing is
 /// published, and the receipt's charge is the frame's. Returns that charge.
 fn refused_charge(hex_text: &str, edges: u8, reason: &str) -> u64 {
+    refused_charge_with(hex_text, edges, &[reason])
+}
+
+/// As [`refused_charge`], checking that the refusal's detail carries every
+/// one of `details` (the reason, and the payload when there is one).
+fn refused_charge_with(hex_text: &str, edges: u8, details: &[&str]) -> u64 {
     let (mut host, head, installed) = installed_on(hex_text, edges);
     let expected = frame_charge(&host, head, &installed);
     let invocation = invocation_with_budget(&host, head, &installed, carried_bound(hex_text));
@@ -192,10 +203,12 @@ fn refused_charge(hex_text: &str, edges: u8, reason: &str) -> u64 {
         refusal.stage(),
         crate::EchoOperationEffectEvaluationStageV1::Evaluation
     );
-    assert!(
-        refusal.detail().contains(reason),
-        "the authored reason {reason}: {refusal:?}"
-    );
+    for detail in details {
+        assert!(
+            refusal.detail().contains(detail),
+            "the refusal carries {detail}: {refusal:?}"
+        );
+    }
     assert_eq!(outcome.charge().tariff(), TARIFF);
     assert_eq!(
         outcome.charge().units(),
@@ -232,14 +245,15 @@ fn refused_charge(hex_text: &str, edges: u8, reason: &str) -> u64 {
 /// The schedule's two packages: their carried bounds are the compiler's,
 /// and on every edge count the read admits, the payload run's receipt
 /// charge is at most its bound and exceeds the payload-free run's by
-/// exactly the payload's price.
+/// exactly the payload's price; above the edge bound both refuse within
+/// their bounds.
 /// Returns the payload run's charge on 0 to 5 edges.
 fn payload_charges_its_price(payload: &str, reason: &str) -> Vec<u64> {
     assert_eq!(carried_bound(reason), REASON_BOUND);
     assert_eq!(carried_bound(payload), PAYLOAD_BOUND);
     let mut charges = Vec::new();
     for edges in 0..=ADMITTED_EDGES {
-        let with_payload = refused_charge(payload, edges, "fx.Traced");
+        let with_payload = refused_charge_with(payload, edges, &["fx.Traced", PAYLOAD_DETAIL]);
         let without = refused_charge(reason, edges, "fx.SourceMissing");
         assert!(
             with_payload <= PAYLOAD_BOUND,
@@ -252,12 +266,18 @@ fn payload_charges_its_price(payload: &str, reason: &str) -> Vec<u64> {
         );
         charges.push(with_payload);
     }
-    // One edge more and the read refuses first: the guard and its payload
-    // never run.
+    // One edge more and the read refuses first: the guard's reason payload
+    // is never built. The tariff-only continuation still charges the guard's
+    // condition and guard event. Both packages refuse within their bounds.
     let refused = refused_charge(payload, ADMITTED_EDGES + 1, "fx.EdgeBoundExceeded");
     assert!(
         refused <= PAYLOAD_BOUND,
         "{refused} within the carried bound"
+    );
+    let refused_without = refused_charge(reason, ADMITTED_EDGES + 1, "fx.EdgeBoundExceeded");
+    assert!(
+        refused_without <= REASON_BOUND,
+        "{refused_without} within the payload-free carried bound"
     );
     charges.push(refused);
     charges

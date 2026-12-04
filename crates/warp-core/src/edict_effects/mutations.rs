@@ -338,4 +338,77 @@ mod staged_digest_tests {
             Hash::from(blake3::hash(&empty))
         );
     }
+    /// Every other kind, by its stated layout: kinds 1 and 2 (node, type,
+    /// atom), 3 (node, expected digest, atom) and 5 (edge, expected and new
+    /// targets); an atom is its type, its `u64` length and its bytes.
+    #[test]
+    fn every_staged_kind_follows_its_stated_layout() {
+        let node = NodeKey {
+            warp_id: WarpId([1; 32]),
+            local_id: NodeId([2; 32]),
+        };
+        let atom = AtomPayload {
+            type_id: TypeId([6; 32]),
+            bytes: vec![0xab, 0xcd, 0xef].into(),
+        };
+        let atom_bytes = |out: &mut Vec<u8>| {
+            out.extend_from_slice(&[6; 32]);
+            out.extend_from_slice(&3_u64.to_le_bytes());
+            out.extend_from_slice(&[0xab, 0xcd, 0xef]);
+        };
+        let one = |kind: u8, body: &dyn Fn(&mut Vec<u8>)| {
+            let mut bytes = b"echo:effect-staged-proposal:v1\0".to_vec();
+            bytes.extend_from_slice(&1_u64.to_le_bytes());
+            bytes.push(kind);
+            body(&mut bytes);
+            Hash::from(blake3::hash(&bytes))
+        };
+        let node_head = |out: &mut Vec<u8>, third: u8| {
+            out.extend_from_slice(&[1; 32]);
+            out.extend_from_slice(&[2; 32]);
+            out.extend_from_slice(&[third; 32]);
+            atom_bytes(out);
+        };
+        let ensure = EffectMutation::EnsureNode {
+            node,
+            ty: TypeId([5; 32]),
+            atom: atom.clone(),
+        };
+        assert_eq!(
+            staged_proposal_digest(&[ensure]),
+            one(1, &|b| node_head(b, 5))
+        );
+        let create = EffectMutation::CreateNode {
+            node,
+            ty: TypeId([5; 32]),
+            atom: atom.clone(),
+        };
+        assert_eq!(
+            staged_proposal_digest(&[create]),
+            one(2, &|b| node_head(b, 5))
+        );
+        let replace = EffectMutation::ReplaceAtom {
+            node,
+            expected: [7; 32],
+            atom,
+        };
+        assert_eq!(
+            staged_proposal_digest(&[replace]),
+            one(3, &|b| node_head(b, 7))
+        );
+        let retarget = EffectMutation::ReplaceEdge {
+            edge: EdgeKey {
+                warp_id: WarpId([1; 32]),
+                local_id: crate::EdgeId([2; 32]),
+            },
+            expected_to: NodeId([3; 32]),
+            to: NodeId([4; 32]),
+        };
+        let expected = one(5, &|b| {
+            for fill in 1..=4_u8 {
+                b.extend_from_slice(&[fill; 32]);
+            }
+        });
+        assert_eq!(staged_proposal_digest(&[retarget]), expected);
+    }
 }

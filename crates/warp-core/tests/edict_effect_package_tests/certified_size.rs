@@ -242,15 +242,28 @@ fn program_of_width(width: u64) -> V {
 /// `wide_core` declaring `depth` named records, each with two fields of
 /// the previous one: fully expanded, the last has 2^depth leaves.
 fn program_with_type_chain(depth: usize) -> V {
+    chain_named(depth, |at| at)
+}
+
+/// [`program_with_type_chain`] with the links named in reverse, so each
+/// name reads one that comes after it in the module's key order.
+fn program_with_reversed_type_chain(depth: usize) -> V {
+    chain_named(depth, |at| depth - at)
+}
+
+fn chain_named(depth: usize, number: impl Fn(usize) -> usize) -> V {
     let mut core = program_of_width(1);
     let mut types = vec![
         ("Result".to_owned(), map([("kind", text("U64"))])),
-        ("Tier00".to_owned(), map([("kind", text("U32"))])),
+        (
+            format!("Tier{:02}", number(0)),
+            map([("kind", text("U32"))]),
+        ),
     ];
     for at in 1..=depth {
-        let previous = text(&format!("app.Tier{:02}", at - 1));
+        let previous = text(&format!("app.Tier{:02}", number(at - 1)));
         types.push((
-            format!("Tier{at:02}"),
+            format!("Tier{:02}", number(at)),
             map([
                 ("kind", text("Record")),
                 (
@@ -288,4 +301,80 @@ fn a_doubling_type_chain_costs_linear_check_work() {
         "chain",
         [4, 8, 16].map(|depth| check_work(&program_with_type_chain(depth))),
     );
+}
+
+/// The node budget the lowerer's recording pass spends certifying
+/// `core`'s `update@1` (`instruction_relation::certify_spending` under
+/// `CERTIFIED_WORK`, as `typing_certificate` records it).
+fn certify_spend(core: &V) -> u64 {
+    use warp_core::edict_pure::{instruction_relation, model::CERTIFIED_WORK};
+    let target = compiled_target(core);
+    let exports = compiled_exports();
+    let (_, spent) = instruction_relation::certify_spending(
+        core,
+        "update@1",
+        get(get(&target, "intents"), "update@1"),
+        &exports,
+        &std::collections::BTreeMap::new(),
+        CERTIFIED_WORK,
+    )
+    .expect("certified");
+    spent as u64
+}
+
+/// Recording a typing certificate types each declared name once
+/// (flyingrobots/echo#1305): a doubling record chain of depth 32, whose
+/// full expansion has 2^32 leaves, is certified and Echo's check accepts
+/// it, and the recording spend for depths 8, 16 and 32 grows by no more
+/// than a doubled step. Named in reverse, so names are read before their
+/// turn, it is certified too.
+#[test]
+fn a_doubling_type_chain_of_depth_32_is_certified_and_checked() {
+    for deep in [
+        program_with_type_chain(32),
+        program_with_reversed_type_chain(32),
+    ] {
+        let (work, _) = check_work(&deep);
+        assert!(work > 0);
+    }
+    let [one, two, four] = [8, 16, 32].map(|depth| certify_spend(&program_with_type_chain(depth)));
+    assert!(
+        one <= two && two <= four && four - two <= 2 * (two - one),
+        "recording spend: {one} {two} {four}"
+    );
+}
+
+/// Whether the lowerer certifies `core`'s `update@1` and Echo's check
+/// accepts it: `Some(true)` both, `None` recording refuses.
+fn certified_and_checked(core: &V) -> Option<bool> {
+    use warp_core::edict_pure::instruction_relation;
+    let target = compiled_target(core);
+    let exports = compiled_exports();
+    let compiled = encoded(&compiled_bundle(core, &target, &exports, "update@1"));
+    let certificate = warp_core::edict_effects::typing_certificate(&compiled).ok()?;
+    Some(
+        instruction_relation::check(
+            core,
+            "update@1",
+            get(get(&target, "intents"), "update@1"),
+            &exports,
+            &std::collections::BTreeMap::new(),
+            &certificate,
+        )
+        .is_ok(),
+    )
+}
+
+/// A declared type nests at most `MAX_DEPTH` + 1 = 65 levels in either
+/// name order (#1309 safety review finding 1): a chain of 63 links (64
+/// levels) is certified and checked; chains of 65, 131 and 200 links are
+/// refused when recorded, never certified for the checker to reject.
+#[test]
+fn a_declared_chain_past_the_nesting_limit_is_refused_in_either_order() {
+    for chain in [program_with_type_chain, program_with_reversed_type_chain] {
+        assert_eq!(certified_and_checked(&chain(63)), Some(true));
+        for depth in [65, 131, 200] {
+            assert_eq!(certified_and_checked(&chain(depth)), None, "{depth}");
+        }
+    }
 }

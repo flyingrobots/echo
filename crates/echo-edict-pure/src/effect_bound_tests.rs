@@ -3,7 +3,7 @@
 //! The static `ambyte-tariff/3` bound of an effect intent (echo#1299).
 //!
 //! Oracle: the compiler's `Meter::{block, node}` in Amblicit
-//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `bdf320bb`: a
+//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `a448baf2`: a
 //! block is its nodes then its result; a read touches what it delivers at
 //! its maximum, a write the value it stores; a loop is its iterable plus,
 //! per round, a loop-round event and its body; a `require` and an attempt
@@ -140,7 +140,10 @@ fn a_loop_is_its_iterable_and_each_round_at_its_bound() {
 fn a_require_is_its_predicate_and_a_guard_event() {
     // `a == 1u8`: the constant 6 and the comparison 5 + 3 = 8: 14; the
     // guard 5 + 1 = 6; the result 5. Total 25.
-    let require = intent(vec![EffectNode::Require(a_equals_one())]);
+    let require = intent(vec![EffectNode::Require {
+        predicate: a_equals_one(),
+        payload: Vec::new(),
+    }]);
     assert_eq!(bound(&require).unwrap(), 25);
 }
 
@@ -162,11 +165,10 @@ fn an_attempt_is_its_call_and_a_guard_event() {
             ty: U8,
         },
     )]);
-    let attempt = intent(vec![EffectNode::Attempt(bind(
-        "y",
-        U8,
-        Expr::Call("double".into(), vec![u8_const(7)]),
-    ))]);
+    let attempt = intent(vec![EffectNode::Attempt {
+        binding: bind("y", U8, Expr::Call("double".into(), vec![u8_const(7)])),
+        failures: Vec::new(),
+    }]);
     assert_eq!(
         effect_bound(&attempt, &helpers, &BTreeMap::new(), &[]).unwrap(),
         30
@@ -328,4 +330,131 @@ fn a_fold_in_a_loop_iterable_is_certified_before_the_loop() {
         effect_bound(&looping, &helpers, &none, &[3, 2]),
         Err(BoundError::Unsupported(_))
     ));
+}
+
+const U64: RuntimeType = RuntimeType::Unsigned(u64::MAX);
+
+fn u64_const(value: i128) -> Expr {
+    Expr::Constant(Value::Integer(value), Some(8))
+}
+
+/// `n < 9u64`.
+fn n_below_nine() -> Predicate {
+    Predicate::Compare {
+        op: Comparison::Less,
+        left: typed("n", U64),
+        right: u64_const(9),
+    }
+}
+
+/// The compiler's `with_require_reason` delta over `link`: `let n: U64 =
+/// 7u64;` then `require n < 9u64 else fx.SourceMissing<payload>`.
+fn require_reason(payload: Vec<Expr>) -> EffectIntent {
+    intent(vec![
+        EffectNode::Let(bind("n", U64, u64_const(7))),
+        EffectNode::Require {
+            predicate: n_below_nine(),
+            payload,
+        },
+    ])
+}
+
+/// `step(n: U64) -> U64 = if n < 9u64 then n else 0u64`.
+fn step() -> BTreeMap<String, Helper> {
+    BTreeMap::from([(
+        "step".to_owned(),
+        Helper {
+            source_owned: true,
+            fold_capability: true,
+            params: vec![Parameter {
+                id: "n".into(),
+                ty: U64,
+            }],
+            bindings: Vec::new(),
+            result: Expr::If(
+                Box::new(n_below_nine()),
+                Box::new(typed("n", U64)),
+                Box::new(u64_const(0)),
+            ),
+            ty: U64,
+        },
+    )])
+}
+
+#[test]
+fn a_require_reason_payload_is_priced() {
+    // Amblicit `a448baf2` `a_require_reason_payload_is_priced`: the `let`
+    // 5 + 8 = 13, the comparison 13 + 22 = 35 and the guard 6: 41, so the
+    // compiler's `link` goes 2,674 -> 2,728 (+54). The reason `{ at: n, k:
+    // 3u64 }` adds the local 0 and the constant 13: 2,741 (+13). This model
+    // mirrors those increments, not the `link` total: with the body's
+    // `null` result 5, 59 without the payload and 72 with it.
+    assert_eq!(bound(&require_reason(Vec::new())).unwrap(), 59);
+    assert_eq!(
+        bound(&require_reason(vec![typed("n", U64), u64_const(3)])).unwrap(),
+        72
+    );
+}
+
+#[test]
+fn a_fold_in_a_require_reason_is_priced_round_by_round() {
+    // Amblicit `a448baf2`: `{ at: fold(0u64, step, 3u64) }` is 205, so
+    // `link` is 2,728 + 205 = 2,933. The fold: the initial value 13, and
+    // per round 5 + 5 + the body (predicate 35, selection 6, costliest arm
+    // `0u64` 13: 54) = 64, three rounds 192: 205, the compiler's increment.
+    // 59 + 205 = 264. The
+    // reason's fold is certified after the predicate, so the certificate
+    // names its 3 rounds; any other rounds are refused.
+    let fold = Expr::Fold {
+        initial: Box::new(u64_const(0)),
+        step: "step".into(),
+        bound: 3,
+        state: U64,
+    };
+    let none = BTreeMap::new();
+    let program = require_reason(vec![fold]);
+    assert_eq!(effect_bound(&program, &step(), &none, &[3]).unwrap(), 264);
+    assert!(matches!(
+        effect_bound(&program, &step(), &none, &[]),
+        Err(BoundError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn an_attempt_failure_payload_is_priced_at_its_costliest_arm() {
+    // Amblicit `a448baf2` `an_attempt_failure_payload_is_priced`: `{ at:
+    // 4u64, k: 5u64 }` adds two constants, 13 + 13 = 26, to the attempt
+    // (30 above). At most one arm runs: a second arm `{ k: 3u64 }` (13)
+    // does not add. 30 + 26 = 56.
+    let helpers = BTreeMap::from([(
+        "double".to_owned(),
+        Helper {
+            source_owned: true,
+            fold_capability: false,
+            params: vec![Parameter {
+                id: "x".into(),
+                ty: U8,
+            }],
+            bindings: Vec::new(),
+            result: add(typed("x", U8), typed("x", U8)),
+            ty: U8,
+        },
+    )]);
+    let attempt = |failures| {
+        intent(vec![EffectNode::Attempt {
+            binding: bind("y", U8, Expr::Call("double".into(), vec![u8_const(7)])),
+            failures,
+        }])
+    };
+    let none = BTreeMap::new();
+    let bare = effect_bound(&attempt(vec![Vec::new()]), &helpers, &none, &[]).unwrap();
+    assert_eq!(bare, 30);
+    let priced = effect_bound(
+        &attempt(vec![vec![u64_const(3)], vec![u64_const(4), u64_const(5)]]),
+        &helpers,
+        &none,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(priced, bare + 26);
 }

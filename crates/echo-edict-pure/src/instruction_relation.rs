@@ -63,9 +63,10 @@ pub fn certify<'a>(
         .map(|(certificate, _)| certificate)
 }
 
-/// [`certify`], also returning the judgment's node budget spent: what the
-/// recording pass charges the program against `work`, refused attempts
-/// included. Tests measure judgment costs with it.
+/// [`certify`], also returning the recording pass's node budget spent: the
+/// judgment's spend against `work`, refused attempts included, plus the
+/// spend typing the declared names on their own scratch parser. Tests
+/// measure recording costs with it.
 ///
 /// # Errors
 /// As [`certify`].
@@ -92,17 +93,27 @@ pub fn certify_spending<'a>(
     let mut recorder = recorder.take();
     // Each declared Core type, typed on a scratch parser so the record
     // spends none of the judgment's budget. The scratch parser has the
-    // recording limit `work`, not the runtime's node budget (#1284).
+    // recording limit `work`, not the runtime's node budget (#1284). As in
+    // `check`, the names are typed in the module's order, each against the
+    // names already typed, so each is expanded once (#1305); a name read
+    // before its turn is typed where it is read and kept.
     let mut parser = Parser {
         types: field(module, "types")?,
         coordinate: text_field(module, "coordinate")?,
         remaining: work,
-        certified: None,
+        certified: Some(std::sync::Arc::new(BTreeMap::new())),
     };
     let mut names = Vec::new();
     for (name, _) in map(parser.types)? {
         let name = text(name)?;
-        names.push((name.to_owned(), recorder.intern(&parser.ty(name, 0)?)));
+        let index = recorder.intern(&parser.ty(name, 0)?);
+        // A declared type nests at most `MAX_DEPTH` + 1 levels, whatever
+        // order its names are typed in: the bound the checker's type table
+        // assumes (`certificate::MAX_TYPE_DEPTH`).
+        if recorder.interned_depth(index) > MAX_DEPTH + 1 {
+            return Err(Error::UnsupportedProgram);
+        }
+        names.push((name.to_owned(), index));
     }
     let helpers = scope
         .helpers
@@ -116,7 +127,9 @@ pub fn certify_spending<'a>(
             (name.clone(), params, recorder.intern(&helper.ty))
         })
         .collect();
-    let spent = work - scope.parser.remaining;
+    // The judgment's spend plus the declared names' typing (#1305), each
+    // under its own `work`.
+    let spent = (work - scope.parser.remaining) + (work - parser.remaining);
     Ok((recorder.finish(names, helpers), spent))
 }
 

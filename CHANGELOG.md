@@ -144,6 +144,12 @@
 
 ### Changed
 
+- CI runs the "Tests (warp-core)" steps as six parallel matrix parts grouped
+  by feature set, and builds them with line-table debug info only
+  (flyingrobots/echo#1346). Every step keeps its exact command and feature
+  set; "Tests (warp-core)" is now an aggregate check that passes only when
+  every part passes.
+
 - Echo's runtime charges a failing `require` or `attempt` reason payload
   under `ambyte-tariff/3` on both executors (flyingrobots/echo#1311), by the
   payload rule of Ambyte `a448baf2`'s tariff decision and Echo's static bound:

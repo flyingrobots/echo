@@ -473,7 +473,7 @@ fn a_contextually_typed_helper_result_has_node_records() {
         !body_nodes(&certificate, "helper:app.pair").is_empty(),
         "helper:app.pair has no node records"
     );
-    let mut stripped = certificate.clone();
+    let mut stripped = certificate;
     let V::Map(entries) = &mut stripped else {
         panic!("map")
     };

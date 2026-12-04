@@ -399,16 +399,23 @@ fn a_stale_effect_in_an_abort_keeps_its_exact_charge() {
     let dir = wal_dir();
     let (mut host, head, installed) =
         host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
-    let ids = [16_384, 16_383].map(|steps| {
+    let members = [16_384, 16_383].map(|steps| {
         let bytes = invocation_with_steps(&host, head, &installed, steps);
-        durable(&mut host, head, bytes)
+        (durable(&mut host, head, bytes.clone()), bytes)
     });
     host.tick_once().expect("the first Tick");
-    let stale = *ids
+    let (stale, stale_bytes) = members
         .iter()
-        .find(|id| host.echo_operation_action_outcome_v1(id).is_none())
+        .find(|(id, _)| host.echo_operation_action_outcome_v1(id).is_none())
+        .cloned()
         .expect("one effect is deferred");
-    let violator = invocation_with_steps(&host, head, &installed, 16_382);
+    // The violator sorts before the stale effect, so its keys are an
+    // earlier holding the stale effect interferes with.
+    let violator = (1_i128..=16_382)
+        .rev()
+        .map(|steps| invocation_with_steps(&host, head, &installed, steps))
+        .find(|bytes| ingress(head, bytes) < ingress(head, &stale_bytes))
+        .expect("some step budget sorts first");
     inject_footprint_mismatch_for_test(invocation_id(&violator));
     durable(&mut host, head, violator);
     host.tick_once().expect("the second Tick");
@@ -449,6 +456,32 @@ fn a_stale_effect_in_an_abort_keeps_its_exact_charge() {
             "a stale effect's forged charge is refused"
         );
     }
+    // Codex (freshness, cause 4): the stale refusal rewritten as a key
+    // deferral is refused. The writer refuses a stale effect before
+    // selection, so it is never deferred.
+    let mut forged = recovery.clone();
+    for attempt in &mut forged.action_attempts {
+        let violator_first = attempt
+            .record
+            .members
+            .first()
+            .is_some_and(|member| member.submission_id != stale);
+        assert!(
+            violator_first,
+            "the violator precedes the stale effect, so it supplies interfering keys"
+        );
+        for member in &mut attempt.record.members {
+            if member.submission_id == stale {
+                member.arm = crate::echo_operation::AttemptArmV1::NoArm(
+                    crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL,
+                );
+            }
+        }
+    }
+    assert!(
+        forged.validate_action_attempts_for_test(&host).is_err(),
+        "a stale effect recorded as deferred is refused"
+    );
     // Codex (freshness): the stale refusal rewritten as a pending tag 130
     // peer, with the output its evaluation would give at the newer parent,
     // is refused. The writer compares the basis before evaluating.

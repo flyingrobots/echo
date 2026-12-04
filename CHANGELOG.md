@@ -7,6 +7,18 @@
 
 ### Added
 
+- `echo_edict_pure::core_cost::allocation_bound` returns the static
+  allocation bound in bytes of a certified effect intent from the inputs
+  `instruction_relation::check` takes, plus the graph-read declaration
+  (flyingrobots/echo#1331). The verifier's source-function and core-cost
+  judgment moved into `echo-edict-pure` as `core_cost` unchanged, so the
+  verifier and, next, runtime installation (flyingrobots/echo#1325) compute
+  one figure; the lowerer keeps its own copy. A test holds the shared bound
+  equal to the verifier's judged bound on every accepted retained-corpus
+  package and pins Jim's effect-bound ReplaceRange at 139,937,630 bytes: a
+  branch arm's statement result costs no cell (ruling on
+  flyingrobots/echo#1326).
+
 - The lowerer and verifier refuse an effect arm whose payload does not match
   its obstruction's `payloadSchema` in the lawpack exports: a renamed,
   missing or extra field, or a field whose type the schema does not accept

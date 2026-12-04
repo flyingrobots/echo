@@ -240,13 +240,21 @@ impl std::fmt::Display for ProgramRefusal {
 /// segment before it judges a child and leaves it once the child is
 /// accepted. A refusal returns early without leaving, so the trail then names
 /// the refusing check and the child it was judging.
-pub(crate) struct Trail {
+pub struct Trail {
     reason: RefusalReason,
     segments: Vec<String>,
 }
 
+impl Default for Trail {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Trail {
-    pub(crate) const fn new() -> Self {
+    /// A trail at the bundle envelope with an empty path.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             reason: RefusalReason::BundleEnvelope,
             segments: Vec::new(),
@@ -254,7 +262,7 @@ impl Trail {
     }
 
     /// Starts a top-level check at an absolute path.
-    pub(crate) fn at(&mut self, reason: RefusalReason, segments: &[&str]) {
+    pub fn at(&mut self, reason: RefusalReason, segments: &[&str]) {
         self.reason = reason;
         self.segments.clear();
         self.segments
@@ -262,22 +270,22 @@ impl Trail {
     }
 
     /// Names the check about to run, at the current path.
-    pub(crate) fn mark(&mut self, reason: RefusalReason) {
+    pub fn mark(&mut self, reason: RefusalReason) {
         self.reason = reason;
     }
 
     /// Descends into a child of the current path.
-    pub(crate) fn enter(&mut self, segment: impl Into<String>) {
+    pub fn enter(&mut self, segment: impl Into<String>) {
         self.segments.push(segment.into());
     }
 
     /// Returns from an accepted child.
-    pub(crate) fn leave(&mut self) {
+    pub fn leave(&mut self) {
         self.segments.pop();
     }
 
     /// The refusal this trail records, with its path bounded.
-    pub(crate) fn refusal(&self) -> ProgramRefusal {
+    pub fn refusal(&self) -> ProgramRefusal {
         ProgramRefusal {
             reason: self.reason,
             path: bounded_path(&self.segments),

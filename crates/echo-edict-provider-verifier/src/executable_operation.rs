@@ -6,8 +6,8 @@ mod bounded_read;
 mod capabilities;
 pub(crate) mod effect_program;
 mod effect_verification;
-mod intrinsic_names;
-mod record_type;
+use echo_edict_pure::core_cost::record_type;
+use echo_edict_pure::intrinsic_names;
 mod source_functions;
 mod source_modules;
 

@@ -6,11 +6,11 @@
 //! by the generic runtime over graphs that drive it toward its declared
 //! capacities. The oracle is the runtime meter, not the cost formula.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
-use super::read_intent_charges;
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
     encode_canonical_cbor_v1 as encode, CanonicalValueV1 as Value,
 };
+use echo_edict_pure::core_cost::read_intent_charges;
 use warp_core::edict_pure::EvaluationLimits;
 use warp_core::edict_read::{evaluate, GraphReadAperture, ReadLimits, ReadView};
 use warp_core::{
@@ -19,7 +19,7 @@ use warp_core::{
 };
 
 const CLOSURE: &str = include_str!(
-    "../../../../warp-core/tests/fixtures/edict-graph-read/closure-executable-operation-package.hex"
+    "../../../warp-core/tests/fixtures/edict-graph-read/closure-executable-operation-package.hex"
 );
 
 fn text(value: &str) -> Value {
@@ -99,7 +99,7 @@ fn static_charge() -> (u128, u128) {
     )
     .expect("the public closure program is judged");
     assert_eq!(costs.len(), 1);
-    (costs[0].ticks, costs[0].storage)
+    costs[0]
 }
 
 /// Actual meter usage of one evaluation that must succeed.

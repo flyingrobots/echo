@@ -8,14 +8,16 @@
 //! A block's charge is the sum of its nodes. A loop charges its iterable
 //! once and then, for each of up to `bound` items, one tick, the checks of
 //! its binder's schema and its body. A branch charges its predicate and the
-//! larger of its two arms. Mutations add and multiply the same way; the
-//! obstruction payload ceiling is the largest any path encodes.
+//! larger of its two arms; an arm's statement result is not charged, since
+//! the runtime drops it (ruling on flyingrobots/echo#1326). Mutations add
+//! and multiply the same way; the obstruction payload ceiling is the largest
+//! any path encodes.
 use super::effect_intent::{abi, EffectSite};
+use super::GraphReads;
 use super::{
     exact, get, members, sequence, string, unsigned, Charge, Check, Checker, Frame, Schema, Value,
 };
-use crate::executable_operation::effect_program::GraphReads;
-use crate::executable_operation::intrinsic_names::operation;
+use crate::intrinsic_names::operation;
 use crate::refusal_reason::{RefusalReason as R, Trail};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -437,7 +439,7 @@ impl<'a> Checker<'a, '_> {
         // builds nothing beyond the empty record above.
         let mut payloads = Charge::default();
         for (_, arm) in arms {
-            let payload = super::super::map_field(arm, "payload");
+            let payload = super::map_field(arm, "payload");
             if payload.is_some() {
                 exact(arm, &["binder", "value", "payload"])?;
             } else {

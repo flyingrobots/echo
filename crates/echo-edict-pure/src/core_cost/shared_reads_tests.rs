@@ -15,23 +15,21 @@ use super::*;
 use echo_edict_canonical::decode_canonical_cbor_v1;
 
 const READS: &str =
-    include_str!("../../../../warp-core/tests/fixtures/edict-core-cost-v2/reads.core.cbor.hex");
+    include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/reads.core.cbor.hex");
 const FILL: &str =
-    include_str!("../../../../warp-core/tests/fixtures/edict-core-cost-v2/fill.core.cbor.hex");
+    include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/fill.core.cbor.hex");
 const NESTED: &str =
-    include_str!("../../../../warp-core/tests/fixtures/edict-core-cost-v2/nested.core.cbor.hex");
+    include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/nested.core.cbor.hex");
 const MATCHES: &str =
-    include_str!("../../../../warp-core/tests/fixtures/edict-core-cost-v2/matches.core.cbor.hex");
+    include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/matches.core.cbor.hex");
 const INTEGERS: &str =
-    include_str!("../../../../warp-core/tests/fixtures/edict-core-cost-v2/integers.core.cbor.hex");
+    include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/integers.core.cbor.hex");
 const BYTES: &str =
-    include_str!("../../../../warp-core/tests/fixtures/edict-core-cost-v2/bytes.core.cbor.hex");
-const ATOM_READS: &str = include_str!(
-    "../../../../warp-core/tests/fixtures/edict-core-cost-v2/atom-reads.core.cbor.hex"
-);
-const ATOM_SLICES: &str = include_str!(
-    "../../../../warp-core/tests/fixtures/edict-core-cost-v2/atom-slices.core.cbor.hex"
-);
+    include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/bytes.core.cbor.hex");
+const ATOM_READS: &str =
+    include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/atom-reads.core.cbor.hex");
+const ATOM_SLICES: &str =
+    include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/atom-slices.core.cbor.hex");
 const SHARED: &str = "core.cost.shared-reads/v1";
 
 fn core(hex: &str) -> Value {
@@ -148,17 +146,6 @@ fn copying_schedule_judges_the_corpus_exactly_as_before() {
 fn shared_schedule_is_refused_on_the_read_route() {
     // The bounded-read and graph-read charges have no shared-read rules.
     assert!(validate(&core(READS), &exports(), true, 0).is_err());
-}
-
-#[test]
-fn shared_capability_admits_only_the_pure_inventory() {
-    assert!(super::super::capabilities::validate(&core(READS)).is_ok());
-    let mut duplicated = core(READS);
-    let Value::Array(capabilities) = entry(&mut duplicated, "requiredCoreCapabilities") else {
-        panic!("capabilities are a list")
-    };
-    capabilities.push(Value::Text(SHARED.into()));
-    assert!(super::super::capabilities::validate(&duplicated).is_err());
 }
 
 /// The corpus module with its output budget set to `output`.

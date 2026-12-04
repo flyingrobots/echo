@@ -42,3 +42,35 @@ pub(super) fn validate(core: &Value) -> Result<(), ProviderRefusalV1> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::panic,
+        reason = "test fixtures fail loudly"
+    )]
+    use super::validate;
+    use echo_edict_canonical::{decode_canonical_cbor_v1, CanonicalValueV1 as Value};
+
+    const READS: &str =
+        include_str!("../../../warp-core/tests/fixtures/edict-core-cost-v2/reads.core.cbor.hex");
+
+    #[test]
+    fn shared_capability_admits_only_the_pure_inventory() {
+        let core = decode_canonical_cbor_v1(&hex::decode(READS.trim()).unwrap()).unwrap();
+        assert!(validate(&core).is_ok());
+        let mut duplicated = core;
+        let Value::Map(entries) = &mut duplicated else {
+            panic!("Core is a map")
+        };
+        let Some((_, Value::Array(capabilities))) = entries
+            .iter_mut()
+            .find(|(key, _)| key == &Value::Text("requiredCoreCapabilities".into()))
+        else {
+            panic!("capabilities are a list")
+        };
+        capabilities.push(Value::Text("core.cost.shared-reads/v1".into()));
+        assert!(validate(&duplicated).is_err());
+    }
+}

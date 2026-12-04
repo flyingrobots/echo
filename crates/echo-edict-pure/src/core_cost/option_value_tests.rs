@@ -4,7 +4,11 @@
 //! warp-core and the lowerer must match.
 use super::validate;
 
-#[path = "../../../../echo-edict-provider-lowerer/tests/fixtures/option_value_corpus.rs"]
+#[path = "../../../echo-edict-provider-lowerer/tests/fixtures/option_value_corpus.rs"]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "The crate's own tests load the same corpus."
+)]
 #[allow(dead_code, reason = "runs and the main coordinate serve warp-core")]
 mod corpus;
 use corpus::cases;

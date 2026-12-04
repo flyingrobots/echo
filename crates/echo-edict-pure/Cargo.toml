@@ -20,6 +20,7 @@ blake3 = "1.0"
 echo-edict-canonical = { workspace = true }
 
 [dev-dependencies]
+hex = "0.4"
 proptest = { version = "1.5" }
 
 [lints]

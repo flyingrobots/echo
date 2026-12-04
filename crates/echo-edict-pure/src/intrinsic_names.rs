@@ -10,19 +10,19 @@
 
 /// One target-profile namespace for Echo's effect intrinsics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Namespace {
+pub struct Namespace {
     /// The profile coordinate, which is also the intrinsic-name prefix.
-    pub(crate) coordinate: &'static str,
+    pub coordinate: &'static str,
     /// The coordinate, and digest domain, of the catalog the profile pins.
-    pub(crate) catalog: &'static str,
+    pub catalog: &'static str,
     /// Whether structured `echo.span-ir/v3` control is admitted under the
     /// profile: only `echo.dpo@2` carries it, and `echo.dpo@1` is frozen
     /// (owner decision on flyingrobots/echo#947).
-    pub(crate) structured: bool,
+    pub structured: bool,
     /// The catalog API the profile's catalog carries: the frozen
     /// `echo.dpo@1` catalog stays API v1; `echo.dpo@2`'s is catalog v2, which
     /// may also publish named types.
-    pub(crate) catalog_api: &'static str,
+    pub catalog_api: &'static str,
 }
 
 const NAMESPACES: [Namespace; 2] = [
@@ -41,7 +41,7 @@ const NAMESPACES: [Namespace; 2] = [
 ];
 
 /// The namespace a target profile coordinate selects, if it is one of Echo's.
-pub(crate) fn namespace(profile_coordinate: &str) -> Option<Namespace> {
+pub fn namespace(profile_coordinate: &str) -> Option<Namespace> {
     NAMESPACES
         .into_iter()
         .find(|namespace| namespace.coordinate == profile_coordinate)
@@ -49,7 +49,7 @@ pub(crate) fn namespace(profile_coordinate: &str) -> Option<Namespace> {
 
 /// The operation an exact intrinsic name selects in either namespace, such as
 /// `ensure-node` for `echo.dpo@2.ensure-node`.
-pub(crate) fn operation(intrinsic: &str) -> Option<&str> {
+pub fn operation(intrinsic: &str) -> Option<&str> {
     NAMESPACES.iter().find_map(|namespace| {
         intrinsic
             .strip_prefix(namespace.coordinate)?

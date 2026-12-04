@@ -4,7 +4,11 @@
 //! and the lowerer must match.
 use super::validate;
 
-#[path = "../../../../echo-edict-provider-lowerer/tests/fixtures/branch_fact_corpus.rs"]
+#[path = "../../../echo-edict-provider-lowerer/tests/fixtures/branch_fact_corpus.rs"]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "The crate's own tests load the same corpus."
+)]
 mod corpus;
 use corpus::{cases, guarded_intent, largest_accepted, unneeded_branch_facts, IntentShape};
 

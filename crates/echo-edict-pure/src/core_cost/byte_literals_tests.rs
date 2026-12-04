@@ -65,7 +65,7 @@ fn byte_literals_refuse_wrong_payload_extra_fields_and_narrow_results() {
         let (core, exports) = fixture(literal, result);
         assert!(matches!(
             validate(&core, &exports, false, 0),
-            Err(refusal) if refusal.kind == crate::ProviderRefusalKind::UnsupportedSemantics
+            Err(refusal) if refusal.kind == super::ProviderRefusalKind::UnsupportedSemantics
         ));
     }
 }

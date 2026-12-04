@@ -690,7 +690,8 @@ evaluator is unchanged. Under the schedule:
 The lowerer
 ([`shared_reads.rs`](../../crates/echo-edict-provider-lowerer/src/executable_operation/source_functions/shared_reads.rs))
 and the verifier
-([`shared_charge.rs`](../../crates/echo-edict-provider-verifier/src/executable_operation/source_functions/shared_charge.rs))
+([`shared_charge.rs`](../../crates/echo-edict-pure/src/core_cost/shared_charge.rs),
+in the shared `echo-edict-pure` judgment since flyingrobots/echo#1331)
 each apply Amblicit's static rules from
 `target_ir/fold_work/shared_reads.rs`, so their minimum budget equals the
 compiler's. Each static rule charges at least what the runtime charges for the

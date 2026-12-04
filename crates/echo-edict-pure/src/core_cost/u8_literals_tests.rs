@@ -21,7 +21,7 @@ fn literal(width: &str, value: Value) -> Value {
         ("value", value),
     ])
 }
-fn checked(value: Value, result: &str) -> Result<(), crate::ProviderRefusalV1> {
+fn checked(value: Value, result: &str) -> Result<(), super::ProviderRefusal> {
     checked_expression(
         map([("kind", text("const")), ("value", value)]),
         vec![],
@@ -32,7 +32,7 @@ fn checked_expression(
     expression: Value,
     params: Vec<Value>,
     result: &str,
-) -> Result<(), crate::ProviderRefusalV1> {
+) -> Result<(), super::ProviderRefusal> {
     let body = map([
         ("locals", Value::Array(vec![])),
         ("bindings", Value::Array(vec![])),
@@ -86,7 +86,7 @@ fn source_u8_literals_refuse_width_coercion_and_malformed_values() {
         (literal("U16", Value::Integer(255)), "U16"),
     ] {
         assert!(matches!(checked(value, result), Err(ref refusal)
-            if refusal.kind == crate::ProviderRefusalKind::UnsupportedSemantics));
+            if refusal.kind == super::ProviderRefusalKind::UnsupportedSemantics));
     }
 }
 
@@ -108,7 +108,7 @@ fn source_u8_literals_do_not_admit_arithmetic_outside_runtime_widths() {
         let outcome = checked_expression(call, vec![parameter], width);
         if width == "U8" {
             assert!(
-                matches!(outcome, Err(ref refusal) if refusal.kind == crate::ProviderRefusalKind::UnsupportedSemantics)
+                matches!(outcome, Err(ref refusal) if refusal.kind == super::ProviderRefusalKind::UnsupportedSemantics)
             );
         } else {
             assert!(

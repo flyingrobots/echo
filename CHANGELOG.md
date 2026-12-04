@@ -61,6 +61,10 @@
   name order; certificate bytes are unchanged. Recording refuses a declared
   type nested past `MAX_DEPTH` + 1 levels in either order, so it never
   certifies a chain the checker would reject.
+- Provider components promoted from det-gates run 47298267533, built at
+  `caa5a4b3` (#1309 with main merged; G4 candidates byte-equal): lowerer
+  `516e98f5…` (1,342,054 bytes), verifier `ac5ff0e1…` (1,268,469 bytes);
+  package digest `282e1b7f…`, manifest `f73a5d19…`.
 - Installation recomputes an effect package's bound `U` (ruling C022 rule 2,
   flyingrobots/echo#1262). In the same pass as the typing-certificate check,
   `warp-core` prices the certified program with `echo-edict-pure`'s

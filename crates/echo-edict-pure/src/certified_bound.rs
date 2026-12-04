@@ -10,7 +10,12 @@
 //! Nested blocks keep their Core result, which the compiler prices. An
 //! effect writes when its step's target intrinsic is one of Echo's five
 //! mutation operations (`warp-core`'s `MutationKind`); every other effect
-//! is a read, priced at what it delivers.
+//! is a read, priced at what it delivers. The compiler decides writes from
+//! the adapter's `writes` fact instead; where the two disagree, the carried
+//! bound disagrees too and the lowerer refuses, never accepts a wrong bound.
+//! Agreement with a compiler number is shown only where the compiler emits
+//! one (an intent whose effects all have key templates): ReplaceRange and
+//! `link`. Input constraints are refused, as the compiler refuses them.
 use crate::certificate::Recorder;
 use crate::control_order;
 use crate::effect_bound::{effect_bound, EffectBlock, EffectIntent, EffectNode};
@@ -143,7 +148,12 @@ fn block(
                     .get(&std::ptr::from_ref(node))
                     .ok_or_else(|| refused("an effect without its step"))?;
                 let intrinsic = text_field(step, "targetIntrinsic").map_err(invalid)?;
-                let operation = intrinsic.rsplit('.').next().unwrap_or_default();
+                // Only Echo's two intrinsic namespaces name mutations, as in
+                // `warp-core`'s `intrinsic_names::operation`.
+                let operation = ["echo.dpo@1.", "echo.dpo@2."]
+                    .iter()
+                    .find_map(|namespace| intrinsic.strip_prefix(namespace))
+                    .unwrap_or_default();
                 EffectNode::Effect {
                     binding: binding(node, "input", parser)?,
                     writes: WRITE_OPERATIONS.contains(&operation),

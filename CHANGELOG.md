@@ -10,7 +10,9 @@
 - Tests that Echo's installation check of a typing certificate is linear
   (flyingrobots/echo#1239): a program twice as wide adds exactly twice the
   check work, and a chain of named records whose full expansion doubles at
-  each link adds check work linear in its length.
+  each link adds check work linear in its length. `instruction_relation::Checked`
+  reports `declared_nodes`, the node budget spent reading declared type names,
+  so re-expanding named types at installation fails the chain test.
 
 ### Changed
 

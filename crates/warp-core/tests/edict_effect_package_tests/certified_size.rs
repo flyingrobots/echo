@@ -180,9 +180,10 @@ fn a_certified_helper_wider_than_65536_nodes_installs_and_evaluates() {
 }
 
 /// The installation check's cost on `core`'s `update@1`: the work (one
-/// unit per certificate entry and comparison) and the judgment's node
-/// budget spent by Echo's linear check (`instruction_relation::check`) of
-/// the certificate the lowerer's judgment records for it.
+/// unit per certificate entry and comparison) and the node budget spent,
+/// the judgment's plus the reading of declared names, by Echo's linear check
+/// (`instruction_relation::check`) of the certificate the lowerer's judgment
+/// records for it.
 fn check_work(core: &V) -> (u64, u64) {
     use warp_core::edict_pure::instruction_relation;
     let target = compiled_target(core);
@@ -197,7 +198,10 @@ fn check_work(core: &V) -> (u64, u64) {
         &std::collections::BTreeMap::new(),
         &certificate,
     )
-    .map(|checked| (checked.work, checked.nodes as u64))
+    .map(|checked| {
+        let nodes = checked.nodes + checked.declared_nodes;
+        (checked.work, nodes as u64)
+    })
     .expect("the recorded certificate checks")
 }
 

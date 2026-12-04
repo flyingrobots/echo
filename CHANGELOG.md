@@ -150,6 +150,15 @@
   set; "Tests (warp-core)" is now an aggregate check that passes only when
   every part passes.
 
+- CI runs the Edict provider host contract as three parallel jobs
+  (flyingrobots/echo#1345): host tests, components with package tests and the
+  core-cost corpus, and the pinned compiler witnesses. Each has its own
+  rust-cache key, and the witness job caches the installed compiler under its
+  revision. The required check "Edict provider host contract (Rust 1.96)" now
+  passes only when all three pass. `scripts/verify-edict-provider-host-v1.sh`
+  takes an optional phase (`host`, `package`, `witness`; default all) and
+  prints each step's time.
+
 - Echo's runtime charges a failing `require` or `attempt` reason payload
   under `ambyte-tariff/3` on both executors (flyingrobots/echo#1311), by the
   payload rule of Ambyte `a448baf2`'s tariff decision and Echo's static bound:

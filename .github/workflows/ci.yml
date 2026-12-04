@@ -334,8 +334,29 @@ jobs:
             - name: W9 low-U mutation run (echo#1085 option 3)
               run: scripts/ambyte-w9-low-u-mutation.sh
 
-    edict-provider-host-v1:
-        name: Edict provider host contract (Rust 1.96)
+    # The host contract runs as three parallel parts (flyingrobots/echo#1345);
+    # the job named "Edict provider host contract (Rust 1.96)" below, which the
+    # ruleset requires, passes only when every part passes.
+    edict-provider-host-v1-host:
+        name: Edict provider host contract (host tests)
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: false
+            - uses: dtolnay/rust-toolchain@1.96.0
+              with:
+                  components: clippy, rustfmt
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: edict-provider-host-v1-host
+                  workspaces: |
+                      tests/edict-provider-host-v1 -> target/edict-provider-host-v1
+            - name: conformance, host and generated-helper contract tests
+              run: scripts/verify-edict-provider-host-v1.sh host
+
+    edict-provider-host-v1-package:
+        name: Edict provider host contract (components, package, corpus)
         runs-on: ubuntu-24.04
         steps:
             - uses: actions/checkout@v4
@@ -349,11 +370,70 @@ jobs:
                   components: clippy, rustfmt
             - uses: Swatinem/rust-cache@v2
               with:
+                  key: edict-provider-host-v1-package
                   workspaces: |
                       .
                       tests/edict-provider-host-v1 -> target/edict-provider-host-v1
-            - name: invoke and replay through the exact Edict host
-              run: scripts/verify-edict-provider-host-v1.sh
+                      tests/edict-core-cost-v2-corpus -> target/edict-core-cost-v2-corpus
+            - name: components, package and resource tests, clippy, corpus
+              run: scripts/verify-edict-provider-host-v1.sh package
+
+    edict-provider-host-v1-witness:
+        name: Edict provider host contract (compiler witnesses)
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: false
+            - uses: dtolnay/rust-toolchain@1.96.0
+              with:
+                  components: clippy, rustfmt
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: edict-provider-host-v1-witness
+                  workspaces: |
+                      .
+            # The pinned compiler takes about 3 minutes to build; cache the
+            # installed binary under its revision.
+            - name: read the pinned compiler revision
+              id: amblicit
+              run: |
+                  rev="$(sed -n 's/^ *readonly AMBLICIT_REVISION=\([0-9a-f]\{40\}\)$/\1/p' scripts/verify-edict-provider-host-v1.sh)"
+                  test -n "$rev"
+                  echo "revision=$rev" >> "$GITHUB_OUTPUT"
+            - uses: actions/cache@v4
+              with:
+                  path: target/amblicit-${{ steps.amblicit.outputs.revision }}
+                  key: amblicit-cli-${{ runner.os }}-rust-1.96.0-${{ steps.amblicit.outputs.revision }}
+            - name: pinned public compiler witnesses
+              run: scripts/verify-edict-provider-host-v1.sh witness
+
+    edict-provider-host-v1:
+        name: Edict provider host contract (Rust 1.96)
+        runs-on: ubuntu-latest
+        needs:
+            - edict-provider-host-v1-host
+            - edict-provider-host-v1-package
+            - edict-provider-host-v1-witness
+        if: always()
+        steps:
+            - name: Require every host contract part to pass
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  status=0
+                  for part in "host=${{ needs.edict-provider-host-v1-host.result }}" \
+                    "package=${{ needs.edict-provider-host-v1-package.result }}" \
+                    "witness=${{ needs.edict-provider-host-v1-witness.result }}"; do
+                    if [[ "${part#*=}" != "success" ]]; then
+                      echo "host contract part ${part%%=*}: ${part#*=}" >&2
+                      status=1
+                    fi
+                  done
+                  if [[ "$status" -eq 0 ]]; then
+                    echo "All host contract parts passed."
+                  fi
+                  exit "$status"
 
     build-echo-cas-wasm:
         name: Build echo-cas (wasm32)

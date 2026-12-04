@@ -5,7 +5,7 @@
 //!
 //! It is a port of the pure-expression rules of the compiler's `effectBound`
 //! (Amblicit `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at
-//! `bdf320bb`: `Shape`, `type_shape` and `Meter::{helper_body, predicate,
+//! `a448baf2`: `Shape`, `type_shape` and `Meter::{helper_body, predicate,
 //! expr, call, composite, record}`), over [`crate::model`]. Echo keeps one
 //! copy; the provider lowerer and installation both call it, and the
 //! compiler keeps its own, so the two are held equal by test vectors
@@ -371,13 +371,19 @@ impl<'p> Pricer<'p> {
                 (add(charge, event(shape.bytes()?)?)?, shape)
             }
             Expr::List(values) => {
+                // The item shape starts from the first element, so records
+                // and lists keep theirs (Amblicit `a448baf2`, echo#1307).
                 let mut charge = 0;
-                let mut item = Shape::Leaf(0);
+                let mut item: Option<Shape> = None;
                 for value in values {
                     let (c, s) = sub(value)?;
                     charge = add(charge, c)?;
-                    item = item.join(&s)?;
+                    item = Some(match item {
+                        None => s,
+                        Some(joined) => joined.join(&s)?,
+                    });
                 }
+                let item = item.unwrap_or(Shape::Leaf(0));
                 let shape = Shape::List {
                     max: count(values.len())?,
                     item: Box::new(item),

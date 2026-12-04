@@ -42,6 +42,21 @@
 
 ### Changed
 
+- `echo-edict-pure`'s `effect_bound` prices a failing guard's payload as the
+  Ambyte compiler does since `a448baf2` (flyingrobots/amblicit#447,
+  flyingrobots/echo#1307): a `require` adds its reason's payload fields after
+  its predicate and guard, and an attempt its costliest failure arm's payload
+  after its call and guard. A fold inside a payload is certified in the
+  judgment's order and priced at its rounds, no longer refused. A list
+  literal's item shape starts from its first element, so
+  `core.list.at([{x: 1u8}], 0u64).x` prices (52) instead of failing as
+  unsized. `link` stays 2,674 and Jim's `ReplaceRange` is unchanged.
+- Recording a typing certificate types each declared Core name once
+  (flyingrobots/echo#1305): `certify_spending` reads declared names against
+  those already typed, and the recorder interns a shared record part once.
+  A doubling record chain of depth 32 is certified and checked, in either
+  name order; certificate bytes are unchanged.
+
 - An effect program that its typing certificate accepts is no longer refused
   or faulted by the old 65,536-node limits (flyingrobots/echo#1243).
   Preparation, the helper-height walk, the check's reading of declared names

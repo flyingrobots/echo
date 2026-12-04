@@ -242,15 +242,28 @@ fn program_of_width(width: u64) -> V {
 /// `wide_core` declaring `depth` named records, each with two fields of
 /// the previous one: fully expanded, the last has 2^depth leaves.
 fn program_with_type_chain(depth: usize) -> V {
+    chain_named(depth, |at| at)
+}
+
+/// [`program_with_type_chain`] with the links named in reverse, so each
+/// name reads one that comes after it in the module's key order.
+fn program_with_reversed_type_chain(depth: usize) -> V {
+    chain_named(depth, |at| depth - at)
+}
+
+fn chain_named(depth: usize, number: impl Fn(usize) -> usize) -> V {
     let mut core = program_of_width(1);
     let mut types = vec![
         ("Result".to_owned(), map([("kind", text("U64"))])),
-        ("Tier00".to_owned(), map([("kind", text("U32"))])),
+        (
+            format!("Tier{:02}", number(0)),
+            map([("kind", text("U32"))]),
+        ),
     ];
     for at in 1..=depth {
-        let previous = text(&format!("app.Tier{:02}", at - 1));
+        let previous = text(&format!("app.Tier{:02}", number(at - 1)));
         types.push((
-            format!("Tier{at:02}"),
+            format!("Tier{:02}", number(at)),
             map([
                 ("kind", text("Record")),
                 (
@@ -313,12 +326,17 @@ fn certify_spend(core: &V) -> u64 {
 /// (flyingrobots/echo#1305): a doubling record chain of depth 32, whose
 /// full expansion has 2^32 leaves, is certified and Echo's check accepts
 /// it, and the recording spend for depths 8, 16 and 32 grows by no more
-/// than a doubled step.
+/// than a doubled step. Named in reverse, so names are read before their
+/// turn, it is certified too.
 #[test]
 fn a_doubling_type_chain_of_depth_32_is_certified_and_checked() {
-    let deep = program_with_type_chain(32);
-    let (work, _) = check_work(&deep);
-    assert!(work > 0);
+    for deep in [
+        program_with_type_chain(32),
+        program_with_reversed_type_chain(32),
+    ] {
+        let (work, _) = check_work(&deep);
+        assert!(work > 0);
+    }
     let [one, two, four] = [8, 16, 32].map(|depth| certify_spend(&program_with_type_chain(depth)));
     assert!(
         one <= two && two <= four && four - two <= 2 * (two - one),

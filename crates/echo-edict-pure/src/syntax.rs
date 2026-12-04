@@ -160,7 +160,13 @@ impl Parser<'_> {
         if let Some(ty) = self.certified.as_ref().and_then(|types| types.get(name)) {
             return Ok(ty.clone());
         }
-        self.definition(name, depth)
+        let ty = self.definition(name, depth)?;
+        // With certified names, a name typed here is kept, so it is
+        // expanded once whatever order the names are read in (#1305).
+        if let Some(certified) = self.certified.as_mut() {
+            std::sync::Arc::make_mut(certified).insert(name.to_owned(), ty.clone());
+        }
+        Ok(ty)
     }
 
     /// The type that the declaration of `name` defines, one level deep when

@@ -3,7 +3,7 @@
 //! The static `ambyte-tariff/3` bound of pure expressions (echo#1298).
 //!
 //! Oracle: the compiler's `effectBound` rules in Amblicit
-//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `bdf320bb`: an
+//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `a448baf2`: an
 //! event costs `5 + t` for the `t` logical bytes it touches; a helper call is
 //! a call-overhead event plus the body priced once at its parameters'
 //! maxima; a fold is its initial value plus, per round, a loop-round event,

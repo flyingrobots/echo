@@ -23,7 +23,7 @@ use crate::instruction_relation;
 use crate::model::{Binding, Expr, MAX_DEPTH, MAX_PROGRAM_NODES};
 use crate::static_bound::BoundError;
 use crate::syntax::Parser;
-use crate::values::{array, field, number, text_field};
+use crate::values::{array, field, map, number, text_field};
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::BTreeMap;
 
@@ -142,10 +142,18 @@ fn block(
         let kind = text_field(node, "kind").map_err(invalid)?;
         nodes.push(match kind {
             "let" => EffectNode::Let(binding(node, "value", parser)?),
-            "attempt" => EffectNode::Attempt {
-                binding: binding(node, "value", parser)?,
-                failures: Vec::new(),
-            },
+            "attempt" => {
+                let mut failures = Vec::new();
+                for (_, reason) in
+                    map(field(node, "failureMap").map_err(invalid)?).map_err(invalid)?
+                {
+                    failures.push(payload(reason, parser)?);
+                }
+                EffectNode::Attempt {
+                    binding: binding(node, "value", parser)?,
+                    failures,
+                }
+            }
             "effect" => {
                 let step = steps
                     .get(&std::ptr::from_ref(node))
@@ -166,7 +174,10 @@ fn block(
                 predicate: parser
                     .predicate(field(node, "predicate").map_err(invalid)?, 0)
                     .map_err(invalid)?,
-                payload: Vec::new(),
+                payload: payload(
+                    field(field(node, "onFailure").map_err(invalid)?, "reason").map_err(invalid)?,
+                    parser,
+                )?,
             },
             "for" => {
                 let binder = field(node, "binder").map_err(invalid)?;
@@ -229,6 +240,16 @@ fn result(value: &Value, parser: &mut Parser<'_>) -> Result<Expr, BoundError> {
         return Ok(Expr::constant(Value::Null));
     }
     parser.expr(value, 0).map_err(|_| refused("a block result"))
+}
+
+/// A failure reason's payload fields, in Core's key order.
+fn payload(reason: &Value, parser: &mut Parser<'_>) -> Result<Vec<Expr>, BoundError> {
+    let invalid = |_| refused("a failure reason's payload");
+    map(field(reason, "payload").map_err(invalid)?)
+        .map_err(invalid)?
+        .iter()
+        .map(|(_, value)| parser.expr(value, 0).map_err(invalid))
+        .collect()
 }
 
 fn binding(node: &Value, key: &str, parser: &mut Parser<'_>) -> Result<Binding, BoundError> {

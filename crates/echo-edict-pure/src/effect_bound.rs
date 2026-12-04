@@ -4,7 +4,7 @@
 //! intent (echo#1299; placement ruled on echo#1296).
 //!
 //! It ports the compiler's `Meter::{block, node}` (Amblicit
-//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `bdf320bb`) on
+//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `a448baf2`) on
 //! top of the pure pricing of [`crate::static_bound`]. The effect-intent
 //! nodes are modelled in `warp-core`, so this module gives the shared crate
 //! the minimal shape it needs ([`EffectIntent`]); `warp-core` and Echo's
@@ -24,9 +24,16 @@
 //! certified rounds and refuses a model whose loop and fold bounds are not
 //! exactly those, in the order the judgment records them (a loop's
 //! iterable, then its bound, then its body; a fold's bound, then its initial
-//! value). A fold in the intent's `basis` (judged first), a `require`
-//! reason or an attempt's failure payload, which the compiler does not price
-//! and this model does not keep, makes the orders differ: such an intent is refused, never mispriced.
+//! value; a `require`'s predicate, then its reason's payload; an attempt's
+//! call, then each failure arm's payload). A fold in the intent's `basis`
+//! (judged first), which this model does not keep, makes the orders differ:
+//! such an intent is refused, never mispriced.
+//!
+//! A failing guard prices its payload as the compiler does since Amblicit
+//! `a448baf2` (amblicit#446, echo#1307): a `require` adds its reason's
+//! payload fields after its predicate and guard event, and an attempt adds
+//! its costliest failure arm's payload after its call and guard event. The
+//! reason envelope is no event.
 use crate::model::{Binding, Expr, Helper, Predicate, RuntimeType, MAX_DEPTH};
 use crate::static_bound::{BoundError, Pricer, Scope};
 use std::collections::BTreeMap;
@@ -141,6 +148,16 @@ impl Meter<'_, '_> {
         )
     }
 
+    /// A failure reason's payload: each field's expression. Under
+    /// `ambyte-tariff/3` the reason envelope is no event.
+    fn payload(&self, payload: &[Expr], scope: &Scope, depth: usize) -> Result<u64> {
+        let mut total = 0;
+        for value in payload {
+            total = add(total, self.pricer.expr_at(value, scope, depth + 2)?.0)?;
+        }
+        Ok(total)
+    }
+
     fn node(&self, node: &EffectNode, scope: &mut Scope, depth: usize) -> Result<u64> {
         Ok(match node {
             EffectNode::Let(binding) => {
@@ -148,9 +165,14 @@ impl Meter<'_, '_> {
                 scope.insert(binding.id.clone(), binding.ty.clone());
                 charge
             }
-            EffectNode::Require { predicate, .. } => add(
-                self.pricer.predicate_at(predicate, scope, depth + 1)?,
-                event(1)?,
+            // The predicate and the guard, then, on the failing path, the
+            // reason's payload fields.
+            EffectNode::Require { predicate, payload } => add(
+                add(
+                    self.pricer.predicate_at(predicate, scope, depth + 1)?,
+                    event(1)?,
+                )?,
+                self.payload(payload, scope, depth)?,
             )?,
             EffectNode::Effect { binding, writes } => {
                 let (charge, input) = self.pricer.expr_at(&binding.value, scope, depth + 1)?;
@@ -164,10 +186,17 @@ impl Meter<'_, '_> {
                 scope.insert(binding.id.clone(), binding.ty.clone());
                 add(charge, event(touched)?)?
             }
-            EffectNode::Attempt { binding, .. } => {
+            // The call and the guard, then the costliest failure arm's
+            // payload: at most one arm runs. A payload reads only what
+            // precedes the attempt.
+            EffectNode::Attempt { binding, failures } => {
                 let charge = self.pricer.expr_at(&binding.value, scope, depth + 1)?.0;
+                let mut arm = 0;
+                for payload in failures {
+                    arm = arm.max(self.payload(payload, scope, depth)?);
+                }
                 scope.insert(binding.id.clone(), binding.ty.clone());
-                add(charge, event(1)?)?
+                add(add(charge, event(1)?)?, arm)?
             }
             EffectNode::Branch {
                 condition,
@@ -215,10 +244,23 @@ fn block_bounds(block: &EffectBlock, out: &mut Vec<u64>, depth: usize) -> Result
     }
     for node in &block.nodes {
         match node {
-            EffectNode::Let(binding)
-            | EffectNode::Attempt { binding, .. }
-            | EffectNode::Effect { binding, .. } => expr_bounds(&binding.value, out, depth + 1)?,
-            EffectNode::Require { predicate, .. } => predicate_bounds(predicate, out, depth + 1)?,
+            EffectNode::Let(binding) | EffectNode::Effect { binding, .. } => {
+                expr_bounds(&binding.value, out, depth + 1)?;
+            }
+            // The judgment types the call, then each arm's payload.
+            EffectNode::Attempt { binding, failures } => {
+                expr_bounds(&binding.value, out, depth + 1)?;
+                for value in failures.iter().flatten() {
+                    expr_bounds(value, out, depth + 1)?;
+                }
+            }
+            // The predicate, then the reason's payload.
+            EffectNode::Require { predicate, payload } => {
+                predicate_bounds(predicate, out, depth + 1)?;
+                for value in payload {
+                    expr_bounds(value, out, depth + 1)?;
+                }
+            }
             EffectNode::For {
                 iterable,
                 bound,

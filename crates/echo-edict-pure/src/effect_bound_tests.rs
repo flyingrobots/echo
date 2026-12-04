@@ -3,7 +3,7 @@
 //! The static `ambyte-tariff/3` bound of an effect intent (echo#1299).
 //!
 //! Oracle: the compiler's `Meter::{block, node}` in Amblicit
-//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `bdf320bb`: a
+//! `crates/amblicit-syntax/src/target_ir/effect_bound.rs` at `a448baf2`: a
 //! block is its nodes then its result; a read touches what it delivers at
 //! its maximum, a write the value it stores; a loop is its iterable plus,
 //! per round, a loop-round event and its body; a `require` and an attempt
@@ -403,10 +403,7 @@ fn a_fold_in_a_require_reason_is_priced_round_by_round() {
     };
     let none = BTreeMap::new();
     let program = require_reason(vec![fold]);
-    assert_eq!(
-        effect_bound(&program, &step(), &none, &[3]).unwrap(),
-        264
-    );
+    assert_eq!(effect_bound(&program, &step(), &none, &[3]).unwrap(), 264);
     assert_eq!(264 - 59, 2_933 - 2_728);
     assert!(matches!(
         effect_bound(&program, &step(), &none, &[]),
@@ -444,10 +441,7 @@ fn an_attempt_failure_payload_is_priced_at_its_costliest_arm() {
     let bare = effect_bound(&attempt(vec![Vec::new()]), &helpers, &none, &[]).unwrap();
     assert_eq!(bare, 30);
     let priced = effect_bound(
-        &attempt(vec![
-            vec![u64_const(3)],
-            vec![u64_const(4), u64_const(5)],
-        ]),
+        &attempt(vec![vec![u64_const(3)], vec![u64_const(4), u64_const(5)]]),
         &helpers,
         &none,
         &[],

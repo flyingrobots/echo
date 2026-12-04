@@ -92,12 +92,15 @@ pub fn certify_spending<'a>(
     let mut recorder = recorder.take();
     // Each declared Core type, typed on a scratch parser so the record
     // spends none of the judgment's budget. The scratch parser has the
-    // recording limit `work`, not the runtime's node budget (#1284).
+    // recording limit `work`, not the runtime's node budget (#1284). As in
+    // `check`, the names are typed in the module's order, each against the
+    // names already typed, so each is expanded once (#1305); a name read
+    // before its turn is typed where it is read and kept.
     let mut parser = Parser {
         types: field(module, "types")?,
         coordinate: text_field(module, "coordinate")?,
         remaining: work,
-        certified: None,
+        certified: Some(std::sync::Arc::new(BTreeMap::new())),
     };
     let mut names = Vec::new();
     for (name, _) in map(parser.types)? {

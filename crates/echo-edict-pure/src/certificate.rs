@@ -110,6 +110,9 @@ struct Open {
     children: Vec<usize>,
 }
 
+/// A record type's shared field list.
+type SharedFields = std::sync::Arc<[(String, RuntimeType)]>;
+
 /// Collects the certificate while the judgment runs, or, in check mode
 /// ([`Recorder::checking`]), compares each record the judgment makes with
 /// the certificate's entry at the same place.
@@ -117,6 +120,12 @@ struct Open {
 pub struct Recorder {
     types: Vec<Value>,
     interned: BTreeMap<Vec<u8>, u64>,
+    /// Record field lists already interned, by allocation: a part shared by
+    /// several types (a declared name's certified type) is interned once, so
+    /// interning is linear in the distinct parts, never in the full
+    /// expansion (echo#1305). Each entry keeps its allocation alive, so an
+    /// address is never reused while it is a key.
+    shared: BTreeMap<usize, (SharedFields, u64)>,
     bodies: Vec<Body>,
     open: Vec<Open>,
     check: Option<Box<Check>>,
@@ -817,12 +826,15 @@ impl Recorder {
                     .map_or(Value::Null, |item| int(self.intern(item)));
                 Value::Array(vec![text("list"), item, int(*max)])
             }
-            RuntimeType::Record(fields) => {
-                let fields = fields
-                    .iter()
-                    .map(|(name, ty)| Value::Array(vec![text(name), int(self.intern(ty))]))
-                    .collect();
-                Value::Array(vec![text("record"), Value::Array(fields)])
+            RuntimeType::Record(shared) => {
+                let address = std::sync::Arc::as_ptr(shared).cast::<()>() as usize;
+                if let Some((_, index)) = self.shared.get(&address) {
+                    return *index;
+                }
+                let index = self.intern_record(shared);
+                self.shared
+                    .insert(address, (std::sync::Arc::clone(shared), index));
+                return index;
             }
             RuntimeType::Nominal(name, inner) => {
                 let inner = int(self.intern(inner));
@@ -845,6 +857,21 @@ impl Recorder {
                 Value::Array(vec![text("option"), item])
             }
         };
+        self.entry_index(entry)
+    }
+
+    /// The table index of a record type with `fields`, interning its
+    /// children first.
+    fn intern_record(&mut self, fields: &[(String, RuntimeType)]) -> u64 {
+        let fields = fields
+            .iter()
+            .map(|(name, ty)| Value::Array(vec![text(name), int(self.intern(ty))]))
+            .collect();
+        self.entry_index(Value::Array(vec![text("record"), Value::Array(fields)]))
+    }
+
+    /// The table index of `entry`, added when new.
+    fn entry_index(&mut self, entry: Value) -> u64 {
         // Canonical encoding of a well-formed entry cannot fail; an empty key
         // would only merge entries, never produce a wrong certificate shape.
         let key = encode(&entry).unwrap_or_default();

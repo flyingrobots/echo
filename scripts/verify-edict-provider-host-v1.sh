@@ -104,7 +104,7 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # control (effect_v2_admission, C010 requirement 3).
 # Building the compiler is heavy, so a local run must opt in explicitly.
 if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
-  # One compiler for every profile: the merge commit of flyingrobots/amblicit#440
+  # One compiler for every profile: originally the merge commit of flyingrobots/amblicit#440
   # on design/ambyte-language, which admits only /v3 catalogs, publishes
   # effect-bound-v1 (CDDL 9609bac2..., manifest 88af3d9d...), carries #401's
   # semanticBound emission (Echo rulings C010 and C015 rule 9; owner amendment
@@ -113,14 +113,17 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # effectBound and effectKeys emission of #428 and #440 (ruling C022 rule 6).
   # Moved to the merge of flyingrobots/amblicit#444, which adds #440, #441 and
   # #442's 4 MiB application-artifact read limit: the certificate-carrying
-  # lowerer and verifier exceed the former 1 MiB.
-  readonly AMBLICIT_REVISION=bdf320bb5fa1aea75157877a31c0a5c43fcf3735
+  # lowerer and verifier exceed the former 1 MiB. Moved to the merge of
+  # flyingrobots/amblicit#453 (flyingrobots/echo#1312), which emits effect
+  # failure-arm payloads (#448, #449) and publishes arm-payloads-v1 (CDDL
+  # 642f6cde..., manifest 0e7fa6b1...), the pack this provider carries.
+  readonly AMBLICIT_REVISION=4805882c69b88cd05141b4ba79b987d358b98b50
   # The predecessor provider: Echo's provider one generation behind this one,
-  # main's at the merge of flyingrobots/echo#1272, whose package carries the
-  # catalog-v3-only-v1 contract schema and so refuses effect-bound-v1 output.
+  # main's at the merge of flyingrobots/echo#1316, whose package carries the
+  # effect-bound-v1 contract schema and so refuses arm-payloads-v1 output.
   # It must refuse the pinned compiler's output cleanly (C010 requirement 3,
   # amended 2026-12-03).
-  readonly OLD_PROVIDER_REVISION=a72e77d00c772f8c05aa83f88f741f3ff1352bdd
+  readonly OLD_PROVIDER_REVISION=fad3e7cff5cc4e7901f83f6f0e94adfe3140bd5e
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"
 
@@ -155,19 +158,21 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # one generation behind refuses, cleanly and typed, a program that exercises
   # the rule that changed, built by the pinned compiler at its new minimum.
   # The control program is chosen per pin move to exercise the changed rule;
-  # a control the predecessor accepts is not a control. For the effect-bound-v1
-  # pack (flyingrobots/echo#1277) it is link-keys: `link` with adapter
-  # keyTemplates, whose Target IR intent carries effectBound and effectKeys.
-  # The predecessor's package schema admits neither.
-  mkdir -p "$witness_dir/keys-control/source"
-  cp "$ROOT/crates/warp-core/tests/fixtures/edict-effect-v2-admission/link-keys-source/"* \
-    "$witness_dir/keys-control/source/"
+  # a control the predecessor accepts is not a control. For the arm-payloads-v1
+  # pack (flyingrobots/echo#1312) it is link-arm-payload: `link` whose read
+  # arms build obstruction payloads, so its Core and Target IR arms carry
+  # `payload`, which the predecessor's package schema refuses
+  # (ArtifactSchemaMismatch at request validation). The current provider
+  # builds it at the compiler's minimum, (257, 8836).
+  mkdir -p "$witness_dir/arm-payload-control/source"
+  cp "$ROOT/crates/warp-core/tests/fixtures/edict-effect-v2-admission/link-arm-payload-source/"* \
+    "$witness_dir/arm-payload-control/source/"
   cargo +1.96.0 run --locked -p xtask --example effect_v2_admission -- \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --old-provider "$witness_dir/old-provider/schemas/edict-provider/package/v1" \
-    --fixtures "$witness_dir/keys-control" \
-    --work-root "$witness_dir/keys-control-run"
+    --fixtures "$witness_dir/arm-payload-control" \
+    --work-root "$witness_dir/arm-payload-control-run"
 
   # Public compiler witness for a flat authored effect program: the checked
   # lowerer emits an edict-effect-program/v1 package and the separate verifier

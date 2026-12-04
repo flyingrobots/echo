@@ -5,7 +5,7 @@
 
 This is the exact schema/manifest pair from Amblicit
 [PR #453](https://github.com/flyingrobots/amblicit/pull/453) on
-`design/ambyte-language` (merge commit MERGE_453), published upstream as
+`design/ambyte-language` (merge commit `4805882c69b88cd05141b4ba79b987d358b98b50`), published upstream as
 `arm-payloads-v1` (Amblicit #452). It is `effect-bound-v1` (`11dcb097`,
 PR #440, now a rejection fixture) with one addition: the Core and Target IR
 `obstruction-arm` admits an optional `payload: { + tstr => core-expr }`, the

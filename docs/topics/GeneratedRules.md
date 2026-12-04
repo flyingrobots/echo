@@ -413,7 +413,10 @@ target profile and intrinsic catalog that authorize each effect; each
 effect's runtime ABI, write class and failure contract through the
 intrinsic-scoped failure table, with an effect's result exactly the ABI's
 type rather than a nominal wrapper; one declared obstruction per failure arm
-with a matching authority class; node-for-node Core and Target IR
+with a matching authority class, the arm's keys exactly `binder` and `value`
+plus, when the arm builds an obstruction payload, a nonempty `payload` record
+whose fields are typed with the arm binder available and whose costliest
+build and encoding is charged (flyingrobots/echo#1312); node-for-node Core and Target IR
 correspondence; a 32-byte evaluation basis; type tables that name unsigned
 widths directly, as Core has no `Int` kind, and nominal entries with exactly
 their kind, contract and representation; and the body's types, proven

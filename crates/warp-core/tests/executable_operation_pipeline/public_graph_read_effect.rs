@@ -1097,7 +1097,7 @@ fn an_arm_with_a_key_the_runtime_does_not_execute_is_refused() {
             panic!("arm")
         };
         fields.push((publication::text("extra"), Value::Null));
-        fields.sort_by(|a, b| publication::encoded(&a.0).cmp(&publication::encoded(&b.0)));
+        fields.sort_by_key(|(key, _)| publication::encoded(key));
     })));
     assert!(!admits(arm_edited_package_of(&bytes, |arm| {
         *entry_mut(arm, "payload") = publication::map([]);

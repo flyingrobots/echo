@@ -85,7 +85,15 @@ fn failing_read(node: NodeKey) -> Instruction {
         "echo.atom-type-mismatch/v1",
         "echo.atom-byte-bound-exceeded/v1",
     ]
-    .map(|tag| (tag.to_owned(), "missing".to_owned()));
+    .map(|tag| {
+        (
+            tag.to_owned(),
+            super::Arm {
+                name: "missing".to_owned(),
+                payload: None,
+            },
+        )
+    });
     Instruction::Read {
         binding: binding("read", RuntimeType::Bytes { min: 0, max: 64 }, address),
         failures: BTreeMap::from(failures),

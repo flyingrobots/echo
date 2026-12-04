@@ -13,7 +13,7 @@
 #![allow(clippy::unwrap_used, reason = "test code fails loudly")]
 use super::{
     certificate::Recorder,
-    effect_bound::{effect_bound, EffectBlock, EffectIntent, EffectNode},
+    effect_bound::{effect_bound, EffectArm, EffectBlock, EffectIntent, EffectNode},
     model::{Binding, Comparison, Expr, Helper, Parameter, Predicate, RuntimeType, StaticType},
     static_bound::BoundError,
 };
@@ -93,6 +93,7 @@ fn a_read_touches_what_it_delivers_at_its_maximum() {
             typed("key", KEY),
         ),
         writes: false,
+        arms: Vec::new(),
     }]);
     assert_eq!(bound(&read).unwrap(), 110);
 }
@@ -103,6 +104,7 @@ fn a_write_touches_the_value_it_stores() {
     let write = intent(vec![EffectNode::Effect {
         binding: bind("done", RuntimeType::Bool, typed("key", KEY)),
         writes: true,
+        arms: Vec::new(),
     }]);
     assert_eq!(bound(&write).unwrap(), 42);
 }
@@ -457,4 +459,37 @@ fn an_attempt_failure_payload_is_priced_at_its_costliest_arm() {
     )
     .unwrap();
     assert_eq!(priced, bare + 26);
+}
+
+/// flyingrobots/echo#1312: a read whose failure arms build payloads adds,
+/// after its own event, the costliest arm's payload fields, as the compiler
+/// does for Amblicit #448 (`the_costliest_arm_payload_is_priced`: a payload
+/// `{ k: 3u64 }` raises `U` by 13). A field may read the arm binder.
+#[test]
+fn a_read_adds_its_costliest_arm_payload() {
+    let read = |arms: Vec<EffectArm>| {
+        intent(vec![EffectNode::Effect {
+            binding: bind(
+                "atom",
+                RuntimeType::Bytes { min: 0, max: 100 },
+                typed("key", KEY),
+            ),
+            writes: false,
+            arms,
+        }])
+    };
+    let counted = || EffectArm {
+        binder: "query".into(),
+        binder_type: KEY,
+        payload: vec![u64_const(3)],
+    };
+    // The bare read: 110 (above). The `3u64` constant: 5 + 8 = 13.
+    assert_eq!(bound(&read(vec![counted()])).unwrap(), 110 + 13);
+    // The binder itself is a local, no event; the costliest arm is charged.
+    let echoed = EffectArm {
+        binder: "query".into(),
+        binder_type: KEY,
+        payload: vec![typed("query", KEY)],
+    };
+    assert_eq!(bound(&read(vec![echoed, counted()])).unwrap(), 110 + 13);
 }

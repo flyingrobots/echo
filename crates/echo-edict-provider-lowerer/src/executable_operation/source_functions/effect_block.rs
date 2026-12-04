@@ -424,9 +424,19 @@ impl<'a> Judgment<'a> {
             obstruction_output = encoded;
         }
         walk.trail.mark(R::LocalClaim);
+        // At most one arm runs: the costliest arm payload is charged, as an
+        // `attempt` arm's (Amblicit #448, flyingrobots/echo#1312). A bare arm
+        // builds nothing beyond the empty record above.
+        let mut payloads = Cost::default();
         for (_, arm) in arms {
-            exact(arm, &["binder", "value"])?;
-            claim(get(arm, "binder")?, pending, walk)?;
+            let payload = super::super::map_field(arm, "payload");
+            if payload.is_some() {
+                exact(arm, &["binder", "value", "payload"])?;
+            } else {
+                exact(arm, &["binder", "value"])?;
+            }
+            let binder = get(arm, "binder")?;
+            claim(binder, pending, walk)?;
             let reason = get(arm, "value")?;
             exact(reason, &["kind", "callee", "args", "typeArgs"])?;
             if string(get(reason, "kind")?)? != "call"
@@ -435,7 +445,22 @@ impl<'a> Judgment<'a> {
             {
                 return Err(());
             }
+            if let Some(payload) = payload {
+                // The fields read the arm binder, which holds the failure's
+                // payload (the effect's input), and what precedes the effect.
+                let entries = members(payload)?;
+                if entries.is_empty() {
+                    return Err(());
+                }
+                let mut arm_scope = scope.clone();
+                self.declaration(binder, &mut arm_scope)?;
+                self.effect_binder(binder)?;
+                let (charge, encoded) = self.payload_record(entries, &arm_scope)?;
+                payloads = payloads.maximum(charge);
+                obstruction_output = obstruction_output.max(encoded);
+            }
         }
+        cost = cost.plus(payloads)?;
         claim(get(node, "binding")?, pending, walk)?;
         walk.trail.mark(R::EffectOutput);
         let declared = self.declaration(get(node, "binding")?, scope)?;
@@ -481,6 +506,16 @@ impl<'a> Judgment<'a> {
         if string(get(reason, "reasonKind")?)?.is_empty() {
             return Err(());
         }
+        self.payload_record(members(get(reason, "payload")?)?, scope)
+    }
+
+    /// An obstruction payload record of `entries`: what building and encoding
+    /// it costs, and its largest encoding.
+    fn payload_record(
+        &mut self,
+        entries: &'a [(Value, Value)],
+        scope: &Scope<'a>,
+    ) -> Check<(Cost, u64)> {
         // On failure the runtime builds this record and encodes it as the
         // obstruction payload, under the result's output ceiling.
         let mut fields = BTreeMap::new();
@@ -488,7 +523,6 @@ impl<'a> Judgment<'a> {
             steps: 1,
             bytes: 64,
         };
-        let entries = members(get(reason, "payload")?)?;
         for (name, value) in entries {
             let name = string(name)?;
             let fact = self.expression(value, scope, true, 0)?;

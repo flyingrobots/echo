@@ -601,9 +601,33 @@ fn effect(
     scope.typed_expression(field(core, "input")?, text_field(signature, "inputType")?)?;
     let mut arms = BTreeSet::new();
     for (_, arm) in map(field(core, "obstructionMap")?)? {
-        exact_fields(arm, &["binder", "value"])?;
+        let payload = map(arm)?
+            .iter()
+            .find_map(|(key, value)| (key == &Value::Text("payload".into())).then_some(value));
+        if payload.is_some() {
+            exact_fields(arm, &["binder", "value", "payload"])?;
+        } else {
+            exact_fields(arm, &["binder", "value"])?;
+        }
         let binder = scope.claim(field(arm, "binder")?)?;
         scope.expression(field(arm, "value")?, Some(binder))?;
+        // An arm's payload fields (Amblicit #448, flyingrobots/echo#1312) read
+        // the arm binder and what precedes the effect; the binder is
+        // available to them alone.
+        if let Some(payload) = payload {
+            let fields = map(payload)?;
+            if fields.is_empty() {
+                return Err(Error::InvalidArtifact);
+            }
+            let id = text_field(binder, "id")?;
+            scope.available.insert(id, binder);
+            let typed = fields.iter().try_for_each(|(_, value)| {
+                scope.expression(value, None)?;
+                scope.data_type(value).map(|_| ())
+            });
+            scope.available.remove(id);
+            typed?;
+        }
         if !arms.insert(encode(arm).map_err(|_| Error::InvalidArtifact)?) {
             return Err(Error::InvalidArtifact);
         }

@@ -48,10 +48,14 @@ pub struct EffectBlock {
 pub enum EffectNode {
     Let(Binding),
     /// An effect call: `binding.value` is its input, `binding.ty` what it
-    /// delivers. `writes` when the adapter says the effect writes.
+    /// delivers. `writes` when the adapter says the effect writes. `arms`
+    /// holds each failure arm that builds a payload: its binder's id and type
+    /// and its payload fields, arms and fields in Core's key order
+    /// (Amblicit #448, flyingrobots/echo#1312).
     Effect {
         binding: Binding,
         writes: bool,
+        arms: Vec<EffectArm>,
     },
     /// A guard: its predicate, then, on the failing path, its reason's
     /// payload fields in Core's key order.
@@ -80,6 +84,14 @@ pub enum EffectNode {
     },
     /// An external action request, which this calculation does not price.
     ExternalAction,
+}
+
+/// An effect failure arm that builds a payload: the arm binder, which holds
+/// the failure's payload, and the payload's field expressions.
+pub struct EffectArm {
+    pub binder: String,
+    pub binder_type: RuntimeType,
+    pub payload: Vec<Expr>,
 }
 
 /// An effect intent: its input, its input constraints and its body.
@@ -174,8 +186,21 @@ impl Meter<'_, '_> {
                 )?,
                 self.payload(payload, scope, depth)?,
             )?,
-            EffectNode::Effect { binding, writes } => {
+            EffectNode::Effect {
+                binding,
+                writes,
+                arms,
+            } => {
                 let (charge, input) = self.pricer.expr_at(&binding.value, scope, depth + 1)?;
+                // On a failing path, the costliest arm's payload fields, as
+                // an attempt's (Amblicit #448): at most one arm runs. A field
+                // reads the arm binder and what precedes the effect.
+                let mut arm = 0;
+                for effect_arm in arms {
+                    let mut arm_scope = scope.clone();
+                    arm_scope.insert(effect_arm.binder.clone(), effect_arm.binder_type.clone());
+                    arm = arm.max(self.payload(&effect_arm.payload, &arm_scope, depth)?);
+                }
                 // A read touches what it delivers (at most its output type);
                 // a write the whole value it stores.
                 let touched = if *writes {
@@ -184,7 +209,7 @@ impl Meter<'_, '_> {
                     crate::static_bound::type_shape(&binding.ty)?.bytes()?
                 };
                 scope.insert(binding.id.clone(), binding.ty.clone());
-                add(charge, event(touched)?)?
+                add(add(charge, event(touched)?)?, arm)?
             }
             // The call and the guard, then the costliest failure arm's
             // payload: at most one arm runs. A payload reads only what
@@ -244,8 +269,15 @@ fn block_bounds(block: &EffectBlock, out: &mut Vec<u64>, depth: usize) -> Result
     }
     for node in &block.nodes {
         match node {
-            EffectNode::Let(binding) | EffectNode::Effect { binding, .. } => {
+            EffectNode::Let(binding) => {
                 expr_bounds(&binding.value, out, depth + 1)?;
+            }
+            // The judgment types the input, then each arm's payload.
+            EffectNode::Effect { binding, arms, .. } => {
+                expr_bounds(&binding.value, out, depth + 1)?;
+                for value in arms.iter().flat_map(|arm| &arm.payload) {
+                    expr_bounds(value, out, depth + 1)?;
+                }
             }
             // The judgment types the call, then each arm's payload.
             EffectNode::Attempt { binding, failures } => {

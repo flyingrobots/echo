@@ -75,11 +75,7 @@ macro_rules! lowering_request {
                 minor: 0,
                 patch: 0,
             },
-            core: bound(
-                $program,
-                "edict.core.module/v1",
-                fixture!($dir, "core"),
-            ),
+            core: bound($program, "edict.core.module/v1", fixture!($dir, "core")),
             target_profile: bound(
                 "echo.dpo@2",
                 "edict.target-profile/v1",
@@ -107,20 +103,12 @@ macro_rules! lowering_request {
                 input(
                     "03-lawpack",
                     SemanticInputKind::Lawpack,
-                    bound(
-                        $lawpack,
-                        "edict.lawpack/v1",
-                        fixture!($dir, "03-lawpack"),
-                    ),
+                    bound($lawpack, "edict.lawpack/v1", fixture!($dir, "03-lawpack")),
                 ),
                 input(
                     "04-source",
                     auxiliary($source_kind),
-                    bound(
-                        $program,
-                        $source_domain,
-                        fixture!($dir, "04-source"),
-                    ),
+                    bound($program, $source_domain, fixture!($dir, "04-source")),
                 ),
                 input(
                     "05-target-configuration",

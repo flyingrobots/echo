@@ -54,9 +54,7 @@ fn lowered() -> V {
         let codes: Vec<(&str, &str)> = refusal
             .diagnostics
             .iter()
-            .map(|diagnostic| {
-                (diagnostic.code.as_str(), diagnostic.message.as_str())
-            })
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.message.as_str()))
             .collect();
         panic!("link with arm payloads is refused: {codes:?}");
     });
@@ -73,8 +71,10 @@ fn lowered() -> V {
 fn an_effect_arm_with_a_payload_lowers_at_the_compilers_bound() {
     let request = link_arm_payload();
     let core = decode(&request.core.artifact.bytes).expect("core");
-    let V::Array(nodes) = field(field(field(field(&core, "intents"), "link"), "body"), "nodes")
-    else {
+    let V::Array(nodes) = field(
+        field(field(field(&core, "intents"), "link"), "body"),
+        "nodes",
+    ) else {
         panic!("nodes")
     };
     let arms = field(&nodes[0], "obstructionMap");

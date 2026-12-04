@@ -58,9 +58,10 @@
 ### Changed
 
 - Echo's runtime charges a failing `require` or `attempt` reason payload
-  under `ambyte-tariff/3` on both executors (flyingrobots/echo#1311), as the
-  Ambyte oracle at `a448baf2` does: each payload field is charged (a `3u64`
-  field adds 13, the oracle's payload share of its 67) and the reason
+  under `ambyte-tariff/3` on both executors (flyingrobots/echo#1311), by the
+  payload rule of Ambyte `a448baf2`'s tariff decision and Echo's static bound:
+  each payload field is charged (a `3u64` field adds 13, the payload share of
+  that rule's 67-unit cross-check) and the reason
   envelope is no event, so an empty payload still costs 0, as the static
   bound prices it. Before, the runtime evaluated the payload but dropped its
   charge.

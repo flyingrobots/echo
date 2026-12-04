@@ -41,9 +41,9 @@ const PAYLOAD_CHARGES: [u64; 6] = [2_485, 2_314, 2_378, 2_442, 2_506, 1_675];
 /// The most `E` edges the read admits before it refuses with
 /// `EdgeBoundExceeded`.
 const ADMITTED_EDGES: u8 = 4;
-/// The payload `{ at: 11, k: 3 }` in canonical CBOR (`k` sorts before `at`),
-/// as the refusal's detail renders it.
-const PAYLOAD_DETAIL: &str = "a2616b036261740b";
+/// The payload `{ at: 11, k: 3 }` in canonical CBOR (`k` sorts before `at`:
+/// `a2 61 6b 03 62 61 74 0b`), as the refusal's detail renders it.
+const PAYLOAD_DETAIL: &str = "payload: [162, 97, 107, 3, 98, 97, 116, 11]";
 
 const COPYING_PAYLOAD: &str = include_str!(
     "../../../tests/fixtures/edict-effect-require-payload/require-payload-executable-operation-package.hex"

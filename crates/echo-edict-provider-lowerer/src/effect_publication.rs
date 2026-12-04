@@ -287,7 +287,7 @@ pub fn encode_effect_publication(
     }
     let max_input = limit(&config, "maxInputBytes", 65536)?;
     let max_result = limit(&config, "maxResultBytes", 65536)?;
-    let max_allocated = limit(&config, "maxAllocatedBytes", 16 * 1024 * 1024)?;
+    let max_allocated = limit(&config, "maxAllocatedBytes", MAX_ALLOCATED_BYTES)?;
     let budget = field(&config, "budgetCeiling", C)?;
     exact(budget, &["steps", "readBytes", "writeBytes"], C)?;
     let steps = number(field(budget, "steps", C)?)?;
@@ -335,7 +335,8 @@ pub fn encode_effect_publication(
         }
         (program, _) => program,
     };
-    let program = with_effect_profile(program, intent)?;
+    let lowered = field(field(&target, "intents", A)?, intent_name, A)?;
+    let program = with_effect_profile(program, lowered)?;
     let program = encode(&program).map_err(|_| A)?;
     let mut package = vec![
         ("schema", text("echo.operation-package/v1")),
@@ -418,7 +419,7 @@ use echo_edict_canonical::{
     encode_canonical_cbor_v1 as encode, CanonicalValueV1 as V,
 };
 use EffectPublicationError as E;
-/// Copies the intent's `effectBound` and `effectKeys` into the program
+/// Copies the Target IR intent's `effectBound` and `effectKeys` into the program
 /// envelope as `effect_profile` and `key_declaration` (ruling C022 rules 3
 /// and 6). The judgment has already required both or neither.
 fn with_effect_profile(program: V, intent: &V) -> Result<V, E> {
@@ -513,6 +514,10 @@ fn policy_bytes<'a>(v: &'a V, key: &str) -> Result<&'a [u8], E> {
     decode(b).map_err(|_| E::InvalidConfiguration)?;
     Ok(b)
 }
+/// The authored-effect allocation ceiling ruled on flyingrobots/echo#1123:
+/// 256 MiB of cumulative logical allocation, the runtime's
+/// `EFFECT_ALLOCATION_CEILING_V1`.
+const MAX_ALLOCATED_BYTES: u64 = 256 * 1024 * 1024;
 fn limit(v: &V, key: &str, max: u64) -> Result<u64, E> {
     let n = number(field(v, key, E::InvalidConfiguration)?)?;
     if n > max {

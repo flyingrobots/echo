@@ -153,3 +153,13 @@ No package is retained and nothing is pinned for it.
 
 The packages are private evaluation witnesses. They do not establish
 installation, a causal Tick, WAL retention or a receipt.
+
+**`link-keys-source` (flyingrobots/echo#1277).** Amblicit's
+`fixtures/lang/effect-link` at `11dcb097`: Echo's
+`edict-effect-graph-read/source` with `keyTemplates` on the adapter's two
+graph effects. The compiler writes `effectBound` (2,674 `ambyte-tariff/3`
+units) and `effectKeys` on its Target IR intent. It is the predecessor
+control of the public compiler witness in
+`scripts/verify-edict-provider-host-v1.sh` for the `effect-bound-v1` pin
+move: the provider one generation behind refuses it at request validation.
+It has no package file here.

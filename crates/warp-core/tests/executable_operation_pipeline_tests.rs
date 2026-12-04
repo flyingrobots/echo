@@ -5334,7 +5334,7 @@ fn effect_frame_bound_parent_retains_the_resource_ceiling() {
             basis,
             &[],
             0,
-            EchoOperationBudgetV1::new(1048577, 1024, 0),
+            EchoOperationBudgetV1::new(536_870_913, 1024, 0),
             effect_frame_limits()
         ),
         Err(TrustedRuntimeHostError::EffectFrameSetup(

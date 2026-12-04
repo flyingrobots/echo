@@ -231,7 +231,9 @@ const PACKAGE_PROFILES: [(&str, &str); 10] = [
 /// The runtime's fixed ceilings on an effect program's declared limits.
 const MAX_INPUT_BYTES: u64 = 65_536;
 const MAX_RESULT_BYTES: u64 = 65_536;
-const MAX_ALLOCATED_BYTES: u64 = 16 * 1024 * 1024;
+/// The authored-effect allocation ceiling ruled on flyingrobots/echo#1123
+/// (256 MiB of cumulative logical allocation).
+pub(crate) const MAX_ALLOCATED_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_OUTPUT_TYPE_BYTES: usize = 1024;
 
 /// Checks the effect program's envelope as the runtime admits it: its exact

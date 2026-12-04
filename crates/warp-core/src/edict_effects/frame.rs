@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! One logical work/storage envelope for computation and recorded reads.
-use super::{EffectRangeReadError, EffectRangeReadSession, EFFECT_READ_STORAGE_CEILING_V1};
+use super::{
+    EffectRangeReadError, EffectRangeReadSession, EFFECT_ALLOCATION_CEILING_V1,
+    EFFECT_STEP_CEILING_V1,
+};
 use crate::edict_pure::evaluate::Meter;
 use crate::edict_pure::{self, EvaluationError, EvaluationLimits};
 use crate::{
@@ -127,8 +130,8 @@ impl<'a> EffectEvaluationFrame<'a> {
             return Err(EffectFrameSetupError::ReadSessionAlreadyUsed);
         }
         let budget = reads.meter.delegated();
-        if limits.max_allocated_bytes > EFFECT_READ_STORAGE_CEILING_V1
-            || budget.steps() > 1_048_576
+        if limits.max_allocated_bytes > EFFECT_ALLOCATION_CEILING_V1
+            || budget.steps() > EFFECT_STEP_CEILING_V1
             || budget.read_bytes() > 67_108_864
             || budget.write_bytes() > 16_777_216
         {

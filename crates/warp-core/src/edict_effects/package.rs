@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! The authored-effect payload of the single current operation program.
-use super::{EffectFootprintLaw, EffectGraphSchema, EFFECT_READ_STORAGE_CEILING_V1};
+use super::{EffectFootprintLaw, EffectGraphSchema, EFFECT_ALLOCATION_CEILING_V1};
 use crate::edict_pure::{
     values::{bytes, exact_fields, field, number, require_text, text},
     EvaluationError,
@@ -99,7 +99,7 @@ impl EffectProgram {
             coordinate(field(value, "output_type").map_err(limits)?).map_err(limits)?;
         if max_input_bytes > 65536
             || max_result_bytes > 65536
-            || max_allocated_bytes > EFFECT_READ_STORAGE_CEILING_V1
+            || max_allocated_bytes > EFFECT_ALLOCATION_CEILING_V1
             || output_type.len() > 1024
         {
             return Err(R::ResourceLimits);

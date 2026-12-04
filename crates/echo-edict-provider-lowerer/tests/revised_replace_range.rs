@@ -2,7 +2,8 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 #![allow(clippy::expect_used, clippy::panic)]
 //! The revised ReplaceRange lowers under the raised helper work budget
-//! (flyingrobots/echo#1231).
+//! (flyingrobots/echo#1231), and the effect-bound one carries its effect
+//! profile into the package (flyingrobots/echo#1277).
 //!
 //! `fixtures/replace-range-revised` is the lowering request the public
 //! compiler sent for jedit `67a85dc4` at Amblicit `b9e79c9c` with
@@ -14,7 +15,7 @@ mod replace_range_request;
 
 use echo_edict_canonical::{decode_canonical_cbor_v1 as decode, CanonicalValueV1 as V};
 use echo_edict_provider_lowerer::lower;
-use replace_range_request::revised_replace_range;
+use replace_range_request::{effect_bound_replace_range, revised_replace_range};
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -222,4 +223,45 @@ fn retain_the_revised_replace_range_package() {
     let path = retained_package_path();
     std::fs::create_dir_all(path.parent().expect("directory")).expect("fixture directory");
     std::fs::write(path, format!("{}\n", hex::encode(lowered().0))).expect("written");
+}
+
+/// flyingrobots/echo#1277: the ReplaceRange request the public compiler sent
+/// at Amblicit `11dcb097` for jedit `cb32456` with the six key templates of
+/// the flyingrobots/amblicit#439 ruling. Its Target IR intent carries
+/// `effectBound` (`U` = 50,516,401,070 `ambyte-tariff/3` units) and
+/// `effectKeys`; the package carries them as `effect_profile` and
+/// `key_declaration` (ruling C022 rules 3 and 6).
+#[test]
+fn the_effect_bound_replace_range_package_carries_its_effect_profile() {
+    let request = effect_bound_replace_range();
+    let target = decode(&request.semantic_inputs[5].artifact.artifact.bytes).expect("target IR");
+    let lowered = field(field(&target, "intents"), "replaceRange");
+    let V::Bytes(effect_keys) = field(lowered, "effectKeys").clone() else {
+        panic!("effectKeys is bytes");
+    };
+    let success = lower(request).unwrap_or_else(|refusal| {
+        let codes: Vec<&str> = refusal
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect();
+        panic!("the effect-bound ReplaceRange is refused: {codes:?}");
+    });
+    let [output] = success.outputs.as_slice() else {
+        panic!("one package");
+    };
+    let package = decode(&output.artifact.bytes).expect("canonical package");
+    let V::Bytes(program) = field(&package, "program") else {
+        panic!("program is bytes");
+    };
+    let program = decode(program).expect("canonical program");
+    let profile = field(&program, "effect_profile");
+    assert_eq!(
+        field(profile, "tariff"),
+        &V::Text("ambyte-tariff/3".to_owned())
+    );
+    let bound = field(profile, "bound");
+    assert_eq!(field(bound, "form"), &V::Text("constant".to_owned()));
+    assert_eq!(field(bound, "units"), &V::Integer(50_516_401_070));
+    assert_eq!(field(&program, "key_declaration"), &V::Bytes(effect_keys));
 }

@@ -6,6 +6,7 @@
 
 use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest,
+    encode_canonical_cbor_v1 as encode, CanonicalValueV1 as V,
 };
 use echo_edict_provider_lowerer::{
     Artifact, BoundArtifact, Digest, DigestAlgorithm, LoweringOutputKind, LoweringOutputRequest,
@@ -152,17 +153,28 @@ macro_rules! lowering_request {
     }};
 }
 
-/// The request the public compiler sent for jedit `67a85dc4` (echo#1231).
+/// The authored-effect allocation ceiling, `EFFECT_ALLOCATION_CEILING_V1`
+/// (flyingrobots/echo#1123).
+pub const ALLOCATION_CEILING: u64 = 256 * 1024 * 1024;
+
+/// The request the public compiler sent for jedit `67a85dc4` (echo#1231),
+/// with its configuration's `maxAllocatedBytes` raised from the 16 MiB it was
+/// sent with to the allocation ceiling: the program's static allocation
+/// bound is 266,671,600 bytes, and echo#1313 refuses a configuration below it.
 #[allow(dead_code)]
 pub fn revised_replace_range() -> LoweringRequestV1 {
-    replace_range_request!("replace-range-revised")
+    with_configured_allocation(
+        replace_range_request!("replace-range-revised"),
+        ALLOCATION_CEILING,
+    )
 }
 
 /// The request the public compiler sent at Amblicit `11dcb097` for jedit
 /// `cb32456`, whose Target IR intent carries `effectBound` and `effectKeys`
-/// (echo#1277).
+/// (echo#1277), exactly as sent: its configuration declares 16 MiB, below
+/// its static allocation bound (echo#1313).
 #[allow(dead_code)]
-pub fn effect_bound_replace_range() -> LoweringRequestV1 {
+pub fn effect_bound_replace_range_as_sent() -> LoweringRequestV1 {
     replace_range_request!("replace-range-effect-bound")
 }
 
@@ -180,4 +192,131 @@ pub fn link_arm_payload() -> LoweringRequestV1 {
         "consumer.links.program@1.link",
         ("edict-source", "edict.source/v1")
     )
+}
+
+/// [`effect_bound_replace_range_as_sent`] with its configuration at the
+/// allocation ceiling.
+#[allow(dead_code)]
+pub fn effect_bound_replace_range() -> LoweringRequestV1 {
+    with_configured_allocation(effect_bound_replace_range_as_sent(), ALLOCATION_CEILING)
+}
+
+/// Replaces `old` with `new` wherever it occurs, as bytes or as the hex
+/// that source text pins; a source-closure unit whose source changed gets
+/// its new source digest, and the digest change is queued in `more`.
+fn replace(value: &mut V, old: &[u8], new: &[u8], more: &mut Vec<(Vec<u8>, Vec<u8>)>) -> bool {
+    let (old_hex, new_hex) = (hex::encode(old), hex::encode(new));
+    match value {
+        V::Bytes(b) if b.as_slice() == old => {
+            *b = new.to_vec();
+            true
+        }
+        V::Text(t) if t.contains(&old_hex) => {
+            *t = t.replace(&old_hex, &new_hex);
+            true
+        }
+        V::Bytes(b) => match std::str::from_utf8(b) {
+            Ok(t) if t.contains(&old_hex) => {
+                *b = t.replace(&old_hex, &new_hex).into_bytes();
+                true
+            }
+            _ => false,
+        },
+        V::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            replace(item, old, new, more) | changed
+        }),
+        V::Map(fields) => {
+            let mut changed = false;
+            let mut source_changed = false;
+            for (key, item) in fields.iter_mut() {
+                let hit = replace(item, old, new, more);
+                changed |= hit;
+                source_changed |= hit && key == &V::Text("source".to_owned());
+            }
+            if source_changed {
+                let source = fields
+                    .iter()
+                    .find(|(key, _)| key == &V::Text("source".to_owned()))
+                    .map(|(_, source)| source.clone())
+                    .expect("source");
+                let fresh = digest("edict.source/v1", &source).expect("source identity");
+                if let Some((_, V::Array(pair))) = fields
+                    .iter_mut()
+                    .find(|(key, _)| key == &V::Text("digest".to_owned()))
+                {
+                    if let [_, V::Bytes(hash)] = pair.as_mut_slice() {
+                        more.push((hash.clone(), fresh.to_vec()));
+                        *hash = fresh.to_vec();
+                    }
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+fn rebind(artifact: &mut BoundArtifact, value: &V) {
+    *artifact = bound(
+        &artifact.reference.coordinate.clone(),
+        &artifact.artifact.domain.clone(),
+        encode(value).expect("canonical artifact"),
+    );
+}
+
+/// An artifact is named by its domain identity or, owner-framed, by its
+/// coordinate identity; both change together.
+fn identities(artifact: &BoundArtifact) -> [Vec<u8>; 2] {
+    let value = decode(&artifact.artifact.bytes).expect("artifact");
+    let framed = digest(&artifact.reference.coordinate, &value).expect("owner-framed identity");
+    [artifact.reference.digest.bytes.clone(), framed.to_vec()]
+}
+
+/// `request` with its target configuration's `maxAllocatedBytes` set to
+/// `bytes`. Every artifact that names a changed artifact's identity is
+/// rewritten to the new identity and rebound in turn, as the compiler would
+/// have bound them (flyingrobots/echo#1313).
+#[allow(dead_code)]
+pub fn with_configured_allocation(mut request: LoweringRequestV1, bytes: u64) -> LoweringRequestV1 {
+    let configuration = request
+        .semantic_inputs
+        .iter_mut()
+        .find(|input| input.role == "05-target-configuration")
+        .expect("target configuration");
+    let mut value = decode(&configuration.artifact.artifact.bytes).expect("configuration");
+    let V::Map(fields) = &mut value else {
+        panic!("configuration is a map")
+    };
+    fields
+        .iter_mut()
+        .find(|(key, _)| key == &V::Text("maxAllocatedBytes".to_owned()))
+        .expect("maxAllocatedBytes")
+        .1 = V::Integer(i128::from(bytes));
+    let before = identities(&configuration.artifact);
+    rebind(&mut configuration.artifact, &value);
+    let mut pending: Vec<_> = before
+        .into_iter()
+        .zip(identities(&configuration.artifact))
+        .collect();
+    while let Some((old, new)) = pending.pop() {
+        let artifacts = std::iter::once(&mut request.core)
+            .chain(std::iter::once(&mut request.target_profile))
+            .chain(
+                request
+                    .semantic_inputs
+                    .iter_mut()
+                    .map(|input| &mut input.artifact),
+            );
+        for artifact in artifacts {
+            let mut value = decode(&artifact.artifact.bytes).expect("artifact");
+            let mut more = Vec::new();
+            if replace(&mut value, &old, &new, &mut more) {
+                let before = identities(artifact);
+                rebind(artifact, &value);
+                pending.extend(before.into_iter().zip(identities(artifact)));
+                pending.extend(more);
+            }
+        }
+    }
+    request
 }

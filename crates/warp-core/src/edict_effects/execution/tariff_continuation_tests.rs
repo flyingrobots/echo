@@ -32,7 +32,7 @@ struct Atoms {
 impl AtomPeek for Atoms {
     fn peek_atom(&mut self, address: &Value, _max_bytes: u64, _meter: &mut Meter) -> GraphPeek {
         match address {
-            Value::Text(text) if text == "missing" => GraphPeek::Failed,
+            Value::Text(text) if text == "missing" => GraphPeek::Failed("echo.atom-missing/v1"),
             Value::Text(text) if text == "refused" => GraphPeek::Unknown,
             _ => GraphPeek::Delivered(Value::Bytes(self.bytes.clone())),
         }
@@ -41,7 +41,9 @@ impl AtomPeek for Atoms {
     /// `refused`, which would end the frame.
     fn peek_graph(&mut self, _read: &GraphRead, input: &Value, _meter: &mut Meter) -> GraphPeek {
         match input {
-            Value::Text(text) if text == "missing" => GraphPeek::Failed,
+            Value::Text(text) if text == "missing" => {
+                GraphPeek::Failed("echo.edge-source-missing/v1")
+            }
             Value::Text(text) if text == "refused" => GraphPeek::Unknown,
             _ => GraphPeek::Delivered(Value::Array(vec![Value::Bool(true); 2])),
         }
@@ -532,4 +534,95 @@ fn a_continuation_past_the_step_ceiling_reports_steps_and_one_within_reports_non
         Some(crate::edict_pure::EvaluationError::StepBudgetExceeded)
     );
     assert_eq!(super::continuation_refusal(&tight), None);
+}
+
+/// `failures` with one arm for `tag` whose payload record is `fields`, its
+/// binder `cause`.
+fn paid_arm(tag: &str, fields: Vec<(&str, Expr)>) -> BTreeMap<String, super::Arm> {
+    BTreeMap::from([(
+        tag.to_owned(),
+        super::Arm {
+            name: "SourceMissing".to_owned(),
+            payload: Some(super::ArmPayload {
+                binder: "cause".to_owned(),
+                record: payload_record(fields),
+            }),
+        },
+    )])
+}
+
+/// flyingrobots/echo#1312 (#1320 review): a later independent read that
+/// fails through an arm with a payload charges that payload's fields in the
+/// continuation, as the recording path does.
+#[test]
+fn a_failed_independent_read_charges_its_arm_payload_fields() {
+    let Instruction::Read {
+        binding, max_bytes, ..
+    } = read("x", address("missing"))
+    else {
+        unreachable!()
+    };
+    let rest = [Instruction::Read {
+        binding,
+        failures: paid_arm("echo.atom-missing/v1", vec![("k", u64c(3))]),
+        max_bytes,
+    }];
+    // Address 5 + 7 ("missing"); the failed read 5; the `3u64` field 13.
+    assert_eq!(continuation_charge(&rest, BTreeMap::new()), 12 + 5 + 13);
+}
+
+/// The graph-read twin; the arm's fields read the binder (the input), and
+/// are charged exactly what the recording path charges them.
+#[test]
+fn a_failed_independent_graph_read_charges_its_arm_payload_fields() {
+    let fields = || vec![("source", Expr::local("cause".into())), ("k", u64c(3))];
+    let Instruction::GraphRead { binding, read, .. } = graph_read("edges", address("missing"))
+    else {
+        unreachable!()
+    };
+    let rest = [Instruction::GraphRead {
+        binding,
+        failures: paid_arm("echo.edge-source-missing/v1", fields()),
+        read,
+    }];
+    let mut recording = meter();
+    let locals = BTreeMap::from([("cause", Value::Text("missing".into()))]);
+    let built = super::reason_payload(
+        &payload_record(fields()),
+        &locals,
+        &BTreeMap::new(),
+        &mut recording,
+    );
+    assert!(built.is_ok(), "the binder is bound");
+    let fields_charge = recording.tariff_charge().unwrap();
+    assert!(fields_charge >= 13, "the `3u64` field is charged");
+    // Input 5 + 7 ("missing"); the failed scan 5; the payload's fields.
+    assert_eq!(
+        continuation_charge(&rest, BTreeMap::new()),
+        12 + 5 + fields_charge
+    );
+}
+
+/// The shared schedule's admission visits a read's arm payloads itself
+/// (#1320 review): a text constant, which its evaluator cannot run, is
+/// refused there, and a bytes constant is admitted.
+#[test]
+fn shared_admission_visits_read_arm_payloads() {
+    let paid_read = |field: Expr| {
+        let Instruction::Read {
+            binding, max_bytes, ..
+        } = read("x", Expr::constant(Value::Bytes(vec![1; 32])))
+        else {
+            unreachable!()
+        };
+        [Instruction::Read {
+            binding,
+            failures: paid_arm("echo.atom-missing/v1", vec![("check", field)]),
+            max_bytes,
+        }]
+    };
+    let text = paid_read(Expr::constant(Value::Text("presence".into())));
+    let bytes = paid_read(Expr::constant(Value::Bytes(b"presence".to_vec())));
+    assert!(super::shared::admit_block(&text).is_err());
+    assert!(super::shared::admit_block(&bytes).is_ok());
 }

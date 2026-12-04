@@ -55,7 +55,9 @@ impl EffectSite {
     }
 }
 
-/// Audits the selected intent's body against the module's helpers.
+/// Audits the selected intent's body against the module's helpers and
+/// returns its verified static allocation bound in bytes
+/// (flyingrobots/echo#1319).
 pub(in crate::executable_operation) fn judge(
     core: &Value,
     exports: &Value,
@@ -64,7 +66,7 @@ pub(in crate::executable_operation) fn judge(
     graph: Option<GraphReads<'_>>,
     identity: bool,
     trail: &mut Trail,
-) -> Check<()> {
+) -> Check<u64> {
     // Core names an unsigned width directly; the runtime has no `Int` kind.
     // A nominal entry has exactly its kind, contract and representation.
     if let Some(types) = super::super::map_field(core, "types") {
@@ -131,7 +133,7 @@ impl<'a> Checker<'a, '_> {
         sites: &BTreeMap<usize, EffectSite>,
         graph: Option<GraphReads<'_>>,
         trail: &mut Trail,
-    ) -> Check<()> {
+    ) -> Check<u64> {
         self.proven.clear();
         self.branch.clear();
         self.path.clear();
@@ -250,7 +252,8 @@ impl<'a> Checker<'a, '_> {
                 return Err(());
             }
         }
-        Ok(())
+        // Within `maxAllocatedBytes`, a `u64`, so the conversion holds.
+        u64::try_from(charge.storage).map_err(|_| ())
     }
 }
 

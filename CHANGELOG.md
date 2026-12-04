@@ -22,6 +22,19 @@
   and five edges refuse at the read first. `effect_step_publication` expects
   the profile refusal for a shared-read program that requires no intrinsic.
 
+- The provider verifier refuses an authored effect package whose program
+  `max_allocated_bytes` is below the program's verified static allocation
+  bound, with `EffectPackageRefusal::AllocationBelowBound` naming both values
+  in the lowerer's message (flyingrobots/echo#1319). A package built outside
+  the lowerer below its bound is no longer verified. The verifier and the
+  lowerer agree on the effect-bound ReplaceRange bound, 139,937,630 bytes.
+  Runtime admission still does not compare the two (no static byte bound is
+  computed at installation); that is tracked separately.
+  Verifier component promoted from det-gates run 47365480532, built at
+  `26298404` (G4 candidates byte-equal): verifier `2e14dd12…` (1,281,781
+  bytes); the lowerer is unchanged (`343a1282…`); package digest
+  `35bed8f5…`, manifest `de69ab29…`.
+
 - Effect failure arms that build obstruction payloads (flyingrobots/echo#1312).
   Echo adopts Amblicit's `arm-payloads-v1` contract pack (Amblicit
   `4805882c`, flyingrobots/amblicit#453; CDDL `642f6cde…`, manifest
@@ -41,6 +54,29 @@
   The public compiler witness moves to Amblicit `4805882c`, its predecessor
   provider to Echo `fad3e7cf`, and its control to `link-arm-payload-source`.
   The bounded-read route still refuses an arm with a payload.
+  Components promoted from det-gates run 47318641837, built at `5e0ca7fe`
+  (G4 candidates byte-equal): lowerer `343a1282…` (1,352,151 bytes),
+  verifier `be5c74ca…` (1,276,912 bytes); package digest `2f586087…`,
+  manifest `8b751798…`. Arm payloads are charged by the same function as
+  #1311's reason payloads.
+  After a failure, a later independent read that fails charges the payload
+  fields of the arm it selects in the charge-only continuation as well (#1320
+  review). Checking arm payloads against the obstruction's `payloadSchema` is
+  flyingrobots/echo#1327.
+
+- The provider lowerer refuses an authored-effect configuration whose
+  `maxAllocatedBytes` is below the program's verified static allocation
+  bound, with `EffectPublicationError::AllocationBelowBound` naming both
+  values (flyingrobots/echo#1313). The effect-bound ReplaceRange request,
+  sent with 16 MiB against a 139,937,630-byte bound, is now refused; the
+  ReplaceRange test requests are lowered at the 256 MiB ceiling, and
+  warp-core's retained revised ReplaceRange package is regenerated. A
+  zero allocation declaration is no longer accepted for a program that
+  allocates.
+  Lowerer component promoted from det-gates run 47304262578, built at
+  `a12ef5cc` (G4 candidates byte-equal): lowerer `e9beb808…` (1,346,175
+  bytes); the verifier is unchanged (`ac5ff0e1…`); package digest
+  `768eec5a…`, manifest `24779a1c…`.
 
 - The downstream consumer `tests/public-effect-host-consumer/`, built with
   `trusted_runtime` only, commits the compiler-built `link` package

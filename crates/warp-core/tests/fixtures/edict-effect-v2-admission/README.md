@@ -4,7 +4,8 @@
 # Effect programs for exact admission under the shared-read schedule
 
 **Current bytes (echo#1016, `/v3` profile).** Every `*-executable-operation-package.hex`
-here is now the package Amblicit `2b09e4ab1ecf0041b4ff251693dc295ac2b649c2`
+here except `link-arm-payload-executable-operation-package.hex` (described
+below, under `link-arm-payload-source`) is now the package Amblicit `2b09e4ab1ecf0041b4ff251693dc295ac2b649c2`
 wrote through the checked provider package, whose `echo.dpo@2` profile pins
 the `/v3` catalog, compiled under `edict.core-cost/v2` at exactly the
 compiler's own shared-read minimum, with Echo's packaged lowerer and verifier
@@ -41,7 +42,10 @@ and one byte below. CI does not run it, because it needs the pinned compiler
 built, and no raw compiler output is retained. The compiler-side sentences
 below record those runs; they are not re-checked by CI.
 
-Each file is the checked `executable-operation-package.cbor` that the public
+The sixteen packages and the provenance in this section are the original
+corpus only; the arm-payload package is lowered by Echo's lowerer from a
+later compiler's request and is not one of the sixteen. Each file of the
+original corpus is the checked `executable-operation-package.cbor` that the public
 compiler, Amblicit `65dc53624856f58d21404d65d5256779ce403d49`, wrote for the
 unchanged authored source of an existing effect fixture, through the checked
 provider package in `schemas/edict-provider/package/v1`, written as hexadecimal

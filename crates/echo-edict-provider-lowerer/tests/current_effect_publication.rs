@@ -280,8 +280,36 @@ fn explicit_zero_storage_limits_and_maximum_integer_budgets_remain_declarations(
             ("writeBytes", V::Integer(i128::from(u64::MAX))),
         ]),
     );
+    // flyingrobots/echo#1313: zero allocation is below the program's static
+    // allocation bound and refuses, naming both values; the bound itself is
+    // a valid declaration.
+    let Err(EffectPublicationError::AllocationBelowBound {
+        configured: 0,
+        bound,
+    }) = emit(&bundle, &source, &encoded(&config))
+    else {
+        panic!("zero allocation is below the static bound");
+    };
+    assert!(bound > 0);
+    set(
+        &mut config,
+        "maxAllocatedBytes",
+        V::Integer(i128::from(bound)),
+    );
     let bytes = emit(&bundle, &source, &encoded(&config)).expect("bounded declarations");
     decode_runtime(&decode(&bytes).expect("package")).expect("wire-level preparation only");
+    set(
+        &mut config,
+        "maxAllocatedBytes",
+        V::Integer(i128::from(bound - 1)),
+    );
+    assert_eq!(
+        emit(&bundle, &source, &encoded(&config)),
+        Err(EffectPublicationError::AllocationBelowBound {
+            configured: bound - 1,
+            bound,
+        })
+    );
 }
 
 #[test]

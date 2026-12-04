@@ -590,12 +590,8 @@ impl Program {
             }
             Err(cause) => {
                 run.meter.tariff_event(0);
-                let tag = match cause {
-                    ReadObstruction::Missing => "echo.atom-missing/v1",
-                    ReadObstruction::AtomRequired => "echo.atom-required/v1",
-                    ReadObstruction::TypeMismatch => "echo.atom-type-mismatch/v1",
-                    ReadObstruction::AtomTooLarge => "echo.atom-byte-bound-exceeded/v1",
-                    ReadObstruction::Guard => return Err(Error::InvalidArtifact.into()),
+                let Some(tag) = read_obstruction_tag(cause) else {
+                    return Err(Error::InvalidArtifact.into());
                 };
                 return Err(self.arm_obstruction(
                     failures.get(tag).ok_or(Error::InvalidArtifact)?,
@@ -678,7 +674,7 @@ impl Program {
             return self.obstruct(&arm.name, Value::Map(Vec::new()), run.meter);
         };
         run.locals.insert(built.binder.as_str(), input.clone());
-        let payload = arm_payload(&built.record, &run.locals, &self.helpers, run.meter);
+        let payload = reason_payload(&built.record, &run.locals, &self.helpers, run.meter);
         run.locals.remove(built.binder.as_str());
         self.obstruct(&arm.name, payload?, run.meter)
     }
@@ -986,7 +982,12 @@ impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
         }
         let bytes = match self.reads.atom(node, expected, max_bytes, meter) {
             Ok(Ok(bytes)) => bytes.to_vec(),
-            Ok(Err(_)) => return GraphPeek::Failed,
+            Ok(Err(cause)) => {
+                return match read_obstruction_tag(cause) {
+                    Some(tag) => GraphPeek::Failed(tag),
+                    None => GraphPeek::Unknown,
+                }
+            }
             Err(_) => return GraphPeek::Unknown,
         };
         if matches!(self.reads.reads.readings.get(&SlotId::Node(node)), Some(SlotReading::Node(Some(record))) if self.schema.allows_atom(record.ty, expected))
@@ -1027,39 +1028,19 @@ impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
         };
         match outcome {
             Ok(Ok(value)) => GraphPeek::Delivered(value),
-            Ok(Err(_)) => GraphPeek::Failed,
+            Ok(Err(cause)) => GraphPeek::Failed(cause.runtime_tag()),
             Err(_) => GraphPeek::Unknown,
         }
     }
-}
-
-/// An effect arm's payload: evaluated and metered, and under
-/// `ambyte-tariff/3` its fields are charged while the record envelope is no
-/// event (the tariff/3 decision, "Effect arm payloads"; flyingrobots/echo#1312).
-fn arm_payload(
-    payload: &Expr,
-    locals: &BTreeMap<&str, Value>,
-    helpers: &BTreeMap<String, Helper>,
-    meter: &mut Meter,
-) -> Result<Value, Error> {
-    let before = *meter;
-    let value = expression(payload, locals, helpers, meter, 0)?;
-    // The fields' events alone, priced on a copy whose steps and
-    // allocations are discarded.
-    let mut fields_only = before;
-    if let Expr::Record(fields) = payload {
-        for (_, field) in fields {
-            expression(field, locals, helpers, &mut fields_only, 1)?;
-        }
-    }
-    meter.adopt_tariff(&fields_only);
-    Ok(value)
 }
 
 /// A terminal reason's payload, evaluated and its fields charged under
 /// `ambyte-tariff/3`; the reason envelope is no event: the Ambyte oracle at `a448baf2`
 /// (#1307) prices the payload's events on the failing path, so the runtime
 /// reports that charge exactly (#1311; supersedes R3-F7 of #1268).
+/// An effect arm's payload is charged the same way: its fields, not the
+/// record envelope (the tariff/3 decision, "Effect arm payloads";
+/// flyingrobots/echo#1312).
 fn reason_payload(
     payload: &Expr,
     locals: &BTreeMap<&str, Value>,
@@ -1078,6 +1059,18 @@ fn reason_payload(
         meter.adopt_tariff(&fields_only);
     }
     Ok(value)
+}
+
+/// The runtime tag of an atom read's obstruction, which selects its failure
+/// arm; `None` for a guard, which no arm handles.
+const fn read_obstruction_tag(cause: ReadObstruction) -> Option<&'static str> {
+    match cause {
+        ReadObstruction::Missing => Some("echo.atom-missing/v1"),
+        ReadObstruction::AtomRequired => Some("echo.atom-required/v1"),
+        ReadObstruction::TypeMismatch => Some("echo.atom-type-mismatch/v1"),
+        ReadObstruction::AtomTooLarge => Some("echo.atom-byte-bound-exceeded/v1"),
+        ReadObstruction::Guard => None,
+    }
 }
 
 fn address_value(value: &Value) -> Result<(NodeKey, TypeId), Error> {

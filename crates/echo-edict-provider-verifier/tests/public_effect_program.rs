@@ -1062,3 +1062,70 @@ fn echo_dpo_1_refuses_the_echo_dpo_2_catalog() {
         verifier_refusal(verification).contains("catalog is not the one the target profile pins")
     );
 }
+
+/// The lowerer's publication of the public program's compiled bundle under
+/// the public configuration with `maxAllocatedBytes` set to `allocation`.
+fn published_at(
+    allocation: u64,
+) -> Result<Vec<u8>, echo_edict_provider_lowerer::effect_publication::EffectPublicationError> {
+    use echo_edict_provider_lowerer::effect_publication::{
+        encode_effect_publication, EffectPublicationInput,
+    };
+    let lowered = decode(&lowered_package()).expect("package");
+    let program = decode(bytes(field(&lowered, "program"))).expect("program");
+    let source = encode(&Value::Bytes(SOURCE.as_bytes().to_vec())).expect("source");
+    let configuration = configuration_with(|configuration| {
+        *field_mut(configuration, "maxAllocatedBytes") = Value::Integer(i128::from(allocation));
+    });
+    encode_effect_publication(EffectPublicationInput {
+        compiler_program: bytes(field(&program, "compiled_program")),
+        application_schema_coordinate: "consumer.effect.exports/v1",
+        source_artifact: &source,
+        source_domain: "edict.source/v1",
+        configuration: &configuration,
+    })
+}
+
+/// `package` with its program's `max_allocated_bytes` re-encoded as
+/// `allocation`, every other byte as the lowerer published it.
+fn with_program_allocation(package: &[u8], allocation: u64) -> Vec<u8> {
+    let mut package = decode(package).expect("package");
+    edit_bytes(&mut package, "program", |program| {
+        *field_mut(program, "max_allocated_bytes") = Value::Integer(i128::from(allocation));
+    });
+    encode(&package).expect("package")
+}
+
+/// flyingrobots/echo#1319: the verifier refuses a package whose program
+/// `max_allocated_bytes` is below the program's static allocation bound, as
+/// the lowerer refuses its configuration (flyingrobots/echo#1313), with the
+/// same message naming both values; at the bound the package verifies.
+#[test]
+fn the_verifier_refuses_a_package_allocation_below_the_static_bound() {
+    use echo_edict_provider_lowerer::effect_publication::EffectPublicationError;
+    use verifier::effect_package::{verify_effect_package, EffectPackageRefusal};
+    let Err(EffectPublicationError::AllocationBelowBound { bound, .. }) = published_at(0) else {
+        panic!("the lowerer refuses a zero allocation below the static bound");
+    };
+    assert!(bound > 0);
+    let at_bound = published_at(bound).expect("the lowerer publishes at the bound");
+    assert_eq!(verify_effect_package(&at_bound), Ok(()));
+    let below = with_program_allocation(&at_bound, bound - 1);
+    let refusal = verify_effect_package(&below).expect_err("one byte below the bound");
+    assert_eq!(
+        refusal,
+        EffectPackageRefusal::AllocationBelowBound {
+            configured: bound - 1,
+            bound,
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        EffectPublicationError::AllocationBelowBound {
+            configured: bound - 1,
+            bound,
+        }
+        .to_string()
+    );
+    assert_eq!(verdict(below), ("rejected".to_owned(), REFUSED.to_owned()));
+}

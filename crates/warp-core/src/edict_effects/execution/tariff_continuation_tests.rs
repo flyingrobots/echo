@@ -435,28 +435,52 @@ fn a_false_guard_in_a_branch_stops_only_that_branch() {
 }
 
 /// echo#1311, on the Ambyte oracle at `a448baf2` (#1307): a failing
-/// `require` or `attempt` charges its reason payload. The oracle cross-check
-/// `a_failing_require_charges_its_reason_payload_at_the_compiler_bound`
-/// (`crates/ambyte-oracle/src/tests/tariff3.rs`) prices a `3u64` payload
-/// constant at 13 of its 67. Both executors share one payload function per
-/// path: the copying one here and the shared-read one in `shared.rs`.
-#[test]
-fn a_terminal_reasons_payload_is_charged_on_the_copying_path() {
+/// `require` or `attempt` charges its reason payload's fields, and the reason
+/// envelope is no event (`docs/design/ambyte-tariff-3-decision.md`; the static
+/// bound's `payload` in `effect_bound.rs` sums the fields only). The oracle
+/// cross-check `a_failing_require_charges_its_reason_payload_at_the_compiler_bound`
+/// prices a `3u64` field at 13 of its 67. The decoder hands the payload over
+/// as one `Expr::Record` (`reason` in `execution.rs`), so the tests do too.
+fn payload_record(fields: Vec<(&str, Expr)>) -> Expr {
+    Expr::Record(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+fn copying_payload_charge(payload: &Expr) -> Option<u64> {
     let mut meter = meter();
-    let payload = super::reason_payload(&u64c(3), &BTreeMap::new(), &BTreeMap::new(), &mut meter);
-    assert!(payload.is_ok());
-    assert_eq!(meter.tariff_charge(), Some(13));
+    let value = super::reason_payload(payload, &BTreeMap::new(), &BTreeMap::new(), &mut meter);
+    assert!(value.is_ok());
+    meter.tariff_charge()
+}
+
+fn shared_payload_charge(payload: &Expr) -> Option<u64> {
+    let helpers = BTreeMap::new();
+    let mut meter = meter();
+    let mut locals = BTreeMap::new();
+    let value = super::shared::reason_payload(&helpers, &mut meter, &mut locals, payload);
+    assert!(value.is_ok());
+    meter.tariff_charge()
 }
 
 #[test]
-fn a_terminal_reasons_payload_is_charged_on_the_shared_read_path() {
-    let helpers = BTreeMap::new();
-    let payload_expr = u64c(3);
-    let mut meter = meter();
-    let mut locals = BTreeMap::new();
-    let payload = super::shared::reason_payload(&helpers, &mut meter, &mut locals, &payload_expr);
-    assert!(payload.is_ok());
-    assert_eq!(meter.tariff_charge(), Some(13));
+fn a_terminal_reasons_payload_fields_are_charged_on_both_paths() {
+    let payload = payload_record(vec![("k", u64c(3))]);
+    assert_eq!(copying_payload_charge(&payload), Some(13));
+    assert_eq!(shared_payload_charge(&payload), Some(13));
+}
+
+#[test]
+fn an_empty_reason_payload_costs_nothing_on_both_paths() {
+    let payload = payload_record(Vec::new());
+    assert_eq!(copying_payload_charge(&payload), Some(0));
+    assert_eq!(shared_payload_charge(&payload), Some(0));
+}
+
+#[test]
+fn a_two_field_reason_payload_charges_each_field_on_both_paths() {
+    let payload = payload_record(vec![("a", u64c(3)), ("b", constant_bool())]);
+    // 5 + 8 for the integer, 5 + 1 for the Bool, nothing for the envelope.
+    assert_eq!(copying_payload_charge(&payload), Some(19));
+    assert_eq!(shared_payload_charge(&payload), Some(19));
 }
 
 /// The refusal the frame reports for a continuation that passed the

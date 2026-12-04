@@ -53,7 +53,7 @@ const PINNED_CARGO_COMMIT: &str = "840b83a10fb0e039a83f4d70ad032892c287570a";
 
 /// Reviewed identity that the portable promotion command is permitted to install.
 pub(crate) const APPROVED_CHECKED_COMPONENT_SHA256: &str =
-    "516e98f5bc3b4a4edaa58bf5532cdce6dca59bad52ab24781d3d1d2c59150ca7";
+    "e9beb8087d71d93c31e0359f80de9e45e74aaf84dcc53e28a6952ed026991dea";
 pub(crate) const CHECKED_COMPONENT_REPOSITORY_PATH: &str =
     "schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm";
 

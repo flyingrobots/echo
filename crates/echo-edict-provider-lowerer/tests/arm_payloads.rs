@@ -115,7 +115,9 @@ fn lowered_bytes() -> Vec<u8> {
 /// The retained copy is exactly what the lowerer emits now.
 #[test]
 fn the_retained_arm_payload_package_is_the_lowered_one() {
-    let retained = std::fs::read_to_string(retained_package_path()).expect("retained package");
+    let retained = include_str!(
+        "../../warp-core/tests/fixtures/edict-effect-v2-admission/link-arm-payload-executable-operation-package.hex"
+    );
     assert_eq!(
         retained.trim(),
         hex::encode(lowered_bytes()),

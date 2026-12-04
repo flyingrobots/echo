@@ -179,11 +179,12 @@ fn effect_kind(intrinsic: &str) -> Option<&'static str> {
 /// Names the check that refused and the artifact path it was reading.
 /// Returns the program's typing certificate (`echo.typing-certificate/v1`,
 /// ruling C020) as canonical CBOR, recorded by the shared judgment
-/// Echo checks it with.
+/// Echo checks it with, and the program's verified static allocation bound
+/// in bytes (flyingrobots/echo#1313).
 pub(crate) fn judge(
     compiled_program: &[u8],
     graph: Option<GraphReads<'_>>,
-) -> Result<Vec<u8>, ProgramRefusal> {
+) -> Result<(Vec<u8>, u64), ProgramRefusal> {
     let mut trail = Trail::new();
     judge_on(compiled_program, graph, &mut trail).map_err(|()| trail.refusal())
 }
@@ -192,7 +193,7 @@ fn judge_on(
     compiled_program: &[u8],
     graph: Option<GraphReads<'_>>,
     trail: &mut Trail,
-) -> Check<Vec<u8>> {
+) -> Check<(Vec<u8>, u64)> {
     trail.at(R::BundleEnvelope, &[]);
     let bundle = decode(compiled_program).map_err(|_| ())?;
     exact(
@@ -255,7 +256,7 @@ fn judge_on(
         return Err(());
     }
     trail.at(R::TypeTable, &["core", "types"]);
-    judge_effect_intent(
+    let allocated = judge_effect_intent(
         &module,
         &exports,
         (intent_name, intent),
@@ -287,7 +288,7 @@ fn judge_on(
             return Err(());
         }
     }
-    Ok(certificate)
+    Ok((certificate, allocated))
 }
 
 /// `U` of a judged effect program, from Echo's shared calculation
@@ -298,7 +299,7 @@ pub(crate) fn units(
     graph: Option<GraphReads<'_>>,
 ) -> Result<u64, ProgramRefusal> {
     let mut trail = Trail::new();
-    let certificate =
+    let (certificate, _) =
         judge_on(compiled_program, graph, &mut trail).map_err(|()| trail.refusal())?;
     trail.at(R::EffectBound, &["bundle"]);
     let priced = (|| {

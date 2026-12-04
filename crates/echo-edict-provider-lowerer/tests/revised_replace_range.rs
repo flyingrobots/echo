@@ -15,7 +15,10 @@ mod replace_range_request;
 
 use echo_edict_canonical::{decode_canonical_cbor_v1 as decode, CanonicalValueV1 as V};
 use echo_edict_provider_lowerer::{effect_publication::effect_bound_units, lower};
-use replace_range_request::{effect_bound_replace_range, revised_replace_range};
+use replace_range_request::{
+    effect_bound_replace_range, effect_bound_replace_range_as_sent, revised_replace_range,
+    with_configured_allocation, ALLOCATION_CEILING,
+};
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -286,4 +289,40 @@ fn echo_prices_the_effect_bound_replace_range_as_the_compiler_does() {
         effect_bound_units(&compiled, graph_reads),
         Ok(50_516_401_070)
     );
+}
+
+/// flyingrobots/echo#1313: a target configuration whose `maxAllocatedBytes`
+/// is below the program's static allocation bound is refused at lowering,
+/// naming both values. The effect-bound ReplaceRange request was sent with
+/// 16 MiB (the echo#1275 case) and its verified bound is 139,937,630 bytes;
+/// one byte below the bound refuses, and the bound and the 256 MiB ceiling
+/// lower.
+#[test]
+fn a_configured_allocation_below_the_static_bound_is_refused() {
+    const BOUND: u64 = 139_937_630;
+    let message = |request| {
+        let refusal = lower(request).expect_err("below the static allocation bound");
+        refusal
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(message(effect_bound_replace_range_as_sent()).contains(&format!(
+        "configured maxAllocatedBytes 16777216 is below the program's static allocation bound {BOUND}"
+    )));
+    assert!(message(with_configured_allocation(
+        effect_bound_replace_range_as_sent(),
+        BOUND - 1
+    ))
+    .contains(&format!("maxAllocatedBytes {} is below", BOUND - 1)));
+    for allocation in [BOUND, ALLOCATION_CEILING] {
+        let success = lower(with_configured_allocation(
+            effect_bound_replace_range_as_sent(),
+            allocation,
+        ))
+        .unwrap_or_else(|refusal| panic!("{allocation} lowers: {refusal:?}"));
+        assert_eq!(success.outputs.len(), 1);
+    }
 }

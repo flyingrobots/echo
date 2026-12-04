@@ -724,7 +724,10 @@ no scheduler, WAL, commit or native rule authoring, and its evaluation
 authority is private to each host value, so derivation refuses work evaluated
 by another host. `tests/public-effect-host-consumer/` is the downstream
 witness: a package outside the workspace that depends on warp-core with
-`trusted_runtime` only and runs Echo's retained public `link` package. It sits
+`trusted_runtime` only and runs Echo's retained public `link` package. Through
+`TrustedRuntimeHost` it also commits the compiler-built `link` package
+(`edict-effect-link-keys`) in a real `tick_once`, reads its `Applied` receipt
+entry, and recovers it from a filesystem WAL in a fresh host (echo#1315). It sits
 outside the workspace because warp-core's own test targets inherit
 `native_rule_bootstrap` from the `echo-dry-tests` dev-dependency. Echo's
 `public_*` effect witnesses run through the same host in the
@@ -1203,6 +1206,16 @@ are at most 65,536 bytes, allocation at most 256 MiB, and the encoded law/schema
 payloads must be nonempty and at most 16 MiB. Zero resource declarations are
 explicit values; steps must be positive. Unknown or missing fields refuse.
 Edict lawpack authoring can carry those byte payloads through `$edictBytes`.
+
+The provider lowerer also refuses a configuration whose `maxAllocatedBytes`
+is below the program's static allocation bound, the worst-case cumulative
+allocation its own effect-program judgment verified
+(flyingrobots/echo#1313). The refusal names both values, for example
+`configured maxAllocatedBytes 16777216 is below the program's static
+allocation bound 139937630`. Such a package could otherwise be admitted and
+fail only at run time with a budget refusal. The runtime and the independent
+verifier do not repeat this comparison; they still enforce the 256 MiB
+ceiling and meter the actual charge.
 
 The configuration is the only source of an effect package's requested
 authority. The package's `authority_profile_identity` is the same label digest

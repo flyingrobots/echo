@@ -27,6 +27,27 @@
   provider to Echo `fad3e7cf`, and its control to `link-arm-payload-source`.
   The bounded-read route still refuses an arm with a payload.
 
+- The provider lowerer refuses an authored-effect configuration whose
+  `maxAllocatedBytes` is below the program's verified static allocation
+  bound, with `EffectPublicationError::AllocationBelowBound` naming both
+  values (flyingrobots/echo#1313). The effect-bound ReplaceRange request,
+  sent with 16 MiB against a 139,937,630-byte bound, is now refused; the
+  ReplaceRange test requests are lowered at the 256 MiB ceiling, and
+  warp-core's retained revised ReplaceRange package is regenerated. A
+  zero allocation declaration is no longer accepted for a program that
+  allocates.
+  Lowerer component promoted from det-gates run 47304262578, built at
+  `a12ef5cc` (G4 candidates byte-equal): lowerer `e9beb808…` (1,346,175
+  bytes); the verifier is unchanged (`ac5ff0e1…`); package digest
+  `768eec5a…`, manifest `24779a1c…`.
+
+- The downstream consumer `tests/public-effect-host-consumer/`, built with
+  `trusted_runtime` only, commits the compiler-built `link` package
+  (`edict-effect-link-keys`) through one real `tick_once` and reads its
+  `Applied` receipt entry, and a fresh host recovers it from a filesystem
+  WAL without applying it twice (flyingrobots/echo#1315). No public surface
+  was missing. The missing-profile refusal stays on the older package.
+
 - The compiler-built `link` package with its profile
   (`crates/warp-core/tests/fixtures/edict-effect-link-keys`,
   flyingrobots/echo#1260). Ambyte `bdf320bb` wrote `effectBound` and
@@ -76,6 +97,15 @@
   refused.
 
 ### Changed
+
+- Echo's runtime charges a failing `require` or `attempt` reason payload
+  under `ambyte-tariff/3` on both executors (flyingrobots/echo#1311), by the
+  payload rule of Ambyte `a448baf2`'s tariff decision and Echo's static bound:
+  each payload field is charged (a `3u64` field adds 13, the payload share of
+  that rule's 67-unit cross-check) and the reason
+  envelope is no event, so an empty payload still costs 0, as the static
+  bound prices it. Before, the runtime evaluated the payload but dropped its
+  charge.
 
 - `echo-edict-pure`'s `effect_bound` prices a failing guard's payload as the
   Ambyte compiler does since `a448baf2` (flyingrobots/amblicit#447,

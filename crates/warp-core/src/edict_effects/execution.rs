@@ -678,7 +678,7 @@ impl Program {
             return self.obstruct(&arm.name, Value::Map(Vec::new()), run.meter);
         };
         run.locals.insert(built.binder.as_str(), input.clone());
-        let payload = arm_payload(&built.record, &run.locals, &self.helpers, run.meter);
+        let payload = reason_payload(&built.record, &run.locals, &self.helpers, run.meter);
         run.locals.remove(built.binder.as_str());
         self.obstruct(&arm.name, payload?, run.meter)
     }
@@ -1033,10 +1033,14 @@ impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
     }
 }
 
-/// An effect arm's payload: evaluated and metered, and under
-/// `ambyte-tariff/3` its fields are charged while the record envelope is no
-/// event (the tariff/3 decision, "Effect arm payloads"; flyingrobots/echo#1312).
-fn arm_payload(
+/// A terminal reason's payload, evaluated and its fields charged under
+/// `ambyte-tariff/3`; the reason envelope is no event: the Ambyte oracle at `a448baf2`
+/// (#1307) prices the payload's events on the failing path, so the runtime
+/// reports that charge exactly (#1311; supersedes R3-F7 of #1268).
+/// An effect arm's payload is charged the same way: its fields, not the
+/// record envelope (the tariff/3 decision, "Effect arm payloads";
+/// flyingrobots/echo#1312).
+fn reason_payload(
     payload: &Expr,
     locals: &BTreeMap<&str, Value>,
     helpers: &BTreeMap<String, Helper>,
@@ -1044,30 +1048,15 @@ fn arm_payload(
 ) -> Result<Value, Error> {
     let before = *meter;
     let value = expression(payload, locals, helpers, meter, 0)?;
-    // The fields' events alone, priced on a copy whose steps and
-    // allocations are discarded.
-    let mut fields_only = before;
+    // The envelope is no event: the charge is the fields' alone, priced on
+    // a copy whose steps and allocations are discarded.
     if let Expr::Record(fields) = payload {
+        let mut fields_only = before;
         for (_, field) in fields {
             expression(field, locals, helpers, &mut fields_only, 1)?;
         }
+        meter.adopt_tariff(&fields_only);
     }
-    meter.adopt_tariff(&fields_only);
-    Ok(value)
-}
-
-/// A terminal reason's payload. It is evaluated and metered, but it is no
-/// `ambyte-tariff/3` event: the oracle charges a failed guard or call and
-/// no event for the reason it ends with (R3-F7 of #1268).
-fn reason_payload(
-    payload: &Expr,
-    locals: &BTreeMap<&str, Value>,
-    helpers: &BTreeMap<String, Helper>,
-    meter: &mut Meter,
-) -> Result<Value, Error> {
-    let tariff = *meter;
-    let value = expression(payload, locals, helpers, meter, 0)?;
-    meter.adopt_tariff(&tariff);
     Ok(value)
 }
 

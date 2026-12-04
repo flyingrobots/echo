@@ -121,17 +121,14 @@ impl<'p> Run<'p, '_, '_, '_> {
         .expression(expr, &mut self.locals, 0)
     }
 
-    /// A terminal reason's payload: metered, but no tariff/3 event, as in
-    /// the copying schedule (`reason_payload`, R3-F7 of #1268).
+    /// A terminal reason's payload, charged as in the copying schedule
+    /// (`reason_payload`).
     fn reason_payload(
         &mut self,
         program: &'p Program,
         payload: &'p Expr,
     ) -> Result<Shared<'p>, Error> {
-        let tariff = *self.meter;
-        let value = self.value(program, payload)?;
-        self.meter.adopt_tariff(&tariff);
-        Ok(value)
+        reason_payload(&program.helpers, self.meter, &mut self.locals, payload)
     }
 
     fn holds(&mut self, program: &'p Program, condition: &'p Predicate) -> Result<bool, Error> {
@@ -630,17 +627,17 @@ fn arm_obstruction<'p>(
         return program.obstruct(&arm.name, Value::Map(Vec::new()), run.meter);
     };
     run.locals.insert(built.binder.as_str(), input);
-    let payload = arm_payload(&program.helpers, run.meter, &mut run.locals, &built.record);
+    let payload = reason_payload(&program.helpers, run.meter, &mut run.locals, &built.record);
     run.locals.remove(built.binder.as_str());
     let payload = payload?;
     payload.charge_canonical(run.meter, 0)?;
     program.obstruct_charged(&arm.name, &payload.to_value())
 }
 
-/// An effect arm's payload on the shared-read path, charged under
-/// `ambyte-tariff/3` as on the copying path (`arm_payload`): its fields, not
-/// the record envelope.
-fn arm_payload<'p>(
+/// A terminal reason's payload on the shared-read path, charged under
+/// `ambyte-tariff/3` as on the copying path (#1311); an effect arm's
+/// payload is charged the same way (flyingrobots/echo#1312).
+pub(super) fn reason_payload<'p>(
     helpers: &'p BTreeMap<String, Helper>,
     meter: &mut Meter,
     locals: &mut Locals<'p>,
@@ -652,8 +649,9 @@ fn arm_payload<'p>(
         meter: &mut *meter,
     }
     .expression(payload, locals, 0)?;
-    let mut fields_only = before;
+    // The envelope is no event, as on the copying path.
     if let Expr::Record(fields) = payload {
+        let mut fields_only = before;
         let mut evaluator = Evaluator {
             helpers,
             meter: &mut fields_only,
@@ -661,7 +659,7 @@ fn arm_payload<'p>(
         for (_, field) in fields {
             evaluator.expression(field, locals, 1)?;
         }
+        meter.adopt_tariff(&fields_only);
     }
-    meter.adopt_tariff(&fields_only);
     Ok(value)
 }

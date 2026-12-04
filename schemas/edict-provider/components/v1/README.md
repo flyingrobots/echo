@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 1,342,054 bytes with SHA-256
-`516e98f5bc3b4a4edaa58bf5532cdce6dca59bad52ab24781d3d1d2c59150ca7`.
+The checked component is 1,346,175 bytes with SHA-256
+`e9beb8087d71d93c31e0359f80de9e45e74aaf84dcc53e28a6952ed026991dea`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -65,13 +65,13 @@ it charges `len`, `at` and `slice` their byte operand one cell and a
 comparison its shorter operand. The lowerer also links `echo-edict-pure`
 (flyingrobots/echo#1245), and both carry the C022 effect profile (flyingrobots/echo#1258); the lowerer emits and the verifier checks the C020 typing certificate (flyingrobots/echo#1240, #1242), and the effect carriage is read from the
 Target IR intent under the `effect-bound-v1` provider schema with the 256 MiB and 2^29-step
-effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243), and the lowerer refuses an `effectBound` that disagrees with the `ambyte-tariff/3` bound computed in `echo-edict-pure` (flyingrobots/echo#1298, #1299, #1296), and the check reports the spend of reading declared type names (flyingrobots/echo#1239), and `certified_bound` delegates to `checked_bound`, which installation calls (flyingrobots/echo#1262), and the bound prices guard failure payloads and certificate recording types each declared name once (flyingrobots/echo#1307, #1305). Both were built from source commit
-`caa5a4b34f373ef371a423b48246270f229e8453` (#1309 with main merged) by the two
+effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243), and the lowerer refuses an `effectBound` that disagrees with the `ambyte-tariff/3` bound computed in `echo-edict-pure` (flyingrobots/echo#1298, #1299, #1296), and the check reports the spend of reading declared type names (flyingrobots/echo#1239), and `certified_bound` delegates to `checked_bound`, which installation calls (flyingrobots/echo#1262), and the bound prices guard failure payloads and certificate recording types each declared name once (flyingrobots/echo#1307, #1305), and the lowerer refuses a configuration whose `maxAllocatedBytes` is below the judged static allocation bound (flyingrobots/echo#1313). Both were built from source commit
+`a12ef5ccbe821a10fad024a5f4c3ec2361f3186b` (#1317 with main merged) by the two
 G4 candidate jobs of
-[det-gates run 47298267533](https://github.com/flyingrobots/echo/actions/runs/47298267533);
+[det-gates run 47304262578](https://github.com/flyingrobots/echo/actions/runs/47304262578);
 both candidates were byte-identical for each component: lowerer
-`516e98f5bc3b4a4edaa58bf5532cdce6dca59bad52ab24781d3d1d2c59150ca7`
-(1,342,054 bytes), verifier
+`e9beb8087d71d93c31e0359f80de9e45e74aaf84dcc53e28a6952ed026991dea`
+(1,346,175 bytes), verifier
 `ac5ff0e1fc6ffb3f001d0f2405fb7d40b0764f8839e587dc8f79322abbd4b959`
 (1,268,469 bytes).
 

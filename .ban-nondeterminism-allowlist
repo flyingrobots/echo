@@ -54,6 +54,7 @@ hand-hashed-table crates/warp-core/src/snapshot.rs state-root membership acceler
 std-fs crates/warp-core/tests/edict_effect_admission_tests/installation.rs owned filesystem WAL fixture directory creation and cleanup only; paths never enter program, policy, installation or receipt identities.
 std-fs crates/warp-core/tests/edict_effect_package_tests/provider_corpus.rs explicit ignored provider effect-corpus fixture regeneration only.
 std-fs crates/echo-edict-provider-lowerer/tests/linear_certificate_check.rs test-only read of the retained effect-program fixtures it measures.
+std-fs crates/echo-edict-provider-lowerer/tests/arm_payloads.rs explicit ignored regeneration of the retained arm-payload package only.
 std-fs crates/echo-edict-provider-lowerer/tests/revised_replace_range.rs test-only read of the retained ReplaceRange package and its explicit ignored regeneration.
 std-fs crates/warp-core/tests/recertify_retained_packages.rs explicit ignored regeneration that recertifies retained package fixtures.
 std-env crates/warp-core/src/trusted_runtime_host/effect_tick_tests/wal_recovery.rs effect WAL recovery fixture temp directory selection only.

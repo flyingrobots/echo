@@ -35,6 +35,15 @@ pub enum EffectPublicationError {
     /// The configured graph schema or footprint law is one runtime admission
     /// refuses (echo#1023).
     Contract(crate::effect_contract::ContractRefusal),
+    /// The configuration's `maxAllocatedBytes` is below the program's
+    /// verified static allocation bound, so a worst-case evaluation could
+    /// only end in a runtime budget refusal (flyingrobots/echo#1313).
+    AllocationBelowBound {
+        /// The configuration's `maxAllocatedBytes`.
+        configured: u64,
+        /// The program's verified static allocation bound in bytes.
+        bound: u64,
+    },
 }
 
 impl std::fmt::Display for EffectPublicationError {
@@ -47,6 +56,12 @@ impl std::fmt::Display for EffectPublicationError {
                 "the compiled effect program is outside the checked profile"
             }
             Self::Contract(refusal) => refusal.code(),
+            Self::AllocationBelowBound { configured, bound } => {
+                return write!(
+                    f,
+                    "configured maxAllocatedBytes {configured} is below the program's static allocation bound {bound}"
+                );
+            }
         })
     }
 }
@@ -95,7 +110,7 @@ pub fn effect_bound_units(
 /// [`EffectPublicationError::UnsupportedProgram`] for any program outside
 /// that judgment.
 pub fn typing_certificate(compiled_program: &[u8]) -> Result<Vec<u8>, EffectPublicationError> {
-    judge_with_graph_reads(compiled_program, None)
+    judge_with_graph_reads(compiled_program, None).map(|(certificate, _)| certificate)
 }
 
 /// [`typing_certificate`] for a program that declares graph reads with
@@ -109,16 +124,17 @@ pub fn typing_certificate_with_graph_reads(
     compiled_program: &[u8],
     graph_reads: Option<&V>,
 ) -> Result<Vec<u8>, EffectPublicationError> {
-    judge_with_graph_reads(compiled_program, graph_reads)
+    judge_with_graph_reads(compiled_program, graph_reads).map(|(certificate, _)| certificate)
 }
 
 /// The same judgment for a program whose configuration declares graph reads
 /// with `graph_reads`, the bounded-read `graphReads` record.
-/// Returns the program's typing certificate bytes.
+/// Returns the program's typing certificate bytes and its verified static
+/// allocation bound in bytes.
 fn judge_with_graph_reads(
     compiled_program: &[u8],
     graph_reads: Option<&V>,
-) -> Result<Vec<u8>, EffectPublicationError> {
+) -> Result<(Vec<u8>, u64), EffectPublicationError> {
     use crate::executable_operation::effect_program::{graph_reads as declaration, judge};
     let graph = graph_reads
         .map(declaration)
@@ -320,7 +336,16 @@ pub fn encode_effect_publication(
     let reads = number(field(budget, "readBytes", C)?)?;
     let writes = number(field(budget, "writeBytes", C)?)?;
     // The program is judged only once its envelope and configuration are.
-    let typing_certificate = judge_with_graph_reads(input.compiler_program, graph_reads)?;
+    let (typing_certificate, allocation_bound) =
+        judge_with_graph_reads(input.compiler_program, graph_reads)?;
+    // flyingrobots/echo#1313: a configuration that cannot hold the program's
+    // worst-case allocation is refused here rather than at run time.
+    if max_allocated < allocation_bound {
+        return Err(EffectPublicationError::AllocationBelowBound {
+            configured: max_allocated,
+            bound: allocation_bound,
+        });
+    }
     let mut footprint = blake3::Hasher::new();
     footprint.update(b"echo:operation-footprint-law:v1\0");
     footprint.update(law);

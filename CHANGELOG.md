@@ -16,6 +16,10 @@
   installation, or faulted at evaluation with `HostAllocationFailed`. The
   other 65,536 limits are kept with a stated reason, and each reachable one
   has a boundary test (`docs/architecture/one-admission-path-decisions.md`).
+- Provider components promoted from det-gates run 47264568639, built at
+  `165c816f` (#1294 with main merged; G4 candidates byte-equal): lowerer
+  `ce094b9b…` (1,203,882 bytes), verifier `a8280c7e…` (1,257,371 bytes);
+  package digest `028dd4be…`, manifest `f1ff8759…`.
 - Echo admits Amblicit's `effect-bound-v1` provider contract pack (Amblicit
   `11dcb097`, flyingrobots/amblicit#440; flyingrobots/echo#1277): CDDL
   `9609bac2…`, manifest `88af3d9d…`, a 116,932-byte manifest ceiling.

@@ -24,7 +24,7 @@ The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
 The checked component is 1,203,882 bytes with SHA-256
-`c9f65730f50daa83bab64d144f78b8f58b65ab4e10ba4ed439e304462455cf7d`.
+`ce094b9b37a22f6c99f5a8b865c8528e24d84fc250e8b3fa06a11681f3f7a559`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -37,7 +37,7 @@ capability imports.
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
 `wit-component` version recorded above. Its checked component is 1,257,371 bytes
 with SHA-256
-`4ca7cec7ec21054d89f15ca669c1b7c0af7128fba1f9ef1836fbcfd3d8c1d345`.
+`a8280c7e26d03898f4c2c5fcdb65db2e797fc79222f2756f7b207acef73201d8`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -65,14 +65,14 @@ it charges `len`, `at` and `slice` their byte operand one cell and a
 comparison its shorter operand. The lowerer also links `echo-edict-pure`
 (flyingrobots/echo#1245), and both carry the C022 effect profile (flyingrobots/echo#1258); the lowerer emits and the verifier checks the C020 typing certificate (flyingrobots/echo#1240, #1242), and the effect carriage is read from the
 Target IR intent under the `effect-bound-v1` provider schema with the 256 MiB and 2^29-step
-effect ceilings (flyingrobots/echo#1275, #1277). Both were built from source commit
-`52566849e814195544a6ac2af91f5ef25e383a20` (#1278 with main merged) by the two
+effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243). Both were built from source commit
+`165c816f2e599ddcc3a17fa9265cc3704e5d28d6` (#1294 with main merged) by the two
 G4 candidate jobs of
-[det-gates run 47258164962](https://github.com/flyingrobots/echo/actions/runs/47258164962);
+[det-gates run 47264568639](https://github.com/flyingrobots/echo/actions/runs/47264568639);
 both candidates were byte-identical for each component: lowerer
-`c9f65730f50daa83bab64d144f78b8f58b65ab4e10ba4ed439e304462455cf7d`
+`ce094b9b37a22f6c99f5a8b865c8528e24d84fc250e8b3fa06a11681f3f7a559`
 (1,203,882 bytes), verifier
-`4ca7cec7ec21054d89f15ca669c1b7c0af7128fba1f9ef1836fbcfd3d8c1d345`
+`a8280c7e26d03898f4c2c5fcdb65db2e797fc79222f2756f7b207acef73201d8`
 (1,257,371 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs

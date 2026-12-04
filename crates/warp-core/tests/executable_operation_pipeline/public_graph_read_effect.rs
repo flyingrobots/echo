@@ -986,6 +986,12 @@ fn an_arm_payload_is_charged_its_fields() {
         .tariff
     );
     let (steps, bytes_) = ARM_PAYLOAD_MINIMUM;
+    // The one-edge and empty-edge reads succeed within the budget (#1320
+    // review); the other three end in their obstructions, asserted above.
+    for shape in [Shape::root(vec![TARGET]), Shape::root(vec![])] {
+        let run = arm_payload_run(&shape, SOURCE);
+        assert!(run.output.is_ok(), "{:?}", run.output);
+    }
     for (shape, source) in [
         (Shape::root(vec![TARGET]), SOURCE),
         (Shape::root(vec![]), SOURCE),

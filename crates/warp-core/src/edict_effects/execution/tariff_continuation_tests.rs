@@ -602,3 +602,27 @@ fn a_failed_independent_graph_read_charges_its_arm_payload_fields() {
         12 + 5 + fields_charge
     );
 }
+
+/// The shared schedule's admission visits a read's arm payloads itself
+/// (#1320 review): a text constant, which its evaluator cannot run, is
+/// refused there, and a bytes constant is admitted.
+#[test]
+fn shared_admission_visits_read_arm_payloads() {
+    let paid_read = |field: Expr| {
+        let Instruction::Read {
+            binding, max_bytes, ..
+        } = read("x", Expr::constant(Value::Bytes(vec![1; 32])))
+        else {
+            unreachable!()
+        };
+        [Instruction::Read {
+            binding,
+            failures: paid_arm("echo.atom-missing/v1", vec![("check", field)]),
+            max_bytes,
+        }]
+    };
+    let text = paid_read(Expr::constant(Value::Text("presence".into())));
+    let bytes = paid_read(Expr::constant(Value::Bytes(b"presence".to_vec())));
+    assert!(super::shared::admit_block(&text).is_err());
+    assert!(super::shared::admit_block(&bytes).is_ok());
+}

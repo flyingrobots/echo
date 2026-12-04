@@ -49,7 +49,7 @@ pub(super) fn admit(program: &Program) -> Result<(), Error> {
     admit_expression(&program.result)
 }
 
-fn admit_block(instructions: &[Instruction]) -> Result<(), Error> {
+pub(super) fn admit_block(instructions: &[Instruction]) -> Result<(), Error> {
     for instruction in instructions {
         match instruction {
             Instruction::For { iterable, body, .. } => {

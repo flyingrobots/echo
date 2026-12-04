@@ -13,6 +13,32 @@
   each link adds check work linear in its length. `instruction_relation::Checked`
   reports `declared_nodes`, the node budget spent reading declared type names,
   so re-expanding named types at installation fails the chain test.
+- `echo-edict-pure` prices the pure part of a program under `ambyte-tariff/3`
+  (`static_bound`, flyingrobots/echo#1298): a port of the compiler's
+  `effectBound` expression rules (Amblicit `effect_bound.rs` at `bdf320bb`)
+  over Echo's model. A helper body is priced once at its parameters' maxima,
+  a fold per round, a branch or `match` at its costliest arm, any other call
+  as one event over its operands and result. A value with no static maximum,
+  an unknown or recursive helper, and overflow are refused, never priced as
+  zero. Nothing calls it yet: the certificate-driven reads and loops
+  (flyingrobots/echo#1299) and the agreement check (flyingrobots/echo#1296)
+  follow.
+- The provider lowerer refuses a carried `effectBound` that Echo's shared
+  calculation disagrees with, or cannot price, as `effect-program.effect-bound`
+  (flyingrobots/echo#1296). `echo-edict-pure`'s `certified_bound` checks the
+  typing certificate, builds the effect intent from the Core intent and prices
+  it; `effect_bound_units` exposes the result. It agrees with the compiler on
+  the effect-bound ReplaceRange (`U = 50,516,401,070`) and `link`
+  (`U = 2,674`).
+- `echo-edict-pure` prices an effect intent (`effect_bound`,
+  flyingrobots/echo#1299): a minimal effect-intent shape (`EffectIntent`,
+  `EffectNode`, `EffectBlock`) priced as the compiler's `Meter::{block, node}`
+  prices it: a read at its maximum, a write at the value it stores, a loop at
+  its bound, `require` and attempts as guard events, a branch at its
+  costliest arm. It takes the certificate's `rounds` for the intent body
+  (`Recorder::certified_rounds`) and refuses a model whose loop and fold
+  bounds are not exactly those, in the judgment's order. An external action and input constraints are
+  refused.
 
 ### Changed
 
@@ -29,6 +55,10 @@
   `165c816f` (#1294 with main merged; G4 candidates byte-equal): lowerer
   `ce094b9b…` (1,203,882 bytes), verifier `a8280c7e…` (1,257,371 bytes);
   package digest `028dd4be…`, manifest `f1ff8759…`.
+- Provider components promoted from det-gates run 47272435006, built at
+  `c84702f1` (#1300 with #1301, #1302 and main merged; G4 candidates
+  byte-equal): lowerer `e5ce3559…` (1,332,552 bytes), verifier `deb8e1f9…`
+  (1,257,291 bytes); package digest `0b22bf4f…`, manifest `03f515e2…`.
 - The package admission policy can carry the scalar effect maximum `B`
   (`with_maximum_effect_units`, ruling C022 rule 2, flyingrobots/echo#1295).
   Installation refuses an effect package whose `effect_profile` bound is

@@ -112,9 +112,38 @@ fn with_carriage(carriage: &[(&str, Value)]) -> LoweringRequestV1 {
     source
 }
 
+/// `U` for the fixture, from Echo's shared calculation: the only bound the
+/// lowerer carries (flyingrobots/echo#1296).
+fn shared_units() -> i128 {
+    let package = lower(lowering_request())
+        .expect("the lowerer publishes the fixture")
+        .outputs
+        .remove(0)
+        .artifact
+        .bytes;
+    let package = decode(&package).expect("package");
+    let Value::Bytes(program) = field(&package, "program") else {
+        panic!("program bytes")
+    };
+    let program = decode(program).expect("program");
+    let Value::Bytes(compiled) = field(&program, "compiled_program") else {
+        panic!("compiled program bytes")
+    };
+    let Value::Map(fields) = &program else {
+        panic!("program map")
+    };
+    let graph_reads = fields
+        .iter()
+        .find(|(key, _)| key == &text("graph_reads"))
+        .map(|(_, value)| value);
+    echo_edict_provider_lowerer::effect_publication::effect_bound_units(compiled, graph_reads)
+        .expect("the fixture is priced")
+        .into()
+}
+
 fn carried() -> LoweringRequestV1 {
     with_carriage(&[
-        ("effectBound", effect_bound(4_096)),
+        ("effectBound", effect_bound(shared_units())),
         ("effectKeys", Value::Bytes(key_declaration())),
     ])
 }

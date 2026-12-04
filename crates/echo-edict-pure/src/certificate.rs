@@ -397,6 +397,15 @@ impl Recorder {
         self.check.as_ref().map_or(0, |check| check.helpers.len())
     }
 
+    /// The certified round bounds of body `label`, in the certificate's
+    /// order (check mode only).
+    #[must_use]
+    pub fn certified_rounds(&self, label: &str) -> Option<Vec<u64>> {
+        let check = self.check.as_ref()?;
+        let body = check.bodies.iter().find(|body| body.label == label)?;
+        Some(body.rounds.iter().map(|(bound, _)| *bound).collect())
+    }
+
     /// The certified signature of helper `name` (check mode only).
     #[must_use]
     pub fn certified_helper(&self, name: &str) -> Option<(Vec<&RuntimeType>, &RuntimeType)> {

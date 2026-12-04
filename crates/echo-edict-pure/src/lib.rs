@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 
 pub mod certificate;
+#[doc(hidden)]
+pub mod certified_bound;
 pub mod content_address;
 
 #[cfg(test)]
@@ -26,6 +28,10 @@ mod checked_integer_tests;
 pub mod control_order;
 #[doc(hidden)]
 pub mod decode;
+#[doc(hidden)]
+pub mod effect_bound;
+#[cfg(test)]
+mod effect_bound_tests;
 #[doc(hidden)]
 pub mod evaluate;
 #[doc(hidden)]
@@ -70,6 +76,10 @@ pub mod proven_order;
 pub mod shared_reads;
 #[cfg(test)]
 mod shared_reads_tests;
+#[doc(hidden)]
+pub mod static_bound;
+#[cfg(test)]
+mod static_bound_tests;
 #[doc(hidden)]
 pub mod syntax;
 #[doc(hidden)]

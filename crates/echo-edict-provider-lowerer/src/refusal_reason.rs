@@ -86,6 +86,9 @@ pub enum RefusalReason {
     /// The shared judgment, which records the typing certificate, refuses
     /// a program the lowerer's own judgment accepted (ruling C020 T5).
     TypingCertificate,
+    /// The intent's carried `effectBound` is not the one Echo's shared
+    /// calculation gives, or the intent cannot be priced (flyingrobots/echo#1296).
+    EffectBound,
     /// The module's declared failure sets, `fail` or `attempt` forms.
     FailureSets,
     /// The helper inventory: imported or source helper declarations.
@@ -176,6 +179,7 @@ impl RefusalReason {
             Self::GraphReadDeclaration => "effect-program.graph-read-declaration",
             Self::TypeTable => "effect-program.type-table",
             Self::TypingCertificate => "effect-program.typing-certificate",
+            Self::EffectBound => "effect-program.effect-bound",
             Self::FailureSets => "effect-program.failure-sets",
             Self::HelperInventory => "effect-program.helpers.inventory",
             Self::HelperFunction => "effect-program.helpers.function",

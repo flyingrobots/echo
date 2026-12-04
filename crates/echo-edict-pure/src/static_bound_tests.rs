@@ -257,3 +257,18 @@ fn an_unpriced_construct_is_refused() {
         Err(BoundError::Unsupported(_))
     ));
 }
+
+#[test]
+fn a_byte_count_prices_its_needle_as_the_literal_operand_it_was() {
+    // `core.bytes.count(bs, 0x0a)`, `bs: Bytes<max=10>`: the needle is a
+    // one-byte constant operand, 5 + 1 = 6; the call touches 10 + 1 and
+    // its u64 result 8: 5 + 19 = 24. Total 30 (Baker Street finding 1 on
+    // #1300).
+    let count = Expr::ByteCount {
+        min: 0,
+        max: 10,
+        value: Box::new(typed("bs", RuntimeType::Bytes { min: 0, max: 10 })),
+        needle: b'\n',
+    };
+    assert_eq!(price(&count, &BTreeMap::new()).unwrap(), 30);
+}

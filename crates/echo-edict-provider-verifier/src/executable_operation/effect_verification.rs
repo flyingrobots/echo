@@ -165,7 +165,7 @@ pub(super) fn verify(
         request,
         closure,
         source_domain,
-        (intent_name, intent),
+        (intent_name, intent, lowered),
         has_steps,
         &configuration,
         certificate.as_deref(),
@@ -322,7 +322,11 @@ fn configuration<'a>(
         footprint_law: policy(value, "footprintLaw")?,
         max_input: number(value, "maxInputBytes", 65_536)?,
         max_result: number(value, "maxResultBytes", 65_536)?,
-        max_allocated: number(value, "maxAllocatedBytes", 16 * 1024 * 1024)?,
+        max_allocated: number(
+            value,
+            "maxAllocatedBytes",
+            crate::effect_package::MAX_ALLOCATED_BYTES,
+        )?,
         steps: number(budget, "steps", u64::MAX)?,
         read_bytes: number(budget, "readBytes", u64::MAX)?,
         write_bytes: number(budget, "writeBytes", u64::MAX)?,
@@ -460,7 +464,7 @@ fn integer(value: u64) -> Value {
     Value::Integer(i128::from(value))
 }
 
-/// The program envelope with the intent's `effectBound` and `effectKeys`
+/// The program envelope with the Target IR intent's `effectBound` and `effectKeys`
 /// carried as `effect_profile` and `key_declaration`, exactly as the lowerer
 /// writes them (ruling C022 rules 3 and 6). An intent without the carriage
 /// leaves the envelope unchanged.
@@ -542,13 +546,13 @@ fn expected_package(
     request: &VerificationRequestV1,
     closure: &ClosureInputs<'_>,
     source_domain: &str,
-    (intent, carriage): (&str, &Value),
+    (intent, core_intent, carriage): (&str, &Value, &Value),
     has_steps: bool,
     configuration: &Configuration<'_>,
     certificate: Option<&[u8]>,
 ) -> Result<Vec<u8>, ProviderRefusalV1> {
-    let output =
-        text_field(carriage, "output").ok_or_else(|| unsupported("intent has no output type"))?;
+    let output = text_field(core_intent, "output")
+        .ok_or_else(|| unsupported("intent has no output type"))?;
     let encode = |value: &Value| {
         encode_canonical_cbor_v1(value)
             .map_err(|_| unsupported("the expected package cannot be encoded"))

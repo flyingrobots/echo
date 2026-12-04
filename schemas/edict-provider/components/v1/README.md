@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 1,202,949 bytes with SHA-256
-`436a0d25dc4a6d10fe6d81384bd1fe651114bbbac884989d56ceed5684fc28e5`.
+The checked component is 1,203,882 bytes with SHA-256
+`c9f65730f50daa83bab64d144f78b8f58b65ab4e10ba4ed439e304462455cf7d`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 1,256,806 bytes
+`wit-component` version recorded above. Its checked component is 1,257,371 bytes
 with SHA-256
-`522321b153f6e4455dae146dd0f9d9b445cc47ae828f431c35e612d12d67bac8`.
+`4ca7cec7ec21054d89f15ca669c1b7c0af7128fba1f9ef1836fbcfd3d8c1d345`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -63,15 +63,17 @@ recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
 change to the component protocol. Since flyingrobots/amblicit#423 and #430
 it charges `len`, `at` and `slice` their byte operand one cell and a
 comparison its shorter operand. The lowerer also links `echo-edict-pure`
-(flyingrobots/echo#1245), and both carry the C022 effect profile (flyingrobots/echo#1258); the lowerer emits and the verifier checks the C020 typing certificate (flyingrobots/echo#1240, #1242). Both were built from source commit
-`cbf153f0a0272ef2f226deebdb740547a3edf8d7` (#1244 and #1271 combined with main) by the two
+(flyingrobots/echo#1245), and both carry the C022 effect profile (flyingrobots/echo#1258); the lowerer emits and the verifier checks the C020 typing certificate (flyingrobots/echo#1240, #1242), and the effect carriage is read from the
+Target IR intent under the `effect-bound-v1` provider schema with the 256 MiB and 2^29-step
+effect ceilings (flyingrobots/echo#1275, #1277). Both were built from source commit
+`52566849e814195544a6ac2af91f5ef25e383a20` (#1278 with main merged) by the two
 G4 candidate jobs of
-[det-gates run 47179126563](https://github.com/flyingrobots/echo/actions/runs/47179126563);
+[det-gates run 47258164962](https://github.com/flyingrobots/echo/actions/runs/47258164962);
 both candidates were byte-identical for each component: lowerer
-`436a0d25dc4a6d10fe6d81384bd1fe651114bbbac884989d56ceed5684fc28e5`
-(1,202,949 bytes), verifier
-`522321b153f6e4455dae146dd0f9d9b445cc47ae828f431c35e612d12d67bac8`
-(1,256,806 bytes).
+`c9f65730f50daa83bab64d144f78b8f58b65ab4e10ba4ed439e304462455cf7d`
+(1,203,882 bytes), verifier
+`4ca7cec7ec21054d89f15ca669c1b7c0af7128fba1f9ef1836fbcfd3d8c1d345`
+(1,257,371 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

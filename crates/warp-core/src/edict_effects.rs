@@ -105,6 +105,21 @@ use crate::{
 ///
 /// This is a deterministic logical storage ceiling, not an OS memory limit.
 pub const EFFECT_READ_STORAGE_CEILING_V1: u64 = 16 * 1024 * 1024;
+/// Maximum declared cumulative logical allocation of one authored effect
+/// program: 256 MiB.
+///
+/// This is the owner's allowance of 2026-11-19, set exactly by the ruling on
+/// flyingrobots/echo#1123. It counts cumulative logical allocation
+/// (flyingrobots/amblicit#328), not peak memory, and is separate from the
+/// 16 MiB ceiling on one stored or read value ([`EFFECT_READ_STORAGE_CEILING_V1`])
+/// and from the provider component's memory limit. Exhaustion stays a
+/// deterministic budget refusal.
+pub const EFFECT_ALLOCATION_CEILING_V1: u64 = 256 * 1024 * 1024;
+/// Maximum delegated step budget of one authored effect frame: 2^29.
+///
+/// Set by the ruling on flyingrobots/echo#1123: the next power of two at or
+/// above the verified static minimum of the authored rope's ReplaceRange.
+pub const EFFECT_STEP_CEILING_V1: u64 = 1 << 29;
 /// Maximum emitted effects per whole authored operation, whether or not they write.
 pub const EFFECT_COUNT_CEILING_V1: usize = 1024;
 const OBSERVATION_STORAGE_BYTES: u64 = 128;
@@ -113,8 +128,8 @@ const EDGE_RECORD_STORAGE_BYTES: u64 = 128;
 /// Invalid trusted-host preparation, before any read is evaluated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EffectReadSetupError {
-    /// The declared reservation exceeds the fixed read-storage ceiling.
-    #[error("declared read storage exceeds the fixed ceiling")]
+    /// The declared reservation exceeds [`EFFECT_ALLOCATION_CEILING_V1`].
+    #[error("declared allocation exceeds the authored-effect ceiling")]
     AllocationLimitTooLarge,
 }
 
@@ -182,11 +197,11 @@ impl<'a> EffectRangeReadSession<'a> {
             allowed_types,
             max_range_edges,
             budget,
-            EFFECT_READ_STORAGE_CEILING_V1,
+            EFFECT_ALLOCATION_CEILING_V1,
         )
     }
 
-    /// Prepares a view with an explicit value-storage reservation.
+    /// Prepares a view with an explicit cumulative allocation reservation.
     ///
     /// # Errors
     ///
@@ -198,7 +213,7 @@ impl<'a> EffectRangeReadSession<'a> {
         budget: EchoOperationBudgetV1,
         max_allocated_bytes: u64,
     ) -> Result<Self, EffectReadSetupError> {
-        if max_allocated_bytes > EFFECT_READ_STORAGE_CEILING_V1 {
+        if max_allocated_bytes > EFFECT_ALLOCATION_CEILING_V1 {
             return Err(EffectReadSetupError::AllocationLimitTooLarge);
         }
         Ok(Self::prepare(

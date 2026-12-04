@@ -12,6 +12,45 @@
   Installation refuses an effect package whose `effect_profile` bound is
   above it as `effect-program.bound-above-maximum`. `B` is in the policy
   identity, retained and recovered; a policy without it behaves as before.
+- Echo admits Amblicit's `effect-bound-v1` provider contract pack (Amblicit
+  `11dcb097`, flyingrobots/amblicit#440; flyingrobots/echo#1277): CDDL
+  `9609bac2…`, manifest `88af3d9d…`, a 116,932-byte manifest ceiling.
+  It adds optional `keyTemplates` on a lawpack adapter effect and optional
+  `effectBound` and `effectKeys` on a Target IR intent. `catalog-v3-only-v1`
+  becomes a rejection fixture. The generated provider schema, publication and
+  package are regenerated from it, so a ReplaceRange request whose adapter
+  declares key templates no longer fails request validation with
+  `ArtifactSchemaMismatch`.
+- The C022 carriage is read from the Target IR intent, where the compiler
+  writes it, not from the Core intent, whose schema does not admit it. The
+  provider lowerer and verifier, the shared effect typing judgment and
+  `warp-core` all move; a Core intent that carries either field is refused.
+  The ReplaceRange package built from the compiler's request now carries
+  `effect_profile` (`ambyte-tariff/3`, 50,516,401,070 units) and
+  `key_declaration`.
+- Provider components promoted from det-gates run 47258164962, built at
+  `52566849` with main merged (G4 candidates byte-equal): lowerer
+  `c9f65730…` (1,203,882 bytes), verifier `4ca7cec7…` (1,257,371 bytes);
+  package digest `1d13e7e3…`, manifest `dac61ef6…`. The lowerer binds the
+  regenerated provider schema digest, so every package it writes gets a new
+  identity, including packages without the carriage, whose content is
+  unchanged. Downstream pins of the old provider digest need a rebuild.
+- The public compiler witness keeps Amblicit `bdf320bb`. Its predecessor
+  control is `link` with adapter key templates, which the provider at
+  `a72e77d0` (main at #1272, `catalog-v3-only-v1`) refuses at request
+  validation.
+- An authored effect program may declare up to 256 MiB (268,435,456 bytes) of
+  cumulative logical allocation and run a frame of up to 2^29 steps, the
+  ceilings ruled on flyingrobots/echo#1123 (flyingrobots/echo#1275, part of
+  flyingrobots/echo#1013). The provider configuration schema
+  (`maxAllocatedBytes`), the lowerer, the verifier, runtime package
+  preparation, the range-read session and the effect frame all apply them,
+  as the named constants `EFFECT_ALLOCATION_CEILING_V1` and
+  `EFFECT_STEP_CEILING_V1`. They used to stop at 16 MiB and 1,048,576 steps.
+  One stored or read value stays capped at 16 MiB. Exhaustion is still a
+  deterministic budget refusal. The provider package is regenerated, and the
+  lowerer and verifier components are promoted together with the
+  `effect-bound-v1` pack (flyingrobots/echo#1277) in one round.
 - The typing certificate records every expression node (flyingrobots/echo#1284).
   A helper result typed by its declared type (`orderedRecord`) and a `fail`
   arm now each open a record; before, `helper:app.pair` in

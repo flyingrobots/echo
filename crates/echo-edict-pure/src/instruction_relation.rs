@@ -291,6 +291,14 @@ fn validate_recorded<'a>(
             fields.push(key);
         }
     }
+    // The Ambyte effect profile's carriage (ruling C022 rule 6; the
+    // compiler's `effect-bound-v1` contract): both fields or neither. The
+    // package's `effect_profile` check judges their contents.
+    match (field(target, "effectBound"), field(target, "effectKeys")) {
+        (Ok(_), Ok(_)) => fields.extend(["effectBound", "effectKeys"]),
+        (Err(_), Err(_)) => {}
+        _ => return Err(Error::InvalidArtifact),
+    }
     exact_fields(target, &fields)?;
     if field(intent, "optic").is_ok() {
         return Err(Error::UnsupportedProgram);

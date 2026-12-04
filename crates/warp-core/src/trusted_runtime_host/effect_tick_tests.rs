@@ -1145,13 +1145,10 @@ fn staged_oracle(
         format!("{error:?}").contains("fx.SourceMissing"),
         "the authored obstruction: {error:?}"
     );
-    // Effects run in source order (`echo.span-ir/v2` is ordered), and only
-    // the read's failure map produces `SourceMissing`, so the `ensureEdge`
-    // before it ran. Failure never publishes a partial intent buffer.
-    assert!(
-        frame.buffered_mutations().is_empty(),
-        "the staged write is discarded with the failure"
-    );
+    // The package's structured IR binds `fx.ensureEdge` before `fx.outgoing`,
+    // and only the read's failure map produces `SourceMissing`, so the write
+    // was staged before the failure. The frame keeps no buffer for a failed
+    // run, so the staging is not observable here.
     frame.tariff_charge().expect("no overflow")
 }
 

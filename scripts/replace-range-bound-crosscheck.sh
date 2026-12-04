@@ -42,6 +42,7 @@ config["budgetCeiling"]["steps"] = steps
 config["maxAllocatedBytes"] = configured
 json.dump(document, open(path, "w"), indent=2)
 PY
+  [[ $? -eq 0 ]] || { echo "budget edit failed"; return 0; }
   (cd "$dir" && printf '%s\n' '{"schema":"edict.compiler.settings/v1","type":"compilerSettings","operation":"build","lawpack":"edict.lawpack.json"}' |
     "$COMPILER" > lawpack.jsonl 2>&1) || { echo "lawpack build failed"; tail -3 "$dir/lawpack.jsonl" >&2; return 0; }
   python3 - "$dir" <<'PY'
@@ -81,9 +82,13 @@ for name, coordinate in modules:
     open(path, "wb").write(pinned)
     digests[f"jedit.text.{coordinate}"] = digest(pinned)
 PY
+  [[ $? -eq 0 ]] || { echo "source re-pin failed"; return 0; }
   (cd "$dir" && printf '%s\n' '{"schema":"edict.compiler.settings/v1","type":"compilerSettings","operation":"build","application":"edict.application.json"}' |
     "$COMPILER" > application.jsonl 2>&1) || true
-  if grep -q '"status":"ok"' "$dir/application.jsonl"; then
+  if grep -q '"status":"ok"' "$dir/application.jsonl" &&
+    [[ -s "$dir/.build/application/executable-operation-package.cbor" &&
+      -s "$dir/.build/application/verification-report.cbor" ]]; then
+    # The build ran Echo's lowerer and its separate verifier.
     echo ok
   else
     grep -o '"message":"[^"]*' "$dir/application.jsonl" | head -1 | cut -d'"' -f4-

@@ -11,7 +11,8 @@
   its obstruction's `payloadSchema` in the lawpack exports: a renamed,
   missing or extra field, or a field whose type the schema does not accept
   (flyingrobots/echo#1327). The check is in the shared judgment in
-  `echo-edict-pure`, so both refuse when recording the typing certificate. A
+  `echo-edict-pure`, so both refuse when recording or checking the typing
+  certificate, and so does Echo's runtime installation, which runs it too. A
   bare arm stays admitted against any schema, as the compiler admits it
   (flyingrobots/amblicit#450). `link-arm-payload` is still admitted at the
   same bound.

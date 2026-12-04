@@ -189,6 +189,47 @@ fn recertify(program: &mut V, compiled: &[u8]) {
     }
 }
 
+/// What the verifier's typing judgment (`echo_edict_pure`'s
+/// `instruction_relation::certify`, which the verifier runs to check the
+/// carried certificate) says of `package`'s program, judged directly: a
+/// refusal here is the judgment's own, not a stale certificate's.
+fn judged(package: &[u8]) -> Result<(), echo_edict_pure::EvaluationError> {
+    let package = decode(package).expect("package");
+    let program = decode(&bytes_of(map_field(&package, "program"))).expect("program");
+    let bundle = decode(&bytes_of(map_field(&program, "compiled_program"))).expect("bundle");
+    let module = decode(&bytes_of(map_field(&bundle, "core_artifact"))).expect("Core");
+    let target = decode(&bytes_of(map_field(&bundle, "target_ir_artifact"))).expect("Target IR");
+    let exports =
+        decode(&bytes_of(map_field(&bundle, "lawpack_exports_artifact"))).expect("exports");
+    let lowered = map_field(map_field(&target, "intents"), "link");
+    let signature =
+        |input: &str| V::Map(vec![(V::Text("inputType".into()), V::Text(input.into()))]);
+    let (query, write) = (
+        signature("consumer.links@1.EdgeQuery"),
+        signature("consumer.links@1.EdgeWrite"),
+    );
+    let signatures =
+        std::collections::BTreeMap::from([("link.step.0", &query), ("link.step.1", &write)]);
+    echo_edict_pure::instruction_relation::certify(
+        &module,
+        "link",
+        lowered,
+        &exports,
+        &signatures,
+        echo_edict_pure::model::CERTIFIED_WORK,
+    )
+    .map(drop)
+}
+
+fn map_field<'a>(value: &'a V, key: &str) -> &'a V {
+    let V::Map(fields) = value else { panic!("map") };
+    &fields
+        .iter()
+        .find(|(k, _)| k == &V::Text(key.into()))
+        .unwrap_or_else(|| panic!("field {key}"))
+        .1
+}
+
 /// Control for the edit and repinning: a payload changed the same way that
 /// still matches its schema verifies.
 #[test]
@@ -197,13 +238,17 @@ fn a_payload_edited_within_its_schema_still_verifies() {
         set(payload, "check", bytes_const(b"absent!!"));
     });
     assert_eq!(verify_effect_package(&package), Ok(()));
+    assert_eq!(judged(&package), Ok(()));
 }
 
 /// The verifier refuses an arm payload that does not match its
 /// obstruction's `payloadSchema`: `SourceMissing` declares
 /// `Record<check:Bytes<max=24>>` and `EdgeBoundExceeded` declares
-/// `Record<anchor:Bytes<exact=32>,node:Bytes<exact=32>>`. Each is refused at
-/// the verifier's own typing judgment, not for its budget or bound.
+/// `Record<anchor:Bytes<exact=32>,node:Bytes<exact=32>>`. Each package is
+/// refused at the typing certificate, not for its budget or bound. The
+/// carried certificate is stale whenever the lowerer refused to record a new
+/// one, so the judgment the verifier runs is also asked directly, and must
+/// refuse each program itself.
 #[test]
 fn a_payload_outside_its_schema_is_refused() {
     let cases = [
@@ -251,4 +296,10 @@ fn a_payload_outside_its_schema_is_refused() {
         .map(|(name, _)| (*name, "effect-program.typing-certificate".to_owned()))
         .collect();
     assert_eq!(verdicts, expected);
+    let judged: Vec<_> = cases
+        .iter()
+        .filter(|(_, package)| judged(package).is_ok())
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(judged, Vec::<&str>::new(), "programs the judgment admitted");
 }

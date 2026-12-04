@@ -753,7 +753,8 @@ declares in the lawpack exports (flyingrobots/echo#1327). The shared judgment
 in `echo-edict-pure` types each payload field with the arm binder available,
 then requires the record to have exactly the schema's fields, each of a type
 the schema's field type accepts; the lowerer and the verifier refuse any
-other record when they record the typing certificate. A bare arm, which
+other record when they record or check the typing certificate, and so does
+Echo's runtime installation, which runs the same judgment. A bare arm, which
 builds the empty record, stays admitted against any schema, as the compiler
 admits it; refusing it is flyingrobots/amblicit#450.
 

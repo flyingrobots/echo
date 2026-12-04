@@ -668,8 +668,10 @@ fn effect(
 }
 /// The `payloadSchema` of the exported obstruction that an arm's value
 /// calls: the one obstruction whose member name is the callee's. The
-/// provider's arm check has already resolved the callee to exactly one
-/// exported obstruction under the lawpack's alias.
+/// providers also resolve the callee under the lawpack's alias first; at
+/// runtime installation this match is the only resolution. The exports are
+/// one lawpack's, so a member name names at most one obstruction, and an
+/// ambiguous or missing one is refused.
 fn payload_schema<'a>(exports: &'a Value, value: &Value) -> Result<&'a str, Error> {
     let member = |coordinate: &str| {
         coordinate

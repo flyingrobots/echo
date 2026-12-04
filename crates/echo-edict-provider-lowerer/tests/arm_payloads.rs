@@ -287,9 +287,9 @@ fn a_payload_edited_within_its_schema_still_lowers() {
 /// The lowerer refuses an arm payload that does not match its obstruction's
 /// `payloadSchema` (flyingrobots/echo#1327), and refuses it as a typing
 /// refusal, not for its bound: each edit is judged before its price. Before
-/// the fix the renamed and mistyped fields were admitted, and the missing and
-/// extra fields, whose field count moves the price, were refused only at the
-/// effect bound (det-gates/CI run 47392775356).
+/// the fix the renamed and mistyped fields were admitted, and the missing
+/// field, which moves the price, was refused only at the effect bound (CI run
+/// 47392775356); with the Core budget widened the extra field was admitted.
 #[test]
 fn a_payload_outside_its_schema_is_refused() {
     let verdicts: Vec<_> = mismatched()

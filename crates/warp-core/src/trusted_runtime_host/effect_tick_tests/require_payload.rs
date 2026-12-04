@@ -31,7 +31,7 @@ use super::*;
 const REASON_BOUND: u64 = 2_728;
 /// The compiler's `effectBound` with the one-constant payload: 2,728 + 13.
 const PAYLOAD_BOUND: u64 = 2_741;
-/// The payload's static price: the `3u64` constant, 5 + 8.
+/// The payload's price in the compiler's bound: the `3u64` constant, 5 + 8.
 const PAYLOAD_PRICE: u64 = 13;
 /// The payload run's charge on 0 to 5 source edges, the same on both
 /// schedules. Pinned so a drift that moves both programs alike still shows.

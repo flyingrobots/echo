@@ -21,6 +21,13 @@
   bytes); the verifier is unchanged (`ac5ff0e1…`); package digest
   `768eec5a…`, manifest `24779a1c…`.
 
+- The downstream consumer `tests/public-effect-host-consumer/`, built with
+  `trusted_runtime` only, commits the compiler-built `link` package
+  (`edict-effect-link-keys`) through one real `tick_once` and reads its
+  `Applied` receipt entry, and a fresh host recovers it from a filesystem
+  WAL without applying it twice (flyingrobots/echo#1315). No public surface
+  was missing. The missing-profile refusal stays on the older package.
+
 - The compiler-built `link` package with its profile
   (`crates/warp-core/tests/fixtures/edict-effect-link-keys`,
   flyingrobots/echo#1260). Ambyte `bdf320bb` wrote `effectBound` and

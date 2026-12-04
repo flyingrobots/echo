@@ -17,7 +17,7 @@ use crate::edict_pure::{
     model::{Expr, Helper, Predicate, RuntimeType, CERTIFIED_WORK},
     syntax::Parser,
     tariff_size::typed_size,
-    values::{array, bytes, field, map, number, text, text_field},
+    values::{array, bytes, exact_fields, field, map, number, text, text_field},
     EvaluationError as Error, EvaluationLimits,
 };
 use crate::edict_read::{
@@ -37,6 +37,18 @@ struct Binding {
 struct Reason {
     name: String,
     payload: Expr,
+}
+/// An effect failure arm: the obstruction it raises and, when the arm builds
+/// one, its payload (Amblicit #448, flyingrobots/echo#1312).
+pub(super) struct Arm {
+    name: String,
+    payload: Option<ArmPayload>,
+}
+/// An arm's payload record. Its fields read the arm binder, bound to the
+/// failure's payload (the effect's input), and what precedes the effect.
+pub(super) struct ArmPayload {
+    binder: String,
+    record: Expr,
 }
 enum Instruction {
     /// A bounded loop over a list the body sees one item at a time.
@@ -60,14 +72,14 @@ enum Instruction {
     },
     Read {
         binding: Binding,
-        failures: BTreeMap<String, String>,
+        failures: BTreeMap<String, Arm>,
         max_bytes: u64,
     },
     /// A typed outgoing-edge or guided closure read (echo#926) as an effect
     /// step: the bounded-read primitive over the recording frame.
     GraphRead {
         binding: Binding,
-        failures: BTreeMap<String, String>,
+        failures: BTreeMap<String, Arm>,
         read: GraphRead,
     },
     Require {
@@ -553,12 +565,13 @@ impl Program {
     fn read<'p>(
         &'p self,
         binding: &'p Binding,
-        failures: &BTreeMap<String, String>,
+        failures: &'p BTreeMap<String, Arm>,
         max_bytes: u64,
         run: &mut Run<'p, '_, '_, '_>,
     ) -> Result<(), EffectFrameError> {
         let address = expression(&binding.value, &run.locals, &self.helpers, run.meter, 0)?;
         let (node, expected) = address_value(&address)?;
+        let address = &address;
         if !run.access.contains(node) {
             return Err(ReadError::OutsideAperture(node).into());
         }
@@ -584,10 +597,10 @@ impl Program {
                     ReadObstruction::AtomTooLarge => "echo.atom-byte-bound-exceeded/v1",
                     ReadObstruction::Guard => return Err(Error::InvalidArtifact.into()),
                 };
-                return Err(self.obstruct(
+                return Err(self.arm_obstruction(
                     failures.get(tag).ok_or(Error::InvalidArtifact)?,
-                    Value::Map(Vec::new()),
-                    run.meter,
+                    address,
+                    run,
                 )?);
             }
         };
@@ -602,7 +615,7 @@ impl Program {
     fn graph_read<'p>(
         &'p self,
         binding: &'p Binding,
-        failures: &BTreeMap<String, String>,
+        failures: &'p BTreeMap<String, Arm>,
         read: &GraphRead,
         run: &mut Run<'p, '_, '_, '_>,
     ) -> Result<(), EffectFrameError> {
@@ -639,18 +652,35 @@ impl Program {
             Err(cause) => {
                 // tariff/3: an attempt that delivers nothing costs `a`.
                 run.meter.tariff_event(0);
-                return Err(self.obstruct(
+                return Err(self.arm_obstruction(
                     failures
                         .get(cause.runtime_tag())
                         .ok_or(Error::InvalidArtifact)?,
-                    Value::Map(Vec::new()),
-                    run.meter,
+                    &input,
+                    run,
                 )?);
             }
         };
         validate(&value, &binding.ty, run.meter, 0)?;
         run.locals.insert(binding.name.as_str(), value);
         Ok(())
+    }
+    /// The obstruction a failed effect raises through `arm`: the empty record
+    /// for a bare arm, or the record the arm builds with its binder bound to
+    /// the effect's `input` (flyingrobots/echo#1312).
+    fn arm_obstruction<'p>(
+        &'p self,
+        arm: &'p Arm,
+        input: &Value,
+        run: &mut Run<'p, '_, '_, '_>,
+    ) -> Result<EffectFrameError, EffectFrameError> {
+        let Some(built) = &arm.payload else {
+            return self.obstruct(&arm.name, Value::Map(Vec::new()), run.meter);
+        };
+        run.locals.insert(built.binder.as_str(), input.clone());
+        let payload = arm_payload(&built.record, &run.locals, &self.helpers, run.meter);
+        run.locals.remove(built.binder.as_str());
+        self.obstruct(&arm.name, payload?, run.meter)
     }
     fn output_bytes(&self, value: &Value, meter: &mut Meter) -> Result<Vec<u8>, EffectFrameError> {
         meter.charge(value, 0)?;
@@ -771,6 +801,43 @@ fn forget<T>(instructions: &[Instruction], locals: &mut BTreeMap<&str, T>) {
         }
     }
 }
+/// An effect failure arm. Its keys are exactly `binder` and `value`, and
+/// `payload` when it builds one, a nonempty record of field expressions: a
+/// key the runtime does not execute is refused, never ignored
+/// (flyingrobots/echo#1312).
+fn effect_arm(arm: &Value, parser: &mut Parser<'_>) -> Result<Arm, Error> {
+    let entries = map(arm)?;
+    let payload = entries
+        .iter()
+        .find_map(|(key, value)| (key == &Value::Text("payload".into())).then_some(value));
+    exact_fields(
+        arm,
+        if payload.is_some() {
+            &["binder", "value", "payload"]
+        } else {
+            &["binder", "value"]
+        },
+    )?;
+    let name = text_field(field(arm, "value")?, "callee")?.to_owned();
+    let payload = match payload {
+        None => None,
+        Some(fields) => {
+            let fields = map(fields)?;
+            if fields.is_empty() {
+                return Err(Error::InvalidArtifact);
+            }
+            let mut record = Vec::new();
+            for (key, value) in fields {
+                record.push((text(key)?.to_owned(), parser.expr(value, 0)?));
+            }
+            Some(ArmPayload {
+                binder: text_field(field(arm, "binder")?, "id")?.to_owned(),
+                record: Expr::Record(record),
+            })
+        }
+    };
+    Ok(Arm { name, payload })
+}
 /// A terminal obstruction reason; its payload fields evaluate as one record.
 fn reason(reason: &Value, parser: &mut Parser<'_>) -> Result<Reason, Error> {
     let mut payload = Vec::new();
@@ -851,10 +918,7 @@ fn effect(node: &Value, step: &Value, parser: &mut Parser<'_>) -> Result<Instruc
     // Arms are keyed by catalog name; the read raises runtime tags.
     let mut arms = BTreeMap::new();
     for (name, arm) in map(field(step, "obstructionArms")?)? {
-        arms.insert(
-            text(name)?.to_owned(),
-            text_field(field(arm, "value")?, "callee")?.to_owned(),
-        );
+        arms.insert(text(name)?.to_owned(), effect_arm(arm, parser)?);
     }
     let failures = super::failure_names::runtime_arms(intrinsic, arms)?;
     Ok(match super::intrinsic_names::operation(intrinsic) {
@@ -967,6 +1031,29 @@ impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
             Err(_) => GraphPeek::Unknown,
         }
     }
+}
+
+/// An effect arm's payload: evaluated and metered, and under
+/// `ambyte-tariff/3` its fields are charged while the record envelope is no
+/// event (the tariff/3 decision, "Effect arm payloads"; flyingrobots/echo#1312).
+fn arm_payload(
+    payload: &Expr,
+    locals: &BTreeMap<&str, Value>,
+    helpers: &BTreeMap<String, Helper>,
+    meter: &mut Meter,
+) -> Result<Value, Error> {
+    let before = *meter;
+    let value = expression(payload, locals, helpers, meter, 0)?;
+    // The fields' events alone, priced on a copy whose steps and
+    // allocations are discarded.
+    let mut fields_only = before;
+    if let Expr::Record(fields) = payload {
+        for (_, field) in fields {
+            expression(field, locals, helpers, &mut fields_only, 1)?;
+        }
+    }
+    meter.adopt_tariff(&fields_only);
+    Ok(value)
 }
 
 /// A terminal reason's payload. It is evaluated and metered, but it is no

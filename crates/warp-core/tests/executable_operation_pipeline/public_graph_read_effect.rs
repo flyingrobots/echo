@@ -1107,3 +1107,22 @@ fn an_arm_with_a_key_the_runtime_does_not_execute_is_refused() {
         *entry_mut(arm, "payload") = Value::Null;
     })));
 }
+
+/// The copying schedule builds and charges the same payloads as the shared
+/// one (a differential over every failing graph above).
+#[test]
+fn both_schedules_build_and_charge_the_same_arm_payloads() {
+    let (bytes, _) = arm_payload_package();
+    let (copying, copying_identity) = schedule_package_of(&bytes, false, Some((1 << 20, 1 << 24)));
+    for (shape, source) in [
+        (Shape::root(vec![TARGET]), NodeId([0x70; 32])),
+        (Shape::root(vec![TARGET; 5]), SOURCE),
+        (Shape::root(vec![TARGET; 9]), SOURCE),
+    ] {
+        let shared = arm_payload_run(&shape, source);
+        let copied = run_package(copying.clone(), copying_identity, &shape, source);
+        assert!(shared.output.is_err());
+        assert_eq!(copied.output, shared.output);
+        assert_eq!(copied.tariff, shared.tariff);
+    }
+}

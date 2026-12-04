@@ -130,10 +130,10 @@ pub(super) fn failures(intrinsic: &str) -> Option<&'static [FailureName]> {
 
 /// Translates a lowered step's obstruction arms, keyed by catalog name, into
 /// arms keyed by runtime tag. Refuses an unknown, missing or repeated name.
-pub(super) fn runtime_arms(
+pub(super) fn runtime_arms<T>(
     intrinsic: &str,
-    arms: BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, Error> {
+    arms: BTreeMap<String, T>,
+) -> Result<BTreeMap<String, T>, Error> {
     let declared = failures(intrinsic).ok_or(Error::InvalidArtifact)?;
     if arms.len() != declared.len() {
         return Err(Error::InvalidArtifact);

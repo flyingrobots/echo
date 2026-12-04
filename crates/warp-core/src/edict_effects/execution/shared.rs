@@ -20,7 +20,7 @@ use crate::edict_effects::mutations::{EffectMutation, MutationKind};
 use crate::edict_pure::tariff_size::typed_size;
 use crate::edict_pure::{
     evaluate::{validate, Meter, VALUE_CELL_BYTES},
-    model::{Expr, Predicate, RuntimeType},
+    model::{Expr, Helper, Predicate, RuntimeType},
     shared_reads::{
         admit_expression, admit_helpers, admit_predicate, from_canonical, to_canonical, Evaluator,
         Locals, Shared,
@@ -475,11 +475,12 @@ fn emission_write_bytes(kind: MutationKind, input: &Shared<'_>) -> Result<u64, E
 fn read<'p>(
     program: &'p Program,
     binding: &'p super::Binding,
-    failures: &BTreeMap<String, String>,
+    failures: &'p BTreeMap<String, super::Arm>,
     max_bytes: u64,
     run: &mut Run<'p, '_, '_, '_>,
 ) -> Result<(), EffectFrameError> {
-    let address = run.value(program, &binding.value)?.to_value();
+    let shared_address = run.value(program, &binding.value)?;
+    let address = shared_address.to_value();
     let (node, expected) = address_value(&address)?;
     if !run.access.contains(node) {
         return Err(ReadError::OutsideAperture(node).into());
@@ -507,10 +508,11 @@ fn read<'p>(
                 ReadObstruction::AtomTooLarge => "echo.atom-byte-bound-exceeded/v1",
                 ReadObstruction::Guard => return Err(Error::InvalidArtifact.into()),
             };
-            return Err(program.obstruct(
+            return Err(arm_obstruction(
+                program,
                 failures.get(tag).ok_or(Error::InvalidArtifact)?,
-                Value::Map(Vec::new()),
-                run.meter,
+                shared_address,
+                run,
             )?);
         }
     };
@@ -525,7 +527,7 @@ fn read<'p>(
 fn graph_read<'p>(
     program: &'p Program,
     binding: &'p super::Binding,
-    failures: &BTreeMap<String, String>,
+    failures: &'p BTreeMap<String, super::Arm>,
     read: &GraphRead,
     run: &mut Run<'p, '_, '_, '_>,
 ) -> Result<(), EffectFrameError> {
@@ -586,15 +588,66 @@ fn graph_read<'p>(
         Err(cause) => {
             // tariff/3: an attempt that delivers nothing costs `a`.
             run.meter.tariff_event(0);
-            return Err(program.obstruct(
+            return Err(arm_obstruction(
+                program,
                 failures
                     .get(cause.runtime_tag())
                     .ok_or(Error::InvalidArtifact)?,
-                Value::Map(Vec::new()),
-                run.meter,
+                shared_input,
+                run,
             )?);
         }
     };
     run.bind(binding.name.as_str(), &binding.ty, &value)?;
     Ok(())
+}
+
+/// The obstruction a failed effect raises through `arm` on the shared-read
+/// path: the empty record for a bare arm, or the record the arm builds with
+/// its binder bound to the effect's `input`, its encoding copy admitted
+/// before it is materialized, as an `attempt` arm's (flyingrobots/echo#1312).
+fn arm_obstruction<'p>(
+    program: &'p Program,
+    arm: &'p super::Arm,
+    input: Shared<'p>,
+    run: &mut Run<'p, '_, '_, '_>,
+) -> Result<EffectFrameError, EffectFrameError> {
+    let Some(built) = &arm.payload else {
+        return program.obstruct(&arm.name, Value::Map(Vec::new()), run.meter);
+    };
+    run.locals.insert(built.binder.as_str(), input);
+    let payload = arm_payload(&program.helpers, run.meter, &mut run.locals, &built.record);
+    run.locals.remove(built.binder.as_str());
+    let payload = payload?;
+    payload.charge_canonical(run.meter, 0)?;
+    program.obstruct_charged(&arm.name, &payload.to_value())
+}
+
+/// An effect arm's payload on the shared-read path, charged under
+/// `ambyte-tariff/3` as on the copying path (`arm_payload`): its fields, not
+/// the record envelope.
+fn arm_payload<'p>(
+    helpers: &'p BTreeMap<String, Helper>,
+    meter: &mut Meter,
+    locals: &mut Locals<'p>,
+    payload: &'p Expr,
+) -> Result<Shared<'p>, Error> {
+    let before = *meter;
+    let value = Evaluator {
+        helpers,
+        meter: &mut *meter,
+    }
+    .expression(payload, locals, 0)?;
+    let mut fields_only = before;
+    if let Expr::Record(fields) = payload {
+        let mut evaluator = Evaluator {
+            helpers,
+            meter: &mut fields_only,
+        };
+        for (_, field) in fields {
+            evaluator.expression(field, locals, 1)?;
+        }
+    }
+    meter.adopt_tariff(&fields_only);
+    Ok(value)
 }

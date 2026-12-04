@@ -7,6 +7,15 @@
 
 ### Added
 
+- The lowerer and verifier refuse an effect arm whose payload does not match
+  its obstruction's `payloadSchema` in the lawpack exports: a renamed,
+  missing or extra field, or a field whose type the schema does not accept
+  (flyingrobots/echo#1327). The check is in the shared judgment in
+  `echo-edict-pure`, so both refuse when recording the typing certificate. A
+  bare arm stays admitted against any schema, as the compiler admits it
+  (flyingrobots/amblicit#450). `link-arm-payload` is still admitted at the
+  same bound.
+
 - The provider verifier refuses an authored effect package whose program
   `max_allocated_bytes` is below the program's verified static allocation
   bound, with `EffectPackageRefusal::AllocationBelowBound` naming both values

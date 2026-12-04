@@ -621,12 +621,26 @@ fn effect(
             }
             let id = text_field(binder, "id")?;
             scope.available.insert(id, binder);
-            let typed = fields.iter().try_for_each(|(_, value)| {
-                scope.expression(value, None)?;
-                scope.data_type(value).map(|_| ())
-            });
+            let typed = fields
+                .iter()
+                .map(|(name, value)| {
+                    scope.expression(value, None)?;
+                    Ok((text(name)?.to_owned(), scope.data_type(value)?))
+                })
+                .collect::<Result<Vec<_>, Error>>();
             scope.available.remove(id);
-            typed?;
+            let mut typed = typed?;
+            // The record must be the obstruction's `payloadSchema`: exactly
+            // its fields, each of a type the schema's field type accepts
+            // (flyingrobots/echo#1327). A bare arm builds the empty record
+            // and stays admitted against any schema, as the compiler admits
+            // it (flyingrobots/amblicit#450 refuses it later).
+            typed.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+            let schema = payload_schema(scope.exports, field(arm, "value")?)?;
+            let expected = scope.parser.ty(schema, 0)?;
+            if !functions::accepts(&expected, &RuntimeType::Record(typed.into())) {
+                return Err(Error::InvalidArtifact);
+            }
         }
         if !arms.insert(encode(arm).map_err(|_| Error::InvalidArtifact)?) {
             return Err(Error::InvalidArtifact);
@@ -652,7 +666,30 @@ fn effect(
     scope.introduce(field(core, "binding")?)?;
     Ok(())
 }
+/// The `payloadSchema` of the exported obstruction that an arm's value
+/// calls: the one obstruction whose member name is the callee's. The
+/// provider's arm check has already resolved the callee to exactly one
+/// exported obstruction under the lawpack's alias.
+fn payload_schema<'a>(exports: &'a Value, value: &Value) -> Result<&'a str, Error> {
+    let member = |coordinate: &str| {
+        coordinate
+            .rsplit_once('.')
+            .map(|(_, member)| member.to_owned())
+    };
+    let callee = member(text_field(value, "callee")?).ok_or(Error::InvalidArtifact)?;
+    let mut matches = array(field(exports, "obstructions")?)?
+        .iter()
+        .filter(|item| {
+            text_field(item, "coordinate").is_ok_and(|c| member(c).as_ref() == Some(&callee))
+        });
+    let obstruction = matches.next().ok_or(Error::InvalidArtifact)?;
+    if matches.next().is_some() {
+        return Err(Error::InvalidArtifact);
+    }
+    text_field(obstruction, "payloadSchema")
+}
 struct Scope<'a> {
+    exports: &'a Value,
     inventory: BTreeMap<&'a str, &'a Value>,
     available: BTreeMap<&'a str, &'a Value>,
     used: BTreeSet<&'a str>,
@@ -712,6 +749,7 @@ impl<'a> Scope<'a> {
             return Err(Error::InvalidArtifact);
         }
         Ok(Self {
+            exports,
             inventory,
             available: BTreeMap::from([("arg.0", input)]),
             used: BTreeSet::from(["arg.0"]),

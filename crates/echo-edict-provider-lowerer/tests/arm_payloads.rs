@@ -202,7 +202,7 @@ fn edited(
     edit: impl Fn(&mut Payload),
 ) -> echo_edict_provider_lowerer::LoweringRequestV1 {
     with_edited_ir(link_arm_payload(), |value| {
-        edit_payload(value, callee, &edit)
+        edit_payload(value, callee, &edit);
     })
 }
 
@@ -257,26 +257,37 @@ fn a_payload_edited_within_its_schema_still_lowers() {
 
 /// The lowerer refuses an arm payload that does not match its obstruction's
 /// `payloadSchema` (flyingrobots/echo#1327), and refuses it as a typing
-/// refusal, not for its bound: each edit is judged before its price.
+/// refusal, not for its bound: each edit is judged before its price. Before
+/// the fix the renamed and mistyped fields were admitted, and the missing and
+/// extra fields, whose field count moves the price, were refused only at the
+/// effect bound (det-gates/CI run 47392775356).
 #[test]
 fn a_payload_outside_its_schema_is_refused() {
     let verdicts: Vec<_> = mismatched()
         .into_iter()
         .map(|(name, request)| {
-            let codes = match lower(request) {
-                Ok(_) => vec!["admitted".to_owned()],
+            // The refusal's stage: the part of its most specific code from
+            // `effect-program.` on.
+            let stage = match lower(request) {
+                Ok(_) => "admitted".to_owned(),
                 Err(refusal) => refusal
                     .diagnostics
                     .iter()
-                    .map(|diagnostic| diagnostic.code.clone())
-                    .collect(),
+                    .filter_map(|diagnostic| {
+                        diagnostic
+                            .code
+                            .find("effect-program.")
+                            .map(|at| diagnostic.code[at..].to_owned())
+                    })
+                    .next_back()
+                    .unwrap_or_else(|| format!("{:?}", refusal.diagnostics)),
             };
-            (name, codes)
+            (name, stage)
         })
         .collect();
     let expected: Vec<_> = verdicts
         .iter()
-        .map(|(name, _)| (*name, vec!["effect-program.typing-certificate".to_owned()]))
+        .map(|(name, _)| (*name, "effect-program.typing-certificate".to_owned()))
         .collect();
     assert_eq!(verdicts, expected);
 }

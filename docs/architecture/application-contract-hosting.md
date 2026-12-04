@@ -748,6 +748,15 @@ require     = (1, 0) + predicate
             + copying size of the payload record type
 ```
 
+An effect arm's payload must match the `payloadSchema` its obstruction
+declares in the lawpack exports (flyingrobots/echo#1327). The shared judgment
+in `echo-edict-pure` types each payload field with the arm binder available,
+then requires the record to have exactly the schema's fields, each of a type
+the schema's field type accepts; the lowerer and the verifier refuse any
+other record when they record the typing certificate. A bare arm, which
+builds the empty record, stays admitted against any schema, as the compiler
+admits it; refusing it is flyingrobots/amblicit#450.
+
 `n` is the number of payload fields. The `(2 + n, ...)` term is the payload
 record's expression step plus its shell, one cell and one keyed cell per
 field; the copying size of the record's type is its encoding into the

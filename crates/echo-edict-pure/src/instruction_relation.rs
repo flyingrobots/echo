@@ -157,6 +157,10 @@ pub struct Checked {
     pub types: std::sync::Arc<BTreeMap<String, RuntimeType>>,
     /// The judgment's node budget spent.
     pub nodes: usize,
+    /// The node budget spent reading the declared Core type names one level
+    /// each against their certified types: linear in the declarations, never
+    /// in their full expansion (#1239).
+    pub declared_nodes: usize,
 }
 
 impl std::fmt::Debug for Checked {
@@ -164,6 +168,7 @@ impl std::fmt::Debug for Checked {
         f.debug_struct("Checked")
             .field("work", &self.work)
             .field("nodes", &self.nodes)
+            .field("declared_nodes", &self.declared_nodes)
             .field("helpers", &self.helpers.len())
             .finish_non_exhaustive()
     }
@@ -217,13 +222,16 @@ pub fn check<'a>(
         remaining: CERTIFIED_WORK,
         certified: Some(std::sync::Arc::clone(&certified)),
     };
-    for ((name, _), (certified, ty)) in declared.iter().zip(&names) {
+    // Each declaration is read from the entry in hand, never looked up again
+    // by name, so the pass is linear in the declarations.
+    for ((name, definition), (certified, ty)) in declared.iter().zip(&names) {
         let name = text(name)?;
-        if name != *certified || parser.definition(name, 0)? != **ty {
+        if name != *certified || parser.definition_of(name, definition, 0)? != **ty {
             return Err(Error::InvalidArtifact);
         }
     }
     drop(names);
+    let declared_nodes = CERTIFIED_WORK - parser.remaining;
     let recorder = Rc::new(RefCell::new(recorder));
     let scope = validate_recorded(
         module,
@@ -257,6 +265,7 @@ pub fn check<'a>(
     Ok(Checked {
         work,
         nodes: CERTIFIED_WORK - scope.parser.remaining,
+        declared_nodes,
         helpers: scope.helpers,
         schedule: scope.schedule,
         types: certified,

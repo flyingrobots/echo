@@ -20,13 +20,18 @@ const WIDE: u64 = 65_537;
 /// a local read, so the literal is evaluated item by item and holds one
 /// scratch slot per item, not folded to one constant.
 fn wide_length(item: &V) -> V {
-    let items = (0..WIDE).map(|_| item.clone()).collect();
+    length_of(item, WIDE)
+}
+
+/// `core.list.length` of a literal holding `item` `width` times.
+fn length_of(item: &V, width: u64) -> V {
+    let items = (0..width).map(|_| item.clone()).collect();
     map([
         ("kind", text("call")),
         ("callee", text("core.list.length")),
         (
             "typeArgs",
-            V::Array(vec![text(&format!("List<U32,max={WIDE}>"))]),
+            V::Array(vec![text(&format!("List<U32,max={width}>"))]),
         ),
         (
             "args",
@@ -172,4 +177,115 @@ fn a_certified_helper_wider_than_65536_nodes_installs_and_evaluates() {
         "update@1",
     );
     assert_eq!(evaluate(&package), encoded(&V::Integer(i128::from(WIDE))));
+}
+
+/// The installation check's cost on `core`'s `update@1`: the work (one
+/// unit per certificate entry and comparison) and the node budget spent,
+/// the judgment's plus the reading of declared names, by Echo's linear check
+/// (`instruction_relation::check`) of the certificate the lowerer's judgment
+/// records for it.
+fn check_work(core: &V) -> (u64, u64) {
+    use warp_core::edict_pure::instruction_relation;
+    let target = compiled_target(core);
+    let exports = compiled_exports();
+    let compiled = encoded(&compiled_bundle(core, &target, &exports, "update@1"));
+    let certificate = warp_core::edict_effects::typing_certificate(&compiled).expect("certified");
+    instruction_relation::check(
+        core,
+        "update@1",
+        get(get(&target, "intents"), "update@1"),
+        &exports,
+        &std::collections::BTreeMap::new(),
+        &certificate,
+    )
+    .map(|checked| {
+        let nodes = checked.nodes + checked.declared_nodes;
+        (checked.work, nodes as u64)
+    })
+    .expect("the recorded certificate checks")
+}
+
+/// Asserts that check costs measured at sizes `n`, `2n` and `4n` are
+/// linear: the work grows by an exactly doubled step (affine, so doubling
+/// the size doubles the work), and the judgment's node spend grows by no
+/// more than a doubled step.
+fn assert_linear(what: &str, costs: [(u64, u64); 3]) {
+    let [one, two, four] = costs.map(|cost| cost.0);
+    assert!(one < two && two < four, "{what} work: {one} {two} {four}");
+    assert_eq!(
+        four - two,
+        2 * (two - one),
+        "{what} work: {one} {two} {four}"
+    );
+    let [one, two, four] = costs.map(|cost| cost.1);
+    assert!(
+        one <= two && two <= four && four - two <= 2 * (two - one),
+        "{what} nodes: {one} {two} {four}"
+    );
+}
+
+/// `wide_core` whose intent returns the length of a `width`-item literal.
+fn program_of_width(width: u64) -> V {
+    let mut core = wide_core();
+    let V::Array(locals) = get(core_body_mut(&mut core), "locals") else {
+        panic!("locals")
+    };
+    let argument = read(&locals[0]);
+    set(
+        core_body_mut(&mut core),
+        "result",
+        length_of(&argument, width),
+    );
+    core
+}
+
+/// `wide_core` declaring `depth` named records, each with two fields of
+/// the previous one: fully expanded, the last has 2^depth leaves.
+fn program_with_type_chain(depth: usize) -> V {
+    let mut core = program_of_width(1);
+    let mut types = vec![
+        ("Result".to_owned(), map([("kind", text("U64"))])),
+        ("Tier00".to_owned(), map([("kind", text("U32"))])),
+    ];
+    for at in 1..=depth {
+        let previous = text(&format!("app.Tier{:02}", at - 1));
+        types.push((
+            format!("Tier{at:02}"),
+            map([
+                ("kind", text("Record")),
+                (
+                    "fields",
+                    map([("left", previous.clone()), ("right", previous)]),
+                ),
+            ]),
+        ));
+    }
+    // Canonical CBOR key order: shorter keys first, then bytewise.
+    types.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    set(
+        &mut core,
+        "types",
+        V::Map(types.into_iter().map(|(k, v)| (text(&k), v)).collect()),
+    );
+    core
+}
+
+/// The installation check is linear in the package (C020 T6, #1239): a
+/// program twice as wide adds exactly twice the work.
+#[test]
+fn installation_check_work_is_linear_in_program_width() {
+    assert_linear(
+        "width",
+        [1024, 2048, 4096].map(|width| check_work(&program_of_width(width))),
+    );
+}
+
+/// A type chain whose full expansion doubles at each link costs check work
+/// linear in its length, not in its expansion (C020 T6, #1239).
+#[test]
+fn a_doubling_type_chain_costs_linear_check_work() {
+    assert_linear(
+        "chain",
+        [4, 8, 16].map(|depth| check_work(&program_with_type_chain(depth))),
+    );
 }

@@ -30,9 +30,12 @@ trap 'rm -rf "$scratch"' EXIT
 # the ordinary run, whatever the caller exported.
 export CARGO_TARGET_DIR="$scratch/target"
 
+# One tar reads the whole list: xargs would split a long list across several
+# tar invocations, whose concatenated archives the extractor stops reading
+# after the first (tar: Cannot write: Broken pipe).
 (cd "$ROOT" && git ls-files -z --cached --exclude-standard | grep -zv '^$' |
   while IFS= read -r -d '' file; do [[ -e "$file" ]] && printf '%s\0' "$file"; done |
-  xargs -0 tar -cf -) | tar -xf - -C "$scratch"
+  tar --null -T - -cf -) | tar -xf - -C "$scratch"
 
 cd "$scratch"
 git apply --check "$PATCH"

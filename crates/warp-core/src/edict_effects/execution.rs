@@ -247,13 +247,13 @@ impl Program {
                 };
                 if let Some(failed) = failed {
                     run.failed_read = Some(failed);
-                    if self.charge_independent(
+                    if let Some(refusal) = self.charge_independent(
                         failed,
                         instructions.get(index + 1..).unwrap_or_default(),
                         depth == 0,
                         run,
                     ) {
-                        return Err(Error::StepBudgetExceeded.into());
+                        return Err(refusal.into());
                     }
                 }
                 return Err(error.clone());
@@ -272,7 +272,7 @@ impl Program {
         rest: &'p [Instruction],
         with_result: bool,
         run: &mut Run<'p, '_, '_, '_>,
-    ) -> bool {
+    ) -> Option<Error> {
         let mut peeks = ContinuationReads {
             reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
             program: self,
@@ -294,7 +294,7 @@ impl Program {
         }
         run.meter.adopt_tariff(continuation.meter());
         // The specified events past the frame's ceilings make it over budget.
-        let exceeded = continuation.meter().exceeded();
+        let exceeded = continuation_refusal(continuation.meter());
         // One scan allowance per evaluation: the next continuation of this
         // failure starts from what this one used.
         run.usage = peeks.usage;
@@ -310,7 +310,7 @@ impl Program {
         items: Vec<Value>,
         body: &'p [Instruction],
         run: &mut Run<'p, '_, '_, '_>,
-    ) -> bool {
+    ) -> Option<Error> {
         let mut peeks = ContinuationReads {
             reads: run.peeked.take().unwrap_or_else(|| run.access.peek()),
             program: self,
@@ -327,7 +327,7 @@ impl Program {
         let _finished = continuation.rounds(binder, items, body);
         run.meter.adopt_tariff(continuation.meter());
         // The specified events past the frame's ceilings make it over budget.
-        let exceeded = continuation.meter().exceeded();
+        let exceeded = continuation_refusal(continuation.meter());
         // One scan allowance per evaluation: the next continuation of this
         // failure starts from what this one used.
         run.usage = peeks.usage;
@@ -456,8 +456,10 @@ impl Program {
                 if let Some(failed) = run.failed_read {
                     // The remaining rounds still run in the specified
                     // semantics.
-                    if self.charge_rounds(failed, binder, values.collect(), body, run) {
-                        return Err(Error::StepBudgetExceeded.into());
+                    if let Some(refusal) =
+                        self.charge_rounds(failed, binder, values.collect(), body, run)
+                    {
+                        return Err(refusal.into());
                     }
                 }
                 return Err(error);
@@ -943,4 +945,17 @@ fn address_value(value: &Value) -> Result<(NodeKey, TypeId), Error> {
         },
         TypeId(id("typeId")?),
     ))
+}
+
+/// The refusal a charge-only continuation's meter makes the frame report
+/// once its walk passed a ceiling (echo#1285): the dimension it exceeded,
+/// steps first when both were.
+pub(super) fn continuation_refusal(meter: &Meter) -> Option<Error> {
+    // A zero charge admits nothing new: it fails exactly when that
+    // dimension's usage is already past its ceiling.
+    let mut probe = *meter;
+    probe
+        .charge_steps(0)
+        .err()
+        .or_else(|| probe.allocate(0).err().map(|_| Error::StepBudgetExceeded))
 }

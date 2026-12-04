@@ -16,7 +16,7 @@
   carries 2,741 and 2,728. On 0 to 4 source edges, one real `tick_once`
   refuses each run with its authored reason and an obstruction receipt
   entry. The receipt carries the frame's exact `ambyte-tariff/3` charge,
-  which is never above the carried bound. The payload adds exactly its
+  which is never above the carried bound on 0 to 5 edges (at most 2,506). The charges are pinned and equal on both schedules. The payload adds exactly its
   static price, 13. The charge does not equal the bound: the constant bound
   prices the read at its maximum, while a run reads the edges that exist,
   and five edges refuse at the read first. `effect_step_publication` expects

@@ -33,6 +33,9 @@ const REASON_BOUND: u64 = 2_728;
 const PAYLOAD_BOUND: u64 = 2_741;
 /// The payload's static price: the `3u64` constant, 5 + 8.
 const PAYLOAD_PRICE: u64 = 13;
+/// The payload run's charge on 0 to 5 source edges, the same on both
+/// schedules. Pinned so a drift that moves both programs alike still shows.
+const PAYLOAD_CHARGES: [u64; 6] = [2_485, 2_314, 2_378, 2_442, 2_506, 1_675];
 /// The most `E` edges the read admits before it refuses with
 /// `EdgeBoundExceeded`.
 const ADMITTED_EDGES: u8 = 4;
@@ -230,9 +233,11 @@ fn refused_charge(hex_text: &str, edges: u8, reason: &str) -> u64 {
 /// and on every edge count the read admits, the payload run's receipt
 /// charge is at most its bound and exceeds the payload-free run's by
 /// exactly the payload's price.
-fn payload_charges_its_price(payload: &str, reason: &str) {
+/// Returns the payload run's charge on 0 to 5 edges.
+fn payload_charges_its_price(payload: &str, reason: &str) -> Vec<u64> {
     assert_eq!(carried_bound(reason), REASON_BOUND);
     assert_eq!(carried_bound(payload), PAYLOAD_BOUND);
+    let mut charges = Vec::new();
     for edges in 0..=ADMITTED_EDGES {
         let with_payload = refused_charge(payload, edges, "fx.Traced");
         let without = refused_charge(reason, edges, "fx.SourceMissing");
@@ -245,16 +250,26 @@ fn payload_charges_its_price(payload: &str, reason: &str) {
             PAYLOAD_PRICE,
             "{edges} edges: the payload adds exactly its static price"
         );
+        charges.push(with_payload);
     }
     // One edge more and the read refuses first: the guard and its payload
     // never run.
-    refused_charge(payload, ADMITTED_EDGES + 1, "fx.EdgeBoundExceeded");
+    let refused = refused_charge(payload, ADMITTED_EDGES + 1, "fx.EdgeBoundExceeded");
+    assert!(
+        refused <= PAYLOAD_BOUND,
+        "{refused} within the carried bound"
+    );
+    charges.push(refused);
+    charges
 }
 
 /// The copying schedule (`edict.core-cost/v1`).
 #[test]
 fn a_failing_require_charges_its_payload_at_its_price_when_copying() {
-    payload_charges_its_price(COPYING_PAYLOAD, COPYING_REASON);
+    assert_eq!(
+        payload_charges_its_price(COPYING_PAYLOAD, COPYING_REASON),
+        PAYLOAD_CHARGES
+    );
 }
 
 /// The shared-read schedule (`edict.core-cost/v2`). Its packages differ from
@@ -263,5 +278,8 @@ fn a_failing_require_charges_its_payload_at_its_price_when_copying() {
 fn a_failing_require_charges_its_payload_at_its_price_on_shared_reads() {
     assert_ne!(SHARED_PAYLOAD, COPYING_PAYLOAD);
     assert_ne!(SHARED_REASON, COPYING_REASON);
-    payload_charges_its_price(SHARED_PAYLOAD, SHARED_REASON);
+    assert_eq!(
+        payload_charges_its_price(SHARED_PAYLOAD, SHARED_REASON),
+        PAYLOAD_CHARGES
+    );
 }

@@ -39,7 +39,9 @@ installs each package unchanged and runs it through one real `tick_once` on
 
 - the refusal names the authored reason, with an obstruction receipt entry;
 - the receipt carries the frame's exact charge;
-- the charge is never above the carried bound;
+- the charge is never above the carried bound, on 0 to 5 edges;
+- the payload run's charges are pinned (2,485, 2,314, 2,378, 2,442, 2,506
+  and 1,675), the same on both schedules;
 - the payload run charges exactly 13 more than the payload-free run.
 
 The charge does not reach the bound. The bound prices the read at its

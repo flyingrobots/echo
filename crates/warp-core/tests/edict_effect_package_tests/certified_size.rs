@@ -289,3 +289,39 @@ fn a_doubling_type_chain_costs_linear_check_work() {
         [4, 8, 16].map(|depth| check_work(&program_with_type_chain(depth))),
     );
 }
+
+/// The node budget the lowerer's recording pass spends certifying
+/// `core`'s `update@1` (`instruction_relation::certify_spending` under
+/// `CERTIFIED_WORK`, as `typing_certificate` records it).
+fn certify_spend(core: &V) -> u64 {
+    use warp_core::edict_pure::{instruction_relation, model::CERTIFIED_WORK};
+    let target = compiled_target(core);
+    let exports = compiled_exports();
+    let (_, spent) = instruction_relation::certify_spending(
+        core,
+        "update@1",
+        get(get(&target, "intents"), "update@1"),
+        &exports,
+        &std::collections::BTreeMap::new(),
+        CERTIFIED_WORK,
+    )
+    .expect("certified");
+    spent as u64
+}
+
+/// Recording a typing certificate types each declared name once
+/// (flyingrobots/echo#1305): a doubling record chain of depth 32, whose
+/// full expansion has 2^32 leaves, is certified and Echo's check accepts
+/// it, and the recording spend for depths 8, 16 and 32 grows by no more
+/// than a doubled step.
+#[test]
+fn a_doubling_type_chain_of_depth_32_is_certified_and_checked() {
+    let deep = program_with_type_chain(32);
+    let (work, _) = check_work(&deep);
+    assert!(work > 0);
+    let [one, two, four] = [8, 16, 32].map(|depth| certify_spend(&program_with_type_chain(depth)));
+    assert!(
+        one <= two && two <= four && four - two <= 2 * (two - one),
+        "recording spend: {one} {two} {four}"
+    );
+}

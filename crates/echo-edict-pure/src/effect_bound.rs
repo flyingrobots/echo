@@ -46,9 +46,19 @@ pub enum EffectNode {
         binding: Binding,
         writes: bool,
     },
-    Require(Predicate),
-    /// A call to a failing helper, guarded on its outcome.
-    Attempt(Binding),
+    /// A guard: its predicate, then, on the failing path, its reason's
+    /// payload fields in Core's key order.
+    Require {
+        predicate: Predicate,
+        payload: Vec<Expr>,
+    },
+    /// A call to a failing helper, guarded on its outcome. `failures` holds
+    /// each failure arm's reason payload fields, arms and fields in Core's
+    /// key order.
+    Attempt {
+        binding: Binding,
+        failures: Vec<Vec<Expr>>,
+    },
     For {
         binder: String,
         item: RuntimeType,
@@ -138,7 +148,7 @@ impl Meter<'_, '_> {
                 scope.insert(binding.id.clone(), binding.ty.clone());
                 charge
             }
-            EffectNode::Require(predicate) => add(
+            EffectNode::Require { predicate, .. } => add(
                 self.pricer.predicate_at(predicate, scope, depth + 1)?,
                 event(1)?,
             )?,
@@ -154,7 +164,7 @@ impl Meter<'_, '_> {
                 scope.insert(binding.id.clone(), binding.ty.clone());
                 add(charge, event(touched)?)?
             }
-            EffectNode::Attempt(binding) => {
+            EffectNode::Attempt { binding, .. } => {
                 let charge = self.pricer.expr_at(&binding.value, scope, depth + 1)?.0;
                 scope.insert(binding.id.clone(), binding.ty.clone());
                 add(charge, event(1)?)?
@@ -206,9 +216,9 @@ fn block_bounds(block: &EffectBlock, out: &mut Vec<u64>, depth: usize) -> Result
     for node in &block.nodes {
         match node {
             EffectNode::Let(binding)
-            | EffectNode::Attempt(binding)
+            | EffectNode::Attempt { binding, .. }
             | EffectNode::Effect { binding, .. } => expr_bounds(&binding.value, out, depth + 1)?,
-            EffectNode::Require(predicate) => predicate_bounds(predicate, out, depth + 1)?,
+            EffectNode::Require { predicate, .. } => predicate_bounds(predicate, out, depth + 1)?,
             EffectNode::For {
                 iterable,
                 bound,

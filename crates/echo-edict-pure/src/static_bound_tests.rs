@@ -272,3 +272,42 @@ fn a_byte_count_prices_its_needle_as_the_literal_operand_it_was() {
     };
     assert_eq!(price(&count, &BTreeMap::new()).unwrap(), 30);
 }
+
+fn u64_const(value: i128) -> Expr {
+    Expr::Constant(Value::Integer(value), Some(8))
+}
+
+fn at(list: Expr) -> Expr {
+    Expr::ListAt {
+        ty: U8,
+        value: Box::new(list),
+        index: Box::new(u64_const(0)),
+    }
+}
+
+#[test]
+fn a_field_of_a_listed_record_is_priced() {
+    // Amblicit `a448baf2` (amblicit#446): `core.list.at([{x: 1u8}], 0u64).x`.
+    // `{x: 1u8}`: the constant 6 and the record 5 + 1 = 6: 12. The list:
+    // 12 + (5 + 1) = 18. The read: the index 13 and 5 + (8 + 1) = 14: 45.
+    // `.x`: 5 + (1 + 1) = 7: 52.
+    let record = Expr::Record(vec![("x".into(), u8_const(1))]);
+    let expr = Expr::Field(Box::new(at(Expr::List(vec![record]))), "x".into());
+    assert_eq!(price(&expr, &BTreeMap::new()).unwrap(), 52);
+}
+
+#[test]
+fn an_item_of_a_listed_list_is_priced() {
+    // Amblicit `a448baf2`: `core.list.at(core.list.at([[1u8, 2u8]], 0u64),
+    // 0u64)`. `[1u8, 2u8]`: 6 + 6 + (5 + 2) = 19; the outer list 19 + (5 +
+    // 2) = 26; the outer read 13 + 5 + (8 + 2) = 28: 54; the inner read 13
+    // + 5 + (8 + 1) = 27: 81.
+    let inner = Expr::List(vec![u8_const(1), u8_const(2)]);
+    let expr = at(at(Expr::List(vec![inner])));
+    assert_eq!(price(&expr, &BTreeMap::new()).unwrap(), 81);
+}
+
+#[test]
+fn an_empty_list_literal_has_no_item_bytes() {
+    assert_eq!(price(&Expr::List(Vec::new()), &BTreeMap::new()).unwrap(), 5);
+}

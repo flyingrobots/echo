@@ -142,7 +142,10 @@ fn block(
         let kind = text_field(node, "kind").map_err(invalid)?;
         nodes.push(match kind {
             "let" => EffectNode::Let(binding(node, "value", parser)?),
-            "attempt" => EffectNode::Attempt(binding(node, "value", parser)?),
+            "attempt" => EffectNode::Attempt {
+                binding: binding(node, "value", parser)?,
+                failures: Vec::new(),
+            },
             "effect" => {
                 let step = steps
                     .get(&std::ptr::from_ref(node))
@@ -159,11 +162,12 @@ fn block(
                     writes: WRITE_OPERATIONS.contains(&operation),
                 }
             }
-            "require" => EffectNode::Require(
-                parser
+            "require" => EffectNode::Require {
+                predicate: parser
                     .predicate(field(node, "predicate").map_err(invalid)?, 0)
                     .map_err(invalid)?,
-            ),
+                payload: Vec::new(),
+            },
             "for" => {
                 let binder = field(node, "binder").map_err(invalid)?;
                 let bound = field(node, "bound").map_err(invalid)?;

@@ -128,6 +128,14 @@ name = "scheduler_fault_recovery_authority"
 required-features = ["trusted_runtime"]
 
 [[test]]
+name = "replace_range_admission_tests"
+required-features = ["trusted_runtime"]
+
+[[test]]
+name = "recertify_retained_packages"
+required-features = ["trusted_runtime"]
+
+[[test]]
 name = "installed_contract_registry_tests"
 required-features = ["native_rule_bootstrap"]
 

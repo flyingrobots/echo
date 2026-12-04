@@ -49,6 +49,10 @@
   `165c816f` (#1294 with main merged; G4 candidates byte-equal): lowerer
   `ce094b9b…` (1,203,882 bytes), verifier `a8280c7e…` (1,257,371 bytes);
   package digest `028dd4be…`, manifest `f1ff8759…`.
+- Provider components promoted from det-gates run 47272435006, built at
+  `c84702f1` (#1300 with #1301, #1302 and main merged; G4 candidates
+  byte-equal): lowerer `e5ce3559…` (1,332,552 bytes), verifier `deb8e1f9…`
+  (1,257,291 bytes); package digest `0b22bf4f…`, manifest `03f515e2…`.
 - The package admission policy can carry the scalar effect maximum `B`
   (`with_maximum_effect_units`, ruling C022 rule 2, flyingrobots/echo#1295).
   Installation refuses an effect package whose `effect_profile` bound is

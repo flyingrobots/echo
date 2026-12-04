@@ -450,3 +450,54 @@ fn a_terminal_reasons_payload_is_no_tariff_event() {
     assert!(payload.is_ok());
     assert_eq!(meter.tariff_charge(), Some(0));
 }
+
+/// The refusal the frame reports for a continuation that passed the
+/// allocation ceiling only (echo#1285, the `malformed-buffer` row of
+/// jedit#448/#452): the allocation dimension, not steps. Both executors,
+/// the copying (recording) one and the shared-read one in the Tick, report
+/// through `continuation_refusal`.
+#[test]
+fn a_continuation_past_the_allocation_ceiling_reports_allocation() {
+    let helpers = BTreeMap::new();
+    let mut atoms = Atoms { bytes: vec![0; 8] };
+    let tight = Meter::new(EvaluationLimits {
+        max_allocated_bytes: 64,
+        ..meter_limits()
+    })
+    .for_tariff_continuation();
+    let rest = [Instruction::Let(Binding {
+        name: "big".into(),
+        ty: RuntimeType::Bytes { min: 0, max: 1024 },
+        value: Expr::constant(Value::Bytes(vec![0; 1024])),
+    })];
+    let mut continuation =
+        Continuation::new(&helpers, BTreeMap::new(), "failed", tight, &mut atoms);
+    continuation.block(&rest);
+    let (steps, allocated) = continuation.meter().usage();
+    assert!(
+        steps <= meter_limits().max_steps && allocated > 64,
+        "{steps} {allocated}"
+    );
+    assert_eq!(
+        super::continuation_refusal(continuation.meter()),
+        Some(crate::edict_pure::EvaluationError::AllocationBudgetExceeded)
+    );
+}
+
+/// A continuation past the step ceiling still reports steps, and one within
+/// both ceilings reports nothing.
+#[test]
+fn a_continuation_past_the_step_ceiling_reports_steps_and_one_within_reports_none() {
+    let tight = Meter::new(EvaluationLimits {
+        max_steps: 1,
+        ..meter_limits()
+    })
+    .for_tariff_continuation();
+    let mut over = tight;
+    let _ = over.charge_steps(2);
+    assert_eq!(
+        super::continuation_refusal(&over),
+        Some(crate::edict_pure::EvaluationError::StepBudgetExceeded)
+    );
+    assert_eq!(super::continuation_refusal(&tight), None);
+}

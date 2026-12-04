@@ -860,3 +860,87 @@ fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
         refusal.detail
     );
 }
+
+/// flyingrobots/echo#1251, batch-order fuzz through the real Tick: four
+/// distinct link invocations (they differ only in their step budget), all
+/// writing `FROM`'s `E` slot, are submitted to fresh hosts in every arrival
+/// order and settled by one `tick_once` each. Each order must give the same
+/// parent state root after the Tick, the same single committed member (the
+/// first in ingress order, C021 rule 1), and the same three key deferrals
+/// that stay pending with no outcome (C021 rules 2 and 4).
+///
+/// This is an end-to-end witness, not a test of the effect pass in
+/// isolation: the head inbox is keyed by ingress identity, so arrival order
+/// does not reach the pass, and no single-line break of the pass turns it
+/// RED. The calibrated settlement-order fuzz is
+/// `mixed_batch_decisions_are_independent_of_arrival_order`.
+#[test]
+fn effect_batch_decisions_are_independent_of_submission_order() {
+    const STEPS: [i128; 4] = [16_384, 16_385, 16_386, 16_387];
+    let mut expected: Option<(Hash, Vec<Option<bool>>)> = None;
+    let mut orders = Vec::new();
+    for a in 0..4 {
+        for b in 0..4 {
+            for c in 0..4 {
+                for d in 0..4 {
+                    let order = [a, b, c, d];
+                    let mut seen = [false; 4];
+                    if order
+                        .iter()
+                        .all(|&i| !std::mem::replace(&mut seen[i], true))
+                    {
+                        orders.push(order);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(orders.len(), 24, "every permutation of four");
+    for order in orders {
+        let (mut host, head, installed) = host();
+        // Submission identities by invocation, whatever the arrival order.
+        let mut submissions = [[0_u8; 32]; 4];
+        for index in order {
+            let bytes = invocation_with_steps(&host, head, &installed, STEPS[index]);
+            submissions[index] = submit(&mut host, head, bytes);
+        }
+        host.tick_once().expect("the Tick runs");
+        let root = host
+            .echo_operation_evaluation_basis_v1(head, application_basis())
+            .expect("basis")
+            .state_root();
+        // Per invocation: Some(true) committed, Some(false) another
+        // outcome, None no outcome (pending).
+        let decided = submissions
+            .iter()
+            .map(
+                |submission| match host.echo_operation_action_outcome_v1(submission) {
+                    None => None,
+                    Some(EchoOperationActionOutcomeV1::Effect(result)) => Some(matches!(
+                        result.arm(),
+                        EchoOperationEffectArmV1::Committed { .. }
+                    )),
+                    Some(other) => panic!("an effect outcome or none, got {other:?}"),
+                },
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(
+            decided.iter().filter(|d| **d == Some(true)).count(),
+            1,
+            "exactly one link commits: {decided:?}"
+        );
+        assert_eq!(
+            decided.iter().filter(|d| d.is_none()).count(),
+            3,
+            "the three interfering links stay pending: {decided:?}"
+        );
+        match &expected {
+            None => expected = Some((root, decided)),
+            Some(first) => assert_eq!(
+                (&root, &decided),
+                (&first.0, &first.1),
+                "arrival order {order:?} changed the Tick"
+            ),
+        }
+    }
+}

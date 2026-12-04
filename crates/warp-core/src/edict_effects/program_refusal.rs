@@ -58,6 +58,11 @@ pub enum EffectProgramRefusal {
     /// policy's scalar effect maximum `B` (ruling C022 rule 2).
     #[error("effect-program.bound-above-maximum")]
     BoundAboveMaximum,
+    /// The `effect_profile` bound `U` is not the bound installation
+    /// recomputes from the certified program, or the program has no
+    /// computable bound (ruling C022 rule 2).
+    #[error("effect-program.bound-mismatch")]
+    BoundMismatch,
 }
 
 impl EffectProgramRefusal {
@@ -78,6 +83,7 @@ impl EffectProgramRefusal {
             Self::TypingCertificate => "effect-program.typing-certificate",
             Self::EffectProfile => "effect-program.effect-profile",
             Self::BoundAboveMaximum => "effect-program.bound-above-maximum",
+            Self::BoundMismatch => "effect-program.bound-mismatch",
         }
     }
 }

@@ -45,6 +45,26 @@
 
 ### Changed
 
+- Installation recomputes an effect package's bound `U` (ruling C022 rule 2,
+  flyingrobots/echo#1262). In the same pass as the typing-certificate check,
+  `warp-core` prices the certified program with `echo-edict-pure`'s
+  `ambyte-tariff/3` calculation (`certified_bound::checked_bound`, which
+  takes the checked certificate instead of checking it again) and refuses an
+  `effect_profile` bound that differs, or a program it cannot price, as
+  `effect-program.bound-mismatch`. The scalar maximum `B` is then compared
+  with a recomputed `U`. Recovery re-runs this admission, so a retained
+  installation with a wrong bound no longer recovers: reopening a runtime WAL
+  that holds one fails as a whole, it is not skipped. Every package the
+  provider lowerer built since flyingrobots/echo#1300 carries the shared
+  calculation's `U`, and no production path persists an effect installation
+  yet; a WAL written by tests or by hand with an arbitrary `U` must be
+  rewritten. Rolling back to a binary from before flyingrobots/echo#1297
+  still refuses a retained policy that carries `B`. Test fixtures that
+  carried an arbitrary `U` now carry the computed one (`link` 2,674, the
+  staged-then-failed program 2,615). Lowerer promoted from det-gates run
+  47290543906 at `54d2bbf4` (G4 candidates byte-equal): `188c891a...`
+  (1,332,563 bytes); the verifier's bytes are unchanged (`2e51bf49...`);
+  provider package `7a854d7a...`.
 - An effect program that its typing certificate accepts is no longer refused
   or faulted by the old 65,536-node limits (flyingrobots/echo#1243).
   Preparation, the helper-height walk, the check's reading of declared names

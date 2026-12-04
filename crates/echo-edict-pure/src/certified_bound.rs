@@ -68,6 +68,23 @@ pub fn certified_bound(
         certificate,
     )
     .map_err(|_| refused("the typing certificate does not check"))?;
+    checked_bound(module, intent_name, target, &checked, certificate)
+}
+
+/// `U` from a certificate [`instruction_relation::check`] has already
+/// accepted as `checked`, so installation prices the program in the same
+/// pass as its certificate check, never checking it twice (C022 rule 2,
+/// flyingrobots/echo#1262). The arguments are those `checked` came from.
+///
+/// # Errors
+/// As [`certified_bound`], except that the certificate is not re-checked.
+pub fn checked_bound(
+    module: &Value,
+    intent_name: &str,
+    target: &Value,
+    checked: &instruction_relation::Checked,
+    certificate: &[u8],
+) -> Result<u64, BoundError> {
     let rounds = Recorder::checking(certificate)
         .map_err(|_| refused("the typing certificate"))?
         .certified_rounds(&format!("intent:{intent_name}"))

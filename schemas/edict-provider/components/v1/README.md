@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 1,332,581 bytes with SHA-256
-`54939f92f3260795b959e43da1ebb70000025d688e290925e8c40e2548a1701e`.
+The checked component is 1,332,563 bytes with SHA-256
+`188c891adc983f84252766b430913c828dfb2c77ed03e6608805beed707cdef9`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -65,13 +65,13 @@ it charges `len`, `at` and `slice` their byte operand one cell and a
 comparison its shorter operand. The lowerer also links `echo-edict-pure`
 (flyingrobots/echo#1245), and both carry the C022 effect profile (flyingrobots/echo#1258); the lowerer emits and the verifier checks the C020 typing certificate (flyingrobots/echo#1240, #1242), and the effect carriage is read from the
 Target IR intent under the `effect-bound-v1` provider schema with the 256 MiB and 2^29-step
-effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243), and the lowerer refuses an `effectBound` that disagrees with the `ambyte-tariff/3` bound computed in `echo-edict-pure` (flyingrobots/echo#1298, #1299, #1296), and the check reports the spend of reading declared type names (flyingrobots/echo#1239). Both were built from source commit
-`223d226c9c3f397152b45ae30d6b670063545a21` (#1304 with main merged) by the two
+effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243), and the lowerer refuses an `effectBound` that disagrees with the `ambyte-tariff/3` bound computed in `echo-edict-pure` (flyingrobots/echo#1298, #1299, #1296), and the check reports the spend of reading declared type names (flyingrobots/echo#1239), and `certified_bound` delegates to `checked_bound`, which installation calls (flyingrobots/echo#1262). Both were built from source commit
+`54d2bbf4091bab0aa0bad0c83e15921a50c4a5e3` (#1306 with main merged) by the two
 G4 candidate jobs of
-[det-gates run 47286914297](https://github.com/flyingrobots/echo/actions/runs/47286914297);
+[det-gates run 47290543906](https://github.com/flyingrobots/echo/actions/runs/47290543906);
 both candidates were byte-identical for each component: lowerer
-`54939f92f3260795b959e43da1ebb70000025d688e290925e8c40e2548a1701e`
-(1,332,581 bytes), verifier
+`188c891adc983f84252766b430913c828dfb2c77ed03e6608805beed707cdef9`
+(1,332,563 bytes), verifier
 `2e51bf498a5b3705ab3f78769beabf42a44b9497568be6f698cae7950cda7c14`
 (1,257,339 bytes).
 

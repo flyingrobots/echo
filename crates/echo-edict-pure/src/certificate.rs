@@ -126,6 +126,9 @@ pub struct Recorder {
     /// expansion (echo#1305). Each entry keeps its allocation alive, so an
     /// address is never reused while it is a key.
     shared: BTreeMap<usize, (SharedFields, u64)>,
+    /// Each `types` entry's nesting depth ([`type_depth`]), `usize::MAX`
+    /// past [`MAX_TYPE_DEPTH`].
+    depths: Vec<usize>,
     bodies: Vec<Body>,
     open: Vec<Open>,
     check: Option<Box<Check>>,
@@ -879,9 +882,21 @@ impl Recorder {
             return index;
         }
         let index = self.types.len() as u64;
+        self.depths
+            .push(type_depth(&entry, &self.depths).unwrap_or(usize::MAX));
         self.types.push(entry);
         self.interned.insert(key, index);
         index
+    }
+
+    /// The nesting depth of the interned type at `index` (a leaf is 1), or
+    /// `usize::MAX` when unknown or past the checker's limit.
+    #[must_use]
+    pub fn interned_depth(&self, index: u64) -> usize {
+        usize::try_from(index)
+            .ok()
+            .and_then(|at| self.depths.get(at).copied())
+            .unwrap_or(usize::MAX)
     }
 
     /// The certificate value.

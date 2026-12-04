@@ -343,3 +343,38 @@ fn a_doubling_type_chain_of_depth_32_is_certified_and_checked() {
         "recording spend: {one} {two} {four}"
     );
 }
+
+/// Whether the lowerer certifies `core`'s `update@1` and Echo's check
+/// accepts it: `Some(true)` both, `None` recording refuses.
+fn certified_and_checked(core: &V) -> Option<bool> {
+    use warp_core::edict_pure::instruction_relation;
+    let target = compiled_target(core);
+    let exports = compiled_exports();
+    let compiled = encoded(&compiled_bundle(core, &target, &exports, "update@1"));
+    let certificate = warp_core::edict_effects::typing_certificate(&compiled).ok()?;
+    Some(
+        instruction_relation::check(
+            core,
+            "update@1",
+            get(get(&target, "intents"), "update@1"),
+            &exports,
+            &std::collections::BTreeMap::new(),
+            &certificate,
+        )
+        .is_ok(),
+    )
+}
+
+/// A declared type nests at most `MAX_DEPTH` + 1 = 65 levels in either
+/// name order (#1309 safety review finding 1): a chain of 63 links (64
+/// levels) is certified and checked; chains of 65, 131 and 200 links are
+/// refused when recorded, never certified for the checker to reject.
+#[test]
+fn a_declared_chain_past_the_nesting_limit_is_refused_in_either_order() {
+    for chain in [program_with_type_chain, program_with_reversed_type_chain] {
+        assert_eq!(certified_and_checked(&chain(63)), Some(true));
+        for depth in [65, 131, 200] {
+            assert_eq!(certified_and_checked(&chain(depth)), None, "{depth}");
+        }
+    }
+}

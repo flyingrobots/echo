@@ -55,7 +55,9 @@
   (flyingrobots/echo#1305): `certify_spending` reads declared names against
   those already typed, and the recorder interns a shared record part once.
   A doubling record chain of depth 32 is certified and checked, in either
-  name order; certificate bytes are unchanged.
+  name order; certificate bytes are unchanged. Recording refuses a declared
+  type nested past `MAX_DEPTH` + 1 levels in either order, so it never
+  certifies a chain the checker would reject.
 
 - An effect program that its typing certificate accepts is no longer refused
   or faulted by the old 65,536-node limits (flyingrobots/echo#1243).

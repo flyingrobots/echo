@@ -106,7 +106,14 @@ pub fn certify_spending<'a>(
     let mut names = Vec::new();
     for (name, _) in map(parser.types)? {
         let name = text(name)?;
-        names.push((name.to_owned(), recorder.intern(&parser.ty(name, 0)?)));
+        let index = recorder.intern(&parser.ty(name, 0)?);
+        // A declared type nests at most `MAX_DEPTH` + 1 levels, whatever
+        // order its names are typed in: the bound the checker's type table
+        // assumes (`certificate::MAX_TYPE_DEPTH`).
+        if recorder.interned_depth(index) > MAX_DEPTH + 1 {
+            return Err(Error::UnsupportedProgram);
+        }
+        names.push((name.to_owned(), index));
     }
     let helpers = scope
         .helpers

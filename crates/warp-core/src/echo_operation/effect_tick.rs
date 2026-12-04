@@ -140,6 +140,7 @@ fn kept_observation(
         reads_digest: super::footprint_digest(frame.footprint()),
         staged_digest: crate::edict_effects::staged_proposal_digest(staged),
         // The count ceiling (`EFFECT_COUNT_CEILING_V1`) is far below `u32::MAX`.
+        // A count above it is refused as it is staged, so this never saturates.
         staged_count: u32::try_from(staged.len()).unwrap_or(u32::MAX),
     }
 }

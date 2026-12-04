@@ -303,3 +303,39 @@ pub(crate) fn staged_proposal_digest(mutations: &[EffectMutation]) -> Hash {
     }
     hasher.finalize().into()
 }
+
+#[cfg(all(test, feature = "trusted_runtime"))]
+mod staged_digest_tests {
+    #![allow(clippy::unwrap_used, reason = "test fixtures fail loudly")]
+    use super::*;
+
+    /// The digest's stated layout, assembled byte by byte: the domain, the
+    /// count, then an `EnsureEdge` as kind 4 and its five ids
+    /// (flyingrobots/echo#1290).
+    #[test]
+    fn the_staged_digest_follows_its_stated_layout() {
+        let edge = EffectMutation::EnsureEdge {
+            edge: EdgeKey {
+                warp_id: WarpId([1; 32]),
+                local_id: crate::EdgeId([2; 32]),
+            },
+            from: NodeId([3; 32]),
+            to: NodeId([4; 32]),
+            ty: TypeId([5; 32]),
+        };
+        let mut bytes = b"echo:effect-staged-proposal:v1\0".to_vec();
+        bytes.extend_from_slice(&1_u64.to_le_bytes());
+        bytes.push(4);
+        for fill in 1..=5_u8 {
+            bytes.extend_from_slice(&[fill; 32]);
+        }
+        let expected: Hash = blake3::hash(&bytes).into();
+        assert_eq!(staged_proposal_digest(&[edge]), expected);
+        let mut empty = b"echo:effect-staged-proposal:v1\0".to_vec();
+        empty.extend_from_slice(&0_u64.to_le_bytes());
+        assert_eq!(
+            staged_proposal_digest(&[]),
+            Hash::from(blake3::hash(&empty))
+        );
+    }
+}

@@ -918,7 +918,13 @@ fn a_committed_effect_records_its_tariff_charge() {
 #[test]
 fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
     let crate::echo_operation::effect_tick::EffectTickResultV1::Refused { arm, units, .. } =
-        crate::echo_operation::effect_tick::overflowed_tariff_refusal()
+        crate::echo_operation::effect_tick::overflowed_tariff_refusal(
+            crate::EchoOperationEffectFailedObservationV1 {
+                reads_digest: [0; 32],
+                staged_digest: crate::edict_effects::staged_proposal_digest(&[]),
+                staged_count: 0,
+            },
+        )
     else {
         panic!("an overflow is refused");
     };
@@ -1161,12 +1167,13 @@ fn mixed_host() -> (
 /// The staged program evaluated as the Tick does, on the same parent: it
 /// must fail with the authored `SourceMissing` obstruction, which only the
 /// read after its `ensureEdge` can raise. Returns the frame's tariff/3
-/// charge.
+/// charge and the observation Table 11 keeps: the digest of its read
+/// footprint and of the one intent it staged (flyingrobots/echo#1290).
 fn staged_oracle(
     host: &TrustedRuntimeHost,
     head: WriterHeadKey,
     installed: &InstalledEchoOperation,
-) -> u64 {
+) -> (u64, crate::EchoOperationEffectFailedObservationV1) {
     let program = installed
         .program()
         .as_effect_program()
@@ -1199,9 +1206,23 @@ fn staged_oracle(
     );
     // The package's structured IR binds `fx.ensureEdge` before `fx.outgoing`,
     // and only the read's failure map produces `SourceMissing`, so the write
-    // was staged before the failure. The frame keeps no buffer for a failed
-    // run, so the staging is not observable here.
-    frame.tariff_charge().expect("no overflow")
+    // was staged before the failure, and the frame keeps it.
+    let staged = frame.failed_staging();
+    assert!(
+        matches!(
+            staged,
+            [crate::edict_effects::EffectMutation::EnsureEdge { edge, from, to, .. }]
+                if edge.local_id == STAGED_EDGE && *from == STAGED_FROM && *to == TARGET
+        ),
+        "the one staged intent is the edge write: {staged:?}"
+    );
+    assert!(frame.buffered_mutations().is_empty(), "nothing is proposed");
+    let observation = crate::EchoOperationEffectFailedObservationV1 {
+        reads_digest: crate::echo_operation::footprint_digest(frame.footprint()),
+        staged_digest: crate::edict_effects::staged_proposal_digest(staged),
+        staged_count: 1,
+    };
+    (frame.tariff_charge().expect("no overflow"), observation)
 }
 
 /// flyingrobots/echo#1283, Table 11's language-failure row through a real
@@ -1209,14 +1230,15 @@ fn staged_oracle(
 /// read. It is terminal (`EvaluationRefused` at the evaluation stage with
 /// the authored `SourceMissing`, its charge and an obstruction receipt
 /// entry), and its staged edge is not published, while a `link` peer in the
-/// same Tick commits. The host outcome records the charge only; the rest of
-/// Table 11's kept observation (reads, staged proposal) is not on it.
+/// same Tick commits. Its outcome keeps Table 11's whole observation: the
+/// charge, the read digest and the staged-proposal digest and count
+/// (flyingrobots/echo#1290), and the record round-trips them.
 #[test]
 fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
     let (mut host, head, link, staged) = mixed_host();
     let link_bytes = invocation(&host, head, &link);
     let staged_bytes = invocation_of(&host, head, &staged, 16_384, &staged_input());
-    let charge = staged_oracle(&host, head, &staged);
+    let (charge, observation) = staged_oracle(&host, head, &staged);
     let before = host
         .echo_operation_evaluation_basis_v1(head, application_basis())
         .expect("basis");
@@ -1236,6 +1258,27 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
     );
     assert_eq!(failed.charge().tariff(), TARIFF);
     assert_eq!(failed.charge().units(), charge, "the frame's charge");
+    let EchoOperationEffectArmV1::EvaluationRefused(refusal) = failed.arm() else {
+        unreachable!("matched above");
+    };
+    assert_eq!(
+        refusal.observation(),
+        Some(&observation),
+        "the failure keeps its reads and its staged proposal"
+    );
+    assert_ne!(
+        observation.staged_digest(),
+        crate::edict_effects::staged_proposal_digest(&[]),
+        "the staged write is in the evidence"
+    );
+    let kept = EchoOperationActionOutcomeV1::Effect(failed.clone());
+    let record = crate::echo_operation::action_record::encode_outcome_record(
+        [0x11; 32], [0x22; 32], &kept, None,
+    )
+    .expect("the failure's record writes");
+    let (_, _, decoded, _) = crate::echo_operation::action_record::decode_outcome_record(&record)
+        .expect("the failure's record reads");
+    assert_eq!(decoded, kept, "the record keeps the observation");
 
     let committed = effect_outcome(&host, &link_submission);
     assert!(

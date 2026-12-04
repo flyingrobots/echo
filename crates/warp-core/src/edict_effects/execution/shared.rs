@@ -87,7 +87,7 @@ fn admit_block(instructions: &[Instruction]) -> Result<(), Error> {
 /// The state one shared-schedule evaluation threads through its blocks.
 struct Run<'p, 'm, 'a, 'b> {
     locals: Locals<'p>,
-    mutations: Vec<EffectMutation>,
+    mutations: &'m mut Vec<EffectMutation>,
     access: &'m mut RecordedNodeAccess<'a, 'b>,
     schema: &'m EffectGraphSchema,
     meter: &'m mut Meter,
@@ -144,6 +144,7 @@ pub(super) fn run_body(
     access: &mut RecordedNodeAccess<'_, '_>,
     schema: &EffectGraphSchema,
     meter: &mut Meter,
+    staged: &mut Vec<EffectMutation>,
 ) -> Result<Evaluation, EffectFrameError> {
     // The intent boundary converts and validates the input at full size, as
     // a pure shared-read program's does: two steps per cell and its bytes.
@@ -154,7 +155,7 @@ pub(super) fn run_body(
     .input(&input, &program.input)?;
     let mut run = Run {
         locals: Locals::from([("arg.0", shared)]),
-        mutations: Vec::new(),
+        mutations: staged,
         access,
         schema,
         meter,
@@ -194,7 +195,7 @@ pub(super) fn run_body(
     }
     Ok(Evaluation {
         output,
-        mutations: run.mutations,
+        mutations: std::mem::take(run.mutations),
     })
 }
 

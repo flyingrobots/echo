@@ -57,7 +57,8 @@ pub(crate) use effect_outcome::EchoOperationEffectAdmissionV1;
 pub use effect_outcome::{
     EchoOperationEffectArmV1, EchoOperationEffectChargeV1, EchoOperationEffectDerivationKindV1,
     EchoOperationEffectDerivationRefusalV1, EchoOperationEffectEvaluationRefusalV1,
-    EchoOperationEffectEvaluationStageV1, EchoOperationEffectResultV1,
+    EchoOperationEffectEvaluationStageV1, EchoOperationEffectFailedObservationV1,
+    EchoOperationEffectResultV1,
 };
 pub(crate) mod effect_tick;
 pub use effect_tick::EchoOperationEffectPreparationV1;

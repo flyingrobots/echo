@@ -11,7 +11,9 @@
 //! the charge (`tariff` as a string, `units` as `u64`: the `ambyte-tariff/3`
 //! charge, flyingrobots/echo#1263). Sub-tags: 1 committed (patch digest, footprint
 //! digest); 2 refused outside the keys (detail); 3 evaluation refused
-//! (stage `u8`, detail); 4 derivation refused (kind `u8`, detail); 5 M1
+//! (stage `u8`, detail, then a presence byte: 0, or 1 followed by the kept
+//! observation `reads_digest` `H32`, `staged_digest` `H32`, `staged_count`
+//! `u32`, present exactly at the evaluation stage, flyingrobots/echo#1290); 4 derivation refused (kind `u8`, detail); 5 M1
 //! budget exceeded (operations `u64`, limit `u64`); 6 package changed; 7
 //! violated (kind `u8`, detail); 8 refused stale (the claimed evaluation
 //! basis identity `H32`). Sub-tag 1 appears only under a Commit
@@ -24,7 +26,7 @@ use super::super::effect_outcome::{
     derivation_kind_code, derivation_kind_of_code, EchoOperationEffectArmV1 as Arm,
     EchoOperationEffectChargeV1, EchoOperationEffectDerivationRefusalV1,
     EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
-    EchoOperationEffectResultV1,
+    EchoOperationEffectFailedObservationV1, EchoOperationEffectResultV1,
 };
 use super::super::{EchoOperationBudgetV1, EchoOperationInvocationAdmissionIdV1};
 use super::{push_string_u64, Reader, RecordError, Site};
@@ -71,6 +73,19 @@ fn read_derivation(
     })
 }
 
+/// A failure of the authored evaluation keeps its observation; a setup or
+/// completion refusal has none (flyingrobots/echo#1290).
+fn check_observation(refusal: &EchoOperationEffectEvaluationRefusalV1) -> Result<(), RecordError> {
+    let evaluated = refusal.stage == EchoOperationEffectEvaluationStageV1::Evaluation;
+    if evaluated == refusal.observation.is_some() {
+        Ok(())
+    } else {
+        Err(RecordError(
+            "an effect observation is kept exactly at the evaluation stage",
+        ))
+    }
+}
+
 /// Writes tag 11 and its body, without a coordinate.
 pub(crate) fn push_effect_arm(
     out: &mut Vec<u8>,
@@ -95,9 +110,19 @@ pub(crate) fn push_effect_arm(
             push_string_u64(out, detail);
         }
         Arm::EvaluationRefused(refusal) => {
+            check_observation(refusal)?;
             out.push(3);
             out.push(refusal.stage.code());
             push_string_u64(out, &refusal.detail);
+            match &refusal.observation {
+                None => out.push(0),
+                Some(observation) => {
+                    out.push(1);
+                    out.extend_from_slice(&observation.reads_digest);
+                    out.extend_from_slice(&observation.staged_digest);
+                    out.extend_from_slice(&observation.staged_count.to_le_bytes());
+                }
+            }
         }
         Arm::DerivationRefused(refusal) => {
             if refusal.is_violation() {
@@ -175,11 +200,27 @@ pub(super) fn read_effect_body(
         2 => Arm::RefusedOutsideKeys {
             detail: reader.bounded_string_u64()?,
         },
-        3 => Arm::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
-            stage: EchoOperationEffectEvaluationStageV1::from_code(reader.u8()?)
-                .ok_or(RecordError("unknown effect evaluation stage"))?,
-            detail: reader.bounded_string_u64()?,
-        }),
+        3 => {
+            let stage = EchoOperationEffectEvaluationStageV1::from_code(reader.u8()?)
+                .ok_or(RecordError("unknown effect evaluation stage"))?;
+            let detail = reader.bounded_string_u64()?;
+            let observation = match reader.u8()? {
+                0 => None,
+                1 => Some(EchoOperationEffectFailedObservationV1 {
+                    reads_digest: reader.h32()?,
+                    staged_digest: reader.h32()?,
+                    staged_count: reader.u32()?,
+                }),
+                _ => return Err(RecordError("unknown effect observation presence")),
+            };
+            let refusal = EchoOperationEffectEvaluationRefusalV1 {
+                stage,
+                detail,
+                observation,
+            };
+            check_observation(&refusal)?;
+            Arm::EvaluationRefused(refusal)
+        }
         4 => {
             let refusal = read_derivation(reader)?;
             if refusal.is_violation() {

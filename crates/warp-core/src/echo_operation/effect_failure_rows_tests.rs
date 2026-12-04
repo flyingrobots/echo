@@ -211,6 +211,11 @@ fn row_language_failure_is_terminal_and_publishes_nothing() {
         arm: EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
             stage: EchoOperationEffectEvaluationStageV1::Evaluation,
             detail: "the program failed after staging three writes".to_owned(),
+            observation: Some(crate::EchoOperationEffectFailedObservationV1 {
+                reads_digest: [0xe1; 32],
+                staged_digest: [0xe2; 32],
+                staged_count: 3,
+            }),
         }),
         units: 9,
         output: vec![0xf1],

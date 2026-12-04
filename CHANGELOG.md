@@ -73,6 +73,8 @@
   claimed basis names no real state now reopens; it used to make the WAL
   unreopenable.
 
+- A failed effect program keeps Table 11's whole observation (flyingrobots/echo#1290). Its `EvaluationRefused` outcome carries `EchoOperationEffectFailedObservationV1`, which holds the read-footprint digest, the digest of the intents it staged before failing, and their count. `EOACT004` sub-tag 3 records the observation after a presence byte, only at the evaluation stage. `EffectEvaluationFrame::failed_staging` exposes the staged intents. They are never published.
+
 - A compiler-built effect program, `stageThenRead`, that stages an edge write
   and then fails its read (flyingrobots/echo#1283). Ambyte `bdf320bb` built it
   through the checked provider package, and CI rebuilds it. A real

@@ -23,16 +23,17 @@
   The ReplaceRange package built from the compiler's request now carries
   `effect_profile` (`ambyte-tariff/3`, 50,516,401,070 units) and
   `key_declaration`.
-- Provider components promoted from det-gates run 47177853122 (G4 candidates
-  byte-equal): lowerer `d6a02748…` (880,756 bytes), verifier `d1de93c2…`
-  (921,296 bytes); package digest `557d7527…`. The lowerer binds the
-  regenerated provider schema digest (`2a959a0a…`), so every package it
-  writes gets a new identity, including packages without the carriage, whose
-  content is unchanged. Downstream pins of the old provider digest need a
-  rebuild.
-- The public compiler witness pins Amblicit `11dcb097`. Its predecessor
+- Provider components promoted from det-gates run 47258164962, built at
+  `52566849` with main merged (G4 candidates byte-equal): lowerer
+  `c9f65730…` (1,203,882 bytes), verifier `4ca7cec7…` (1,257,371 bytes);
+  package digest `1d13e7e3…`, manifest `dac61ef6…`. The lowerer binds the
+  regenerated provider schema digest, so every package it writes gets a new
+  identity, including packages without the carriage, whose content is
+  unchanged. Downstream pins of the old provider digest need a rebuild.
+- The public compiler witness keeps Amblicit `bdf320bb`. Its predecessor
   control is `link` with adapter key templates, which the provider at
-  `fe06a8ef` refuses at request validation.
+  `a72e77d0` (main at #1272, `catalog-v3-only-v1`) refuses at request
+  validation.
 - An authored effect program may declare up to 256 MiB (268,435,456 bytes) of
   cumulative logical allocation and run a frame of up to 2^29 steps, the
   ceilings ruled on flyingrobots/echo#1123 (flyingrobots/echo#1275, part of

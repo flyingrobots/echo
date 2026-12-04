@@ -195,7 +195,7 @@ fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, H
 }
 
 /// The retained package with the carriage on the intent of the embedded
-/// artifact `carrier` (`core_artifact` or `target_ir_artifact`).
+/// artifact `carrier` (`core_artifact`, `target_ir_artifact`, or `both`).
 fn profiled_package_carried_in(carrier: &str) -> (Vec<u8>, Hash) {
     profiled_package_with(PACKAGE, key_declaration(), None, carrier)
 }
@@ -232,13 +232,13 @@ fn profiled_package_with(
                 insert(carried, "effectKeys", Value::Bytes(declaration.clone()));
             };
             edit_embedded(bundle, "core_artifact", |module| {
-                if carrier == "core_artifact" {
+                if carrier != "target_ir_artifact" {
                     carry(module);
                 }
                 core_identity = digest("edict.core.module/v1", module);
             });
             edit_embedded(bundle, "target_ir_artifact", |target| {
-                if carrier == "target_ir_artifact" {
+                if carrier != "core_artifact" {
                     carry(target);
                 }
                 *field(
@@ -1348,13 +1348,20 @@ mod wal_recovery;
 mod wal_recovery_mixed;
 
 /// flyingrobots/echo#1277: the compiler writes the C022 carriage on the
-/// Target IR intent. The same package with the carriage on the Core intent,
-/// every identity recomputed, is refused at preparation.
+/// Target IR intent. The same package that also carries it on the Core
+/// intent, every identity recomputed, is refused at preparation: the envelope
+/// profile still matches the Target IR carriage, so the Core carriage is the
+/// only defect.
 #[test]
 fn a_carriage_on_the_core_intent_is_refused_at_preparation() {
     let (bytes, identity) = profiled_package_carried_in("target_ir_artifact");
     crate::ExecutableOperationPackage::prepare(&bytes, identity)
         .expect("control: the Target IR carriage prepares");
-    let (bytes, identity) = profiled_package_carried_in("core_artifact");
-    assert!(crate::ExecutableOperationPackage::prepare(&bytes, identity).is_err());
+    let (bytes, identity) = profiled_package_carried_in("both");
+    let refusal = crate::ExecutableOperationPackage::prepare(&bytes, identity)
+        .expect_err("a Core carriage is refused");
+    assert!(
+        format!("{refusal:?}") == "InvalidPackage",
+        "unexpected refusal: {refusal:?}"
+    );
 }

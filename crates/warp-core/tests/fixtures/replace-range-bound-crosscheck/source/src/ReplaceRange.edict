@@ -1,12 +1,12 @@
 package jedit.text.replace_range@2;
 
-use lawpack jedit.text@2 digest "sha256:0e0f0cc421582686fc7f6d4ed5e30684c67f867e668d16756cc2253a00af5926" as text;
+use lawpack jedit.text@2 digest "sha256:db6202e0488e63b1503716a0916eead64a404901c25f9b124966e40a11a94027" as text;
 use target echo.dpo@2 digest "sha256:4e60b1297d4d5e38bb9029d225a7074c9e0a7932792cb8644276cdf7ceeb173c" as echo;
-use module jedit.text.codec@1 digest "sha256:31bb25521604d0642c6acb8bae97dd9d130f330f9910fad82aeee96c1c65cefd" as codec;
+use module jedit.text.codec@1 digest "sha256:4978566fd030ba37cb484d2a1f313c5fffaaea47544463600504a74d3583d25e" as codec;
 use module jedit.text.identity@1 digest "sha256:2a961081b996598a5ae969aa6e683d5ad65827c477995180eef8fa0ec1bdffce" as ids;
-use module jedit.text.closure@1 digest "sha256:3491dbf14621b3bd75f02d25dbcb662bfad47514ec16ef8f8a8e08d6acf37df8" as closure;
-use module jedit.text.proposal@1 digest "sha256:59393bc3eec890eec1e34accfabec3d5c5391d6587d5e1c4cd15cbebeed22cef" as proposal;
-use module jedit.text.plan@1 digest "sha256:3117db3c7685d27183c98c370c5ab73fc999bf713fe1f42b74e33cc2af183e2c" as plan;
+use module jedit.text.closure@1 digest "sha256:edd1e6928523fff8d069eb8d7198ef5aa3354eb3dcb0a987ce213e93e9629ad4" as closure;
+use module jedit.text.proposal@1 digest "sha256:17663f792ea1716f6418df9f147e8df315f33ec3de324afcfac6e01d5911eb2c" as proposal;
+use module jedit.text.plan@1 digest "sha256:6b4fc53a8b0167cf3cc26843c02be39cafce21da2f499bd331308abfcf89e8de" as plan;
 
 // The authored persistent-rope ReplaceRange (DL-0159, #296).
 //
@@ -39,48 +39,48 @@ intent replaceRange(input: Input) returns Output
 {
   let bufferAtom: text.Atom = text.readAtom({ nodeId: input.bufferId, typeId: ids.bufferAtomType(), warpId: input.warpId })
     else {
-      missing(query) => text.FactMissing,
-      required(query) => text.FactMalformed,
-      wrongType(query) => text.FactMalformed,
-      tooLarge(query) => text.FactMalformed,
+      missing(query) => text.FactMissing({ check: b"buffer-presence" }),
+      required(query) => text.FactMalformed({ check: b"buffer-decode" }),
+      wrongType(query) => text.FactMalformed({ check: b"buffer-decode" }),
+      tooLarge(query) => text.FactMalformed({ check: b"buffer-decode" }),
     };
-  let buffer = codec.decodeBuffer(bufferAtom) else text.FactMalformed;
+  let buffer = codec.decodeBuffer(bufferAtom) else text.FactMalformed({ check: b"buffer-decode" });
   let canonical: text.Edges = text.outgoing({ edgeType: ids.canonicalHeadEdge(), nodeId: input.bufferId, warpId: input.warpId })
     else {
-      sourceMissing(query) => text.FactMissing,
-      edgeBound(query) => text.ResourceLimitExceeded,
-      scanBound(query) => text.ResourceLimitExceeded,
+      sourceMissing(query) => text.FactMissing({ check: b"basis" }),
+      edgeBound(query) => text.ResourceLimitExceeded({ check: b"basis" }),
+      scanBound(query) => text.ResourceLimitExceeded({ check: b"basis" }),
     };
   let current = if listLen(canonical) == 1u64 && 0u64 < listLen(canonical) then listAt(canonical, 0u64).toId else ids.leafType();
-  require current == input.basisHeadId else text.BasisNotCanonical;
-  require input.startByte <= input.endByte else text.RangeOrderInvalid;
-  require isUtf8(input.replacement) else text.ReplacementNotUtf8;
+  require current == input.basisHeadId else text.BasisNotCanonical({ check: b"basis" });
+  require input.startByte <= input.endByte else text.RangeOrderInvalid({ check: b"range-order" });
+  require isUtf8(input.replacement) else text.ReplacementNotUtf8({ check: b"replacement" });
 
   let anchors: text.Edges = text.outgoing({ edgeType: ids.anchorEdge(), nodeId: input.basisHeadId, warpId: input.warpId })
     else {
-      sourceMissing(query) => text.FactMissing,
-      edgeBound(query) => text.ResourceLimitExceeded,
-      scanBound(query) => text.ResourceLimitExceeded,
+      sourceMissing(query) => text.FactMissing({ check: b"closure-validation" }),
+      edgeBound(query) => text.ResourceLimitExceeded({ check: b"closure-validation" }),
+      scanBound(query) => text.ResourceLimitExceeded({ check: b"closure-validation" }),
     };
   let anchor = if 0u64 < listLen(anchors) then listAt(anchors, 0u64).toId else ids.leafType();
-  require input.schedule.version == closure.scheduleVersion() else text.ClosureInsufficient;
+  require input.schedule.version == closure.scheduleVersion() else text.ClosureInsufficient({ check: b"closure-validation" });
 
   let p = plan.plan(input.schedule.rows, {
     warp: input.warpId, basis: input.basisHeadId, anchor, anchors: listLen(anchors),
     start: input.startByte, end: input.endByte, replacement: input.replacement,
     witness: input.schedule.witness,
   });
-  require p.code != plan.headMalformed() else text.FactMalformed;
-  require p.code != plan.rangeOutOfBounds() else text.RangeOutOfBounds;
-  require p.code != plan.identityMismatch() else text.ContentIdentityMismatch;
-  require p.code != plan.factMalformed() else text.FactMalformed;
-  require p.code != plan.malformedRope() else text.MalformedRope;
-  require p.code != plan.resourceLimit() else text.ResourceLimitExceeded;
-  require p.code != plan.closureInsufficient() else text.ClosureInsufficient;
-  require p.code != plan.arithmeticOverflow() else text.ArithmeticOverflow;
-  require p.code != plan.boundaryInvalid() else text.Utf8BoundaryInvalid;
-  require p.code != plan.noOp() else text.NoOp;
-  require p.code == plan.committed() else text.MalformedRope;
+  require p.code != plan.headMalformed() else text.FactMalformed({ check: p.check });
+  require p.code != plan.rangeOutOfBounds() else text.RangeOutOfBounds({ check: p.check });
+  require p.code != plan.identityMismatch() else text.ContentIdentityMismatch({ check: p.check });
+  require p.code != plan.factMalformed() else text.FactMalformed({ check: p.check });
+  require p.code != plan.malformedRope() else text.MalformedRope({ check: p.check });
+  require p.code != plan.resourceLimit() else text.ResourceLimitExceeded({ check: p.check });
+  require p.code != plan.closureInsufficient() else text.ClosureInsufficient({ check: p.check });
+  require p.code != plan.arithmeticOverflow() else text.ArithmeticOverflow({ check: p.check });
+  require p.code != plan.boundaryInvalid() else text.Utf8BoundaryInvalid({ check: p.check });
+  require p.code != plan.noOp() else text.NoOp({ check: p.check });
+  require p.code == plan.committed() else text.MalformedRope({ check: p.check });
 
   // Leaves and branches in separate loops, so a branch's write is not charged
   // a leaf's atom bound. Echo orders the effects canonically before it
@@ -113,7 +113,7 @@ intent replaceRange(input: Input) returns Output
     expectedToId: input.basisHeadId, toId: headId, warpId: input.warpId });
 
   let version = checkedAdd(buffer.version, 1u64);
-  require isSome(version) else text.ArithmeticOverflow;
+  require isSome(version) else text.ArithmeticOverflow({ check: b"counters" });
   let bumped = codec.bufferAtom({ version: default(version, 0u64), encodedKey: buffer.encodedKey });
   let expectedAtomDigest = echo.attachmentValueDigest(ids.bufferAtomType(), bufferAtom);
   let bump: text.AtomReplace = { atomBytes: bumped, atomType: ids.bufferAtomType(), expectedAtomDigest,

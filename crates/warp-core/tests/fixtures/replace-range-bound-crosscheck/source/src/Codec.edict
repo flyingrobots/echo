@@ -17,7 +17,7 @@ type Atom = Bytes<max=4352>;
 type LeafFact = { bytes: Atom, lineBreaks: U64 };
 type BranchFact = { byteLength: U64, lineBreaks: U64, height: U64 };
 type HeadFact = { byteLength: U64, lineCount: U64, sequence: U64 };
-// A Buffer's key stays in encoded form: the program never reads it, and
+// A Buffer's key is at most 4,096 bytes of UTF-8 (schema 2). It stays in encoded form: the program never reads it, and
 // rewriting the atom keeps it byte for byte.
 type BufferFact = { version: U64, encodedKey: Atom };
 
@@ -170,7 +170,7 @@ fn decodeBuffer(a: Atom) -> BufferFact fails Malformed {
   let keyStart = literal(a, version.next, b"\x69bufferKey");
   let key = item(a, keyStart, 96u64);
   let end = checkedAdd(key.next, key.value);
-  return if version.ok && keyStart.ok && key.ok && isSome(end) && unwrap(end) == len(a)
+  return if version.ok && keyStart.ok && key.ok && key.value <= 4096u64 && isSome(end) && unwrap(end) == len(a)
       && keyStart.next <= len(a) && key.next <= len(a) && isUtf8(slice(a, key.next, len(a)))
     then { version: version.value, encodedKey: slice(a, keyStart.next, len(a)) }
     else fail Malformed;

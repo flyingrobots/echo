@@ -37,9 +37,10 @@ fn the_compiler_built_link_carries_its_own_profile() {
         .expect("the compiler's declaration decodes")
         .identity();
     let profile = field(&mut envelope, "effect_profile").clone();
+    // Canonical bytes compare the maps without regard to field order.
     assert_eq!(
-        profile,
-        map(vec![
+        encode_canonical_cbor_v1(&profile).unwrap(),
+        encode_canonical_cbor_v1(&map(vec![
             ("profile", t("ambyte.effect/v1")),
             ("tariff", t(TARIFF)),
             (
@@ -50,7 +51,8 @@ fn the_compiler_built_link_carries_its_own_profile() {
                 ]),
             ),
             ("keys", id(keys)),
-        ])
+        ]))
+        .unwrap()
     );
 }
 

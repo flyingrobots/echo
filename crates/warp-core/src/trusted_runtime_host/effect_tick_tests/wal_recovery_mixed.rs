@@ -69,7 +69,12 @@ fn mixed_host(
     if !install {
         return (host, head, None);
     }
-    let link = install_link(&mut host, authority(), budget());
+    let link = install_link_package(
+        &mut host,
+        whole_warp_link_under(authority()),
+        authority(),
+        budget(),
+    );
     let fixed = install_fixed(&mut host, authority(), budget());
     (host, head, Some((link, fixed)))
 }

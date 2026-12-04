@@ -7,6 +7,15 @@
 
 ### Added
 
+- The compiler-built `link` package with its profile
+  (`crates/warp-core/tests/fixtures/edict-effect-link-keys`,
+  flyingrobots/echo#1260). Ambyte `bdf320bb` wrote `effectBound` and
+  `effectKeys`, and Echo's lowerer wrote `effect_profile` and
+  `key_declaration`; CI rebuilds the bytes with `--check`. The effect Tick
+  tests now install it unchanged in place of the hand-added profile. A new
+  test commits it through a real `tick_once`, reads its `Applied` receipt
+  entry, and recovers it from the WAL without applying it twice.
+
 - Tests that Echo's installation check of a typing certificate is linear
   (flyingrobots/echo#1239): a program twice as wide adds exactly twice the
   check work, and a chain of named records whose full expansion doubles at

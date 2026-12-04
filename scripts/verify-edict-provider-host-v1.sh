@@ -297,6 +297,18 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --work-root "$witness_dir/effect-graph-read-run" \
     --check
 
+  # The same witness for `link` with adapter keyTemplates (echo#1260): the
+  # compiler writes effectBound and effectKeys, the lowerer writes the
+  # envelope's effect_profile and key_declaration, and the Tick tests run
+  # these bytes unchanged.
+  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+    --name link-keys \
+    --compiler "$AMBLICIT_ROOT/bin/amblicit" \
+    --provider "$ROOT/schemas/edict-provider/package/v1" \
+    --fixtures "$ROOT/crates/warp-core/tests/fixtures/edict-effect-link-keys" \
+    --work-root "$witness_dir/effect-link-keys-run" \
+    --check
+
   # The same witness for a program that stages an edge write and then fails
   # its read (echo#1283); the Tick test settles it beside a committing link.
   cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \

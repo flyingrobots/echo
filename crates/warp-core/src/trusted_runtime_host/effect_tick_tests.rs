@@ -6,10 +6,14 @@
 //! installation under an effect host policy, Action submission, one
 //! `tick_once`, and the outcome the host retains.
 //!
-//! The package is the retained public `link` program
-//! (`tests/fixtures/edict-effect-graph-read`), with an `effect_profile` and
-//! its `key_declaration` added to its program envelope as ruling C022 rule 3
-//! lays them out; the package identity is recomputed over the new bytes.
+//! The package is the public `link` program as the compiler built it
+//! (`tests/fixtures/edict-effect-link-keys`, flyingrobots/echo#1260): Ambyte
+//! wrote `effectBound` and `effectKeys` and Echo's lowerer wrote the
+//! program envelope's `effect_profile` and `key_declaration`. Tests that
+//! need a profile no pinned compiler writes (the staged-then-failed program,
+//! a tampered bound or carriage, a whole-warp write key) still add it by
+//! hand to the older retained package (`tests/fixtures/edict-effect-graph-read`)
+//! as ruling C022 rule 3 lays it out, recomputing the package identity.
 //! The link reads `SOURCE`'s `E` edges and links `FROM` to the target of the
 //! first one. Oracles: the host's own evaluation and derivation seam
 //! (`effect_evaluation_frame_v1`, `derive_echo_operation_effects`) on the
@@ -186,21 +190,21 @@ fn digest(domain: &str, value: &Value) -> Hash {
     echo_edict_canonical::digest_canonical_value_bytes_v1(domain, value).unwrap()
 }
 
-/// The retained link package as the lowerer writes a profiled one (ruling
-/// C022 rules 3 and 6): the compiled Target IR intent carries `effectBound`
-/// and `effectKeys`, the program envelope carries `effect_profile` and
-/// `key_declaration`, and every identity that binds the changed Target IR is
-/// recomputed. `authority` is its authority profile, so one Action admission
-/// policy admits it beside another package. Returns the bytes and the package
-/// identity.
+/// The compiler-built link package (flyingrobots/echo#1260): Ambyte wrote
+/// `effectBound` and `effectKeys`, and Echo's lowerer wrote `effect_profile`
+/// and `key_declaration`; no byte is added here. `authority` replaces its
+/// authority profile, so one Action admission policy admits it beside
+/// another package; under the link's own authority the bytes are the
+/// retained ones. Returns the bytes and the package identity.
 fn profiled_package_under(authority: Hash) -> (Vec<u8>, Hash) {
-    profiled_package_with(
-        PACKAGE,
-        key_declaration(),
-        Some(authority),
-        "target_ir_artifact",
-        BOUND,
-    )
+    let mut bytes = hex::decode(COMPILER_PACKAGE.trim()).expect("retained hex");
+    if authority != self::authority() {
+        let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
+        *field(&mut package, "authority_profile_identity") = id(authority);
+        bytes = encode_canonical_cbor_v1(&package).unwrap();
+    }
+    let identity = hash(b"echo:operation-package:v1\0", &bytes);
+    (bytes, identity)
 }
 
 /// The retained link package carrying `units` as its bound, in both the
@@ -227,6 +231,12 @@ fn profiled_package_carried_in(carrier: &str) -> (Vec<u8>, Hash) {
     profiled_package_with(PACKAGE, key_declaration(), None, carrier, BOUND)
 }
 
+/// The older retained link package with the profile added by hand, as the
+/// lowerer lays it out (ruling C022 rules 3 and 6): the compiled Target IR
+/// intent carries `effectBound` and `effectKeys`, the program envelope
+/// carries `effect_profile` and `key_declaration`, and every identity that
+/// binds the changed Target IR is recomputed. Kept for the programs no
+/// pinned compiler profiles and for tampered carriage.
 fn profiled_package_with(
     package_hex: &str,
     declaration: Vec<u8>,
@@ -417,7 +427,31 @@ fn install_link(
     authority: Hash,
     maximum: EchoOperationBudgetV1,
 ) -> InstalledEchoOperation {
-    let (bytes, identity) = profiled_package_under(authority);
+    install_link_package(host, profiled_package_under(authority), authority, maximum)
+}
+
+/// The older link package under `authority` with the hand-written
+/// whole-warp write key ([`key_declaration`]). The compiler's keys name
+/// only the edge and its range, so a fixed atom write elsewhere in the warp
+/// does not interfere with them; this declaration makes it interfere.
+fn whole_warp_link_under(authority: Hash) -> (Vec<u8>, Hash) {
+    profiled_package_with(
+        PACKAGE,
+        key_declaration(),
+        Some(authority),
+        "target_ir_artifact",
+        BOUND,
+    )
+}
+
+/// Admits and installs the link package `(bytes, identity)` under
+/// `authority`, with `maximum` as its admission policy's budget.
+fn install_link_package(
+    host: &mut TrustedRuntimeHost,
+    (bytes, identity): (Vec<u8>, Hash),
+    authority: Hash,
+    maximum: EchoOperationBudgetV1,
+) -> InstalledEchoOperation {
     let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority, maximum)
         .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
             MAX_RANGE_EDGES,

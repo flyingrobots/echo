@@ -162,4 +162,5 @@ units) and `effectKeys` on its Target IR intent. It is the predecessor
 control of the public compiler witness in
 `scripts/verify-edict-provider-host-v1.sh` for the `effect-bound-v1` pin
 move: the provider one generation behind refuses it at request validation.
-It has no package file here.
+It has no package file here; the package the same compiler builds from it
+is retained in `edict-effect-link-keys` (flyingrobots/echo#1260).

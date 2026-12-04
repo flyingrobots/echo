@@ -1326,3 +1326,88 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
 
 mod wal_recovery;
 mod wal_recovery_mixed;
+
+/// The link package's admission policy with the scalar effect maximum `B`
+/// (C022 rule 2) set to `maximum`, when given.
+fn link_policy_with_maximum(maximum: Option<u64>) -> (EchoOperationAdmissionPolicy, Vec<u8>) {
+    let (bytes, identity) = profiled_package_under(authority());
+    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+        .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
+            MAX_RANGE_EDGES,
+            NODE_TYPE,
+            limits(),
+        ));
+    let policy = match maximum {
+        Some(units) => policy.with_maximum_effect_units(units),
+        None => policy,
+    };
+    (policy, bytes)
+}
+
+/// C022 rule 2: `U == B` installs and `U == B + 1` is refused at
+/// installation, under its own `effect-program.*` code.
+#[test]
+fn an_effect_bound_above_the_policy_maximum_is_refused_at_installation() {
+    let (mut host, _head) = bare_host(None);
+    let (at, bytes) = link_policy_with_maximum(Some(BOUND));
+    let admitted = host
+        .admit_echo_operation_package(&at, bytes)
+        .expect("U == B is admitted");
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("U == B installs");
+
+    let (below, bytes) = link_policy_with_maximum(Some(BOUND - 1));
+    let error = host
+        .admit_echo_operation_package(&below, bytes)
+        .expect_err("U == B + 1 is refused");
+    assert_eq!(
+        error.kind(),
+        crate::echo_operation::EchoOperationAdmissionErrorKind::ArtifactInvalid
+    );
+    let artifact = error.artifact().expect("an artifact refusal");
+    assert_eq!(
+        artifact.reason(),
+        Some(crate::edict_effects::EffectProgramRefusal::BoundAboveMaximum)
+    );
+    assert_eq!(artifact.reason_code(), "effect-program.bound-above-maximum");
+}
+
+/// A policy without `B` keeps today's behaviour, and its identity is
+/// unchanged by the new field's absence.
+#[test]
+fn a_policy_without_an_effect_maximum_installs_as_before() {
+    let (mut host, _head) = bare_host(None);
+    let (policy, bytes) = link_policy_with_maximum(None);
+    assert_eq!(policy.maximum_effect_units(), None);
+    let admitted = host
+        .admit_echo_operation_package(&policy, bytes)
+        .expect("no B: admitted as before");
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("installs");
+    let (with_b, _) = link_policy_with_maximum(Some(BOUND));
+    assert_ne!(policy.identity(), with_b.identity(), "B is in the identity");
+    let (other_b, _) = link_policy_with_maximum(Some(BOUND + 1));
+    assert_ne!(with_b.identity(), other_b.identity());
+}
+
+/// Recovery from the retained installation preserves `B`.
+#[test]
+fn recovery_of_a_retained_installation_preserves_the_effect_maximum() {
+    let (mut host, _head) = bare_host(None);
+    let (policy, bytes) = link_policy_with_maximum(Some(BOUND));
+    let admitted = host
+        .admit_echo_operation_package(&policy, bytes)
+        .expect("admitted");
+    let installed = host
+        .install_admitted_echo_operation_package(admitted)
+        .expect("installs");
+    let retained = crate::echo_operation::retain_operation_installation(&installed)
+        .expect("retained");
+    let recovered =
+        crate::echo_operation::recover_operation_installation(&retained).expect("recovered");
+    assert_eq!(
+        recovered.admission_policy().maximum_effect_units(),
+        Some(BOUND)
+    );
+    assert_eq!(recovered.admission_policy(), &policy);
+}

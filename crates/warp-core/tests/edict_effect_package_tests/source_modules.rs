@@ -90,6 +90,10 @@ pub(super) fn source_module_program(forgery: Forgery) -> V {
     }
     set(lowering, "source_artifact", V::Bytes(encoded(&closure)));
     set(&mut program, "compiled_program", V::Bytes(encoded(&bundle)));
-    set(&mut package, "program", V::Bytes(encoded(&program)));
+    set(
+        &mut package,
+        "program",
+        V::Bytes(encoded(&certified(&program))),
+    );
     package
 }

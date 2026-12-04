@@ -99,6 +99,7 @@ fn checked(core: &Value) -> Result<BTreeMap<String, Helper>, Error> {
         types: field(core, "types")?,
         coordinate: "choices.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let helpers = functions::decode(core, &exports, &mut parser)?;
     functions::check_roots(&helpers, [], [])?;
@@ -170,7 +171,7 @@ fn variant_constructors_execute_exact_metadata_and_copy_charges() -> Result<(), 
         let before = meter.usage();
         assert_eq!(
             expression(
-                &Expr::Local("copied".into()),
+                &Expr::local("copied".into()),
                 &locals,
                 &helpers,
                 &mut meter,
@@ -399,7 +400,7 @@ fn variant_imports_and_nominal_payloads_keep_original_static_identities() -> Res
             let result = expression(
                 &Expr::Call(
                     "choices.example@1.make".into(),
-                    vec![Expr::Constant(Value::Integer(7))],
+                    vec![Expr::constant(Value::Integer(7))],
                 ),
                 &BTreeMap::new(),
                 &helpers,
@@ -514,6 +515,7 @@ fn match_parser_rejects_duplicate_and_empty_arm_lists() -> Result<(), Error> {
             types: field(&source, "types")?,
             coordinate: "choices.example@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         assert!(
             matches!(parser.expr(&value, 0), Err(Error::InvalidArtifact)),
@@ -540,6 +542,7 @@ fn match_parser_leaves_typed_coverage_to_provider_judgments() -> Result<(), Erro
             types: field(&source, "types")?,
             coordinate: "choices.example@1",
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         let expr = parser.expr(&value, 0)?;
         let result = expression(
@@ -651,6 +654,7 @@ fn match_populated_frame_accounting() -> Result<(), Error> {
                 types: field(&f.core, "types")?,
                 coordinate: "choices.example@1",
                 remaining: MAX_PROGRAM_NODES,
+                certified: None,
             };
             let expr = parser.expr(&f.expression, 0)?;
             let locals: BTreeMap<_, _> = ["word", "bytes", "record", "choice"]
@@ -670,7 +674,7 @@ fn match_populated_frame_accounting() -> Result<(), Error> {
             for id in locals.keys() {
                 let mut m = Meter::new(limits());
                 expression(
-                    &Expr::Local((*id).into()),
+                    &Expr::local((*id).into()),
                     &locals,
                     &BTreeMap::new(),
                     &mut m,

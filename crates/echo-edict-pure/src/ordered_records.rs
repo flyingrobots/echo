@@ -83,5 +83,5 @@ pub(super) fn infer<'v>(
         };
         fields.push((name.to_owned(), ty));
     }
-    Ok(RuntimeType::Record(fields))
+    Ok(RuntimeType::Record(fields.into()))
 }

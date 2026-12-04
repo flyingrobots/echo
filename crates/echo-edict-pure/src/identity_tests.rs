@@ -178,6 +178,7 @@ fn parsed(wire: &Value) -> Result<super::model::Expr, Error> {
         types: &types,
         coordinate: "ids.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     parser.expr(wire, 0)
 }
@@ -527,6 +528,7 @@ fn helpers(functions: Vec<(&'static str, Value)>, coordinate: &str) -> Result<()
         types: &types,
         coordinate,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     decode(&core, &exports, &mut parser).map(|_| ())
 }
@@ -688,8 +690,8 @@ fn a_failing_later_operand_is_charged_the_earlier_operands_validations() -> Resu
     use super::model::{Expr, IdentityIntrinsic};
     let intrinsic = IdentityIntrinsic::SlotEdgeId;
     let operands = vec![
-        Expr::Constant(Value::Bytes(WARP.to_vec())),
-        Expr::Constant(Value::Bytes(TO_LOW.to_vec())),
+        Expr::constant(Value::Bytes(WARP.to_vec())),
+        Expr::constant(Value::Bytes(TO_LOW.to_vec())),
         Expr::Fail("ids.example@1.Refused".to_owned()),
     ];
     let types = intrinsic.parameter_types();

@@ -128,6 +128,7 @@ fn decode(
         types: &types,
         coordinate: COORDINATE,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     functions::decode(&core, &exports, &mut parser)
 }
@@ -212,6 +213,7 @@ fn list_capability_scan_preserves_supported_non_list_width() -> Result<(), Error
             types,
             coordinate: COORDINATE,
             remaining: MAX_PROGRAM_NODES,
+            certified: None,
         };
         let prepared = functions::decode(&core, &exports, &mut parser);
         assert!(
@@ -297,7 +299,7 @@ fn list_operand_validation_depth_is_proved_across_calls() -> Result<(), Error> {
         let helpers = prepared?;
         let root = Expr::Call(
             "generic.worklist@1.outer".into(),
-            vec![Expr::Local("input".into())],
+            vec![Expr::local("input".into())],
         );
         let checked = functions::check_roots(&helpers, [&root], []);
         let mut input = Value::Integer(7);
@@ -383,7 +385,7 @@ fn list_domain_proof_depth_does_not_add_disjoint_branches() -> Result<(), Error>
         let helpers = prepared?;
         let root = Expr::Call(
             format!("{COORDINATE}.lookup"),
-            vec![Expr::Local("input".into())],
+            vec![Expr::local("input".into())],
         );
         functions::check_roots(&helpers, [&root], [])?;
         for (items, expected) in [(vec![], 0), (vec![Value::Integer(7)], 7)] {

@@ -315,8 +315,9 @@ fn zero_effect_package_with_dpo_2_target_profile() -> Vec<u8> {
     let target_identity = digest_canonical_value_bytes_v1("edict.target-ir.artifact/v1", &target)
         .expect("Target IR identity");
     *field_mut(&mut bundle, "target_ir_artifact") = V::Bytes(encode(&target).expect("Target IR"));
-    *field_mut(&mut program, "compiled_program") =
-        V::Bytes(encode(&bundle).expect("compiler bundle"));
+    let compiled = encode(&bundle).expect("compiler bundle");
+    recertify(&mut program, &compiled);
+    *field_mut(&mut program, "compiled_program") = V::Bytes(compiled);
     *field_mut(&mut program, "target_ir_identity") = V::Bytes(target_identity.to_vec());
     *field_mut(&mut package, "program") = V::Bytes(encode(&program).expect("program"));
     *field_mut(
@@ -744,7 +745,12 @@ fn edited(
         let V::Array(capabilities) = field_mut(&mut module, "requiredCoreCapabilities") else {
             panic!("capabilities")
         };
-        capabilities.push(V::Text(capability.into()));
+        // Echo refuses a repeated capability (C020 T5), so a program that
+        // already declares it keeps the one declaration.
+        let capability = V::Text(capability.into());
+        if !capabilities.contains(&capability) {
+            capabilities.push(capability);
+        }
     }
     let mut target =
         decode(&bytes_of(field_mut(&mut bundle, "target_ir_artifact"))).expect("Target IR");
@@ -776,8 +782,9 @@ fn edited(
         .expect("Target IR identity");
     *field_mut(&mut bundle, "core_artifact") = V::Bytes(encode(&module).expect("Core"));
     *field_mut(&mut bundle, "target_ir_artifact") = V::Bytes(encode(&target).expect("Target IR"));
-    *field_mut(&mut program, "compiled_program") =
-        V::Bytes(encode(&bundle).expect("compiler bundle"));
+    let compiled = encode(&bundle).expect("compiler bundle");
+    recertify(&mut program, &compiled);
+    *field_mut(&mut program, "compiled_program") = V::Bytes(compiled);
     *field_mut(&mut program, "target_ir_identity") = V::Bytes(target_identity.to_vec());
     *field_mut(&mut package, "program") = V::Bytes(encode(&program).expect("program"));
     let closure = field_mut(&mut package, "semantic_closure");
@@ -785,6 +792,31 @@ fn edited(
     *field_mut(closure, "canonical_meaning_identity") = V::Bytes(core_identity.to_vec());
     *field_mut(closure, "target_ir_identity") = V::Bytes(target_identity.to_vec());
     encode(&package).expect("package")
+}
+
+/// Records `program`'s carried certificate again for its edited
+/// `compiled` program, as the lowerer would. A program the lowerer refuses
+/// gets none, which the verifier refuses as admission does.
+fn recertify(program: &mut V, compiled: &[u8]) {
+    let V::Map(fields) = program else {
+        panic!("program")
+    };
+    let key = V::Text("typing_certificate".into());
+    if fields.iter().any(|(field, _)| field == &key) {
+        fields.retain(|(field, _)| field != &key);
+        let graph_reads = fields
+            .iter()
+            .find(|(field, _)| field == &V::Text("graph_reads".into()))
+            .map(|(_, reads)| reads.clone());
+        if let Ok(certificate) =
+            echo_edict_provider_lowerer::effect_publication::typing_certificate_with_graph_reads(
+                compiled,
+                graph_reads.as_ref(),
+            )
+        {
+            fields.push((key, V::Bytes(certificate)));
+        }
+    }
 }
 
 const SHARED: &str = "core.cost.shared-reads/v1";

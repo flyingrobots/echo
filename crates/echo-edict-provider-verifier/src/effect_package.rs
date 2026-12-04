@@ -89,7 +89,13 @@ pub fn verify_effect_package(package: &[u8]) -> Result<(), EffectPackageRefusal>
         .map(crate::executable_operation::effect_program::graph_reads)
         .transpose()
         .map_err(|()| E)?;
-    let judged = crate::executable_operation::effect_program::judge(compiled, graph)
+    // A package without a typing certificate is refused as
+    // `effect-program.typing-certificate`, as admission refuses it (#1241).
+    let certificate = get(&program, "typing_certificate", E)
+        .ok()
+        .map(|certificate| bytes(certificate, E))
+        .transpose()?;
+    let judged = crate::executable_operation::effect_program::judge(compiled, graph, certificate)
         .map_err(EffectPackageRefusal::UnsupportedProgram)?;
     let closure = get(&package, "semantic_closure", E)?;
     // The lowerer names the judged Core as the canonical meaning; the runtime
@@ -238,6 +244,12 @@ fn envelope(program: &Value) -> Result<(), EffectPackageRefusal> {
     let mut fields = PROGRAM_FIELDS.to_vec();
     if get(program, "graph_reads", E).is_ok() {
         fields.push("graph_reads");
+    }
+    // The typing certificate (ruling C020 T1) is bytes beside
+    // `compiled_program`; the judgment checks its content.
+    if let Ok(certificate) = get(program, "typing_certificate", E) {
+        bytes(certificate, E)?;
+        fields.push("typing_certificate");
     }
     // The Ambyte effect profile travels with its key declaration, both or
     // neither (ruling C022 rule 3), checked as the runtime decodes them.

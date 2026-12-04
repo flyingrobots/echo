@@ -28,3 +28,6 @@ workspace = true
 [features]
 # Test-only accessors on the meter, for `warp-core`'s own unit tests.
 meter_inspection = []
+# Test-only count of typing-parser entries, so `warp-core` can prove that
+# evaluation never reaches the parser (flyingrobots/echo#1241).
+parse_probe = []

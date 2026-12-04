@@ -61,15 +61,41 @@ impl std::error::Error for EffectPublicationError {}
 /// [`EffectPublicationError::UnsupportedProgram`] for any program outside
 /// that judgment.
 pub fn judge_effect_program(compiled_program: &[u8]) -> Result<(), EffectPublicationError> {
+    judge_with_graph_reads(compiled_program, None).map(drop)
+}
+
+/// Judges compiler-produced effect-program bytes as
+/// [`judge_effect_program`] does and returns the typing certificate
+/// (`echo.typing-certificate/v1`, ruling C020) the shared judgment recorded,
+/// as canonical CBOR.
+/// # Errors
+/// [`EffectPublicationError::UnsupportedProgram`] for any program outside
+/// that judgment.
+pub fn typing_certificate(compiled_program: &[u8]) -> Result<Vec<u8>, EffectPublicationError> {
     judge_with_graph_reads(compiled_program, None)
+}
+
+/// [`typing_certificate`] for a program that declares graph reads with
+/// `graph_reads`, the bounded-read `graphReads` record its package carries.
+///
+/// # Errors
+/// As [`typing_certificate`], and
+/// [`EffectPublicationError::InvalidConfiguration`] for a malformed
+/// `graph_reads`.
+pub fn typing_certificate_with_graph_reads(
+    compiled_program: &[u8],
+    graph_reads: Option<&V>,
+) -> Result<Vec<u8>, EffectPublicationError> {
+    judge_with_graph_reads(compiled_program, graph_reads)
 }
 
 /// The same judgment for a program whose configuration declares graph reads
 /// with `graph_reads`, the bounded-read `graphReads` record.
+/// Returns the program's typing certificate bytes.
 fn judge_with_graph_reads(
     compiled_program: &[u8],
     graph_reads: Option<&V>,
-) -> Result<(), EffectPublicationError> {
+) -> Result<Vec<u8>, EffectPublicationError> {
     use crate::executable_operation::effect_program::{graph_reads as declaration, judge};
     let graph = graph_reads
         .map(declaration)
@@ -271,7 +297,7 @@ pub fn encode_effect_publication(
     let reads = number(field(budget, "readBytes", C)?)?;
     let writes = number(field(budget, "writeBytes", C)?)?;
     // The program is judged only once its envelope and configuration are.
-    judge_with_graph_reads(input.compiler_program, graph_reads)?;
+    let typing_certificate = judge_with_graph_reads(input.compiler_program, graph_reads)?;
     let mut footprint = blake3::Hasher::new();
     footprint.update(b"echo:operation-footprint-law:v1\0");
     footprint.update(law);
@@ -291,6 +317,8 @@ pub fn encode_effect_publication(
             "compiled_program",
             V::Bytes(input.compiler_program.to_vec()),
         ),
+        // C020 T1: beside `compiled_program`, covered by the package id.
+        ("typing_certificate", V::Bytes(typing_certificate)),
         ("target_ir_identity", target_id.clone()),
         ("identity_law", V::Integer(1)),
         ("graph_schema", V::Bytes(graph.to_vec())),

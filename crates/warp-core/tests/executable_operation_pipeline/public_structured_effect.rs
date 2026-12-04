@@ -16,7 +16,7 @@ use warp_core::{
 const PACKAGE: &str =
     include_str!("../fixtures/edict-effect-structured/structured-executable-operation-package.hex");
 /// `echo:operation-package:v1` identity of the retained package bytes.
-const PACKAGE_PIN: &str = "4c85550661f0ab6071e62bc7eab33bf5adf24d096554ad0f2e229477a7e6cb1b";
+const PACKAGE_PIN: &str = "ea95c185792c03083e3031865b7f3e97a9103044e4d4feaf82e2601936c490da";
 const OPERATION: &str = "consumer.structured.program@1.structured";
 const AUTHORITY: &[u8] = b"consumer.structured.authority/v1";
 const NODE_TYPE: TypeId = TypeId([0x5b; 32]);

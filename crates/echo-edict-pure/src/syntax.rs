@@ -4,14 +4,32 @@ use std::collections::BTreeMap;
 
 use echo_edict_canonical::CanonicalValueV1 as Value;
 
-use super::model::{Comparison, Expr, IdentityIntrinsic, Predicate, RuntimeType, MAX_DEPTH};
+use super::model::{
+    Comparison, Expr, IdentityIntrinsic, Predicate, RuntimeType, StaticType, MAX_DEPTH,
+};
 use super::values::{array, bytes, exact_fields, field, map, number, text, text_field};
 use super::EvaluationError as Error;
+
+#[cfg(any(test, feature = "parse_probe"))]
+thread_local! {
+    static PARSER_ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many nodes the typing parser has entered on this thread (test only).
+#[cfg(any(test, feature = "parse_probe"))]
+#[must_use]
+pub fn parser_entries() -> u64 {
+    PARSER_ENTRIES.with(std::cell::Cell::get)
+}
 
 pub struct Parser<'a> {
     pub types: &'a Value,
     pub coordinate: &'a str,
     pub remaining: usize,
+    /// The declared types a checked typing certificate gives (C020 T6):
+    /// a declared name resolves to its certified type in one step instead
+    /// of being expanded again. `None` expands every name.
+    pub certified: Option<std::sync::Arc<BTreeMap<String, RuntimeType>>>,
 }
 
 /// Runtime-owned grammar; byte work is charged by the caller before scanning.
@@ -70,6 +88,8 @@ impl Parser<'_> {
     }
 
     pub fn enter(&mut self, depth: usize) -> Result<(), Error> {
+        #[cfg(any(test, feature = "parse_probe"))]
+        PARSER_ENTRIES.with(|entries| entries.set(entries.get() + 1));
         if depth > MAX_DEPTH {
             return Err(Error::UnsupportedProgram);
         }
@@ -104,7 +124,7 @@ impl Parser<'_> {
                 return Err(Error::InvalidArtifact);
             }
             return Ok(RuntimeType::List {
-                item: Some(Box::new(self.ty(item, depth + 1)?)),
+                item: Some(std::sync::Arc::new(self.ty(item, depth + 1)?)),
                 max,
             });
         }
@@ -112,7 +132,9 @@ impl Parser<'_> {
             .strip_prefix("Option<")
             .and_then(|s| s.strip_suffix('>'))
         {
-            return Ok(RuntimeType::Option(Box::new(self.ty(item, depth + 1)?)));
+            return Ok(RuntimeType::Option(std::sync::Arc::new(
+                self.ty(item, depth + 1)?,
+            )));
         }
         if let Some(spec) = name
             .strip_prefix("Record<")
@@ -129,12 +151,21 @@ impl Parser<'_> {
             // Named records arrive in canonical CBOR text-key order. Structural
             // coordinates spell fields lexically; normalize for exact type equality.
             fields.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-            return Ok(RuntimeType::Record(fields));
+            return Ok(RuntimeType::Record(fields.into()));
         }
         let name = name
             .strip_prefix(self.coordinate)
             .and_then(|name| name.strip_prefix('.'))
             .unwrap_or(name);
+        if let Some(ty) = self.certified.as_ref().and_then(|types| types.get(name)) {
+            return Ok(ty.clone());
+        }
+        self.definition(name, depth)
+    }
+
+    /// The type that the declaration of `name` defines, one level deep when
+    /// the declared names it reads are certified.
+    pub fn definition(&mut self, name: &str, depth: usize) -> Result<RuntimeType, Error> {
         let definition = field(self.types, name)?;
         match text_field(definition, "kind")? {
             "Bool" => Ok(RuntimeType::Bool),
@@ -150,7 +181,9 @@ impl Parser<'_> {
                 }
                 Ok(RuntimeType::Nominal(
                     contract.to_owned(),
-                    Box::new(self.ty(text_field(definition, "representation")?, depth + 1)?),
+                    std::sync::Arc::new(
+                        self.ty(text_field(definition, "representation")?, depth + 1)?,
+                    ),
                 ))
             }
             "Bytes" => {
@@ -164,14 +197,14 @@ impl Parser<'_> {
             "Variant" => self.variant_type(definition, name, depth),
             "Option" => {
                 exact_fields(definition, &["kind", "item"])?;
-                Ok(RuntimeType::Option(Box::new(
+                Ok(RuntimeType::Option(std::sync::Arc::new(
                     self.ty(text_field(definition, "item")?, depth + 1)?,
                 )))
             }
             "List" => {
                 exact_fields(definition, &["kind", "item", "max"])?;
                 Ok(RuntimeType::List {
-                    item: Some(Box::new(
+                    item: Some(std::sync::Arc::new(
                         self.ty(text_field(definition, "item")?, depth + 1)?,
                     )),
                     max: number(field(definition, "max")?)?,
@@ -182,10 +215,22 @@ impl Parser<'_> {
                 for (key, value) in map(field(definition, "fields")?)? {
                     fields.push((text(key)?.to_owned(), self.ty(text(value)?, depth + 1)?));
                 }
-                Ok(RuntimeType::Record(fields))
+                Ok(RuntimeType::Record(fields.into()))
             }
             _ => Err(Error::UnsupportedProgram),
         }
+    }
+
+    /// The static type a local `ref` carries (`id`, `alphaName`, `type`), if
+    /// any. The type only sizes values under `ambyte-tariff/3`, so a missing
+    /// or unknown `type` is no type, never a refusal, and parsing it spends
+    /// none of the program's node budget.
+    fn reference_type(&mut self, reference: &Value, depth: usize) -> Option<RuntimeType> {
+        let name = text_field(reference, "type").ok()?;
+        let remaining = self.remaining;
+        let ty = self.ty(name, depth + 1).ok();
+        self.remaining = remaining;
+        ty
     }
 
     pub fn expr(&mut self, value: &Value, depth: usize) -> Result<Expr, Error> {
@@ -195,8 +240,11 @@ impl Parser<'_> {
             "variant" => self.variant_expression(value, depth),
             "local" => {
                 exact_fields(value, &["kind", "ref"])?;
+                let reference = field(value, "ref")?;
+                let ty = self.reference_type(reference, depth);
                 Ok(Expr::Local(
-                    text_field(field(value, "ref")?, "id")?.to_owned(),
+                    text_field(reference, "id")?.to_owned(),
+                    StaticType(ty),
                 ))
             }
             "field" => {
@@ -501,7 +549,7 @@ impl Parser<'_> {
                         .ok_or(Error::InvalidArtifact)?,
                     _ => return Err(Error::UnsupportedProgram),
                 };
-                let mut expression = Expr::Local(id.to_owned());
+                let mut expression = Expr::local(id.to_owned());
                 for (index, segment) in array(field(value, "path")?)?.iter().enumerate() {
                     self.enter(depth + index + 1)?;
                     expression = Expr::Field(Box::new(expression), text(segment)?.to_owned());
@@ -519,11 +567,11 @@ fn constant(literal: &Value) -> Result<Expr, Error> {
         let Value::Bool(value) = field(literal, "value")? else {
             return Err(Error::InvalidArtifact);
         };
-        return Ok(Expr::Constant(Value::Bool(*value)));
+        return Ok(Expr::constant(Value::Bool(*value)));
     }
     if text_field(literal, "kind")? == "bytes" {
         exact_fields(literal, &["kind", "value"])?;
-        return Ok(Expr::Constant(Value::Bytes(
+        return Ok(Expr::constant(Value::Bytes(
             bytes(field(literal, "value")?)?.to_vec(),
         )));
     }
@@ -532,13 +580,14 @@ fn constant(literal: &Value) -> Result<Expr, Error> {
         return Err(Error::UnsupportedProgram);
     }
     let number = number(field(literal, "value")?)?;
-    match text_field(literal, "width")? {
-        "U8" if u8::try_from(number).is_ok() => {}
-        "U32" if u32::try_from(number).is_ok() => {}
-        "U64" => {}
+    // The literal's width sizes it under `ambyte-tariff/3` (Table 1).
+    let width = match text_field(literal, "width")? {
+        "U8" if u8::try_from(number).is_ok() => 1,
+        "U32" if u32::try_from(number).is_ok() => 4,
+        "U64" => 8,
         _ => return Err(Error::UnsupportedProgram),
-    }
-    Ok(Expr::Constant(Value::Integer(number.into())))
+    };
+    Ok(Expr::Constant(Value::Integer(number.into()), Some(width)))
 }
 
 // Core's canonical structural Bytes coordinates are self-describing. They do

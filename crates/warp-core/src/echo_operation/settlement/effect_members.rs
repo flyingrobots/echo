@@ -52,6 +52,7 @@ pub(super) fn settle_effect(
     let EchoOperationEffectPreparationV1 {
         keys,
         invocation_id,
+        admission,
         tariff,
         result,
     } = effect;
@@ -82,7 +83,7 @@ pub(super) fn settle_effect(
                 patch,
                 footprint,
                 units,
-                ..
+                output,
             },
         ) => {
             let settled = allowance.settle(
@@ -97,6 +98,7 @@ pub(super) fn settle_effect(
                     EchoOperationEffectArmV1::Committed {
                         patch_digest: patch.digest(),
                         footprint_digest: footprint_digest(&footprint),
+                        observation_digest: super::super::effect_observation_digest_v1(&output),
                     },
                     units,
                     Some(patch),
@@ -143,6 +145,7 @@ pub(super) fn settle_effect(
         SchedulerEchoOperationDecisionV1::Effect {
             result: Box::new(EchoOperationEffectResultV1 {
                 invocation_id,
+                admission,
                 arm,
                 charge: EchoOperationEffectChargeV1 { tariff, units },
                 coordinate: None,

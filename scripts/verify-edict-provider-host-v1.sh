@@ -111,13 +111,16 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # A2), #421's derived verifier input cap, the byte-cost rules of #424 and
   # #432, which this provider's lowerer and verifier charge, and the
   # effectBound and effectKeys emission of #428 and #440 (ruling C022 rule 6).
-  readonly AMBLICIT_REVISION=11dcb097c5685a8fdbe6cca3829a0889be019ac7
+  # Moved to the merge of flyingrobots/amblicit#444, which adds #440, #441 and
+  # #442's 4 MiB application-artifact read limit: the certificate-carrying
+  # lowerer and verifier exceed the former 1 MiB.
+  readonly AMBLICIT_REVISION=bdf320bb5fa1aea75157877a31c0a5c43fcf3735
   # The predecessor provider: Echo's provider one generation behind this one,
-  # main's at the merge of flyingrobots/echo#1266, whose package carries the
-  # catalog-v3-only-v1 contract schema.
+  # main's at the merge of flyingrobots/echo#1272, whose package carries the
+  # catalog-v3-only-v1 contract schema and so refuses effect-bound-v1 output.
   # It must refuse the pinned compiler's output cleanly (C010 requirement 3,
   # amended 2026-12-03).
-  readonly OLD_PROVIDER_REVISION=fe06a8ef74b66bbfe352f409f83c22b1207f728c
+  readonly OLD_PROVIDER_REVISION=a72e77d00c772f8c05aa83f88f741f3ff1352bdd
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"
 
@@ -292,6 +295,16 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --fixtures "$ROOT/crates/warp-core/tests/fixtures/edict-effect-graph-read" \
     --work-root "$witness_dir/effect-graph-read-run" \
+    --check
+
+  # The same witness for a program that stages an edge write and then fails
+  # its read (echo#1283); the Tick test settles it beside a committing link.
+  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+    --name staged-then-failed \
+    --compiler "$AMBLICIT_ROOT/bin/amblicit" \
+    --provider "$ROOT/schemas/edict-provider/package/v1" \
+    --fixtures "$ROOT/crates/warp-core/tests/fixtures/edict-effect-staged-then-failed" \
+    --work-root "$witness_dir/effect-staged-then-failed-run" \
     --check
 
   # The same witness for a program that reads a guided closure through

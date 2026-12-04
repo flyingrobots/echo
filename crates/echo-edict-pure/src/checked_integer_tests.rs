@@ -24,6 +24,7 @@ fn judged(case: &Case) -> Result<BTreeMap<String, Helper>, Error> {
         types: field(&case.core, "types")?,
         coordinate: "integers.example@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let intent = field(field(&case.core, "intents")?, "evaluate")?;
     for boundary in ["input", "output"] {
@@ -44,7 +45,7 @@ fn run(helpers: &BTreeMap<String, Helper>, input: u64) -> Result<Value, Error> {
     });
     let call = Expr::Call(
         main_coordinate(),
-        vec![Expr::Constant(Value::Integer(i128::from(input)))],
+        vec![Expr::constant(Value::Integer(i128::from(input)))],
     );
     expression(&call, &BTreeMap::new(), helpers, &mut meter, 0)
 }

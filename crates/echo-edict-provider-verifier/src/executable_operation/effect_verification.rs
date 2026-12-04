@@ -159,6 +159,8 @@ pub(super) fn verify(
         return Err(unsupported("Target IR lowers a different intent"));
     }
     let has_steps = !required_array(lowered, "steps", SUBJECT)?.is_empty();
+    let actual = &closure.package.artifact.artifact.bytes;
+    let certificate = carried_certificate(actual);
     let expected = expected_package(
         request,
         closure,
@@ -166,8 +168,8 @@ pub(super) fn verify(
         (intent_name, intent, lowered),
         has_steps,
         &configuration,
+        certificate.as_deref(),
     )?;
-    let actual = &closure.package.artifact.artifact.bytes;
     let judged = crate::effect_package::verify_effect_package(actual);
     let refusal = if judged.is_err() {
         Some((REFUSED, "the effect-program judgment refuses the package"))
@@ -502,10 +504,43 @@ fn with_effect_profile(program: Value, intent: &Value) -> Result<Value, Provider
     Ok(Value::Map(fields))
 }
 
-/// The exact package the request determines.
+/// The typing certificate (ruling C020) the submitted package's program
+/// carries, if it decodes to one. [`verify_effect_package`] checks it with the
+/// shared judgment that records it, so the expected package carries the same
+/// bytes only when that check accepts; a package without one is refused
+/// (flyingrobots/echo#1241).
+///
+/// [`verify_effect_package`]: crate::effect_package::verify_effect_package
+fn carried_certificate(package: &[u8]) -> Option<Vec<u8>> {
+    let field = |value: &Value, key: &str| match value {
+        Value::Map(fields) => fields
+            .iter()
+            .find(|(k, _)| matches!(k, Value::Text(text) if text == key))
+            .map(|(_, v)| v.clone()),
+        _ => None,
+    };
+    let Some(Value::Bytes(program)) = field(&decode_canonical_cbor_v1(package).ok()?, "program")
+    else {
+        return None;
+    };
+    match field(
+        &decode_canonical_cbor_v1(&program).ok()?,
+        "typing_certificate",
+    )? {
+        Value::Bytes(certificate) => Some(certificate),
+        _ => None,
+    }
+}
+
+/// The exact package the request determines, carrying `certificate` beside
+/// the compiled program when the submitted package carries one.
 #[allow(
     clippy::too_many_lines,
     reason = "The expected wire projection is kept in one place, field for field."
+)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The package inputs plus the submitted typing certificate it carries."
 )]
 fn expected_package(
     request: &VerificationRequestV1,
@@ -514,6 +549,7 @@ fn expected_package(
     (intent, core_intent, carriage): (&str, &Value, &Value),
     has_steps: bool,
     configuration: &Configuration<'_>,
+    certificate: Option<&[u8]>,
 ) -> Result<Vec<u8>, ProviderRefusalV1> {
     let output = text_field(core_intent, "output")
         .ok_or_else(|| unsupported("intent has no output type"))?;
@@ -584,6 +620,16 @@ fn expected_package(
         (program, _) => program,
     };
     let program = with_effect_profile(program, carriage)?;
+    let program = match (program, certificate) {
+        (Value::Map(mut fields), Some(certificate)) => {
+            fields.push((
+                canonical_text("typing_certificate"),
+                Value::Bytes(certificate.to_vec()),
+            ));
+            Value::Map(fields)
+        }
+        (program, _) => program,
+    };
     let program = encode(&program)?;
     let mut package = vec![
         (canonical_text("schema"), canonical_text(PACKAGE_SCHEMA)),

@@ -530,7 +530,34 @@ pub fn program() -> V {
         ("output_type", text("app.Result")),
     ])
 }
+/// `program` with the typing certificate the shared judgment records for
+/// its compiled program (C020), replacing any it carries, so a retained
+/// program is recertified under the current layout. A program the judgment
+/// refuses, or whose compiled program does not parse, is left without one,
+/// so admission refuses it for its certificate.
+pub fn certified(program: &V) -> V {
+    let mut program = program.clone();
+    let V::Map(fields) = &mut program else {
+        return program;
+    };
+    fields.retain(|(key, _)| key != &text("typing_certificate"));
+    let V::Map(fields) = &program else {
+        return program;
+    };
+    let Some((_, V::Bytes(compiled))) = fields
+        .iter()
+        .find(|(key, _)| key == &text("compiled_program"))
+    else {
+        return program;
+    };
+    if let Ok(certificate) = warp_core::edict_effects::typing_certificate(compiled) {
+        add(&mut program, "typing_certificate", V::Bytes(certificate));
+    }
+    program
+}
+/// The package around `program`, which [`certified`] completes.
 pub fn package(program: &V) -> V {
+    let program = &certified(program);
     map([
         ("schema", text("echo.operation-package/v1")),
         ("operation_coordinate", text("app.update@1")),

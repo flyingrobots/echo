@@ -6,18 +6,20 @@
 //! effect's evaluation, derivation and settlement decided, and the charge
 //! it reports.
 //!
-//! The charge is provisional until flyingrobots/echo#1263 lands the
-//! specified meter: today it is Echo's present step reading, labelled with
-//! the tariff the invocation was admitted under. Its place in the record
-//! and its `{tariff, units}` shape are final; only the reading changes.
+//! The charge is the frame's `ambyte-tariff/3` charge of the authored
+//! evaluation (flyingrobots/echo#1263), labelled with the tariff the
+//! invocation was admitted under.
 
 use crate::ident::Hash;
 
-use super::EchoOperationActionCoordinateV1;
+use super::{
+    EchoOperationActionCoordinateV1, EchoOperationBudgetV1, EchoOperationInvocationAdmissionIdV1,
+};
 
 /// An effect's charge in tariff units (the cost standard of 2026-11-29:
-/// `C_Echo = C_specified`). Provisional until flyingrobots/echo#1263: the
-/// units are Echo's present step reading.
+/// `C_Echo = C_specified`): the frame's `ambyte-tariff/3` charge
+/// (flyingrobots/echo#1263). An overflowed charge refuses the effect as over
+/// budget with the saturated reading `u64::MAX`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationEffectChargeV1 {
     pub(crate) tariff: String,
@@ -69,11 +71,45 @@ impl EchoOperationEffectEvaluationStageV1 {
     }
 }
 
-/// An effect evaluation's refusal: its stage and its diagnostic.
+/// The observation a failed authored evaluation keeps (Table 11's
+/// complete-language-failure row, flyingrobots/echo#1290): its reads and
+/// the intents it staged before it failed, as fixed-size evidence. The
+/// charge is on the outcome. The staged intents are never published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EchoOperationEffectFailedObservationV1 {
+    pub(crate) reads_digest: Hash,
+    pub(crate) staged_digest: Hash,
+    pub(crate) staged_count: u32,
+}
+
+impl EchoOperationEffectFailedObservationV1 {
+    /// The digest of the frame's recorded read footprint, in the same
+    /// digest a committed effect's footprint uses.
+    #[must_use]
+    pub const fn reads_digest(&self) -> Hash {
+        self.reads_digest
+    }
+
+    /// The digest of the staged intents, in emission order.
+    #[must_use]
+    pub const fn staged_digest(&self) -> Hash {
+        self.staged_digest
+    }
+
+    /// How many intents were staged before the failure.
+    #[must_use]
+    pub const fn staged_count(&self) -> u32 {
+        self.staged_count
+    }
+}
+
+/// An effect evaluation's refusal: its stage, its diagnostic and, for a
+/// failure of the authored evaluation itself, its kept observation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationEffectEvaluationRefusalV1 {
     pub(crate) stage: EchoOperationEffectEvaluationStageV1,
     pub(crate) detail: String,
+    pub(crate) observation: Option<EchoOperationEffectFailedObservationV1>,
 }
 
 impl EchoOperationEffectEvaluationRefusalV1 {
@@ -87,6 +123,13 @@ impl EchoOperationEffectEvaluationRefusalV1 {
     #[must_use]
     pub fn detail(&self) -> &str {
         &self.detail
+    }
+
+    /// The kept observation: present exactly when the stage is
+    /// [`EchoOperationEffectEvaluationStageV1::Evaluation`].
+    #[must_use]
+    pub const fn observation(&self) -> Option<&EchoOperationEffectFailedObservationV1> {
+        self.observation.as_ref()
     }
 }
 
@@ -238,6 +281,11 @@ pub enum EchoOperationEffectArmV1 {
         patch_digest: Hash,
         /// The digest of its derived footprint.
         footprint_digest: Hash,
+        /// The digest of the completed evaluation's observation (its output
+        /// bytes), retained internally so recovery can compare the
+        /// re-derived observation (flyingrobots/echo#1227). It is not
+        /// returned to the submitter.
+        observation_digest: Hash,
     },
     /// The derived footprint left the selected keys (ruling C019 rule 4).
     RefusedOutsideKeys {
@@ -285,10 +333,24 @@ impl EchoOperationEffectArmV1 {
     }
 }
 
+/// The admission an effect Action was decided under, retained with its
+/// outcome as a fixed obstruction retains it (C016 Table 69): the policy
+/// identity, the host's maximum delegated budget and the admission
+/// identity. Recovery re-admits the retained invocation against exactly
+/// this evidence, so a record cannot name a grant or a budget the host
+/// never admitted (#1279 Baker Street F-6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EchoOperationEffectAdmissionV1 {
+    pub(crate) policy_id: Hash,
+    pub(crate) maximum_budget: EchoOperationBudgetV1,
+    pub(crate) admission_id: EchoOperationInvocationAdmissionIdV1,
+}
+
 /// The terminal result of one effect Action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationEffectResultV1 {
     pub(crate) invocation_id: Hash,
+    pub(crate) admission: EchoOperationEffectAdmissionV1,
     pub(crate) arm: EchoOperationEffectArmV1,
     pub(crate) charge: EchoOperationEffectChargeV1,
     pub(crate) coordinate: Option<EchoOperationActionCoordinateV1>,
@@ -301,13 +363,19 @@ impl EchoOperationEffectResultV1 {
         self.invocation_id
     }
 
+    /// The admission identity the effect was decided under.
+    #[must_use]
+    pub const fn invocation_admission_id(&self) -> EchoOperationInvocationAdmissionIdV1 {
+        self.admission.admission_id
+    }
+
     /// What the Tick decided.
     #[must_use]
     pub const fn arm(&self) -> &EchoOperationEffectArmV1 {
         &self.arm
     }
 
-    /// The charge, provisional until flyingrobots/echo#1263.
+    /// The charge.
     #[must_use]
     pub const fn charge(&self) -> &EchoOperationEffectChargeV1 {
         &self.charge

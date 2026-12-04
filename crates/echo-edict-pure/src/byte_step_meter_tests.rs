@@ -27,11 +27,11 @@ fn limits() -> EvaluationLimits {
 }
 
 fn local(name: &str) -> Expr {
-    Expr::Local(name.to_owned())
+    Expr::local(name.to_owned())
 }
 
 fn unsigned(value: usize) -> Expr {
-    Expr::Constant(Value::Integer(i128::try_from(value).unwrap()))
+    Expr::constant(Value::Integer(i128::try_from(value).unwrap()))
 }
 
 fn bytes_type() -> RuntimeType {
@@ -63,11 +63,11 @@ enum Class {
 /// is classified here; `BYTES_FORMS` must then name it and `cases` give it a row.
 fn class(expr: &Expr) -> (&'static str, Class) {
     match expr {
-        Expr::Constant(_) => ("Constant", Class::Accepted),
-        Expr::Local(_) => ("Local", Class::Accepted),
+        Expr::Constant(..) => ("Constant", Class::Accepted),
+        Expr::Local(..) => ("Local", Class::Accepted),
         Expr::Field(base, _) => match base.as_ref() {
-            Expr::Local(_) => ("Field of Local", Class::Accepted),
-            Expr::Constant(_) => ("Field of Constant", Class::Accepted),
+            Expr::Local(..) => ("Field of Local", Class::Accepted),
+            Expr::Constant(..) => ("Field of Constant", Class::Accepted),
             Expr::Field(..) if class(base).1 == Class::Accepted => {
                 ("Field of an accepted Field", Class::Accepted)
             }
@@ -136,12 +136,12 @@ fn cases(length: usize) -> Vec<(Expr, u64)> {
         args: vec![local("a")],
     };
     vec![
-        (Expr::Constant(Value::Bytes(vec![b'a'; length])), 1),
+        (Expr::constant(Value::Bytes(vec![b'a'; length])), 1),
         (local("a"), 1),
         (field(local("r"), "f"), 1),
         (
             field(
-                Expr::Constant(record("f", Value::Bytes(vec![b'a'; length]))),
+                Expr::constant(record("f", Value::Bytes(vec![b'a'; length]))),
                 "f",
             ),
             1,
@@ -166,7 +166,7 @@ fn cases(length: usize) -> Vec<(Expr, u64)> {
                 right_min: 0,
                 right_max: 64,
                 left: Box::new(local("a")),
-                right: Box::new(Expr::Constant(Value::Bytes(Vec::new()))),
+                right: Box::new(Expr::constant(Value::Bytes(Vec::new()))),
             },
             2,
         ),
@@ -174,7 +174,7 @@ fn cases(length: usize) -> Vec<(Expr, u64)> {
             // The Local copy; the digest itself is 32 bytes at every length.
             Expr::Identity(
                 IdentityIntrinsic::AttachmentValueDigest,
-                vec![Expr::Constant(Value::Bytes(vec![7; 32])), local("a")],
+                vec![Expr::constant(Value::Bytes(vec![7; 32])), local("a")],
             ),
             1,
         ),
@@ -215,7 +215,7 @@ fn cases(length: usize) -> Vec<(Expr, u64)> {
         (
             Expr::ListAt {
                 ty: RuntimeType::List {
-                    item: Some(Box::new(bytes_type())),
+                    item: Some(std::sync::Arc::new(bytes_type())),
                     max: 4,
                 },
                 value: Box::new(Expr::List(vec![local("a")])),
@@ -307,7 +307,7 @@ fn partner(form: &Expr) -> Expr {
     match form {
         Expr::Identity(intrinsic, _) => Expr::Identity(
             *intrinsic,
-            vec![Expr::Constant(Value::Bytes(vec![7; 32])), local("a")],
+            vec![Expr::constant(Value::Bytes(vec![7; 32])), local("a")],
         ),
         _ => local("a"),
     }
@@ -535,7 +535,7 @@ fn other_per_byte_sites_stay_charged_under_both_meters() {
             "attachment digest hashing",
             Expr::Identity(
                 IdentityIntrinsic::AttachmentValueDigest,
-                vec![Expr::Constant(Value::Bytes(vec![7; 32])), local("a")],
+                vec![Expr::constant(Value::Bytes(vec![7; 32])), local("a")],
             ),
         ),
     ];

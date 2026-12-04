@@ -190,19 +190,25 @@ pub(crate) fn graph_reads(declared: &Value) -> Check<GraphReads<'_>> {
 /// graph-read declaration, which is present exactly when a step reads the
 /// graph.
 ///
+/// When the package carries a typing certificate (ruling C020), the program
+/// must be the one it certifies: the shared judgment in `echo-edict-pure`,
+/// which the lowerer records it with, checks it (T5).
+///
 /// # Errors
 /// Names the check that refused and the artifact path it was reading.
 pub(crate) fn judge(
     compiled_program: &[u8],
     graph: Option<GraphReads<'_>>,
+    certificate: Option<&[u8]>,
 ) -> Result<Judged, ProgramRefusal> {
     let mut trail = Trail::new();
-    judge_on(compiled_program, graph, &mut trail).map_err(|()| trail.refusal())
+    judge_on(compiled_program, graph, certificate, &mut trail).map_err(|()| trail.refusal())
 }
 
 fn judge_on(
     compiled_program: &[u8],
     graph: Option<GraphReads<'_>>,
+    certificate: Option<&[u8]>,
     trail: &mut Trail,
 ) -> Check<Judged> {
     trail.at(R::BundleEnvelope, &[]);
@@ -279,6 +285,18 @@ fn judge_on(
         identity_admitted,
         trail,
     )?;
+    // The cut-over (flyingrobots/echo#1241): admission refuses a package
+    // without a certificate, so the verifier does too.
+    trail.at(R::TypingCertificate, &["core", "intents", intent_name]);
+    check_certificate(
+        &module,
+        intent_name,
+        lowered,
+        &exports,
+        &instructions,
+        &sites,
+        certificate.ok_or(())?,
+    )?;
     trail.at(R::BundleEnvelope, &[]);
     Ok(Judged {
         core_identity: identity("edict.core.module/v1", &module)?,
@@ -287,6 +305,46 @@ fn judge_on(
         operation: format!("{}.{intent_name}", string(get(&module, "coordinate")?)?),
         output: string(get(intent, "output")?)?.to_owned(),
     })
+}
+
+/// Checks the typing certificate with the shared judgment
+/// (`echo_edict_pure::instruction_relation`), under the inputs the lowerer
+/// records it with: each effect step's signature is its site's input type,
+/// and the work limit is the verifier's proof work (C020 T5).
+fn check_certificate(
+    module: &Value,
+    intent_name: &str,
+    lowered: &Value,
+    exports: &Value,
+    instructions: &[(&Value, &Value)],
+    sites: &BTreeMap<usize, EffectSite>,
+    certificate: &[u8],
+) -> Check<()> {
+    let mut signatures = Vec::new();
+    for (index, site) in sites {
+        let (_, step) = instructions.get(*index).ok_or(())?;
+        signatures.push((
+            string(get(step, "id")?)?,
+            Value::Map(vec![(
+                Value::Text("inputType".to_owned()),
+                Value::Text(site.input.clone()),
+            )]),
+        ));
+    }
+    let signatures = signatures
+        .iter()
+        .map(|(id, signature)| (*id, signature))
+        .collect::<BTreeMap<_, _>>();
+    echo_edict_pure::instruction_relation::check_certificate(
+        module,
+        intent_name,
+        lowered,
+        exports,
+        &signatures,
+        super::source_functions::PROOF_WORK,
+        certificate,
+    )
+    .map_err(|_| ())
 }
 
 /// The three embedded artifacts and the Core pin the Target IR carries.

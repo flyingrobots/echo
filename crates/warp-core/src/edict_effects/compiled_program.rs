@@ -162,14 +162,48 @@ impl CompiledProgram {
         &self,
         limits: crate::edict_pure::EvaluationLimits,
         graph_reads: Option<&crate::edict_read::GraphReads>,
+        checked: crate::edict_pure::instruction_relation::Checked,
     ) -> Result<super::execution::Program, Error> {
         super::execution::Program::prepare(
             &self.module,
             field(field(&self.module, "intents")?, &self.intent)?,
             field(field(&self.target, "intents")?, &self.intent)?,
-            &self.exports,
             limits,
             graph_reads,
+            checked,
+        )
+    }
+    /// Records the program's typing certificate with the shared judgment,
+    /// under the lowerer's work limit, as canonical CBOR.
+    pub(super) fn certify(&self) -> Result<Vec<u8>, Error> {
+        let (certificate, _) = self.certify_spending()?;
+        echo_edict_canonical::encode_canonical_cbor_v1(&certificate)
+            .map_err(|_| Error::InvalidArtifact)
+    }
+    /// The recorded certificate, and the recording judgment's node budget
+    /// spent on it.
+    pub(super) fn certify_spending(
+        &self,
+    ) -> Result<(echo_edict_canonical::CanonicalValueV1, usize), Error> {
+        /// The recording pass's node budget (the lowerer's host limit).
+        const WORK: usize = crate::edict_pure::model::CERTIFIED_WORK;
+        let intent = field(field(&self.module, "intents")?, &self.intent)?;
+        let target = field(field(&self.target, "intents")?, &self.intent)?;
+        let signatures = super::lowering_relation::validate(
+            &self.module,
+            intent,
+            &self.target,
+            target,
+            &self.exports,
+            &self.lowering,
+        )?;
+        crate::edict_pure::instruction_relation::certify_spending(
+            &self.module,
+            &self.intent,
+            target,
+            &self.exports,
+            &signatures,
+            WORK,
         )
     }
     /// The Core module coordinate that qualifies the module's own helpers.
@@ -226,7 +260,42 @@ impl CompiledProgram {
         expected_target: [u8; 32],
         expected_exports: [u8; 32],
         output_type: &str,
-    ) -> Result<(), Error> {
+        certificate: Option<&[u8]>,
+    ) -> Result<crate::edict_pure::instruction_relation::Checked, super::EffectProgramRefusal> {
+        use super::EffectProgramRefusal as R;
+        let (target, signatures) = self
+            .bind(
+                operation,
+                expected_core,
+                expected_target,
+                expected_exports,
+                output_type,
+            )
+            .map_err(|_| R::CompiledBinding)?;
+        // One path (C020 cut-over): the certificate is required, and the
+        // linear check replaces the runtime judgment at admission.
+        let certificate = certificate.ok_or(R::TypingCertificate)?;
+        crate::edict_pure::instruction_relation::check(
+            &self.module,
+            &self.intent,
+            target,
+            &self.exports,
+            &signatures,
+            certificate,
+        )
+        .map_err(|_| R::TypingCertificate)
+    }
+    /// The binding checks that come before the typing certificate: the
+    /// identities, the selected intent and its Target form, and the lowering
+    /// relation. Returns the intent's Target form and the signatures.
+    fn bind(
+        &self,
+        operation: &str,
+        expected_core: [u8; 32],
+        expected_target: [u8; 32],
+        expected_exports: [u8; 32],
+        output_type: &str,
+    ) -> Result<(&Value, std::collections::BTreeMap<&str, &Value>), Error> {
         if self.identity != expected_core
             || self.target_identity != expected_target
             || self.exports_identity != expected_exports
@@ -306,13 +375,6 @@ impl CompiledProgram {
             &self.exports,
             &self.lowering,
         )?;
-        crate::edict_pure::instruction_relation::validate(
-            &self.module,
-            intent,
-            target,
-            &self.exports,
-            &signatures,
-        )?;
-        Ok(())
+        Ok((target, signatures))
     }
 }

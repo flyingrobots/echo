@@ -14,6 +14,7 @@ use super::{
     values::{array, field, text, text_field},
     EvaluationError as Error,
 };
+use crate::certificate::Witness;
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::BTreeMap;
 
@@ -78,12 +79,13 @@ pub(super) fn infer(
     item: &RuntimeType,
     facts: &[&Value],
     path: &[(&Value, bool)],
+    prove: &dyn Fn(Witness),
 ) -> Result<RuntimeType, Error> {
     let operation = operation(text_field(call, "callee")?)?;
     // The operand's item must be exactly the type argument, as in Target.
     let holds_item =
         |operand: &RuntimeType| matches!(operand, RuntimeType::Option(inner) if **inner == *item);
-    let option = RuntimeType::Option(Box::new(item.clone()));
+    let option = RuntimeType::Option(std::sync::Arc::new(item.clone()));
     match (operation, actual) {
         (OptionOperation::Some, [value]) if accepts(item, value) => Ok(option),
         (OptionOperation::None, []) => Ok(option),
@@ -97,28 +99,35 @@ pub(super) fn infer(
             let [argument] = array(field(call, "args")?)? else {
                 return Err(Error::InvalidArtifact);
             };
-            if !present(argument, facts, path)? {
-                return Err(Error::UnsupportedProgram);
-            }
+            prove(present(argument, facts, path)?.ok_or(Error::UnsupportedProgram)?);
             Ok(item.clone())
         }
         _ => Err(Error::InvalidArtifact),
     }
 }
 
-/// Whether a dominating fact proves `argument`, which must be a local,
-/// present.
-fn present(argument: &Value, facts: &[&Value], path: &[(&Value, bool)]) -> Result<bool, Error> {
+/// The dominating fact or path fact that proves `argument`, which must be a
+/// local, present.
+fn present(
+    argument: &Value,
+    facts: &[&Value],
+    path: &[(&Value, bool)],
+) -> Result<Option<Witness>, Error> {
     if text_field(argument, "kind")? != "local" {
-        return Ok(false);
+        return Ok(None);
     }
     let reference = field(argument, "ref")?;
-    for (predicate, holds) in facts.iter().map(|p| (*p, true)).chain(path.iter().copied()) {
-        if establishes(predicate, holds, reference, 0)? {
-            return Ok(true);
+    for (at, predicate) in facts.iter().enumerate() {
+        if establishes(predicate, true, reference, 0)? {
+            return Ok(Some(Witness::Fact(at)));
         }
     }
-    Ok(false)
+    for (at, (predicate, holds)) in path.iter().enumerate() {
+        if establishes(predicate, *holds, reference, 0)? {
+            return Ok(Some(Witness::Path(at)));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether `predicate` evaluating to `holds` proves `isSome(reference)`.
@@ -190,7 +199,7 @@ pub(super) fn evaluate(
     for arg in args {
         values.push(expression(arg, locals, helpers, meter, depth + 1)?);
     }
-    let option = RuntimeType::Option(Box::new(item.clone()));
+    let option = RuntimeType::Option(std::sync::Arc::new(item.clone()));
     match (operation, values.as_mut_slice()) {
         (OptionOperation::Some, [value]) => {
             validate(value, item, meter, depth + 1)?;

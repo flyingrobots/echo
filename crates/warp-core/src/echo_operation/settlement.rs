@@ -26,7 +26,9 @@ mod effects;
 mod selection;
 
 #[cfg(feature = "trusted_runtime")]
-pub(crate) use selection::{plan_v1, SelectionDecisionV1, SelectionInputV1};
+pub(crate) use selection::SelectionInputV1;
+#[cfg(any(test, feature = "trusted_runtime"))]
+pub(crate) use selection::{plan_v1, SelectionDecisionV1};
 
 /// A candidate's input to the selection pass (ruling C021): a prepared
 /// fixed operation by its footprint, an effect by its selected keys, and

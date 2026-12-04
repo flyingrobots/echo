@@ -198,6 +198,7 @@ fn decode_inner(
         types: field(&core, "types")?,
         coordinate: text_field(&core, "coordinate")?,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let input_type = parser.ty(text_field(intent, "input")?, 0)?;
     let output_type = parser.ty(text_field(intent, "output")?, 0)?;

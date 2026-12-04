@@ -112,6 +112,7 @@ fn program(core: &Value, limits: EvaluationLimits) -> Result<Program, Error> {
         types: field(core, "types")?,
         coordinate: text_field(core, "coordinate")?,
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let input_type = parser.ty(text_field(intent, "input")?, 0)?;
     let output_type = parser.ty(text_field(intent, "output")?, 0)?;
@@ -399,6 +400,7 @@ fn read_route_helper_decoding_refuses_the_shared_schedule() {
         types: field(&core, "types").unwrap(),
         coordinate: text_field(&core, "coordinate").unwrap(),
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     assert!(matches!(
         functions::decode(&core, &exports(), &mut parser),

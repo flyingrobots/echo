@@ -5,25 +5,52 @@
 //! (tag 11) and of an evaluated effect held pending by an abort (tag 130),
 //! for flyingrobots/echo#1258.
 //!
-//! Tag 11 body: the invocation `H32`, a sub-tag, the sub-tag's fields, then
-//! the charge (`tariff` as a string, `units` as `u64`; provisional until
-//! flyingrobots/echo#1263). Sub-tags: 1 committed (patch digest, footprint
+//! Tag 11 body: the invocation `H32`, the admission evidence (the policy
+//! `H32`, the maximum budget as three `u64` (steps, read bytes, write
+//! bytes) and the admission `H32`, laid out as in FE), a sub-tag, the sub-tag's fields, then
+//! the charge (`tariff` as a string, `units` as `u64`: the `ambyte-tariff/3`
+//! charge, flyingrobots/echo#1263). Sub-tags: 1 committed (patch digest, footprint
 //! digest); 2 refused outside the keys (detail); 3 evaluation refused
-//! (stage `u8`, detail); 4 derivation refused (kind `u8`, detail); 5 M1
+//! (stage `u8`, detail, then a presence byte: 0, or 1 followed by the kept
+//! observation `reads_digest` `H32`, `staged_digest` `H32`, `staged_count`
+//! `u32`, present exactly at the evaluation stage, flyingrobots/echo#1290); 4 derivation refused (kind `u8`, detail); 5 M1
 //! budget exceeded (operations `u64`, limit `u64`); 6 package changed; 7
 //! violated (kind `u8`, detail); 8 refused stale (the claimed evaluation
 //! basis identity `H32`). Sub-tag 1 appears only under a Commit
 //! coordinate, sub-tag 7 only in an abort record. Tag 130 body: the
-//! invocation `H32` and the completed evaluation's output bytes.
+//! invocation `H32`, the admission evidence as in tag 11, and the completed
+//! evaluation's output bytes.
 
+use super::super::effect_outcome::EchoOperationEffectAdmissionV1;
 use super::super::effect_outcome::{
     derivation_kind_code, derivation_kind_of_code, EchoOperationEffectArmV1 as Arm,
     EchoOperationEffectChargeV1, EchoOperationEffectDerivationRefusalV1,
     EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
-    EchoOperationEffectResultV1,
+    EchoOperationEffectFailedObservationV1, EchoOperationEffectResultV1,
 };
+use super::super::{EchoOperationBudgetV1, EchoOperationInvocationAdmissionIdV1};
 use super::{push_string_u64, Reader, RecordError, Site};
 use crate::ident::Hash;
+
+fn push_admission(out: &mut Vec<u8>, admission: &EchoOperationEffectAdmissionV1) {
+    out.extend_from_slice(&admission.policy_id);
+    out.extend_from_slice(&admission.maximum_budget.steps.to_le_bytes());
+    out.extend_from_slice(&admission.maximum_budget.read_bytes.to_le_bytes());
+    out.extend_from_slice(&admission.maximum_budget.write_bytes.to_le_bytes());
+    out.extend_from_slice(&admission.admission_id.as_hash());
+}
+
+fn read_admission(reader: &mut Reader<'_>) -> Result<EchoOperationEffectAdmissionV1, RecordError> {
+    Ok(EchoOperationEffectAdmissionV1 {
+        policy_id: reader.h32()?,
+        maximum_budget: EchoOperationBudgetV1 {
+            steps: reader.u64()?,
+            read_bytes: reader.u64()?,
+            write_bytes: reader.u64()?,
+        },
+        admission_id: EchoOperationInvocationAdmissionIdV1::from_recorded(reader.h32()?),
+    })
+}
 
 /// The terminal effect tag.
 pub(crate) const EFFECT_TAG: u8 = 11;
@@ -46,6 +73,19 @@ fn read_derivation(
     })
 }
 
+/// A failure of the authored evaluation keeps its observation; a setup or
+/// completion refusal has none (flyingrobots/echo#1290).
+fn check_observation(refusal: &EchoOperationEffectEvaluationRefusalV1) -> Result<(), RecordError> {
+    let evaluated = refusal.stage == EchoOperationEffectEvaluationStageV1::Evaluation;
+    if evaluated == refusal.observation.is_some() {
+        Ok(())
+    } else {
+        Err(RecordError(
+            "an effect observation is kept exactly at the evaluation stage",
+        ))
+    }
+}
+
 /// Writes tag 11 and its body, without a coordinate.
 pub(crate) fn push_effect_arm(
     out: &mut Vec<u8>,
@@ -53,23 +93,36 @@ pub(crate) fn push_effect_arm(
 ) -> Result<(), RecordError> {
     out.push(EFFECT_TAG);
     out.extend_from_slice(&result.invocation_id);
+    push_admission(out, &result.admission);
     match &result.arm {
         Arm::Committed {
             patch_digest,
             footprint_digest,
+            observation_digest,
         } => {
             out.push(1);
             out.extend_from_slice(patch_digest);
             out.extend_from_slice(footprint_digest);
+            out.extend_from_slice(observation_digest);
         }
         Arm::RefusedOutsideKeys { detail } => {
             out.push(2);
             push_string_u64(out, detail);
         }
         Arm::EvaluationRefused(refusal) => {
+            check_observation(refusal)?;
             out.push(3);
             out.push(refusal.stage.code());
             push_string_u64(out, &refusal.detail);
+            match &refusal.observation {
+                None => out.push(0),
+                Some(observation) => {
+                    out.push(1);
+                    out.extend_from_slice(&observation.reads_digest);
+                    out.extend_from_slice(&observation.staged_digest);
+                    out.extend_from_slice(&observation.staged_count.to_le_bytes());
+                }
+            }
         }
         Arm::DerivationRefused(refusal) => {
             if refusal.is_violation() {
@@ -136,20 +189,38 @@ pub(super) fn read_effect_body(
     reader: &mut Reader<'_>,
 ) -> Result<EchoOperationEffectResultV1, RecordError> {
     let invocation_id = reader.h32()?;
+    let admission = read_admission(reader)?;
     let sub_tag = reader.u8()?;
     let arm = match sub_tag {
         1 => Arm::Committed {
             patch_digest: reader.h32()?,
             footprint_digest: reader.h32()?,
+            observation_digest: reader.h32()?,
         },
         2 => Arm::RefusedOutsideKeys {
             detail: reader.bounded_string_u64()?,
         },
-        3 => Arm::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
-            stage: EchoOperationEffectEvaluationStageV1::from_code(reader.u8()?)
-                .ok_or(RecordError("unknown effect evaluation stage"))?,
-            detail: reader.bounded_string_u64()?,
-        }),
+        3 => {
+            let stage = EchoOperationEffectEvaluationStageV1::from_code(reader.u8()?)
+                .ok_or(RecordError("unknown effect evaluation stage"))?;
+            let detail = reader.bounded_string_u64()?;
+            let observation = match reader.u8()? {
+                0 => None,
+                1 => Some(EchoOperationEffectFailedObservationV1 {
+                    reads_digest: reader.h32()?,
+                    staged_digest: reader.h32()?,
+                    staged_count: reader.u32()?,
+                }),
+                _ => return Err(RecordError("unknown effect observation presence")),
+            };
+            let refusal = EchoOperationEffectEvaluationRefusalV1 {
+                stage,
+                detail,
+                observation,
+            };
+            check_observation(&refusal)?;
+            Arm::EvaluationRefused(refusal)
+        }
         4 => {
             let refusal = read_derivation(reader)?;
             if refusal.is_violation() {
@@ -181,6 +252,7 @@ pub(super) fn read_effect_body(
     let units = reader.u64()?;
     Ok(EchoOperationEffectResultV1 {
         invocation_id,
+        admission,
         arm,
         charge: EchoOperationEffectChargeV1 { tariff, units },
         coordinate: None,
@@ -188,15 +260,27 @@ pub(super) fn read_effect_body(
 }
 
 /// Writes tag 130: an evaluated effect held pending by an abort.
-pub(super) fn push_aborted_effect(out: &mut Vec<u8>, invocation_id: &Hash, output: &[u8]) {
+pub(super) fn push_aborted_effect(
+    out: &mut Vec<u8>,
+    invocation_id: &Hash,
+    admission: &EchoOperationEffectAdmissionV1,
+    output: &[u8],
+) {
     out.push(ABORTED_EFFECT_TAG);
     out.extend_from_slice(invocation_id);
+    push_admission(out, admission);
     super::push_observation(out, output);
 }
 
 /// Reads a tag 130 body.
-pub(super) fn read_aborted_effect(reader: &mut Reader<'_>) -> Result<(Hash, Vec<u8>), RecordError> {
-    Ok((reader.h32()?, reader.bytes_u64()?.to_vec()))
+pub(super) fn read_aborted_effect(
+    reader: &mut Reader<'_>,
+) -> Result<(Hash, EchoOperationEffectAdmissionV1, Vec<u8>), RecordError> {
+    Ok((
+        reader.h32()?,
+        read_admission(reader)?,
+        reader.bytes_u64()?.to_vec(),
+    ))
 }
 
 #[cfg(test)]

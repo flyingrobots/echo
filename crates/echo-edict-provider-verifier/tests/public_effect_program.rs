@@ -341,6 +341,53 @@ fn the_separate_verifier_accepts_the_public_effect_package() {
     );
 }
 
+/// The native lowerer's package for the public request, which carries the
+/// typing certificate the shared judgment records (ruling C020).
+fn lowered_package() -> Vec<u8> {
+    let mut response = lower(lowering_request()).expect("the public route lowers the program");
+    response.outputs.remove(0).artifact.bytes
+}
+
+#[test]
+fn the_separate_verifier_accepts_the_lowerers_certificate() {
+    let package = lowered_package();
+    let program =
+        decode(bytes(field(&decode(&package).expect("package"), "program"))).expect("program");
+    assert!(!bytes(field(&program, "typing_certificate")).is_empty());
+    assert_eq!(verdict(package), ("accepted".to_owned(), String::new()));
+}
+
+#[test]
+fn the_separate_verifier_refuses_a_tampered_certificate() {
+    let mut package = decode(&lowered_package()).expect("package");
+    edit_bytes(&mut package, "program", |program| {
+        let Value::Bytes(certificate) = field_mut(program, "typing_certificate") else {
+            panic!("certificate bytes")
+        };
+        let mut value = decode(certificate).expect("certificate");
+        *field_mut(&mut value, "schema") = Value::Text("echo.typing-certificate/v0".into());
+        *certificate = encode(&value).expect("certificate");
+    });
+    let package = encode(&package).expect("package");
+    assert_eq!(
+        verdict(package.clone()),
+        ("rejected".to_owned(), REFUSED.to_owned())
+    );
+    let response = verifier::verify(verification_request(package)).expect("bound request");
+    let codes = response
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        vec![
+            REFUSED,
+            "echo.verifier.effect-program-refused.effect-program.typing-certificate"
+        ]
+    );
+}
+
 #[test]
 fn a_package_for_another_program_is_rejected_at_verification() {
     // The same request, a different result: a coherent package the effect

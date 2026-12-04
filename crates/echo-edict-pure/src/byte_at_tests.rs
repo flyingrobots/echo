@@ -64,6 +64,7 @@ fn run(bytes: &[u8], index: i128, limit: EvaluationLimits) -> Result<(Value, (u6
         types: &types,
         coordinate: "generic.lookup@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     let expr = parser.expr(&lookup(bytes, index), 0)?;
     let mut meter = Meter::new(limit);
@@ -222,6 +223,7 @@ fn checked_helpers(
         types: &types,
         coordinate: "generic.lookup@1",
         remaining: MAX_PROGRAM_NODES,
+        certified: None,
     };
     super::functions::decode(core, exports, &mut parser)
 }
@@ -244,9 +246,9 @@ fn byte_lookup_helper_admission_and_lazy_execution_keep_proof_scopes() -> Result
             let expr = super::model::Expr::Call(
                 "generic.lookup@1.lookup".into(),
                 vec![
-                    super::model::Expr::Constant(Value::Bytes(bytes.to_vec())),
-                    super::model::Expr::Constant(Value::Integer(index.into())),
-                    super::model::Expr::Constant(Value::Bytes(vec![])),
+                    super::model::Expr::constant(Value::Bytes(bytes.to_vec())),
+                    super::model::Expr::constant(Value::Integer(index.into())),
+                    super::model::Expr::constant(Value::Bytes(vec![])),
                 ],
             );
             let mut meter = Meter::new(limits(4096, 16384));

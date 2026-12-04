@@ -11,151 +11,16 @@
 //! flyingrobots/echo#1124. Under the old budget of 65,536 the lowerer refused it
 //! at `effect-program.helpers.function`; the whole package needs 645,516.
 
-use echo_edict_canonical::{
-    decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1 as digest, CanonicalValueV1,
-};
-use echo_edict_provider_lowerer::{
-    lower, Artifact, BoundArtifact, Digest, DigestAlgorithm, LoweringOutputKind,
-    LoweringOutputRequest, LoweringRequestV1, ProtocolVersionV1, ResourceRef, ResponseLimitsV1,
-    SemanticInput, SemanticInputKind,
-};
+mod replace_range_request;
+
+use echo_edict_canonical::{decode_canonical_cbor_v1 as decode, CanonicalValueV1 as V};
+use echo_edict_provider_lowerer::lower;
+use replace_range_request::{effect_bound_replace_range, revised_replace_range};
 
 macro_rules! fixture {
-    ($dir:literal, $name:literal) => {
-        include_bytes!(concat!("fixtures/", $dir, "/", $name, ".cbor")).to_vec()
+    ($name:literal) => {
+        include_bytes!(concat!("fixtures/replace-range-revised/", $name, ".cbor")).to_vec()
     };
-}
-
-/// Bind canonical bytes under their recomputed identity.
-fn bound(coordinate: &str, domain: &str, bytes: Vec<u8>) -> BoundArtifact {
-    let value = decode(&bytes).expect("fixture artifact is canonical");
-    let identity = digest(domain, &value).expect("artifact identity").to_vec();
-    BoundArtifact {
-        reference: ResourceRef {
-            coordinate: coordinate.to_owned(),
-            digest: Digest {
-                algorithm: DigestAlgorithm::Sha256,
-                bytes: identity,
-            },
-        },
-        artifact: Artifact {
-            domain: domain.to_owned(),
-            bytes,
-        },
-    }
-}
-
-fn input(role: &str, kind: SemanticInputKind, artifact: BoundArtifact) -> SemanticInput {
-    SemanticInput {
-        role: role.to_owned(),
-        kind,
-        artifact,
-    }
-}
-
-fn auxiliary(name: &str) -> SemanticInputKind {
-    SemanticInputKind::Auxiliary(name.to_owned())
-}
-
-macro_rules! replace_range_request {
-    ($dir:literal) => {{
-        LoweringRequestV1 {
-            protocol_version: ProtocolVersionV1 {
-                major: 1,
-                minor: 0,
-                patch: 0,
-            },
-            core: bound(
-                "jedit.text.replace_range@2",
-                "edict.core.module/v1",
-                fixture!($dir, "core"),
-            ),
-            target_profile: bound(
-                "echo.dpo@2",
-                "edict.target-profile/v1",
-                fixture!($dir, "profile"),
-            ),
-            semantic_inputs: vec![
-                input(
-                    "01-lawpack-adapter",
-                    auxiliary("lawpack-adapter"),
-                    bound(
-                        "jedit.text.echo-adapter/v2",
-                        "edict.lawpack-adapter/v1",
-                        fixture!($dir, "01-lawpack-adapter"),
-                    ),
-                ),
-                input(
-                    "02-lawpack-exports",
-                    auxiliary("lawpack-exports"),
-                    bound(
-                        "jedit.text.exports/v2",
-                        "edict.lawpack-exports/v1",
-                        fixture!($dir, "02-lawpack-exports"),
-                    ),
-                ),
-                input(
-                    "03-lawpack",
-                    SemanticInputKind::Lawpack,
-                    bound(
-                        "jedit.text@2",
-                        "edict.lawpack/v1",
-                        fixture!($dir, "03-lawpack"),
-                    ),
-                ),
-                input(
-                    "04-source",
-                    auxiliary("edict-source-closure"),
-                    bound(
-                        "jedit.text.replace_range@2",
-                        "edict.source-closure/v1",
-                        fixture!($dir, "04-source"),
-                    ),
-                ),
-                input(
-                    "05-target-configuration",
-                    auxiliary("target-configuration"),
-                    bound(
-                        "echo.operation-lowering-configuration/v1",
-                        "echo.operation-lowering-configuration/v1",
-                        fixture!($dir, "05-target-configuration"),
-                    ),
-                ),
-                input(
-                    "06-target-ir",
-                    auxiliary("target-ir"),
-                    bound(
-                        "echo.span-ir/v3",
-                        "edict.target-ir.artifact/v1",
-                        fixture!($dir, "06-target-ir"),
-                    ),
-                ),
-                input(
-                    "07-result-projection",
-                    auxiliary("result-projection"),
-                    bound(
-                        "jedit.text.replace_range@2.replaceRange",
-                        "edict.result-projection.artifact/v1",
-                        fixture!($dir, "07-result-projection"),
-                    ),
-                ),
-            ],
-            requested_outputs: vec![LoweringOutputRequest {
-                role: "executable-operation-package.echo".to_owned(),
-                kind: LoweringOutputKind::GeneratedArtifact,
-                domain: "echo.operation-package/v1".to_owned(),
-            }],
-            limits: ResponseLimitsV1 {
-                max_output_count: 1,
-                max_total_response_bytes: 1024 * 1024,
-                max_diagnostic_count: 8,
-            },
-        }
-    }};
-}
-
-fn revised_replace_range() -> LoweringRequestV1 {
-    replace_range_request!("replace-range-revised")
 }
 
 #[test]
@@ -173,15 +38,191 @@ fn the_revised_replace_range_lowers() {
     }
 }
 
-/// The value of `key` in canonical map `value`.
-fn entry<'a>(value: &'a CanonicalValueV1, key: &str) -> &'a CanonicalValueV1 {
-    let CanonicalValueV1::Map(entries) = value else {
-        panic!("`{key}`: not a map");
-    };
-    entries
+fn field<'a>(value: &'a V, key: &str) -> &'a V {
+    let V::Map(fields) = value else { panic!("map") };
+    &fields
         .iter()
-        .find_map(|(k, v)| matches!(k, CanonicalValueV1::Text(k) if k == key).then_some(v))
-        .unwrap_or_else(|| panic!("no `{key}`"))
+        .find(|(k, _)| k == &V::Text(key.into()))
+        .unwrap_or_else(|| panic!("field {key}"))
+        .1
+}
+
+fn embedded(value: &V, key: &str) -> Vec<u8> {
+    let V::Bytes(bytes) = field(value, key) else {
+        panic!("bytes {key}")
+    };
+    bytes.clone()
+}
+
+/// The lowered package bytes and its program envelope.
+fn lowered() -> (Vec<u8>, V) {
+    let success = lower(revised_replace_range()).expect("lowered");
+    let package = success.outputs[0].artifact.bytes.clone();
+    let program = decode(&embedded(&decode(&package).expect("package"), "program"))
+        .expect("program envelope");
+    (package, program)
+}
+
+/// C020: the package carries a typing certificate beside `compiled_program`
+/// that decodes against `echo.typing-certificate/v1`, and lowering is
+/// deterministic.
+#[test]
+fn the_revised_replace_range_carries_a_typing_certificate() {
+    let (package, program) = lowered();
+    let certificate = decode(&embedded(&program, "typing_certificate")).expect("canonical");
+    let V::Map(fields) = &certificate else {
+        panic!("map")
+    };
+    let keys: Vec<&V> = fields.iter().map(|(key, _)| key).collect();
+    for key in ["schema", "types", "names", "helpers", "bodies"] {
+        assert!(keys.contains(&&V::Text(key.into())), "{key}");
+    }
+    assert_eq!(
+        field(&certificate, "schema"),
+        &V::Text("echo.typing-certificate/v1".into())
+    );
+    let V::Array(bodies) = field(&certificate, "bodies") else {
+        panic!("bodies")
+    };
+    let V::Array(last) = bodies.last().expect("a body") else {
+        panic!("body")
+    };
+    assert_eq!(last[0], V::Text("intent:replaceRange".into()));
+    assert_eq!(lowered().0, package, "lowering twice gives identical bytes");
+}
+
+/// C020 T6: the certificate grows with the Core artifact, not with type
+/// references times expanded type size. The bound is the Core's own size;
+/// measured at this commit, the certificate is 100,471 bytes against a Core
+/// artifact of 598,007.
+#[test]
+fn the_typing_certificate_is_linear_in_the_core_artifact() {
+    let (_, program) = lowered();
+    let certificate = embedded(&program, "typing_certificate");
+    let core = fixture!("core");
+    assert!(certificate.len() <= core.len());
+}
+
+/// The certificate's records, gathered over every body: each node's
+/// `[type, proofs, ceiling]` and each body's carried `let` ceilings
+/// (`[node, cap]`, without their witness).
+struct Records {
+    proofs: Vec<(i128, i128)>,
+    nodes: Vec<Vec<V>>,
+    ceilings: Vec<(i128, i128)>,
+}
+
+fn records(certificate: &V) -> Records {
+    let pair = |value: &V| {
+        let V::Array(pair) = value else {
+            panic!("pair")
+        };
+        let (V::Integer(a), V::Integer(b)) = (&pair[0], &pair[1]) else {
+            panic!("integers")
+        };
+        assert_eq!(pair.len(), 2, "a pair has two entries");
+        (*a, *b)
+    };
+    let mut records = Records {
+        proofs: Vec::new(),
+        nodes: Vec::new(),
+        ceilings: Vec::new(),
+    };
+    let V::Array(bodies) = field(certificate, "bodies") else {
+        panic!("bodies")
+    };
+    for body in bodies {
+        let V::Array(body) = body else { panic!("body") };
+        assert_eq!(body.len(), 4, "[label, nodes, rounds, ceilings]");
+        let V::Array(nodes) = &body[1] else {
+            panic!("nodes")
+        };
+        for node in nodes {
+            let V::Array(node) = node else { panic!("node") };
+            assert_eq!(node.len(), 3, "[type, proofs, ceiling]");
+            let V::Array(proofs) = &node[1] else {
+                panic!("proofs")
+            };
+            records.proofs.extend(proofs.iter().map(pair));
+            records.nodes.push(node.clone());
+        }
+        let V::Array(ceilings) = &body[3] else {
+            panic!("ceilings")
+        };
+        records.ceilings.extend(ceilings.iter().map(|ceiling| {
+            let V::Array(ceiling) = ceiling else {
+                panic!("ceiling")
+            };
+            assert_eq!(ceiling.len(), 3, "[node, cap, witness]");
+            pair(&V::Array(ceiling[..2].to_vec()))
+        }));
+    }
+    records
+}
+
+/// Layout v1 closes the three proof gaps of the linear check (#1241): a
+/// byte lookup, list or option operation names the signed path fact that
+/// proves it (source 3) and each unsigned operand of `+`, `min` or `max`
+/// carries its proven ceiling. The `let` ceilings are pinned in
+/// `echo-edict-pure`'s `byte_count_tests`.
+#[test]
+fn the_certificate_records_path_facts_operand_ceilings_and_let_ceilings() {
+    let (_, program) = lowered();
+    let certificate = decode(&embedded(&program, "typing_certificate")).expect("canonical");
+    let records = records(&certificate);
+    assert!(
+        records
+            .proofs
+            .iter()
+            .all(|(source, _)| (0..=3).contains(source)),
+        "sources are 0 to 3"
+    );
+    assert!(
+        records.proofs.iter().any(|(source, _)| *source == 3),
+        "a path fact discharges an obligation"
+    );
+    assert!(
+        records
+            .nodes
+            .iter()
+            .any(|node| matches!(&node[2], V::Array(ceiling) if ceiling.len() == 2)),
+        "an addition operand carries its ceiling as [cap, witness]"
+    );
+    assert!(
+        matches!(field(&certificate, "calls"), V::Array(_)),
+        "the certificate carries the call-site table"
+    );
+    // Each carried `let` ceiling names a node of its body's range.
+    let nodes = i128::try_from(records.nodes.len()).expect("count");
+    assert!(records.ceilings.iter().all(|(node, _)| *node < nodes));
+}
+
+/// Where warp-core retains the lowered package, for admission through
+/// `EffectPackageHost` (#1241).
+fn retained_package_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../warp-core/tests/fixtures/replace-range-revised/executable-operation-package.hex")
+}
+
+/// warp-core's retained copy is exactly what the lowerer emits now.
+#[test]
+fn warp_cores_retained_package_is_the_lowered_one() {
+    let retained = std::fs::read_to_string(retained_package_path()).expect("retained package");
+    assert_eq!(
+        retained.trim(),
+        hex::encode(lowered().0),
+        "regenerate with `retain_the_revised_replace_range_package -- --ignored`"
+    );
+}
+
+/// Rewrites warp-core's retained copy. Run explicitly after a lowering
+/// change: `cargo test ... retain_the_revised_replace_range_package -- --ignored`.
+#[test]
+#[ignore = "explicit fixture regeneration only"]
+fn retain_the_revised_replace_range_package() {
+    let path = retained_package_path();
+    std::fs::create_dir_all(path.parent().expect("directory")).expect("fixture directory");
+    std::fs::write(path, format!("{}\n", hex::encode(lowered().0))).expect("written");
 }
 
 /// flyingrobots/echo#1277: the ReplaceRange request the public compiler sent
@@ -192,10 +233,10 @@ fn entry<'a>(value: &'a CanonicalValueV1, key: &str) -> &'a CanonicalValueV1 {
 /// `key_declaration` (ruling C022 rules 3 and 6).
 #[test]
 fn the_effect_bound_replace_range_package_carries_its_effect_profile() {
-    let request = replace_range_request!("replace-range-effect-bound");
+    let request = effect_bound_replace_range();
     let target = decode(&request.semantic_inputs[5].artifact.artifact.bytes).expect("target IR");
-    let lowered = entry(entry(&target, "intents"), "replaceRange");
-    let CanonicalValueV1::Bytes(effect_keys) = entry(lowered, "effectKeys").clone() else {
+    let lowered = field(field(&target, "intents"), "replaceRange");
+    let V::Bytes(effect_keys) = field(lowered, "effectKeys").clone() else {
         panic!("effectKeys is bytes");
     };
     let success = lower(request).unwrap_or_else(|refusal| {
@@ -210,26 +251,17 @@ fn the_effect_bound_replace_range_package_carries_its_effect_profile() {
         panic!("one package");
     };
     let package = decode(&output.artifact.bytes).expect("canonical package");
-    let CanonicalValueV1::Bytes(program) = entry(&package, "program") else {
+    let V::Bytes(program) = field(&package, "program") else {
         panic!("program is bytes");
     };
     let program = decode(program).expect("canonical program");
-    let profile = entry(&program, "effect_profile");
+    let profile = field(&program, "effect_profile");
     assert_eq!(
-        entry(profile, "tariff"),
-        &CanonicalValueV1::Text("ambyte-tariff/3".to_owned())
+        field(profile, "tariff"),
+        &V::Text("ambyte-tariff/3".to_owned())
     );
-    let bound = entry(profile, "bound");
-    assert_eq!(
-        entry(bound, "form"),
-        &CanonicalValueV1::Text("constant".to_owned())
-    );
-    assert_eq!(
-        entry(bound, "units"),
-        &CanonicalValueV1::Integer(50_516_401_070)
-    );
-    assert_eq!(
-        entry(&program, "key_declaration"),
-        &CanonicalValueV1::Bytes(effect_keys)
-    );
+    let bound = field(profile, "bound");
+    assert_eq!(field(bound, "form"), &V::Text("constant".to_owned()));
+    assert_eq!(field(bound, "units"), &V::Integer(50_516_401_070));
+    assert_eq!(field(&program, "key_declaration"), &V::Bytes(effect_keys));
 }

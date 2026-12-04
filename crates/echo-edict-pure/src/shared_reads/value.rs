@@ -277,7 +277,7 @@ impl Shared<'_> {
             },
             RuntimeType::Record(types) => match self {
                 Self::Record(fields) if fields.len() == types.len() => {
-                    for (name, ty) in types {
+                    for (name, ty) in types.iter() {
                         let value = fields
                             .iter()
                             .find_map(|(key, value)| (*key == name).then_some(value))
@@ -768,28 +768,35 @@ mod charge_tests {
         use echo_edict_canonical::CanonicalValueV1 as V;
         use std::collections::BTreeMap;
         let text = |value: &str| V::Text(value.into());
-        let ty = T::Record(vec![
-            (
-                "items".into(),
-                T::List {
-                    item: Some(Box::new(T::Bytes { min: 0, max: 64 })),
-                    max: 4,
-                },
-            ),
-            ("count".into(), T::Unsigned(255)),
-            ("flag".into(), T::Bool),
-            ("maybe".into(), T::Option(Box::new(T::Unsigned(9)))),
-            (
-                "choice".into(),
-                T::Variant {
-                    identity: "pkg@1.Choice".into(),
-                    cases: BTreeMap::from([
-                        ("some".into(), Some(T::Bytes { min: 0, max: 8 })),
-                        ("none".into(), None),
-                    ]),
-                },
-            ),
-        ]);
+        let ty = T::Record(
+            vec![
+                (
+                    "items".into(),
+                    T::List {
+                        item: Some(std::sync::Arc::new(T::Bytes { min: 0, max: 64 })),
+                        max: 4,
+                    },
+                ),
+                ("count".into(), T::Unsigned(255)),
+                ("flag".into(), T::Bool),
+                (
+                    "maybe".into(),
+                    T::Option(std::sync::Arc::new(T::Unsigned(9))),
+                ),
+                (
+                    "choice".into(),
+                    T::Variant {
+                        identity: "pkg@1.Choice".into(),
+                        cases: BTreeMap::from([
+                            ("some".into(), Some(T::Bytes { min: 0, max: 8 })),
+                            ("none".into(), None),
+                        ])
+                        .into(),
+                    },
+                ),
+            ]
+            .into(),
+        );
         let value = V::Map(vec![
             (text("flag"), V::Bool(true)),
             (text("count"), V::Integer(7)),
@@ -871,23 +878,27 @@ mod charge_tests {
         let bytes = T::Bytes { min: 0, max: 64 };
         let choice = T::Variant {
             identity: "pkg@1.Choice".into(),
-            cases: BTreeMap::from([("some".into(), Some(bytes.clone())), ("none".into(), None)]),
+            cases: BTreeMap::from([("some".into(), Some(bytes.clone())), ("none".into(), None)])
+                .into(),
         };
-        T::Record(vec![
-            ("a".into(), bytes.clone()),
-            (
-                "bb".into(),
-                T::List {
-                    item: Some(Box::new(bytes)),
-                    max: 2,
-                },
-            ),
-            ("c".into(), choice.clone()),
-            ("d".into(), choice),
-            ("e".into(), T::Option(Box::new(T::Unsigned(9)))),
-            ("f".into(), T::Option(Box::new(T::Unsigned(9)))),
-            ("g".into(), T::Bool),
-        ])
+        T::Record(
+            vec![
+                ("a".into(), bytes.clone()),
+                (
+                    "bb".into(),
+                    T::List {
+                        item: Some(std::sync::Arc::new(bytes)),
+                        max: 2,
+                    },
+                ),
+                ("c".into(), choice.clone()),
+                ("d".into(), choice),
+                ("e".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
+                ("f".into(), T::Option(std::sync::Arc::new(T::Unsigned(9)))),
+                ("g".into(), T::Bool),
+            ]
+            .into(),
+        )
     }
 
     /// A guide that shares one payload four times is validated in place
@@ -933,7 +944,7 @@ mod charge_tests {
         for _ in 0..depth {
             value = Shared::List(Rc::from(vec![value.clone(), value]));
             ty = T::List {
-                item: Some(Box::new(ty)),
+                item: Some(std::sync::Arc::new(ty)),
                 max: 2,
             };
         }
@@ -1003,9 +1014,9 @@ mod charge_tests {
         let text = |value: &str| V::Text(value.into());
         let word = T::Unsigned(1_000);
         let bytes = T::Bytes { min: 0, max: 4 };
-        let opt = |ty: T| T::Option(Box::new(ty));
+        let opt = |ty: T| T::Option(std::sync::Arc::new(ty));
         let list = |ty: T, max| T::List {
-            item: Some(Box::new(ty)),
+            item: Some(std::sync::Arc::new(ty)),
             max,
         };
         let choice = |identity: &str| T::Variant {
@@ -1013,12 +1024,16 @@ mod charge_tests {
             cases: BTreeMap::from([
                 ("some".into(), Some(opt(word.clone()))),
                 ("none".into(), None),
-            ]),
+            ])
+            .into(),
         };
-        let record = T::Record(vec![
-            ("a".into(), opt(bytes.clone())),
-            ("b".into(), list(opt(word.clone()), 2)),
-        ]);
+        let record = T::Record(
+            vec![
+                ("a".into(), opt(bytes.clone())),
+                ("b".into(), list(opt(word.clone()), 2)),
+            ]
+            .into(),
+        );
         let variant = |case: &str, payload: Option<V>| {
             let mut entries = vec![
                 (text("type"), text("pkg@1.Choice")),
@@ -1074,8 +1089,8 @@ mod charge_tests {
             opt(T::Bool),
             opt(T::Unsigned(2)),
             list(opt(word.clone()), 1),
-            T::Nominal("pkg@1.Maybe".into(), Box::new(opt(word.clone()))),
-            T::Nominal("pkg@1.Pair".into(), Box::new(record)),
+            T::Nominal("pkg@1.Maybe".into(), std::sync::Arc::new(opt(word.clone()))),
+            T::Nominal("pkg@1.Pair".into(), std::sync::Arc::new(record)),
             choice("pkg@1.Other"),
         ]);
         (values, targets)

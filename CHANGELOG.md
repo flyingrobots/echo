@@ -45,6 +45,28 @@
   deterministic budget refusal. The provider package is regenerated, and the
   lowerer and verifier components are promoted together with the
   `effect-bound-v1` pack (flyingrobots/echo#1277) in one round.
+- The typing certificate records every expression node (flyingrobots/echo#1284).
+  A helper result typed by its declared type (`orderedRecord`) and a `fail`
+  arm now each open a record; before, `helper:app.pair` in
+  `ordered-record-z-first` had an empty node table and the check could not
+  demand it. Certifying resolves the declared Core types under the caller's
+  recording limit, not the runtime's 65,536-node budget, so five unused
+  ten-field records nested over each other certify under 2,097,152.
+- A typing certificate whose type table nests deeper than any judgment can
+  produce (130 levels) is refused as an invalid artifact before its types are
+  built. A chain of 50,000 `option` entries used to build, then overflow the
+  stack when dropped, aborting the host at installation.
+- An effect frame whose charge-only continuation (tariff/3, after a failed
+  read) passes the allocation ceiling now refuses with
+  `AllocationBudgetExceeded`, not `StepBudgetExceeded`, under both the
+  copying and the shared-read executors (flyingrobots/echo#1285). A
+  continuation past the step ceiling still reports steps, and steps win when
+  both are passed. Component bytes are unchanged.
+- The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
+  pins Amblicit `bdf320bb` (flyingrobots/amblicit#444), which reads
+  application artifacts up to 4 MiB (amblicit#442). The pinned compiler at
+  `9f6781a6` refused the certificate-carrying lowerer and verifier with
+  `ApplicationArtifactTooLarge`. Component bytes are unchanged.
 - Under the shared-read schedule `edict.core-cost/v2`, `len` and `at` on bytes
   charge their byte operand one cell, not its bytes (flyingrobots/amblicit#423).
   The runtime meter, the provider lowerer and the provider verifier all apply
@@ -60,6 +82,171 @@
   steps.
 
 ### Added
+
+- A test shows that a failed effect's kept observation (flyingrobots/echo#1290)
+  survives WAL recovery (flyingrobots/echo#1292). The compiler-built
+  `stageThenRead` program fails beside a committing peer on a filesystem WAL.
+  A fresh host recovers the refusal with its read digest, staged-proposal
+  digest and staged count. A record whose observation differs is refused.
+  The test passed on its first run: the re-evaluation and whole-outcome
+  comparison of #1279 already cover it.
+
+- A host with a runtime WAL now admits and records authored-effect Actions
+  (flyingrobots/echo#1227). The WAL refusal of #1267 is lifted. A fresh host
+  reopening the WAL re-derives each recorded effect outcome at its parent, and
+  refuses a record whose arm, digests, observation or charge differ. It
+  recovers the committed state without applying it twice. A committed effect's
+  `EOACT004` tag 11 arm now also carries the digest of the evaluation's
+  observation (#1266 review, deferred item). Tag 11 and the pending tag 130
+  also carry the effect's admission evidence (policy id, maximum budget,
+  admission id), and recovery re-admits the effect against it, as for a fixed
+  obstruction (#1279 Baker Street F-6). A committed or terminal effect's
+  admission is also bound to its ticket, which is anchored to the ticketed
+  ingress, so its recorded grant, policy or budget cannot be rewritten. A
+  pending tag 130 member has no ticket, as a fixed tag 129 member has none:
+  its evidence is checked only for self-consistency, and it never decides a
+  result.
+  This changes the record format; no WAL holding effect records existed
+  before. Tests cover a torn tail inside the deciding Tick and on-disk byte
+  forgeries of an effect record.
+  Recovery also reopens the mixed units the writer produces (#1279 review): a
+  fixed Action blocked by an effect, an effect unit aborted by a fixed
+  violator, a key-deferred effect (tag 0, cause 4) in an abort, and an effect
+  refused in a unit that made no commit and did not abort, whose arm and
+  charge are re-derived. It refuses a stale effect whose recorded charge is
+  not zero units at the invocation's tariff, and a violated effect rewritten
+  as a pending tag 130 peer.
+  Recovery needs the package each recorded effect names, as installed by the
+  log. It copies the parent state once per recovered effect (follow-up
+  flyingrobots/echo#1280).
+  Recovery now replays each attempt record's unit as a whole, in the writer's
+  order and with the writer's functions (flyingrobots/echo#1289): re-admission,
+  the basis comparison, `plan_v1` over the whole unit, evaluation of exactly the
+  selected effects, then `settle_action_batch_v1`. It refuses any record whose
+  canonical encoding differs from the replay's, which replaces the per-member
+  selection checks. It refuses a fixed obstruction rewritten as a key deferral,
+  a deferred effect rewritten as evaluated or as a pending peer, and an attempt
+  whose package was installed at or after it. A stale effect refusal whose
+  claimed basis names no real state now reopens; it used to make the WAL
+  unreopenable.
+
+- A failed effect program keeps Table 11's whole observation (flyingrobots/echo#1290). Its `EvaluationRefused` outcome carries `EchoOperationEffectFailedObservationV1`, which holds the read-footprint digest, the digest of the intents it staged before failing, and their count. `EOACT004` sub-tag 3 records the observation after a presence byte, only at the evaluation stage. `EffectEvaluationFrame::failed_staging` exposes the staged intents. They are never published.
+
+- A compiler-built effect program, `stageThenRead`, that stages an edge write
+  and then fails its read (flyingrobots/echo#1283). Ambyte `bdf320bb` built it
+  through the checked provider package, and CI rebuilds it. A real
+  `tick_once` settles it beside a committing `link` peer: the failure is
+  terminal as `EvaluationRefused` with the authored `SourceMissing`, it
+  carries the frame's charge and an obstruction receipt entry, and its staged
+  edge is not published. The outcome keeps the charge only, not the rest of
+  Table 11's observation (reads and staged proposal).
+
+- Tests witness each failure row of the effect profile in an Action batch
+  (flyingrobots/echo#1251): a language failure, a non-violating derivation
+  refusal, an oversized patch (M1, terminal `BudgetExceeded`, with the
+  exact-fit boundary), a non-fitting patch (M2, pending with no entry), a
+  footprint outside the declared keys, a duplicate ingress, a duplicate
+  effect and a fixed-then-effect conflict (key deferrals). Each refusing row
+  checks that nothing of the refused member is published. A fixed-seed fuzz
+  settles 65 arrival orders of a mixed nine-member batch and requires the
+  same state root, receipt, outcomes and pending set as ingress order. Through
+  a real `tick_once`, four interfering link effects submitted in all 24 orders
+  give the same state root, one commit and three pending key deferrals (an
+  end-to-end witness: the head inbox orders by ingress before the Tick).
+- The provider verifier checks the typing certificate (ruling C020,
+  flyingrobots/echo#1242). When an authored effect package's program carries
+  `typing_certificate`, `verify_effect_package` checks it with the shared
+  judgment the lowerer records it with
+  (`echo_edict_pure::instruction_relation::check_certificate`), under the
+  same step signatures and work limit, and refuses a wrong certificate with
+  `effect-program.typing-certificate`. A certificate that is not bytes is an
+  `InvalidEnvelope`. A package without one keeps its verdict (C020 T7). The
+  verifier component's expected package carries the submitted certificate
+  only after that check accepts it. The verifier's bytes change, so the
+  verifier component must be promoted again.
+
+- The provider lowerer emits a typing certificate, `typing_certificate`,
+  beside `compiled_program` in the authored-effect program envelope (ruling
+  C020, flyingrobots/echo#1240). The shared judgment in `echo-edict-pure`
+  records it while it judges (`instruction_relation::certify`): each
+  expression and predicate node's interned type, the fact, branch predicate
+  or carried ceiling that discharged each of its proof obligations, and each
+  loop's and fold's round bound (C022). The package id covers the certificate.
+  Echo's admission accepts the field and ignores it until flyingrobots/echo#1241
+  checks it. Layout v1 also names a signed path fact (source 3) behind a
+  byte lookup or a list or option operation, records the proven ceiling of
+  each unsigned operand of `+`, `min` and `max` on its node, and records each
+  `let`'s carried ceiling on its body (flyingrobots/echo#1241), so the linear
+  check needs no search. The revised ReplaceRange's certificate is 100,471 bytes, against a
+  Core artifact of 598,007 bytes. The lowerer's bytes change, so the lowerer
+  component must be promoted again. The retained current-effect-publication
+  controls are regenerated. The lowerer now refuses a program that the shared
+  judgment refuses (`effect-program.typing-certificate`).
+
+- The effect evaluator now reports an `ambyte-tariff/3` charge beside its step
+  meter (flyingrobots/echo#1263): `EffectEvaluationFrameV1::tariff_charge`.
+  Each authored source event costs `5 + t` for the `t` logical bytes it touches
+  (the operands and result it uses). A local reference or a key that only
+  locates a slot is not counted. A read that delivers nothing costs 5, and a
+  fold costs 5 for each round it enters. After a read fails, the events that do
+  not depend on it are still charged, as the specified semantics run them. The
+  basis and the input constraints are admission checks and are not charged. For
+  `link`, the charges equal the Ambyte oracle's: 2,247 with one edge, 2,418
+  with no edges and 1,621 with a missing source. The step meter still enforces
+  the frame's ceilings.
+  - An integer is its type's width (Table 1): a local is sized by the static
+    type its Target IR `ref` carries (`Expr::Local` keeps it as a
+    `StaticType`, which never affects structural equality), a field by its
+    record field's type, an integer literal by its width, integer arithmetic
+    by its width. A constructed record, list, variant or option is the sum
+    of its operands. A call's result is sized by its helper's declared
+    type, a fold's by its state type, an option's `unwrap` or `default` by
+    its item type, and a `match` by what its taken arm produced. Untyped
+    values still count an integer as 8.
+  - A failed `core.integer.add` or `subtract` charges `5 +` its two
+    operands at their width, as the oracle charges a failed arithmetic
+    event.
+  - A `match` selection costs `5 +` its active payload's size (a variant's
+    labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
+    `5 + k + 1` for the `k` items evaluated before the short-circuit.
+  - A statement branch charges its selection (6) and a loop 5 per entered
+    round. After a failed read, independent later atom reads are performed
+    through a read whose access and footprint the frame does not keep, and
+    are charged what they deliver (5 if they fail, making their dependents inactive);
+    independent branches and loops are charged as they run. Independent
+    outgoing-edge and closure reads are performed the same way; only a graph read that would end the
+    frame (a footprint-law or budget refusal) ends that walk. The walk's
+    atom read refuses what the recording typed atom read refuses (a warp no
+    permitted portal reaches, a node, portal or atom type the footprint law
+    does not grant, a node outside the aperture or a schema violation) and
+    stops there.
+    A read that fails inside a branch or loop also charges the loop's
+    remaining rounds, the enclosing blocks' independent rest and the result.
+    The walk's reads are the recording reads, performed on a copy of the
+    read session, so they count toward the footprint law's `max_reads` and
+    the session's read budget as the run's own reads do.
+    After a failed read, a `match` whose scrutinee depends on it selects
+    nothing (0), and one whose taken arm depends on it charges only its
+    selection. A guard that is false, or depends on the failure, blocks the
+    rest of its block and the block's result, as the oracle gates a
+    region's steps on its guards.
+  - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
+    charges it. The terminal reason a failed `require` or `attempt` ends
+    with is not an event, and its payload is not charged.
+  - A call costs its 5 when it starts, so it keeps it when its helper body
+    fails.
+  - An absent `checked*` result has size 0, so its event costs `5 +` its two
+    operands, as the oracle charges arithmetic that delivers nothing.
+  - The charge-only walk runs under the frame's step and allocation
+    ceilings, from zero usage, and shares the evaluation's one scan
+    allowance. A walk that crosses a ceiling refuses the frame as over
+    budget.
+  - The shared-read schedule meters tariff/3 with the same events and gives
+    the copying schedule's charge.
+  - An effect receipt's `{tariff, units}` is final: `units` is the frame's
+    tariff/3 charge, `tariff` the admitted `ambyte-tariff/3`. A charge that
+    overflows `u64` refuses the effect as over budget with units `u64::MAX`.
+    Receipts and golden digests that include `units` change.
 
 - An effect Action whose claimed basis is not the frozen parent is refused
   `RefusedStale` before selection; a refused effect's reservation is a valid
@@ -1181,6 +1368,37 @@
   Application cutover remains a separate gate.
 
 ### Changed
+
+- Echo prepares an authored effect program once, when admission validates
+  the package's compiled binding, and keeps it with the installed program
+  (ruling C020 T6, flyingrobots/echo#1241, first step). Evaluation shares the
+  prepared program under the tighter of its own limits and the frame's, and
+  never enters the typing parser; `edict_effects/frame.rs` no longer calls
+  `Program::prepare`. A program that fails preparation is now refused at
+  admission rather than on its first evaluation: the provider-corpus entry
+  `constraint-without-coordinate` moves from "refused when it runs" to
+  "refused at preparation". Admission then checks the program's typing
+  certificate in one linear pass and refuses a package without one as
+  `effect-program.typing-certificate`.
+
+- The provider verifier follows the same cut-over (flyingrobots/echo#1241):
+  `verify_effect_package` refuses a package whose program carries no typing
+  certificate as `effect-program.typing-certificate`, as Echo's admission
+  does, instead of keeping its earlier verdict (C020 T7).
+  `both_judges_refuse_every_accepted_package_without_its_certificate` holds
+  the two judges to it. `typing_certificate_with_graph_reads` in the
+  lowerer records the certificate of a program that declares graph reads.
+
+- `warp_core::edict_effects::typing_certificate_spend` and
+  `echo_edict_pure::instruction_relation::certify_spending` report the node
+  budget the recording judgment spends on a program, refused attempts
+  included (flyingrobots/echo#1241). The branch-fact cost tests in
+  `proven_ranges.rs` compare those spends per sum instead of bisecting
+  program sizes, which stopped finding a limit once recording ran under
+  `CERTIFIED_WORK`, and which were bound by the reference walk, not by the
+  judgment. A `then`-arm sum that needs only the input constraint costs the
+  same `else`-arm sum less the judgment of the `then` arm's `0`, which the
+  refused fact-free attempt reaches first in the `else` layout.
 
 - The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
   pins flyingrobots/amblicit `e3924c98` (the merge of amblicit#420 on

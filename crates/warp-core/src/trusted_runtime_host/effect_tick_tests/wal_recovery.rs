@@ -111,6 +111,51 @@ fn a_committed_effect_recovers_in_a_fresh_host() {
     );
 }
 
+/// Recovery re-runs package admission, which recomputes `U` (C022 rule 2,
+/// flyingrobots/echo#1262). An installation saved under a policy with the
+/// scalar maximum `B = U` recovers in a fresh host with its committed
+/// effect, and the recovered policy still carries `B`.
+#[test]
+fn an_installation_saved_with_an_effect_maximum_recovers() {
+    let dir = wal_dir("effect-maximum");
+    let (outcome, submission, head, package) = {
+        let (mut host, head, installed) = host_under(
+            Some(TrustedRuntimeWalConfig::filesystem(dir.path())),
+            Some(BOUND),
+        );
+        let bytes = invocation(&host, head, &installed);
+        let envelope =
+            echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes)
+                .unwrap();
+        let submission = host
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("durably submitted")
+            .submission_id;
+        host.tick_once().expect("the Tick runs");
+        let outcome = effect_outcome(&host, &submission);
+        assert!(
+            matches!(outcome.arm(), EchoOperationEffectArmV1::Committed { .. }),
+            "the effect commits under B: {outcome:?}"
+        );
+        (outcome, submission, head, installed.package_id())
+    };
+
+    let (fresh, fresh_head) = reopen(dir.path());
+    assert_eq!(fresh_head, head);
+    assert_eq!(effect_outcome(&fresh, &submission), outcome);
+    assert_eq!(link_count(&fresh, head), 1);
+    let recovered = fresh
+        .engine()
+        .installed_echo_operation_package(package)
+        .expect("the installation recovers");
+    assert_eq!(
+        recovered.admission_policy().maximum_effect_units(),
+        Some(BOUND),
+        "the recovered policy keeps B"
+    );
+}
+
 /// Kill after durable acceptance, before the Tick: the fresh host holds the
 /// Action pending, re-admits it, and its Tick commits it exactly once, to
 /// the same outcome the uninterrupted writer reaches.

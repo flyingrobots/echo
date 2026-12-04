@@ -407,8 +407,7 @@ fn an_effect_rewritten_as_void_is_refused() {
 fn a_stale_refusal_naming_an_unknown_worldline_recovers() {
     let dir = wal_dir();
     let (effect, written) = {
-        let (mut host, head, link) =
-            host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
+        let (mut host, head, link) = host_on(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
         let mut value =
             decode_canonical_cbor_v1(&invocation(&host, head, &link)).expect("canonical");
         *field(field(&mut value, "evaluation_basis"), "worldline_id") = id([0x5b; 32]);

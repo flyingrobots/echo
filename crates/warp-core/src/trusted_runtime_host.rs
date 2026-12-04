@@ -5811,11 +5811,6 @@ fn validate_recovered_echo_operation_parent_states(
                 )?;
                 let basis = invocation.evaluation_basis;
                 let basis_worldline_id = basis.writer_head().worldline_id;
-                let frontier = runtime.worldlines().get(&basis_worldline_id).ok_or(
-                    TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                        detail: "Action basis names an unavailable recovery worldline",
-                    },
-                )?;
                 let tick_before = correlation
                     .worldline_tick_after
                     .as_u64()
@@ -5880,6 +5875,14 @@ fn validate_recovered_echo_operation_parent_states(
                     }
                     true
                 } else {
+                    // A claimed origin is resolved only for an Action whose
+                    // origin decides its outcome; a stale effect's is not
+                    // (#1279 review, Codex P1).
+                    let frontier = runtime.worldlines().get(&basis_worldline_id).ok_or(
+                        TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                            detail: "Action basis names an unavailable recovery worldline",
+                        },
+                    )?;
                     // The origin basis is the parent unless the Action was
                     // decided after its origin, or on another worldline. Then
                     // the origin state is a transient replay, so that a stale
@@ -7737,6 +7740,13 @@ fn validate_recovered_action_attempts(
                         *cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
                     let is_effect = invocation.kind
                         == crate::echo_operation::EchoOperationInvocationKind::EdictEffect;
+                    if is_effect && !key_deferral {
+                        // The writer never voids an effect: a host fault
+                        // while evaluating one fails the Tick (#1279 review).
+                        return Err(refuse(
+                            "an effect member records a tag 0 cause other than a key deferral",
+                        ));
+                    }
                     if !is_bounded_read
                         && !is_effect
                         && (!key_deferral || record.aborts() || !unit_holds_effect)

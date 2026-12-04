@@ -161,6 +161,7 @@ pub const ALLOCATION_CEILING: u64 = 256 * 1024 * 1024;
 /// with its configuration's `maxAllocatedBytes` raised from the 16 MiB it was
 /// sent with to the allocation ceiling: the program's static allocation
 /// bound is 266,671,600 bytes, and echo#1313 refuses a configuration below it.
+#[allow(dead_code)]
 pub fn revised_replace_range() -> LoweringRequestV1 {
     with_configured_allocation(
         replace_range_request!("replace-range-revised"),

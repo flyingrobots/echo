@@ -21,6 +21,15 @@
   verifier `39615f96…` (1,286,347 bytes); package digest `928a68e8…`,
   manifest `de3b0d6f…`.
 
+- The C010 predecessor control in `xtask --example effect_v2_admission`
+  takes `--expect-refusal KIND:FAILURE@FIELD[#ROLE][,...]` and passes only
+  when the predecessor refuses with that diagnostic kind and exactly those
+  validation failures; it is required with `--old-provider`. The arm-payload
+  control expects `InvalidProviderInvocation` with `ArtifactSchemaMismatch` on
+  `core.artifact` and on `semantic_inputs.artifact.artifact` for
+  `06-target-ir`, so a predecessor refused for an unrelated reason no longer
+  passes (flyingrobots/echo#1322). The witness script now runs the example's
+  unit tests.
 - The provider verifier refuses an authored effect package whose program
   `max_allocated_bytes` is below the program's verified static allocation
   bound, with `EffectPackageRefusal::AllocationBelowBound` naming both values

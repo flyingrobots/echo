@@ -65,7 +65,7 @@ const SEMANTIC_DIGEST: &str =
 const RELEASE_DIGEST: &str =
     "sha256:c39449495281b51f978468d08c21e93bcfa423176063b41675da61e4674b0066";
 const PACKAGE_ARTIFACT_SHA256: &str =
-    "6a01a1f8af5979ebb678e3c90f4ac2c78918c90ad8cdc56331d00ecdcd8a62a1";
+    "9b143d0ea30e0c5e3f1d4a15a89cefb1378f1a07e8e6c4b9b8b02d429b799bf4";
 const OTHER_PACKAGE_ARTIFACT_SHA256: &str =
     "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 

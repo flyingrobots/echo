@@ -13,9 +13,9 @@
   each link adds check work linear in its length. `instruction_relation::Checked`
   reports `declared_nodes`, the node budget spent reading declared type names,
   so re-expanding named types at installation fails the chain test.
-  Components promoted from det-gates run 47277224473 at `7d6de6af` (G4
-  candidates byte-equal): lowerer `d9f15afc...` (1,332,529 bytes), verifier
-  `2bf77d5a...` (1,257,291 bytes); provider package `6a01a1f8...`.
+  Components promoted from det-gates run 47286914297 at `223d226c` (G4
+  candidates byte-equal): lowerer `54939f92...` (1,332,581 bytes), verifier
+  `2e51bf49...` (1,257,339 bytes); provider package `9b143d0e...`.
 - `echo-edict-pure` prices the pure part of a program under `ambyte-tariff/3`
   (`static_bound`, flyingrobots/echo#1298): a port of the compiler's
   `effectBound` expression rules (Amblicit `effect_bound.rs` at `bdf320bb`)
@@ -61,7 +61,7 @@
 - Provider components promoted from det-gates run 47272435006, built at
   `c84702f1` (#1300 with #1301, #1302 and main merged; G4 candidates
   byte-equal): lowerer `e5ce3559…` (1,332,552 bytes), verifier `deb8e1f9…`
-  (1,257,291 bytes); package digest `0b22bf4f…`, manifest `03f515e2…`.
+  (1,257,339 bytes); package digest `0b22bf4f…`, manifest `03f515e2…`.
 - The package admission policy can carry the scalar effect maximum `B`
   (`with_maximum_effect_units`, ruling C022 rule 2, flyingrobots/echo#1295).
   Installation refuses an effect package whose `effect_profile` bound is

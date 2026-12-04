@@ -94,6 +94,15 @@ fn effect_over(
             EchoOperationEffectPreparationV1 {
                 keys: DeclaredEffectKeys::exact_of_footprint(&footprint),
                 invocation_id,
+                admission: crate::echo_operation::effect_outcome::EchoOperationEffectAdmissionV1 {
+                    policy_id: [0x61; 32],
+                    maximum_budget: EchoOperationBudgetV1 {
+                        steps: 1,
+                        read_bytes: 1,
+                        write_bytes: 1,
+                    },
+                    admission_id: EchoOperationInvocationAdmissionIdV1::from_recorded([0x62; 32]),
+                },
                 tariff: TARIFF.to_owned(),
                 result,
             },

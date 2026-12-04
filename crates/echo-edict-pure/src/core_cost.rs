@@ -5,10 +5,9 @@
 //! ordered lexical frames and conservative whole-operation charges.
 //!
 //! It moved here from Echo's provider verifier (flyingrobots/echo#1331) so
-//! the verifier computes the static allocation bound in bytes
-//! ([`allocation_bound`]) with the same walk, as [`crate::certified_bound`]
-//! does for `U`; runtime installation is to call it too
-//! (flyingrobots/echo#1325).
+//! the verifier and runtime installation compute one static allocation
+//! bound in bytes ([`allocation_bound`]), as [`crate::certified_bound`] does
+//! for `U` (flyingrobots/echo#1325).
 //! The provider lowerer keeps its own copy, held equal to this one by a test
 //! (flyingrobots/echo#1332). A branch arm's statement result (Core's
 //! `null`) costs nothing: the runtime drops it when it decodes the arm
@@ -1717,8 +1716,8 @@ pub fn effect_sites(
 /// not the check's: `graph`, the package's graph-read declaration, and
 /// `identity`, whether the target profile's catalog admits identity
 /// contracts, which must mean what the verifier's identity binding means. The verifier judges with
-/// the same walk ([`judge_effect_intent`]); runtime installation does not
-/// call this yet and is to under flyingrobots/echo#1325.
+/// the same walk ([`judge_effect_intent`]); runtime installation calls this
+/// (flyingrobots/echo#1325).
 ///
 /// For Jim's effect-bound ReplaceRange it is 139,937,630 bytes. A branch
 /// arm's statement result costs nothing, since the runtime drops it

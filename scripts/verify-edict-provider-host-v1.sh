@@ -163,7 +163,10 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # flyingrobots/amblicit#453 (flyingrobots/echo#1312), which emits effect
   # failure-arm payloads (#448, #449) and publishes arm-payloads-v1 (CDDL
   # 642f6cde..., manifest 0e7fa6b1...), the pack this provider carries.
-  readonly AMBLICIT_REVISION=4805882c69b88cd05141b4ba79b987d358b98b50
+  # Moved to the merge of flyingrobots/amblicit#455 (flyingrobots/echo#1326,
+  # #1334), whose shared-read meter no longer charges a branch arm's block
+  # result, so its ReplaceRange bound equals Echo's.
+  readonly AMBLICIT_REVISION=1f46a521459f57058fe0083c6b7e59d019e5035d
   # The predecessor provider: Echo's provider one generation behind this one,
   # main's at the merge of flyingrobots/echo#1316, whose package carries the
   # effect-bound-v1 contract schema and so refuses arm-payloads-v1 output.
@@ -478,4 +481,13 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
     --fixtures "$ROOT/crates/warp-core/tests/fixtures/edict-helper-identity" \
     --work-root "$witness_dir/effect-helper-identity-run" \
     --check
+
+  # Compiler bound = Echo bound for Jim's ReplaceRange (echo#1334): the
+  # pinned compiler admits exactly Echo's 62,392,116 steps / 139,937,630
+  # bytes and refuses one less, and Echo's lowerer names the same byte bound.
+  bash "$ROOT/scripts/tests/replace_range_bound_crosscheck_test.sh"
+  "$ROOT/scripts/replace-range-bound-crosscheck.sh" \
+    "$AMBLICIT_ROOT/bin/amblicit" \
+    "$ROOT/schemas/edict-provider/package/v1" \
+    "$witness_dir/replace-range-bound"
 fi

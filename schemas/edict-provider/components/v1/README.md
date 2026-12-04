@@ -24,7 +24,7 @@ The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
 The checked component is 1,202,949 bytes with SHA-256
-`f86e9e81d839673754910933e8c20ffcbc74cd58db12908e283d123f5600159d`.
+`436a0d25dc4a6d10fe6d81384bd1fe651114bbbac884989d56ceed5684fc28e5`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -37,7 +37,7 @@ capability imports.
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
 `wit-component` version recorded above. Its checked component is 1,256,806 bytes
 with SHA-256
-`4690c72d135f927498ea8941f12e4dfdca819c90d98c9443600c81202ff35542`.
+`522321b153f6e4455dae146dd0f9d9b445cc47ae828f431c35e612d12d67bac8`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -68,9 +68,9 @@ comparison its shorter operand. The lowerer also links `echo-edict-pure`
 G4 candidate jobs of
 [det-gates run 47179126563](https://github.com/flyingrobots/echo/actions/runs/47179126563);
 both candidates were byte-identical for each component: lowerer
-`f86e9e81d839673754910933e8c20ffcbc74cd58db12908e283d123f5600159d`
+`436a0d25dc4a6d10fe6d81384bd1fe651114bbbac884989d56ceed5684fc28e5`
 (1,202,949 bytes), verifier
-`4690c72d135f927498ea8941f12e4dfdca819c90d98c9443600c81202ff35542`
+`522321b153f6e4455dae146dd0f9d9b445cc47ae828f431c35e612d12d67bac8`
 (1,256,806 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs

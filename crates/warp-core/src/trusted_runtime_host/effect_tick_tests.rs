@@ -192,7 +192,7 @@ fn digest(domain: &str, value: &Value) -> Hash {
 
 /// The compiler-built link package (flyingrobots/echo#1260): Ambyte wrote
 /// `effectBound` and `effectKeys`, and Echo's lowerer wrote `effect_profile`
-/// and `key_declaration`; no byte is added here. `authority` replaces its
+/// and `key_declaration`; no profile byte is added here. `authority` replaces its
 /// authority profile, so one Action admission policy admits it beside
 /// another package; under the link's own authority the bytes are the
 /// retained ones. Returns the bytes and the package identity.

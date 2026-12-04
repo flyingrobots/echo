@@ -12,7 +12,10 @@
   flyingrobots/echo#1260). Ambyte `bdf320bb` wrote `effectBound` and
   `effectKeys`, and Echo's lowerer wrote `effect_profile` and
   `key_declaration`; CI rebuilds the bytes with `--check`. The effect Tick
-  tests now install it unchanged in place of the hand-added profile. A new
+  tests install it in place of the hand-added profile where it fits.
+  The hand-added profile stays for the staged-then-failed program, the
+  tampered bound and carriage tests, and the mixed WAL test that needs a
+  whole-warp write key. A new
   test commits it through a real `tick_once`, reads its `Applied` receipt
   entry, and recovers it from the WAL without applying it twice.
 

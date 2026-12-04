@@ -1,0 +1,269 @@
+package jedit.text.proposal@1;
+
+use target echo.dpo@2 digest "sha256:4e60b1297d4d5e38bb9029d225a7074c9e0a7932792cb8644276cdf7ceeb173c" as echo;
+use module jedit.text.codec@1 digest "sha256:31bb25521604d0642c6acb8bae97dd9d130f330f9910fad82aeee96c1c65cefd" as codec;
+use module jedit.text.identity@1 digest "sha256:2a961081b996598a5ae969aa6e683d5ad65827c477995180eef8fa0ec1bdffce" as ids;
+use module jedit.text.rope@1 digest "sha256:f7fcda669b53e2d3461c8b0bb3086ab34570b1f1d7b6e3252af5ede1b990010e" as rope;
+use module jedit.text.closure@1 digest "sha256:3491dbf14621b3bd75f02d25dbcb662bfad47514ec16ef8f8a8e08d6acf37df8" as closure;
+
+// ContentAddressV1 ids for the fresh nodes, and the normalized proposal of
+// the reachable fresh nodes and their edges.
+//
+// A stored node keeps its row id; fresh ids are computed over the two small
+// fresh lists. Emission follows the reachable fresh nodes only. Repeated text
+// yields repeated ids, and each id is emitted once: Echo refuses a proposal
+// that ensures one node twice (DuplicateEffectTarget).
+
+type Id = Bytes<exact=32>;
+type Pieces = { replacement: Bytes<max=4201>, rewritten: Bytes<max=12905> };
+type Outgoing = { edgeType: Id, to: Id };
+
+// A fresh node's atom.
+fn leafBytes(c: closure.Closure, pieces: Pieces, n: rope.Node) -> Bytes<max=12905> {
+  return if n.row then storedSlice(codec.leafFact(closure.rowOf(c, n.source).atomBytes).fact.bytes, n)
+    else pieceSlice(if n.source == 0u64 then pieces.replacement else pieces.rewritten, n);
+}
+// source[from, to) of a stored leaf, decoded only for a row-backed node.
+fn storedSlice(stored: Bytes<max=4352>, n: rope.Node) -> Bytes<max=4352> {
+  return if n.from <= n.to && n.to <= len(stored) then slice(stored, n.from, n.to) else b"";
+}
+fn pieceSlice(piece: Bytes<max=12905>, n: rope.Node) -> Bytes<max=12905> {
+  return if n.from <= n.to && n.to <= len(piece) then slice(piece, n.from, n.to) else b"";
+}
+// Slicing never narrows a byte bound, so a fresh atom keeps the bound of the
+// largest piece; Echo's ensure-node admits that bound.
+type FreshAtom = Bytes<max=12941>;
+fn atomOf(c: closure.Closure, pieces: Pieces, n: rope.Node) -> FreshAtom {
+  return if n.leaf then codec.pieceAtom(leafBytes(c, pieces, n), n.lineBreaks)
+    else codec.branchAtom({ byteLength: n.byteLength, lineBreaks: n.lineBreaks, height: n.height });
+}
+
+// ---- ids of the fresh nodes ----
+//
+// Stored nodes keep their row ids. Fresh leaves are hashed first; a fresh
+// branch's children are stored nodes, fresh leaves or earlier fresh branches,
+// so one pass over each small fresh list computes every id.
+
+type Ids = { leaves: List<Id, max=16>, branches: List<Id, max=128> };
+type Hashing = { closure: closure.Closure, pieces: Pieces, warp: Id, arena: rope.Arena, ids: Ids };
+
+fn idOf(c: closure.Closure, arena: rope.Arena, known: Ids, i: U64) -> Id {
+  return if i < listLen(arena.stored) then closure.rowOf(c, listAt(arena.stored, i).row).nodeId
+    else if 256u64 <= i && i - 256u64 < listLen(known.leaves) then listAt(known.leaves, i - 256u64)
+    else if 272u64 <= i && i - 272u64 < listLen(known.branches) then listAt(known.branches, i - 272u64)
+    else ids.leafType();
+}
+
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn leafIdStep(s: Hashing) -> Hashing { return if !(listLen(s.ids.leaves) < 16u64 && listLen(s.ids.leaves) < listLen(s.arena.leaves)) then s else leafIdStepLive(s); }
+fn leafIdStepLive(s: Hashing) -> Hashing {
+  let used = listLen(s.ids.leaves);
+  let n = rope.node(s.arena, if used < 16u64 then 256u64 + used else rope.absent());
+  let id = echo.contentAddress(s.warp, ids.leafType(), ids.leafAtomType(), atomOf(s.closure, s.pieces, n), []);
+  return if used < 16u64 && used < listLen(s.arena.leaves) && listLen(s.ids.leaves) < 16u64
+    then { closure: s.closure, pieces: s.pieces, warp: s.warp, arena: s.arena,
+      ids: { leaves: listAppend(s.ids.leaves, id), branches: s.ids.branches } }
+    else s;
+}
+
+// A fresh branch's atom, at its own small bound rather than a leaf's.
+fn branchAtomOf(n: rope.View) -> Bytes<max=57> {
+  return codec.branchAtom({ byteLength: n.byteLength, lineBreaks: n.lineBreaks, height: n.height });
+}
+
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn branchIdStep(s: Hashing) -> Hashing { return if !(listLen(s.ids.branches) < 128u64 && listLen(s.ids.branches) < listLen(s.arena.branches)) then s else branchIdStepLive(s); }
+fn branchIdStepLive(s: Hashing) -> Hashing {
+  let used = listLen(s.ids.branches);
+  let n = rope.view(s.arena, if used < 128u64 then 272u64 + used else rope.absent());
+  let edges: List<Outgoing, max=2> = [{ edgeType: ids.leftEdge(), to: idOf(s.closure, s.arena, s.ids, n.left) },
+    { edgeType: ids.rightEdge(), to: idOf(s.closure, s.arena, s.ids, n.right) }];
+  let id = echo.contentAddress(s.warp, ids.branchType(), ids.branchAtomType(), branchAtomOf(n), edges);
+  return if used < 128u64 && used < listLen(s.arena.branches) && listLen(s.ids.branches) < 128u64
+    then { closure: s.closure, pieces: s.pieces, warp: s.warp, arena: s.arena,
+      ids: { leaves: s.ids.leaves, branches: listAppend(s.ids.branches, id) } }
+    else s;
+}
+
+fn freshIds(c: closure.Closure, pieces: Pieces, warp: Id, arena: rope.Arena) -> Ids {
+  let start: Hashing = { closure: c, pieces, warp, arena, ids: { leaves: [], branches: [] } };
+  let leaves = fold(start, leafIdStep, 16u64);
+  return fold(leaves, branchIdStep, 128u64).ids;
+}
+
+// ---- the normalized proposal ----
+//
+// Emission lists the arena indexes to write, in walk order, each id once. The
+// intent builds each write as it emits.
+
+type Context = { closure: closure.Closure, pieces: Pieces, warp: Id, arena: rope.Arena, ids: Ids };
+type NodeWrite = { atomBytes: FreshAtom, atomType: Id, nodeId: Id, nodeType: Id, warpId: Id };
+type EdgeWrite = { edgeId: Id, edgeType: Id, fromId: Id, toId: Id, warpId: Id };
+
+// A fresh leaf's write; i names a fresh leaf.
+fn leafWrite(x: Context, i: U64) -> NodeWrite {
+  return { atomBytes: atomOf(x.closure, x.pieces, rope.node(x.arena, i)), atomType: ids.leafAtomType(),
+    nodeId: idOf(x.closure, x.arena, x.ids, i), nodeType: ids.leafType(), warpId: x.warp };
+}
+// A fresh branch's write; i names a fresh branch.
+fn branchWrite(x: Context, i: U64) -> NodeWrite {
+  return { atomBytes: branchAtomOf(rope.view(x.arena, i)), atomType: ids.branchAtomType(),
+    nodeId: idOf(x.closure, x.arena, x.ids, i), nodeType: ids.branchType(), warpId: x.warp };
+}
+fn childWrite(x: Context, i: U64, right: Bool) -> EdgeWrite {
+  let n = rope.view(x.arena, i);
+  let from = idOf(x.closure, x.arena, x.ids, i);
+  let edgeType = if right then ids.rightEdge() else ids.leftEdge();
+  let to = idOf(x.closure, x.arena, x.ids, if right then n.right else n.left);
+  return { edgeId: ids.edgeId(x.warp, from, edgeType, to), edgeType, fromId: from, toId: to, warpId: x.warp };
+}
+
+// Emission walks the reachable fresh nodes in walk order and keeps each id's
+// first occurrence, in two lists: fresh leaves and fresh branches. A
+// ContentAddressV1 id commits to the node type, the atom and the complete
+// edge set, so an equal id is equal content (two contents under one id would
+// need a BLAKE3 collision), and only a node of the same kind can repeat one.
+//
+// The repeat check scans the ids already kept of that kind. A fold runs its
+// whole literal bound, so the walk is split into nine segments of 16 nodes:
+// before node t, at most t ids are kept, so a scan in segment k (nodes
+// 16(k-1) to 16k - 1) needs at most 16k steps, and never more than the 16
+// fresh leaves or the 128 fresh branches the arena holds. The checks total
+// 11,264 scan steps instead of 144 * 144 = 20,736.
+type Seen = { ids: List<Id, max=128>, id: Id, next: U64, found: Bool };
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn seenStep(s: Seen) -> Seen { return if s.found || !(s.next < listLen(s.ids)) then s else seenStepLive(s); }
+fn seenStepLive(s: Seen) -> Seen {
+  let repeats = s.next < listLen(s.ids) && listAt(s.ids, s.next) == s.id;
+  return if s.next < 128u64 then { ids: s.ids, id: s.id, next: s.next + 1u64, found: s.found || repeats } else s;
+}
+type LeafSeen = { ids: List<Id, max=16>, id: Id, next: U64, found: Bool };
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn leafSeenStep(s: LeafSeen) -> LeafSeen { return if s.found || !(s.next < listLen(s.ids)) then s else leafSeenStepLive(s); }
+fn leafSeenStepLive(s: LeafSeen) -> LeafSeen {
+  let repeats = s.next < listLen(s.ids) && listAt(s.ids, s.next) == s.id;
+  return if s.next < 16u64 then { ids: s.ids, id: s.id, next: s.next + 1u64, found: s.found || repeats } else s;
+}
+
+type Emit = {
+  context: Context, order: List<U64, max=256>, next: U64,
+  leaves: List<U64, max=16>, leafIds: List<Id, max=16>,
+  branches: List<U64, max=128>, branchIds: List<Id, max=128>, fault: U64,
+};
+
+// The walk position of the next node, or none past the walk.
+fn current(s: Emit) -> U64 { return if s.next < listLen(s.order) then listAt(s.order, s.next) else rope.absent(); }
+fn currentId(s: Emit) -> Id { return idOf(s.context.closure, s.context.arena, s.context.ids, current(s)); }
+fn currentLeaf(s: Emit) -> Bool { return rope.view(s.context.arena, current(s)).leaf; }
+// Whether the current node's id repeats a kept fresh leaf's.
+fn leafSeen(s: Emit, id: Id) -> Bool {
+  return fold({ ids: s.leafIds, id, next: 0u64, found: false }, leafSeenStep, 16u64).found;
+}
+fn branchStart(s: Emit, id: Id) -> Seen { return { ids: s.branchIds, id, next: 0u64, found: false }; }
+
+// Keeps the current node unless found, and moves to the next.
+fn emitWith(s: Emit, id: Id, leaf: Bool, found: Bool) -> Emit {
+  let index = current(s);
+  let keepLeaf = leaf && !found && listLen(s.leaves) < 16u64 && listLen(s.leafIds) < 16u64;
+  let keepBranch = !leaf && !found && listLen(s.branches) < 128u64 && listLen(s.branchIds) < 128u64;
+  let leaves = if keepLeaf && listLen(s.leaves) < 16u64 then listAppend(s.leaves, index) else s.leaves;
+  let leafIds = if keepLeaf && listLen(s.leafIds) < 16u64 then listAppend(s.leafIds, id) else s.leafIds;
+  let branches = if keepBranch && listLen(s.branches) < 128u64 then listAppend(s.branches, index) else s.branches;
+  let branchIds = if keepBranch && listLen(s.branchIds) < 128u64 then listAppend(s.branchIds, id) else s.branchIds;
+  return if s.fault == rope.ok() && s.next < listLen(s.order) && s.next < 256u64
+    then { context: s.context, order: s.order, next: s.next + 1u64, leaves, leafIds, branches, branchIds, fault: s.fault }
+    else s;
+}
+
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn emit16(s: Emit) -> Emit { return if s.fault != rope.ok() || !(s.next < listLen(s.order)) then s else emit16Live(s); }
+fn emit16Live(s: Emit) -> Emit {
+  let id = currentId(s); let leaf = currentLeaf(s);
+  return emitWith(s, id, leaf, if leaf then leafSeen(s, id) else fold(branchStart(s, id), seenStep, 16u64).found);
+}
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn emit32(s: Emit) -> Emit { return if s.fault != rope.ok() || !(s.next < listLen(s.order)) then s else emit32Live(s); }
+fn emit32Live(s: Emit) -> Emit {
+  let id = currentId(s); let leaf = currentLeaf(s);
+  return emitWith(s, id, leaf, if leaf then leafSeen(s, id) else fold(branchStart(s, id), seenStep, 32u64).found);
+}
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn emit48(s: Emit) -> Emit { return if s.fault != rope.ok() || !(s.next < listLen(s.order)) then s else emit48Live(s); }
+fn emit48Live(s: Emit) -> Emit {
+  let id = currentId(s); let leaf = currentLeaf(s);
+  return emitWith(s, id, leaf, if leaf then leafSeen(s, id) else fold(branchStart(s, id), seenStep, 48u64).found);
+}
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn emit64(s: Emit) -> Emit { return if s.fault != rope.ok() || !(s.next < listLen(s.order)) then s else emit64Live(s); }
+fn emit64Live(s: Emit) -> Emit {
+  let id = currentId(s); let leaf = currentLeaf(s);
+  return emitWith(s, id, leaf, if leaf then leafSeen(s, id) else fold(branchStart(s, id), seenStep, 64u64).found);
+}
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn emit80(s: Emit) -> Emit { return if s.fault != rope.ok() || !(s.next < listLen(s.order)) then s else emit80Live(s); }
+fn emit80Live(s: Emit) -> Emit {
+  let id = currentId(s); let leaf = currentLeaf(s);
+  return emitWith(s, id, leaf, if leaf then leafSeen(s, id) else fold(branchStart(s, id), seenStep, 80u64).found);
+}
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn emit96(s: Emit) -> Emit { return if s.fault != rope.ok() || !(s.next < listLen(s.order)) then s else emit96Live(s); }
+fn emit96Live(s: Emit) -> Emit {
+  let id = currentId(s); let leaf = currentLeaf(s);
+  return emitWith(s, id, leaf, if leaf then leafSeen(s, id) else fold(branchStart(s, id), seenStep, 96u64).found);
+}
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn emit112(s: Emit) -> Emit { return if s.fault != rope.ok() || !(s.next < listLen(s.order)) then s else emit112Live(s); }
+fn emit112Live(s: Emit) -> Emit {
+  let id = currentId(s); let leaf = currentLeaf(s);
+  return emitWith(s, id, leaf, if leaf then leafSeen(s, id) else fold(branchStart(s, id), seenStep, 112u64).found);
+}
+// An idle round (the loop is finished) returns its state before any other work,
+// so the evaluator charges only the rounds that do work (a fold has no early exit).
+fn emit128(s: Emit) -> Emit { return if s.fault != rope.ok() || !(s.next < listLen(s.order)) then s else emit128Live(s); }
+fn emit128Live(s: Emit) -> Emit {
+  let id = currentId(s); let leaf = currentLeaf(s);
+  return emitWith(s, id, leaf, if leaf then leafSeen(s, id) else fold(branchStart(s, id), seenStep, 128u64).found);
+}
+
+type Proposal = { context: Context, leaves: List<U64, max=16>, branches: List<U64, max=128>, rootId: Id, fault: U64 };
+
+fn propose(c: closure.Closure, pieces: Pieces, warp: Id, arena: rope.Arena, root: U64) -> Proposal {
+  let context: Context = { closure: c, pieces, warp, arena, ids: freshIds(c, pieces, warp, arena) };
+  let fresh = rope.freshNodes(arena, root);
+  let start: Emit = { context, order: fresh.order, next: 0u64, leaves: [], leafIds: [], branches: [], branchIds: [],
+    fault: fresh.fault };
+  let first = fold(fold(fold(fold(start, emit16, 16u64), emit32, 16u64), emit48, 16u64), emit64, 16u64);
+  let final = fold(fold(fold(fold(fold(first, emit80, 16u64), emit96, 16u64), emit112, 16u64), emit128, 16u64), emit128, 16u64);
+  return { context, leaves: final.leaves, branches: final.branches, rootId: idOf(c, arena, context.ids, root), fault: final.fault };
+}
+
+// ---- Echo limits on one published edit ----
+//
+// Patch operations (2L + 4B + 6, warp-core edict_effects/derive/checks.rs:516-542)
+// and resolved writes (2L + 6B + 9, the footprint-law slot model) of the
+// emitted fresh leaves L and branches B, with the new Head, the canonicalHead
+// retarget and the Buffer replace.
+
+// A sum that saturates at U64::MAX, which no limit admits.
+fn add(a: U64, b: U64) -> U64 { return default(checkedAdd(a, b), 18446744073709551615u64); }
+
+// Whether the edit fits 128 patch operations and 256 writes.
+fn fitsEcho(p: Proposal) -> Bool {
+  let leaves = add(listLen(p.leaves), listLen(p.leaves));
+  let twoBranches = add(listLen(p.branches), listLen(p.branches));
+  let fourBranches = add(twoBranches, twoBranches);
+  let operations = add(add(leaves, fourBranches), 6u64);
+  let writes = add(add(add(leaves, fourBranches), twoBranches), 9u64);
+  return operations <= 128u64 && writes <= 256u64;
+}

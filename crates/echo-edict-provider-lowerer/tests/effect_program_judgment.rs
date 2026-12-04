@@ -6,7 +6,8 @@
 use echo_edict_canonical::{decode_canonical_cbor_v1 as decode, CanonicalValueV1 as V};
 use echo_edict_provider_lowerer::effect_contract::ContractRefusal;
 use echo_edict_provider_lowerer::effect_publication::{
-    encode_effect_publication, judge_effect_program, EffectPublicationError, EffectPublicationInput,
+    effect_bound_units, encode_effect_publication, judge_effect_program, EffectPublicationError,
+    EffectPublicationInput,
 };
 
 /// The retained corpus, embedded so the judgment reads no files.
@@ -1096,6 +1097,24 @@ fn key_declaration() -> Vec<u8> {
     .expect("declaration")
 }
 
+/// `U` for the carriage witness, from Echo's shared calculation
+/// (flyingrobots/echo#1296): the only bound the lowerer carries.
+fn shared_bound() -> i128 {
+    let configuration =
+        decode(&hex::decode(context(CARRIAGE_WITNESS).configuration.trim()).expect("hex"))
+            .expect("configuration");
+    let graph_reads = match &configuration {
+        V::Map(fields) => fields
+            .iter()
+            .find(|(key, _)| key == &V::Text("graphReads".into()))
+            .map(|(_, value)| value.clone()),
+        _ => None,
+    };
+    effect_bound_units(&compiled_program(CARRIAGE_WITNESS), graph_reads.as_ref())
+        .expect("the witness is priced")
+        .into()
+}
+
 fn effect_bound(units: i128) -> V {
     V::Map(vec![
         (V::Text("tariff".into()), V::Text("ambyte-tariff/3".into())),
@@ -1169,7 +1188,7 @@ fn prepare_runtime(
 fn the_intent_carriage_becomes_the_package_effect_profile() {
     let declaration = key_declaration();
     let program = with_carriage(&[
-        ("effectBound", effect_bound(4_096)),
+        ("effectBound", effect_bound(shared_bound())),
         ("effectKeys", V::Bytes(declaration.clone())),
     ]);
     let package = publish_witness(&program).expect("publication");
@@ -1183,7 +1202,9 @@ fn the_intent_carriage_becomes_the_package_effect_profile() {
     assert_eq!(profile.tariff(), "ambyte-tariff/3");
     assert_eq!(
         profile.bound(),
-        warp_core::edict_effects::EffectBoundV1::Constant { units: 4_096 }
+        warp_core::edict_effects::EffectBoundV1::Constant {
+            units: u64::try_from(shared_bound()).expect("u64")
+        }
     );
     assert_eq!(profile.declaration_bytes(), declaration.as_slice());
 }
@@ -1217,7 +1238,7 @@ fn a_carriage_on_the_core_intent_is_refused() {
 fn a_package_profile_that_differs_from_its_intent_is_refused_by_the_runtime() {
     use echo_edict_canonical::encode_canonical_cbor_v1 as encode;
     let program = with_carriage(&[
-        ("effectBound", effect_bound(4_096)),
+        ("effectBound", effect_bound(shared_bound())),
         ("effectKeys", V::Bytes(key_declaration())),
     ]);
     let mut package = decode(&publish_witness(&program).expect("publication")).expect("package");
@@ -1225,8 +1246,53 @@ fn a_package_profile_that_differs_from_its_intent_is_refused_by_the_runtime() {
     *entry(
         entry(entry(&mut envelope, "effect_profile"), "bound"),
         "units",
-    ) = V::Integer(4_097);
+    ) = V::Integer(shared_bound() + 1);
     *entry(&mut package, "program") = V::Bytes(encode(&envelope).expect("program bytes"));
     let tampered = encode(&package).expect("package bytes");
     assert!(prepare_runtime(&tampered).is_err());
+}
+
+/// flyingrobots/echo#1296: a carried `effectBound` that Echo's shared
+/// calculation disagrees with is refused, one unit above or below; the
+/// agreeing one publishes (above).
+#[test]
+fn a_carried_bound_the_shared_calculation_disagrees_with_is_refused() {
+    for units in [shared_bound() + 1, shared_bound() - 1] {
+        let program = with_carriage(&[
+            ("effectBound", effect_bound(units)),
+            ("effectKeys", V::Bytes(key_declaration())),
+        ]);
+        match publish_witness(&program) {
+            Err(EffectPublicationError::UnsupportedProgram(refusal)) => assert_eq!(
+                refusal.reason().code(),
+                "effect-program.effect-bound",
+                "{units}"
+            ),
+            other => panic!("{units}: {other:?}"),
+        }
+    }
+}
+
+/// Every retained corpus program is priced or refused with a typed reason,
+/// deterministically; none panics (flyingrobots/echo#1296).
+#[test]
+fn every_retained_program_is_priced_or_refused_deterministically() {
+    for (name, _) in RETAINED {
+        let compiled = compiled_program(name);
+        assert_eq!(
+            effect_bound_units(&compiled, None).map_err(|e| format!("{e:?}")),
+            effect_bound_units(&compiled, None).map_err(|e| format!("{e:?}")),
+            "{name}"
+        );
+    }
+}
+
+/// flyingrobots/echo#1296: the `link` package (the carriage witness) is
+/// priced as the compiler priced it. Amblicit `11dcb097` wrote `effectBound`
+/// 2,674 `ambyte-tariff/3` units for `link-keys-source`, the same program
+/// with adapter key templates, which do not enter `U`
+/// (`warp-core/tests/fixtures/edict-effect-v2-admission/README.md`).
+#[test]
+fn echo_prices_link_as_the_compiler_does() {
+    assert_eq!(shared_bound(), 2_674);
 }

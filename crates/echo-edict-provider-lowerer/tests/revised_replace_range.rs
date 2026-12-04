@@ -14,7 +14,7 @@
 mod replace_range_request;
 
 use echo_edict_canonical::{decode_canonical_cbor_v1 as decode, CanonicalValueV1 as V};
-use echo_edict_provider_lowerer::lower;
+use echo_edict_provider_lowerer::{effect_publication::effect_bound_units, lower};
 use replace_range_request::{effect_bound_replace_range, revised_replace_range};
 
 macro_rules! fixture {
@@ -264,4 +264,26 @@ fn the_effect_bound_replace_range_package_carries_its_effect_profile() {
     assert_eq!(field(bound, "form"), &V::Text("constant".to_owned()));
     assert_eq!(field(bound, "units"), &V::Integer(50_516_401_070));
     assert_eq!(field(&program, "key_declaration"), &V::Bytes(effect_keys));
+}
+
+/// flyingrobots/echo#1296: Echo's shared calculation prices the
+/// effect-bound ReplaceRange exactly as the compiler did (Amblicit
+/// `11dcb097`): `U` = 50,516,401,070 `ambyte-tariff/3` units.
+#[test]
+fn echo_prices_the_effect_bound_replace_range_as_the_compiler_does() {
+    let success = lower(effect_bound_replace_range()).expect("lowered");
+    let package = decode(&success.outputs[0].artifact.bytes).expect("package");
+    let program = decode(&embedded(&package, "program")).expect("program envelope");
+    let compiled = embedded(&program, "compiled_program");
+    let V::Map(fields) = &program else {
+        panic!("map")
+    };
+    let graph_reads = fields
+        .iter()
+        .find(|(key, _)| key == &V::Text("graph_reads".into()))
+        .map(|(_, value)| value);
+    assert_eq!(
+        effect_bound_units(&compiled, graph_reads),
+        Ok(50_516_401_070)
+    );
 }

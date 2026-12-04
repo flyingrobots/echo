@@ -17,6 +17,13 @@
   zero. Nothing calls it yet: the certificate-driven reads and loops
   (flyingrobots/echo#1299) and the agreement check (flyingrobots/echo#1296)
   follow.
+- The provider lowerer refuses a carried `effectBound` that Echo's shared
+  calculation disagrees with, or cannot price, as `effect-program.effect-bound`
+  (flyingrobots/echo#1296). `echo-edict-pure`'s `certified_bound` checks the
+  typing certificate, builds the effect intent from the Core intent and prices
+  it; `effect_bound_units` exposes the result. It agrees with the compiler on
+  the effect-bound ReplaceRange (`U = 50,516,401,070`) and `link`
+  (`U = 2,674`).
 - `echo-edict-pure` prices an effect intent (`effect_bound`,
   flyingrobots/echo#1299): a minimal effect-intent shape (`EffectIntent`,
   `EffectNode`, `EffectBlock`) priced as the compiler's `Meter::{block, node}`

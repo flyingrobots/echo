@@ -64,6 +64,29 @@ pub fn judge_effect_program(compiled_program: &[u8]) -> Result<(), EffectPublica
     judge_with_graph_reads(compiled_program, None).map(drop)
 }
 
+/// Judges compiler-produced effect-program bytes as [`judge_effect_program`]
+/// does and returns their static bound `U` under `ambyte-tariff/3`, from
+/// Echo's shared calculation (flyingrobots/echo#1296). A carried
+/// `effectBound` must equal it. `graph_reads` is the program's `graphReads`
+/// declaration, as for [`typing_certificate_with_graph_reads`].
+/// # Errors
+/// [`EffectPublicationError::UnsupportedProgram`] for a program outside the
+/// judgment, or one the calculation cannot price
+/// (`effect-program.effect-bound`);
+/// [`EffectPublicationError::InvalidConfiguration`] for a malformed
+/// `graph_reads`.
+pub fn effect_bound_units(
+    compiled_program: &[u8],
+    graph_reads: Option<&V>,
+) -> Result<u64, EffectPublicationError> {
+    use crate::executable_operation::effect_program::{graph_reads as declaration, units};
+    let graph = graph_reads
+        .map(declaration)
+        .transpose()
+        .map_err(|()| EffectPublicationError::InvalidConfiguration)?;
+    units(compiled_program, graph).map_err(EffectPublicationError::UnsupportedProgram)
+}
+
 /// Judges compiler-produced effect-program bytes as
 /// [`judge_effect_program`] does and returns the typing certificate
 /// (`echo.typing-certificate/v1`, ruling C020) the shared judgment recorded,

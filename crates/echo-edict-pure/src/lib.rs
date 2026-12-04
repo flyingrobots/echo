@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 
 pub mod certificate;
+#[doc(hidden)]
+pub mod certified_bound;
 pub mod content_address;
 
 #[cfg(test)]

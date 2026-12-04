@@ -7,6 +7,11 @@
 
 ### Changed
 
+- The package admission policy can carry the scalar effect maximum `B`
+  (`with_maximum_effect_units`, ruling C022 rule 2, flyingrobots/echo#1295).
+  Installation refuses an effect package whose `effect_profile` bound is
+  above it as `effect-program.bound-above-maximum`. `B` is in the policy
+  identity, retained and recovered; a policy without it behaves as before.
 - Echo admits Amblicit's `effect-bound-v1` provider contract pack (Amblicit
   `11dcb097`, flyingrobots/amblicit#440; flyingrobots/echo#1277): CDDL
   `9609bac2…`, manifest `88af3d9d…`, a 116,932-byte manifest ceiling.

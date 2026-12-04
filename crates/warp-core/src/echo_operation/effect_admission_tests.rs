@@ -239,3 +239,46 @@ fn an_effect_settles_under_the_synthetic_scope_of_its_invocation() {
         Some(bounded_read_commit::synthetic_scope(root, invocation_id))
     );
 }
+
+fn plain_policy() -> EchoOperationAdmissionPolicy {
+    EchoOperationAdmissionPolicy::exact([1; 32], "op", [2; 32], EchoOperationBudgetV1::new(1, 0, 0))
+}
+
+/// A policy without `B` keeps the identity it had before `B` existed
+/// (pinned), so retained installations under it still recover.
+#[test]
+fn a_policy_without_an_effect_maximum_keeps_its_identity() {
+    assert_eq!(
+        hex::encode(plain_policy().identity()),
+        "bc79ca749b14c3e8a0af2748adeaaa4218e28cfe5cc118428114af125a3342b3"
+    );
+}
+
+/// A retained `maximum_effect_units` that is negative, above `u64` or not an
+/// integer is refused; an integer round-trips.
+#[test]
+fn a_malformed_retained_effect_maximum_is_refused() {
+    let with_b = plain_policy().with_maximum_effect_units(7);
+    assert_eq!(
+        EchoOperationAdmissionPolicy::from_value(with_b.to_value()),
+        Ok(with_b.clone())
+    );
+    for bad in [
+        CanonicalValueV1::Integer(-1),
+        CanonicalValueV1::Integer(i128::from(u64::MAX) + 1),
+        t("7"),
+    ] {
+        let CanonicalValueV1::Map(mut fields) = with_b.to_value() else {
+            unreachable!("a policy is a map")
+        };
+        for (key, value) in &mut fields {
+            if key == &t("maximum_effect_units") {
+                *value = bad.clone();
+            }
+        }
+        assert!(
+            EchoOperationAdmissionPolicy::from_value(CanonicalValueV1::Map(fields)).is_err(),
+            "{bad:?} is refused"
+        );
+    }
+}

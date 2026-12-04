@@ -16,6 +16,10 @@
   warp-core's retained revised ReplaceRange package is regenerated. A
   zero allocation declaration is no longer accepted for a program that
   allocates.
+  Lowerer component promoted from det-gates run 47304262578, built at
+  `a12ef5cc` (G4 candidates byte-equal): lowerer `e9beb808…` (1,346,175
+  bytes); the verifier is unchanged (`ac5ff0e1…`); package digest
+  `768eec5a…`, manifest `24779a1c…`.
 
 - The compiler-built `link` package with its profile
   (`crates/warp-core/tests/fixtures/edict-effect-link-keys`,

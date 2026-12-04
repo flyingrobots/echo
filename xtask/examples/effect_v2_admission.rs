@@ -410,7 +410,7 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{below_minimum_refusal, Build};
+    use super::{below_minimum_refusal, predecessor_refusal, Build};
 
     fn refused(diagnostic: serde_json::Value) -> Build {
         Build {
@@ -476,5 +476,31 @@ mod tests {
             "message": "effect cost templates are unestablished or exceed the operation budget",
         }));
         assert!(below_minimum_refusal(&elsewhere, (10, 20), (9, 20), false).is_err());
+    }
+
+    /// The C010 arm-payload control's refusal, as the CLI reports it.
+    fn schema_mismatch() -> serde_json::Value {
+        serde_json::json!({
+            "type": "diagnostic",
+            "kind": "InvalidProviderInvocation",
+            "message": "provider lowering request validation failed: ProviderInvocationValidationReport { status: Invalid, failures: [ProviderInvocationValidationFailure { kind: ArtifactSchemaMismatch, field: \"core.artifact\", role: None, obligation: \"x\" }, ProviderInvocationValidationFailure { kind: ArtifactSchemaMismatch, field: \"semantic_inputs.artifact.artifact\", role: Some(\"06-target-ir\"), obligation: \"x\" }] }",
+        })
+    }
+
+    #[test]
+    fn the_predecessor_schema_refusal_is_the_control() {
+        predecessor_refusal(&refused(schema_mismatch()), false).expect("schema mismatch");
+    }
+
+    // Calibration (echo#1322): a predecessor refused for a reason other than
+    // the changed rule, such as a malformed lawpack, is not the control.
+    #[test]
+    fn a_predecessor_refused_for_another_reason_is_not_the_control() {
+        let malformed = refused(serde_json::json!({
+            "type": "diagnostic",
+            "kind": "LawpackInvalid",
+            "message": "edict.lawpack.json: expected an object",
+        }));
+        assert!(predecessor_refusal(&malformed, false).is_err());
     }
 }

@@ -724,10 +724,12 @@ fn main() -> Result<()> {
         &substituted,
         // The source's `use target` pins the checked profile's digest, so
         // under a substituted profile the compiler resolves none of the
-        // target pure intrinsics it calls.
-        if authored_application["target"]
-            .get("pureIntrinsics")
-            .is_some()
+        // target pure intrinsics it calls. A shared-read program that names
+        // the catalog but requires no intrinsic (echo#1321) calls none, so
+        // the lowerer refuses the profile as it does for any other program.
+        if authored_application["target"]["pureIntrinsics"]["required"]
+            .as_array()
+            .is_some_and(|required| !required.is_empty())
         {
             ("UnresolvedFunction", "has no compiler context fact")
         } else {

@@ -1427,6 +1427,7 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
 }
 
 mod compiler_link;
+mod require_payload;
 mod wal_recovery;
 mod wal_recovery_mixed;
 

@@ -101,15 +101,17 @@ fn authored_effect_configuration_is_selected_with_explicit_resource_and_law_fiel
         ("maxInputBytes", 0),
         ("maxResultBytes", 0),
         ("maxAllocatedBytes", 0),
+        // The authored-effect allocation ceiling ruled on flyingrobots/echo#1123.
+        ("maxAllocatedBytes", 268_435_456),
     ] {
         let mut config = configuration();
         set(&mut config, field, V::Integer(value));
-        accepts(&config).expect("zero declaration is explicit");
+        accepts(&config).expect("declaration within the ceiling is admitted");
     }
     for (field, value) in [
         ("maxInputBytes", 65537),
         ("maxResultBytes", 65537),
-        ("maxAllocatedBytes", 16777217),
+        ("maxAllocatedBytes", 268_435_457),
         ("identityLaw", 0),
     ] {
         let mut config = configuration();

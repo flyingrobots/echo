@@ -53,7 +53,7 @@ const PINNED_CARGO_COMMIT: &str = "840b83a10fb0e039a83f4d70ad032892c287570a";
 
 /// Reviewed identity that the portable promotion command is permitted to install.
 pub(crate) const APPROVED_CHECKED_COMPONENT_SHA256: &str =
-    "436a0d25dc4a6d10fe6d81384bd1fe651114bbbac884989d56ceed5684fc28e5";
+    "c9f65730f50daa83bab64d144f78b8f58b65ab4e10ba4ed439e304462455cf7d";
 pub(crate) const CHECKED_COMPONENT_REPOSITORY_PATH: &str =
     "schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm";
 
@@ -62,7 +62,7 @@ pub(crate) const VERIFIER_CHECKED_COMPONENT_REPOSITORY_PATH: &str =
     "schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm";
 /// Approved SHA-256 identity of the checked verifier component.
 pub(crate) const APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256: &str =
-    "522321b153f6e4455dae146dd0f9d9b445cc47ae828f431c35e612d12d67bac8";
+    "4ca7cec7ec21054d89f15ca669c1b7c0af7128fba1f9ef1836fbcfd3d8c1d345";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ProviderComponentSpec {

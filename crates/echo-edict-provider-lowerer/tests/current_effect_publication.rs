@@ -213,7 +213,7 @@ fn resource_limits_and_current_envelopes_are_explicit_and_closed() {
         ("identityLaw", V::Integer(2)),
         ("maxInputBytes", V::Integer(65537)),
         ("maxResultBytes", V::Integer(-1)),
-        ("maxAllocatedBytes", V::Integer(16777217)),
+        ("maxAllocatedBytes", V::Integer(268_435_457)),
         ("graphSchema", V::Bytes(vec![])),
         ("footprintLaw", V::Bytes(vec![0xff])),
         ("intrinsicCatalog", V::Bytes(encoded(&map([])))),
@@ -282,6 +282,17 @@ fn explicit_zero_storage_limits_and_maximum_integer_budgets_remain_declarations(
     );
     let bytes = emit(&bundle, &source, &encoded(&config)).expect("bounded declarations");
     decode_runtime(&decode(&bytes).expect("package")).expect("wire-level preparation only");
+}
+
+#[test]
+fn the_authored_effect_allocation_ceiling_is_a_valid_declaration() {
+    // flyingrobots/echo#1123 ruled 256 MiB of cumulative logical allocation;
+    // the package carries the declaration and runtime preparation admits it.
+    let (bundle, source, config) = material();
+    let mut config = decode(&config).expect("configuration");
+    set(&mut config, "maxAllocatedBytes", V::Integer(268_435_456));
+    let bytes = emit(&bundle, &source, &encoded(&config)).expect("ceiling declaration");
+    decode_runtime(&decode(&bytes).expect("package")).expect("runtime admits the ceiling");
 }
 
 #[test]

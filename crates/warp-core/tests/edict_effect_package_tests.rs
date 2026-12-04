@@ -190,6 +190,13 @@ fn all_package_profile_equalities_and_target_ir_binding_are_enforced() {
     refused(&package(&p));
 }
 #[test]
+fn program_admits_the_authored_effect_allocation_ceiling_exactly() {
+    // flyingrobots/echo#1123 ruled 256 MiB of cumulative logical allocation.
+    let mut p = program();
+    set(&mut p, "max_allocated_bytes", V::Integer(256 * 1024 * 1024));
+    prepare(&package(&p)).expect("a declaration at the ceiling is admitted");
+}
+#[test]
 fn program_refuses_unknown_profiles_laws_shapes_and_unbounded_declarations() {
     for (k, x) in [
         ("schema", text("echo.operation-program/v2")),
@@ -198,7 +205,7 @@ fn program_refuses_unknown_profiles_laws_shapes_and_unbounded_declarations() {
         ("identity_law", V::Integer(2)),
         ("max_input_bytes", V::Integer(65537)),
         ("max_result_bytes", V::Integer(65537)),
-        ("max_allocated_bytes", V::Integer(16 * 1024 * 1024 + 1)),
+        ("max_allocated_bytes", V::Integer(256 * 1024 * 1024 + 1)),
         ("max_input_bytes", V::Integer(-1)),
         ("output_type", text("")),
         ("output_type", text(&"x".repeat(1025))),

@@ -71,7 +71,7 @@ pub mod echo_dpo {
     pub const PROVIDER_SCHEMA_COORDINATE: &str = "echo.provider-artifacts.cddl@1";
     /// Raw SHA-256 of the exact self-contained provider CDDL bytes.
     pub const PROVIDER_SCHEMA_SHA256_HEX: &str =
-        "a04886892ef5fcf22e442c0a32b1b20dd00525822cc48c78fd97f0bd2cc22c24";
+        "1e35f6ef616bde0a6603c3743c2f9c6fb8454994dde1d9f13177657dbe50e570";
     /// Exact generated-artifact profile coordinate owning operation schemas.
     pub const GENERATED_ARTIFACT_PROFILE: &str = "echo.dpo.registration/v1";
     /// Digest-framing domain for the generated-artifact profile.
@@ -108,7 +108,7 @@ pub mod echo_dpo {
 
     const MUTATION_RULE_NAME: &str = concat!(
         "cmd/contract/",
-        "a04886892ef5fcf22e442c0a32b1b20dd00525822cc48c78fd97f0bd2cc22c24",
+        "1e35f6ef616bde0a6603c3743c2f9c6fb8454994dde1d9f13177657dbe50e570",
         "/3389142194/a.b@1.t"
     );
     const PROVIDER_OPERATIONS: [ProviderOperationV1<'static>; 1] = [ProviderOperationV1 {

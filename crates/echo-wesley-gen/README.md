@@ -43,8 +43,8 @@ Apache-2.0 contract pack checked under
 [`schemas/edict-provider/contracts/v1/`](../../schemas/edict-provider/contracts/v1/README.md)
 is admitted through
 `provider_contract_pack::admit_provider_contract_pack_v1(...)`. Admission
-requires the current Amblicit contract-pack publication `catalog-v3-only-v1`
-from PR #401 (revision `fe87531df8dfc21d6301cb364401cc6189ea8c31`), verifies every
+requires the current Amblicit contract-pack publication `effect-bound-v1`
+from PR #440 (revision `11dcb097c5685a8fdbe6cca3829a0889be019ac7`), verifies every
 embedded contract resource and provenance record, and performs no discovery or
 mutable coordinate resolution. This authenticates the schema publication; it
 does not by itself claim that a generated artifact is a valid schema instance.

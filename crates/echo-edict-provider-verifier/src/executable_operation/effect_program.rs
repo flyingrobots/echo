@@ -452,19 +452,8 @@ fn binding(intent: &Value, lowered: &Value, trail: &mut Trail) -> Check<()> {
     if map_field(intent, "basis").is_some() {
         fields.push("basis");
     }
-    // The Ambyte effect carriage, both or neither (ruling C022 rule 6); the
-    // package envelope check judges its contents.
-    match (
-        map_field(intent, "effectBound"),
-        map_field(intent, "effectKeys"),
-    ) {
-        (None, None) => {}
-        (Some(_), Some(keys)) => {
-            bytes(keys)?;
-            fields.extend(["effectBound", "effectKeys"]);
-        }
-        _ => return Err(()),
-    }
+    // The Core intent never carries the Ambyte effect profile: the compiler
+    // writes it on the Target IR intent (`correspondence`).
     if map_field(intent, "optic").is_some() {
         // Optic-scoped programs are outside the authored-effect route.
         trail.mark(R::OpticIntent);
@@ -1058,6 +1047,20 @@ fn correspondence<'a>(
         if map_field(lowered, key).is_some() {
             fields.push(key);
         }
+    }
+    // The Ambyte effect carriage on the Target IR intent, both or neither
+    // (ruling C022 rule 6; the compiler's `effect-bound-v1` contract); the
+    // package envelope check judges its contents.
+    match (
+        map_field(lowered, "effectBound"),
+        map_field(lowered, "effectKeys"),
+    ) {
+        (None, None) => {}
+        (Some(_), Some(keys)) => {
+            bytes(keys)?;
+            fields.extend(["effectBound", "effectKeys"]);
+        }
+        _ => return Err(()),
     }
     exact(lowered, &fields)?;
     let mut instructions = BTreeMap::new();

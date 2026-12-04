@@ -66,6 +66,12 @@ fn current_admission_refuses_all_historical_and_crossed_pairs() {
             "ed60e6ad6e0a80e23f915a8f791342b9e97cadd03034541865e754ef30352233",
             "ef57e32542bea8c07f4629e54174c1598fb1852378dc147ee2da505fdaf069fa",
         ),
+        (
+            include_bytes!("fixtures/historical-contract-packs/catalog-v3-only-v1/edict-provider-contracts.cddl").as_slice(),
+            include_bytes!("fixtures/historical-contract-packs/catalog-v3-only-v1/manifest.json").as_slice(),
+            "25bda7b418c3d839f46c4aebf397092fde1e000824d248b034d5cd15f5030fa3",
+            "8a4ce5c8e64547946c17426fd7aa99ae3c72a5664c14ebc28351597a9920598c",
+        ),
     ] {
         assert_eq!(hex::encode(Sha256::digest(schema)), schema_hash, "historical schema provenance");
         assert_eq!(hex::encode(Sha256::digest(manifest)), manifest_hash, "historical manifest provenance");

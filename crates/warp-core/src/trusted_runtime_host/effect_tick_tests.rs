@@ -173,26 +173,38 @@ fn digest(domain: &str, value: &Value) -> Hash {
 }
 
 /// The retained link package as the lowerer writes a profiled one (ruling
-/// C022 rules 3 and 6): the compiled intent carries `effectBound` and
-/// `effectKeys`, the program envelope carries `effect_profile` and
-/// `key_declaration`, and every identity that binds the changed Core module
-/// and Target IR is recomputed. `authority` is its authority profile, so one
-/// Action admission policy admits it beside another package. Returns the
-/// bytes and the package identity.
+/// C022 rules 3 and 6): the compiled Target IR intent carries `effectBound`
+/// and `effectKeys`, the program envelope carries `effect_profile` and
+/// `key_declaration`, and every identity that binds the changed Target IR is
+/// recomputed. `authority` is its authority profile, so one Action admission
+/// policy admits it beside another package. Returns the bytes and the package
+/// identity.
 fn profiled_package_under(authority: Hash) -> (Vec<u8>, Hash) {
-    profiled_package_with(PACKAGE, key_declaration(), Some(authority))
+    profiled_package_with(
+        PACKAGE,
+        key_declaration(),
+        Some(authority),
+        "target_ir_artifact",
+    )
 }
 
 /// As [`profiled_package_under`], for any retained effect package hex and
 /// key declaration, keeping the package's own authority profile.
 fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, Hash) {
-    profiled_package_with(package_hex, declaration, None)
+    profiled_package_with(package_hex, declaration, None, "target_ir_artifact")
+}
+
+/// The retained package with the carriage on the intent of the embedded
+/// artifact `carrier` (`core_artifact`, `target_ir_artifact`, or `both`).
+fn profiled_package_carried_in(carrier: &str) -> (Vec<u8>, Hash) {
+    profiled_package_with(PACKAGE, key_declaration(), None, carrier)
 }
 
 fn profiled_package_with(
     package_hex: &str,
     declaration: Vec<u8>,
     authority: Option<Hash>,
+    carrier: &str,
 ) -> (Vec<u8>, Hash) {
     let bytes = hex::decode(package_hex.trim()).expect("retained hex");
     let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
@@ -206,8 +218,8 @@ fn profiled_package_with(
             let Value::Text(intent) = field(bundle, "intent").clone() else {
                 panic!("the intent is text");
             };
-            edit_embedded(bundle, "core_artifact", |module| {
-                let carried = field(field(module, "intents"), &intent);
+            let carry = |artifact: &mut Value| {
+                let carried = field(field(artifact, "intents"), &intent);
                 insert(
                     carried,
                     "effectBound",
@@ -218,9 +230,17 @@ fn profiled_package_with(
                     ]),
                 );
                 insert(carried, "effectKeys", Value::Bytes(declaration.clone()));
+            };
+            edit_embedded(bundle, "core_artifact", |module| {
+                if carrier != "target_ir_artifact" {
+                    carry(module);
+                }
                 core_identity = digest("edict.core.module/v1", module);
             });
             edit_embedded(bundle, "target_ir_artifact", |target| {
+                if carrier != "core_artifact" {
+                    carry(target);
+                }
                 *field(
                     field(field(target, "semanticClosure"), "sourceCore"),
                     "digest",
@@ -1326,3 +1346,22 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
 
 mod wal_recovery;
 mod wal_recovery_mixed;
+
+/// flyingrobots/echo#1277: the compiler writes the C022 carriage on the
+/// Target IR intent. The same package that also carries it on the Core
+/// intent, every identity recomputed, is refused at preparation: the envelope
+/// profile still matches the Target IR carriage, so the Core carriage is the
+/// only defect.
+#[test]
+fn a_carriage_on_the_core_intent_is_refused_at_preparation() {
+    let (bytes, identity) = profiled_package_carried_in("target_ir_artifact");
+    crate::ExecutableOperationPackage::prepare(&bytes, identity)
+        .expect("control: the Target IR carriage prepares");
+    let (bytes, identity) = profiled_package_carried_in("both");
+    let refusal = crate::ExecutableOperationPackage::prepare(&bytes, identity)
+        .expect_err("a Core carriage is refused");
+    assert!(
+        format!("{refusal:?}") == "InvalidPackage",
+        "unexpected refusal: {refusal:?}"
+    );
+}

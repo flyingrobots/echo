@@ -4,30 +4,42 @@
 # Current upstream provider contract pack
 
 This is the exact schema/manifest pair from Amblicit merge
-`3733beda15eaf03017cd8ac3a7c312922c2b0310` on `design/ambyte-language`
-([PR #412](https://github.com/flyingrobots/amblicit/pull/412)), published
-upstream as `catalog-v3-only-v1` (Amblicit #374, stage 2 of the plan in #401).
-It is `effect-cost-catalog-v1` (`aa8c7cbf`, PR #352) with its `intrinsics-document`
-root narrowed to `edict.target-profile.intrinsics/v3` catalogs, plus the Target IR
-arm of `typed-failures-bound-v1` (`fe87531d`, PR #401): the optional
-`? semanticBound: semantic-bound` member of `target-ir-intent-common` and the
-`semantic-bound` rule (Echo rulings C008, C012 and C015). It replaces
-`effect-cost-catalog-v1`, whose root admitted both catalog versions
-(flyingrobots/echo#1029 review thread), and `typed-failures-bound-v1`, whose
-root had no `/v3` rule; both are now rejection fixtures.
+`11dcb097c5685a8fdbe6cca3829a0889be019ac7` on `design/ambyte-language`
+([PR #440](https://github.com/flyingrobots/amblicit/pull/440)), published
+upstream as `effect-bound-v1` (Amblicit #427, #428). It is `catalog-v3-only-v1`
+(`3733beda`, PR #412) with two additions, both optional:
+
+- `? keyTemplates: [* effect-key-template]` on a lawpack adapter effect: the
+  C019 key templates over the effect's input paths;
+- `? effectBound: effect-bound` and `? effectKeys: bstr` in
+  `target-ir-intent-common`: the intent's static bound `U` under
+  `ambyte-tariff/3` (`{tariff, form: "constant", units}`) and the canonical
+  bytes of its C019 key declaration (Echo ruling C022). The compiler writes
+  both, together, on the Target IR intent; the provider lowerer copies them
+  into the package as `effect_profile` and `key_declaration`
+  (flyingrobots/echo#1277).
+
+`catalog-v3-only-v1` is now a rejection fixture.
 The API and coordinate remain `edict.provider-contract-pack/v1` and
 `edict.provider-contract-pack.cddl@1`; exact bytes identify this publication.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `edict-provider-contracts.cddl` | `25bda7b418c3d839f46c4aebf397092fde1e000824d248b034d5cd15f5030fa3` |
-| `manifest.json` | `8a4ce5c8e64547946c17426fd7aa99ae3c72a5664c14ebc28351597a9920598c` |
+| `edict-provider-contracts.cddl` | `9609bac29578f648265ddb0e6e64ba95bc519ed41838193cfd341659668cdfb6` |
+| `manifest.json` | `88af3d9df624f7ff9da9cc50bc1ad2a9f00d4476b1b779ce0df36c8f8baac0a6` |
 
 Both files are Apache-2.0 upstream inputs. Replace them together; do not edit
 one independently. The sole production admission API pins this pair, its
-114,470-byte manifest ceiling, twelve contracts, eight domains and five resources.
+116,932-byte manifest ceiling, twelve contracts, eight domains and five resources.
 Earlier pairs are rejected. Historical bytes survive only in Git and test-only
 rejection fixtures, without a production selector or historical decoder.
+
+`catalog-v3-only-v1` was `effect-cost-catalog-v1` (`aa8c7cbf`, PR #352) with
+its `intrinsics-document` root narrowed to `edict.target-profile.intrinsics/v3`
+catalogs, plus the Target IR arm of `typed-failures-bound-v1` (`fe87531d`,
+PR #401): the optional `? semanticBound: semantic-bound` member of
+`target-ir-intent-common` and the `semantic-bound` rule (Echo rulings C008,
+C012 and C015).
 
 Relative to `typed-failures-v1` (Amblicit `0734b499`, PR #317, now a
 rejection fixture), the `/v3` lineage changed one root: `intrinsics-document`

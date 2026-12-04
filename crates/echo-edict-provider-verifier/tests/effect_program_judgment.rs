@@ -609,8 +609,8 @@ fn package_envelopes_the_runtime_cannot_admit_are_refused() {
             program(&|p| *field_mut(p, "max_result_bytes") = V::Integer(65_537)),
         ),
         (
-            "an allocation ceiling above 16 MiB",
-            program(&|p| *field_mut(p, "max_allocated_bytes") = V::Integer(16_777_217)),
+            "an allocation ceiling above 256 MiB",
+            program(&|p| *field_mut(p, "max_allocated_bytes") = V::Integer(268_435_457)),
         ),
         (
             "an empty application schema coordinate",

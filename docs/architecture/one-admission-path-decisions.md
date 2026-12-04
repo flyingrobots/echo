@@ -979,3 +979,11 @@ Earlier text of C010 requirement 3's bullets:
 
 - "the predecessor provider compiles a program through its own components with the pinned compiler;"
 - "the closure program is refused for the graph-read reason."
+
+## Clarification of 2026-12-03: C022 rule 6, where the carriage is read
+
+Ruled for flyingrobots/echo#1277 without counsel; codex re-review queued.
+
+"The intent" in C022 rule 6 is the Target IR intent. The compiler's published `effect-bound-v1` contract pack (Amblicit `11dcb097`) declares `? effectBound` and `? effectKeys` in `target-ir-intent-common`, and the Core module schema admits neither. Echo's first implementation (flyingrobots/echo#1264) read them from the Core intent, so the real ReplaceRange program, once its request validated, was refused at `effect-program.correspondence.envelope`. The provider lowerer and verifier, the shared effect typing judgment and `warp-core` now read the pair from the Target IR intent, both or neither, and refuse a Core intent that carries either.
+
+The earlier text of rule 6: "**Carriage from the compiler.** The compiler computes `U` and the key declaration (flyingrobots/echo#1259), and the provider lowerer writes `effect_profile` and `key_declaration` from the intent (flyingrobots/echo#1258). Neither reuses `semanticBound` or `semantic_bound`, so C015 P11 stands."

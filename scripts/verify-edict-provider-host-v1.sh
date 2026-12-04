@@ -246,6 +246,12 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --work-root "$witness_dir/checked-run" \
     --check
 
+  # The require-payload packages through one real Tick (echo#1321): their
+  # charges, bounds and refusal details. No CI workflow step runs these
+  # trusted_runtime lib tests otherwise.
+  cargo +1.96.0 test --locked -p warp-core --features trusted_runtime --lib \
+    trusted_runtime_host::effect_tick_tests::require_payload
+
   # Public compiler witness for an authored effect program with an effect step
   # under the echo.dpo@2 effect target profile (#985): the checked lowerer
   # emits its package and the separate verifier accepts it; the same program

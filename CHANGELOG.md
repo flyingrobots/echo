@@ -7,6 +7,12 @@
 
 ### Changed
 
+- An effect frame whose charge-only continuation (tariff/3, after a failed
+  read) passes the allocation ceiling now refuses with
+  `AllocationBudgetExceeded`, not `StepBudgetExceeded`, under both the
+  copying and the shared-read executors (flyingrobots/echo#1285). A
+  continuation past the step ceiling still reports steps, and steps win when
+  both are passed. Component bytes are unchanged.
 - The public compiler witness in `scripts/verify-edict-provider-host-v1.sh`
   pins Amblicit `bdf320bb` (flyingrobots/amblicit#444), which reads
   application artifacts up to 4 MiB (amblicit#442). The pinned compiler at
@@ -57,6 +63,18 @@
   log. It copies the parent state once per recovered effect (follow-up
   flyingrobots/echo#1280).
 
+- Tests witness each failure row of the effect profile in an Action batch
+  (flyingrobots/echo#1251): a language failure, a non-violating derivation
+  refusal, an oversized patch (M1, terminal `BudgetExceeded`, with the
+  exact-fit boundary), a non-fitting patch (M2, pending with no entry), a
+  footprint outside the declared keys, a duplicate ingress, a duplicate
+  effect and a fixed-then-effect conflict (key deferrals). Each refusing row
+  checks that nothing of the refused member is published. A fixed-seed fuzz
+  settles 65 arrival orders of a mixed nine-member batch and requires the
+  same state root, receipt, outcomes and pending set as ingress order. Through
+  a real `tick_once`, four interfering link effects submitted in all 24 orders
+  give the same state root, one commit and three pending key deferrals (an
+  end-to-end witness: the head inbox orders by ingress before the Tick).
 - The provider verifier checks the typing certificate (ruling C020,
   flyingrobots/echo#1242). When an authored effect package's program carries
   `typing_certificate`, `verify_effect_package` checks it with the shared

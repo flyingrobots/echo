@@ -220,14 +220,14 @@ fn block<'p>(
             };
             if let Some(failed) = failed {
                 run.failed_read = Some(failed);
-                if charge_independent(
+                if let Some(refusal) = charge_independent(
                     program,
                     failed,
                     instructions.get(index + 1..).unwrap_or_default(),
                     depth == 0,
                     run,
                 ) {
-                    return Err(Error::StepBudgetExceeded.into());
+                    return Err(refusal.into());
                 }
             }
             return Err(error.clone());
@@ -246,7 +246,7 @@ fn charge_independent<'p>(
     rest: &'p [Instruction],
     with_result: bool,
     run: &mut Run<'p, '_, '_, '_>,
-) -> bool {
+) -> Option<Error> {
     let locals = run
         .locals
         .iter()
@@ -271,7 +271,7 @@ fn charge_independent<'p>(
     }
     run.meter.adopt_tariff(continuation.meter());
     // The specified events past the frame's ceilings make it over budget.
-    let exceeded = continuation.meter().exceeded();
+    let exceeded = super::continuation_refusal(continuation.meter());
     // One scan allowance per evaluation: the next continuation of this
     // failure starts from what this one used.
     run.usage = peeks.usage;
@@ -288,7 +288,7 @@ fn charge_rounds<'p>(
     items: Vec<echo_edict_canonical::CanonicalValueV1>,
     body: &'p [Instruction],
     run: &mut Run<'p, '_, '_, '_>,
-) -> bool {
+) -> Option<Error> {
     let locals = run
         .locals
         .iter()
@@ -310,7 +310,7 @@ fn charge_rounds<'p>(
     let _finished = continuation.rounds(binder, items, body);
     run.meter.adopt_tariff(continuation.meter());
     // The specified events past the frame's ceilings make it over budget.
-    let exceeded = continuation.meter().exceeded();
+    let exceeded = super::continuation_refusal(continuation.meter());
     // One scan allowance per evaluation: the next continuation of this
     // failure starts from what this one used.
     run.usage = peeks.usage;
@@ -350,8 +350,10 @@ fn run_instruction<'p>(
                     if let Err(error) = block(program, body, run, depth + 1) {
                         if let Some(failed) = run.failed_read {
                             let rest = items.iter().skip(index + 1).map(Shared::to_value);
-                            if charge_rounds(program, failed, binder, rest.collect(), body, run) {
-                                return Err(Error::StepBudgetExceeded.into());
+                            if let Some(refusal) =
+                                charge_rounds(program, failed, binder, rest.collect(), body, run)
+                            {
+                                return Err(refusal.into());
                             }
                         }
                         return Err(error);

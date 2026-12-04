@@ -163,6 +163,12 @@
 
 ### Changed
 
+- CI runs the "Tests (warp-core)" steps as six parallel matrix parts grouped
+  by feature set, and builds them with line-table debug info only
+  (flyingrobots/echo#1346). Every step keeps its exact command and feature
+  set; "Tests (warp-core)" is now an aggregate check that passes only when
+  every part passes.
+
 - CI runs the Edict provider host contract as three parallel jobs
   (flyingrobots/echo#1345): host tests, components with package tests and the
   core-cost corpus, and the pinned compiler witnesses. Each has its own

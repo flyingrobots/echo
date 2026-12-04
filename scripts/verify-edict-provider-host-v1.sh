@@ -25,6 +25,35 @@ readonly verifier_component
 
 cd "$ROOT"
 
+# CI runs the three phases as parallel jobs (flyingrobots/echo#1345); a local
+# run with no argument runs all of them in order.
+#   host     the conformance, host and generated-helper contract tests
+#   package  components, fmt, package and resource tests, clippy, the corpus
+#   witness  the pinned public compiler witnesses (CI, or opt-in locally)
+readonly PHASE="${1:-all}"
+case "$PHASE" in
+  all | host | package | witness) ;;
+  *)
+    echo "usage: $0 [all|host|package|witness]" >&2
+    exit 2
+    ;;
+esac
+run_phase() {
+  [[ "$PHASE" == all || "$PHASE" == "$1" ]]
+}
+
+# Prints the time since the previous mark, so the CI log shows each step's cost.
+step_started=$SECONDS
+step_name=setup
+mark_step() {
+  echo "phase timing: ${step_name}: $((SECONDS - step_started))s"
+  step_name="$1"
+  step_started=$SECONDS
+}
+trap 'mark_step end' EXIT
+
+if run_phase package; then
+mark_step components
 cargo +1.96.0 xtask provider-lowerer-component build \
   --target-dir "$COMPONENT_TARGET_DIR"
 cargo +1.96.0 xtask provider-lowerer-component audit \
@@ -34,14 +63,19 @@ cargo +1.96.0 xtask provider-verifier-component build \
 cargo +1.96.0 xtask provider-verifier-component audit \
   --input "$verifier_component"
 
+mark_step host-fmt
 cargo +1.96.0 fmt --manifest-path "$MANIFEST" --all -- --check
+fi
 
+if run_phase host; then
+mark_step conformance_contract
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
   cargo +1.96.0 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test conformance_contract
 
+mark_step host_contract
 ECHO_PROVIDER_LOWERER_COMPONENT="$component" \
   ECHO_PROVIDER_VERIFIER_COMPONENT="$verifier_component" \
   CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
@@ -50,24 +84,30 @@ ECHO_PROVIDER_LOWERER_COMPONENT="$component" \
     --locked \
     --test host_contract
 
+mark_step generated_helper_contract
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
   cargo +1.96.0 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test generated_helper_contract
+fi
 
+if run_phase package; then
+mark_step package_contract
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
   cargo +1.96.0 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test package_contract
 
+mark_step verifier_resource_sync
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
   cargo +1.96.0 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test verifier_resource_sync
 
+mark_step host-clippy
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
   cargo +1.96.0 clippy \
     --manifest-path "$MANIFEST" \
@@ -76,6 +116,7 @@ CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
     -- \
     -D warnings
 
+mark_step core-cost-v2-corpus
 # The shared edict.core-cost/v2 corpus (flyingrobots/echo#1001) must be exactly
 # what the pinned Amblicit compiler produces at each program's minimum budgets.
 readonly CORPUS_MANIFEST="$ROOT/tests/edict-core-cost-v2-corpus/Cargo.toml"
@@ -94,6 +135,7 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
     --manifest-path "$CORPUS_MANIFEST" \
     --locked \
     -- "$ROOT/crates/warp-core/tests/fixtures/edict-core-cost-v2" --check
+fi
 
 # Public compiler witnesses for typed outgoing-edge and guided closure reads,
 # for a flat authored effect program, and for an authored effect program with
@@ -103,7 +145,7 @@ CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
 # separate verifier; the predecessor package must refuse the byte-read
 # control (effect_v2_admission, C010 requirement 3).
 # Building the compiler is heavy, so a local run must opt in explicitly.
-if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
+if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; then
   # One compiler for every profile: originally the merge commit of flyingrobots/amblicit#440
   # on design/ambyte-language, which admits only /v3 catalogs, publishes
   # effect-bound-v1 (CDDL 9609bac2..., manifest 88af3d9d...), carries #401's
@@ -127,6 +169,7 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   readonly AMBLICIT_ROOT="$ROOT/target/amblicit-$AMBLICIT_REVISION"
   readonly GRAPH_READ_FIXTURES="$ROOT/crates/warp-core/tests/fixtures/edict-graph-read"
 
+  mark_step compiler-install
   if [[ ! -x "$AMBLICIT_ROOT/bin/amblicit" ]]; then
     cargo +1.96.0 install --locked \
       --git https://github.com/flyingrobots/amblicit \
@@ -146,6 +189,7 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   git -C "$ROOT" archive "$OLD_PROVIDER_REVISION" schemas/edict-provider/package/v1 |
     tar -x -C "$witness_dir/old-provider"
 
+  mark_step graph_read_publication
   cargo +1.96.0 run --locked -p xtask --example graph_read_publication -- \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -166,6 +210,7 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # builds it at the compiler's minimum, (257, 8836).
   # The example's own controls (below-minimum and predecessor refusals)
   # are unit-tested; CI runs no other `cargo test` over xtask examples.
+  mark_step effect_v2_admission
   cargo +1.96.0 test --locked -p xtask --example effect_v2_admission
   mkdir -p "$witness_dir/arm-payload-control/source"
   cp "$ROOT/crates/warp-core/tests/fixtures/edict-effect-v2-admission/link-arm-payload-source/"* \
@@ -178,6 +223,7 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --fixtures "$witness_dir/arm-payload-control" \
     --work-root "$witness_dir/arm-payload-control-run"
 
+  mark_step effect_program_publication
   # Public compiler witness for a flat authored effect program: the checked
   # lowerer emits an edict-effect-program/v1 package and the separate verifier
   # accepts it; the predecessor provider must refuse the same source.
@@ -253,9 +299,11 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # The require-payload packages through one real Tick (echo#1321): their
   # charges, bounds and refusal details. No CI workflow step runs these
   # trusted_runtime lib tests otherwise.
+  mark_step require_payload-lib-tests
   cargo +1.96.0 test --locked -p warp-core --features trusted_runtime --lib \
     trusted_runtime_host::effect_tick_tests::require_payload
 
+  mark_step effect_step_publication
   # Public compiler witness for an authored effect program with an effect step
   # under the echo.dpo@2 effect target profile (#985): the checked lowerer
   # emits its package and the separate verifier accepts it; the same program

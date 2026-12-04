@@ -49,7 +49,15 @@ const AUTHORITY_LABEL: &[u8] = b"consumer.links.authority/v1";
 const GRANT: Hash = [9; 32];
 const TARIFF: &str = "ambyte-tariff/3";
 /// The profile's constant bound `U`, and the invocation's budget `B = U`.
-const BOUND: u64 = 100_000;
+/// Installation recomputes `U` and refuses any other carried value (C022
+/// rule 2). Oracle: the compiler's `effectBound` for `link`, 2,674
+/// `ambyte-tariff/3` units (Amblicit `11dcb097`; the lowerer's
+/// `echo_prices_link_as_the_compiler_does`).
+const BOUND: u64 = 2_674;
+/// The staged-then-failed program's `U`. No pinned compiler emits a bound
+/// for it (see its fixture README), so this is Echo's shared calculation
+/// (`echo_edict_pure::certified_bound`), pinned so a pricing change shows.
+const STAGED_BOUND: u64 = 2_615;
 const NODE_TYPE: TypeId = TypeId([0x6b; 32]);
 const PORTAL_TYPE: TypeId = TypeId([0x6c; 32]);
 const EDGE_TYPE: TypeId = TypeId([0x6d; 32]);
@@ -185,19 +193,32 @@ fn profiled_package_under(authority: Hash) -> (Vec<u8>, Hash) {
         key_declaration(),
         Some(authority),
         "target_ir_artifact",
+        BOUND,
+    )
+}
+
+/// The retained link package carrying `units` as its bound, in both the
+/// Target IR intent's `effectBound` and the package's `effect_profile`.
+fn profiled_package_carrying(units: u64) -> (Vec<u8>, Hash) {
+    profiled_package_with(
+        PACKAGE,
+        key_declaration(),
+        None,
+        "target_ir_artifact",
+        units,
     )
 }
 
 /// As [`profiled_package_under`], for any retained effect package hex and
 /// key declaration, keeping the package's own authority profile.
-fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, Hash) {
-    profiled_package_with(package_hex, declaration, None, "target_ir_artifact")
+fn profiled_package_from(package_hex: &str, declaration: Vec<u8>, units: u64) -> (Vec<u8>, Hash) {
+    profiled_package_with(package_hex, declaration, None, "target_ir_artifact", units)
 }
 
 /// The retained package with the carriage on the intent of the embedded
 /// artifact `carrier` (`core_artifact`, `target_ir_artifact`, or `both`).
 fn profiled_package_carried_in(carrier: &str) -> (Vec<u8>, Hash) {
-    profiled_package_with(PACKAGE, key_declaration(), None, carrier)
+    profiled_package_with(PACKAGE, key_declaration(), None, carrier, BOUND)
 }
 
 fn profiled_package_with(
@@ -205,6 +226,7 @@ fn profiled_package_with(
     declaration: Vec<u8>,
     authority: Option<Hash>,
     carrier: &str,
+    units: u64,
 ) -> (Vec<u8>, Hash) {
     let bytes = hex::decode(package_hex.trim()).expect("retained hex");
     let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
@@ -226,7 +248,7 @@ fn profiled_package_with(
                     map(vec![
                         ("tariff", t(TARIFF)),
                         ("form", t("constant")),
-                        ("units", Value::Integer(i128::from(BOUND))),
+                        ("units", Value::Integer(i128::from(units))),
                     ]),
                 );
                 insert(carried, "effectKeys", Value::Bytes(declaration.clone()));
@@ -259,7 +281,7 @@ fn profiled_package_with(
                     "bound",
                     map(vec![
                         ("form", t("constant")),
-                        ("units", Value::Integer(i128::from(BOUND))),
+                        ("units", Value::Integer(i128::from(units))),
                     ]),
                 ),
                 ("keys", id(keys)),
@@ -362,8 +384,23 @@ fn try_bare_host_on(
 fn host_on(
     wal: Option<TrustedRuntimeWalConfig>,
 ) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    host_under(wal, None)
+}
+
+/// As [`host_on`], with the admission policy's scalar effect maximum `B`
+/// (C022 rule 2) set to `maximum`, when given.
+fn host_under(
+    wal: Option<TrustedRuntimeWalConfig>,
+    maximum: Option<u64>,
+) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
     let (mut host, head) = bare_host(wal);
-    let installed = install_link(&mut host, authority(), budget());
+    let (policy, bytes) = link_policy_with_maximum(maximum);
+    let admitted = host
+        .admit_echo_operation_package(&policy, bytes)
+        .expect("the profiled package is admitted");
+    let installed = host
+        .install_admitted_echo_operation_package(admitted)
+        .expect("installation");
     (host, head, installed)
 }
 
@@ -1162,8 +1199,8 @@ fn staged_host(
     InstalledEchoOperation,
 ) {
     let (mut host, head) = try_bare_host_on(wal, staged_state()).expect("the host opens");
-    let mut install = |hex: &str, declaration: Vec<u8>, operation: &str| {
-        let (bytes, identity) = profiled_package_from(hex, declaration);
+    let mut install = |hex: &str, declaration: Vec<u8>, operation: &str, units: u64| {
+        let (bytes, identity) = profiled_package_from(hex, declaration, units);
         let policy =
             EchoOperationAdmissionPolicy::exact(identity, operation, authority(), budget())
                 .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
@@ -1177,8 +1214,13 @@ fn staged_host(
         host.install_admitted_echo_operation_package(admitted)
             .expect("installation")
     };
-    let link = install(PACKAGE, narrow_link_declaration(), OPERATION);
-    let staged = install(STAGED_PACKAGE, staged_declaration(), STAGED_OPERATION);
+    let link = install(PACKAGE, narrow_link_declaration(), OPERATION, BOUND);
+    let staged = install(
+        STAGED_PACKAGE,
+        staged_declaration(),
+        STAGED_OPERATION,
+        STAGED_BOUND,
+    );
     (host, head, link, staged)
 }
 
@@ -1390,6 +1432,55 @@ fn an_effect_bound_above_the_policy_maximum_is_refused_at_installation() {
         Some(crate::edict_effects::EffectProgramRefusal::BoundAboveMaximum)
     );
     assert_eq!(artifact.reason_code(), "effect-program.bound-above-maximum");
+}
+
+/// C022 rule 2: installation recomputes `U` from the certified program and
+/// refuses a carried bound one unit off either way, under its own code,
+/// before `B` is consulted (no policy maximum is set here).
+#[test]
+fn a_carried_bound_that_differs_from_the_recomputed_one_is_refused() {
+    for units in [BOUND - 1, BOUND + 1] {
+        let (host, _head) = bare_host(None);
+        let (bytes, identity) = profiled_package_carrying(units);
+        let policy =
+            EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+                .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
+                    MAX_RANGE_EDGES,
+                    NODE_TYPE,
+                    limits(),
+                ));
+        let error = host
+            .admit_echo_operation_package(&policy, bytes)
+            .expect_err(&format!("a carried U of {units} is refused"));
+        let artifact = error.artifact().expect("an artifact refusal");
+        assert_eq!(
+            artifact.reason_code(),
+            "effect-program.bound-mismatch",
+            "carried U {units}"
+        );
+    }
+}
+
+/// A package whose carried `U` is both wrong and above `B` is refused as
+/// `bound-mismatch`: `B` only ever judges a recomputed `U`.
+#[test]
+fn a_mismatch_is_reported_before_the_policy_maximum() {
+    let (host, _head) = bare_host(None);
+    let (bytes, identity) = profiled_package_carrying(BOUND + 1);
+    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+        .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
+            MAX_RANGE_EDGES,
+            NODE_TYPE,
+            limits(),
+        ))
+        .with_maximum_effect_units(BOUND);
+    let error = host
+        .admit_echo_operation_package(&policy, bytes)
+        .expect_err("refused");
+    assert_eq!(
+        error.artifact().expect("an artifact refusal").reason_code(),
+        "effect-program.bound-mismatch"
+    );
 }
 
 /// A policy without `B` keeps today's behaviour, and its identity is

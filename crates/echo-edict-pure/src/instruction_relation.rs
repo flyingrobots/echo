@@ -235,9 +235,11 @@ pub fn check<'a>(
         remaining: CERTIFIED_WORK,
         certified: Some(std::sync::Arc::clone(&certified)),
     };
-    for ((name, _), (certified, ty)) in declared.iter().zip(&names) {
+    // Each declaration is read from the entry in hand, never looked up again
+    // by name, so the pass is linear in the declarations.
+    for ((name, definition), (certified, ty)) in declared.iter().zip(&names) {
         let name = text(name)?;
-        if name != *certified || parser.definition(name, 0)? != **ty {
+        if name != *certified || parser.definition_of(name, definition, 0)? != **ty {
             return Err(Error::InvalidArtifact);
         }
     }

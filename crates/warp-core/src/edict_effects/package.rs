@@ -162,7 +162,7 @@ impl EffectProgram {
         core_identity: [u8; 32],
         exports_identity: [u8; 32],
     ) -> Result<(), super::EffectProgramRefusal> {
-        let checked = self.compiled_contract.validate_binding(
+        let (checked, recomputed) = self.compiled_contract.validate_binding(
             operation,
             core_identity,
             self.target_ir,
@@ -170,6 +170,11 @@ impl EffectProgram {
             &self.output_type,
             self.certificate.as_deref(),
         )?;
+        // C022 rule 2: the carried `U` must be the recomputed one.
+        if let Some(profile) = &self.profile {
+            let super::EffectBoundV1::Constant { units } = profile.bound();
+            carried_bound_agrees(units, recomputed)?;
+        }
         self.prepare(checked)
             .map_err(|_| super::EffectProgramRefusal::CompiledBinding)
     }
@@ -377,4 +382,45 @@ fn program_envelope(value: &Value) -> Result<(), EvaluationError> {
         }
     }
     Ok(())
+}
+
+/// C022 rule 2: a profiled package's carried `U` agrees with the bound
+/// installation recomputed. A program the shared calculation cannot price
+/// (for example a loop without a certified round bound), and a profile
+/// without a carriage to price, are refused as `bound-mismatch`: a carried
+/// `U` is never admitted unverified.
+fn carried_bound_agrees(
+    carried: u64,
+    recomputed: Option<Result<u64, crate::edict_pure::static_bound::BoundError>>,
+) -> Result<(), super::EffectProgramRefusal> {
+    match recomputed {
+        Some(Ok(units)) if units == carried => Ok(()),
+        _ => Err(super::EffectProgramRefusal::BoundMismatch),
+    }
+}
+
+#[cfg(test)]
+mod carried_bound_tests {
+    use super::carried_bound_agrees;
+    use crate::edict_effects::EffectProgramRefusal;
+    use crate::edict_pure::static_bound::BoundError;
+
+    #[test]
+    fn only_an_equal_recomputed_bound_agrees() {
+        assert_eq!(carried_bound_agrees(2_674, Some(Ok(2_674))), Ok(()));
+        for recomputed in [
+            Some(Ok(2_673)),
+            Some(Ok(2_675)),
+            // A loop without a certified bound: the calculation refuses it.
+            Some(Err(BoundError::Unsupported("uncertified loop".to_owned()))),
+            // A profile whose program carries no bound to price.
+            None,
+        ] {
+            assert_eq!(
+                carried_bound_agrees(2_674, recomputed.clone()),
+                Err(EffectProgramRefusal::BoundMismatch),
+                "{recomputed:?}"
+            );
+        }
+    }
 }

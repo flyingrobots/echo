@@ -294,6 +294,16 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
     --work-root "$witness_dir/effect-graph-read-run" \
     --check
 
+  # The same witness for a program that stages an edge write and then fails
+  # its read (echo#1283); the Tick test settles it beside a committing link.
+  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+    --name staged-then-failed \
+    --compiler "$AMBLICIT_ROOT/bin/amblicit" \
+    --provider "$ROOT/schemas/edict-provider/package/v1" \
+    --fixtures "$ROOT/crates/warp-core/tests/fixtures/edict-effect-staged-then-failed" \
+    --work-root "$witness_dir/effect-staged-then-failed-run" \
+    --check
+
   # The same witness for a program that reads a guided closure through
   # echo.dpo@2.closure-read with a declared selector (echo#1016).
   cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \

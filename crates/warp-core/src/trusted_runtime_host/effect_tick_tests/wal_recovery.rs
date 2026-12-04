@@ -749,3 +749,88 @@ fn an_on_disk_forged_effect_record_is_refused() {
     std::fs::write(&path, &original).expect("the segment writes");
     let _ = reopen(dir.path());
 }
+
+/// flyingrobots/echo#1292: a failed effect's kept observation (#1290)
+/// survives WAL recovery. The staged-then-failed program fails after
+/// staging an edge write, beside a committing `link` peer, on a filesystem
+/// WAL. A fresh host reopens it and recovers the refusal, observation
+/// included. Recovery re-evaluates the member and compares the whole
+/// outcome, so a record whose kept staged-proposal digest, read digest or
+/// staged count differs is refused.
+#[test]
+fn a_failed_effects_observation_survives_recovery() {
+    let dir = wal_dir("failed-observation");
+    let (failed, written) = {
+        let (mut host, head, link, staged) =
+            staged_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
+        let link_bytes = invocation(&host, head, &link);
+        let staged_bytes = invocation_of(&host, head, &staged, 16_384, &staged_input());
+        let durable = |host: &mut TrustedRuntimeHost, bytes: Vec<u8>| {
+            let envelope =
+                echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes)
+                    .unwrap();
+            host.app()
+                .submit_intent_with_runtime_wal_ack(envelope)
+                .expect("durably submitted")
+                .submission_id
+        };
+        durable(&mut host, link_bytes);
+        let failed = durable(&mut host, staged_bytes);
+        host.tick_once().expect("the Tick runs");
+        let written = effect_outcome(&host, &failed);
+        let EchoOperationEffectArmV1::EvaluationRefused(refusal) = written.arm() else {
+            panic!("the failure is terminal: {written:?}");
+        };
+        assert!(
+            refusal.observation().is_some(),
+            "the failure keeps its observation"
+        );
+        let recovery = host
+            .runtime_wal()
+            .expect("the WAL")
+            .recover_read_only()
+            .expect("recovers");
+        recovery
+            .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
+            .expect("the untouched record is accepted");
+        let forgeries: [fn(&mut crate::EchoOperationEffectFailedObservationV1); 3] = [
+            |observation| observation.staged_digest[0] ^= 1,
+            |observation| observation.reads_digest[0] ^= 1,
+            |observation| observation.staged_count += 1,
+        ];
+        for forge in forgeries {
+            let mut forged = recovery.clone();
+            let mut rewritten = 0;
+            for (id, _, outcome) in &mut forged.echo_operation_action_outcomes {
+                if *id != failed {
+                    continue;
+                }
+                let EchoOperationActionOutcomeV1::Effect(result) = outcome else {
+                    panic!("an effect outcome");
+                };
+                let EchoOperationEffectArmV1::EvaluationRefused(refusal) = &mut result.arm else {
+                    panic!("an evaluation refusal");
+                };
+                forge(refusal.observation.as_mut().expect("an observation"));
+                rewritten += 1;
+            }
+            assert_eq!(rewritten, 1);
+            assert!(
+                forged
+                    .validate_echo_operation_parent_states_for_test(
+                        host.runtime(),
+                        host.provenance()
+                    )
+                    .is_err(),
+                "a forged observation is refused"
+            );
+        }
+        (failed, written)
+    };
+    let (fresh, _) = try_bare_host_on(
+        Some(TrustedRuntimeWalConfig::filesystem(dir.path())),
+        staged_state(),
+    )
+    .expect("the WAL reopens");
+    assert_eq!(effect_outcome(&fresh, &failed), written);
+}

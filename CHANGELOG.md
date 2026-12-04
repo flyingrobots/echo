@@ -34,6 +34,14 @@
 
 ### Added
 
+- A test shows that a failed effect's kept observation (flyingrobots/echo#1290)
+  survives WAL recovery (flyingrobots/echo#1292). The compiler-built
+  `stageThenRead` program fails beside a committing peer on a filesystem WAL.
+  A fresh host recovers the refusal with its read digest, staged-proposal
+  digest and staged count. A record whose observation differs is refused.
+  The test passed on its first run: the re-evaluation and whole-outcome
+  comparison of #1279 already cover it.
+
 - A host with a runtime WAL now admits and records authored-effect Actions
   (flyingrobots/echo#1227). The WAL refusal of #1267 is lifted. A fresh host
   reopening the WAL re-derives each recorded effect outcome at its parent, and

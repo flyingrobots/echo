@@ -63,6 +63,19 @@ pub enum EffectProgramRefusal {
     /// computable bound (ruling C022 rule 2).
     #[error("effect-program.bound-mismatch")]
     BoundMismatch,
+    /// The program's `max_allocated_bytes` is below its static allocation
+    /// bound (`echo_edict_pure::core_cost::allocation_bound`), so a
+    /// worst-case evaluation could only end in a runtime budget refusal. The
+    /// message is the lowerer's and the verifier's (flyingrobots/echo#1325).
+    #[error(
+        "configured maxAllocatedBytes {configured} is below the program's static allocation bound {bound}"
+    )]
+    AllocationBelowBound {
+        /// The program's `max_allocated_bytes`.
+        configured: u64,
+        /// The program's static allocation bound in bytes.
+        bound: u64,
+    },
 }
 
 impl EffectProgramRefusal {
@@ -84,6 +97,7 @@ impl EffectProgramRefusal {
             Self::EffectProfile => "effect-program.effect-profile",
             Self::BoundAboveMaximum => "effect-program.bound-above-maximum",
             Self::BoundMismatch => "effect-program.bound-mismatch",
+            Self::AllocationBelowBound { .. } => "effect-program.allocation-below-bound",
         }
     }
 }

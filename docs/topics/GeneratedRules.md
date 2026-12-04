@@ -1218,10 +1218,16 @@ fail only at run time with a budget refusal. The independent verifier
 repeats the comparison on the package itself: `verify_effect_package`
 refuses a program whose `max_allocated_bytes` is below the bound its own
 judgment verifies, with `AllocationBelowBound` and the same message
-(flyingrobots/echo#1319). Runtime admission does not repeat it, because
-installation checks the typing certificate and prices `U` but computes no
-static allocation bound in bytes; it still enforces the 256 MiB ceiling and
-meters the actual charge.
+(flyingrobots/echo#1319). Runtime admission repeats it at installation
+(flyingrobots/echo#1325): after the lowering-relation and typing-certificate
+checks it computes the same bound with
+`echo_edict_pure::core_cost::allocation_bound` and refuses below it with
+`EffectProgramRefusal::AllocationBelowBound`
+(`effect-program.allocation-below-bound`) and the same message. When the
+shared judgment refuses the program outright (a Core evaluation budget it
+cannot meet), installation computes no bound and still admits it, as before;
+flyingrobots/echo#1353 tracks refusing those too. Installation still enforces
+the 256 MiB ceiling and meters the actual charge.
 
 The configuration is the only source of an effect package's requested
 authority. The package's `authority_profile_identity` is the same label digest

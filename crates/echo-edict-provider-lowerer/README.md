@@ -239,8 +239,8 @@ independently in `effect_package::verify_effect_package`.
 
 The lowerer keeps its own static allocation bound in bytes. The verifier uses
 the shared one, `echo_edict_pure::core_cost::allocation_bound`
-(flyingrobots/echo#1331), which runtime installation is to call under
-flyingrobots/echo#1325. A unit test holds the lowerer's bound equal to it on
+(flyingrobots/echo#1331), which runtime installation also calls
+(flyingrobots/echo#1325). A unit test holds the lowerer's bound equal to it on
 every retained-corpus program the verifier accepts and on Jim's effect-bound
 ReplaceRange, 139,937,630 bytes (flyingrobots/echo#1332).
 

@@ -9,8 +9,8 @@
 
 - An effect program that its typing certificate accepts is no longer refused
   or faulted by the old 65,536-node limits (flyingrobots/echo#1243).
-  Preparation, the helper-height walk and the shared-read scratch bound now
-  use `CERTIFIED_WORK` (2,097,152), the budget the certificate is checked
+  Preparation, the helper-height walk, the check's reading of declared
+  names and the shared-read scratch bound now use `CERTIFIED_WORK` (2,097,152), the budget the certificate is checked
   under. Before, a list literal of 65,537 local reads was certified and then
   refused at installation, or faulted at evaluation with
   `HostAllocationFailed`. The other 65,536 limits are kept, each with a

@@ -697,6 +697,43 @@ mod tests {
         assert_eq!(parse(MAX_PROGRAM_NODES), Err(Error::UnsupportedProgram));
     }
 
+    /// A structural record type of `count - 1` `Bool` fields named `a00000`
+    /// upward, then one `Bool` field named `z` followed by `pad` more `z`s.
+    fn record_type(count: usize, pad: usize) -> String {
+        let mut fields: Vec<String> = (0..count - 1).map(|i| format!("a{i:05}:Bool")).collect();
+        fields.push(format!("z{}:Bool", "z".repeat(pad)));
+        format!("Record<{}>", fields.join(","))
+    }
+
+    /// The same budget bounds type text, as the runtime ABI of an effect
+    /// intrinsic is parsed (`runtime_abi.rs`). A structural record costs one
+    /// node, one unit per byte of its field text and one node per field type:
+    /// for `k` fields as built here that is `13k - 5 + pad` (names of six
+    /// bytes, the last of `1 + pad`, `:Bool` and the commas). At the budget
+    /// it parses; one byte more is refused.
+    #[test]
+    fn the_parser_admits_type_text_of_exactly_its_node_budget() {
+        use crate::model::MAX_PROGRAM_NODES;
+        let count = 5040;
+        let pad = MAX_PROGRAM_NODES - (13 * count - 5);
+        let empty = Value::Map(vec![]);
+        let parse = |name: &str| {
+            super::Parser {
+                types: &empty,
+                coordinate: "app",
+                remaining: MAX_PROGRAM_NODES,
+                certified: None,
+            }
+            .ty(name, 0)
+            .map(drop)
+        };
+        assert_eq!(parse(&record_type(count, pad)), Ok(()));
+        assert_eq!(
+            parse(&record_type(count, pad + 1)),
+            Err(Error::UnsupportedProgram)
+        );
+    }
+
     #[test]
     fn source_u8_literals_decode_and_materialize_with_existing_scalar_cost() -> Result<(), Error> {
         let limits = EvaluationLimits {

@@ -561,6 +561,59 @@ fn declared_types_resolve_under_the_recording_limit() {
     assert!(checked.is_ok(), "{:?}", checked.map(|checked| checked.work));
 }
 
+/// Echo's check reads each declared type one level, under the budget the
+/// lowerer recorded it under, not the runtime's 65,536-node budget (#1243):
+/// one declared record of 65,537 fields certifies and is checked.
+#[test]
+fn a_declaration_wider_than_65536_nodes_is_checked_under_the_recording_limit() {
+    let (mut module, target, exports, name) = program(SLICE_PROVEN);
+    let V::Map(entries) = &mut module else {
+        panic!("module")
+    };
+    let (_, V::Map(types)) = entries
+        .iter_mut()
+        .find(|(k, _)| k == &V::Text("types".into()))
+        .expect("types")
+    else {
+        panic!("types")
+    };
+    // Same-length names, so their text order is the canonical order.
+    let fields = (0..65_537)
+        .map(|field| (V::Text(format!("f{field:05}")), V::Text("U8".into())))
+        .collect();
+    types.push((
+        V::Text("WideRecord".into()),
+        V::Map(vec![
+            (V::Text("kind".into()), V::Text("Record".into())),
+            (V::Text("fields".into()), V::Map(fields)),
+        ]),
+    ));
+    types.sort_by_key(|entry: &(V, V)| match &entry.0 {
+        V::Text(text) => (text.len(), text.clone()),
+        _ => panic!("text key"),
+    });
+    let lowered = get(get(&target, "intents"), &name);
+    let certified = instruction_relation::certify(
+        &module,
+        &name,
+        lowered,
+        &exports,
+        &BTreeMap::new(),
+        2_097_152,
+    )
+    .expect("certified under the recording limit");
+    let signatures = signatures(get(get(&module, "intents"), &name), lowered, &exports);
+    let checked = instruction_relation::check(
+        &module,
+        &name,
+        lowered,
+        &exports,
+        &signatures,
+        &encode(&certified).expect("canonical"),
+    );
+    assert!(checked.is_ok(), "{:?}", checked.map(|checked| checked.work));
+}
+
 /// A certificate's type table cannot build a type nested deeper than any
 /// judgment produces: a chain of 50,000 `option` entries, each over the
 /// previous one, is refused as an invalid artifact instead of being built

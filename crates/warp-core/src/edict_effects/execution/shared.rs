@@ -20,7 +20,7 @@ use crate::edict_effects::mutations::{EffectMutation, MutationKind};
 use crate::edict_pure::tariff_size::typed_size;
 use crate::edict_pure::{
     evaluate::{validate, Meter, VALUE_CELL_BYTES},
-    model::{Expr, Predicate, RuntimeType},
+    model::{Expr, Helper, Predicate, RuntimeType},
     shared_reads::{
         admit_expression, admit_helpers, admit_predicate, from_canonical, to_canonical, Evaluator,
         Locals, Shared,
@@ -107,17 +107,14 @@ impl<'p> Run<'p, '_, '_, '_> {
         .expression(expr, &mut self.locals, 0)
     }
 
-    /// A terminal reason's payload: metered, but no tariff/3 event, as in
-    /// the copying schedule (`reason_payload`, R3-F7 of #1268).
+    /// A terminal reason's payload, charged as in the copying schedule
+    /// (`reason_payload`).
     fn reason_payload(
         &mut self,
         program: &'p Program,
         payload: &'p Expr,
     ) -> Result<Shared<'p>, Error> {
-        let tariff = *self.meter;
-        let value = self.value(program, payload)?;
-        self.meter.adopt_tariff(&tariff);
-        Ok(value)
+        reason_payload(&program.helpers, self.meter, &mut self.locals, payload)
     }
 
     fn holds(&mut self, program: &'p Program, condition: &'p Predicate) -> Result<bool, Error> {
@@ -597,4 +594,17 @@ fn graph_read<'p>(
     };
     run.bind(binding.name.as_str(), &binding.ty, &value)?;
     Ok(())
+}
+
+/// A terminal reason's payload on the shared-read path.
+pub(super) fn reason_payload<'p>(
+    helpers: &'p BTreeMap<String, Helper>,
+    meter: &mut Meter,
+    locals: &mut Locals<'p>,
+    payload: &'p Expr,
+) -> Result<Shared<'p>, Error> {
+    let tariff = *meter;
+    let value = Evaluator { helpers, meter: &mut *meter }.expression(payload, locals, 0)?;
+    meter.adopt_tariff(&tariff);
+    Ok(value)
 }

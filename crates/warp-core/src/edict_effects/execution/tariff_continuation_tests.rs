@@ -434,21 +434,30 @@ fn a_false_guard_in_a_branch_stops_only_that_branch() {
     assert_eq!(continuation_charge(&rest, BTreeMap::new()), 75);
 }
 
+/// echo#1311, on the Ambyte oracle at `a448baf2` (#1307): a failing
+/// `require` or `attempt` charges its reason payload. The oracle cross-check
+/// `a_failing_require_charges_its_reason_payload_at_the_compiler_bound`
+/// (`crates/ambyte-oracle/src/tests/tariff3.rs`) prices a `3u64` payload
+/// constant at 13 of its 67. Both executors share one payload function per
+/// path: the copying one here and the shared-read one in `shared.rs`.
 #[test]
-fn a_terminal_reasons_payload_is_no_tariff_event() {
-    // R3-F7 of #1268, ruled on the oracle: a failed guard is one guard event
-    // (5 + 1) and a failed call its own events; the reason the run ends
-    // with is no event (`package/translate.rs` admits only an empty
-    // payload and charges nothing for it). An empty payload record: 0.
+fn a_terminal_reasons_payload_is_charged_on_the_copying_path() {
     let mut meter = meter();
-    let payload = super::reason_payload(
-        &Expr::constant(Value::Map(Vec::new())),
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &mut meter,
-    );
+    let payload = super::reason_payload(&u64c(3), &BTreeMap::new(), &BTreeMap::new(), &mut meter);
     assert!(payload.is_ok());
-    assert_eq!(meter.tariff_charge(), Some(0));
+    assert_eq!(meter.tariff_charge(), Some(13));
+}
+
+#[test]
+fn a_terminal_reasons_payload_is_charged_on_the_shared_read_path() {
+    let helpers = BTreeMap::new();
+    let payload_expr = u64c(3);
+    let mut meter = meter();
+    let mut locals = BTreeMap::new();
+    let payload =
+        super::shared::reason_payload(&helpers, &mut meter, &mut locals, &payload_expr);
+    assert!(payload.is_ok());
+    assert_eq!(meter.tariff_charge(), Some(13));
 }
 
 /// The refusal the frame reports for a continuation that passed the

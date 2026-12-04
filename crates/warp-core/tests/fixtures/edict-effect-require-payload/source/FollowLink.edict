@@ -1,5 +1,5 @@
 package consumer.links.program@1;
-use lawpack consumer.links@1 digest "sha256:98417bc4f4eda367388448185df583eaf9c780d149bf8b0168b5bd8eb345177a" as fx;
+use lawpack consumer.links@1 digest "sha256:29829a38a45d4c0e9e4eb1cd553c8e95d17ce05ccea09aacfda258b9b953d74e" as fx;
 type Input = { anchor: Bytes<exact=32>, read: fx.EdgeQuery, edgeId: Bytes<exact=32>, fromId: Bytes<exact=32> };
 intent link(input: Input) returns fx.Edges
   profile fx.graphEffects

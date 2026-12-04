@@ -140,6 +140,34 @@ fn retain_the_arm_payload_package() {
 /// An arm payload's fields, in canonical key order.
 type Payload = Vec<(V, V)>;
 
+/// Raises every `coreEvaluationBudget` by `slack` on both axes, so an edit
+/// that adds a field is judged rather than refused for its budget.
+fn widen_budget(value: &mut V, slack: i128) {
+    match value {
+        V::Map(fields) => {
+            for (key, item) in fields.iter_mut() {
+                if key == &V::Text("coreEvaluationBudget".into()) {
+                    if let V::Map(axes) = item {
+                        for (axis, limit) in axes.iter_mut() {
+                            if axis == &V::Text("maxSteps".into())
+                                || axis == &V::Text("maxAllocatedBytes".into())
+                            {
+                                if let V::Integer(limit) = limit {
+                                    *limit += slack;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    widen_budget(item, slack);
+                }
+            }
+        }
+        V::Array(items) => items.iter_mut().for_each(|item| widen_budget(item, slack)),
+        _ => {}
+    }
+}
+
 /// Applies `edit` to the payload of every arm, in Core and Target IR alike,
 /// whose obstruction value calls `callee`.
 fn edit_payload(value: &mut V, callee: &str, edit: &dyn Fn(&mut Payload)) {
@@ -196,13 +224,14 @@ fn set(payload: &mut Payload, name: &str, value: V) {
 }
 
 /// `link_arm_payload` with `edit` applied to the payload that `callee`'s arm
-/// builds, repinned.
+/// builds and its Core budget widened, repinned.
 fn edited(
     callee: &str,
     edit: impl Fn(&mut Payload),
 ) -> echo_edict_provider_lowerer::LoweringRequestV1 {
     with_edited_ir(link_arm_payload(), |value| {
         edit_payload(value, callee, &edit);
+        widen_budget(value, 1 << 16);
     })
 }
 

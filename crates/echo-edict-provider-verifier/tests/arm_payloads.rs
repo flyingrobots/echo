@@ -9,7 +9,7 @@ use echo_edict_canonical::{
     decode_canonical_cbor_v1 as decode, digest_canonical_value_bytes_v1,
     encode_canonical_cbor_v1 as encode, CanonicalValueV1 as V,
 };
-use echo_edict_provider_verifier::effect_package::verify_effect_package;
+use echo_edict_provider_verifier::effect_package::{verify_effect_package, EffectPackageRefusal};
 
 const PACKAGE: &str = include_str!(
     "../../warp-core/tests/fixtures/edict-effect-v2-admission/link-arm-payload-executable-operation-package.hex"
@@ -42,6 +42,34 @@ fn bytes_of(value: &V) -> Vec<u8> {
 
 /// An arm payload's fields, in canonical key order.
 type Payload = Vec<(V, V)>;
+
+/// Raises every `coreEvaluationBudget` by `slack` on both axes, so an edit
+/// that adds a field is judged rather than refused for its budget.
+fn widen_budget(value: &mut V, slack: i128) {
+    match value {
+        V::Map(fields) => {
+            for (key, item) in fields.iter_mut() {
+                if key == &V::Text("coreEvaluationBudget".into()) {
+                    if let V::Map(axes) = item {
+                        for (axis, limit) in axes.iter_mut() {
+                            if axis == &V::Text("maxSteps".into())
+                                || axis == &V::Text("maxAllocatedBytes".into())
+                            {
+                                if let V::Integer(limit) = limit {
+                                    *limit += slack;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    widen_budget(item, slack);
+                }
+            }
+        }
+        V::Array(items) => items.iter_mut().for_each(|item| widen_budget(item, slack)),
+        _ => {}
+    }
+}
 
 /// Applies `edit` to the payload of every arm whose obstruction value calls
 /// `callee`.
@@ -97,9 +125,9 @@ fn set(payload: &mut Payload, name: &str, value: V) {
 }
 
 /// The retained package with `edit` applied to `callee`'s arm payload in
-/// Core and Target IR alike, every Core and Target IR pin recomputed and its
-/// typing certificate recorded again, as the lowerer would. A program the
-/// lowerer refuses to certify keeps no certificate.
+/// Core and Target IR alike and their Core budget widened, every Core and
+/// Target IR pin recomputed and its
+/// typing certificate recorded again, as the lowerer would.
 fn edited(callee: &str, edit: impl Fn(&mut Payload)) -> Vec<u8> {
     let mut package = decode(&package()).expect("package");
     let mut program = decode(&bytes_of(field_mut(&mut package, "program"))).expect("program");
@@ -110,6 +138,8 @@ fn edited(callee: &str, edit: impl Fn(&mut Payload)) -> Vec<u8> {
         decode(&bytes_of(field_mut(&mut bundle, "target_ir_artifact"))).expect("Target IR");
     edit_payload(&mut module, callee, &edit);
     edit_payload(&mut target, callee, &edit);
+    widen_budget(&mut module, 1 << 16);
+    widen_budget(&mut target, 1 << 16);
     let core_identity =
         digest_canonical_value_bytes_v1("edict.core.module/v1", &module).expect("Core identity");
     *field_mut(
@@ -139,21 +169,23 @@ fn recertify(program: &mut V, compiled: &[u8]) {
     let V::Map(fields) = program else {
         panic!("program")
     };
-    let key = V::Text("typing_certificate".into());
-    if fields.iter().any(|(field, _)| field == &key) {
-        fields.retain(|(field, _)| field != &key);
-        let graph_reads = fields
-            .iter()
-            .find(|(field, _)| field == &V::Text("graph_reads".into()))
-            .map(|(_, reads)| reads.clone());
-        if let Ok(certificate) =
-            echo_edict_provider_lowerer::effect_publication::typing_certificate_with_graph_reads(
-                compiled,
-                graph_reads.as_ref(),
-            )
-        {
-            fields.push((key, V::Bytes(certificate)));
-        }
+    let graph_reads = fields
+        .iter()
+        .find(|(field, _)| field == &V::Text("graph_reads".into()))
+        .map(|(_, reads)| reads.clone());
+    // A program the lowerer refuses to certify keeps its old certificate,
+    // so the verifier reaches its own typing judgment.
+    if let Ok(certificate) =
+        echo_edict_provider_lowerer::effect_publication::typing_certificate_with_graph_reads(
+            compiled,
+            graph_reads.as_ref(),
+        )
+    {
+        let (_, value) = fields
+            .iter_mut()
+            .find(|(field, _)| field == &V::Text("typing_certificate".into()))
+            .expect("typing certificate");
+        *value = V::Bytes(certificate);
     }
 }
 
@@ -170,7 +202,8 @@ fn a_payload_edited_within_its_schema_still_verifies() {
 /// The verifier refuses an arm payload that does not match its
 /// obstruction's `payloadSchema`: `SourceMissing` declares
 /// `Record<check:Bytes<max=24>>` and `EdgeBoundExceeded` declares
-/// `Record<anchor:Bytes<exact=32>,node:Bytes<exact=32>>`.
+/// `Record<anchor:Bytes<exact=32>,node:Bytes<exact=32>>`. Each is refused at
+/// the verifier's own typing judgment, not for its budget or bound.
 #[test]
 fn a_payload_outside_its_schema_is_refused() {
     let cases = [
@@ -200,14 +233,22 @@ fn a_payload_outside_its_schema_is_refused() {
             }),
         ),
     ];
-    let admitted: Vec<_> = cases
+    let verdicts: Vec<_> = cases
         .iter()
-        .filter(|(_, package)| verify_effect_package(package).is_ok())
-        .map(|(name, _)| *name)
+        .map(|(name, package)| {
+            let verdict = match verify_effect_package(package) {
+                Ok(()) => "admitted".to_owned(),
+                Err(EffectPackageRefusal::UnsupportedProgram(refusal)) => {
+                    refusal.reason().code().to_owned()
+                }
+                Err(other) => format!("{other:?}"),
+            };
+            (*name, verdict)
+        })
         .collect();
-    assert_eq!(
-        admitted,
-        Vec::<&str>::new(),
-        "payloads the verifier admitted"
-    );
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(name, _)| (*name, "effect-program.typing-certificate".to_owned()))
+        .collect();
+    assert_eq!(verdicts, expected);
 }

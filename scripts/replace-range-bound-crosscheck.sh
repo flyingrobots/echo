@@ -20,7 +20,16 @@ readonly BYTES=139937630
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly ROOT
 readonly FIXTURE="$ROOT/crates/warp-core/tests/fixtures/replace-range-bound-crosscheck/source"
-readonly COMPILER="$1" PROVIDER="$2" WORK="$3"
+# Each build runs the compiler from its own directory, so a relative path is
+# resolved against the caller's directory here, and a bare name through PATH.
+COMPILER="$1"
+if [[ "$COMPILER" == */* ]]; then
+  COMPILER="$(cd -- "$(dirname -- "$COMPILER")" && pwd)/$(basename -- "$COMPILER")"
+else
+  COMPILER="$(command -v -- "$COMPILER")" ||
+    { echo "replace-range-bound-crosscheck: compiler not found: $1" >&2; exit 2; }
+fi
+readonly COMPILER PROVIDER="$2" WORK="$3"
 
 # Each build reuses nothing: a stale build or provider copy left in the work
 # directory could otherwise stand in for this run's artifacts.
@@ -33,9 +42,10 @@ fi
 # configured allocation; prints the build's last diagnostic message, or `ok`.
 build() {
   local steps="$1" bytes="$2" configured="$3" dir="$WORK/build-$1-$2-$3"
-  mkdir -p "$dir/.build"
-  cp -R "$FIXTURE/." "$dir/"
-  cp -R "$PROVIDER" "$dir/.build/echo-provider"
+  # `build` runs in a command substitution, where errexit does not apply,
+  # so each staging step is checked before the compiler can run.
+  { mkdir -p "$dir/.build" && cp -R "$FIXTURE/." "$dir/" &&
+    cp -R "$PROVIDER" "$dir/.build/echo-provider"; } || { echo "input staging failed"; return 0; }
   python3 - "$dir" "$steps" "$bytes" "$configured" <<'PY'
 import json, sys
 root, steps, bytes_, configured = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
@@ -92,20 +102,47 @@ PY
   [[ $? -eq 0 ]] || { echo "source re-pin failed"; return 0; }
   (cd "$dir" && printf '%s\n' '{"schema":"edict.compiler.settings/v1","type":"compilerSettings","operation":"build","application":"edict.application.json"}' |
     "$COMPILER" > application.jsonl 2>&1) || true
-  if grep -q '"status":"ok"' "$dir/application.jsonl" &&
-    [[ -s "$dir/.build/application/executable-operation-package.cbor" &&
-      -s "$dir/.build/application/verification-report.cbor" ]]; then
-    # The build ran Echo's lowerer and its separate verifier.
-    echo ok
-  else
-    grep -o '"message":"[^"]*' "$dir/application.jsonl" | head -1 | cut -d'"' -f4-
-    grep -o 'static allocation bound [0-9]*' "$dir/application.jsonl" | head -1 || true
-  fi
+  python3 - "$dir" <<'PY' || echo "result parse failed"
+# Prints the build's outcome from its terminal status line: `ok` when it
+# admitted the program and both artifacts exist (Echo's lowerer and its
+# separate verifier ran); otherwise `<kind>: <message>` of its first error,
+# with a lowerer refusal reduced to the static allocation bound it names.
+import json, os, re, sys
+root = sys.argv[1]
+records = []
+for line in open(f"{root}/application.jsonl"):
+    try:
+        records.append(json.loads(line))
+    except ValueError:
+        pass
+statuses = [r for r in records if r.get("type") == "status"]
+if not statuses or records[-1] is not statuses[-1]:
+    print("no terminal status")
+    sys.exit()
+terminal = statuses[-1]
+artifacts = [f"{root}/.build/application/{n}" for n in
+             ("executable-operation-package.cbor", "verification-report.cbor")]
+if terminal.get("status") == "ok":
+    ok = terminal.get("checked", 0) >= 1 and all(
+        os.path.isfile(a) and os.path.getsize(a) > 0 for a in artifacts)
+    print("ok" if ok else "ok without artifacts")
+    sys.exit()
+errors = [r for r in records if r.get("type") == "diagnostic" and r.get("severity") == "error"]
+if not errors:
+    print(f"status {terminal.get('status')} without a diagnostic")
+    sys.exit()
+first = errors[0]
+bound = re.search(r"static allocation bound (\d+)\b", first.get("message", ""))
+if first.get("kind") == "ProviderLowererRefused" and bound:
+    print(f"ProviderLowererRefused: static allocation bound {bound.group(1)}")
+else:
+    print(f"{first.get('kind')}: {first.get('message')}")
+PY
 }
 
 expect() {
   local name="$1" want="$2" got="$3"
-  if [[ "$want" == ok && "$got" != ok ]] || [[ "$got" != *"$want"* ]]; then
+  if [[ "$got" != "$want" ]]; then
     echo "replace-range-bound-crosscheck: $name: expected '$want', got '$got'" >&2
     exit 1
   fi
@@ -113,9 +150,9 @@ expect() {
 }
 
 mkdir -p "$WORK"
-readonly WORK_REPORT="shared-read Core work steps=$STEPS, allocatedBytes=$BYTES exceeds operation budget"
+readonly WORK_REPORT="InvalidBound: shared-read Core work steps=$STEPS, allocatedBytes=$BYTES exceeds operation budget"
 expect "admitted at the bound" "ok" "$(build "$STEPS" "$BYTES" "$BYTES")"
 expect "one step below" "$WORK_REPORT" "$(build "$((STEPS - 1))" "$BYTES" "$BYTES")"
 expect "one byte below" "$WORK_REPORT" "$(build "$STEPS" "$((BYTES - 1))" "$BYTES")"
-expect "configuration one byte below" "static allocation bound $BYTES" \
+expect "configuration one byte below" "ProviderLowererRefused: static allocation bound $BYTES" \
   "$(build "$STEPS" "$BYTES" "$((BYTES - 1))")"

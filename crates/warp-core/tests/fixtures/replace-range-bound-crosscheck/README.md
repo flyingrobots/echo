@@ -16,3 +16,10 @@ rebuilt lawpack and module digests before every build.
 Ambyte `4805882c` charges a branch arm's `null` block result and needs
 62,392,118 / 139,937,694, so it fails the first check. Ambyte `1f46a521`
 (flyingrobots/amblicit#455) passes all four.
+
+`source/src/Octets.edict` is generated. Its header names
+`tests/octets-source.mjs`, which is in Jedit, not here: at Jedit `cb32456` it is
+`edict/replace-range/tests/octets-source.mjs`, and its exported
+`octetsSource()` returns the file's text (Jedit's `rope-sources.spec.mjs`
+checks it). To refresh the fixture, copy the sources from the new Jedit
+revision as a whole rather than editing them here, then rerun the cross-check.

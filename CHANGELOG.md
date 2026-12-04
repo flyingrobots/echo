@@ -21,7 +21,10 @@
   The script refuses a work directory that is not empty, so a stale build or
   provider copy can't stand in for the current run
   (`scripts/tests/replace_range_bound_crosscheck_test.sh`, run by the host
-  contract before the cross-check).
+  contract before the cross-check). Each case compares the build's terminal
+  result exactly, so a bound that only contains 139,937,630 as a prefix no
+  longer passes. A relative compiler path works, and a failed input copy
+  stops the case.
 
 - An effect Tick proof for a payload-carrying failing `require`
   (flyingrobots/echo#1321). Ambyte `4805882c` builds `link` with

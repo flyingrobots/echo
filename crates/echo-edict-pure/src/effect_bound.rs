@@ -24,9 +24,9 @@
 //! certified rounds and refuses a model whose loop and fold bounds are not
 //! exactly those, in the order the judgment records them (a loop's
 //! iterable, then its bound, then its body; a fold's bound, then its initial
-//! value). A fold in a `require` reason or an attempt's failure payload,
-//! which the compiler does not price and this model does not keep, makes
-//! the orders differ: such an intent is refused, never mispriced.
+//! value). A fold in the intent's `basis` (judged first), a `require`
+//! reason or an attempt's failure payload, which the compiler does not price
+//! and this model does not keep, makes the orders differ: such an intent is refused, never mispriced.
 use crate::model::{Binding, Expr, Helper, Predicate, RuntimeType, MAX_DEPTH};
 use crate::static_bound::{BoundError, Pricer, Scope};
 use std::collections::BTreeMap;

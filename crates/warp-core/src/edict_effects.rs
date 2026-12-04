@@ -45,9 +45,9 @@ pub fn typing_certificate(
     compiled_program::CompiledProgram::parse(compiled_program)?.certify()
 }
 
-/// The node budget the recording judgment of [`typing_certificate`] spends
-/// on `compiled_program`, refused attempts included: an exact measure of
-/// what the judgment charges a program, for tests that compare costs.
+/// The node budget the recording pass of [`typing_certificate`] spends on
+/// `compiled_program`: the judgment's spend, refused attempts included, plus
+/// typing the declared names. An exact measure for tests that compare costs.
 ///
 /// # Errors
 /// As [`typing_certificate`].

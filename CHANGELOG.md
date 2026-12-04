@@ -67,6 +67,26 @@
 
 ### Changed
 
+- `echo-edict-pure`'s `effect_bound` prices a failing guard's payload as the
+  Ambyte compiler does since `a448baf2` (flyingrobots/amblicit#447,
+  flyingrobots/echo#1307): a `require` adds its reason's payload fields after
+  its predicate and guard, and an attempt its costliest failure arm's payload
+  after its call and guard. A fold inside a payload is certified in the
+  judgment's order and priced at its rounds, no longer refused. A list
+  literal's item shape starts from its first element, so
+  `core.list.at([{x: 1u8}], 0u64).x` prices (52) instead of failing as
+  unsized. `link` stays 2,674 and Jim's `ReplaceRange` is unchanged.
+- Recording a typing certificate types each declared Core name once
+  (flyingrobots/echo#1305): `certify_spending` reads declared names against
+  those already typed, and the recorder interns a shared record part once.
+  A doubling record chain of depth 32 is certified and checked, in either
+  name order; certificate bytes are unchanged. Recording refuses a declared
+  type nested past `MAX_DEPTH` + 1 levels in either order, so it never
+  certifies a chain the checker would reject.
+- Provider components promoted from det-gates run 47298267533, built at
+  `caa5a4b3` (#1309 with main merged; G4 candidates byte-equal): lowerer
+  `516e98f5…` (1,342,054 bytes), verifier `ac5ff0e1…` (1,268,469 bytes);
+  package digest `282e1b7f…`, manifest `f73a5d19…`.
 - Installation recomputes an effect package's bound `U` (ruling C022 rule 2,
   flyingrobots/echo#1262). In the same pass as the typing-certificate check,
   `warp-core` prices the certified program with `echo-edict-pure`'s

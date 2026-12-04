@@ -247,7 +247,12 @@ impl<'p> Pricer<'p> {
         self.predicate_at(predicate, scope, 0)
     }
 
-    fn predicate_at(&self, predicate: &Predicate, scope: &Scope, depth: usize) -> Result<u64> {
+    pub(crate) fn predicate_at(
+        &self,
+        predicate: &Predicate,
+        scope: &Scope,
+        depth: usize,
+    ) -> Result<u64> {
         if depth > MAX_DEPTH {
             return Err(BoundError::Unsupported("nesting".into()));
         }
@@ -321,7 +326,7 @@ impl<'p> Pricer<'p> {
         clippy::too_many_lines,
         reason = "one arm per model variant, so every variant's rule is visible together"
     )]
-    fn expr_at(&self, expr: &Expr, scope: &Scope, depth: usize) -> Result<(u64, Shape)> {
+    pub(crate) fn expr_at(&self, expr: &Expr, scope: &Scope, depth: usize) -> Result<(u64, Shape)> {
         if depth > MAX_DEPTH {
             return Err(BoundError::Unsupported("nesting".into()));
         }

@@ -9,13 +9,13 @@
 
 - An effect program that its typing certificate accepts is no longer refused
   or faulted by the old 65,536-node limits (flyingrobots/echo#1243).
-  Preparation, the helper-height walk, the check's reading of declared
-  names and the shared-read scratch bound now use `CERTIFIED_WORK` (2,097,152), the budget the certificate is checked
-  under. Before, a list literal of 65,537 local reads was certified and then
-  refused at installation, or faulted at evaluation with
-  `HostAllocationFailed`. The other 65,536 limits are kept, each with a
-  stated reason and a boundary test
-  (`docs/architecture/one-admission-path-decisions.md`).
+  Preparation, the helper-height walk, the check's reading of declared names
+  and the shared-read scratch bound now use `CERTIFIED_WORK` (2,097,152), the
+  budget the certificate is recorded and checked under. Before, a list
+  literal of 65,537 local reads was certified and then refused at
+  installation, or faulted at evaluation with `HostAllocationFailed`. The
+  other 65,536 limits are kept with a stated reason, and each reachable one
+  has a boundary test (`docs/architecture/one-admission-path-decisions.md`).
 - The typing certificate records every expression node (flyingrobots/echo#1284).
   A helper result typed by its declared type (`orderedRecord`) and a `fail`
   arm now each open a record; before, `helper:app.pair` in

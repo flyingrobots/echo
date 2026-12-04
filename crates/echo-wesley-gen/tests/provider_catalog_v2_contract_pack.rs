@@ -3,7 +3,7 @@
 #![allow(clippy::expect_used)]
 //! The current upstream publication admits no intrinsic catalog v2.
 //!
-//! Oracle: Amblicit `effect-bound-v1` CDDL (unchanged from `catalog-v3-only-v1`), rule `intrinsics-document`
+//! Oracle: Amblicit `arm-payloads-v1` CDDL (unchanged from `catalog-v3-only-v1` here), rule `intrinsics-document`
 //! (catalog v3 only, #374), and Amblicit's `intrinsic_catalog_publication.rs`
 //! pure entry for `contentAddress` in its v2 shape.
 //! Structural conformance only; not admission or execution evidence.
@@ -92,7 +92,7 @@ fn catalog(api: &str, complete: bool) -> Vec<u8> {
     .expect("specimen bytes")
 }
 
-/// The pinned upstream contract pack (Amblicit `effect-bound-v1`) has a
+/// The pinned upstream contract pack (Amblicit `arm-payloads-v1`) has a
 /// `/v3`-only `intrinsics-document` root: a complete `/v2` pure contract, the
 /// shape the superseded root admitted, is refused (flyingrobots/echo#1029).
 #[test]

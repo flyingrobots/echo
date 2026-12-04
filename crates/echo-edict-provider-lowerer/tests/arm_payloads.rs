@@ -51,10 +51,12 @@ fn compiler_bound() -> i128 {
 /// The lowered package, or the refusal's diagnostic codes.
 fn lowered() -> V {
     let success = lower(link_arm_payload()).unwrap_or_else(|refusal| {
-        let codes: Vec<&str> = refusal
+        let codes: Vec<(&str, &str)> = refusal
             .diagnostics
             .iter()
-            .map(|diagnostic| diagnostic.code.as_str())
+            .map(|diagnostic| {
+                (diagnostic.code.as_str(), diagnostic.message.as_str())
+            })
             .collect();
         panic!("link with arm payloads is refused: {codes:?}");
     });

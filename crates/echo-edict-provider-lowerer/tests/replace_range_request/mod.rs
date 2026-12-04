@@ -58,15 +58,17 @@ macro_rules! replace_range_request {
             "jedit.text.echo-adapter/v2",
             "jedit.text.exports/v2",
             "jedit.text@2",
-            "jedit.text.replace_range@2.replaceRange"
+            "jedit.text.replace_range@2.replaceRange",
+            ("edict-source-closure", "edict.source-closure/v1")
         )
     };
 }
 
 /// A dumped lowering request (`index.tsv` names each coordinate): the
-/// program, adapter, exports, lawpack and result-projection coordinates.
+/// program, adapter, exports, lawpack and result-projection coordinates, and
+/// the source input's kind and domain (a module closure, or one source file).
 macro_rules! lowering_request {
-    ($dir:literal, $program:literal, $adapter:literal, $exports:literal, $lawpack:literal, $projection:literal) => {{
+    ($dir:literal, $program:literal, $adapter:literal, $exports:literal, $lawpack:literal, $projection:literal, ($source_kind:literal, $source_domain:literal)) => {{
         LoweringRequestV1 {
             protocol_version: ProtocolVersionV1 {
                 major: 1,
@@ -113,10 +115,10 @@ macro_rules! lowering_request {
                 ),
                 input(
                     "04-source",
-                    auxiliary("edict-source-closure"),
+                    auxiliary($source_kind),
                     bound(
                         $program,
-                        "edict.source-closure/v1",
+                        $source_domain,
                         fixture!($dir, "04-source"),
                     ),
                 ),
@@ -187,6 +189,7 @@ pub fn link_arm_payload() -> LoweringRequestV1 {
         "consumer.links.echo-adapter/v1",
         "consumer.links.exports/v1",
         "consumer.links@1",
-        "consumer.links.program@1.link"
+        "consumer.links.program@1.link",
+        ("edict-source", "edict.source/v1")
     )
 }

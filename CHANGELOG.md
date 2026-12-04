@@ -7,12 +7,26 @@
 
 ### Added
 
+- Runtime installation in `warp-core` refuses an authored-effect program
+  whose `max_allocated_bytes` is below its static allocation bound, with
+  `EffectProgramRefusal::AllocationBelowBound { configured, bound }`
+  (`effect-program.allocation-below-bound`) and the lowerer's and the
+  verifier's message (flyingrobots/echo#1325). It computes the bound with
+  `echo_edict_pure::core_cost::allocation_bound` after the lowering-relation
+  check, keeping the catalog's identity admission and the package's
+  graph-read declaration as inputs. Jim's effect-bound ReplaceRange is
+  refused one byte below 139,937,630 bytes and admitted at it, and on every
+  retained-corpus package both judges accept the runtime refuses and admits
+  at the verifier's bound. A program the shared judgment refuses outright,
+  such as one whose Core evaluation budget it cannot meet, is still admitted
+  and metered at run time, as before.
+
 - `echo_edict_pure::core_cost::allocation_bound` returns the static
   allocation bound in bytes of a certified effect intent from the inputs
   `instruction_relation::check` takes, plus the graph-read declaration and
   whether the catalog admits identity contracts (flyingrobots/echo#1331). The verifier's source-function and core-cost
   judgment moved into `echo-edict-pure` as `core_cost` unchanged, so the
-  verifier and, next, runtime installation (flyingrobots/echo#1325) compute
+  verifier and runtime installation (flyingrobots/echo#1325) compute
   one figure; the lowerer keeps its own copy. A test holds the shared bound
   equal to the verifier's judged bound on every accepted retained-corpus
   package and pins Jim's effect-bound ReplaceRange at 139,937,630 bytes: a

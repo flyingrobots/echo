@@ -162,14 +162,23 @@ impl EffectProgram {
         core_identity: [u8; 32],
         exports_identity: [u8; 32],
     ) -> Result<(), super::EffectProgramRefusal> {
-        let (checked, recomputed) = self.compiled_contract.validate_binding(
+        let (checked, recomputed, bound) = self.compiled_contract.validate_binding(
             operation,
             core_identity,
             self.target_ir,
             exports_identity,
             &self.output_type,
             self.certificate.as_deref(),
+            self.graph_reads.as_ref(),
         )?;
+        // flyingrobots/echo#1325: a program that cannot hold its own
+        // worst-case allocation is refused here, as the lowerer
+        // (flyingrobots/echo#1313) and the verifier (flyingrobots/echo#1319)
+        // refuse it, rather than at run time with `BudgetExceeded`.
+        let configured = self.max_allocated_bytes;
+        if let Some(bound) = bound.filter(|bound| configured < *bound) {
+            return Err(super::EffectProgramRefusal::AllocationBelowBound { configured, bound });
+        }
         // C022 rule 2: the carried `U` must be the recomputed one.
         if let Some(profile) = &self.profile {
             let super::EffectBoundV1::Constant { units } = profile.bound();

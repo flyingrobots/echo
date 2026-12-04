@@ -11,6 +11,16 @@ use echo_edict_canonical::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The lowering relation's outputs that later admission checks need.
+pub(super) struct Relation<'a> {
+    /// Each effect's intrinsic signature, by effect coordinate.
+    pub signatures: BTreeMap<&'a str, &'a Value>,
+    /// Whether the pinned catalog admits identity contracts; the same
+    /// meaning as the verifier's `identity_binding` and the input
+    /// `core_cost::allocation_bound` takes (flyingrobots/echo#1325).
+    pub identity: bool,
+}
+
 pub(super) fn validate<'a>(
     module: &Value,
     intent: &'a Value,
@@ -18,7 +28,7 @@ pub(super) fn validate<'a>(
     target: &'a Value,
     exports: &'a Value,
     artifacts: &Value,
-) -> Result<BTreeMap<&'a str, &'a Value>, Error> {
+) -> Result<Relation<'a>, Error> {
     let steps = array(field(target, "steps")?)?;
     let structured = text_field(target_artifact, "domain")?
         == crate::edict_pure::control_order::STRUCTURED_TARGET_IR;
@@ -31,7 +41,10 @@ pub(super) fn validate<'a>(
             return Err(Error::UnsupportedProgram);
         }
         return if artifacts == &Value::Null {
-            Ok(BTreeMap::new())
+            Ok(Relation {
+                signatures: BTreeMap::new(),
+                identity: false,
+            })
         } else {
             Err(Error::InvalidArtifact)
         };
@@ -107,9 +120,9 @@ pub(super) fn validate<'a>(
         exact_fields(&catalog, &["apiVersion", "intrinsics"])?;
     }
     require_text(&catalog, "apiVersion", namespace.catalog_api)?;
-    if !identity_bound(namespace.coordinate, &catalog, module, profile_reference)?
-        && calls_identity(module, 0)?
-    {
+    let identity_admitted =
+        identity_bound(namespace.coordinate, &catalog, module, profile_reference)?;
+    if !identity_admitted && calls_identity(module, 0)? {
         return Err(Error::UnsupportedProgram);
     }
     let catalog = field(&catalog, "intrinsics")?;
@@ -285,7 +298,10 @@ pub(super) fn validate<'a>(
             require_text(obstruction, "authorityClass", authority)?;
         }
     }
-    Ok(signatures)
+    Ok(Relation {
+        signatures,
+        identity: identity_admitted,
+    })
 }
 /// A lawpack pin: the compiler frames the exports and adapter digests under
 /// the coordinate each reference names, not under a fixed artifact domain.

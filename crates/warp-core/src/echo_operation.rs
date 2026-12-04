@@ -9752,7 +9752,9 @@ fn program_refusal(
 ) -> EchoOperationArtifactErrorV1 {
     EchoOperationArtifactErrorV1 {
         kind: EchoOperationArtifactErrorKindV1::InvalidStructure,
-        detail: format!("invalid authored-effect program: {}", reason.code()),
+        // Display is the code, except for a refusal that carries values,
+        // whose message names them (flyingrobots/echo#1325).
+        detail: format!("invalid authored-effect program: {reason}"),
         reason: Some(reason),
     }
 }

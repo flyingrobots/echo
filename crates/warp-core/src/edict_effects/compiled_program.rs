@@ -25,6 +25,16 @@ pub(super) struct CompiledProgram {
     exports: Value,
     lowering: Value,
 }
+/// What admission learns from a checked binding: the checked certificate,
+/// the recomputed `U` when the intent carries one, and the static allocation
+/// bound in bytes when the shared core-cost judgment prices the program
+/// (flyingrobots/echo#1325).
+pub(super) type CheckedBinding = (
+    crate::edict_pure::instruction_relation::Checked,
+    Option<Result<u64, crate::edict_pure::static_bound::BoundError>>,
+    Option<u64>,
+);
+
 impl CompiledProgram {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let bundle = decode(bytes).map_err(|_| Error::InvalidArtifact)?;
@@ -189,7 +199,7 @@ impl CompiledProgram {
         const WORK: usize = crate::edict_pure::model::CERTIFIED_WORK;
         let intent = field(field(&self.module, "intents")?, &self.intent)?;
         let target = field(field(&self.target, "intents")?, &self.intent)?;
-        let signatures = super::lowering_relation::validate(
+        let relation = super::lowering_relation::validate(
             &self.module,
             intent,
             &self.target,
@@ -202,7 +212,7 @@ impl CompiledProgram {
             &self.intent,
             target,
             &self.exports,
-            &signatures,
+            &relation.signatures,
             WORK,
         )
     }
@@ -253,6 +263,10 @@ impl CompiledProgram {
             _ => Err(Error::InvalidArtifact),
         }
     }
+    /// The binding checks and the typing certificate, then the recomputed
+    /// `U` (when the intent carries one) and the static allocation bound in
+    /// bytes (when the shared core-cost judgment prices the program).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn validate_binding(
         &self,
         operation: &str,
@@ -261,15 +275,10 @@ impl CompiledProgram {
         expected_exports: [u8; 32],
         output_type: &str,
         certificate: Option<&[u8]>,
-    ) -> Result<
-        (
-            crate::edict_pure::instruction_relation::Checked,
-            Option<Result<u64, crate::edict_pure::static_bound::BoundError>>,
-        ),
-        super::EffectProgramRefusal,
-    > {
+        graph_reads: Option<&crate::edict_read::GraphReads>,
+    ) -> Result<CheckedBinding, super::EffectProgramRefusal> {
         use super::EffectProgramRefusal as R;
-        let (target, signatures) = self
+        let (target, relation) = self
             .bind(
                 operation,
                 expected_core,
@@ -286,10 +295,19 @@ impl CompiledProgram {
             &self.intent,
             target,
             &self.exports,
-            &signatures,
+            &relation.signatures,
             certificate,
         )
         .map_err(|_| R::TypingCertificate)?;
+        // flyingrobots/echo#1325: the static allocation bound in bytes, from
+        // the one shared judgment the lowerer and the verifier use. It runs
+        // after the lowering relation, which holds each effect's binding
+        // type equal to its `outputType`, as the bound's effect sites assume.
+        // The judgment also refuses a program whose Core evaluation budget
+        // it cannot meet; installation still admits that program and meters
+        // it at run time, as before (`REFUSED_WHEN_RUN` in the verifier's
+        // `runtime_admission_agreement`), so that case yields no bound here.
+        let allocation = self.allocation_bound(target, &relation, graph_reads).ok();
         // C022 rule 2: a carried `U` is recomputed from the checked
         // certificate in the same pass, with the one shared calculation the
         // lowerer uses (flyingrobots/echo#1262). Preparation requires the
@@ -304,7 +322,44 @@ impl CompiledProgram {
                 certificate,
             )
         });
-        Ok((checked, bound))
+        Ok((checked, bound, allocation))
+    }
+    /// The program's static allocation bound in bytes
+    /// (`echo_edict_pure::core_cost::allocation_bound`), under the package's
+    /// graph-read declaration with its selector made module-local again.
+    fn allocation_bound(
+        &self,
+        target: &Value,
+        relation: &super::lowering_relation::Relation<'_>,
+        graph_reads: Option<&crate::edict_read::GraphReads>,
+    ) -> Result<u64, ()> {
+        let graph = match graph_reads {
+            None => None,
+            Some(graph) => {
+                let selector = match graph.selector.as_deref() {
+                    None => None,
+                    Some(qualified) => Some(
+                        qualified
+                            .strip_prefix(self.module_coordinate().map_err(|_| ())?)
+                            .and_then(|rest| rest.strip_prefix('.'))
+                            .ok_or(())?,
+                    ),
+                };
+                Some(crate::edict_pure::core_cost::GraphReads {
+                    max_edge_scans: graph.max_edge_scans,
+                    selector,
+                })
+            }
+        };
+        crate::edict_pure::core_cost::allocation_bound(
+            &self.module,
+            &self.exports,
+            &self.intent,
+            target,
+            &relation.signatures,
+            graph,
+            relation.identity,
+        )
     }
     /// The binding checks that come before the typing certificate: the
     /// identities, the selected intent and its Target form, and the lowering
@@ -316,7 +371,7 @@ impl CompiledProgram {
         expected_target: [u8; 32],
         expected_exports: [u8; 32],
         output_type: &str,
-    ) -> Result<(&Value, std::collections::BTreeMap<&str, &Value>), Error> {
+    ) -> Result<(&Value, super::lowering_relation::Relation<'_>), Error> {
         if self.identity != expected_core
             || self.target_identity != expected_target
             || self.exports_identity != expected_exports
@@ -388,7 +443,7 @@ impl CompiledProgram {
         if field(target, "result")? != field(body, "result")? {
             return Err(Error::InvalidArtifact);
         }
-        let signatures = super::lowering_relation::validate(
+        let relation = super::lowering_relation::validate(
             &self.module,
             intent,
             &self.target,
@@ -396,6 +451,6 @@ impl CompiledProgram {
             &self.exports,
             &self.lowering,
         )?;
-        Ok((target, signatures))
+        Ok((target, relation))
     }
 }

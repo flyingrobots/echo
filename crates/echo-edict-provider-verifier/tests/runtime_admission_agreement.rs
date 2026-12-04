@@ -403,3 +403,75 @@ fn the_lowerer_and_verifier_share_one_contract_judgment() {
         include_str!("../src/effect_contract.rs"),
     );
 }
+
+/// `bytes` with its program's `max_allocated_bytes` re-encoded.
+fn with_program_allocation(bytes: &[u8], allocation: u64) -> Vec<u8> {
+    use echo_edict_canonical::encode_canonical_cbor_v1 as encode;
+    let V::Map(mut package) = decode(bytes).expect("canonical package") else {
+        panic!("package map")
+    };
+    for (key, value) in &mut package {
+        if key != &V::Text("program".into()) {
+            continue;
+        }
+        let V::Bytes(program) = value else {
+            panic!("program bytes")
+        };
+        let V::Map(mut fields) = decode(program).expect("program") else {
+            panic!("program map")
+        };
+        for (field, slot) in &mut fields {
+            if field == &V::Text("max_allocated_bytes".into()) {
+                *slot = V::Integer(i128::from(allocation));
+            }
+        }
+        *value = V::Bytes(encode(&V::Map(fields)).expect("program"));
+    }
+    encode(&V::Map(package)).expect("package")
+}
+
+/// flyingrobots/echo#1325: on every package both judges accept, the runtime
+/// computes the verifier's static allocation bound. Oracle: the verifier's
+/// own `AllocationBelowBound` for the package re-encoded with zero
+/// allocation. The runtime refuses one byte below that bound with the same
+/// two values, and admits the package at exactly that bound.
+#[test]
+fn the_runtime_and_verifier_compute_the_same_allocation_bound_on_the_corpus() {
+    let mut checked = 0;
+    for (name, hex) in RETAINED {
+        let bytes = hex::decode(hex.trim()).expect("hex");
+        if verify_effect_package(&bytes).is_err() || admit(&bytes).is_err() {
+            continue;
+        }
+        let Err(EffectPackageRefusal::AllocationBelowBound { bound, .. }) =
+            verify_effect_package(&with_program_allocation(&bytes, 0))
+        else {
+            // A program with a zero bound admits zero allocation.
+            assert_eq!(
+                admit(&with_program_allocation(&bytes, 0)).map_err(|e| e.reason_code()),
+                Ok(()),
+                "{name}: the verifier admits zero allocation"
+            );
+            continue;
+        };
+        let below = admit(&with_program_allocation(&bytes, bound - 1))
+            .expect_err("one byte below the bound is refused");
+        assert_eq!(
+            below
+                .artifact()
+                .and_then(warp_core::EchoOperationArtifactErrorV1::reason),
+            Some(EffectProgramRefusal::AllocationBelowBound {
+                configured: bound - 1,
+                bound,
+            }),
+            "{name}"
+        );
+        assert_eq!(
+            admit(&with_program_allocation(&bytes, bound)).map_err(|e| e.reason_code()),
+            Ok(()),
+            "{name}: admitted at its bound"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 20, "{checked} packages compared");
+}

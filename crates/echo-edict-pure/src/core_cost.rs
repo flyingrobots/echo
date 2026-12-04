@@ -1671,8 +1671,10 @@ mod identity_charge_tests;
 /// inputs [`crate::instruction_relation::check`] takes: the node's place in
 /// the pre-order walk of the body ([`crate::control_order::instructions`]),
 /// its step's `targetIntrinsic`, its signature's `inputType` and its
-/// binding's type, which the lowering relation holds equal to the effect's
-/// declared `outputType`.
+/// binding's type. It does not check that the binding's type is the effect's
+/// declared `outputType`: `instruction_relation::check` does not either, so
+/// the caller's lowering relation must (`warp-core`'s
+/// `lowering_relation::validate`, or the verifier's relation).
 ///
 /// # Errors
 /// `()` when an effect node has no step, signature or binding type.
@@ -1709,8 +1711,10 @@ pub fn effect_sites(
 /// figure the verifier refuses a package's `maxAllocatedBytes` below
 /// (flyingrobots/echo#1319). `target`, `exports` and `signatures` are the
 /// arguments of [`crate::instruction_relation::check`], which the caller runs
-/// first; `graph` is the package's graph-read declaration; `identity` is
-/// whether the catalog admits identity contracts. The verifier judges with
+/// first, after its lowering relation (see [`effect_sites`]). Two inputs are
+/// not the check's: `graph`, the package's graph-read declaration, and
+/// `identity`, whether the target profile's catalog admits identity
+/// contracts, which must mean what the verifier's identity binding means. The verifier judges with
 /// the same walk ([`judge_effect_intent`]); installation calls this
 /// (flyingrobots/echo#1325).
 ///

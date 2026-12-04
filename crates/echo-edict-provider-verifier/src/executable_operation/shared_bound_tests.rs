@@ -108,18 +108,29 @@ fn the_shared_bound_equals_the_verifiers_on_the_retained_corpus() {
         .filter(|path| path.extension().is_some_and(|ext| ext == "hex"))
         .collect::<Vec<_>>();
     entries.sort();
-    let mut accepted = 0_usize;
+    let mut compared = std::collections::BTreeSet::new();
     for path in &entries {
         let hex = std::fs::read_to_string(path).expect("fixture");
-        let Ok(package) = hex::decode(hex.trim()) else {
-            continue;
-        };
+        let package = hex::decode(hex.trim()).expect("every retained entry is hex");
         if let Some((judged, shared)) = bounds(&package) {
             assert_eq!(shared, judged, "{}", path.display());
-            accepted += 1;
+            let name = path.file_stem().expect("name").to_string_lossy();
+            compared.insert(name.into_owned());
         }
     }
-    assert!(accepted >= 20, "{accepted} accepted packages compared");
+    // Every package the corpus accepts is compared. The program judgment
+    // also accepts programs whose package is refused elsewhere (for example
+    // on its footprint law), and those are compared too.
+    let verdicts = std::fs::read_to_string(format!("{directory}/verdicts.txt")).expect("verdicts");
+    let missing = verdicts
+        .lines()
+        .filter_map(|line| line.strip_suffix(" accept"))
+        .filter(|name| !compared.contains(*name))
+        .collect::<Vec<_>>();
+    assert!(
+        missing.is_empty(),
+        "accepted entries not compared: {missing:?}"
+    );
 }
 
 #[test]

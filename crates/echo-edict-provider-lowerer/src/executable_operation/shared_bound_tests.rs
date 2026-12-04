@@ -100,22 +100,34 @@ fn the_lowerers_bound_equals_the_shared_bound_on_the_retained_corpus() {
         .filter(|path| path.extension().is_some_and(|ext| ext == "hex"))
         .collect::<Vec<_>>();
     entries.sort();
-    let mut accepted = 0_usize;
+    let mut compared = std::collections::BTreeSet::new();
     for path in &entries {
         let hex = std::fs::read_to_string(path).expect("fixture");
-        let Some((compiled, declared)) = hex::decode(hex.trim()).ok().and_then(|p| program_of(&p))
-        else {
-            continue;
-        };
+        let package = hex::decode(hex.trim()).expect("every retained entry is hex");
+        let (compiled, declared) =
+            program_of(&package).expect("every retained entry has a program");
+        // A malformed declaration is refused before the program is judged.
         let Ok(graph) = declared.as_ref().map(graph_reads).transpose() else {
             continue;
         };
         if let Some((lowered, shared)) = bounds(&compiled, graph) {
             assert_eq!(lowered, shared, "{}", path.display());
-            accepted += 1;
+            let name = path.file_stem().expect("name").to_string_lossy();
+            compared.insert(name.into_owned());
         }
     }
-    assert!(accepted >= 20, "{accepted} accepted programs compared");
+    // Every entry the verifier accepts is compared; the lowerer's program
+    // judgment may accept more, since it checks no certificate or envelope.
+    let verdicts = std::fs::read_to_string(format!("{directory}/verdicts.txt")).expect("verdicts");
+    let missing = verdicts
+        .lines()
+        .filter_map(|line| line.strip_suffix(" accept"))
+        .filter(|name| !compared.contains(*name))
+        .collect::<Vec<_>>();
+    assert!(
+        missing.is_empty(),
+        "accepted entries not compared: {missing:?}"
+    );
 }
 
 #[test]

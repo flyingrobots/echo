@@ -9,8 +9,8 @@
 
 - `echo_edict_pure::core_cost::allocation_bound` returns the static
   allocation bound in bytes of a certified effect intent from the inputs
-  `instruction_relation::check` takes, plus the graph-read declaration
-  (flyingrobots/echo#1331). The verifier's source-function and core-cost
+  `instruction_relation::check` takes, plus the graph-read declaration and
+  whether the catalog admits identity contracts (flyingrobots/echo#1331). The verifier's source-function and core-cost
   judgment moved into `echo-edict-pure` as `core_cost` unchanged, so the
   verifier and, next, runtime installation (flyingrobots/echo#1325) compute
   one figure; the lowerer keeps its own copy. A test holds the shared bound

@@ -15,6 +15,10 @@
   lowerer agree on the effect-bound ReplaceRange bound, 139,937,630 bytes.
   Runtime admission still does not compare the two (no static byte bound is
   computed at installation); that is tracked separately.
+  Verifier component promoted from det-gates run 47365480532, built at
+  `26298404` (G4 candidates byte-equal): verifier `2e14dd12…` (1,281,781
+  bytes); the lowerer is unchanged (`343a1282…`); package digest
+  `35bed8f5…`, manifest `de69ab29…`.
 
 - Effect failure arms that build obstruction payloads (flyingrobots/echo#1312).
   Echo adopts Amblicit's `arm-payloads-v1` contract pack (Amblicit

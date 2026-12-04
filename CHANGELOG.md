@@ -18,6 +18,10 @@
   139,937,630. The witness compiler moves to Ambyte `1f46a521`
   (flyingrobots/amblicit#455), which stopped charging a branch arm's `null`
   block result; `4805882c` needed 62,392,118 / 139,937,694.
+  The script refuses a work directory that is not empty, so a stale build or
+  provider copy can't stand in for the current run
+  (`scripts/tests/replace_range_bound_crosscheck_test.sh`, run by the host
+  contract before the cross-check).
 
 - An effect Tick proof for a payload-carrying failing `require`
   (flyingrobots/echo#1321). Ambyte `4805882c` builds `link` with

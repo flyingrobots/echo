@@ -22,6 +22,13 @@ readonly ROOT
 readonly FIXTURE="$ROOT/crates/warp-core/tests/fixtures/replace-range-bound-crosscheck/source"
 readonly COMPILER="$1" PROVIDER="$2" WORK="$3"
 
+# Each build reuses nothing: a stale build or provider copy left in the work
+# directory could otherwise stand in for this run's artifacts.
+if [[ -e "$WORK" && -n "$(ls -A -- "$WORK")" ]]; then
+  echo "replace-range-bound-crosscheck: work directory must be empty: $WORK" >&2
+  exit 2
+fi
+
 # Builds ReplaceRange in a fresh copy with the given Core budget and
 # configured allocation; prints the build's last diagnostic message, or `ok`.
 build() {

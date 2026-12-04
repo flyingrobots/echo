@@ -433,6 +433,7 @@ if [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITNESS:-}" == "1" ]]; th
   # Compiler bound = Echo bound for Jim's ReplaceRange (echo#1334): the
   # pinned compiler admits exactly Echo's 62,392,116 steps / 139,937,630
   # bytes and refuses one less, and Echo's lowerer names the same byte bound.
+  bash "$ROOT/scripts/tests/replace_range_bound_crosscheck_test.sh"
   "$ROOT/scripts/replace-range-bound-crosscheck.sh" \
     "$AMBLICIT_ROOT/bin/amblicit" \
     "$ROOT/schemas/edict-provider/package/v1" \

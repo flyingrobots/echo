@@ -709,4 +709,13 @@ fn a_fresh_consumer_host_recovers_the_committed_link_from_its_wal() {
         after.state_root(),
         "the idle Tick changes nothing"
     );
+    // The link edge has a fixed id, so a re-apply would leave the count and
+    // the root unchanged: the commit and the history must not move either.
+    assert_eq!(idle.commit_id(), after.commit_id(), "no new commit");
+    assert_eq!(
+        ProvenanceStore::len(fresh.provenance(), head.worldline_id).expect("history"),
+        1,
+        "exactly one retained Tick"
+    );
+    assert_eq!(effect_outcome(&fresh, &submission), outcome);
 }

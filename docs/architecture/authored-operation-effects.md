@@ -2920,11 +2920,16 @@ does not satisfy this milestone; its tests below are a narrow integration
 witness for the scheduler, receipt and WAL route.
 
 **Downstream consumer** (`tests/public-effect-host-consumer/`, `trusted_runtime`
-only). Status (echo#1315): the consumer commits the compiler-built `link`
-package (`edict-effect-link-keys`) in one real `tick_once` with an `Applied`
-receipt entry, and a fresh host recovers it from a filesystem WAL without
-applying it twice, all through the public host API with no new surface. The
-plan below predates the compiler-built profile. The export boundary is no longer a gap: since #1030 (`90a55286`),
+only).
+
+Status (echo#1315): the consumer commits the compiler-built `link` package
+(`edict-effect-link-keys`) in one real `tick_once` with an `Applied` receipt
+entry, and a fresh host recovers it from a filesystem WAL without applying it
+twice, all through the public host API with no new surface. The plan that
+follows is superseded; it predates the compiler-built profile and is kept as
+the record of the original design.
+
+The export boundary is no longer a gap: since #1030 (`90a55286`),
 `TrustedRuntimeHost`, `TrustedRuntimeWalConfig` and
 `TrustedRuntimeWalRecovery` are exported under `trusted_runtime` alone, and
 `scripts/check-trusted-runtime-gate.sh` probes them. The consumer's RED

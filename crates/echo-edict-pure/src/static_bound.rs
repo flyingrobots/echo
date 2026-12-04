@@ -26,7 +26,9 @@
 //!
 //! Echo's model keeps the Core nodes one to one: each lowered variant
 //! (`ByteAt`, `UnsignedAdd`, `Integer`, `Option`, `Identity`, the list
-//! operations) is exactly one Core `call`. Anything this module cannot size
+//! operations) is exactly one Core `call`, with the same operands; a
+//! `ByteCount` needle, a model field, is the one-byte literal operand it was
+//! in Core. Anything this module cannot size
 //! or price is refused ([`BoundError`]), never priced as zero, and checked
 //! arithmetic refuses overflow.
 use crate::evaluate::unsigned_width;
@@ -473,8 +475,12 @@ impl<'p> Pricer<'p> {
             Expr::ByteAt { value, index, .. } => {
                 self.call(&[value, index], Shape::Leaf(1), scope, depth)?
             }
-            Expr::ByteLength { value, .. } | Expr::ByteCount { value, .. } => {
-                self.call(&[value], Shape::Leaf(8), scope, depth)?
+            Expr::ByteLength { value, .. } => self.call(&[value], Shape::Leaf(8), scope, depth)?,
+            // Core's needle is a one-byte constant operand, which Echo's
+            // model keeps as a field: it is priced as the literal it was.
+            Expr::ByteCount { value, needle, .. } => {
+                let needle = Expr::Constant(Value::Integer((*needle).into()), Some(1));
+                self.call(&[value, &needle], Shape::Leaf(8), scope, depth)?
             }
             Expr::ByteSlice {
                 max,

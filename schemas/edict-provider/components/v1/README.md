@@ -23,8 +23,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Edict contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 1,181,031 bytes with SHA-256
-`c5210a76f48d8e1228f4e3df7081f1d6b81a50318cf95cf1b3285ae8c551f469`.
+The checked component is 1,202,949 bytes with SHA-256
+`f86e9e81d839673754910933e8c20ffcbc74cd58db12908e283d123f5600159d`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -35,9 +35,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 1,235,028 bytes
+`wit-component` version recorded above. Its checked component is 1,256,806 bytes
 with SHA-256
-`68269a5871f2371580e7d81b18ca575bb932ee2c14ba670a30ef16e817f1f81e`.
+`4690c72d135f927498ea8941f12e4dfdca819c90d98c9443600c81202ff35542`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -68,10 +68,10 @@ comparison its shorter operand. The lowerer also links `echo-edict-pure`
 G4 candidate jobs of
 [det-gates run 47179126563](https://github.com/flyingrobots/echo/actions/runs/47179126563);
 both candidates were byte-identical for each component: lowerer
-`c5210a76f48d8e1228f4e3df7081f1d6b81a50318cf95cf1b3285ae8c551f469`
-(1,181,031 bytes), verifier
-`68269a5871f2371580e7d81b18ca575bb932ee2c14ba670a30ef16e817f1f81e`
-(1,235,028 bytes).
+`f86e9e81d839673754910933e8c20ffcbc74cd58db12908e283d123f5600159d`
+(1,202,949 bytes), verifier
+`4690c72d135f927498ea8941f12e4dfdca819c90d98c9443600c81202ff35542`
+(1,256,806 bytes).
 
 Historical: the previous component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at

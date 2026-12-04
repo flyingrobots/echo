@@ -92,3 +92,10 @@ fn an_aborted_commit_does_not_leak_writes_into_the_next_patch() {
     );
     assert!(patch.ops().is_empty(), "unexpected ops: {:?}", patch.ops());
 }
+
+// Mutation probe for #1346; never merged.
+#[cfg(feature = "native_rule_bootstrap")]
+#[test]
+fn mutation_probe_1346_host() {
+    panic!("mutation probe: part host must fail");
+}

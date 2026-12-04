@@ -8,3 +8,10 @@ use warp_core::SchedulerFaultRecoveryAuthority;
 fn trusted_runtime_feature_exposes_scheduler_fault_recovery_authority() {
     let _authority = SchedulerFaultRecoveryAuthority::assume_runtime_owner();
 }
+
+// Mutation probe for #1346; never merged.
+#[cfg(feature = "trusted_runtime")]
+#[test]
+fn mutation_probe_1346_trusted() {
+    panic!("mutation probe: part trusted must fail");
+}

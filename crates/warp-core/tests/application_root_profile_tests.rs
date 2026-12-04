@@ -73,3 +73,10 @@ fn f5_validates_under_the_application_profile() {
         assert_eq!(application.application_root, Some((true, true)));
     }
 }
+
+// Mutation probe for #1346; never merged.
+#[cfg(feature = "application_root_profile")]
+#[test]
+fn mutation_probe_1346_application_root_profile() {
+    panic!("mutation probe: part application-root-profile must fail");
+}

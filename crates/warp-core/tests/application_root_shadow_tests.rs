@@ -56,3 +56,10 @@ fn f5_application_root_is_incremental_exact_and_replayable() {
         assert_eq!(obs.replay_root, Some(obs.live_root), "tier {}", tier.name);
     }
 }
+
+// Mutation probe for #1346; never merged.
+#[cfg(feature = "application_root_shadow")]
+#[test]
+fn mutation_probe_1346_application_root_shadow() {
+    panic!("mutation probe: part application-root-shadow must fail");
+}

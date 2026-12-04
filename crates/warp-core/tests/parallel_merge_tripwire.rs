@@ -495,3 +495,10 @@ fn merged_ops_are_canonically_ordered() {
         );
     }
 }
+
+// Mutation probe for #1346; never merged.
+#[cfg(feature = "delta_validate")]
+#[test]
+fn mutation_probe_1346_delta_footprint() {
+    panic!("mutation probe: part delta-footprint must fail");
+}

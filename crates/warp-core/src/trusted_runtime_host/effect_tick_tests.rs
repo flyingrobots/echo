@@ -27,7 +27,7 @@ use super::*;
 use crate::echo_operation::{
     echo_operation_action_envelope_v1, inject_footprint_mismatch_for_test,
     inject_host_allocation_failure_for_test, recover_action_outcome_v1, retain_action_outcome_v1,
-    EchoOperationEffectHostPolicyV1, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationEffectHostPolicyV1,
 };
 use crate::edict_effects::TypedNodeRead;
 use crate::edict_pure::EvaluationLimits;
@@ -176,14 +176,24 @@ fn digest(domain: &str, value: &Value) -> Hash {
 /// C022 rules 3 and 6): the compiled intent carries `effectBound` and
 /// `effectKeys`, the program envelope carries `effect_profile` and
 /// `key_declaration`, and every identity that binds the changed Core module
-/// and Target IR is recomputed. Returns the bytes and the package identity.
-fn profiled_package() -> (Vec<u8>, Hash) {
-    profiled_package_from(PACKAGE, key_declaration())
+/// and Target IR is recomputed. `authority` is its authority profile, so one
+/// Action admission policy admits it beside another package. Returns the
+/// bytes and the package identity.
+fn profiled_package_under(authority: Hash) -> (Vec<u8>, Hash) {
+    profiled_package_with(PACKAGE, key_declaration(), Some(authority))
 }
 
-/// As [`profiled_package`], for any retained effect package hex and key
-/// declaration.
+/// As [`profiled_package_under`], for any retained effect package hex and
+/// key declaration, keeping the package's own authority profile.
 fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, Hash) {
+    profiled_package_with(package_hex, declaration, None)
+}
+
+fn profiled_package_with(
+    package_hex: &str,
+    declaration: Vec<u8>,
+    authority: Option<Hash>,
+) -> (Vec<u8>, Hash) {
     let bytes = hex::decode(package_hex.trim()).expect("retained hex");
     let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
     let keys = crate::edict_effects::EffectKeyDeclaration::from_canonical_bytes(&declaration)
@@ -241,6 +251,9 @@ fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, H
             Value::Bytes(declaration.clone()),
         );
     });
+    if let Some(authority) = authority {
+        *field(&mut package, "authority_profile_identity") = id(authority);
+    }
     let closure = field(&mut package, "semantic_closure");
     *field(closure, "core_identity") = id(core_identity);
     *field(closure, "target_ir_identity") = id(target_identity);
@@ -277,7 +290,27 @@ fn host() -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
 /// As [`host`], with an in-memory runtime WAL opened before installation
 /// when `wal` is set.
 fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
-    let state = state();
+    host_on(wal.then(TrustedRuntimeWalConfig::in_memory))
+}
+
+/// A host on the link fixture's state and head, before any package is
+/// installed, with `wal` enabled when given.
+fn bare_host(wal: Option<TrustedRuntimeWalConfig>) -> (TrustedRuntimeHost, WriterHeadKey) {
+    try_bare_host(wal).expect("the WAL opens")
+}
+
+/// As [`bare_host`], returning the WAL's refusal to open instead.
+fn try_bare_host(
+    wal: Option<TrustedRuntimeWalConfig>,
+) -> Result<(TrustedRuntimeHost, WriterHeadKey), TrustedRuntimeHostError> {
+    try_bare_host_on(wal, state())
+}
+
+/// As [`try_bare_host`], on `state`.
+fn try_bare_host_on(
+    wal: Option<TrustedRuntimeWalConfig>,
+    state: WorldlineState,
+) -> Result<(TrustedRuntimeHost, WriterHeadKey), TrustedRuntimeHostError> {
     let store = state.store(&ROOT_WARP).expect("root store").clone();
     let head = WriterHeadKey {
         worldline_id: WorldlineId::from_bytes([0x6a; 32]),
@@ -298,11 +331,31 @@ fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOper
         .expect("head");
     let engine = EngineBuilder::new(store, ROOT).build();
     let mut host = TrustedRuntimeHost::new(runtime, engine).expect("host");
-    if wal {
-        host.enable_in_memory_runtime_wal().expect("the WAL opens");
+    if let Some(config) = wal {
+        host.enable_runtime_wal(config)?;
     }
-    let (bytes, identity) = profiled_package();
-    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    Ok((host, head))
+}
+
+/// As [`host_with`], on the given WAL configuration.
+fn host_on(
+    wal: Option<TrustedRuntimeWalConfig>,
+) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    let (mut host, head) = bare_host(wal);
+    let installed = install_link(&mut host, authority(), budget());
+    (host, head, installed)
+}
+
+/// Admits and installs the profiled link package under `authority`, with
+/// `maximum` as its admission policy's budget.
+fn install_link(
+    host: &mut TrustedRuntimeHost,
+    authority: Hash,
+    maximum: EchoOperationBudgetV1,
+) -> InstalledEchoOperation {
+    let (bytes, identity) = profiled_package_under(authority);
+    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority, maximum)
         .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
             MAX_RANGE_EDGES,
             NODE_TYPE,
@@ -311,11 +364,8 @@ fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOper
     let admitted = host
         .admit_echo_operation_package(&policy, bytes)
         .expect("the profiled package is admitted");
-    let installed = host
-        .install_admitted_echo_operation_package(admitted)
-        .expect("installation");
-    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
-    (host, head, installed)
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("installation")
 }
 
 fn invocation_policy() -> EchoOperationInvocationAdmissionPolicy {
@@ -418,7 +468,12 @@ fn invocation_of(
                     "worldline_tick",
                     Value::Integer(i128::from(basis.worldline_tick().as_u64())),
                 ),
-                ("commit_global_tick", Value::Null),
+                (
+                    "commit_global_tick",
+                    basis
+                        .commit_global_tick()
+                        .map_or(Value::Null, |tick| Value::Integer(tick.as_u64().into())),
+                ),
                 ("state_root", id(basis.state_root())),
                 ("commit_id", id(basis.commit_id())),
                 (
@@ -493,6 +548,46 @@ fn oracle(
             .as_hash(),
         derived.patch().digest(),
     )
+}
+
+/// The completed evaluation's output, as the oracle's frame produces it on
+/// the host's current parent.
+fn oracle_output(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+) -> Vec<u8> {
+    let program = installed
+        .program()
+        .as_effect_program()
+        .expect("an effect program")
+        .clone();
+    let parent = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let mut frame = host
+        .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], MAX_RANGE_EDGES, budget(), limits())
+        .expect("frame")
+        .with_footprint_law(program.footprint_law().clone())
+        .expect("law");
+    frame
+        .evaluate_effect(
+            &program,
+            &input(),
+            &[TypedNodeRead {
+                node: NodeKey {
+                    warp_id: ROOT_WARP,
+                    local_id: SOURCE,
+                },
+                absent_node_type: NODE_TYPE,
+            }],
+        )
+        .expect("the link evaluates");
+    frame
+        .into_effect_evaluation(1 << 20)
+        .expect("completed")
+        .output()
+        .to_vec()
 }
 
 fn root_store(host: &TrustedRuntimeHost, head: WriterHeadKey) -> GraphStore {
@@ -661,49 +756,6 @@ fn an_effect_whose_package_left_after_admission_is_package_changed() {
     let result = effect_outcome(&host, &submission);
     assert_eq!(result.arm(), &EchoOperationEffectArmV1::PackageChanged);
     assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
-}
-
-/// Until recovery can replay an effect (flyingrobots/echo#1227), a host
-/// with a runtime WAL refuses an admitted effect Action as
-/// `ExecutionUnavailable`: it never reaches a Tick, so nothing is
-/// evaluated, recorded or committed.
-#[test]
-fn a_host_with_a_wal_refuses_an_effect_action() {
-    let (mut host, head, installed) = host_with(true);
-    let bytes = invocation(&host, head, &installed);
-    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
-    // Were it evaluated, the fault would make it a violator with an
-    // outcome; refusal at admission leaves none.
-    inject_footprint_mismatch_for_test(invocation_id);
-    let before = host
-        .echo_operation_evaluation_basis_v1(head, application_basis())
-        .expect("basis");
-    let envelope =
-        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
-    let submission = host
-        .app()
-        .submit_intent_with_runtime_wal_ack(envelope)
-        .expect("durably submitted")
-        .submission_id;
-    host.tick_once().expect("the Tick runs");
-    assert_eq!(
-        host.echo_operation_action_admission_obstruction_v1(&submission),
-        Some(EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable)
-    );
-    assert!(host.echo_operation_action_outcome_v1(&submission).is_none());
-    assert_eq!(
-        host.runtime_wal()
-            .expect("the WAL")
-            .recover_read_only()
-            .expect("recovers")
-            .action_attempt_count_for_test(),
-        0,
-        "no attempt is recorded"
-    );
-    let after = host
-        .echo_operation_evaluation_basis_v1(head, application_basis())
-        .expect("basis");
-    assert_eq!(after, before, "nothing commits");
 }
 
 /// #1258 review, P1: two effects of one input on one parent hold the same
@@ -1273,3 +1325,6 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
         "the peer's link is published"
     );
 }
+
+mod wal_recovery;
+mod wal_recovery_mixed;

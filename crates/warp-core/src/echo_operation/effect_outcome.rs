@@ -12,7 +12,9 @@
 
 use crate::ident::Hash;
 
-use super::EchoOperationActionCoordinateV1;
+use super::{
+    EchoOperationActionCoordinateV1, EchoOperationBudgetV1, EchoOperationInvocationAdmissionIdV1,
+};
 
 /// An effect's charge in tariff units (the cost standard of 2026-11-29:
 /// `C_Echo = C_specified`): the frame's `ambyte-tariff/3` charge
@@ -279,6 +281,11 @@ pub enum EchoOperationEffectArmV1 {
         patch_digest: Hash,
         /// The digest of its derived footprint.
         footprint_digest: Hash,
+        /// The digest of the completed evaluation's observation (its output
+        /// bytes), retained internally so recovery can compare the
+        /// re-derived observation (flyingrobots/echo#1227). It is not
+        /// returned to the submitter.
+        observation_digest: Hash,
     },
     /// The derived footprint left the selected keys (ruling C019 rule 4).
     RefusedOutsideKeys {
@@ -326,10 +333,24 @@ impl EchoOperationEffectArmV1 {
     }
 }
 
+/// The admission an effect Action was decided under, retained with its
+/// outcome as a fixed obstruction retains it (C016 Table 69): the policy
+/// identity, the host's maximum delegated budget and the admission
+/// identity. Recovery re-admits the retained invocation against exactly
+/// this evidence, so a record cannot name a grant or a budget the host
+/// never admitted (#1279 Baker Street F-6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EchoOperationEffectAdmissionV1 {
+    pub(crate) policy_id: Hash,
+    pub(crate) maximum_budget: EchoOperationBudgetV1,
+    pub(crate) admission_id: EchoOperationInvocationAdmissionIdV1,
+}
+
 /// The terminal result of one effect Action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationEffectResultV1 {
     pub(crate) invocation_id: Hash,
+    pub(crate) admission: EchoOperationEffectAdmissionV1,
     pub(crate) arm: EchoOperationEffectArmV1,
     pub(crate) charge: EchoOperationEffectChargeV1,
     pub(crate) coordinate: Option<EchoOperationActionCoordinateV1>,
@@ -340,6 +361,12 @@ impl EchoOperationEffectResultV1 {
     #[must_use]
     pub const fn invocation_id(&self) -> Hash {
         self.invocation_id
+    }
+
+    /// The admission identity the effect was decided under.
+    #[must_use]
+    pub const fn invocation_admission_id(&self) -> EchoOperationInvocationAdmissionIdV1 {
+        self.admission.admission_id
     }
 
     /// What the Tick decided.

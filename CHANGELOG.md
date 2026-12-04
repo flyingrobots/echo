@@ -34,6 +34,45 @@
 
 ### Added
 
+- A host with a runtime WAL now admits and records authored-effect Actions
+  (flyingrobots/echo#1227). The WAL refusal of #1267 is lifted. A fresh host
+  reopening the WAL re-derives each recorded effect outcome at its parent, and
+  refuses a record whose arm, digests, observation or charge differ. It
+  recovers the committed state without applying it twice. A committed effect's
+  `EOACT004` tag 11 arm now also carries the digest of the evaluation's
+  observation (#1266 review, deferred item). Tag 11 and the pending tag 130
+  also carry the effect's admission evidence (policy id, maximum budget,
+  admission id), and recovery re-admits the effect against it, as for a fixed
+  obstruction (#1279 Baker Street F-6). A committed or terminal effect's
+  admission is also bound to its ticket, which is anchored to the ticketed
+  ingress, so its recorded grant, policy or budget cannot be rewritten. A
+  pending tag 130 member has no ticket, as a fixed tag 129 member has none:
+  its evidence is checked only for self-consistency, and it never decides a
+  result.
+  This changes the record format; no WAL holding effect records existed
+  before. Tests cover a torn tail inside the deciding Tick and on-disk byte
+  forgeries of an effect record.
+  Recovery also reopens the mixed units the writer produces (#1279 review): a
+  fixed Action blocked by an effect, an effect unit aborted by a fixed
+  violator, a key-deferred effect (tag 0, cause 4) in an abort, and an effect
+  refused in a unit that made no commit and did not abort, whose arm and
+  charge are re-derived. It refuses a stale effect whose recorded charge is
+  not zero units at the invocation's tariff, and a violated effect rewritten
+  as a pending tag 130 peer.
+  Recovery needs the package each recorded effect names, as installed by the
+  log. It copies the parent state once per recovered effect (follow-up
+  flyingrobots/echo#1280).
+  Recovery now replays each attempt record's unit as a whole, in the writer's
+  order and with the writer's functions (flyingrobots/echo#1289): re-admission,
+  the basis comparison, `plan_v1` over the whole unit, evaluation of exactly the
+  selected effects, then `settle_action_batch_v1`. It refuses any record whose
+  canonical encoding differs from the replay's, which replaces the per-member
+  selection checks. It refuses a fixed obstruction rewritten as a key deferral,
+  a deferred effect rewritten as evaluated or as a pending peer, and an attempt
+  whose package was installed at or after it. A stale effect refusal whose
+  claimed basis names no real state now reopens; it used to make the WAL
+  unreopenable.
+
 - A failed effect program keeps Table 11's whole observation (flyingrobots/echo#1290). Its `EvaluationRefused` outcome carries `EchoOperationEffectFailedObservationV1`, which holds the read-footprint digest, the digest of the intents it staged before failing, and their count. `EOACT004` sub-tag 3 records the observation after a presence byte, only at the evaluation stage. `EffectEvaluationFrame::failed_staging` exposes the staged intents. They are never published.
 
 - A compiler-built effect program, `stageThenRead`, that stages an edge write

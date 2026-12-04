@@ -969,19 +969,17 @@ impl tariff_continuation::AtomPeek for ContinuationReads<'_, '_, '_> {
     }
 }
 
-/// A terminal reason's payload. It is evaluated and metered, but it is no
-/// `ambyte-tariff/3` event: the oracle charges a failed guard or call and
-/// no event for the reason it ends with (R3-F7 of #1268).
+/// A terminal reason's payload, evaluated and charged under
+/// `ambyte-tariff/3` like any expression: the Ambyte oracle at `a448baf2`
+/// (#1307) prices the payload's events on the failing path, so the runtime
+/// reports that charge exactly (#1311; supersedes R3-F7 of #1268).
 fn reason_payload(
     payload: &Expr,
     locals: &BTreeMap<&str, Value>,
     helpers: &BTreeMap<String, Helper>,
     meter: &mut Meter,
 ) -> Result<Value, Error> {
-    let tariff = *meter;
-    let value = expression(payload, locals, helpers, meter, 0)?;
-    meter.adopt_tariff(&tariff);
-    Ok(value)
+    expression(payload, locals, helpers, meter, 0)
 }
 
 fn address_value(value: &Value) -> Result<(NodeKey, TypeId), Error> {

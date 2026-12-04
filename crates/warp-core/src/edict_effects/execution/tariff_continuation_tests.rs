@@ -454,8 +454,7 @@ fn a_terminal_reasons_payload_is_charged_on_the_shared_read_path() {
     let payload_expr = u64c(3);
     let mut meter = meter();
     let mut locals = BTreeMap::new();
-    let payload =
-        super::shared::reason_payload(&helpers, &mut meter, &mut locals, &payload_expr);
+    let payload = super::shared::reason_payload(&helpers, &mut meter, &mut locals, &payload_expr);
     assert!(payload.is_ok());
     assert_eq!(meter.tariff_charge(), Some(13));
 }

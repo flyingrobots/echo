@@ -596,15 +596,13 @@ fn graph_read<'p>(
     Ok(())
 }
 
-/// A terminal reason's payload on the shared-read path.
+/// A terminal reason's payload on the shared-read path, charged under
+/// `ambyte-tariff/3` as on the copying path (#1311).
 pub(super) fn reason_payload<'p>(
     helpers: &'p BTreeMap<String, Helper>,
     meter: &mut Meter,
     locals: &mut Locals<'p>,
     payload: &'p Expr,
 ) -> Result<Shared<'p>, Error> {
-    let tariff = *meter;
-    let value = Evaluator { helpers, meter: &mut *meter }.expression(payload, locals, 0)?;
-    meter.adopt_tariff(&tariff);
-    Ok(value)
+    Evaluator { helpers, meter }.expression(payload, locals, 0)
 }

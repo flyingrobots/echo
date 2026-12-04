@@ -18,7 +18,7 @@
 //! `link`. Input constraints are refused, as the compiler refuses them.
 use crate::certificate::Recorder;
 use crate::control_order;
-use crate::effect_bound::{effect_bound, EffectBlock, EffectIntent, EffectNode};
+use crate::effect_bound::{effect_bound, EffectArm, EffectBlock, EffectIntent, EffectNode};
 use crate::instruction_relation;
 use crate::model::{Binding, Expr, MAX_DEPTH, MAX_PROGRAM_NODES};
 use crate::static_bound::BoundError;
@@ -182,9 +182,29 @@ fn block(
                     .iter()
                     .find_map(|namespace| intrinsic.strip_prefix(namespace))
                     .unwrap_or_default();
+                let mut arms = Vec::new();
+                for (_, arm) in
+                    map(field(node, "obstructionMap").map_err(invalid)?).map_err(invalid)?
+                {
+                    let has_payload = map(arm)
+                        .map_err(invalid)?
+                        .iter()
+                        .any(|(key, _)| key == &Value::Text("payload".into()));
+                    if has_payload {
+                        let binder = field(arm, "binder").map_err(invalid)?;
+                        arms.push(EffectArm {
+                            binder: text_field(binder, "id").map_err(invalid)?.to_owned(),
+                            binder_type: parser
+                                .ty(text_field(binder, "type").map_err(invalid)?, 0)
+                                .map_err(invalid)?,
+                            payload: payload(arm, parser)?,
+                        });
+                    }
+                }
                 EffectNode::Effect {
                     binding: binding(node, "input", parser)?,
                     writes: WRITE_OPERATIONS.contains(&operation),
+                    arms,
                 }
             }
             "require" => EffectNode::Require {

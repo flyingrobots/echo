@@ -3,11 +3,18 @@
 
 # Current upstream provider contract pack
 
-This is the exact schema/manifest pair from Amblicit merge
-`11dcb097c5685a8fdbe6cca3829a0889be019ac7` on `design/ambyte-language`
-([PR #440](https://github.com/flyingrobots/amblicit/pull/440)), published
-upstream as `effect-bound-v1` (Amblicit #427, #428). It is `catalog-v3-only-v1`
-(`3733beda`, PR #412) with two additions, both optional:
+This is the exact schema/manifest pair from Amblicit
+[PR #453](https://github.com/flyingrobots/amblicit/pull/453) on
+`design/ambyte-language` (merge commit `4805882c69b88cd05141b4ba79b987d358b98b50`), published upstream as
+`arm-payloads-v1` (Amblicit #452). It is `effect-bound-v1` (`11dcb097`,
+PR #440, now a rejection fixture) with one addition: the Core and Target IR
+`obstruction-arm` admits an optional `payload: { + tstr => core-expr }`, the
+obstruction payload an effect's failure arm builds (Amblicit #448). The
+provider lowerer, verifier and `warp-core` lower, price and run it
+(flyingrobots/echo#1312).
+
+`effect-bound-v1` was `catalog-v3-only-v1` (`3733beda`, PR #412) with two
+additions, both optional:
 
 - `? keyTemplates: [* effect-key-template]` on a lawpack adapter effect: the
   C019 key templates over the effect's input paths;
@@ -19,18 +26,18 @@ upstream as `effect-bound-v1` (Amblicit #427, #428). It is `catalog-v3-only-v1`
   into the package as `effect_profile` and `key_declaration`
   (flyingrobots/echo#1277).
 
-`catalog-v3-only-v1` is now a rejection fixture.
+`catalog-v3-only-v1` and `effect-bound-v1` are now rejection fixtures.
 The API and coordinate remain `edict.provider-contract-pack/v1` and
 `edict.provider-contract-pack.cddl@1`; exact bytes identify this publication.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `edict-provider-contracts.cddl` | `9609bac29578f648265ddb0e6e64ba95bc519ed41838193cfd341659668cdfb6` |
-| `manifest.json` | `88af3d9df624f7ff9da9cc50bc1ad2a9f00d4476b1b779ce0df36c8f8baac0a6` |
+| `edict-provider-contracts.cddl` | `642f6cde2e2b23324880e90078a96f2b4fca9989c3e2948e25e08e62f4930624` |
+| `manifest.json` | `0e7fa6b143e211b127954d1c98cafe2e78f911d75bca357511a0bb9793fc0fbd` |
 
 Both files are Apache-2.0 upstream inputs. Replace them together; do not edit
 one independently. The sole production admission API pins this pair, its
-116,932-byte manifest ceiling, twelve contracts, eight domains and five resources.
+117,634-byte manifest ceiling, twelve contracts, eight domains and five resources.
 Earlier pairs are rejected. Historical bytes survive only in Git and test-only
 rejection fixtures, without a production selector or historical decoder.
 

@@ -165,6 +165,12 @@ const WITNESSES: &[(&str, &str)] = &[
         ),
     ),
     (
+        "link-arm-payload-v2-admission",
+        include_str!(
+            "../../warp-core/tests/fixtures/edict-effect-v2-admission/link-arm-payload-executable-operation-package.hex"
+        ),
+    ),
+    (
         "mutations-v2-admission",
         include_str!(
             "../../warp-core/tests/fixtures/edict-effect-v2-admission/write-executable-operation-package.hex"
@@ -720,7 +726,7 @@ fn context(name: &str) -> Context {
             schema: "consumer.effects.exports/v1",
             package: b"package consumer.effects.program@1;\n",
         },
-        "outgoing-edge-read-v2-admission" => Context {
+        "outgoing-edge-read-v2-admission" | "link-arm-payload-v2-admission" => Context {
             configuration: include_str!(
                 "../../warp-core/tests/fixtures/edict-effect-graph-read/link-configuration.hex"
             ),
@@ -880,9 +886,15 @@ fn the_closure_witness_minimum_is_the_compiler_minimum_plus_its_residual() {
 /// `let`, `require` and `ensureNode`. Since amblicit#350 each iteration
 /// is charged its item step, the binder's validations and the body, with no
 /// binder copy or loop-body result, which the shared runtime never charges.
-const COMPILER_V2_MINIMUMS: [(&str, (u64, u64)); 16] = [
+///
+/// The seventeenth is `link` whose read arms build payloads (echo#1312):
+/// Amblicit `a4e17b69` (flyingrobots/amblicit#453) reports (257, 8,836),
+/// (13, 596) over the bare-armed link, for building and encoding the
+/// costlier arm payload.
+const COMPILER_V2_MINIMUMS: [(&str, (u64, u64)); 17] = [
     ("node-atom-read-v2-admission", (100, 1_631)),
     ("outgoing-edge-read-v2-admission", (244, 8_240)),
+    ("link-arm-payload-v2-admission", (257, 8_836)),
     ("mutations-v2-admission", (176, 6_796)),
     ("typed-failure-v2-admission", TYPED_FAILURE_SHARED_MINIMUM),
     (

@@ -52,18 +52,31 @@ fn auxiliary(name: &str) -> SemanticInputKind {
 }
 
 macro_rules! replace_range_request {
-    ($dir:literal) => {{
+    ($dir:literal) => {
+        lowering_request!(
+            $dir,
+            "jedit.text.replace_range@2",
+            "jedit.text.echo-adapter/v2",
+            "jedit.text.exports/v2",
+            "jedit.text@2",
+            "jedit.text.replace_range@2.replaceRange",
+            ("edict-source-closure", "edict.source-closure/v1")
+        )
+    };
+}
+
+/// A dumped lowering request (`index.tsv` names each coordinate): the
+/// program, adapter, exports, lawpack and result-projection coordinates, and
+/// the source input's kind and domain (a module closure, or one source file).
+macro_rules! lowering_request {
+    ($dir:literal, $program:literal, $adapter:literal, $exports:literal, $lawpack:literal, $projection:literal, ($source_kind:literal, $source_domain:literal)) => {{
         LoweringRequestV1 {
             protocol_version: ProtocolVersionV1 {
                 major: 1,
                 minor: 0,
                 patch: 0,
             },
-            core: bound(
-                "jedit.text.replace_range@2",
-                "edict.core.module/v1",
-                fixture!($dir, "core"),
-            ),
+            core: bound($program, "edict.core.module/v1", fixture!($dir, "core")),
             target_profile: bound(
                 "echo.dpo@2",
                 "edict.target-profile/v1",
@@ -74,7 +87,7 @@ macro_rules! replace_range_request {
                     "01-lawpack-adapter",
                     auxiliary("lawpack-adapter"),
                     bound(
-                        "jedit.text.echo-adapter/v2",
+                        $adapter,
                         "edict.lawpack-adapter/v1",
                         fixture!($dir, "01-lawpack-adapter"),
                     ),
@@ -83,7 +96,7 @@ macro_rules! replace_range_request {
                     "02-lawpack-exports",
                     auxiliary("lawpack-exports"),
                     bound(
-                        "jedit.text.exports/v2",
+                        $exports,
                         "edict.lawpack-exports/v1",
                         fixture!($dir, "02-lawpack-exports"),
                     ),
@@ -91,20 +104,12 @@ macro_rules! replace_range_request {
                 input(
                     "03-lawpack",
                     SemanticInputKind::Lawpack,
-                    bound(
-                        "jedit.text@2",
-                        "edict.lawpack/v1",
-                        fixture!($dir, "03-lawpack"),
-                    ),
+                    bound($lawpack, "edict.lawpack/v1", fixture!($dir, "03-lawpack")),
                 ),
                 input(
                     "04-source",
-                    auxiliary("edict-source-closure"),
-                    bound(
-                        "jedit.text.replace_range@2",
-                        "edict.source-closure/v1",
-                        fixture!($dir, "04-source"),
-                    ),
+                    auxiliary($source_kind),
+                    bound($program, $source_domain, fixture!($dir, "04-source")),
                 ),
                 input(
                     "05-target-configuration",
@@ -128,7 +133,7 @@ macro_rules! replace_range_request {
                     "07-result-projection",
                     auxiliary("result-projection"),
                     bound(
-                        "jedit.text.replace_range@2.replaceRange",
+                        $projection,
                         "edict.result-projection.artifact/v1",
                         fixture!($dir, "07-result-projection"),
                     ),
@@ -156,6 +161,7 @@ pub const ALLOCATION_CEILING: u64 = 256 * 1024 * 1024;
 /// with its configuration's `maxAllocatedBytes` raised from the 16 MiB it was
 /// sent with to the allocation ceiling: the program's static allocation
 /// bound is 266,671,600 bytes, and echo#1313 refuses a configuration below it.
+#[allow(dead_code)]
 pub fn revised_replace_range() -> LoweringRequestV1 {
     with_configured_allocation(
         replace_range_request!("replace-range-revised"),
@@ -170,6 +176,22 @@ pub fn revised_replace_range() -> LoweringRequestV1 {
 #[allow(dead_code)]
 pub fn effect_bound_replace_range_as_sent() -> LoweringRequestV1 {
     replace_range_request!("replace-range-effect-bound")
+}
+
+/// The request the public compiler sent at Amblicit `a4e17b69`
+/// (flyingrobots/amblicit#453) for `link` whose read arms build obstruction
+/// payloads (flyingrobots/echo#1312).
+#[allow(dead_code)]
+pub fn link_arm_payload() -> LoweringRequestV1 {
+    lowering_request!(
+        "link-arm-payload",
+        "consumer.links.program@1",
+        "consumer.links.echo-adapter/v1",
+        "consumer.links.exports/v1",
+        "consumer.links@1",
+        "consumer.links.program@1.link",
+        ("edict-source", "edict.source/v1")
+    )
 }
 
 /// [`effect_bound_replace_range_as_sent`] with its configuration at the

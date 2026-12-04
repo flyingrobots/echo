@@ -4,7 +4,8 @@
 # Effect programs for exact admission under the shared-read schedule
 
 **Current bytes (echo#1016, `/v3` profile).** Every `*-executable-operation-package.hex`
-here is now the package Amblicit `2b09e4ab1ecf0041b4ff251693dc295ac2b649c2`
+here except `link-arm-payload-executable-operation-package.hex` (described
+below, under `link-arm-payload-source`) is now the package Amblicit `2b09e4ab1ecf0041b4ff251693dc295ac2b649c2`
 wrote through the checked provider package, whose `echo.dpo@2` profile pins
 the `/v3` catalog, compiled under `edict.core-cost/v2` at exactly the
 compiler's own shared-read minimum, with Echo's packaged lowerer and verifier
@@ -41,7 +42,10 @@ and one byte below. CI does not run it, because it needs the pinned compiler
 built, and no raw compiler output is retained. The compiler-side sentences
 below record those runs; they are not re-checked by CI.
 
-Each file is the checked `executable-operation-package.cbor` that the public
+The sixteen packages and the provenance in this section are the original
+corpus only; the arm-payload package is lowered by Echo's lowerer from a
+later compiler's request and is not one of the sixteen. Each file of the
+original corpus is the checked `executable-operation-package.cbor` that the public
 compiler, Amblicit `65dc53624856f58d21404d65d5256779ce403d49`, wrote for the
 unchanged authored source of an existing effect fixture, through the checked
 provider package in `schemas/edict-provider/package/v1`, written as hexadecimal
@@ -51,6 +55,7 @@ by `xtask --example effect_v2_admission` (echo#1016):
 | --- | --- |
 | `read-executable-operation-package.hex` | `edict-effect-step/source` (node-atom read) |
 | `link-executable-operation-package.hex` | `edict-effect-graph-read/source` (outgoing-edge read and `ensure-edge`) |
+| `link-arm-payload-executable-operation-package.hex` | `link-arm-payload-source` (arms that build payloads; lowered by Echo's lowerer from the compiler's request) |
 | `write-executable-operation-package.hex` | `edict-effect-mutations/source` (five mutation intrinsics) |
 | `typed-executable-operation-package.hex` | `edict-effect-typed-failure/source` (an `attempt` of a failing helper, then `ensure-node`) |
 
@@ -164,3 +169,19 @@ control of the public compiler witness in
 move: the provider one generation behind refuses it at request validation.
 It has no package file here; the package the same compiler builds from it
 is retained in `edict-effect-link-keys` (flyingrobots/echo#1260).
+
+**`link-arm-payload-source` (flyingrobots/echo#1312).** `link-keys-source`
+with two failure arms that build obstruction payloads:
+`sourceMissing(query) => fx.SourceMissing({ check: b"presence" })` and
+`edgeBound(query) => fx.EdgeBoundExceeded({ anchor: input.anchor, node:
+query.nodeId })`, the lawpack giving each its `payloadSchema` record. Amblicit
+`4805882c` (flyingrobots/amblicit#453; its tree equals `a4e17b69`, where the
+minimum was measured) reports a shared-read minimum of (257, 8,836); its
+Core and Target IR arms carry `payload`. It is the predecessor control for
+the `arm-payloads-v1` pin move: the provider one generation behind refuses
+it at request validation (`ArtifactSchemaMismatch` on the Core and Target
+IR). `link-arm-payload-executable-operation-package.hex` is the package
+Echo's lowerer builds from the compiler's request at that minimum
+(`crates/echo-edict-provider-lowerer/tests/arm_payloads.rs` retains it); the
+lowerer and verifier judge it at exactly the minimum, and warp-core runs it
+on both schedules (`public_graph_read_effect.rs`).

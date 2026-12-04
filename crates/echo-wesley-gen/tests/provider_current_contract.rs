@@ -67,6 +67,12 @@ fn current_admission_refuses_all_historical_and_crossed_pairs() {
             "ef57e32542bea8c07f4629e54174c1598fb1852378dc147ee2da505fdaf069fa",
         ),
         (
+            include_bytes!("fixtures/historical-contract-packs/effect-bound-v1/edict-provider-contracts.cddl").as_slice(),
+            include_bytes!("fixtures/historical-contract-packs/effect-bound-v1/manifest.json").as_slice(),
+            "9609bac29578f648265ddb0e6e64ba95bc519ed41838193cfd341659668cdfb6",
+            "88af3d9df624f7ff9da9cc50bc1ad2a9f00d4476b1b779ce0df36c8f8baac0a6",
+        ),
+        (
             include_bytes!("fixtures/historical-contract-packs/catalog-v3-only-v1/edict-provider-contracts.cddl").as_slice(),
             include_bytes!("fixtures/historical-contract-packs/catalog-v3-only-v1/manifest.json").as_slice(),
             "25bda7b418c3d839f46c4aebf397092fde1e000824d248b034d5cd15f5030fa3",

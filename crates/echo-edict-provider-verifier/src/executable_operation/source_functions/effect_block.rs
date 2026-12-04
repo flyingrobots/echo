@@ -432,8 +432,17 @@ impl<'a> Checker<'a, '_> {
             tally.charge.append(payload.copy)?;
             tally.obstruction_output = payload.encoded;
         }
+        // At most one arm runs: the costliest arm payload is charged, as an
+        // `attempt` arm's (Amblicit #448, flyingrobots/echo#1312). A bare arm
+        // builds nothing beyond the empty record above.
+        let mut payloads = Charge::default();
         for (_, arm) in arms {
-            exact(arm, &["binder", "value"])?;
+            let payload = super::super::map_field(arm, "payload");
+            if payload.is_some() {
+                exact(arm, &["binder", "value", "payload"])?;
+            } else {
+                exact(arm, &["binder", "value"])?;
+            }
             let binder = get(arm, "binder")?;
             let id = string(get(binder, "id")?)?;
             if frame.declared.get(id).copied() != Some(binder) || frame.values.contains_key(id) {
@@ -449,7 +458,24 @@ impl<'a> Checker<'a, '_> {
             {
                 return Err(());
             }
+            if let Some(payload) = payload {
+                // The fields read the arm binder, which holds the failure's
+                // payload (the effect's input), and what precedes the effect;
+                // the binder is defined for them alone.
+                let entries = members(payload)?;
+                if entries.is_empty() {
+                    return Err(());
+                }
+                let schema = self.types.local(binder)?;
+                frame.define(binder, schema)?;
+                let built = self.payload_record(entries, frame);
+                frame.values.remove(id);
+                let (charge, encoded) = built?;
+                payloads = Charge::choice(payloads, charge);
+                tally.obstruction_output = tally.obstruction_output.max(encoded);
+            }
         }
+        tally.charge.append(payloads)?;
         let local = get(node, "binding")?;
         audit.trail.mark(R::EffectOutput);
         let declared = self.types.local(local)?;

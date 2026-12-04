@@ -458,9 +458,14 @@ external-action-budget = {
   maxSettlementBytes: core-expr,
   maxAttempts: core-expr,
 }
+; `payload` is the obstruction payload the arm builds when the effect fails
+; (flyingrobots/amblicit#448): one field per `payloadSchema` field, each of which
+; may read the arm binder and bindings made before the effect. It is omitted,
+; never empty, for a bare coordinate, so payload-free arms keep their bytes.
 obstruction-arm = {
   binder: local-ref,
   value: core-expr,
+  ? payload: { + tstr => core-expr },
 }
 guard-node = {
   kind: "guard",

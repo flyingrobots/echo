@@ -242,6 +242,21 @@ pub(super) fn validate<'a>(
             if arm != field(target_arms, tag)? {
                 return Err(Error::InvalidArtifact);
             }
+            // The arm's keys are the ones the runtime executes: `binder`,
+            // `value`, and a nonempty `payload` record when the arm builds
+            // one (flyingrobots/echo#1312). Any other key is refused.
+            match map(arm)?
+                .iter()
+                .find_map(|(key, value)| (key == &Value::Text("payload".into())).then_some(value))
+            {
+                None => exact_fields(arm, &["binder", "value"])?,
+                Some(payload) => {
+                    exact_fields(arm, &["binder", "value", "payload"])?;
+                    if map(payload)?.is_empty() {
+                        return Err(Error::InvalidArtifact);
+                    }
+                }
+            }
             require_text(
                 field(arm, "binder")?,
                 "type",

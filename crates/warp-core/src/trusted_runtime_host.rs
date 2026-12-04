@@ -7716,8 +7716,11 @@ fn validate_recovered_action_attempts(
                         *cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
                     // A deferred effect's keys interfere with an earlier
                     // holding (D3); the record admits no other reason.
+                    // Freshness comes first: a stale effect is refused
+                    // before selection and is never deferred.
                     let deferred_effect = key_deferral
                         && is_effect
+                        && invocation.evaluation_basis == deciding_basis
                         && crate::echo_operation::recorded_effect_keys_v1(
                             installed,
                             invocation_bytes,

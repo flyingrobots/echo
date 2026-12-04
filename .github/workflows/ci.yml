@@ -376,6 +376,12 @@ jobs:
     test-warp-core:
         name: Tests (warp-core)
         runs-on: ubuntu-latest
+        env:
+            # Rust 1.96 already links with rust-lld on x86_64 Linux. Line
+            # tables keep panic backtraces readable and shrink what the
+            # linker writes for each feature set's test binaries (#1346).
+            CARGO_PROFILE_DEV_DEBUG: line-tables-only
+            CARGO_PROFILE_TEST_DEBUG: line-tables-only
         steps:
             - uses: actions/checkout@v4
               with:

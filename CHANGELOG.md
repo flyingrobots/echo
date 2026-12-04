@@ -7,6 +7,16 @@
 
 ### Added
 
+- The provider lowerer refuses an authored-effect configuration whose
+  `maxAllocatedBytes` is below the program's verified static allocation
+  bound, with `EffectPublicationError::AllocationBelowBound` naming both
+  values (flyingrobots/echo#1313). The effect-bound ReplaceRange request,
+  sent with 16 MiB against a 139,937,630-byte bound, is now refused; the
+  ReplaceRange test requests are lowered at the 256 MiB ceiling, and
+  warp-core's retained revised ReplaceRange package is regenerated. A
+  zero allocation declaration is no longer accepted for a program that
+  allocates.
+
 - The compiler-built `link` package with its profile
   (`crates/warp-core/tests/fixtures/edict-effect-link-keys`,
   flyingrobots/echo#1260). Ambyte `bdf320bb` wrote `effectBound` and

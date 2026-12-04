@@ -1201,6 +1201,16 @@ payloads must be nonempty and at most 16 MiB. Zero resource declarations are
 explicit values; steps must be positive. Unknown or missing fields refuse.
 Edict lawpack authoring can carry those byte payloads through `$edictBytes`.
 
+The provider lowerer also refuses a configuration whose `maxAllocatedBytes`
+is below the program's static allocation bound, the worst-case cumulative
+allocation its own effect-program judgment verified
+(flyingrobots/echo#1313). The refusal names both values, for example
+`configured maxAllocatedBytes 16777216 is below the program's static
+allocation bound 139937630`. Such a package could otherwise be admitted and
+fail only at run time with a budget refusal. The runtime and the independent
+verifier do not repeat this comparison; they still enforce the 256 MiB
+ceiling and meter the actual charge.
+
 The configuration is the only source of an effect package's requested
 authority. The package's `authority_profile_identity` is the same label digest
 fixed operations use: BLAKE3 over `echo:operation-profile:v1\0`, the label's

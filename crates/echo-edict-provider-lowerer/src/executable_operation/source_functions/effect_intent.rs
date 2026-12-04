@@ -57,7 +57,8 @@ impl EffectSite {
     }
 }
 
-/// Judges the selected intent's body with the module's helpers.
+/// Judges the selected intent's body with the module's helpers and returns
+/// its verified static allocation bound in bytes (flyingrobots/echo#1313).
 pub(in crate::executable_operation) fn judge(
     core: &Value,
     exports: &Value,
@@ -66,7 +67,7 @@ pub(in crate::executable_operation) fn judge(
     graph: Option<GraphReads<'_>>,
     identity: bool,
     trail: &mut Trail,
-) -> Check<()> {
+) -> Check<u64> {
     // Core names an unsigned width directly; the runtime has no `Int` kind.
     // A nominal entry has exactly its kind, contract and representation.
     if let Some(types) = super::super::map_field(core, "types") {
@@ -102,7 +103,7 @@ impl<'a> Judgment<'a> {
         sites: &BTreeMap<usize, EffectSite>,
         graph: Option<GraphReads<'_>>,
         trail: &mut Trail,
-    ) -> Check<()> {
+    ) -> Check<u64> {
         self.proven.clear();
         self.branch.clear();
         self.path.clear();
@@ -218,7 +219,7 @@ impl<'a> Judgment<'a> {
                 return Err(());
             }
         }
-        Ok(())
+        Ok(cost.bytes)
     }
 }
 /// Checks an effect's input and result against its intrinsic's runtime ABI

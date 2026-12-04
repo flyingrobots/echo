@@ -4,6 +4,8 @@
 //! expression evaluator and recorded reads.
 use super::mutations::{EffectMutation, MutationKind};
 use super::{EffectFrameError, EffectGraphSchema, RecordedNodeAccess};
+#[cfg(test)]
+mod continuation_refusal_tests;
 mod shared;
 mod tariff_continuation;
 #[cfg(test)]

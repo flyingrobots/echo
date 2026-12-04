@@ -577,6 +577,16 @@ impl<'a> Checker<'a, '_> {
         if string(get(reason, "reasonKind")?)?.is_empty() {
             return Err(());
         }
+        self.payload_record(members(get(reason, "payload")?)?, frame)
+    }
+
+    /// An obstruction payload record of `entries`: what building and encoding
+    /// it costs, and its largest encoding.
+    pub(super) fn payload_record(
+        &mut self,
+        entries: &'a [(Value, Value)],
+        frame: &Frame<'a>,
+    ) -> Check<(Charge, u128)> {
         // On failure the runtime builds this record and encodes it as the
         // obstruction payload, under the result's output ceiling.
         let mut fields = BTreeMap::new();
@@ -584,7 +594,6 @@ impl<'a> Checker<'a, '_> {
             ticks: 1,
             storage: 64,
         };
-        let entries = members(get(reason, "payload")?)?;
         for (name, value) in entries {
             let name = string(name)?;
             let checked = self.expression(value, frame, 0)?;

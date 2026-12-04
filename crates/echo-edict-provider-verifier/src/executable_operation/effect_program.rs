@@ -1002,7 +1002,7 @@ fn arms(
         {
             return Err(());
         }
-        exact(arm, &["binder", "value"])?;
+        arm_keys(arm)?;
         equal_text(
             get(arm, "binder")?,
             "type",
@@ -1633,6 +1633,23 @@ fn equal_text(value: &Value, key: &str, expected: &str) -> Check<()> {
         Ok(())
     } else {
         Err(())
+    }
+}
+/// An effect failure arm's keys: `binder` and `value`, and `payload` when the
+/// arm builds an obstruction payload (Amblicit #448, `arm-payloads-v1`): a
+/// nonempty map of field expressions, which the typing judgment types and
+/// the runtime builds on that failure (flyingrobots/echo#1312).
+fn arm_keys(arm: &Value) -> Check<()> {
+    match map_field(arm, "payload") {
+        None => exact(arm, &["binder", "value"]),
+        Some(payload) => {
+            exact(arm, &["binder", "value", "payload"])?;
+            let fields = members(payload)?;
+            if fields.is_empty() || fields.iter().any(|(key, _)| !matches!(key, Value::Text(_))) {
+                return Err(());
+            }
+            Ok(())
+        }
     }
 }
 fn exact(value: &Value, keys: &[&str]) -> Check<()> {

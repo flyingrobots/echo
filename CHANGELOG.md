@@ -16,6 +16,35 @@
   Runtime admission still does not compare the two (no static byte bound is
   computed at installation); that is tracked separately.
 
+- Effect failure arms that build obstruction payloads (flyingrobots/echo#1312).
+  Echo adopts Amblicit's `arm-payloads-v1` contract pack (Amblicit
+  `4805882c`, flyingrobots/amblicit#453; CDDL `642f6cde…`, manifest
+  `0e7fa6b1…`, a 117,634-byte manifest ceiling), whose Core and Target IR
+  `obstruction-arm` admits `payload`; `effect-bound-v1` becomes a rejection
+  fixture and the generated provider schema, publication and package are
+  regenerated. The lowerer and verifier admit an arm's nonempty `payload`,
+  type its fields with the arm binder available, and charge the costliest
+  arm's build and encoding; the shared `ambyte-tariff/3` bound adds the
+  costliest arm's payload fields after the effect's event, as the compiler
+  does. `link` with paid arms is judged at exactly the compiler's minimum,
+  (257, 8,836), and its `effectBound` is Echo's. On a failed read or graph
+  read, `warp-core` binds the arm binder to the effect's input, builds the
+  payload and reports it instead of the empty record, on both schedules, and
+  charges its fields (envelope no event): a missing source charges 1,621 + 13.
+  An arm key the runtime does not execute, or an empty payload, is refused.
+  The public compiler witness moves to Amblicit `4805882c`, its predecessor
+  provider to Echo `fad3e7cf`, and its control to `link-arm-payload-source`.
+  The bounded-read route still refuses an arm with a payload.
+  Components promoted from det-gates run 47318641837, built at `5e0ca7fe`
+  (G4 candidates byte-equal): lowerer `343a1282…` (1,352,151 bytes),
+  verifier `be5c74ca…` (1,276,912 bytes); package digest `2f586087…`,
+  manifest `8b751798…`. Arm payloads are charged by the same function as
+  #1311's reason payloads.
+  After a failure, a later independent read that fails charges the payload
+  fields of the arm it selects in the charge-only continuation as well (#1320
+  review). Checking arm payloads against the obstruction's `payloadSchema` is
+  flyingrobots/echo#1327.
+
 - The provider lowerer refuses an authored-effect configuration whose
   `maxAllocatedBytes` is below the program's verified static allocation
   bound, with `EffectPublicationError::AllocationBelowBound` naming both

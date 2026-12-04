@@ -49,7 +49,7 @@ pub(super) fn admit(program: &Program) -> Result<(), Error> {
     admit_expression(&program.result)
 }
 
-fn admit_block(instructions: &[Instruction]) -> Result<(), Error> {
+pub(super) fn admit_block(instructions: &[Instruction]) -> Result<(), Error> {
     for instruction in instructions {
         match instruction {
             Instruction::For { iterable, body, .. } => {
@@ -65,10 +65,24 @@ fn admit_block(instructions: &[Instruction]) -> Result<(), Error> {
                 admit_block(then_body)?;
                 admit_block(else_body)?;
             }
-            Instruction::Let(binding)
-            | Instruction::Mutation { binding, .. }
-            | Instruction::Read { binding, .. }
-            | Instruction::GraphRead { binding, .. } => admit_expression(&binding.value)?,
+            Instruction::Let(binding) | Instruction::Mutation { binding, .. } => {
+                admit_expression(&binding.value)?;
+            }
+            // A read's arm payloads run on this evaluator too
+            // (flyingrobots/echo#1312), as an attempt arm's do.
+            Instruction::Read {
+                binding, failures, ..
+            }
+            | Instruction::GraphRead {
+                binding, failures, ..
+            } => {
+                admit_expression(&binding.value)?;
+                for arm in failures.values() {
+                    if let Some(built) = &arm.payload {
+                        admit_expression(&built.record)?;
+                    }
+                }
+            }
             Instruction::Require { condition, reason } => {
                 admit_predicate(condition)?;
                 admit_expression(&reason.payload)?;
@@ -472,11 +486,12 @@ fn emission_write_bytes(kind: MutationKind, input: &Shared<'_>) -> Result<u64, E
 fn read<'p>(
     program: &'p Program,
     binding: &'p super::Binding,
-    failures: &BTreeMap<String, String>,
+    failures: &'p BTreeMap<String, super::Arm>,
     max_bytes: u64,
     run: &mut Run<'p, '_, '_, '_>,
 ) -> Result<(), EffectFrameError> {
-    let address = run.value(program, &binding.value)?.to_value();
+    let shared_address = run.value(program, &binding.value)?;
+    let address = shared_address.to_value();
     let (node, expected) = address_value(&address)?;
     if !run.access.contains(node) {
         return Err(ReadError::OutsideAperture(node).into());
@@ -504,10 +519,11 @@ fn read<'p>(
                 ReadObstruction::AtomTooLarge => "echo.atom-byte-bound-exceeded/v1",
                 ReadObstruction::Guard => return Err(Error::InvalidArtifact.into()),
             };
-            return Err(program.obstruct(
+            return Err(arm_obstruction(
+                program,
                 failures.get(tag).ok_or(Error::InvalidArtifact)?,
-                Value::Map(Vec::new()),
-                run.meter,
+                shared_address,
+                run,
             )?);
         }
     };
@@ -522,7 +538,7 @@ fn read<'p>(
 fn graph_read<'p>(
     program: &'p Program,
     binding: &'p super::Binding,
-    failures: &BTreeMap<String, String>,
+    failures: &'p BTreeMap<String, super::Arm>,
     read: &GraphRead,
     run: &mut Run<'p, '_, '_, '_>,
 ) -> Result<(), EffectFrameError> {
@@ -583,12 +599,13 @@ fn graph_read<'p>(
         Err(cause) => {
             // tariff/3: an attempt that delivers nothing costs `a`.
             run.meter.tariff_event(0);
-            return Err(program.obstruct(
+            return Err(arm_obstruction(
+                program,
                 failures
                     .get(cause.runtime_tag())
                     .ok_or(Error::InvalidArtifact)?,
-                Value::Map(Vec::new()),
-                run.meter,
+                shared_input,
+                run,
             )?);
         }
     };
@@ -596,8 +613,30 @@ fn graph_read<'p>(
     Ok(())
 }
 
+/// The obstruction a failed effect raises through `arm` on the shared-read
+/// path: the empty record for a bare arm, or the record the arm builds with
+/// its binder bound to the effect's `input`, its encoding copy admitted
+/// before it is materialized, as an `attempt` arm's (flyingrobots/echo#1312).
+fn arm_obstruction<'p>(
+    program: &'p Program,
+    arm: &'p super::Arm,
+    input: Shared<'p>,
+    run: &mut Run<'p, '_, '_, '_>,
+) -> Result<EffectFrameError, EffectFrameError> {
+    let Some(built) = &arm.payload else {
+        return program.obstruct(&arm.name, Value::Map(Vec::new()), run.meter);
+    };
+    run.locals.insert(built.binder.as_str(), input);
+    let payload = reason_payload(&program.helpers, run.meter, &mut run.locals, &built.record);
+    run.locals.remove(built.binder.as_str());
+    let payload = payload?;
+    payload.charge_canonical(run.meter, 0)?;
+    program.obstruct_charged(&arm.name, &payload.to_value())
+}
+
 /// A terminal reason's payload on the shared-read path, charged under
-/// `ambyte-tariff/3` as on the copying path (#1311).
+/// `ambyte-tariff/3` as on the copying path (#1311); an effect arm's
+/// payload is charged the same way (flyingrobots/echo#1312).
 pub(super) fn reason_payload<'p>(
     helpers: &'p BTreeMap<String, Helper>,
     meter: &mut Meter,

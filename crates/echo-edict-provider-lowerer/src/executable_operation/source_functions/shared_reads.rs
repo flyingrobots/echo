@@ -463,6 +463,16 @@ impl<'a> Judgment<'a> {
         Ok(())
     }
 
+    /// Under the schedule, an effect failure arm's binder: the failure's
+    /// payload, with no proven list bounds (flyingrobots/echo#1312).
+    pub(super) fn effect_binder(&mut self, binder: &'a Value) -> Check<()> {
+        if self.shared {
+            let id = string(get(binder, "id")?)?;
+            self.shared_costs.locals.insert(id.to_owned(), Reach::new());
+        }
+        Ok(())
+    }
+
     /// Under the schedule, building an obstruction payload record of these
     /// fields: its shell, as any record, plus each field's shared-read work.
     /// The shell is one cell plus one keyed cell per field, as warp-core's

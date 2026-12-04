@@ -32,14 +32,15 @@ use crate::edict_pure::{
 use echo_edict_canonical::CanonicalValueV1 as Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{GraphRead, Instruction, MutationKind};
+use super::{Arm, GraphRead, Instruction, MutationKind};
 
 /// What a non-recording atom or graph read found.
 pub(super) enum GraphPeek {
     /// The value the recording read would deliver.
     Delivered(Value),
-    /// The recording read would deliver nothing (an authored obstruction).
-    Failed,
+    /// The recording read would deliver nothing: the authored obstruction
+    /// with this runtime tag, which selects the effect's failure arm.
+    Failed(&'static str),
     /// The recording read would end the frame; the walk stops here.
     Unknown,
 }
@@ -138,14 +139,26 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                     }
                 }
                 Instruction::Read {
-                    binding, max_bytes, ..
+                    binding,
+                    failures,
+                    max_bytes,
                 } => {
-                    if !self.read(binding.name.as_str(), &binding.value, *max_bytes) {
+                    if !self.read(binding.name.as_str(), &binding.value, failures, *max_bytes) {
                         return Flow::Halt;
                     }
                 }
-                Instruction::GraphRead { binding, read, .. } => {
-                    if !self.graph_read(binding.name.as_str(), &binding.value, &binding.ty, read) {
+                Instruction::GraphRead {
+                    binding,
+                    failures,
+                    read,
+                } => {
+                    if !self.graph_read(
+                        binding.name.as_str(),
+                        &binding.value,
+                        &binding.ty,
+                        failures,
+                        read,
+                    ) {
                         return Flow::Halt;
                     }
                 }
@@ -193,7 +206,13 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
 
     /// An independent atom read; `false` when the recording read would end
     /// the frame.
-    fn read(&mut self, name: &'p str, address: &'p Expr, max_bytes: u64) -> bool {
+    fn read(
+        &mut self,
+        name: &'p str,
+        address: &'p Expr,
+        failures: &'p BTreeMap<String, Arm>,
+        max_bytes: u64,
+    ) -> bool {
         let Some(address) = self.charge(address) else {
             // A read whose address depends on a failure, or fails, is
             // inactive.
@@ -212,9 +231,11 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                 self.locals.insert(name, value);
                 true
             }
-            GraphPeek::Failed => {
-                // A read that delivers nothing costs `a`.
+            GraphPeek::Failed(tag) => {
+                // A read that delivers nothing costs `a`, and the arm it
+                // selects its payload's fields.
                 self.meter.tariff_event(0);
+                self.arm_payload(failures.get(tag), address);
                 self.failed.insert(name);
                 true
             }
@@ -230,6 +251,7 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
         name: &'p str,
         input: &'p Expr,
         ty: &crate::edict_pure::model::RuntimeType,
+        failures: &'p BTreeMap<String, Arm>,
         read: &GraphRead,
     ) -> bool {
         let Some(input) = self.charge(input) else {
@@ -244,12 +266,43 @@ impl<'p, 'h, 'a> Continuation<'p, 'h, 'a> {
                 self.locals.insert(name, value);
                 true
             }
-            GraphPeek::Failed => {
+            GraphPeek::Failed(tag) => {
                 self.meter.tariff_event(0);
+                self.arm_payload(failures.get(tag), input);
                 self.failed.insert(name);
                 true
             }
             GraphPeek::Unknown => false,
+        }
+    }
+
+    /// The payload fields of the arm a failed read selected, charged as on
+    /// the recording path (`reason_payload`), with the arm's binder bound to
+    /// the read's input (flyingrobots/echo#1312). A field that reads a failed
+    /// name charges only its independent operands.
+    fn arm_payload(&mut self, arm: Option<&'p Arm>, input: Value) {
+        let Some(built) = arm.and_then(|arm| arm.payload.as_ref()) else {
+            return;
+        };
+        let binder = built.binder.as_str();
+        let shadowed = self.locals.insert(binder, input);
+        let was_failed = self.failed.remove(binder);
+        if mentions(&built.record, &self.failed) {
+            self.operands_of(&built.record);
+        } else {
+            let _ =
+                super::reason_payload(&built.record, &self.locals, self.helpers, &mut self.meter);
+        }
+        match shadowed {
+            Some(value) => {
+                self.locals.insert(binder, value);
+            }
+            None => {
+                self.locals.remove(binder);
+            }
+        }
+        if was_failed {
+            self.failed.insert(binder);
         }
     }
 

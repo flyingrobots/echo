@@ -27,7 +27,7 @@ use super::*;
 use crate::echo_operation::{
     echo_operation_action_envelope_v1, inject_footprint_mismatch_for_test,
     inject_host_allocation_failure_for_test, recover_action_outcome_v1, retain_action_outcome_v1,
-    EchoOperationEffectHostPolicyV1, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationEffectHostPolicyV1,
 };
 use crate::edict_effects::TypedNodeRead;
 use crate::edict_pure::EvaluationLimits;
@@ -176,14 +176,24 @@ fn digest(domain: &str, value: &Value) -> Hash {
 /// C022 rules 3 and 6): the compiled intent carries `effectBound` and
 /// `effectKeys`, the program envelope carries `effect_profile` and
 /// `key_declaration`, and every identity that binds the changed Core module
-/// and Target IR is recomputed. Returns the bytes and the package identity.
-fn profiled_package() -> (Vec<u8>, Hash) {
-    profiled_package_from(PACKAGE, key_declaration())
+/// and Target IR is recomputed. `authority` is its authority profile, so one
+/// Action admission policy admits it beside another package. Returns the
+/// bytes and the package identity.
+fn profiled_package_under(authority: Hash) -> (Vec<u8>, Hash) {
+    profiled_package_with(PACKAGE, key_declaration(), Some(authority))
 }
 
-/// As [`profiled_package`], for any retained effect package hex and key
-/// declaration.
+/// As [`profiled_package_under`], for any retained effect package hex and
+/// key declaration, keeping the package's own authority profile.
 fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, Hash) {
+    profiled_package_with(package_hex, declaration, None)
+}
+
+fn profiled_package_with(
+    package_hex: &str,
+    declaration: Vec<u8>,
+    authority: Option<Hash>,
+) -> (Vec<u8>, Hash) {
     let bytes = hex::decode(package_hex.trim()).expect("retained hex");
     let mut package = decode_canonical_cbor_v1(&bytes).expect("canonical package");
     let keys = crate::edict_effects::EffectKeyDeclaration::from_canonical_bytes(&declaration)
@@ -241,6 +251,9 @@ fn profiled_package_from(package_hex: &str, declaration: Vec<u8>) -> (Vec<u8>, H
             Value::Bytes(declaration.clone()),
         );
     });
+    if let Some(authority) = authority {
+        *field(&mut package, "authority_profile_identity") = id(authority);
+    }
     let closure = field(&mut package, "semantic_closure");
     *field(closure, "core_identity") = id(core_identity);
     *field(closure, "target_ir_identity") = id(target_identity);
@@ -277,7 +290,27 @@ fn host() -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
 /// As [`host`], with an in-memory runtime WAL opened before installation
 /// when `wal` is set.
 fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
-    let state = state();
+    host_on(wal.then(TrustedRuntimeWalConfig::in_memory))
+}
+
+/// A host on the link fixture's state and head, before any package is
+/// installed, with `wal` enabled when given.
+fn bare_host(wal: Option<TrustedRuntimeWalConfig>) -> (TrustedRuntimeHost, WriterHeadKey) {
+    try_bare_host(wal).expect("the WAL opens")
+}
+
+/// As [`bare_host`], returning the WAL's refusal to open instead.
+fn try_bare_host(
+    wal: Option<TrustedRuntimeWalConfig>,
+) -> Result<(TrustedRuntimeHost, WriterHeadKey), TrustedRuntimeHostError> {
+    try_bare_host_on(wal, state())
+}
+
+/// As [`try_bare_host`], on `state`.
+fn try_bare_host_on(
+    wal: Option<TrustedRuntimeWalConfig>,
+    state: WorldlineState,
+) -> Result<(TrustedRuntimeHost, WriterHeadKey), TrustedRuntimeHostError> {
     let store = state.store(&ROOT_WARP).expect("root store").clone();
     let head = WriterHeadKey {
         worldline_id: WorldlineId::from_bytes([0x6a; 32]),
@@ -298,11 +331,31 @@ fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOper
         .expect("head");
     let engine = EngineBuilder::new(store, ROOT).build();
     let mut host = TrustedRuntimeHost::new(runtime, engine).expect("host");
-    if wal {
-        host.enable_in_memory_runtime_wal().expect("the WAL opens");
+    if let Some(config) = wal {
+        host.enable_runtime_wal(config)?;
     }
-    let (bytes, identity) = profiled_package();
-    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget())
+    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
+    Ok((host, head))
+}
+
+/// As [`host_with`], on the given WAL configuration.
+fn host_on(
+    wal: Option<TrustedRuntimeWalConfig>,
+) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    let (mut host, head) = bare_host(wal);
+    let installed = install_link(&mut host, authority(), budget());
+    (host, head, installed)
+}
+
+/// Admits and installs the profiled link package under `authority`, with
+/// `maximum` as its admission policy's budget.
+fn install_link(
+    host: &mut TrustedRuntimeHost,
+    authority: Hash,
+    maximum: EchoOperationBudgetV1,
+) -> InstalledEchoOperation {
+    let (bytes, identity) = profiled_package_under(authority);
+    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority, maximum)
         .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
             MAX_RANGE_EDGES,
             NODE_TYPE,
@@ -311,11 +364,8 @@ fn host_with(wal: bool) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOper
     let admitted = host
         .admit_echo_operation_package(&policy, bytes)
         .expect("the profiled package is admitted");
-    let installed = host
-        .install_admitted_echo_operation_package(admitted)
-        .expect("installation");
-    host.install_echo_operation_action_admission_policy_v1(invocation_policy());
-    (host, head, installed)
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("installation")
 }
 
 fn invocation_policy() -> EchoOperationInvocationAdmissionPolicy {
@@ -418,7 +468,12 @@ fn invocation_of(
                     "worldline_tick",
                     Value::Integer(i128::from(basis.worldline_tick().as_u64())),
                 ),
-                ("commit_global_tick", Value::Null),
+                (
+                    "commit_global_tick",
+                    basis
+                        .commit_global_tick()
+                        .map_or(Value::Null, |tick| Value::Integer(tick.as_u64().into())),
+                ),
                 ("state_root", id(basis.state_root())),
                 ("commit_id", id(basis.commit_id())),
                 (
@@ -493,6 +548,46 @@ fn oracle(
             .as_hash(),
         derived.patch().digest(),
     )
+}
+
+/// The completed evaluation's output, as the oracle's frame produces it on
+/// the host's current parent.
+fn oracle_output(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+) -> Vec<u8> {
+    let program = installed
+        .program()
+        .as_effect_program()
+        .expect("an effect program")
+        .clone();
+    let parent = host
+        .echo_operation_evaluation_basis_v1(head, application_basis())
+        .expect("basis");
+    let mut frame = host
+        .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], MAX_RANGE_EDGES, budget(), limits())
+        .expect("frame")
+        .with_footprint_law(program.footprint_law().clone())
+        .expect("law");
+    frame
+        .evaluate_effect(
+            &program,
+            &input(),
+            &[TypedNodeRead {
+                node: NodeKey {
+                    warp_id: ROOT_WARP,
+                    local_id: SOURCE,
+                },
+                absent_node_type: NODE_TYPE,
+            }],
+        )
+        .expect("the link evaluates");
+    frame
+        .into_effect_evaluation(1 << 20)
+        .expect("completed")
+        .output()
+        .to_vec()
 }
 
 fn root_store(host: &TrustedRuntimeHost, head: WriterHeadKey) -> GraphStore {
@@ -663,49 +758,6 @@ fn an_effect_whose_package_left_after_admission_is_package_changed() {
     assert!(root_store(&host, head).edges_from(&FROM).next().is_none());
 }
 
-/// Until recovery can replay an effect (flyingrobots/echo#1227), a host
-/// with a runtime WAL refuses an admitted effect Action as
-/// `ExecutionUnavailable`: it never reaches a Tick, so nothing is
-/// evaluated, recorded or committed.
-#[test]
-fn a_host_with_a_wal_refuses_an_effect_action() {
-    let (mut host, head, installed) = host_with(true);
-    let bytes = invocation(&host, head, &installed);
-    let (invocation_id, _) = oracle(&host, head, &installed, &bytes);
-    // Were it evaluated, the fault would make it a violator with an
-    // outcome; refusal at admission leaves none.
-    inject_footprint_mismatch_for_test(invocation_id);
-    let before = host
-        .echo_operation_evaluation_basis_v1(head, application_basis())
-        .expect("basis");
-    let envelope =
-        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
-    let submission = host
-        .app()
-        .submit_intent_with_runtime_wal_ack(envelope)
-        .expect("durably submitted")
-        .submission_id;
-    host.tick_once().expect("the Tick runs");
-    assert_eq!(
-        host.echo_operation_action_admission_obstruction_v1(&submission),
-        Some(EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable)
-    );
-    assert!(host.echo_operation_action_outcome_v1(&submission).is_none());
-    assert_eq!(
-        host.runtime_wal()
-            .expect("the WAL")
-            .recover_read_only()
-            .expect("recovers")
-            .action_attempt_count_for_test(),
-        0,
-        "no attempt is recorded"
-    );
-    let after = host
-        .echo_operation_evaluation_basis_v1(head, application_basis())
-        .expect("basis");
-    assert_eq!(after, before, "nothing commits");
-}
-
 /// #1258 review, P1: two effects of one input on one parent hold the same
 /// keys. The first in ingress order commits; the second is deferred (D3) and
 /// stays pending. At the next Tick it names a parent that is no longer the
@@ -866,7 +918,13 @@ fn a_committed_effect_records_its_tariff_charge() {
 #[test]
 fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
     let crate::echo_operation::effect_tick::EffectTickResultV1::Refused { arm, units, .. } =
-        crate::echo_operation::effect_tick::overflowed_tariff_refusal()
+        crate::echo_operation::effect_tick::overflowed_tariff_refusal(
+            crate::EchoOperationEffectFailedObservationV1 {
+                reads_digest: [0; 32],
+                staged_digest: crate::edict_effects::staged_proposal_digest(&[]),
+                staged_count: 0,
+            },
+        )
     else {
         panic!("an overflow is refused");
     };
@@ -1109,12 +1167,13 @@ fn mixed_host() -> (
 /// The staged program evaluated as the Tick does, on the same parent: it
 /// must fail with the authored `SourceMissing` obstruction, which only the
 /// read after its `ensureEdge` can raise. Returns the frame's tariff/3
-/// charge.
+/// charge and the observation Table 11 keeps: the digest of its read
+/// footprint and of the one intent it staged (flyingrobots/echo#1290).
 fn staged_oracle(
     host: &TrustedRuntimeHost,
     head: WriterHeadKey,
     installed: &InstalledEchoOperation,
-) -> u64 {
+) -> (u64, crate::EchoOperationEffectFailedObservationV1) {
     let program = installed
         .program()
         .as_effect_program()
@@ -1147,9 +1206,23 @@ fn staged_oracle(
     );
     // The package's structured IR binds `fx.ensureEdge` before `fx.outgoing`,
     // and only the read's failure map produces `SourceMissing`, so the write
-    // was staged before the failure. The frame keeps no buffer for a failed
-    // run, so the staging is not observable here.
-    frame.tariff_charge().expect("no overflow")
+    // was staged before the failure, and the frame keeps it.
+    let staged = frame.failed_staging();
+    assert!(
+        matches!(
+            staged,
+            [crate::edict_effects::EffectMutation::EnsureEdge { edge, from, to, .. }]
+                if edge.local_id == STAGED_EDGE && *from == STAGED_FROM && *to == TARGET
+        ),
+        "the one staged intent is the edge write: {staged:?}"
+    );
+    assert!(frame.buffered_mutations().is_empty(), "nothing is proposed");
+    let observation = crate::EchoOperationEffectFailedObservationV1 {
+        reads_digest: crate::echo_operation::footprint_digest(frame.footprint()),
+        staged_digest: crate::edict_effects::staged_proposal_digest(staged),
+        staged_count: 1,
+    };
+    (frame.tariff_charge().expect("no overflow"), observation)
 }
 
 /// flyingrobots/echo#1283, Table 11's language-failure row through a real
@@ -1157,14 +1230,15 @@ fn staged_oracle(
 /// read. It is terminal (`EvaluationRefused` at the evaluation stage with
 /// the authored `SourceMissing`, its charge and an obstruction receipt
 /// entry), and its staged edge is not published, while a `link` peer in the
-/// same Tick commits. The host outcome records the charge only; the rest of
-/// Table 11's kept observation (reads, staged proposal) is not on it.
+/// same Tick commits. Its outcome keeps Table 11's whole observation: the
+/// charge, the read digest and the staged-proposal digest and count
+/// (flyingrobots/echo#1290), and the record round-trips them.
 #[test]
 fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
     let (mut host, head, link, staged) = mixed_host();
     let link_bytes = invocation(&host, head, &link);
     let staged_bytes = invocation_of(&host, head, &staged, 16_384, &staged_input());
-    let charge = staged_oracle(&host, head, &staged);
+    let (charge, observation) = staged_oracle(&host, head, &staged);
     let before = host
         .echo_operation_evaluation_basis_v1(head, application_basis())
         .expect("basis");
@@ -1184,6 +1258,27 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
     );
     assert_eq!(failed.charge().tariff(), TARIFF);
     assert_eq!(failed.charge().units(), charge, "the frame's charge");
+    let EchoOperationEffectArmV1::EvaluationRefused(refusal) = failed.arm() else {
+        unreachable!("matched above");
+    };
+    assert_eq!(
+        refusal.observation(),
+        Some(&observation),
+        "the failure keeps its reads and its staged proposal"
+    );
+    assert_ne!(
+        observation.staged_digest(),
+        crate::edict_effects::staged_proposal_digest(&[]),
+        "the staged write is in the evidence"
+    );
+    let kept = EchoOperationActionOutcomeV1::Effect(failed.clone());
+    let record = crate::echo_operation::action_record::encode_outcome_record(
+        [0x11; 32], [0x22; 32], &kept, None,
+    )
+    .expect("the failure's record writes");
+    let (_, _, decoded, _) = crate::echo_operation::action_record::decode_outcome_record(&record)
+        .expect("the failure's record reads");
+    assert_eq!(decoded, kept, "the record keeps the observation");
 
     let committed = effect_outcome(&host, &link_submission);
     assert!(
@@ -1230,3 +1325,6 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
         "the peer's link is published"
     );
 }
+
+mod wal_recovery;
+mod wal_recovery_mixed;

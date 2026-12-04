@@ -103,6 +103,9 @@ pub struct EffectEvaluationFrame<'a> {
     limits: EvaluationLimits,
     terminated: bool,
     completed: Option<super::completion::AuthoredExecution>,
+    /// The intents a failed authored run staged before it failed: kept
+    /// evidence, never published (Table 11, flyingrobots/echo#1290).
+    failed_staging: Vec<super::EffectMutation>,
     evaluation_basis: Option<EchoOperationEvaluationBasisV1>,
     evaluation_authority: Option<crate::echo_operation::EchoOperationEvaluationAuthorityV1>,
 }
@@ -139,6 +142,7 @@ impl<'a> EffectEvaluationFrame<'a> {
             limits,
             terminated: false,
             completed: None,
+            failed_staging: Vec::new(),
             evaluation_basis: None,
             evaluation_authority: None,
         })
@@ -322,7 +326,21 @@ impl<'a> EffectEvaluationFrame<'a> {
             reads: &mut self.reads,
             aperture,
         };
-        let result = executable.run(input, &mut access, program.graph_schema(), &mut self.meter)?;
+        let mut staged = Vec::new();
+        let result = executable.run(
+            input,
+            &mut access,
+            program.graph_schema(),
+            &mut self.meter,
+            &mut staged,
+        );
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.failed_staging = staged;
+                return Err(error);
+            }
+        };
         let completed = self.completed.insert(super::completion::AuthoredExecution {
             program: program.identity(),
             input_basis,
@@ -340,6 +358,16 @@ impl<'a> EffectEvaluationFrame<'a> {
         self.completed
             .as_ref()
             .map_or(&[], |value| value.mutations.as_slice())
+    }
+
+    /// Intents a failed authored run staged before its failure, in
+    /// execution order; empty unless the run failed after staging. They are
+    /// kept evidence of the failure (Table 11's language-failure row,
+    /// flyingrobots/echo#1290), never a proposal: nothing here is validated
+    /// or published.
+    #[must_use]
+    pub fn failed_staging(&self) -> &[super::EffectMutation] {
+        &self.failed_staging
     }
 
     /// Consumes one completed authored operation into its exact origin evidence.

@@ -17,6 +17,7 @@ use super::effect_outcome::EchoOperationEffectArmV1;
 use super::effect_outcome::{
     EchoOperationEffectDerivationKindV1, EchoOperationEffectDerivationRefusalV1,
     EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
+    EchoOperationEffectFailedObservationV1,
 };
 #[cfg(feature = "trusted_runtime")]
 use super::{
@@ -32,6 +33,7 @@ use crate::edict_effects::DeclaredEffectKeys;
 pub struct EchoOperationEffectPreparationV1 {
     pub(crate) keys: DeclaredEffectKeys,
     pub(crate) invocation_id: Hash,
+    pub(crate) admission: super::effect_outcome::EchoOperationEffectAdmissionV1,
     pub(crate) tariff: String,
     pub(crate) result: EffectTickResultV1,
 }
@@ -75,6 +77,16 @@ impl EffectTickResultV1 {
         )
     }
 
+    /// The refusal of an effect whose installed package changed or left
+    /// since admission.
+    pub(crate) const fn package_changed() -> Self {
+        Self::Refused {
+            arm: EchoOperationEffectArmV1::PackageChanged,
+            units: 0,
+            output: Vec::new(),
+        }
+    }
+
     /// The refusal of an effect whose claimed basis is not the deciding
     /// parent.
     pub(crate) const fn stale(evaluation_basis_id: Hash) -> Self {
@@ -96,9 +108,22 @@ mod faults;
 #[cfg(all(test, feature = "trusted_runtime"))]
 pub(crate) use faults::{
     inject_footprint_mismatch_for_test, inject_host_allocation_failure_for_test,
+    inject_outside_keys_for_test, inject_oversized_patch_for_test,
 };
 #[cfg(all(test, feature = "trusted_runtime"))]
-use faults::{injected_footprint_mismatch, injected_host_allocation_failure};
+use faults::{
+    injected_footprint_mismatch, injected_host_allocation_failure, injected_outside_keys,
+    injected_oversized_patch,
+};
+
+#[cfg(all(test, feature = "trusted_runtime"))]
+pub(crate) use faults::{inject_fixed_invariant_for_test, injected_fixed_invariant};
+
+/// No fixed invariant fault outside the fault witness's tests.
+#[cfg(not(all(test, feature = "trusted_runtime")))]
+pub(crate) const fn injected_fixed_invariant(_invocation: Hash) -> bool {
+    false
+}
 
 #[cfg(all(not(test), feature = "trusted_runtime"))]
 const fn injected_footprint_mismatch(_invocation: Hash) -> bool {
@@ -110,18 +135,48 @@ const fn injected_host_allocation_failure(_invocation: Hash) -> bool {
     false
 }
 
+#[cfg(all(not(test), feature = "trusted_runtime"))]
+const fn injected_outside_keys(_invocation: Hash) -> bool {
+    false
+}
+
+#[cfg(all(not(test), feature = "trusted_runtime"))]
+const fn injected_oversized_patch(_invocation: Hash) -> bool {
+    false
+}
+
 /// A receipt's units are the frame's `ambyte-tariff/3` charge of the
 /// authored evaluation (derivation is host work, not an authored event).
 /// A charge that overflowed `u64` is above every ceiling: this refusal
 /// refuses the effect as over budget, with the saturated reading `u64::MAX`
 /// as its units, never a smaller made-up charge.
 #[cfg(feature = "trusted_runtime")]
-pub(crate) fn overflowed_tariff_refusal() -> EffectTickResultV1 {
+pub(crate) fn overflowed_tariff_refusal(
+    observation: EchoOperationEffectFailedObservationV1,
+) -> EffectTickResultV1 {
     evaluation_refused(
         EchoOperationEffectEvaluationStageV1::Evaluation,
         &crate::edict_effects::EffectFrameError::BudgetExceeded,
         u64::MAX,
+        Some(observation),
     )
+}
+
+/// What a failed authored evaluation keeps (Table 11, flyingrobots/echo#1290):
+/// the digest of its recorded read footprint and of the intents it staged.
+/// `staged` is never published.
+#[cfg(feature = "trusted_runtime")]
+fn kept_observation(
+    frame: &crate::edict_effects::EffectEvaluationFrame<'_>,
+    staged: &[crate::edict_effects::EffectMutation],
+) -> EchoOperationEffectFailedObservationV1 {
+    EchoOperationEffectFailedObservationV1 {
+        reads_digest: super::footprint_digest(frame.footprint()),
+        staged_digest: crate::edict_effects::staged_proposal_digest(staged),
+        // The count ceiling (`EFFECT_COUNT_CEILING_V1`) is far below `u32::MAX`.
+        // A count above it is refused as it is staged, so this never saturates.
+        staged_count: u32::try_from(staged.len()).unwrap_or(u32::MAX),
+    }
 }
 
 #[cfg(feature = "trusted_runtime")]
@@ -129,11 +184,13 @@ fn evaluation_refused(
     stage: EchoOperationEffectEvaluationStageV1,
     error: &impl core::fmt::Debug,
     units: u64,
+    observation: Option<EchoOperationEffectFailedObservationV1>,
 ) -> EffectTickResultV1 {
     EffectTickResultV1::Refused {
         arm: EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
             stage,
             detail: action_record::truncated_detail(&format!("{error:?}")).to_owned(),
+            observation,
         }),
         units,
         output: Vec::new(),
@@ -159,11 +216,7 @@ pub(crate) fn evaluate_tick_effect_v1(
 ) -> Result<EffectTickResultV1, super::EchoOperationCommitErrorV1> {
     use crate::edict_effects::{EffectEvaluationFrame, EffectRangeReadSession};
     use EchoOperationEffectEvaluationStageV1 as Stage;
-    let changed = EffectTickResultV1::Refused {
-        arm: EchoOperationEffectArmV1::PackageChanged,
-        units: 0,
-        output: Vec::new(),
-    };
+    let changed = EffectTickResultV1::package_changed();
     let host_fault = || super::EchoOperationCommitErrorV1::EffectHostAllocationFailed {
         invocation_id: admitted.invocation_id.as_hash(),
     };
@@ -198,7 +251,7 @@ pub(crate) fn evaluate_tick_effect_v1(
     .and_then(|frame| frame.with_footprint_law(program.footprint_law().clone()));
     let mut frame = match frame {
         Ok(frame) => frame,
-        Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, 0)),
+        Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, 0, None)),
     };
     let evaluated = if injected_host_allocation_failure(admitted.invocation_id.as_hash()) {
         Err(crate::edict_effects::EffectFrameError::Read(
@@ -213,13 +266,17 @@ pub(crate) fn evaluate_tick_effect_v1(
         if is_host_fault(&error) {
             return Err(host_fault());
         }
+        let observation = kept_observation(&frame, frame.failed_staging());
         return Ok(match frame.tariff_charge() {
-            Some(units) => evaluation_refused(Stage::Evaluation, &error, units),
-            None => overflowed_tariff_refusal(),
+            Some(units) => evaluation_refused(Stage::Evaluation, &error, units, Some(observation)),
+            None => overflowed_tariff_refusal(observation),
         });
     }
     let Some(units) = frame.tariff_charge() else {
-        return Ok(overflowed_tariff_refusal());
+        return Ok(overflowed_tariff_refusal(kept_observation(
+            &frame,
+            frame.buffered_mutations(),
+        )));
     };
     let cap = usize::try_from(host.limits().max_allocated_bytes).unwrap_or(usize::MAX);
     let completed = match frame.into_effect_evaluation(cap) {
@@ -227,7 +284,7 @@ pub(crate) fn evaluate_tick_effect_v1(
         Err(crate::edict_effects::EffectCompletionError::ReadImage(
             crate::edict_effects::EffectReadImageError::HostAllocationFailed,
         )) => return Err(host_fault()),
-        Err(error) => return Ok(evaluation_refused(Stage::Completion, &error, units)),
+        Err(error) => return Ok(evaluation_refused(Stage::Completion, &error, units, None)),
     };
     let output = completed.output().to_vec();
     let invocation = admitted.invocation_id.as_hash();
@@ -261,12 +318,47 @@ pub(crate) fn evaluate_tick_effect_v1(
             "injected fault: derived operations differ from their write set".to_owned(),
             units,
         ),
-        Ok(derived) => EffectTickResultV1::Derived {
-            patch: derived.patch().clone(),
-            footprint: derived.footprint().clone(),
-            units,
-            output,
-        },
+        Ok(derived) => {
+            let mut patch = derived.patch().clone();
+            let mut footprint = derived.footprint().clone();
+            let warp_id = frontier.state().root().warp_id;
+            if injected_outside_keys(invocation) {
+                // A node in a warp no key names.
+                footprint
+                    .n_write
+                    .insert_with_warp(crate::WarpId([0xee; 32]), crate::NodeId([0xee; 32]));
+            }
+            if injected_oversized_patch(invocation) {
+                let mut ops = patch.ops().to_vec();
+                ops.extend((0..=super::ACTION_BATCH_OPERATION_LIMIT_V1).map(|index| {
+                    let mut id = [0xef; 32];
+                    id[..8].copy_from_slice(&(index as u64).to_le_bytes());
+                    crate::WarpOp::UpsertNode {
+                        node: crate::NodeKey {
+                            warp_id,
+                            local_id: crate::NodeId(id),
+                        },
+                        record: crate::NodeRecord {
+                            ty: crate::TypeId([0xef; 32]),
+                        },
+                    }
+                }));
+                patch = WarpTickPatchV1::new(
+                    patch.policy_id(),
+                    patch.rule_pack_id(),
+                    patch.commit_status(),
+                    patch.in_slots().to_vec(),
+                    patch.out_slots().to_vec(),
+                    ops,
+                );
+            }
+            EffectTickResultV1::Derived {
+                patch,
+                footprint,
+                units,
+                output,
+            }
+        }
         Err(error) => refusal(
             error.kind(),
             action_record::truncated_detail(&error.to_string()).to_owned(),

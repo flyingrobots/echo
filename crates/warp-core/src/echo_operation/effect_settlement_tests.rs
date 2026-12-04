@@ -91,6 +91,15 @@ fn effect(
             EchoOperationEffectPreparationV1 {
                 keys: DeclaredEffectKeys::exact_of_footprint(&footprint),
                 invocation_id,
+                admission: crate::echo_operation::effect_outcome::EchoOperationEffectAdmissionV1 {
+                    policy_id: [0x61; 32],
+                    maximum_budget: EchoOperationBudgetV1 {
+                        steps: 1,
+                        read_bytes: 1,
+                        write_bytes: 1,
+                    },
+                    admission_id: EchoOperationInvocationAdmissionIdV1::from_recorded([0x62; 32]),
+                },
                 tariff: TARIFF.to_owned(),
                 result,
             },
@@ -255,6 +264,7 @@ fn a_faulted_effect_aborts_the_mixed_unit_and_keeps_every_peer_pending() {
                     action_record::PendingArmV1::AbortedEffect {
                         invocation_id,
                         output,
+                        ..
                     },
                 ),
             ) => {
@@ -395,6 +405,11 @@ fn refused() -> EffectTickResultV1 {
         arm: EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
             stage: EchoOperationEffectEvaluationStageV1::Evaluation,
             detail: "the program refused".to_owned(),
+            observation: Some(crate::EchoOperationEffectFailedObservationV1 {
+                reads_digest: [0xe1; 32],
+                staged_digest: [0xe2; 32],
+                staged_count: 0,
+            }),
         }),
         units: 7,
         output: Vec::new(),

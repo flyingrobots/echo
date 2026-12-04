@@ -155,7 +155,13 @@ fn run(program: &Program, node: NodeKey, frontier: &WorldlineFrontier) -> Effect
     let schema = EffectGraphSchema::from_canonical_bytes(&encode(&schema).unwrap()).unwrap();
     let mut meter = Meter::new(limits());
     program
-        .run(Value::Bool(true), &mut access, &schema, &mut meter)
+        .run(
+            Value::Bool(true),
+            &mut access,
+            &schema,
+            &mut meter,
+            &mut Vec::new(),
+        )
         .err()
         .unwrap()
 }

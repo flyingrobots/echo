@@ -21,6 +21,8 @@ mod intrinsic_names;
 mod lowering_relation;
 mod mutations;
 mod source_modules;
+#[cfg(feature = "trusted_runtime")]
+pub(crate) use mutations::staged_proposal_digest;
 pub use mutations::EffectMutation;
 mod package;
 mod program_refusal;

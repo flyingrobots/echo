@@ -228,3 +228,187 @@ fn atom(fields: &mut BTreeMap<String, Value>) -> Result<AtomPayload, Error> {
         bytes: take(fields, "atomBytes")?.into(),
     })
 }
+
+/// The domain of [`staged_proposal_digest`].
+#[cfg(feature = "trusted_runtime")]
+const STAGED_PROPOSAL_DOMAIN: &[u8] = b"echo:effect-staged-proposal:v1\0";
+
+/// The digest of intents a failed authored run staged, in emission order
+/// (flyingrobots/echo#1290): the count, then each intent's kind byte and
+/// fixed-width fields, an atom as its type and length-prefixed bytes. It is
+/// evidence of the failure, not a proposal.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn staged_proposal_digest(mutations: &[EffectMutation]) -> Hash {
+    fn atom(hasher: &mut blake3::Hasher, atom: &AtomPayload) {
+        hasher.update(&atom.type_id.0);
+        hasher.update(&(atom.bytes.len() as u64).to_le_bytes());
+        hasher.update(&atom.bytes);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(STAGED_PROPOSAL_DOMAIN);
+    hasher.update(&(mutations.len() as u64).to_le_bytes());
+    for mutation in mutations {
+        match mutation {
+            EffectMutation::EnsureNode {
+                node,
+                ty,
+                atom: payload,
+            }
+            | EffectMutation::CreateNode {
+                node,
+                ty,
+                atom: payload,
+            } => {
+                hasher.update(&[if matches!(mutation, EffectMutation::EnsureNode { .. }) {
+                    1
+                } else {
+                    2
+                }]);
+                hasher.update(&node.warp_id.0);
+                hasher.update(&node.local_id.0);
+                hasher.update(&ty.0);
+                atom(&mut hasher, payload);
+            }
+            EffectMutation::ReplaceAtom {
+                node,
+                expected,
+                atom: payload,
+            } => {
+                hasher.update(&[3]);
+                hasher.update(&node.warp_id.0);
+                hasher.update(&node.local_id.0);
+                hasher.update(expected);
+                atom(&mut hasher, payload);
+            }
+            EffectMutation::EnsureEdge { edge, from, to, ty } => {
+                hasher.update(&[4]);
+                hasher.update(&edge.warp_id.0);
+                hasher.update(&edge.local_id.0);
+                hasher.update(&from.0);
+                hasher.update(&to.0);
+                hasher.update(&ty.0);
+            }
+            EffectMutation::ReplaceEdge {
+                edge,
+                expected_to,
+                to,
+            } => {
+                hasher.update(&[5]);
+                hasher.update(&edge.warp_id.0);
+                hasher.update(&edge.local_id.0);
+                hasher.update(&expected_to.0);
+                hasher.update(&to.0);
+            }
+        }
+    }
+    hasher.finalize().into()
+}
+
+#[cfg(all(test, feature = "trusted_runtime"))]
+mod staged_digest_tests {
+    #![allow(clippy::unwrap_used, reason = "test fixtures fail loudly")]
+    use super::*;
+
+    /// The digest's stated layout, assembled byte by byte: the domain, the
+    /// count, then an `EnsureEdge` as kind 4 and its five ids
+    /// (flyingrobots/echo#1290).
+    #[test]
+    fn the_staged_digest_follows_its_stated_layout() {
+        let edge = EffectMutation::EnsureEdge {
+            edge: EdgeKey {
+                warp_id: WarpId([1; 32]),
+                local_id: crate::EdgeId([2; 32]),
+            },
+            from: NodeId([3; 32]),
+            to: NodeId([4; 32]),
+            ty: TypeId([5; 32]),
+        };
+        let mut bytes = b"echo:effect-staged-proposal:v1\0".to_vec();
+        bytes.extend_from_slice(&1_u64.to_le_bytes());
+        bytes.push(4);
+        for fill in 1..=5_u8 {
+            bytes.extend_from_slice(&[fill; 32]);
+        }
+        let expected: Hash = blake3::hash(&bytes).into();
+        assert_eq!(staged_proposal_digest(&[edge]), expected);
+        let mut empty = b"echo:effect-staged-proposal:v1\0".to_vec();
+        empty.extend_from_slice(&0_u64.to_le_bytes());
+        assert_eq!(
+            staged_proposal_digest(&[]),
+            Hash::from(blake3::hash(&empty))
+        );
+    }
+    /// Every other kind, by its stated layout: kinds 1 and 2 (node, type,
+    /// atom), 3 (node, expected digest, atom) and 5 (edge, expected and new
+    /// targets); an atom is its type, its `u64` length and its bytes.
+    #[test]
+    fn every_staged_kind_follows_its_stated_layout() {
+        let node = NodeKey {
+            warp_id: WarpId([1; 32]),
+            local_id: NodeId([2; 32]),
+        };
+        let atom = AtomPayload {
+            type_id: TypeId([6; 32]),
+            bytes: vec![0xab, 0xcd, 0xef].into(),
+        };
+        let atom_bytes = |out: &mut Vec<u8>| {
+            out.extend_from_slice(&[6; 32]);
+            out.extend_from_slice(&3_u64.to_le_bytes());
+            out.extend_from_slice(&[0xab, 0xcd, 0xef]);
+        };
+        let one = |kind: u8, body: &dyn Fn(&mut Vec<u8>)| {
+            let mut bytes = b"echo:effect-staged-proposal:v1\0".to_vec();
+            bytes.extend_from_slice(&1_u64.to_le_bytes());
+            bytes.push(kind);
+            body(&mut bytes);
+            Hash::from(blake3::hash(&bytes))
+        };
+        let node_head = |out: &mut Vec<u8>, third: u8| {
+            out.extend_from_slice(&[1; 32]);
+            out.extend_from_slice(&[2; 32]);
+            out.extend_from_slice(&[third; 32]);
+            atom_bytes(out);
+        };
+        let ensure = EffectMutation::EnsureNode {
+            node,
+            ty: TypeId([5; 32]),
+            atom: atom.clone(),
+        };
+        assert_eq!(
+            staged_proposal_digest(&[ensure]),
+            one(1, &|b| node_head(b, 5))
+        );
+        let create = EffectMutation::CreateNode {
+            node,
+            ty: TypeId([5; 32]),
+            atom: atom.clone(),
+        };
+        assert_eq!(
+            staged_proposal_digest(&[create]),
+            one(2, &|b| node_head(b, 5))
+        );
+        let replace = EffectMutation::ReplaceAtom {
+            node,
+            expected: [7; 32],
+            atom,
+        };
+        assert_eq!(
+            staged_proposal_digest(&[replace]),
+            one(3, &|b| node_head(b, 7))
+        );
+        let retarget = EffectMutation::ReplaceEdge {
+            edge: EdgeKey {
+                warp_id: WarpId([1; 32]),
+                local_id: crate::EdgeId([2; 32]),
+            },
+            expected_to: NodeId([3; 32]),
+            to: NodeId([4; 32]),
+        };
+        let expected = one(5, &|b| {
+            for fill in 1..=4_u8 {
+                b.extend_from_slice(&[fill; 32]);
+            }
+        });
+        assert_eq!(staged_proposal_digest(&[retarget]), expected);
+    }
+}

@@ -163,16 +163,24 @@ impl Program {
         }
         Ok(program)
     }
+    /// Runs the program. Every intent it emits is staged in `staged`, in
+    /// emission order; on success they move into the returned evaluation,
+    /// and on failure `staged` keeps the intents emitted before it, as
+    /// unpublished evidence (Table 11, flyingrobots/echo#1290).
     pub(super) fn run(
         &self,
         input: Value,
         access: &mut RecordedNodeAccess<'_, '_>,
         schema: &EffectGraphSchema,
         meter: &mut Meter,
+        staged: &mut Vec<EffectMutation>,
     ) -> Result<Evaluation, EffectFrameError> {
+        staged.clear();
         meter.with_component(self.limits, |meter| match self.schedule {
-            CostSchedule::Copying => self.run_body(input, access, schema, meter),
-            CostSchedule::SharedReads => shared::run_body(self, input, access, schema, meter),
+            CostSchedule::Copying => self.run_body(input, access, schema, meter, staged),
+            CostSchedule::SharedReads => {
+                shared::run_body(self, input, access, schema, meter, staged)
+            }
         })
     }
     fn run_body(
@@ -181,6 +189,7 @@ impl Program {
         access: &mut RecordedNodeAccess<'_, '_>,
         schema: &EffectGraphSchema,
         meter: &mut Meter,
+        staged: &mut Vec<EffectMutation>,
     ) -> Result<Evaluation, EffectFrameError> {
         validate(&input, &self.input, meter, 0).map_err(|e| {
             if e == Error::InvalidArtifact {
@@ -209,7 +218,7 @@ impl Program {
         meter.adopt_tariff(&before_admission);
         let mut run = Run {
             locals,
-            mutations: Vec::new(),
+            mutations: staged,
             access,
             schema,
             meter,
@@ -222,7 +231,7 @@ impl Program {
         validate(&value, &self.output, run.meter, 0)?;
         Ok(Evaluation {
             output: self.output_bytes(&value, run.meter)?,
-            mutations: run.mutations,
+            mutations: std::mem::take(run.mutations),
         })
     }
     /// Runs one block in order. A loop runs its body once per item of the
@@ -693,7 +702,7 @@ fn graph_read_count(
 /// The state one evaluation threads through its blocks.
 struct Run<'p, 'm, 'a, 'b> {
     locals: BTreeMap<&'p str, Value>,
-    mutations: Vec<EffectMutation>,
+    mutations: &'m mut Vec<EffectMutation>,
     access: &'m mut RecordedNodeAccess<'a, 'b>,
     schema: &'m EffectGraphSchema,
     meter: &'m mut Meter,

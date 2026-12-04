@@ -69,11 +69,45 @@ impl EchoOperationEffectEvaluationStageV1 {
     }
 }
 
-/// An effect evaluation's refusal: its stage and its diagnostic.
+/// The observation a failed authored evaluation keeps (Table 11's
+/// complete-language-failure row, flyingrobots/echo#1290): its reads and
+/// the intents it staged before it failed, as fixed-size evidence. The
+/// charge is on the outcome. The staged intents are never published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EchoOperationEffectFailedObservationV1 {
+    pub(crate) reads_digest: Hash,
+    pub(crate) staged_digest: Hash,
+    pub(crate) staged_count: u32,
+}
+
+impl EchoOperationEffectFailedObservationV1 {
+    /// The digest of the frame's recorded read footprint, in the same
+    /// digest a committed effect's footprint uses.
+    #[must_use]
+    pub const fn reads_digest(&self) -> Hash {
+        self.reads_digest
+    }
+
+    /// The digest of the staged intents, in emission order.
+    #[must_use]
+    pub const fn staged_digest(&self) -> Hash {
+        self.staged_digest
+    }
+
+    /// How many intents were staged before the failure.
+    #[must_use]
+    pub const fn staged_count(&self) -> u32 {
+        self.staged_count
+    }
+}
+
+/// An effect evaluation's refusal: its stage, its diagnostic and, for a
+/// failure of the authored evaluation itself, its kept observation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchoOperationEffectEvaluationRefusalV1 {
     pub(crate) stage: EchoOperationEffectEvaluationStageV1,
     pub(crate) detail: String,
+    pub(crate) observation: Option<EchoOperationEffectFailedObservationV1>,
 }
 
 impl EchoOperationEffectEvaluationRefusalV1 {
@@ -87,6 +121,13 @@ impl EchoOperationEffectEvaluationRefusalV1 {
     #[must_use]
     pub fn detail(&self) -> &str {
         &self.detail
+    }
+
+    /// The kept observation: present exactly when the stage is
+    /// [`EchoOperationEffectEvaluationStageV1::Evaluation`].
+    #[must_use]
+    pub const fn observation(&self) -> Option<&EchoOperationEffectFailedObservationV1> {
+        self.observation.as_ref()
     }
 }
 

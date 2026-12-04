@@ -395,6 +395,11 @@ fn refused() -> EffectTickResultV1 {
         arm: EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
             stage: EchoOperationEffectEvaluationStageV1::Evaluation,
             detail: "the program refused".to_owned(),
+            observation: Some(crate::EchoOperationEffectFailedObservationV1 {
+                reads_digest: [0xe1; 32],
+                staged_digest: [0xe2; 32],
+                staged_count: 0,
+            }),
         }),
         units: 7,
         output: Vec::new(),

@@ -65,10 +65,24 @@ fn admit_block(instructions: &[Instruction]) -> Result<(), Error> {
                 admit_block(then_body)?;
                 admit_block(else_body)?;
             }
-            Instruction::Let(binding)
-            | Instruction::Mutation { binding, .. }
-            | Instruction::Read { binding, .. }
-            | Instruction::GraphRead { binding, .. } => admit_expression(&binding.value)?,
+            Instruction::Let(binding) | Instruction::Mutation { binding, .. } => {
+                admit_expression(&binding.value)?;
+            }
+            // A read's arm payloads run on this evaluator too
+            // (flyingrobots/echo#1312), as an attempt arm's do.
+            Instruction::Read {
+                binding, failures, ..
+            }
+            | Instruction::GraphRead {
+                binding, failures, ..
+            } => {
+                admit_expression(&binding.value)?;
+                for arm in failures.values() {
+                    if let Some(built) = &arm.payload {
+                        admit_expression(&built.record)?;
+                    }
+                }
+            }
             Instruction::Require { condition, reason } => {
                 admit_predicate(condition)?;
                 admit_expression(&reason.payload)?;

@@ -1126,3 +1126,37 @@ fn both_schedules_build_and_charge_the_same_arm_payloads() {
         assert_eq!(copied.tariff, shared.tariff);
     }
 }
+
+/// An arm payload the shared evaluator cannot run (a text constant) is
+/// refused at admission, as an `attempt` arm's is, so the two schedules never
+/// disagree on that failure (#1320 review). The relation and the lowering
+/// relation see both arms edited alike.
+#[test]
+fn an_arm_payload_the_shared_evaluator_cannot_run_is_refused_at_admission() {
+    let (bytes, _) = arm_payload_package();
+    let (edited, identity) = arm_edited_package_of(&bytes, |arm| {
+        *entry_mut(arm, "payload") = publication::map([(
+            "check",
+            publication::map([
+                ("kind", publication::text("const")),
+                (
+                    "value",
+                    publication::map([
+                        ("kind", publication::text("text")),
+                        ("value", publication::text("presence")),
+                    ]),
+                ),
+            ]),
+        )]);
+    });
+    let (mut host, _) = host(state(&Shape::root(vec![TARGET])));
+    let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget());
+    let installed = host
+        .admit_echo_operation_package(&policy, edited)
+        .ok()
+        .is_some_and(|admitted| {
+            host.install_admitted_echo_operation_package(admitted)
+                .is_ok()
+        });
+    assert!(!installed);
+}

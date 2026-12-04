@@ -26,6 +26,16 @@ pub enum EffectPackageRefusal {
     UnsupportedProgram(ProgramRefusal),
     /// The graph schema or footprint law is one runtime admission refuses.
     Contract(crate::effect_contract::ContractRefusal),
+    /// The program's `max_allocated_bytes` is below its verified static
+    /// allocation bound, so a worst-case evaluation could only end in a
+    /// runtime budget refusal; the lowerer refuses such a configuration the
+    /// same way (flyingrobots/echo#1313, flyingrobots/echo#1319).
+    AllocationBelowBound {
+        /// The program's `max_allocated_bytes`.
+        configured: u64,
+        /// The program's verified static allocation bound in bytes.
+        bound: u64,
+    },
 }
 
 impl std::fmt::Display for EffectPackageRefusal {
@@ -37,6 +47,12 @@ impl std::fmt::Display for EffectPackageRefusal {
                 "the compiled effect program is outside the checked profile"
             }
             Self::Contract(refusal) => refusal.code(),
+            Self::AllocationBelowBound { configured, bound } => {
+                return write!(
+                    f,
+                    "configured maxAllocatedBytes {configured} is below the program's static allocation bound {bound}"
+                );
+            }
         })
     }
 }
@@ -127,6 +143,16 @@ pub fn verify_effect_package(package: &[u8]) -> Result<(), EffectPackageRefusal>
         || text(get(&program, "output_type", E)?, E)? != judged.output
     {
         return Err(B);
+    }
+    // flyingrobots/echo#1319: a program that cannot hold its own worst-case
+    // allocation is refused here, as the lowerer refuses its configuration
+    // (flyingrobots/echo#1313), rather than at run time.
+    let configured = unsigned(get(&program, "max_allocated_bytes", E)?)?;
+    if configured < judged.allocation_bound {
+        return Err(EffectPackageRefusal::AllocationBelowBound {
+            configured,
+            bound: judged.allocation_bound,
+        });
     }
     let mut footprint = blake3::Hasher::new();
     footprint.update(b"echo:operation-footprint-law:v1\0");

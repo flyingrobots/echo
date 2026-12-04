@@ -15,7 +15,7 @@ mod replace_range_request;
 
 use echo_edict_canonical::{decode_canonical_cbor_v1 as decode, CanonicalValueV1 as V};
 use echo_edict_provider_lowerer::{effect_publication::effect_bound_units, lower};
-use replace_range_request::link_arm_payload;
+use replace_range_request::{link_arm_payload, with_edited_ir};
 
 fn field<'a>(value: &'a V, key: &str) -> &'a V {
     let V::Map(fields) = value else { panic!("map") };
@@ -135,4 +135,166 @@ fn retain_the_arm_payload_package() {
         format!("{}\n", hex::encode(lowered_bytes())),
     )
     .expect("written");
+}
+
+/// Applies `edit` to the payload of every arm, in Core and Target IR alike,
+/// whose obstruction value calls `callee`.
+fn edit_payload(value: &mut V, callee: &str, edit: &dyn Fn(&mut Vec<(V, V)>)) {
+    match value {
+        V::Map(fields) => {
+            let calls = fields.iter().any(|(key, value)| {
+                key == &V::Text("value".into())
+                    && matches!(value, V::Map(call) if call.iter().any(|(k, v)| {
+                        k == &V::Text("callee".into()) && v == &V::Text(callee.into())
+                    }))
+            });
+            for (key, item) in fields.iter_mut() {
+                match item {
+                    V::Map(payload) if calls && key == &V::Text("payload".into()) => edit(payload),
+                    _ => edit_payload(item, callee, edit),
+                }
+            }
+        }
+        V::Array(items) => items
+            .iter_mut()
+            .for_each(|item| edit_payload(item, callee, edit)),
+        _ => {}
+    }
+}
+
+/// A constant bytes expression of `bytes`.
+fn bytes_const(bytes: &[u8]) -> V {
+    let text = |s: &str| V::Text(s.into());
+    V::Map(vec![
+        (text("kind"), text("const")),
+        (
+            text("value"),
+            V::Map(vec![
+                (text("kind"), text("bytes")),
+                (text("value"), V::Bytes(bytes.to_vec())),
+            ]),
+        ),
+    ])
+}
+
+/// Sets `name`'s field expression, adding the field when it is absent.
+fn set(payload: &mut Vec<(V, V)>, name: &str, value: V) {
+    let key = V::Text(name.into());
+    match payload.iter_mut().find(|(k, _)| k == &key) {
+        Some((_, item)) => *item = value,
+        None => payload.push((key, value)),
+    }
+    payload.sort_by(|(a, _), (b, _)| {
+        let (V::Text(a), V::Text(b)) = (a, b) else {
+            panic!("text keys")
+        };
+        a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+    });
+}
+
+/// `link_arm_payload` with `edit` applied to the payload that `callee`'s arm
+/// builds, repinned.
+fn edited(
+    callee: &str,
+    edit: impl Fn(&mut Vec<(V, V)>),
+) -> echo_edict_provider_lowerer::LoweringRequestV1 {
+    with_edited_ir(link_arm_payload(), |value| {
+        edit_payload(value, callee, &edit)
+    })
+}
+
+/// The payloads that do not match their obstruction's `payloadSchema`
+/// (flyingrobots/echo#1327): `SourceMissing` declares
+/// `Record<check:Bytes<max=24>>` and `EdgeBoundExceeded` declares
+/// `Record<anchor:Bytes<exact=32>,node:Bytes<exact=32>>`.
+fn mismatched() -> Vec<(&'static str, echo_edict_provider_lowerer::LoweringRequestV1)> {
+    vec![
+        (
+            "a renamed field",
+            edited("fx.SourceMissing", |payload| {
+                let value = payload.remove(0).1;
+                set(payload, "wrong", value);
+            }),
+        ),
+        (
+            "a field of the wrong type",
+            edited("fx.SourceMissing", |payload| {
+                set(payload, "check", bytes_const(&[7; 30]));
+            }),
+        ),
+        (
+            "a missing field",
+            edited("fx.EdgeBoundExceeded", |payload| {
+                payload.retain(|(key, _)| key != &V::Text("node".into()));
+            }),
+        ),
+        (
+            "an extra field",
+            edited("fx.SourceMissing", |payload| {
+                set(payload, "extra", bytes_const(b"x"));
+            }),
+        ),
+    ]
+}
+
+/// Control for the edit and repinning: a payload changed the same way that
+/// still matches its schema lowers, at the same bound.
+#[test]
+fn a_payload_edited_within_its_schema_still_lowers() {
+    let request = edited("fx.SourceMissing", |payload| {
+        set(payload, "check", bytes_const(b"absent!!"));
+    });
+    let success = lower(request)
+        .unwrap_or_else(|refusal| panic!("the control is refused: {:?}", refusal.diagnostics));
+    let package = decode(&success.outputs[0].artifact.bytes).expect("package");
+    let program = decode(&embedded(&package, "program")).expect("program envelope");
+    let bound = field(field(&program, "effect_profile"), "bound");
+    assert_eq!(field(bound, "units"), &V::Integer(compiler_bound()));
+}
+
+/// The lowerer refuses an arm payload that does not match its obstruction's
+/// `payloadSchema` (flyingrobots/echo#1327), and refuses it as a typing
+/// refusal, not for its bound: each edit is judged before its price.
+#[test]
+fn a_payload_outside_its_schema_is_refused() {
+    let verdicts: Vec<_> = mismatched()
+        .into_iter()
+        .map(|(name, request)| {
+            let codes = match lower(request) {
+                Ok(_) => vec!["admitted".to_owned()],
+                Err(refusal) => refusal
+                    .diagnostics
+                    .iter()
+                    .map(|diagnostic| diagnostic.code.clone())
+                    .collect(),
+            };
+            (name, codes)
+        })
+        .collect();
+    let expected: Vec<_> = verdicts
+        .iter()
+        .map(|(name, _)| (*name, vec!["effect-program.typing-certificate".to_owned()]))
+        .collect();
+    assert_eq!(verdicts, expected);
+}
+
+/// A bare arm builds the empty record and stays admitted against any
+/// schema, as the compiler admits it (Amblicit `check_schema_payload`;
+/// refusing it is flyingrobots/amblicit#450): `scanBound` maps to
+/// `ScanBoundExceeded`, whose schema is a String, with no payload.
+#[test]
+fn a_bare_arm_is_admitted_against_any_schema() {
+    let request = link_arm_payload();
+    let core = decode(&request.core.artifact.bytes).expect("core");
+    let V::Array(nodes) = field(
+        field(field(field(&core, "intents"), "link"), "body"),
+        "nodes",
+    ) else {
+        panic!("nodes")
+    };
+    let V::Map(arm) = field(field(&nodes[0], "obstructionMap"), "scanBound") else {
+        panic!("arm")
+    };
+    assert!(arm.iter().all(|(key, _)| key != &V::Text("payload".into())));
+    assert!(lower(request).is_ok());
 }

@@ -294,10 +294,46 @@ pub fn with_configured_allocation(mut request: LoweringRequestV1, bytes: u64) ->
         .1 = V::Integer(i128::from(bytes));
     let before = identities(&configuration.artifact);
     rebind(&mut configuration.artifact, &value);
-    let mut pending: Vec<_> = before
+    let pending = before
         .into_iter()
         .zip(identities(&configuration.artifact))
         .collect();
+    repin(&mut request, pending);
+    request
+}
+
+/// `request` with `edit` applied to its Core and then to its Target IR, each
+/// repinned as [`with_configured_allocation`] repins: every artifact that
+/// names a changed identity is rewritten and rebound in turn
+/// (flyingrobots/echo#1327).
+#[allow(dead_code)]
+pub fn with_edited_ir(mut request: LoweringRequestV1, edit: impl Fn(&mut V)) -> LoweringRequestV1 {
+    let mut core = decode(&request.core.artifact.bytes).expect("Core");
+    edit(&mut core);
+    let before = identities(&request.core);
+    rebind(&mut request.core, &core);
+    let pending = before.into_iter().zip(identities(&request.core)).collect();
+    repin(&mut request, pending);
+    let target = request
+        .semantic_inputs
+        .iter_mut()
+        .find(|input| input.role == "06-target-ir")
+        .expect("Target IR");
+    let mut value = decode(&target.artifact.artifact.bytes).expect("Target IR");
+    edit(&mut value);
+    let before = identities(&target.artifact);
+    rebind(&mut target.artifact, &value);
+    let pending = before
+        .into_iter()
+        .zip(identities(&target.artifact))
+        .collect();
+    repin(&mut request, pending);
+    request
+}
+
+/// Rewrites each `(old, new)` identity wherever an artifact names it, and
+/// rebinds that artifact, until no identity changes.
+fn repin(request: &mut LoweringRequestV1, mut pending: Vec<(Vec<u8>, Vec<u8>)>) {
     while let Some((old, new)) = pending.pop() {
         let artifacts = std::iter::once(&mut request.core)
             .chain(std::iter::once(&mut request.target_profile))
@@ -318,5 +354,4 @@ pub fn with_configured_allocation(mut request: LoweringRequestV1, bytes: u64) ->
             }
         }
     }
-    request
 }

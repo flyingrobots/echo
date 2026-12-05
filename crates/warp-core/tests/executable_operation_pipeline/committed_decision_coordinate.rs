@@ -7,10 +7,11 @@
 use super::*;
 
 /// Submits one fixed update per node on one head, ticks once and returns
-/// the host, the head, each submission and the one step.
+/// the WAL directory, the host, the head, each submission and the one step.
 fn commit_fixed_actions(
     nodes: &[(&'static [u8], &'static [u8])],
 ) -> (
+    TempWalDir,
     TrustedRuntimeHost,
     WriterHeadKey,
     Vec<[u8; 32]>,
@@ -21,6 +22,9 @@ fn commit_fixed_actions(
         make_type_id("operation-fixture-node"),
         Some((make_type_id("operation-fixture-atom"), b"second-before")),
     );
+    let wal_dir = TempWalDir::new();
+    host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the fixture WAL opens");
     let installed = install_fixture_operation(&mut host);
     host.install_echo_operation_action_admission_policy_v1(invocation_policy());
     let mut submissions = Vec::new();
@@ -41,7 +45,7 @@ fn commit_fixed_actions(
     let steps = host.tick_once().expect("the scheduler commits the Actions");
     assert_eq!(steps.len(), 1, "one Tick decides every Action");
     let step = steps[0].clone();
-    (host, head_key, submissions, step)
+    (wal_dir, host, head_key, submissions, step)
 }
 
 fn committed_coordinate(
@@ -60,7 +64,8 @@ fn committed_coordinate(
 
 #[test]
 fn committed_outcome_carries_decision_coordinate() {
-    let (host, head_key, submissions, step) = commit_fixed_actions(&[(b"before", b"after")]);
+    let (_wal_dir, host, head_key, submissions, step) =
+        commit_fixed_actions(&[(b"before", b"after")]);
     let coordinate = committed_coordinate(&host, &submissions[0]);
     let tick_receipt_digest = host
         .runtime()
@@ -84,7 +89,7 @@ fn committed_outcome_carries_decision_coordinate() {
 
 #[test]
 fn two_committed_fixed_candidates_have_distinct_member_indexes() {
-    let (host, _, submissions, step) = commit_fixed_actions(&[
+    let (_wal_dir, host, _, submissions, step) = commit_fixed_actions(&[
         (b"before", b"first-after"),
         (b"second-before", b"second-after"),
     ]);

@@ -20,6 +20,17 @@
 
 ### Added
 
+- A committed Action outcome now carries its decision coordinate, as
+  obstructed and conflicting outcomes already did
+  (flyingrobots/echo#1084; C003 I3). `EchoOperationReceiptV1::decision_coordinate`
+  returns the writer head, frontier tick after, global tick, commit identity,
+  tick receipt digest and member index of the Tick that committed it, and
+  `None` for a receipt no scheduler Action batch decided. The coordinate sits
+  beside the receipt: its canonical bytes and digests are unchanged. The
+  fixed-only batch goldens now print it. Witnesses:
+  `committed_outcome_carries_decision_coordinate` and
+  `two_committed_fixed_candidates_have_distinct_member_indexes`.
+
 - The W9 package (`tests/ambyte-w9-conformance`) has a new part,
   `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem
   WAL, an invocation with budget `B = U - 1` is refused at admission as

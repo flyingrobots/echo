@@ -177,9 +177,9 @@ which also lists `variants`.
 | `toolchain`     | yes                          | Exact compiler version and build profile.                                                                                |
 | `reproduce`     | yes                          | Non-empty ordered list of the exact commands, including checkout and setup for each variant.                             |
 | `data`          | yes                          | List of raw-data files, relative to the study's directory, with no `..`. Every file must exist. May be `[]`.             |
-| `spec`          | yes                          | Repository-relative path of the owning specification or topic. Must exist.                                               |
+| `spec`          | yes                          | Repository-relative path (no `..`) of the owning specification or topic. Must exist.                                     |
 | `status`        | yes                          | `current`, or `superseded` when a newer study replaces it.                                                               |
-| `superseded_by` | when `status: superseded`    | Repository-relative path of the successor study. Not allowed on a `current` study.                                       |
+| `superseded_by` | when `status: superseded`    | Repository-relative path of the successor study under `docs/topics/*/studies/`. Not allowed on a `current` study.        |
 | `variants`      | when comparing source states | List of `{name, revision, data}`: each variant's exact revision (or base plus patch) and which `data` files it produced. |
 
 `cargo xtask lint-studies` checks every study against this table, rejects

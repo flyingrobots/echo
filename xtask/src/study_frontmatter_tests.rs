@@ -254,3 +254,22 @@ fn studies_are_found_only_under_topic_study_directories() {
         ]
     );
 }
+
+#[test]
+fn a_spec_outside_the_repository_is_reported() {
+    for outside in ["/etc", "../outside.md"] {
+        let repo = Repo::new("spec-outside");
+        let study = repo.study(&valid().replace("docs/spec/scheduler.md", outside));
+        assert_eq!(repo.fields(&study), vec!["spec".to_owned()], "{outside}");
+    }
+}
+
+#[test]
+fn a_successor_outside_the_study_directories_is_reported() {
+    let repo = Repo::new("successor-outside");
+    let study = repo.study(&valid().replace(
+        "status: current",
+        "status: superseded\nsuperseded_by: docs/spec/scheduler.md",
+    ));
+    assert_eq!(repo.fields(&study), vec!["superseded_by".to_owned()]);
+}

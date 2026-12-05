@@ -122,14 +122,14 @@ fn is_calendar_date(value: &str) -> bool {
         .is_ok_and(|month| time::Date::from_calendar_date(year, month, day).is_ok())
 }
 
-/// Resolves a `data` entry against the study's directory, refusing absolute
-/// paths and any `..` component.
-fn data_path(study_dir: &Path, entry: &str) -> Option<PathBuf> {
+/// Returns `entry` as a path when it has only plain components: no root, no
+/// `.` or `..`, so joining it to a directory stays below that directory.
+fn plain_relative(entry: &str) -> Option<&Path> {
     let relative = Path::new(entry);
     let plain = relative
         .components()
         .all(|component| matches!(component, Component::Normal(_)));
-    (plain && !entry.is_empty()).then(|| study_dir.join(relative))
+    (plain && !entry.is_empty()).then_some(relative)
 }
 
 /// Checks one study's frontmatter. `study` is relative to `repo_root`.
@@ -206,7 +206,7 @@ pub(crate) fn check_study(repo_root: &Path, study: &Path) -> Result<Vec<StudyPro
             None => problems.add("data", "must be a list of paths relative to the study"),
             Some(entries) => {
                 for entry in entries {
-                    match data_path(study_dir, entry) {
+                    match plain_relative(entry).map(|relative| study_dir.join(relative)) {
                         Some(file) if file.is_file() => {}
                         Some(_) => problems.add("data", format!("`{entry}` does not exist")),
                         None => problems.add(
@@ -223,8 +223,14 @@ pub(crate) fn check_study(repo_root: &Path, study: &Path) -> Result<Vec<StudyPro
 
     if present("spec") {
         match text_field(&map, "spec") {
-            Some(spec) if repo_root.join(spec).exists() => {}
-            Some(spec) => problems.add("spec", format!("`{spec}` does not exist")),
+            Some(spec) => match plain_relative(spec) {
+                Some(relative) if repo_root.join(relative).exists() => {}
+                Some(_) => problems.add("spec", format!("`{spec}` does not exist")),
+                None => problems.add(
+                    "spec",
+                    format!("`{spec}` must be a repository-relative path"),
+                ),
+            },
             None => problems.add("spec", "must be a repository-relative path"),
         }
     }
@@ -239,7 +245,10 @@ pub(crate) fn check_study(repo_root: &Path, study: &Path) -> Result<Vec<StudyPro
             problems.add("superseded_by", "required when `status` is `superseded`");
         }
         (Some("superseded"), true) => match successor {
-            Some(next) if repo_root.join(next).is_file() => {}
+            Some(next)
+                if plain_relative(next).is_some_and(|relative| {
+                    is_topic_study(relative) && repo_root.join(relative).is_file()
+                }) => {}
             _ => problems.add("superseded_by", "must name an existing successor study"),
         },
         (_, true) => problems.add(

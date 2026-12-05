@@ -440,3 +440,30 @@ fn attempt_replay_holds_no_observations_outside_the_store() {
         0
     );
 }
+
+/// C016 "Required outcomes" (a wrong parent, not only at genesis): after a
+/// commit, a failed read's attempt names that commit as its parent; a record
+/// naming any other parent is refused.
+#[test]
+fn a_wrong_parent_after_a_commit_is_refused() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = hello_host();
+    let first = submit(&mut owner, head_key, |owner| {
+        read_root_invocation(owner, head_key)
+    });
+    assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&first),
+        Some(warp_core::EchoOperationActionOutcomeV1::Committed(_))
+    ));
+    let read = submit(&mut owner, head_key, |owner| {
+        reading_type(owner, head_key, make_type_id("not-document").0)
+    });
+    tick_without_commit(&mut owner, head_key, &read);
+    refused(
+        &owner,
+        0,
+        Tamper::ParentCommit,
+        "parent is not the frontier at its position",
+    );
+}

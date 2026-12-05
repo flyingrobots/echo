@@ -4622,6 +4622,9 @@ pub(crate) enum ExecutionCause {
     KindNotImplemented = 1,
     /// An Action without a node anchor has no execution path.
     NoAnchor = 2,
+    /// A profiled effect's installed admission policy has no effect host
+    /// policy (C023 rule 3).
+    NoEffectHostPolicy = 3,
 }
 
 /// The delegated-budget check of admission (C016 Table 72, code 9): the
@@ -5133,7 +5136,7 @@ fn effect_tick_execution_v1(
         EchoOperationInvocationKind::BoundedRead => Ok(()),
         #[cfg(feature = "trusted_runtime")]
         EchoOperationInvocationKind::EdictEffect if profiled && !has_effect_host_policy => {
-            Err("the installed effect's admission policy has no effect host policy (C023 rule 3)")
+            Err(NO_EFFECT_HOST_POLICY_DETAIL)
         }
         #[cfg(feature = "trusted_runtime")]
         EchoOperationInvocationKind::EdictEffect if profiled => Ok(()),
@@ -5146,11 +5149,20 @@ fn effect_tick_execution_v1(
 /// cause: an Action with no anchor and no other execution path.
 const NO_ANCHOR_EXECUTION_DETAIL: &str = "authored-effect Action execution is not implemented";
 
-/// The typed cause of an `effect_tick_execution_v1` refusal: an Action with
-/// no anchor and no other execution path is cause 2. The C023 effect host
-/// policy refusal has no Table 72 cause and carries none.
+/// The detail of the C023 rule 3 refusal: a profiled effect whose installed
+/// admission policy has no effect host policy (Table 72, code 3 cause 3).
+const NO_EFFECT_HOST_POLICY_DETAIL: &str =
+    "the installed effect's admission policy has no effect host policy (C023 rule 3)";
+
+/// The typed cause of an `effect_tick_execution_v1` refusal (Table 72,
+/// code 3): an Action with no anchor and no other execution path is cause
+/// 2, and a profiled effect with no effect host policy is cause 3.
 fn execution_cause_v1(detail: &str) -> Option<ExecutionCause> {
-    (detail == NO_ANCHOR_EXECUTION_DETAIL).then_some(ExecutionCause::NoAnchor)
+    match detail {
+        NO_ANCHOR_EXECUTION_DETAIL => Some(ExecutionCause::NoAnchor),
+        NO_EFFECT_HOST_POLICY_DETAIL => Some(ExecutionCause::NoEffectHostPolicy),
+        _ => None,
+    }
 }
 
 /// Step A, then for a bounded read the grant skip, the C005 checks and the

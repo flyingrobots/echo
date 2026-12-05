@@ -12,6 +12,15 @@
   its other error exits do (flyingrobots/echo#1072). Witness:
   `coordinator_error_restores_host_admission_state`.
 
+- `inputs.paths` lock lines name each package's source
+  (`lock <name> <version> <source> <checksum>`), and the list covers every
+  xtask source file (`xtask/src/**`) and the external packages the xtask
+  binary links, not only the component driver module.
+  Before, an edit to another xtask module or a re-resolution to another
+  source with the same name and version left `status` at a false `current`
+  (flyingrobots/echo#1395). `promotion.json` records the new `inputs` digest
+  `f22c90cd…dc906d`, conditional on both exact-byte CI jobs passing.
+
 ### Fixed (CI)
 
 - `classify-changes` no longer shallow-fetches the base ref, so a pull
@@ -32,6 +41,17 @@
   declaration function reads arguments only, so the harness requires it to
   equal the admitted `read_aperture`. The test runs apart from the parts in
   `scripts/verify-ambyte-w9-conformance.sh`, by exact name.
+
+- Tag 10 encodes the three effect admission refusals that recovery can
+  prove from retained data (flyingrobots/echo#1389): code 16
+  `EffectProfileMetadataMissing`, code 17 `EffectKeysUnavailable` (no cause
+  byte), and code 3 cause 3 for `ExecutionUnavailable` with no effect host
+  policy, each with flag 1. On a WAL host they are now written and terminal
+  instead of quarantined. A `MalformedInvocation` raised after decoding
+  stays quarantined. Recovery re-evaluation by code remains
+  flyingrobots/echo#1371. Witnesses: `pinned_effect_refusal_vectors_decode`
+  and the three tests in `effect_tick_tests/tag10_refusals.rs`.
+
 - The W9 package (`tests/ambyte-w9-conformance`) has a new part,
   `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem
   WAL, an invocation with budget `B = U - 1` is refused at admission as

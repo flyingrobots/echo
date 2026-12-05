@@ -31,6 +31,7 @@ mod provider_status;
 mod run_edict_operation;
 mod runtime_counter_diagnostic;
 mod study_frontmatter;
+mod study_yaml;
 
 #[derive(Parser)]
 #[command(

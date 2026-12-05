@@ -3,11 +3,10 @@
 
 //! This module owns the study frontmatter check (`cargo xtask lint-studies`).
 
+use crate::study_yaml::{self, Mapping as Hash, Node};
 use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
-use yaml_rust2::yaml::Hash;
-use yaml_rust2::{Yaml, YamlLoader};
 
 /// One frontmatter problem in one study.
 #[derive(Debug)]
@@ -94,8 +93,7 @@ fn frontmatter_text(markdown: &str) -> Option<String> {
 }
 
 fn text_field<'y>(map: &'y Hash, field: &str) -> Option<&'y str> {
-    map.get(&Yaml::String(field.to_owned()))
-        .and_then(Yaml::as_str)
+    map.get(field).and_then(Node::as_str)
 }
 
 fn is_full_sha(value: &str) -> bool {
@@ -145,35 +143,29 @@ pub(crate) fn check_study(repo_root: &Path, study: &Path) -> Result<Vec<StudyPro
         problems.add("frontmatter", "the file must start with a `---` YAML block");
         return Ok(problems.found);
     };
-    let map = match YamlLoader::load_from_str(&yaml) {
-        Ok(documents) => {
-            if let Some(Yaml::Hash(map)) = documents.into_iter().next() {
-                map
-            } else {
-                problems.add("frontmatter", "the YAML block must be a mapping");
-                return Ok(problems.found);
-            }
-        }
+    let map = match study_yaml::parse(&yaml) {
+        Ok(map) => map,
         Err(error) => {
-            problems.add("frontmatter", format!("invalid YAML: {error}"));
+            problems.add(
+                "frontmatter",
+                format!("unsupported or invalid YAML: {error}"),
+            );
             return Ok(problems.found);
         }
     };
 
     for key in map.keys() {
-        match key.as_str() {
-            Some(name) if FIELDS.contains(&name) => {}
-            Some(name) => problems.add(name, "unknown field"),
-            None => problems.add("frontmatter", "every key must be a string"),
+        if !FIELDS.contains(&key) {
+            problems.add(key, "unknown field");
         }
     }
     for field in REQUIRED {
-        if !map.contains_key(&Yaml::String(field.to_owned())) {
+        if !map.contains_key(field) {
             problems.add(field, "required field is missing");
         }
     }
 
-    let present = |field: &str| map.contains_key(&Yaml::String(field.to_owned()));
+    let present = |field: &str| map.contains_key(field);
     if present("kind") && text_field(&map, "kind") != Some("study") {
         problems.add("kind", "must be `study`");
     }
@@ -265,23 +257,20 @@ pub(crate) fn check_study(repo_root: &Path, study: &Path) -> Result<Vec<StudyPro
 }
 
 fn string_list(map: &Hash, field: &str) -> Option<Vec<String>> {
-    map.get(&Yaml::String(field.to_owned()))?
-        .as_vec()?
+    map.get(field)?
+        .as_list()?
         .iter()
         .map(|item| item.as_str().map(str::to_owned))
         .collect()
 }
 
 fn check_variants(map: &Hash, data: &[String], problems: &mut Problems<'_>) {
-    let Some(variants) = map
-        .get(&Yaml::String("variants".to_owned()))
-        .and_then(Yaml::as_vec)
-    else {
+    let Some(variants) = map.get("variants").and_then(Node::as_list) else {
         problems.add("variants", "must be a list of mappings");
         return;
     };
     for (index, variant) in variants.iter().enumerate() {
-        let Some(variant) = variant.as_hash() else {
+        let Some(variant) = variant.as_map() else {
             problems.add("variants", format!("entry {index} must be a mapping"));
             continue;
         };

@@ -273,3 +273,21 @@ fn a_successor_outside_the_study_directories_is_reported() {
     ));
     assert_eq!(repo.fields(&study), vec!["superseded_by".to_owned()]);
 }
+
+#[test]
+fn yaml_outside_the_supported_subset_is_reported() {
+    for text in [
+        "kind: study\ntitle: &anchor Fast\n",
+        "kind: study\n  title: indented\n",
+        "kind: study\nkind: study\n",
+        "kind:\n\tstudy\n",
+    ] {
+        let repo = Repo::new("subset");
+        let study = repo.study(text);
+        assert_eq!(
+            repo.fields(&study),
+            vec!["frontmatter".to_owned()],
+            "{text}"
+        );
+    }
+}

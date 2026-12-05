@@ -441,11 +441,12 @@ fn render_batch_of(
     for (submission, outcome) in &material.outcomes {
         let line = match outcome {
             EchoOperationActionOutcomeV1::Committed(receipt) => format!(
-                "committed receipt_bytes={}",
+                "committed receipt_bytes={} at {:?}",
                 hex(
                     blake3::hash(&receipt.to_canonical_bytes().expect("receipt encodes"))
                         .as_bytes()
-                )
+                ),
+                receipt.decision_coordinate()
             ),
             EchoOperationActionOutcomeV1::Obstructed(obstruction) => format!(
                 "obstructed {:?} at {:?}",
@@ -482,15 +483,15 @@ create precondition mismatch: obstructed PreconditionMismatch
 create budget exceeded: obstructed BudgetExceeded
 ";
 pub(super) const PINNED_BATCH: &str = r"batch: commit=7e05524ffdd11cb5f59ade079850b9bddfd0bbe570ef2f87f1c61a45ef836d07 state_root=98f36e538036c5590f1b05eba5eb01891a28edba7e1f785de31d2ef1e695bed7 tick_receipt=10899e1ece93281ce064f30014f8d6e526965ba3ecf6a4027e90edb062b00256 patch=a3df20ec400305de310d497237ebd754ce3dd91bfbf6804b4b95900c5b482862
-  64: committed receipt_bytes=248265597a07a69fd15119729fe5c711abfcd7402ee7d39449bdd0693ce48703
+  64: committed receipt_bytes=248265597a07a69fd15119729fe5c711abfcd7402ee7d39449bdd0693ce48703 at Some(EchoOperationActionDecisionCoordinateV1 { writer_head: WriterHeadKey { worldline_id: WorldlineId([81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81]), head_id: HeadId([82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82]) }, worldline_tick_after: WorldlineTick(1), commit_global_tick: GlobalTick(1), commit_id: [126, 5, 82, 79, 253, 209, 28, 181, 245, 154, 222, 7, 152, 80, 185, 189, 223, 208, 187, 229, 112, 239, 47, 135, 241, 198, 26, 69, 239, 131, 109, 7], tick_receipt_digest: [16, 137, 158, 30, 206, 147, 40, 28, 224, 100, 243, 0, 20, 248, 214, 229, 38, 150, 91, 163, 236, 246, 164, 2, 126, 144, 237, 176, 98, 176, 2, 86], member_index: 0 })
   65: obstructed PreconditionMismatch at Some(EchoOperationActionDecisionCoordinateV1 { writer_head: WriterHeadKey { worldline_id: WorldlineId([81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81]), head_id: HeadId([82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82]) }, worldline_tick_after: WorldlineTick(1), commit_global_tick: GlobalTick(1), commit_id: [126, 5, 82, 79, 253, 209, 28, 181, 245, 154, 222, 7, 152, 80, 185, 189, 223, 208, 187, 229, 112, 239, 47, 135, 241, 198, 26, 69, 239, 131, 109, 7], tick_receipt_digest: [16, 137, 158, 30, 206, 147, 40, 28, 224, 100, 243, 0, 20, 248, 214, 229, 38, 150, 91, 163, 236, 246, 164, 2, 126, 144, 237, 176, 98, 176, 2, 86], member_index: 1 })
-  66: committed receipt_bytes=3d5df9fd69f0eab2acee3e57f4a05dfd89bcd0d945922d908328e15284a759bc
+  66: committed receipt_bytes=3d5df9fd69f0eab2acee3e57f4a05dfd89bcd0d945922d908328e15284a759bc at Some(EchoOperationActionDecisionCoordinateV1 { writer_head: WriterHeadKey { worldline_id: WorldlineId([81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81]), head_id: HeadId([82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82]) }, worldline_tick_after: WorldlineTick(1), commit_global_tick: GlobalTick(1), commit_id: [126, 5, 82, 79, 253, 209, 28, 181, 245, 154, 222, 7, 152, 80, 185, 189, 223, 208, 187, 229, 112, 239, 47, 135, 241, 198, 26, 69, 239, 131, 109, 7], tick_receipt_digest: [16, 137, 158, 30, 206, 147, 40, 28, 224, 100, 243, 0, 20, 248, 214, 229, 38, 150, 91, 163, 236, 246, 164, 2, 126, 144, 237, 176, 98, 176, 2, 86], member_index: 2 })
 ";
 
 pub(super) const PINNED_CONFLICT_BATCH: &str = r"batch: commit=777655d83c293a20c93159c08e23fb4e94cdef76e79b8203d5955edd56d8af1e state_root=98f36e538036c5590f1b05eba5eb01891a28edba7e1f785de31d2ef1e695bed7 tick_receipt=8a35b9c66a3e1d4f429fb762fe803d93b1db6be766512446d1c77fd79d0552f2 patch=a3df20ec400305de310d497237ebd754ce3dd91bfbf6804b4b95900c5b482862
-  64: committed receipt_bytes=015a1af0c0234bb24e01d25d439a6eb4d2673ac94874058a08f28dcf02e6525a
+  64: committed receipt_bytes=015a1af0c0234bb24e01d25d439a6eb4d2673ac94874058a08f28dcf02e6525a at Some(EchoOperationActionDecisionCoordinateV1 { writer_head: WriterHeadKey { worldline_id: WorldlineId([81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81]), head_id: HeadId([82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82]) }, worldline_tick_after: WorldlineTick(1), commit_global_tick: GlobalTick(1), commit_id: [119, 118, 85, 216, 60, 41, 58, 32, 201, 49, 89, 192, 142, 35, 251, 78, 148, 205, 239, 118, 231, 155, 130, 3, 213, 149, 94, 221, 86, 216, 175, 30], tick_receipt_digest: [138, 53, 185, 198, 106, 62, 29, 79, 66, 159, 183, 98, 254, 128, 61, 147, 177, 219, 107, 231, 102, 81, 36, 70, 209, 199, 127, 215, 157, 5, 82, 242], member_index: 0 })
   65: conflict blocked_by=[0] preparation=d3938c3c99d4d4d6ced9d1f0224305a1baee8baca229461b4cab1b809bda9288
-  66: committed receipt_bytes=74f48d7f6326acd2392baddf00acbd25744d792ba77df7bcf977ce73e4364ebf
+  66: committed receipt_bytes=74f48d7f6326acd2392baddf00acbd25744d792ba77df7bcf977ce73e4364ebf at Some(EchoOperationActionDecisionCoordinateV1 { writer_head: WriterHeadKey { worldline_id: WorldlineId([81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81, 81]), head_id: HeadId([82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82]) }, worldline_tick_after: WorldlineTick(1), commit_global_tick: GlobalTick(1), commit_id: [119, 118, 85, 216, 60, 41, 58, 32, 201, 49, 89, 192, 142, 35, 251, 78, 148, 205, 239, 118, 231, 155, 130, 3, 213, 149, 94, 221, 86, 216, 175, 30], tick_receipt_digest: [138, 53, 185, 198, 106, 62, 29, 79, 66, 159, 183, 98, 254, 128, 61, 147, 177, 219, 107, 231, 102, 81, 36, 70, 209, 199, 127, 215, 157, 5, 82, 242], member_index: 2 })
 ";
 
 /// Characterization (change detection): each fixed-operation preparation

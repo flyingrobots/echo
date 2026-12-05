@@ -61,7 +61,7 @@ The `warp-core` crate also contains a small “website kernel spike” used by t
 
 ## Generated provider package proposals
 
-`warp-core` now accepts the provider-neutral registry emitted by the Edict
+`warp-core` now accepts the provider-neutral registry emitted by the Ambyte
 helper and can preflight one mutation into an opaque
 `ProviderContractPackageProposalV1`. The constructor syntactically bounds the
 host-owned runtime package occurrence to a nonempty name and version plus a raw

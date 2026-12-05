@@ -11,7 +11,7 @@ Use [GUIDE.md](GUIDE.md) for operator orientation and the
 
 - [Theory](docs/theory/THEORY.md) owns the paper-facing foundations;
 - [Generated Rule Authorship](docs/topics/GeneratedRules.md) states the current
-  Wesley/Edict implementation and target boundary;
+  Wesley/Ambyte implementation and target boundary;
 - [Strictly Deterministic Math](docs/determinism/SPEC_DETERMINISTIC_MATH.md)
   owns the normative numeric policy;
 - [specifications](docs/spec/), [invariants](docs/invariants/), and

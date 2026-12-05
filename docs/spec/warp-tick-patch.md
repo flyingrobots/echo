@@ -74,7 +74,7 @@ removing edges, and source deletion. Invalid replay history returns
 `InvalidRangeHistory`. The borrowed initial state is never mutated.
 
 That host reading has full-prefix replay and state-copy cost. It is not the
-bounded, metered read aperture of an interpreted Edict operation. Native Tick
+bounded, metered read aperture of an interpreted Ambyte operation. Native Tick
 and retained-codec witnesses establish declared claim retention and replay;
 they do not establish the authored operation effect bridge or automatically
 record range reads and writes in existing graph accessors.

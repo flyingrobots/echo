@@ -115,7 +115,7 @@ helpers. Its integration fixture enables the policy-gated
 `native_rule_bootstrap` feature and registers those rules directly. It does
 not emit an `InstalledContractPackage` or exercise package verification.
 
-Edict accepts exact semantic-source, contract-pack, and settings bytes. Its
+Ambyte accepts exact semantic-source, contract-pack, and settings bytes. Its
 compiler pipeline emits canonical semantic artifacts, runs a deterministic
 lowerer and a structurally separate verifier path, and publishes a
 digest-locked provider package plus a generated Rust helper projection. A
@@ -196,16 +196,16 @@ identity, invocability, or authority. Each package whose program is imported
 from a lawpack also retains the canonical lawpack obstruction coordinate
 resolved from the authored source-local import; the scheduler reports that
 exact typed coordinate without interpreting application vocabulary. A package
-compiled from Edict source binds no lawpack: under the accepted
+compiled from Ambyte source binds no lawpack: under the accepted
 [Authored Operation Effects](docs/architecture/authored-operation-effects.md)
 design, which is not yet implemented, its obstructions are qualified by the
 admitted package and installed operation.
 
 That generic runtime witness is not yet the Jim/Jedit vertical. A standalone
-application-owned Edict operation now crosses it through a compiler-produced
+application-owned Ambyte operation now crosses it through a compiler-produced
 package and structurally separate accepted verification report, but no Jedit
-`ReplaceRange` operation uses it. Under the accepted Edict-source decision, the
-rope law will be compiled from Jedit-owned Edict source rather than imported as
+`ReplaceRange` operation uses it. Under the accepted Ambyte-source decision, the
+rope law will be compiled from Jedit-owned Ambyte source rather than imported as
 a lawpack. It does not yet claim
 cross-category scheduler composition or independently implemented semantic
 conformance. A consumer runs an authored effect package on generic Echo,
@@ -254,7 +254,7 @@ GraphQL source
 The current Edict provider-v1 compatibility path is:
 
 ```text
-Edict source
+Ambyte source
 -> canonical Core meaning and verified Echo Target IR
 -> digest-locked provider package and generated helper
 -> opaque provider proposal with explicit host binding
@@ -292,7 +292,7 @@ third proves Echo-owned execution of admitted data-only meaning through
 separate update-only compare-and-set and single-node create-if-absent program
 profiles. Independent Actions for one head can share one scheduler-owned Tick;
 conflicting or obstructed Actions retain typed outcomes without hidden
-mutation. A standalone application-owned Edict create-if-absent operation now
+mutation. A standalone application-owned Ambyte create-if-absent operation now
 crosses this route as an exact compiler-produced package and independently
 accepted verification report through `cargo xtask run-edict-operation`. That
 witness proves its package-declared typed obstruction and one Action in one
@@ -310,7 +310,7 @@ result bytes, and domain-separated result identity. A second fresh host must
 recover byte-identical result evidence from the decided-Tick WAL; Echo does not
 invoke a native application callback or reconstruct the result from target
 state.
-An Edict-authored compare-and-set operation also produces an independently
+An Ambyte-authored compare-and-set operation also produces an independently
 accepted package. The [compiler-output integration tests](crates/warp-core/tests/edict_projected_cas_tests.rs)
 exercise that exact package through scheduler updates, stale-digest obstructions,
 and fresh-host pending/completed Action recovery. This path uses the trusted-host
@@ -331,7 +331,7 @@ contracts and generated adapters, not in the runtime kernel.
 - Wesley compatibility fixtures define nouns, operations, and queries in
   GraphQL and use directives such as `@wes_op` and `@wes_footprint` for
   operation and footprint claims.
-- Edict semantic sources define admitted operations, capabilities, lawpacks,
+- Ambyte semantic sources define admitted operations, capabilities, lawpacks,
   target profiles, and schemas. The Echo provider path deterministically
   lowers and verifies that meaning into a digest-locked publication package
   and generated helper projection.
@@ -351,7 +351,7 @@ contracts and generated adapters, not in the runtime kernel.
   substitute ambient application behavior for admitted executable meaning.
 
 See [Generated Rule Authorship](docs/topics/GeneratedRules.md) for the exact
-current/target boundary, including the separate Wesley compatibility and Edict
+current/target boundary, including the separate Wesley compatibility and Ambyte
 provider paths and the absent release footprint-qualification lane.
 
 ```graphql
@@ -425,7 +425,7 @@ You own:
 
 - domain semantics;
 - product policy and UI;
-- authored application contracts, including Edict semantic sources and
+- authored application contracts, including Ambyte semantic sources and
   supported Wesley GraphQL contracts;
 - generated contract helpers and host integrations.
 

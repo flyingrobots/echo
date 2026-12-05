@@ -55,7 +55,7 @@ fn install_grant(owner: &mut TrustedRuntimeHost, grant: &EchoBoundedReadGrantV1)
 
 /// A fixed compare-and-set on the root's `document` atom, expecting
 /// `expected` and writing `world`, naming `identity` as its authority.
-fn fixed_invocation(
+pub(super) fn fixed_invocation(
     owner: &TrustedRuntimeHost,
     fixed: &warp_core::InstalledEchoOperation,
     head_key: WriterHeadKey,

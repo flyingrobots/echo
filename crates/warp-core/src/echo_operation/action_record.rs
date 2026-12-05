@@ -2622,6 +2622,20 @@ pub(crate) fn action_basis_validity_v1(
     }
 }
 
+/// V5: an aperture stop's address is not in the retained aperture
+/// (C016 Table 70). Recovery checks every aperture stop through this.
+pub(crate) fn aperture_stop_address_outside_v1(
+    aperture: &[NodeKey],
+    address: &NodeKey,
+) -> Result<(), RecordError> {
+    if aperture.contains(address) && enforced(Pred::V5) {
+        return Err(RecordError(
+            "V5: an aperture stop's address is inside the aperture",
+        ));
+    }
+    Ok(())
+}
+
 /// Validates a recorded bounded-read arm of an attempt at its parent and
 /// returns the observation of an evaluated arm.
 ///
@@ -2693,12 +2707,7 @@ pub(crate) fn validate_bounded_read_arm(
                     "V7: an aperture stop's digests do not recompute",
                 ));
             }
-            // V5.
-            if aperture.contains(address) && enforced(Pred::V5) {
-                return Err(RecordError(
-                    "V5: an aperture stop's address is inside the aperture",
-                ));
-            }
+            aperture_stop_address_outside_v1(aperture, address)?;
             // V6: the address is the one the plan's read takes, as the
             // writer's own preparation re-derives it at the parent. Only the
             // address is compared here: the digests are V7's, and the

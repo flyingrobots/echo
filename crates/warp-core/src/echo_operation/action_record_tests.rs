@@ -1134,7 +1134,10 @@ mod reader_predicate_gate {
         // reconstruction also enforces.
         (Pred::V3, "each_reader_predicate_is_proved_by_a_mutation"),
         (Pred::V4, "stale_refusal_predicate_is_proved_by_a_mutation"),
-        (Pred::V5, "aperture_stop_predicates_are_proved_by_mutations"),
+        (
+            Pred::V5,
+            "aperture_membership_predicate_is_proved_by_a_mutation",
+        ),
         (Pred::V6, "aperture_stop_predicates_are_proved_by_mutations"),
         (Pred::V7, "aperture_stop_predicates_are_proved_by_mutations"),
         (

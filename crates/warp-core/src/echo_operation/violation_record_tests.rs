@@ -559,6 +559,33 @@ fn aperture_stop_predicates_are_proved_by_mutations() {
     );
 }
 
+/// V5 alone, at `aperture_stop_address_outside_v1`, the aperture-membership
+/// check recovery runs for every aperture stop (flyingrobots/echo#1372):
+/// an address inside the aperture is refused for V5, and accepted with only
+/// that check removed. An address outside it is accepted either way.
+#[test]
+fn aperture_membership_predicate_is_proved_by_a_mutation() {
+    use crate::echo_operation::reader_predicate::{
+        disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+    };
+    let base = fixture(b"hello", b"hello");
+    let aperture = [base.second];
+    assert_eq!(
+        action_record::aperture_stop_address_outside_v1(&aperture, &base.first),
+        Ok(()),
+        "an address outside the aperture"
+    );
+    let error = action_record::aperture_stop_address_outside_v1(&aperture, &base.second)
+        .expect_err("an address inside the aperture");
+    assert!(error.0.starts_with(Pred::V5.label()), "{error:?}");
+    let _off = disable_reader_predicate_for_test(Pred::V5);
+    assert_eq!(
+        action_record::aperture_stop_address_outside_v1(&aperture, &base.second),
+        Ok(()),
+        "V5 is the only check that refuses it"
+    );
+}
+
 /// C016 Required outcomes (flyingrobots/echo#1372): `prepare_action_typed_v1`
 /// returns the same typed result to the writer, on the invocation its
 /// admission admitted, and to recovery, which re-admits the read from its

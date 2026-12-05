@@ -11,7 +11,8 @@
 //!   release profile, and every xtask source file, because G4 builds the
 //!   components through the whole xtask binary (echo#1395));
 //! - `lock` lines: each external package in that closure, and in the closure
-//!   of xtask's componentization crates, with its `Cargo.lock` version, source
+//!   of xtask's componentization crates, or linked into the xtask binary
+//!   without passing through another workspace crate, with its `Cargo.lock` version, source
 //!   and checksum. A `Cargo.lock` change matters only when it changes one of
 //!   them; a re-resolution to another source with the same name and version
 //!   changes the line (echo#1395).
@@ -206,7 +207,10 @@ pub(crate) fn render_inputs(
             }
         }
     }
-    for id in driver_closure(driver)? {
+    for id in driver_closure(driver)?
+        .into_iter()
+        .chain(xtask_external_closure(driver)?)
+    {
         let package = driver.package(id)?;
         if package.source.is_some() {
             locks.insert(lock_line(package, &checksums)?);
@@ -223,6 +227,45 @@ pub(crate) fn render_inputs(
         text.push('\n');
     }
     Ok(text)
+}
+
+/// External packages the xtask binary links, reached without passing through
+/// another workspace crate.
+///
+/// G4 runs the whole xtask binary, so its external dependencies (clap parses
+/// the designated-build command) are inputs. Workspace crates that only xtask
+/// links, such as `warp-core` and `warp-cli`, and their closures are not: the
+/// designated-build path never calls them (echo#1395 ruling P3). Workspace
+/// crates the components need are already inputs through their closure.
+fn xtask_external_closure(driver: &Metadata) -> Result<BTreeSet<&str>> {
+    let xtask = driver
+        .packages
+        .iter()
+        .find(|package| package.name == "xtask" && package.source.is_none())
+        .context("cargo metadata has no workspace package xtask")?;
+    let nodes: BTreeMap<&str, &ResolveNode> = driver
+        .resolve
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut pending = vec![xtask.id.as_str()];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let node = nodes
+            .get(id)
+            .with_context(|| format!("cargo metadata resolve has no node {id}"))?;
+        for dep in node.deps.iter().filter(|dep| dep.reaches_build()) {
+            if driver.package(&dep.pkg)?.source.is_some() {
+                pending.push(dep.pkg.as_str());
+            }
+        }
+    }
+    seen.remove(xtask.id.as_str());
+    Ok(seen)
 }
 
 /// The closure of xtask's componentization crates, without the rest of xtask.

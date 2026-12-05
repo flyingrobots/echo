@@ -100,7 +100,12 @@ Repository knowledge has one owner for each kind of truth:
 Use `README.md`, `GUIDE.md`, and `docs/README.md` as entrances. Do not recreate
 cycles, retrospectives, a checked-in backlog, a checked-in status ledger, or a
 post-hoc design document. Change-local design and test plans may live in the
-issue or pull request. Record a durable decision in the named current document
+issue or pull request. A study is not a post-hoc design document: reproducible,
+point-in-time evidence (measurements with the commands and raw data that
+produced them) may live at `docs/topics/<topic>/studies/<study>.md` with the
+frontmatter that `docs/DOCUMENTATION_STANDARDS.md` defines. The owning
+specification or topic stays the authority; a study informs it and never
+overrides it. Record a durable decision in the named current document
 that owns its concept, and state supersession, refinement, dependency, and
 related-decision edges explicitly. Do not allocate a new numbered ADR.
 

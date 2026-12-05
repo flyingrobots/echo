@@ -34,7 +34,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 
 ## Studies
 
-- [Footprint blockers from an owner index](studies/lazy-blockers.md)
+- [Footprint blockers from an owner index](topics/scheduler/studies/lazy-blockers.md)
 
 ## Living Topics
 
@@ -42,6 +42,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 - [Bounded worklists, from first principles](topics/BoundedWorklists.md)
 - [Runtime authority](topics/RuntimeAuthority.md)
 - [Generated rules](topics/GeneratedRules.md)
+- [Provider component promotion](topics/ProviderComponentPromotion.md)
 - [WARP optics](topics/WarpOptics.md)
 - [Strands and braids](topics/StrandsAndBraids.md)
 - [Obstructions](topics/Obstructions.md)
@@ -92,7 +93,7 @@ relationships.
 - [Deterministic math hazards](determinism/DETERMINISTIC_MATH.md)
 - [DIND harness](determinism/dind-harness.md)
 - [Scheduler performance](benchmarks/scheduler-performance-warp-core.md)
-- [Stack measurements on main](benchmarks/stack-measurements.md)
+- [Stack measurements on main](topics/scheduler/studies/stack-measurements.md)
 - [Benchmark scene fixtures](topics/BenchmarkSceneFixtures.md)
 - [Experimental application root](topics/ApplicationRoot.md)
 

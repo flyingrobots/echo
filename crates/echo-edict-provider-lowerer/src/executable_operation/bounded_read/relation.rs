@@ -411,7 +411,20 @@ impl ReadRelation<'_> {
             || entries(arms)?.len() != mappings.len()
             || entries(failures)?.len() != mappings.len()
             || entries(lowered_arms)?.len() != mappings.len()
-            || array(lowered, "obstructionFailures")?.len() != mappings.len()
+        {
+            return Err(invalid());
+        }
+        // The list is the read kind's failure set in strictly ascending
+        // bytewise order (flyingrobots/echo#1129), the rule the verifier and
+        // the runtime decoder also apply.
+        let required: BTreeSet<&str> = declared.iter().map(|(failure, _)| *failure).collect();
+        if !array(lowered, "obstructionFailures")?
+            .iter()
+            .map(|failure| match failure {
+                Value::Text(failure) => Some(failure.as_str()),
+                _ => None,
+            })
+            .eq(required.into_iter().map(Some))
         {
             return Err(invalid());
         }
@@ -424,9 +437,7 @@ impl ReadRelation<'_> {
                 .iter()
                 .find_map(|(failure, class)| (failure == target_failure).then_some(*class))
                 .ok_or_else(invalid)?;
-            if !seen.insert(target_failure)
-                || !array(lowered, "obstructionFailures")?.contains(value)
-            {
+            if !seen.insert(target_failure) {
                 return Err(invalid());
             }
             let failure = field(failures, name)?;

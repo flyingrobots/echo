@@ -196,6 +196,8 @@ check_valid_header() {
     if [[ "$metadata_start" -gt 0 ]]; then
       if [[ "$metadata_end" -eq 0 ]]; then return 1; fi
       i=$metadata_end
+      # Prettier puts one blank line after frontmatter; accept exactly one.
+      if [[ ${#file_lines[@]} -gt i && -z "${file_lines[i]}" ]]; then i=$((i + 1)); fi
     fi
   fi
 
@@ -341,6 +343,12 @@ insert_header() {
   # Logic to insert header AFTER metadata/shebang/xml declaration if present
   if [[ -n "$metadata_lines" ]]; then
     head -n "$metadata_lines" "$f" > "$temp_file"
+    # Keep Prettier's blank line after frontmatter ahead of the header.
+    local after_metadata
+    after_metadata=$(sed -n "$((metadata_lines + 1))p" "$f")
+    if [[ "$(wc -l < "$f")" -gt "$metadata_lines" && -z "${after_metadata%$'\r'}" ]]; then
+      printf '%s\n' "$header_cr" >> "$temp_file"
+    fi
     printf '%s%s\n' "$header" "$header_cr" >> "$temp_file"
     tail -n "+$((metadata_lines + 1))" "$f" >> "$temp_file"
   elif [[ "$first_line" =~ ^#! ]]; then

@@ -13,6 +13,18 @@
 
 ### Added
 
+- The W9 package (`tests/ambyte-w9-conformance`) has a new part,
+  `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem
+  WAL, an invocation with budget `B = U - 1` is refused at admission as
+  `SemanticBudgetExceeded` (tag 10 code 13). The refusal is terminal
+  (`echo_operation_action_admission_refusal_is_terminal_v1`) and nothing
+  settles. It stays that way after a further `tick_once`, after a later
+  installation of the admission policy and its next pass, and on a host
+  reopened from the same WAL, both before and after that host installs the
+  package again and runs a pass. The oracle does not check the delegated
+  budget, so the case compares the charge rule: the oracle's static bound is
+  `U`. Neither runtime changed.
+
 - On a host with a runtime WAL, a static admission refusal of an Action is
   terminal once its record is durable (flyingrobots/echo#1073; C007 M5).
   `warp-core` writes each refusal as a standalone `SubmissionIntake`

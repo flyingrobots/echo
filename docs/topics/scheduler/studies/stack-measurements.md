@@ -12,7 +12,7 @@ reproduce:
     - git checkout b60f5317fa983897f3bcde212b792106067e76c8
     - cargo bench -p warp-benches --bench scheduler_workers
     - git checkout 877ee372d14af599178ce5cd148aa6c54036011e
-    - ECHO_F5_WAL_DIR=<empty dir> cargo bench -p warp-core --bench f5_durability --features native_rule_bootstrap,trusted_runtime,application_root_profile
+    - ECHO_F5_WAL_DIR="$(mktemp -d)" cargo bench -p warp-core --bench f5_durability --features native_rule_bootstrap,trusted_runtime,application_root_profile
     - git checkout b7875af59d0c94f84b2e9d3734829c7bc947b91b
     - cargo test -p echo-alloc-witness --release --test tick_allocation_census -- --ignored --nocapture
     - git checkout 106e9b068c054c09d5169cb747158b031999b22a
@@ -28,7 +28,7 @@ variants:
       revision: b60f5317fa983897f3bcde212b792106067e76c8, 3a5ff0fd plus the scheduler_workers bench port (flyingrobots/echo#1428); also the inline side of the single-worker A/B
       data: []
     - name: worker-sweep-port-spawned
-      revision: b60f5317fa983897f3bcde212b792106067e76c8 with the workers == 1 inline branch temporarily disabled (uncommitted patch; spawned-thread side of the A/B)
+      revision: b60f5317fa983897f3bcde212b792106067e76c8 with the workers == 1 inline branch temporarily disabled (spawned-thread side of the A/B); the patch was not kept, so this variant and the A/B table cannot be reproduced from the repository
       data: []
     - name: f5-durability-port
       revision: 877ee372d14af599178ce5cd148aa6c54036011e, 3a5ff0fd plus the f5_durability bench port (flyingrobots/echo#1429)
@@ -106,7 +106,7 @@ ms on a loaded host, 22.177 ms in the quieter A/B run below.
 
 ## F5 tier M with durability
 
-`ECHO_F5_WAL_DIR=<empty dir> cargo bench -p warp-core --bench f5_durability --features native_rule_bootstrap,trusted_runtime,application_root_profile`,
+`ECHO_F5_WAL_DIR="$(mktemp -d)" cargo bench -p warp-core --bench f5_durability --features native_rule_bootstrap,trusted_runtime,application_root_profile`,
 2026-12-05, main `3a5ff0fd` + `877ee372` (flyingrobots/echo#1429).
 
 | profile              | durability     | append p50 ms | per-append p50 ms | WAL bytes max |
@@ -186,7 +186,9 @@ Both changes from the branch are already on main; neither needed a port.
 - Run a single execution worker on the calling thread (`af3c3e7c`): on main
   as `d578e157` (2026-10-20), documented in `5d97ab09`. A/B on 2026-12-05,
   main `3a5ff0fd` + `b60f5317`, with the `workers == 1` branch temporarily
-  disabled (not committed). Ruling: flyingrobots/echo#1424.
+  disabled (not committed). Ruling: flyingrobots/echo#1424. The patch was
+  not kept, so the spawned-thread column cannot be reproduced from the
+  repository; treat it as a recorded observation.
 
 | measurement (1 worker)                                     | inline (shipped) | spawned thread |
 | ---------------------------------------------------------- | ---------------: | -------------: |

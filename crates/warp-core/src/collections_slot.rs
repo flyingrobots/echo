@@ -191,6 +191,8 @@ pub enum SlotFailure {
     NotFound,
     /// `remove` of a place that still owns slots.
     NotEmpty,
+    /// The snapshot counter cannot advance past its bound.
+    ModelBound,
 }
 
 impl SlotFailure {
@@ -199,7 +201,7 @@ impl SlotFailure {
     pub const fn category(self) -> &'static str {
         match self {
             Self::Unavailable => "unavailable",
-            Self::Incomplete => "resource",
+            Self::Incomplete | Self::ModelBound => "resource",
             Self::BasisMismatch => "integrity",
             Self::Conflict => "conflict",
             Self::DuplicateMutation
@@ -223,6 +225,7 @@ impl SlotFailure {
             Self::AlreadyPresent => "alreadyPresent",
             Self::NotFound => "notFound",
             Self::NotEmpty => "notEmpty",
+            Self::ModelBound => "modelBound",
         }
     }
 }
@@ -271,17 +274,65 @@ pub enum SlotOutcome {
 /// leaf, range for `add` and `remove`, and children for `remove`.
 #[must_use]
 pub fn required_support(requests: &[SlotRequest]) -> BTreeSet<SupportKey> {
-    let _ = requests;
-    BTreeSet::new()
+    let mut keys = BTreeSet::new();
+    for request in requests {
+        let place = request.place();
+        if let Some(owner) = place.collection.owner() {
+            keys.insert(SupportKey::Owner(owner.clone()));
+        }
+        keys.insert(SupportKey::Slot(place.clone()));
+        if matches!(request, SlotRequest::Add(..) | SlotRequest::Remove(_)) {
+            keys.insert(SupportKey::Range(place.collection.clone()));
+        }
+        if let SlotRequest::Remove(place) = request {
+            keys.insert(SupportKey::Children(place.clone()));
+        }
+    }
+    keys
+}
+
+impl SlotRequest {
+    /// The place the request names.
+    #[must_use]
+    pub const fn place(&self) -> &SlotPlace {
+        match self {
+            Self::Get(place)
+            | Self::Add(place, _)
+            | Self::Replace(place, _)
+            | Self::Remove(place) => place,
+        }
+    }
+}
+
+impl SupportKey {
+    /// The collection whose authority observing this fact needs.
+    fn authority_subject(&self) -> &SlotCollection {
+        match self {
+            Self::Slot(place) | Self::Owner(place) | Self::Children(place) => &place.collection,
+            Self::Range(collection) => collection,
+        }
+    }
 }
 
 /// Committed slot state: values, the snapshot each fact last changed at,
 /// and the history of attempts.
+///
+/// A fact never changed has version zero, so every basis sees it.
 #[derive(Clone, Debug, Default)]
 pub struct SlotStore {
     snapshot: u64,
+    values: BTreeMap<SlotPlace, Vec<u8>>,
+    slot_changed: BTreeMap<SlotPlace, u64>,
+    range_changed: BTreeMap<SlotCollection, u64>,
+    children_changed: BTreeMap<SlotPlace, u64>,
     history: Vec<SlotOutcome>,
 }
+
+/// A refusal before it is recorded.
+type Refusal = (SlotFailure, SlotSubject);
+
+/// A candidate's private buffer: `None` marks a buffered removal.
+type Overlay = BTreeMap<SlotPlace, Option<Vec<u8>>>;
 
 impl SlotStore {
     /// An empty store at snapshot zero.
@@ -305,25 +356,280 @@ impl SlotStore {
     /// What an honest producer observes for `key` now.
     #[must_use]
     pub fn observe(&self, key: &SupportKey) -> SlotClaim {
-        let _ = key;
-        SlotClaim::Partial
+        match key {
+            SupportKey::Slot(place) | SupportKey::Owner(place) => self
+                .values
+                .get(place)
+                .map_or(SlotClaim::Absent, |value| SlotClaim::Present(value.clone())),
+            SupportKey::Range(collection) => SlotClaim::Members(count(
+                self.values
+                    .keys()
+                    .filter(|place| &place.collection == collection),
+            )),
+            SupportKey::Children(owner) => SlotClaim::Members(count(
+                self.values
+                    .keys()
+                    .filter(|place| place.collection.owner() == Some(owner)),
+            )),
+        }
+    }
+
+    /// The snapshot at which `key` last changed.
+    fn version(&self, key: &SupportKey) -> u64 {
+        let version = match key {
+            SupportKey::Slot(place) | SupportKey::Owner(place) => self.slot_changed.get(place),
+            SupportKey::Range(collection) => self.range_changed.get(collection),
+            SupportKey::Children(owner) => self.children_changed.get(owner),
+        };
+        version.copied().unwrap_or(0)
     }
 
     /// Admit or refuse `candidate`, recording the outcome in history.
     pub fn admit(&mut self, candidate: &SlotCandidate) -> SlotOutcome {
-        let outcome = SlotOutcome::Refused(SlotRefusal {
-            candidate: candidate.id,
-            basis: candidate.basis,
-            current_snapshot: self.snapshot,
-            failure: SlotFailure::Conflict,
-            subject: SlotSubject::Operation,
-        });
+        let outcome = match self.judge(candidate) {
+            Ok((reads, effects, overlay)) => {
+                SlotOutcome::Admitted(self.apply(candidate, reads, effects, overlay))
+            }
+            Err((failure, subject)) => SlotOutcome::Refused(SlotRefusal {
+                candidate: candidate.id,
+                basis: candidate.basis,
+                current_snapshot: self.snapshot,
+                failure,
+                subject,
+            }),
+        };
         self.history.push(outcome.clone());
         outcome
     }
 
-    #[cfg(test)]
-    fn clone_state(&self) -> (u64, BTreeMap<SlotPlace, Vec<u8>>) {
-        (self.snapshot, BTreeMap::new())
+    /// Every check, in precedence order, without changing committed state.
+    #[allow(clippy::type_complexity, reason = "private result of one judgment")]
+    fn judge(
+        &self,
+        candidate: &SlotCandidate,
+    ) -> Result<
+        (
+            Vec<(SlotPlace, SlotObservation)>,
+            Vec<(SlotPlace, SlotEffect)>,
+            Overlay,
+        ),
+        Refusal,
+    > {
+        let mut exclusive = BTreeSet::new();
+        for request in &candidate.requests {
+            if !matches!(request, SlotRequest::Get(_)) && !exclusive.insert(request.place()) {
+                return Err((
+                    SlotFailure::DuplicateMutation,
+                    SlotSubject::Place(request.place().clone()),
+                ));
+            }
+        }
+        let required = required_support(&candidate.requests);
+        if let Some(key) = required
+            .iter()
+            .find(|key| !candidate.authority.contains(key.authority_subject()))
+        {
+            return Err((SlotFailure::Unavailable, SlotSubject::Support(key.clone())));
+        }
+        let claims = Self::claims(candidate, &required)?;
+        if candidate.basis > self.snapshot {
+            return Err((SlotFailure::BasisMismatch, SlotSubject::Operation));
+        }
+        // A fact unchanged since the basis must read exactly as claimed: the
+        // producer's claim is checked, never used in place of the read.
+        for key in &required {
+            if self.version(key) <= candidate.basis
+                && claims.get(key).copied() != Some(&self.observe(key))
+            {
+                return Err((
+                    SlotFailure::BasisMismatch,
+                    SlotSubject::Support(key.clone()),
+                ));
+            }
+        }
+        if let Some(key) = required
+            .iter()
+            .find(|key| self.version(key) > candidate.basis)
+        {
+            return Err((SlotFailure::Conflict, SlotSubject::Support(key.clone())));
+        }
+        let judged = self.execute(&candidate.requests)?;
+        if !judged.2.is_empty() && self.snapshot == u64::MAX {
+            return Err((SlotFailure::ModelBound, SlotSubject::Operation));
+        }
+        Ok(judged)
     }
+
+    /// The claims, one per required key, none extra and none partial.
+    fn claims<'a>(
+        candidate: &'a SlotCandidate,
+        required: &BTreeSet<SupportKey>,
+    ) -> Result<BTreeMap<&'a SupportKey, &'a SlotClaim>, Refusal> {
+        let mut claims = BTreeMap::new();
+        for (key, claim) in &candidate.claims {
+            if !required.contains(key) || claims.insert(key, claim).is_some() {
+                return Err((SlotFailure::BasisMismatch, SlotSubject::Operation));
+            }
+        }
+        if let Some(key) = required
+            .iter()
+            .find(|key| !matches!(claims.get(key), Some(claim) if **claim != SlotClaim::Partial))
+        {
+            return Err((SlotFailure::Incomplete, SlotSubject::Support(key.clone())));
+        }
+        Ok(claims)
+    }
+
+    /// The value of `place` with the candidate's buffered effects applied.
+    fn current<'a>(&'a self, overlay: &'a Overlay, place: &SlotPlace) -> Option<&'a Vec<u8>> {
+        match overlay.get(place) {
+            Some(buffered) => buffered.as_ref(),
+            None => self.values.get(place),
+        }
+    }
+
+    fn has_children(&self, overlay: &Overlay, owner: &SlotPlace) -> bool {
+        let owned = |place: &&SlotPlace| place.collection.owner() == Some(owner);
+        self.values
+            .keys()
+            .chain(overlay.keys())
+            .filter(owned)
+            .any(|place| self.current(overlay, place).is_some())
+    }
+
+    /// Domain checks in authored order, buffering effects privately.
+    #[allow(clippy::type_complexity, reason = "private result of one judgment")]
+    fn execute(
+        &self,
+        requests: &[SlotRequest],
+    ) -> Result<
+        (
+            Vec<(SlotPlace, SlotObservation)>,
+            Vec<(SlotPlace, SlotEffect)>,
+            Overlay,
+        ),
+        Refusal,
+    > {
+        let mut overlay = Overlay::new();
+        let mut reads = Vec::new();
+        let mut effects = Vec::new();
+        for request in requests {
+            let place = request.place();
+            let owner_missing = place
+                .collection
+                .owner()
+                .filter(|owner| self.current(&overlay, owner).is_none());
+            let refuse = |failure| Err((failure, SlotSubject::Place(place.clone())));
+            if let SlotRequest::Get(_) = request {
+                if let Some(owner) = owner_missing {
+                    return Err((SlotFailure::Unavailable, SlotSubject::Place(owner.clone())));
+                }
+                let observation = self
+                    .current(&overlay, place)
+                    .map_or(SlotObservation::Absent, |value| {
+                        SlotObservation::Present(value.clone())
+                    });
+                reads.push((place.clone(), observation));
+                continue;
+            }
+            if owner_missing.is_some() {
+                return refuse(SlotFailure::OwnerMissing);
+            }
+            let present = self.current(&overlay, place);
+            let (effect, buffered) = match (request, present) {
+                (SlotRequest::Add(..), Some(_)) => return refuse(SlotFailure::AlreadyPresent),
+                (SlotRequest::Add(_, value), None) => (SlotEffect::Inserted, Some(value.clone())),
+                (SlotRequest::Replace(..) | SlotRequest::Remove(_), None) => {
+                    return refuse(SlotFailure::NotFound)
+                }
+                (SlotRequest::Replace(_, value), Some(old)) if value == old => {
+                    (SlotEffect::Unchanged, Some(value.clone()))
+                }
+                (SlotRequest::Replace(_, value), Some(_)) => {
+                    (SlotEffect::Replaced, Some(value.clone()))
+                }
+                (SlotRequest::Remove(_), Some(_)) if self.has_children(&overlay, place) => {
+                    return refuse(SlotFailure::NotEmpty)
+                }
+                (SlotRequest::Remove(_) | SlotRequest::Get(_), Some(_)) => {
+                    (SlotEffect::Removed, None)
+                }
+                (SlotRequest::Get(_), None) => (SlotEffect::Unchanged, None),
+            };
+            effects.push((place.clone(), effect));
+            if effect != SlotEffect::Unchanged {
+                overlay.insert(place.clone(), buffered);
+            }
+        }
+        Ok((reads, effects, overlay))
+    }
+
+    /// Apply a judged candidate's buffer and bump every fact it changed.
+    fn apply(
+        &mut self,
+        candidate: &SlotCandidate,
+        reads: Vec<(SlotPlace, SlotObservation)>,
+        effects: Vec<(SlotPlace, SlotEffect)>,
+        overlay: Overlay,
+    ) -> SlotReceipt {
+        if !overlay.is_empty() {
+            // `judge` refused a change at `u64::MAX`, so this cannot wrap.
+            self.snapshot = self.snapshot.saturating_add(1);
+            let version = self.snapshot;
+            for (place, effect) in &effects {
+                if *effect == SlotEffect::Unchanged {
+                    continue;
+                }
+                self.slot_changed.insert(place.clone(), version);
+                if matches!(effect, SlotEffect::Inserted | SlotEffect::Removed) {
+                    self.range_changed.insert(place.collection.clone(), version);
+                    if let Some(owner) = place.collection.owner() {
+                        self.children_changed.insert(owner.clone(), version);
+                    }
+                }
+            }
+            for (place, buffered) in overlay {
+                match buffered {
+                    Some(value) => self.values.insert(place, value),
+                    None => self.values.remove(&place),
+                };
+            }
+        }
+        SlotReceipt {
+            candidate: candidate.id,
+            basis: candidate.basis,
+            snapshot: self.snapshot,
+            reads,
+            effects,
+        }
+    }
+
+    #[cfg(test)]
+    fn set_snapshot_for_test(&mut self, snapshot: u64) {
+        self.snapshot = snapshot;
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::type_complexity, reason = "test-only state comparison")]
+    fn clone_state(
+        &self,
+    ) -> (
+        u64,
+        BTreeMap<SlotPlace, Vec<u8>>,
+        BTreeMap<SlotPlace, u64>,
+        BTreeMap<SlotCollection, u64>,
+        BTreeMap<SlotPlace, u64>,
+    ) {
+        (
+            self.snapshot,
+            self.values.clone(),
+            self.slot_changed.clone(),
+            self.range_changed.clone(),
+            self.children_changed.clone(),
+        )
+    }
+}
+
+fn count<T>(items: impl Iterator<Item = T>) -> u64 {
+    u64::try_from(items.count()).unwrap_or(u64::MAX)
 }

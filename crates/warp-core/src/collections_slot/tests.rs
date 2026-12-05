@@ -7,6 +7,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "test code fails loudly"
 )]
 
@@ -466,6 +467,7 @@ fn failure_codes_match_the_wire_table() {
         SlotFailure::AlreadyPresent,
         SlotFailure::NotFound,
         SlotFailure::NotEmpty,
+        SlotFailure::ModelBound,
     ]
     .iter()
     .map(|failure| (failure.category(), failure.code()))
@@ -482,6 +484,25 @@ fn failure_codes_match_the_wire_table() {
             ("domain", "alreadyPresent"),
             ("domain", "notFound"),
             ("domain", "notEmpty"),
+            ("resource", "modelBound"),
         ]
     );
+}
+
+#[test]
+fn a_change_at_the_last_snapshot_refuses_model_bound_and_applies_nothing() {
+    let mut store = seeded();
+    store.set_snapshot_for_test(u64::MAX);
+    let before = store.clone_state();
+    let mut candidate = honest(
+        &store,
+        vec![SlotRequest::Replace(line("a", "x"), value("v"))],
+        3,
+    );
+    candidate.basis = u64::MAX;
+    assert_eq!(
+        refusal(&store.admit(&candidate)),
+        (SlotFailure::ModelBound, SlotSubject::Operation)
+    );
+    assert_eq!(store.clone_state(), before);
 }

@@ -4322,7 +4322,6 @@ fn footprint_conflict_recovery_reconstructs_the_rejected_preparation() {
             // it still refuses each one with V3 removed; that overlap is
             // witnessed here, and the footprint recomputation is proved at
             // its helper (`conflict_blocker_predicate_is_proved_by_a_mutation`).
-            use warp_core::{disable_reader_predicate_for_test, ReaderPredicateV1 as Pred};
             let honest = || {
                 host.runtime_wal()
                     .expect("the conflict WAL remains enabled")
@@ -4343,6 +4342,7 @@ fn footprint_conflict_recovery_reconstructs_the_rejected_preparation() {
                 digest("forged-conflict-preparation"),
             );
             for vector in [blockers(Vec::new()), blockers(vec![0, 0]), preparation] {
+                use warp_core::{disable_reader_predicate_for_test, ReaderPredicateV1 as Pred};
                 assert!(
                     matches!(
                         vector.validate_echo_operation_action_outcomes_for_test(),

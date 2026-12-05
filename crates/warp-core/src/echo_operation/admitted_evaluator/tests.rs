@@ -904,7 +904,7 @@ fn prepare_action_typed_v1_gives_writer_and_recovery_the_natural_fixed_cause() {
     let committing = cas_with(b"before", b"after", budget);
     // (label, installation, invocation, admission state, deciding parent,
     // expected cause)
-    let cases = [
+    let cases = vec![
         (
             "cas precondition mismatch",
             &cas,
@@ -988,7 +988,7 @@ fn prepare_action_typed_v1_gives_writer_and_recovery_the_natural_fixed_cause() {
         (
             "cas changed atom at the parent",
             &cas,
-            committing.clone(),
+            committing,
             &state,
             state_shaped(present, |store, id| {
                 node_of(store, id, NODE_TYPE);

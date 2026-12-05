@@ -171,3 +171,72 @@ fn a_missing_effect_host_policy_refusal_is_written_and_terminal() {
         (3, Some(3)),
     );
 }
+
+/// flyingrobots/echo#1371: recovery re-evaluates codes 16, 17 and 3 cause
+/// 3 (C016 Table 71). A submission the writer would refuse as code 16 is
+/// durably accepted and never admitted; a hand-written record of
+/// `(code, cause)` for it is appended. Returns whether a fresh host
+/// reopens the WAL.
+fn reopens_with_record(name: &str, (code, cause): (u8, Option<u8>)) -> bool {
+    let dir = wal_dir(name);
+    let submission = {
+        let (mut host, head) = bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
+        let bytes = hex::decode(PACKAGE.trim()).expect("retained hex");
+        let identity = hash(b"echo:operation-package:v1\0", &bytes);
+        let installed = install(&mut host, &policy_with_host(identity), bytes);
+        let invocation = without_semantic_budget(&invocation(&host, head, &installed));
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head },
+            invocation.clone(),
+        )
+        .unwrap();
+        let submission = host
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("durably submitted");
+        let payload = crate::echo_operation::encode_admission_refusal_record(
+            &crate::echo_operation::AdmissionRefusalRecordV1 {
+                submission_id: submission.submission_id,
+                ingress_id: host
+                    .runtime()
+                    .witnessed_submission(&submission.submission_id)
+                    .expect("accepted")
+                    .ingress_id,
+                code,
+                cause,
+                aperture_digest: None,
+                detail: String::new(),
+                admission_policy_id: [0; 32],
+                identity_flag: 1,
+                identity: crate::echo_operation::action_record::invocation_identity_for_test(
+                    &invocation,
+                ),
+            },
+        );
+        host.runtime_wal
+            .as_mut()
+            .expect("a WAL host")
+            .record_admission_refusal(&payload)
+            .expect("the record is written");
+        submission.submission_id
+    };
+    match try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path()))) {
+        Ok((fresh, _)) => {
+            assert!(fresh.echo_operation_action_admission_refusal_is_terminal_v1(&submission));
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// The code the writer emits for the submission is accepted on reopen; a
+/// record the retained installation, declaration and input contradict
+/// (code 17, or code 3 cause 3) is refused (the council ruling on
+/// flyingrobots/echo#1389).
+#[test]
+fn recovery_re_evaluates_the_effect_codes() {
+    assert!(reopens_with_record("tag10-reeval-16", (16, None)));
+    assert!(!reopens_with_record("tag10-reeval-17", (17, None)));
+    assert!(!reopens_with_record("tag10-reeval-3-3", (3, Some(3))));
+    assert!(!reopens_with_record("tag10-reeval-2", (2, None)));
+}

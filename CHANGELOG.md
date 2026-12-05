@@ -20,6 +20,15 @@
 
 ### Added
 
+- WAL recovery re-evaluates every durable tag 10 admission refusal by code
+  (C016 Table 71 and Table 72; flyingrobots/echo#1371). A reconstructable
+  code must be the first failing check that the writer's own admission
+  functions give on the retained invocation and the installation at the
+  record's log position. An attested code (7, 8, 9 cause 2, 15) requires
+  every reconstructable check before it to pass. Otherwise activation
+  refuses the log and leaves the host as it was. Witnesses:
+  `admission_refusal_recovery_tests`,
+  `recovery_re_evaluates_the_effect_codes`.
 - Tag 10 encodes the three effect admission refusals that recovery can
   prove from retained data (flyingrobots/echo#1389): code 16
   `EffectProfileMetadataMissing`, code 17 `EffectKeysUnavailable` (no cause

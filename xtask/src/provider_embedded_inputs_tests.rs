@@ -257,3 +257,42 @@ fn a_test_only_function_with_generic_commas_is_skipped_whole() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_raw_c_string_ending_in_a_backslash_is_lexed() -> Result<()> {
+    assert_eq!(
+        scan_before_x("const C: &core::ffi::CStr = cr\"a\\\";")?,
+        vec!["x.bin".to_owned()]
+    );
+    Ok(())
+}
+
+#[test]
+fn custom_target_paths_in_any_toml_spelling_are_refused() -> Result<()> {
+    for manifest in [
+        "[lib] # c\npath = \"src/other.rs\"\n",
+        "[ lib ]\npath = \"src/other.rs\"\n",
+        "lib.path = \"src/other.rs\"\n",
+        "[lib]\n\"path\" = \"src/other.rs\"\n",
+        "[package]\nbuild = \"gen.rs\"\n",
+    ] {
+        let tree = Tree::new("manifest-spelling")?;
+        tree.write("crates/a/src/lib.rs", "")?
+            .write("crates/a/Cargo.toml", manifest)?;
+        assert!(tree.scan().is_err(), "{manifest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conditional_path_attribute_is_refused() -> Result<()> {
+    let tree = Tree::new("cfg-attr-path")?;
+    tree.write(
+        "crates/a/src/lib.rs",
+        "#[cfg_attr(not(test), path = \"real.rs\")]\nmod m;\n",
+    )?
+    .write("crates/a/src/m.rs", "")?
+    .write("crates/a/src/real.rs", "")?;
+    assert!(tree.scan().is_err());
+    Ok(())
+}

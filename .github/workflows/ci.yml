@@ -767,6 +767,8 @@ jobs:
                       .
             - name: Check generated echo-cli man pages
               run: cargo xtask man-pages --check
+            - name: Check study frontmatter and data files
+              run: cargo xtask lint-studies
 
     deterministic-math-guard:
         name: Deterministic Math Guard

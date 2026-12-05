@@ -14,16 +14,17 @@ pub(crate) fn enforced(predicate: ReaderPredicateV1) -> bool {
     DISABLED.with(|disabled| disabled.get() != Some(predicate))
 }
 
-/// Switches `predicate` back on when dropped, also on a panic.
+/// Switches the predicate back on when dropped, also on a panic. The guard
+/// is `!Send`: the switch it restores is this thread's.
 #[derive(Debug)]
 #[must_use = "the predicate is switched off only while the guard lives"]
 pub struct ReaderPredicateDisabledForTest {
-    previous: Option<ReaderPredicateV1>,
+    _this_thread: core::marker::PhantomData<*const ()>,
 }
 
 impl Drop for ReaderPredicateDisabledForTest {
     fn drop(&mut self) {
-        DISABLED.with(|disabled| disabled.set(self.previous));
+        DISABLED.with(|disabled| disabled.set(None));
     }
 }
 
@@ -32,10 +33,16 @@ impl Drop for ReaderPredicateDisabledForTest {
 pub fn disable_reader_predicate_for_test(
     predicate: ReaderPredicateV1,
 ) -> ReaderPredicateDisabledForTest {
-    let previous = DISABLED.with(|disabled| disabled.replace(Some(predicate)));
-    assert!(
-        previous.is_none(),
-        "one reader predicate is switched off at a time"
-    );
-    ReaderPredicateDisabledForTest { previous }
+    // Refuse a nested disable before writing the slot, so a caught panic
+    // here leaves the outer guard's state untouched.
+    DISABLED.with(|disabled| {
+        assert!(
+            disabled.get().is_none(),
+            "one reader predicate is switched off at a time"
+        );
+        disabled.set(Some(predicate));
+    });
+    ReaderPredicateDisabledForTest {
+        _this_thread: core::marker::PhantomData,
+    }
 }

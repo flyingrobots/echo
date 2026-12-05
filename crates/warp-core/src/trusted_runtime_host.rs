@@ -8354,14 +8354,16 @@ fn no_arm_cause_fits_member_v1(
     if !key_deferral {
         return Err("a fixed member records a tag 0 cause");
     }
-    if (aborts || !unit_holds_effect)
-        && crate::echo_operation::reader_predicate::enforced(
-            crate::echo_operation::reader_predicate::ReaderPredicateV1::V20,
-        )
-    {
-        return Err(
-            "V20: a fixed member records a tag 0 key deferral outside a unit with an effect",
-        );
+    if !crate::echo_operation::reader_predicate::enforced(
+        crate::echo_operation::reader_predicate::ReaderPredicateV1::V20,
+    ) {
+        return Ok(());
+    }
+    if aborts {
+        return Err("V20: a fixed member records a tag 0 key deferral in an aborting unit");
+    }
+    if !unit_holds_effect {
+        return Err("V20: a fixed member records a tag 0 key deferral in a unit without an effect");
     }
     Ok(())
 }
@@ -10722,7 +10724,18 @@ mod tests {
             Ok(()),
             "a fixed member deferred beside an effect, in a unit that commits"
         );
-        for (aborts, unit_holds_effect) in [(true, true), (false, false)] {
+        for (aborts, unit_holds_effect, refusal) in [
+            (
+                true,
+                true,
+                "V20: a fixed member records a tag 0 key deferral in an aborting unit",
+            ),
+            (
+                false,
+                false,
+                "V20: a fixed member records a tag 0 key deferral in a unit without an effect",
+            ),
+        ] {
             let check = || {
                 no_arm_cause_fits_member_v1(
                     deferral,
@@ -10731,7 +10744,7 @@ mod tests {
                     unit_holds_effect,
                 )
             };
-            assert!(check().is_err_and(|error| error.starts_with("V20:")));
+            assert_eq!(check(), Err(refusal), "each V20 case names its own reason");
             let _off = disable_reader_predicate_for_test(Pred::V20);
             assert_eq!(check(), Ok(()), "V20 is the only check that refuses it");
         }

@@ -1214,4 +1214,26 @@ mod reader_predicate_gate {
         assert!(caught.is_err());
         assert!(AttemptRecordV1::decode(&bytes).is_err());
     }
+
+    /// A nested disable is refused before it touches the switch, so a
+    /// caught panic from it leaves the outer guard in charge, and the
+    /// predicate is back on once the outer guard drops.
+    #[test]
+    fn a_refused_nested_disable_leaves_the_switch_intact() {
+        let bytes = attempt(&[member(0x01, violation_f5(10, 10))]);
+        {
+            let _outer = disable_reader_predicate_for_test(Pred::V12);
+            let nested = std::panic::catch_unwind(|| {
+                let _inner = disable_reader_predicate_for_test(Pred::V9);
+            });
+            assert!(nested.is_err(), "a second predicate is refused");
+            let breach = attempt(&[member(0x01, adapter_breach(5, 5))]);
+            assert!(
+                AttemptRecordV1::decode(&breach).is_err(),
+                "the refused nested disable switched nothing off"
+            );
+            assert_eq!(AttemptRecordV1::decode(&bytes).map(drop), Ok(()));
+        }
+        assert!(AttemptRecordV1::decode(&bytes).is_err());
+    }
 }

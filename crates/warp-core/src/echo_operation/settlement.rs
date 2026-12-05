@@ -569,6 +569,7 @@ fn commit_scheduler_action_batch_to_state_v1(
                     receipt.composition_digest = Some(composition_digest);
                     receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
                     receipt.receipt_digest = receipt_digest(&receipt);
+                    receipt.decision_coordinate = Some(decision_coordinate);
                     EchoOperationActionOutcomeV1::Committed(Box::new(receipt))
                 }
                 SchedulerEchoOperationDecisionV1::Obstructed(mut obstruction) => {

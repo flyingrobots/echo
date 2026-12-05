@@ -424,9 +424,9 @@ The project chose to investigate iterative descent and rebuild with explicit
 state instead of making recursive types a prerequisite. The design trail is
 visible in three connected requirements:
 
-1. [State-carrying iteration](https://github.com/flyingrobots/amblicit/issues/268)
+1. [State-carrying iteration](https://github.com/ambyte-lang/ambyte/issues/268)
    supplies an initial state, a named step, a bound, and a final state.
-2. [Bounded list operations](https://github.com/flyingrobots/amblicit/issues/289)
+2. [Bounded list operations](https://github.com/ambyte-lang/ambyte/issues/289)
    let that state measure, select from, and build a path or worklist.
 3. [Echo's consumer contract](https://github.com/flyingrobots/echo/issues/946)
    requires independent checking, published provider artifacts, and actual
@@ -438,7 +438,7 @@ content identity, effects, and the full edit algorithm have additional
 contracts and acceptance obligations.
 
 The broader
-[collections and optics design](https://github.com/flyingrobots/amblicit/issues/288)
+[collections and optics design](https://github.com/ambyte-lang/ambyte/issues/288)
 also draws on _Edict collections v2: places, payloads and witnessed optics_
 (Claude, 22 October 2026). It explores ownership, membership, observations, and
 proposed changes. An **optic**, in that design, describes what to focus on and

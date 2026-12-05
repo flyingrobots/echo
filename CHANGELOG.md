@@ -216,6 +216,11 @@
 
 ### Changed
 
+- The graph-read witness installs the Ambyte compiler from
+  `ambyte-lang/ambyte` (moved from `flyingrobots/amblicit`, flyingrobots/jim#31),
+  and topic links name the new compiler and editor repositories. Pinned test
+  crates and contract descriptors keep the URL their recorded evidence binds.
+
 - CI runs the "Tests (warp-core)" steps as six parallel matrix parts grouped
   by feature set, and builds them with line-table debug info only
   (flyingrobots/echo#1346). Every step keeps its exact command and feature

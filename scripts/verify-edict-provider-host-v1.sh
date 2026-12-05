@@ -179,7 +179,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   mark_step compiler-install
   if [[ ! -x "$AMBLICIT_ROOT/bin/amblicit" ]]; then
     cargo +1.96.0 install --locked \
-      --git https://github.com/flyingrobots/amblicit \
+      --git https://github.com/ambyte-lang/ambyte \
       --rev "$AMBLICIT_REVISION" \
       --root "$AMBLICIT_ROOT" \
       --bin amblicit \

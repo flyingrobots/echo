@@ -38,12 +38,13 @@ edited, by `cargo xtask provider-components inputs --write` from the
 `cargo metadata` closure of `echo-edict-provider-lowerer` and
 `echo-edict-provider-verifier` (the wasm target, plus the unfiltered host closure for build scripts and
 proc-macros; normal and build edges): each
-workspace crate's directory, each external package's `Cargo.lock` version and
-checksum, each file a closure crate's `src/` or `build.rs` embeds from
+workspace crate's directory, each external package's `Cargo.lock` version,
+source and checksum (`lock <name> <version> <source> <checksum>`), each file a closure crate's `src/` or `build.rs` embeds from
 outside its directory (`include_bytes!`, `include_str!`, `#[path]`), the
 closure of xtask's componentization crates, `rust-toolchain*`,
 `.cargo/config*`, the workspace `Cargo.toml` (release profile), the G4 workflow
-and xtask's component build driver. An xtask test fails when the list is stale
+and every xtask source file (`xtask/Cargo.toml`, `xtask/src/**`), because G4
+runs the whole xtask binary (flyingrobots/echo#1395). An xtask test fails when the list is stale
 or misses a closure dependency (`inputs --check` reports the drift).
 
 ### Promotion state

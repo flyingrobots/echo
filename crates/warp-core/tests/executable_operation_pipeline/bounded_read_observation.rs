@@ -1638,3 +1638,44 @@ fn recovered_host_reproduces_the_refusal_without_a_commit() {
     assert_eq!(recovered.worldline_tick(), before.worldline_tick());
     assert_eq!(recovered.state_root(), before.state_root());
 }
+
+/// Resending an Action whose refusal is durable does not make it pending
+/// again (review of #1388): whether or not its package is installed before
+/// the resend, the next pass writes no second refusal and no outcome, and
+/// the reopened host still holds the one terminal refusal.
+#[test]
+fn resending_a_terminally_refused_action_does_not_revive_it() {
+    for install_before_resend in [false, true] {
+        let wal_dir = super::TempWalDir::new();
+        let submission_id = {
+            let (mut owner, head_key) = reopen(wal_dir.path());
+            install_admission_only(&mut owner);
+            let invocation = read_invocation(&owner, head_key, b"alpha");
+            let submission_id = submit_action(&mut owner, head_key, invocation.clone());
+            owner.tick_once().expect("the pass runs");
+            assert!(owner.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id));
+            if install_before_resend {
+                install_package(&mut owner);
+            }
+            assert_eq!(
+                submit_action(&mut owner, head_key, invocation),
+                submission_id,
+                "the resend names the same submission"
+            );
+            owner.tick_once().expect("the pass after the resend runs");
+            assert!(
+                owner.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id),
+                "installed before resend: {install_before_resend}"
+            );
+            assert!(owner
+                .echo_operation_action_outcome_v1(&submission_id)
+                .is_none());
+            submission_id
+        };
+        let (reopened, _) = reopen(wal_dir.path());
+        assert!(reopened.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id));
+        assert!(reopened
+            .echo_operation_action_outcome_v1(&submission_id)
+            .is_none());
+    }
+}

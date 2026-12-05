@@ -13,7 +13,7 @@ mod fixtures;
 use fixtures::think_append;
 
 fn main() {
-    let rounds: usize = std::env::var("ECHO_PROFILE_ROUNDS")
+    let rounds: u32 = std::env::var("ECHO_PROFILE_ROUNDS")
         .ok()
         .map_or(40, |value| value.parse().expect("a numeric round count"));
     let mut append = std::time::Duration::ZERO;
@@ -27,6 +27,6 @@ fn main() {
     }
     println!(
         "rounds={rounds} mean_append_ms={:.2}",
-        append.as_secs_f64() * 1e3 / rounds as f64
+        append.as_secs_f64() * 1e3 / f64::from(rounds)
     );
 }

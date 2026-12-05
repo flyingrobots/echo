@@ -83,6 +83,11 @@ class Extract(unittest.TestCase):
         self.assertEqual(section.kind, cs.MALFORMED)
         self.assertIsNotNone(cs.check_message(section))
 
+    def test_unclosed_fence_is_malformed(self):
+        section = cs.extract("## Changelog\n\n- item\n\n```rust\nfn x(){}\n")
+        self.assertEqual(section.kind, cs.MALFORMED)
+        self.assertIsNotNone(cs.check_message(section))
+
     def test_heading_inside_the_section_is_malformed(self):
         section = cs.extract("## Changelog\n\n### Added\n\n- x\n")
         self.assertEqual(section.kind, cs.MALFORMED)
@@ -116,6 +121,9 @@ class ChangelogEdits(unittest.TestCase):
         # The merger sets EDIT_CUTOFF to this PR's merge time; string comparison with
         # GitHub's created_at needs exactly this form.
         self.assertRegex(cs.EDIT_CUTOFF, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+    def test_missing_creation_time_is_not_exempt(self):
+        self.assertIsNotNone(cs.edit_message(["CHANGELOG.md"], "feat/x", "", CUTOFF))
 
     def test_nested_changelog_files_are_not_the_root_changelog(self):
         self.assertIsNone(cs.edit_message(["crates/a/CHANGELOG.md"], "feat/x", "2026-12-07T10:00:00Z", CUTOFF))

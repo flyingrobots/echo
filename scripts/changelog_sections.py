@@ -58,6 +58,11 @@ class MergedPr(NamedTuple):
 
 def _outside_fences(lines: Sequence[str]) -> List[bool]:
     """Mark each line True when it is outside fenced code (CommonMark fences; fence lines count as inside)."""
+    return _scan_fences(lines)[0]
+
+
+def _scan_fences(lines: Sequence[str]) -> Tuple[List[bool], bool]:
+    """Return the outside-fence marks and whether a fence is still open after the last line."""
     marks: List[bool] = []
     fence = ""
     for line in lines:
@@ -70,7 +75,7 @@ def _outside_fences(lines: Sequence[str]) -> List[bool]:
         close = re.match(r"^ {0,3}(" + re.escape(fence[0]) + r"{%d,})\s*$" % len(fence), line)
         if close:
             fence = ""
-    return marks
+    return marks, bool(fence)
 
 
 def extract(body: str) -> Section:
@@ -87,6 +92,8 @@ def extract(body: str) -> Section:
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in body_lines).strip("\n"))
     if not text.strip():
         return Section(EMPTY, "")
+    if _scan_fences(body_lines)[1]:
+        return Section(MALFORMED, "an unclosed code fence")
     if "<!--" in text:
         return Section(MALFORMED, "an unterminated `<!--` comment")
     if any(outside[start + 1 + i] and _ANY_HEADING.match(line) for i, line in enumerate(body_lines)):
@@ -113,7 +120,7 @@ def check_message(section: Section) -> Optional[str]:
 
 def edit_message(changed: Sequence[str], head_ref: str, created_at: str, cutoff: str = EDIT_CUTOFF) -> Optional[str]:
     """Return why a PR may not edit CHANGELOG.md, or None when the edit is allowed or absent."""
-    if "CHANGELOG.md" not in changed or head_ref.startswith(RELEASE_BRANCH_PREFIX) or created_at < cutoff:
+    if "CHANGELOG.md" not in changed or head_ref.startswith(RELEASE_BRANCH_PREFIX) or ("" < created_at < cutoff):
         return None
     return (
         "This PR edits CHANGELOG.md. Describe the change in the PR description's `## Changelog` "

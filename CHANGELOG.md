@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+### Fixed (CI)
+
+- `classify-changes` no longer shallow-fetches the base ref, so a pull
+  request branched from an older `main` keeps its merge base
+  (flyingrobots/echo#1386).
+
 ### Added
 
 - Internal tests `semantic_meter_overflow_is_charge_overflow`

@@ -7,6 +7,15 @@
 
 ### Added
 
+- Internal tests `semantic_meter_overflow_is_charge_overflow`
+  (`bounded_read_tick_tests.rs`) and
+  `step_counter_overflow_is_void_not_charge_overflow`
+  (`bounded_read_evaluator/tests.rs`) pin C007 Tables 45 and 46
+  (flyingrobots/echo#1136). A completed run whose `ambyte-tariff/2` charge
+  overflows `u64` is `Violated(ChargeOverflow)`. An overflow of the internal
+  step counter is reported as the step limit and stays void, never
+  `ChargeOverflow`. Runtime behaviour is unchanged.
+
 - Internal tests `charge_above_u_is_a_violation` and
   `charge_equal_to_u_is_not_a_violation` (`bounded_read_tick_tests.rs`) pin
   spec F5 at the completed-run check (flyingrobots/echo#1083). A bound one

@@ -80,6 +80,8 @@ pub(crate) mod violation_record;
 mod violation_record_tests;
 #[cfg(feature = "trusted_runtime")]
 pub(crate) use action_record::{
+    admission_refusal_identity_matches_v1, admission_refusal_kind_v1, admission_refusal_record_v1,
+    decode_admission_refusal_record, encode_admission_refusal_record, AdmissionRefusalRecordV1,
     AttemptArmV1, AttemptRecordV1, SchedulerActionAttemptMemberV1, SchedulerActionAttemptV1,
     TerminalArmV1,
 };
@@ -4566,6 +4568,9 @@ pub struct EchoOperationInvocationAdmissionError {
     /// An infrastructure interruption, not a refusal: the candidate stays
     /// pending (ruling C016; C007 class I).
     void: bool,
+    /// The tag 10 cause byte for a code Table 72 gives causes (C016 N2
+    /// rule 7); `None` for every other code.
+    cause: Option<u8>,
 }
 
 impl EchoOperationInvocationAdmissionError {
@@ -4580,6 +4585,62 @@ impl EchoOperationInvocationAdmissionError {
     pub const fn kind(&self) -> EchoOperationInvocationAdmissionErrorKind {
         self.kind
     }
+
+    /// The displayed detail the refusal carries.
+    pub(crate) fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// The tag 10 cause byte (C016 Table 72), when the code has causes.
+    pub(crate) const fn cause(&self) -> Option<u8> {
+        self.cause
+    }
+
+    fn with_cause(mut self, cause: u8) -> Self {
+        self.cause = Some(cause);
+        self
+    }
+}
+
+/// Why a delegated budget is refused (C016 Table 72, code 9), in the order
+/// `budget_admission_v1` checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BudgetCause {
+    /// The delegation exceeds the installed package ceiling.
+    PackageCeiling = 1,
+    /// The delegation exceeds the host policy's maximum.
+    PolicyMaximum = 2,
+    /// The delegation is below the program's minimum.
+    ProgramMinimum = 3,
+}
+
+/// Why an Action has no execution path (C016 Table 72, code 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExecutionCause {
+    /// The kind's admission is not implemented.
+    #[allow(dead_code, reason = "flyingrobots/echo#1081 removed its only emitter")]
+    KindNotImplemented = 1,
+    /// An Action without a node anchor has no execution path.
+    NoAnchor = 2,
+}
+
+/// The delegated-budget check of admission (C016 Table 72, code 9): the
+/// package ceiling, then the host policy maximum, then the program minimum.
+pub(crate) fn budget_admission_v1(
+    installed: &InstalledEchoOperation,
+    policy: EchoOperationInvocationAdmissionPolicy,
+    delegated: EchoOperationBudgetV1,
+) -> Result<(), BudgetCause> {
+    if !delegated.fits_within(installed.budget_ceiling) {
+        return Err(BudgetCause::PackageCeiling);
+    }
+    if !delegated.fits_within(policy.maximum_delegated_budget) {
+        return Err(BudgetCause::PolicyMaximum);
+    }
+    if !installed.program.minimum_budget().fits_within(delegated) {
+        return Err(BudgetCause::ProgramMinimum);
+    }
+    Ok(())
 }
 
 /// Opaque evidence that Echo admitted an installed, basis-bearing invocation.
@@ -4763,7 +4824,8 @@ pub(crate) fn admit_invocation_v1(
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
             "invocation application-basis schema differs from installed package",
-        ));
+        )
+        .with_cause(1));
     }
     if let EchoOperationProgram::BoundedRead(program) = &installed.program {
         bounded_read_input_admission_v1(installed, program, &invocation)?;
@@ -4839,10 +4901,14 @@ pub(crate) fn admit_action_invocation_v1(
         installed.admission_policy.effect_host_policy().is_some(),
     )
     .map_err(|detail| {
-        invocation_admission_error(
+        let error = invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             detail,
-        )
+        );
+        match execution_cause_v1(detail) {
+            Some(cause) => error.with_cause(cause as u8),
+            None => error,
+        }
     })?;
     if invocation
         .evaluation_basis
@@ -4853,7 +4919,8 @@ pub(crate) fn admit_action_invocation_v1(
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
             "invocation application-basis schema differs from installed package",
-        ));
+        )
+        .with_cause(1));
     }
     if let EchoOperationProgram::BoundedRead(program) = &installed.program {
         bounded_read_input_admission_v1(installed, program, &invocation)?;
@@ -5071,8 +5138,19 @@ fn effect_tick_execution_v1(
         #[cfg(feature = "trusted_runtime")]
         EchoOperationInvocationKind::EdictEffect if profiled => Ok(()),
         _ if anchored => Ok(()),
-        _ => Err("authored-effect Action execution is not implemented"),
+        _ => Err(NO_ANCHOR_EXECUTION_DETAIL),
     }
+}
+
+/// The detail of the one `effect_tick_execution_v1` refusal Table 72 gives a
+/// cause: an Action with no anchor and no other execution path.
+const NO_ANCHOR_EXECUTION_DETAIL: &str = "authored-effect Action execution is not implemented";
+
+/// The typed cause of an `effect_tick_execution_v1` refusal: an Action with
+/// no anchor and no other execution path is cause 2. The C023 effect host
+/// policy refusal has no Table 72 cause and carries none.
+fn execution_cause_v1(detail: &str) -> Option<ExecutionCause> {
+    (detail == NO_ANCHOR_EXECUTION_DETAIL).then_some(ExecutionCause::NoAnchor)
 }
 
 /// Step A, then for a bounded read the grant skip, the C005 checks and the
@@ -5119,6 +5197,7 @@ fn admit_invocation_static_v1<'a>(
                 EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
                 error.to_string(),
             )
+            .with_cause(1)
         })?;
     if policy.authority_profile_identity != installed.authority_profile_identity {
         return Err(invocation_admission_error(
@@ -5132,22 +5211,13 @@ fn admit_invocation_static_v1<'a>(
             "invocation authority grant was not admitted by runtime policy",
         ));
     }
-    if !invocation
-        .delegated_budget
-        .fits_within(installed.budget_ceiling)
-        || !invocation
-            .delegated_budget
-            .fits_within(policy.maximum_delegated_budget)
-        || !installed
-            .program
-            .minimum_budget()
-            .fits_within(invocation.delegated_budget)
-    {
-        return Err(invocation_admission_error(
+    budget_admission_v1(installed, policy, invocation.delegated_budget).map_err(|cause| {
+        invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BudgetExceeded,
             "delegated budget is below the program minimum or exceeds an admitted ceiling",
-        ));
-    }
+        )
+        .with_cause(cause as u8)
+    })?;
     let bounded_read_grant = if let EchoOperationProgram::BoundedRead(program) = &installed.program
     {
         let Some((grant, worldline)) = bounded_read
@@ -5210,6 +5280,7 @@ fn admit_effect_profile_v1(
             EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
             "an effect invocation has no application input",
         )
+        .with_cause(1)
     })?;
     profile.declaration().select(input).map_err(|_| {
         invocation_admission_error(
@@ -5642,11 +5713,13 @@ fn bounded_read_input_error_v1(
             kind: EchoOperationInvocationAdmissionErrorKind::ExecutionUnavailable,
             detail: "bounded-read input admission was interrupted".to_owned(),
             void: true,
+            cause: None,
         },
         _ => invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
             "bounded-read input selects no 32-byte application basis",
-        ),
+        )
+        .with_cause(2),
     }
 }
 
@@ -5694,7 +5767,8 @@ pub(crate) fn bounded_read_input_check_v1(
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
             "invocation application-basis schema differs from installed package",
-        ));
+        )
+        .with_cause(1));
     }
     let input = invocation
         .application_input_bytes
@@ -5704,6 +5778,7 @@ pub(crate) fn bounded_read_input_check_v1(
                 EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
                 "bounded-read application input is absent",
             )
+            .with_cause(1)
         })?;
     let verdict = crate::edict_read::admit_input(
         package.package_bytes,
@@ -5718,12 +5793,14 @@ pub(crate) fn bounded_read_input_check_v1(
         crate::edict_read::InputAdmission::Stale => Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BasisMismatch,
             "selected application basis differs from the frozen basis",
-        )),
+        )
+        .with_cause(2)),
         crate::edict_read::InputAdmission::PredicateFalse(coordinate) => {
             Err(invocation_admission_error(
                 EchoOperationInvocationAdmissionErrorKind::ApplicationInputMismatch,
                 format!("bounded-read input predicate {coordinate} is false"),
-            ))
+            )
+            .with_cause(3))
         }
     }
 }
@@ -9782,6 +9859,7 @@ fn invocation_admission_error(
         kind,
         detail: detail.into(),
         void: false,
+        cause: None,
     }
 }
 

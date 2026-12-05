@@ -16,6 +16,7 @@
 //! are never taken from Echo's output.
 
 use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
+use warp_core::causal_wal::{FilesystemWalFaultPlan, FilesystemWalFaultTarget};
 use warp_core::{
     echo_operation_action_envelope_v1, make_head_id, make_node_id, make_type_id,
     AmbyteObservationV1, EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1,
@@ -1001,4 +1002,287 @@ fn later_installation_does_not_revive_refusal() {
         current_basis(&reopened, head_key, NODE).commit_id(),
         before.commit_id()
     );
+}
+
+/// Submits `invocation` as an Action on `head_key` with a durable
+/// acknowledgement and returns its submission.
+fn submit_action(
+    owner: &mut TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    invocation: Vec<u8>,
+) -> [u8; 32] {
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head_key }, invocation)
+            .expect("public invocation decoding accepts the invocation");
+    owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the Action is durably submitted")
+        .submission_id
+}
+
+/// A fresh host on `alpha` writing to the WAL at `dir`.
+fn reopen(dir: &std::path::Path) -> (TrustedRuntimeHost, WriterHeadKey) {
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(dir))
+        .expect("a fresh writer host activates against the WAL");
+    (owner, head_key)
+}
+
+/// A host on a filesystem WAL with the admission policy and no package,
+/// holding one durably accepted read of `alpha` that admission will refuse
+/// `OperationUnavailable`.
+fn refusable_read(dir: &std::path::Path) -> (TrustedRuntimeHost, [u8; 32]) {
+    let (mut owner, head_key) = reopen(dir);
+    install_admission_only(&mut owner);
+    let invocation = read_invocation(&owner, head_key, b"alpha");
+    let submission_id = submit_action(&mut owner, head_key, invocation);
+    (owner, submission_id)
+}
+
+/// After reopening, installing the package and running a pass, a terminal
+/// refusal stays refused and the read never commits.
+fn assert_recovers_terminal(dir: &std::path::Path, submission_id: &[u8; 32]) {
+    let (mut reopened, _) = reopen(dir);
+    assert_eq!(
+        reopened.echo_operation_action_admission_obstruction_v1(submission_id),
+        Some(warp_core::EchoOperationInvocationAdmissionErrorKind::OperationUnavailable)
+    );
+    assert!(reopened.echo_operation_action_admission_refusal_is_terminal_v1(submission_id));
+    install_package(&mut reopened);
+    reopened
+        .tick_once()
+        .expect("a pass on the reopened host runs");
+    assert!(reopened
+        .echo_operation_action_outcome_v1(submission_id)
+        .is_none());
+    assert!(reopened.echo_operation_action_admission_refusal_is_terminal_v1(submission_id));
+}
+
+/// C007 Table 46, first witness: the process stops before the refusal
+/// record is durable. The live host never publishes the refusal, and the
+/// reopened host finds the read pending and admits it again against the
+/// installation then current, so it commits.
+#[test]
+fn refusal_interrupted_before_durable_is_admitted_again() {
+    let wal_dir = super::TempWalDir::new();
+    let submission_id = {
+        let (mut owner, submission_id) = refusable_read(wal_dir.path());
+        owner
+            .inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+                FilesystemWalFaultTarget::FlushCommit,
+            ))
+            .expect("the fault plan installs");
+        assert!(
+            owner.tick_once().is_err(),
+            "the pass returns the write error"
+        );
+        assert_eq!(
+            owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+            None,
+            "a refusal that is not durable is not published"
+        );
+        submission_id
+    };
+    let (mut reopened, _) = reopen(wal_dir.path());
+    assert_eq!(
+        reopened.echo_operation_action_admission_obstruction_v1(&submission_id),
+        None
+    );
+    install_package(&mut reopened);
+    reopened.tick_once().expect("the pass runs");
+    assert!(matches!(
+        reopened.echo_operation_action_outcome_v1(&submission_id),
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ));
+}
+
+/// C007 Table 46, second witness: the record is durable but the live host
+/// does not publish it, because its sync failed and the store cannot show
+/// it durable. The live host keeps the read pending; the reopened host
+/// reads the refusal as terminal.
+#[test]
+fn durable_unpublished_refusal_recovers_terminal() {
+    let wal_dir = super::TempWalDir::new();
+    let submission_id = {
+        let (mut owner, submission_id) = refusable_read(wal_dir.path());
+        owner
+            .inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+                FilesystemWalFaultTarget::CommitMarkerSync,
+            ))
+            .expect("the fault plan installs");
+        assert!(
+            owner.tick_once().is_err(),
+            "the pass returns the sync error"
+        );
+        assert_eq!(
+            owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+            None,
+            "a refusal not known durable is not published"
+        );
+        submission_id
+    };
+    assert_recovers_terminal(wal_dir.path(), &submission_id);
+}
+
+/// C007 Table 46, third witness: the refusal is published, then the
+/// process stops. It is terminal live and after reopening.
+#[test]
+fn published_refusal_recovers_terminal() {
+    let wal_dir = super::TempWalDir::new();
+    let submission_id = {
+        let (mut owner, submission_id) = refusable_read(wal_dir.path());
+        owner.tick_once().expect("the pass runs");
+        assert!(owner.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id));
+        submission_id
+    };
+    assert_recovers_terminal(wal_dir.path(), &submission_id);
+}
+
+/// C007 Table 46, fourth witness: the write reaches durable storage and
+/// then reports an error. The live host publishes the refusal only once
+/// the store shows it durable, and it recovers terminal.
+#[test]
+fn refusal_write_reporting_an_error_publishes_once_durable() {
+    let wal_dir = super::TempWalDir::new();
+    let submission_id = {
+        let (mut owner, submission_id) = refusable_read(wal_dir.path());
+        owner
+            .inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+                FilesystemWalFaultTarget::CommitMarkerSynced,
+            ))
+            .expect("the fault plan installs");
+        owner
+            .tick_once()
+            .expect("the store shows the record durable, so the pass succeeds");
+        assert_eq!(
+            owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+            Some(warp_core::EchoOperationInvocationAdmissionErrorKind::OperationUnavailable)
+        );
+        assert!(owner.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id));
+        submission_id
+    };
+    assert_recovers_terminal(wal_dir.path(), &submission_id);
+}
+
+/// `invocation` with the top-level field `key` replaced by `value`.
+fn with_field(invocation: &[u8], key: &str, value: Value) -> Vec<u8> {
+    let Value::Map(mut fields) =
+        echo_edict_canonical::decode_canonical_cbor_v1(invocation).expect("the invocation decodes")
+    else {
+        panic!("an invocation is a map");
+    };
+    let field = fields
+        .iter_mut()
+        .find(|(name, _)| *name == text(key))
+        .expect("the field exists");
+    field.1 = value;
+    encode_canonical_cbor_v1(&Value::Map(fields)).expect("the invocation encodes")
+}
+
+/// C007 Table 46, last row: every refusal published as terminal recovers
+/// terminal, across codes with each identity form: code 1 (the raw-envelope
+/// digest), code 8 (policy), code 13 (semantic budget) and code 2.
+#[test]
+fn every_refusal_published_as_terminal_recovers_terminal() {
+    use warp_core::EchoOperationInvocationAdmissionErrorKind as Kind;
+    let wal_dir = super::TempWalDir::new();
+    let refused = {
+        let (mut owner, head_key) = reopen(wal_dir.path());
+        install_package(&mut owner);
+        let valid = read_invocation(&owner, head_key, b"alpha");
+        let malformed = warp_core::IngressEnvelope::local_intent(
+            IngressTarget::ExactHead { key: head_key },
+            warp_core::echo_operation_action_intent_kind_v1(),
+            vec![0xff],
+        );
+        let malformed = owner
+            .app()
+            .submit_intent_with_runtime_wal_ack(malformed)
+            .expect("the raw Action is durably submitted")
+            .submission_id;
+        let grant = submit_action(
+            &mut owner,
+            head_key,
+            with_field(&valid, "authority_grant_identity", bytes32([7; 32])),
+        );
+        let semantic = submit_action(
+            &mut owner,
+            head_key,
+            with_field(
+                &valid,
+                "semantic_budget",
+                Value::Map(vec![
+                    (text("units"), Value::Integer(1.into())),
+                    (text("tariff"), text("ambyte-tariff/2")),
+                ]),
+            ),
+        );
+        let unavailable = submit_action(
+            &mut owner,
+            head_key,
+            with_field(&valid, "package_id", bytes32([9; 32])),
+        );
+        owner.tick_once().expect("the pass runs");
+        let refused = [
+            (malformed, Kind::MalformedInvocation),
+            (grant, Kind::AuthorityGrantMismatch),
+            (semantic, Kind::SemanticBudgetExceeded),
+            (unavailable, Kind::OperationUnavailable),
+        ];
+        for (submission_id, kind) in refused {
+            assert_eq!(
+                owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+                Some(kind)
+            );
+            assert!(owner.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id));
+        }
+        refused
+    };
+    let (mut reopened, _) = reopen(wal_dir.path());
+    for (submission_id, kind) in refused {
+        assert_eq!(
+            reopened.echo_operation_action_admission_obstruction_v1(&submission_id),
+            Some(kind),
+            "{kind:?} recovers with its kind"
+        );
+        assert!(reopened.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id));
+    }
+    install_package(&mut reopened);
+    reopened.tick_once().expect("the pass runs");
+    for (submission_id, _) in refused {
+        assert!(reopened
+            .echo_operation_action_outcome_v1(&submission_id)
+            .is_none());
+    }
+}
+
+/// C007 M5 item 5: without a WAL nothing is durable, so a refusal is never
+/// terminal; a later installation requeues it and it commits, as before.
+#[test]
+fn refusal_without_a_wal_is_requeued_by_installation() {
+    let (mut owner, head_key) = bare_host(b"alpha");
+    install_admission_only(&mut owner);
+    let invocation = read_invocation(&owner, head_key, b"alpha");
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head_key }, invocation)
+            .expect("public invocation decoding accepts the read");
+    let submission_id = owner
+        .app()
+        .submit_intent(envelope)
+        .expect("the read is submitted")
+        .submission_id;
+    owner.tick_once().expect("the pass runs");
+    assert_eq!(
+        owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+        Some(warp_core::EchoOperationInvocationAdmissionErrorKind::OperationUnavailable)
+    );
+    assert!(!owner.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id));
+    install_package(&mut owner);
+    owner.tick_once().expect("the pass runs");
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&submission_id),
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ));
 }

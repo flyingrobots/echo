@@ -448,6 +448,87 @@ fn admission_refusal_encoder_round_trips_pinned_vectors() {
     assert_eq!(decoded.detail, "a".repeat(1023));
 }
 
+/// The writer's code and cause for each admission error kind tag 10
+/// encodes (C016 N2 rule 7, Table 72) are read back as the same kind.
+#[test]
+fn every_encodable_admission_kind_round_trips_through_tag_10() {
+    use EchoOperationInvocationAdmissionErrorKind as Kind;
+    use EchoOperationOperationalRequirementReasonV1 as Reason;
+    let cases = [
+        (Kind::MalformedInvocation, None, 1, 2),
+        (Kind::OperationUnavailable, None, 2, 1),
+        (Kind::ExecutionUnavailable, Some(2), 3, 1),
+        (Kind::OperationCoordinateMismatch, None, 4, 1),
+        (Kind::OperationProfileMismatch, None, 5, 1),
+        (Kind::ApplicationInputMismatch, Some(3), 6, 1),
+        (Kind::AuthorityProfileMismatch, None, 7, 1),
+        (Kind::AuthorityGrantMismatch, None, 8, 1),
+        (Kind::BudgetExceeded, Some(2), 9, 1),
+        (Kind::BasisMismatch, Some(1), 10, 1),
+        (Kind::UnsupportedTariff, None, 11, 1),
+        (Kind::TariffMismatch, None, 12, 1),
+        (Kind::SemanticBudgetExceeded, None, 13, 1),
+        (
+            Kind::OperationalRequirementExceeded {
+                reason: Reason::ReadBytesShortfall,
+            },
+            None,
+            14,
+            1,
+        ),
+        (
+            Kind::ReadApertureUnauthorized {
+                aperture_digest: h(0xe1),
+            },
+            None,
+            15,
+            1,
+        ),
+    ];
+    for (kind, cause, code, flag) in cases {
+        let mut error = invocation_admission_error(kind, "refused");
+        if let Some(cause) = cause {
+            error = error.with_cause(cause);
+        }
+        let record =
+            admission_refusal_record_v1(SUBMISSION, INGRESS, &error, POLICY, &[0xff], b"envelope")
+                .expect("the kind has a tag 10 encoding");
+        assert_eq!(
+            (record.code, record.identity_flag),
+            (code, flag),
+            "{kind:?}"
+        );
+        let decoded = decode_admission_refusal_record(&encode_admission_refusal_record(&record))
+            .expect("the writer's record decodes");
+        assert_eq!(admission_refusal_kind_v1(&decoded), Some(kind));
+        assert!(admission_refusal_identity_matches_v1(
+            &decoded,
+            &[0xff],
+            b"envelope"
+        ));
+    }
+}
+
+/// A refusal with no tag 10 encoding is not written: a kind with no code,
+/// and a code with causes raised where none is assigned.
+#[test]
+fn unencodable_admission_refusals_have_no_record() {
+    use EchoOperationInvocationAdmissionErrorKind as Kind;
+    for kind in [
+        Kind::EffectProfileMetadataMissing,
+        Kind::EffectKeysUnavailable,
+        Kind::ExecutionUnavailable,
+        Kind::BudgetExceeded,
+    ] {
+        let error = invocation_admission_error(kind, "refused");
+        assert_eq!(
+            admission_refusal_record_v1(SUBMISSION, INGRESS, &error, POLICY, &[0xff], b""),
+            None,
+            "{kind:?}"
+        );
+    }
+}
+
 /// A 1025-byte detail whose 1024th byte falls inside a multi-byte
 /// character is stored as its longest prefix that ends on a boundary.
 #[test]

@@ -572,6 +572,8 @@ pub struct TrustedRuntimeWalRecovery {
     /// Recorded units that made no application commit (ruling C016 N1), in
     /// log order: each one's transaction ordinal, payload and record.
     action_attempts: Vec<RecoveredActionAttemptV1>,
+    /// Durable static admission refusals (C016 N2 rule 8), in log order.
+    admission_refusals: Vec<RecoveredAdmissionRefusalV1>,
     /// The transaction ordinal of each submission's durable acceptance.
     submission_positions: BTreeMap<Hash, usize>,
     /// The transaction ordinal of each package's first installation, so an
@@ -596,12 +598,119 @@ fn recover_submission_positions(
 ) -> Result<BTreeMap<Hash, usize>, TrustedRuntimeWalError> {
     let mut positions = BTreeMap::new();
     for (position, transaction) in report.transactions.iter().enumerate() {
-        if transaction.commit.transaction_kind == WalTransactionKind::SubmissionIntake {
+        if transaction.commit.transaction_kind == WalTransactionKind::SubmissionIntake
+            && !is_admission_refusal_transaction(transaction)
+        {
             let record = submission_acceptance_record_from_transaction(transaction)?;
             positions.entry(record.submission_id).or_insert(position);
         }
     }
     Ok(positions)
+}
+
+/// The terminal obstructions of a reopened host: each durable refusal, bound
+/// to the submission's retained envelope (C016 N2 rule 7, Identity). A
+/// submission that is refused and also decided elsewhere is refused, since
+/// a submission is terminal in one place only (C016 N4 rule 4).
+fn restore_admission_refusals_v1(
+    runtime: &WorldlineRuntime,
+    outcomes: &BTreeMap<Hash, EchoOperationActionOutcomeV1>,
+    refusals: &[RecoveredAdmissionRefusalV1],
+) -> Result<BTreeMap<Hash, AdmissionObstructionV1>, TrustedRuntimeWalError> {
+    let mismatch = |detail| TrustedRuntimeWalError::EchoOperationExecutionMismatch { detail };
+    let mut restored = BTreeMap::new();
+    for refusal in refusals {
+        let record = &refusal.record;
+        let submission = runtime
+            .witnessed_submission(&record.submission_id)
+            .ok_or_else(|| mismatch("an admission refusal names no recovered submission"))?;
+        if submission.ingress_id != record.ingress_id {
+            return Err(mismatch("an admission refusal names another ingress"));
+        }
+        let envelope = runtime
+            .witnessed_submission_envelope(&record.submission_id)
+            .ok_or_else(|| mismatch("an admission refusal has no retained envelope"))?;
+        let invocation_bytes = echo_operation_action_invocation_bytes_v1(envelope)
+            .ok_or_else(|| mismatch("an admission refusal names no Action envelope"))?;
+        if !crate::echo_operation::admission_refusal_identity_matches_v1(
+            record,
+            invocation_bytes,
+            &envelope.to_retained_bytes(),
+        ) {
+            return Err(mismatch(
+                "an admission refusal's identity differs from its envelope",
+            ));
+        }
+        if outcomes.contains_key(&record.submission_id) {
+            return Err(mismatch("a refused submission also has an outcome"));
+        }
+        let kind = crate::echo_operation::admission_refusal_kind_v1(record)
+            .ok_or_else(|| mismatch("an admission refusal names no admission error"))?;
+        restored.insert(
+            record.submission_id,
+            AdmissionObstructionV1 {
+                kind,
+                terminal: true,
+            },
+        );
+    }
+    Ok(restored)
+}
+
+/// One recovered admission refusal transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecoveredAdmissionRefusalV1 {
+    position: usize,
+    payload: Vec<u8>,
+    record: crate::echo_operation::AdmissionRefusalRecordV1,
+}
+
+/// The admission refusal records of a log, in order (C016 N2 rule 8). Each
+/// names a submission durably accepted earlier in the log, at most once.
+fn recover_admission_refusals(
+    report: &RecoveryScanReport,
+    submission_positions: &BTreeMap<Hash, usize>,
+) -> Result<Vec<RecoveredAdmissionRefusalV1>, TrustedRuntimeWalError> {
+    let mut refusals: Vec<RecoveredAdmissionRefusalV1> = Vec::new();
+    for (position, transaction) in report.transactions.iter().enumerate() {
+        if transaction.commit.transaction_kind != WalTransactionKind::SubmissionIntake
+            || !is_admission_refusal_transaction(transaction)
+        {
+            continue;
+        }
+        if transaction.frames.len() != 1 {
+            return Err(decode_trusted_runtime_wal_payload(
+                WalDecodeError::InvalidEmbeddedFrame,
+            ));
+        }
+        let payload = transaction.frames[0].payload.canonical_bytes.clone();
+        let record =
+            crate::echo_operation::decode_admission_refusal_record(&payload).map_err(|error| {
+                TrustedRuntimeWalError::EchoOperationExecutionMismatch { detail: error.0 }
+            })?;
+        let accepted_before = submission_positions
+            .get(&record.submission_id)
+            .is_some_and(|accepted| *accepted < position);
+        if !accepted_before {
+            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                detail: "an admission refusal names no earlier durable acceptance",
+            });
+        }
+        if refusals
+            .iter()
+            .any(|refusal| refusal.record.submission_id == record.submission_id)
+        {
+            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                detail: "a submission is refused at admission twice",
+            });
+        }
+        refusals.push(RecoveredAdmissionRefusalV1 {
+            position,
+            payload,
+            record,
+        });
+    }
+    Ok(refusals)
 }
 
 /// One recovered attempt transaction.
@@ -1115,8 +1224,7 @@ pub struct TrustedRuntimeHost {
     echo_operation_bounded_read_observations: std::cell::RefCell<ObservationStore>,
     pending_echo_operation_actions: BTreeSet<Hash>,
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
-    echo_operation_action_admission_obstructions:
-        BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
+    echo_operation_action_admission_obstructions: BTreeMap<Hash, AdmissionObstructionV1>,
     /// Bounded reads skipped because no installed grant matched, each with
     /// the identity of the policy under which Step A passed. A wait holds
     /// only under that policy.
@@ -1124,6 +1232,15 @@ pub struct TrustedRuntimeHost {
     /// The next attempt sequence: host-held, outside `RuntimeCheckpoint`, and
     /// never restored by undoing a pass (ruling C016 N1 rule 5).
     next_action_attempt_sequence: u64,
+}
+
+/// One Action refused at admission: its kind, and whether the refusal is
+/// terminal because its record is durable (ruling C007 M5). A refusal that
+/// is not terminal is quarantined and requeued by a later installation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AdmissionObstructionV1 {
+    kind: EchoOperationInvocationAdmissionErrorKind,
+    terminal: bool,
 }
 
 /// The paired installer refused a bounded-read grant whose identity differs
@@ -1151,8 +1268,7 @@ pub struct TrustedRuntimeHostParts {
     echo_operation_bounded_read_observations: std::cell::RefCell<ObservationStore>,
     pending_echo_operation_actions: BTreeSet<Hash>,
     admitted_echo_operation_actions: BTreeMap<Hash, AdmittedEchoOperationInvocation>,
-    echo_operation_action_admission_obstructions:
-        BTreeMap<Hash, EchoOperationInvocationAdmissionErrorKind>,
+    echo_operation_action_admission_obstructions: BTreeMap<Hash, AdmissionObstructionV1>,
     /// Bounded reads skipped because no installed grant matched, each with
     /// the identity of the policy under which Step A passed. A wait holds
     /// only under that policy.
@@ -1503,7 +1619,21 @@ impl TrustedRuntimeHost {
     ) -> Option<EchoOperationInvocationAdmissionErrorKind> {
         self.echo_operation_action_admission_obstructions
             .get(submission_id)
-            .copied()
+            .map(|obstruction| obstruction.kind)
+    }
+
+    /// Whether an Action's admission refusal is terminal: its record is
+    /// durable in the runtime WAL, so a later installation or recovery does
+    /// not admit it again (ruling C007 M5). A host without a WAL never makes
+    /// a refusal terminal.
+    #[must_use]
+    pub fn echo_operation_action_admission_refusal_is_terminal_v1(
+        &self,
+        submission_id: &Hash,
+    ) -> bool {
+        self.echo_operation_action_admission_obstructions
+            .get(submission_id)
+            .is_some_and(|obstruction| obstruction.terminal)
     }
 
     /// Admits exact executable-operation package bytes under independent policy.
@@ -1729,6 +1859,7 @@ impl TrustedRuntimeHost {
             &runtime_wal,
             &mut recovery,
         )?;
+        let recovered_refusals = std::mem::take(&mut recovery.admission_refusals);
         let (recovered_observations, recovered_attempts) = ensure_runtime_authority_is_durable(
             &forked_runtime,
             &forked_provenance,
@@ -1814,7 +1945,17 @@ impl TrustedRuntimeHost {
             &self.echo_operation_action_outcomes,
         );
         self.admitted_echo_operation_actions.clear();
-        self.echo_operation_action_admission_obstructions.clear();
+        // A durable refusal is terminal (C007 M5): it is restored as refused
+        // and never admitted again. Re-evaluation by code (C016 Table 71) is
+        // flyingrobots/echo#1371.
+        self.echo_operation_action_admission_obstructions = restore_admission_refusals_v1(
+            &self.runtime,
+            &self.echo_operation_action_outcomes,
+            &recovered_refusals,
+        )?;
+        for submission_id in self.echo_operation_action_admission_obstructions.keys() {
+            self.pending_echo_operation_actions.remove(submission_id);
+        }
         self.runtime_wal = Some(runtime_wal);
         Ok(())
     }
@@ -2308,13 +2449,66 @@ impl TrustedRuntimeHost {
         }
     }
 
+    /// Requeues every quarantined Action. A terminal refusal stays refused:
+    /// installing its package later does not revive it (C007 M5, item 4).
     fn requeue_obstructed_echo_operation_actions_v1(&mut self) {
-        self.pending_echo_operation_actions.extend(
-            self.echo_operation_action_admission_obstructions
-                .keys()
-                .copied(),
+        let obstructions = std::mem::take(&mut self.echo_operation_action_admission_obstructions);
+        for (submission_id, obstruction) in obstructions {
+            if obstruction.terminal {
+                self.echo_operation_action_admission_obstructions
+                    .insert(submission_id, obstruction);
+            } else {
+                self.pending_echo_operation_actions.insert(submission_id);
+            }
+        }
+    }
+
+    /// Records one static admission refusal. On a host with a runtime WAL a
+    /// refusal tag 10 encodes is written as its own `SubmissionIntake`
+    /// transaction and becomes terminal only once that record is durable
+    /// (C007 "Publishing an admission refusal"). If the write fails and the
+    /// store cannot show the record durable, nothing is published: the
+    /// Action stays pending and the pass returns the error. Without a WAL,
+    /// or for a refusal tag 10 does not encode, the Action is quarantined as
+    /// before and a later installation requeues it.
+    fn refuse_echo_operation_action_v1(
+        &mut self,
+        submission: &IntentSubmissionRecord,
+        error: &crate::echo_operation::EchoOperationInvocationAdmissionError,
+        admission_policy_id: Hash,
+        invocation_bytes: &[u8],
+        retained_envelope_bytes: &[u8],
+    ) -> Result<(), TrustedRuntimeHostError> {
+        let record = crate::echo_operation::admission_refusal_record_v1(
+            submission.submission_id,
+            submission.ingress_id,
+            error,
+            admission_policy_id,
+            invocation_bytes,
+            retained_envelope_bytes,
         );
-        self.echo_operation_action_admission_obstructions.clear();
+        let terminal = match (self.runtime_wal.as_mut(), record) {
+            (Some(runtime_wal), Some(record)) => {
+                let payload = crate::echo_operation::encode_admission_refusal_record(&record);
+                if let Err(error) = runtime_wal.record_admission_refusal(&payload) {
+                    if !runtime_wal.recover_filesystem_admission_refusal_after_error(&payload) {
+                        return Err(error.into());
+                    }
+                }
+                true
+            }
+            _ => false,
+        };
+        self.echo_operation_action_admission_obstructions.insert(
+            submission.submission_id,
+            AdmissionObstructionV1 {
+                kind: error.kind(),
+                terminal,
+            },
+        );
+        self.pending_echo_operation_actions
+            .remove(&submission.submission_id);
+        Ok(())
     }
 
     fn admit_pending_echo_operation_actions_v1(
@@ -2424,10 +2618,13 @@ impl TrustedRuntimeHost {
             let package_id = match decode_invocation_route_v1(&invocation_bytes) {
                 Ok((package_id, _)) => package_id,
                 Err(error) => {
-                    self.echo_operation_action_admission_obstructions
-                        .insert(submission.submission_id, error.kind());
-                    self.pending_echo_operation_actions
-                        .remove(&submission.submission_id);
+                    self.refuse_echo_operation_action_v1(
+                        &submission,
+                        &error,
+                        policy.identity(),
+                        &invocation_bytes,
+                        &envelope.to_retained_bytes(),
+                    )?;
                     continue;
                 }
             };
@@ -2454,10 +2651,13 @@ impl TrustedRuntimeHost {
                 // and nothing terminal is recorded (ruling C016).
                 Err(error) if error.is_void() => continue,
                 Err(error) => {
-                    self.echo_operation_action_admission_obstructions
-                        .insert(submission.submission_id, error.kind());
-                    self.pending_echo_operation_actions
-                        .remove(&submission.submission_id);
+                    self.refuse_echo_operation_action_v1(
+                        &submission,
+                        &error,
+                        policy.identity(),
+                        &invocation_bytes,
+                        &envelope.to_retained_bytes(),
+                    )?;
                     continue;
                 }
             };
@@ -3632,6 +3832,7 @@ impl TrustedRuntimeWal {
         let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
         let (action_attempts, scheduler_commit_positions) = recover_action_attempts(&report)?;
         let submission_positions = recover_submission_positions(&report)?;
+        let admission_refusals = recover_admission_refusals(&report, &submission_positions)?;
         let submissions = recover_submission_index(&report).map_err(WalRecoveryError::from)?;
         let receipts = recover_receipt_index(&report).map_err(WalRecoveryError::from)?;
         let (causal_anchor_history, causal_history_frontiers) =
@@ -3699,6 +3900,7 @@ impl TrustedRuntimeWal {
             bounded_read_grants,
             echo_operation_action_positions,
             action_attempts,
+            admission_refusals,
             submission_positions,
             installation_positions,
             scheduler_commit_positions,
@@ -4021,6 +4223,53 @@ impl TrustedRuntimeWal {
         let commit = self.append_transaction(transaction)?;
         self.action_attempt_frontier_digest = after;
         Ok(commit)
+    }
+
+    /// Writes one admission refusal transaction (ruling C016 N2 rule 8): a
+    /// `SubmissionIntake` whose only frame is the tag 10 record.
+    fn record_admission_refusal(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<WalTransactionCommit, TrustedRuntimeWalError> {
+        let after = admission_refusal_frontier_digest(self.submission_frontier_digest, payload);
+        let transaction = crate::causal_wal::build_action_admission_refusal_transaction(
+            self.builder(
+                WalTransactionKind::SubmissionIntake,
+                WalAppendAuthority::SubmissionIntake,
+                WalTransactionId::from_hash(admission_refusal_transaction_digest(
+                    self.submission_frontier_digest,
+                    payload,
+                )),
+            ),
+            payload.to_vec(),
+            AffectedFrontier {
+                kind: AffectedFrontierKind::SubmissionQueue,
+                before_digest: self.submission_frontier_digest,
+                after_digest: after,
+            },
+        )?;
+        let commit = self.append_transaction(transaction)?;
+        self.submission_frontier_digest = after;
+        Ok(commit)
+    }
+
+    /// After an uncertain write, whether the refusal payload the live writer
+    /// tried to append is durable: the recovered payload must equal it byte
+    /// for byte (C007 "Publishing an admission refusal", item 3).
+    fn recover_filesystem_admission_refusal_after_error(&mut self, payload: &[u8]) -> bool {
+        if !self.uses_filesystem_store() {
+            return false;
+        }
+        if self.refresh_cursor_from_store_for_writer().is_err() {
+            return false;
+        }
+        let Ok(recovery) = self.recover_read_only() else {
+            return false;
+        };
+        recovery
+            .admission_refusals
+            .iter()
+            .any(|refusal| refusal.payload == payload)
     }
 
     /// After an uncertain write, whether the attempt payload the live writer
@@ -4919,6 +5168,24 @@ impl TrustedRuntimeWalCursor {
                 cursor.previous_frame_digest = frame.digest();
             }
             match transaction.commit.transaction_kind {
+                WalTransactionKind::SubmissionIntake
+                    if is_admission_refusal_transaction(transaction) =>
+                {
+                    let payload = &transaction.frames[0].payload.canonical_bytes;
+                    let after = admission_refusal_frontier_digest(
+                        cursor.submission_frontier_digest,
+                        payload,
+                    );
+                    validate_echo_operation_frontier_root(
+                        transaction,
+                        &[AffectedFrontier {
+                            kind: AffectedFrontierKind::SubmissionQueue,
+                            before_digest: cursor.submission_frontier_digest,
+                            after_digest: after,
+                        }],
+                    )?;
+                    cursor.submission_frontier_digest = after;
+                }
                 WalTransactionKind::SubmissionIntake => {
                     let record = submission_acceptance_record_from_transaction(transaction)?;
                     cursor.submission_frontier_digest =
@@ -11835,6 +12102,39 @@ fn action_attempt_transaction_digest(frontier: Hash, payload: &[u8]) -> Hash {
     hasher.update(&(payload.len() as u64).to_le_bytes());
     hasher.update(payload);
     hasher.finalize().into()
+}
+
+/// The `SubmissionQueue` frontier after one admission refusal record (ruling
+/// C016 N2 rule 8).
+fn admission_refusal_frontier_digest(previous: Hash, payload: &[u8]) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(TRUSTED_RUNTIME_WAL_DOMAIN);
+    hasher.update(b"admission-refusal-frontier");
+    hasher.update(&previous);
+    hasher.update(&(payload.len() as u64).to_le_bytes());
+    hasher.update(payload);
+    hasher.finalize().into()
+}
+
+/// The identity of one admission refusal transaction.
+fn admission_refusal_transaction_digest(frontier: Hash, payload: &[u8]) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(TRUSTED_RUNTIME_WAL_DOMAIN);
+    hasher.update(b"admission-refusal-transaction");
+    hasher.update(&frontier);
+    hasher.update(&(payload.len() as u64).to_le_bytes());
+    hasher.update(payload);
+    hasher.finalize().into()
+}
+
+/// Whether a `SubmissionIntake` transaction records an admission refusal:
+/// the recovery reader dispatches on its first frame's kind.
+fn is_admission_refusal_transaction(
+    transaction: &crate::causal_wal::WalRecoveredTransaction,
+) -> bool {
+    transaction.frames.first().is_some_and(|frame| {
+        frame.header.record_kind == WalRecordKind::ActionAdmissionRefusalRecorded
+    })
 }
 
 /// Whether a `SchedulerTick` transaction records an attempt: the recovery

@@ -1625,13 +1625,9 @@ pub(crate) fn decode_outcome_record(
     Ok((submission_id, ingress_id, outcome, committed_member_index))
 }
 
-/// A tag 10 record (C016 N2 rules 7 and 8): an admission refusal, written by
-/// flyingrobots/echo#1073.
+/// A tag 10 record (C016 N2 rules 7 and 8): a durable static admission
+/// refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "tag 10 is written by flyingrobots/echo#1073")
-)]
 pub(crate) struct AdmissionRefusalRecordV1 {
     pub(crate) submission_id: Hash,
     pub(crate) ingress_id: Hash,
@@ -1645,10 +1641,6 @@ pub(crate) struct AdmissionRefusalRecordV1 {
 }
 
 /// The cause byte a tag 10 code carries (C016 Table 72; code 14's reason).
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "tag 10 is written by flyingrobots/echo#1073")
-)]
 const fn admission_cause_range(code: u8) -> Option<(u8, u8)> {
     match code {
         3 | 10 => Some((1, 2)),
@@ -1660,10 +1652,6 @@ const fn admission_cause_range(code: u8) -> Option<(u8, u8)> {
 }
 
 /// Reads a tag 10 record: an outer record with no coordinate.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "tag 10 is written by flyingrobots/echo#1073")
-)]
 pub(crate) fn decode_admission_refusal_record(
     bytes: &[u8],
 ) -> Result<AdmissionRefusalRecordV1, RecordError> {
@@ -1730,10 +1718,6 @@ pub(crate) fn decode_admission_refusal_record(
 /// Writes a tag 10 record, the inverse of [`decode_admission_refusal_record`].
 /// The detail is truncated to its longest prefix of at most 1024 bytes that
 /// ends on a character boundary (C016 N2 rule 7).
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the host writes tag 10 in the next commit")
-)]
 pub(crate) fn encode_admission_refusal_record(record: &AdmissionRefusalRecordV1) -> Vec<u8> {
     let detail = truncated_detail(&record.detail);
     let mut out = Vec::with_capacity(8 + 32 + 32 + 4 + 32 + 2 + detail.len() + 32 + 1 + 32);
@@ -1756,6 +1740,150 @@ pub(crate) fn encode_admission_refusal_record(record: &AdmissionRefusalRecordV1)
     out.push(record.identity_flag);
     out.extend_from_slice(&record.identity);
     out
+}
+
+/// The domain of the raw-envelope digest (C016 N2 rule 7, Identity).
+const RAW_ENVELOPE_DOMAIN: &[u8] = b"echo:action-raw-envelope:v1\0";
+
+/// The tag 10 code of an admission error kind, in declaration order (C016
+/// N2 rule 7), with its code-specific fields: code 14's reason and code
+/// 15's aperture digest. `None` for a kind tag 10 does not encode.
+fn admission_refusal_code_v1(
+    kind: EchoOperationInvocationAdmissionErrorKind,
+) -> Option<(u8, Option<u8>, Option<Hash>)> {
+    use EchoOperationInvocationAdmissionErrorKind as Kind;
+    use EchoOperationOperationalRequirementReasonV1 as Reason;
+    Some(match kind {
+        Kind::MalformedInvocation => (1, None, None),
+        Kind::OperationUnavailable => (2, None, None),
+        Kind::ExecutionUnavailable => (3, None, None),
+        Kind::OperationCoordinateMismatch => (4, None, None),
+        Kind::OperationProfileMismatch => (5, None, None),
+        Kind::ApplicationInputMismatch => (6, None, None),
+        Kind::AuthorityProfileMismatch => (7, None, None),
+        Kind::AuthorityGrantMismatch => (8, None, None),
+        Kind::BudgetExceeded => (9, None, None),
+        Kind::BasisMismatch => (10, None, None),
+        Kind::UnsupportedTariff => (11, None, None),
+        Kind::TariffMismatch => (12, None, None),
+        Kind::SemanticBudgetExceeded => (13, None, None),
+        Kind::OperationalRequirementExceeded { reason } => {
+            let reason = match reason {
+                Reason::NoProvedBound => 1,
+                Reason::StepsShortfall => 2,
+                Reason::AllocatedBytesShortfall => 3,
+                Reason::OutputBytesShortfall => 4,
+                Reason::ReadsShortfall => 5,
+                Reason::ReadBytesShortfall => 6,
+            };
+            (14, Some(reason), None)
+        }
+        Kind::ReadApertureUnauthorized { aperture_digest } => (15, None, Some(aperture_digest)),
+        Kind::EffectProfileMetadataMissing | Kind::EffectKeysUnavailable => return None,
+    })
+}
+
+/// The admission error kind a tag 10 record names: the inverse of
+/// `admission_refusal_code_v1` over a record the reader accepted.
+pub(crate) fn admission_refusal_kind_v1(
+    record: &AdmissionRefusalRecordV1,
+) -> Option<EchoOperationInvocationAdmissionErrorKind> {
+    use EchoOperationInvocationAdmissionErrorKind as Kind;
+    use EchoOperationOperationalRequirementReasonV1 as Reason;
+    Some(match record.code {
+        1 => Kind::MalformedInvocation,
+        2 => Kind::OperationUnavailable,
+        3 => Kind::ExecutionUnavailable,
+        4 => Kind::OperationCoordinateMismatch,
+        5 => Kind::OperationProfileMismatch,
+        6 => Kind::ApplicationInputMismatch,
+        7 => Kind::AuthorityProfileMismatch,
+        8 => Kind::AuthorityGrantMismatch,
+        9 => Kind::BudgetExceeded,
+        10 => Kind::BasisMismatch,
+        11 => Kind::UnsupportedTariff,
+        12 => Kind::TariffMismatch,
+        13 => Kind::SemanticBudgetExceeded,
+        14 => Kind::OperationalRequirementExceeded {
+            reason: match record.cause? {
+                1 => Reason::NoProvedBound,
+                2 => Reason::StepsShortfall,
+                3 => Reason::AllocatedBytesShortfall,
+                4 => Reason::OutputBytesShortfall,
+                5 => Reason::ReadsShortfall,
+                6 => Reason::ReadBytesShortfall,
+                _ => return None,
+            },
+        },
+        15 => Kind::ReadApertureUnauthorized {
+            aperture_digest: record.aperture_digest?,
+        },
+        _ => return None,
+    })
+}
+
+/// The tag 10 record of one static admission refusal (C016 N2 rule 7), or
+/// `None` when the refusal has no tag 10 encoding: a kind with no code, a
+/// code Table 72 gives causes raised where no cause is assigned, or a
+/// `MalformedInvocation` raised after the invocation decoded. Such a refusal
+/// is not written and stays pending.
+///
+/// Code 1 carries flag 2 and the digest of the retained envelope bytes
+/// (V15); every other code carries flag 1 and the invocation identity
+/// derived from the canonical invocation bytes.
+pub(crate) fn admission_refusal_record_v1(
+    submission_id: Hash,
+    ingress_id: Hash,
+    error: &EchoOperationInvocationAdmissionError,
+    admission_policy_id: Hash,
+    invocation_bytes: &[u8],
+    retained_envelope_bytes: &[u8],
+) -> Option<AdmissionRefusalRecordV1> {
+    let (code, reason, aperture_digest) = admission_refusal_code_v1(error.kind())?;
+    // Code 1 has one cause, inner bytes that do not decode (C016 Table 71):
+    // a `MalformedInvocation` raised after decoding has no tag 10 encoding.
+    if code == 1 && decode_invocation_route_v1(invocation_bytes).is_ok() {
+        return None;
+    }
+    let cause = match admission_cause_range(code) {
+        Some((low, high)) => {
+            let cause = reason.or_else(|| error.cause())?;
+            (low..=high).contains(&cause).then_some(cause)?;
+            Some(cause)
+        }
+        None => None,
+    };
+    let (identity_flag, identity) = if code == 1 {
+        (2, domain_hash(RAW_ENVELOPE_DOMAIN, retained_envelope_bytes))
+    } else {
+        (1, domain_hash(INVOCATION_ID_DOMAIN, invocation_bytes))
+    };
+    Some(AdmissionRefusalRecordV1 {
+        submission_id,
+        ingress_id,
+        code,
+        cause,
+        aperture_digest,
+        detail: truncated_detail(error.detail()).to_owned(),
+        admission_policy_id,
+        identity_flag,
+        identity,
+    })
+}
+
+/// Whether a recovered tag 10 record's identity is the one its retained
+/// envelope gives (C016 N2 rule 7, Identity): flag 2 the raw-envelope
+/// digest, flag 1 the invocation identity of the envelope's invocation.
+pub(crate) fn admission_refusal_identity_matches_v1(
+    record: &AdmissionRefusalRecordV1,
+    invocation_bytes: &[u8],
+    retained_envelope_bytes: &[u8],
+) -> bool {
+    match record.identity_flag {
+        2 => record.identity == domain_hash(RAW_ENVELOPE_DOMAIN, retained_envelope_bytes),
+        1 => record.identity == domain_hash(INVOCATION_ID_DOMAIN, invocation_bytes),
+        _ => false,
+    }
 }
 
 /// The longest prefix of `detail` that is at most 1024 bytes and ends on a

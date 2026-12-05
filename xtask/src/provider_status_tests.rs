@@ -157,10 +157,14 @@ fn a_removed_input_file_is_pending() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_mode_change_of_an_input_is_pending() -> Result<()> {
     let fixture = Fixture::new("mode")?;
-    fixture.git(&["update-index", "--chmod=+x", "crates/lowerer/src/lib.rs"])?;
+    let source = fixture.root.join("crates/lowerer/src/lib.rs");
+    let mut permissions = fs::metadata(&source)?.permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&source, permissions)?;
     let commit = fixture.commit("make a source executable")?;
     assert_eq!(fixture.status(&commit)?, PromotionState::Pending);
     Ok(())
@@ -224,4 +228,76 @@ fn globs_follow_the_generator_grammar() {
             "{glob} vs {path}"
         );
     }
+}
+
+// Provenance checks of `regenerate --write` (provider_provenance), which bind
+// the recorded digest to the commit G4 built.
+
+#[test]
+fn a_g4_source_with_the_same_inputs_is_accepted() -> Result<()> {
+    let fixture = Fixture::new("source-same")?;
+    let source = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("docs/guide.md", "# Guide\n\nLater.\n")?;
+    fixture.commit("docs after the G4 run")?;
+    let inputs = crate::provider_provenance::promoted_inputs(&fixture.root, &source)?;
+    assert_eq!(inputs, inputs_digest(&fixture.root, "HEAD")?);
+    Ok(())
+}
+
+#[test]
+fn a_g4_source_with_other_inputs_is_refused() -> Result<()> {
+    let fixture = Fixture::new("source-other")?;
+    let source = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write(
+        "crates/lowerer/src/lib.rs",
+        "pub fn lower() { let _ = 3; }\n",
+    )?;
+    fixture.commit("lowerer changed after the G4 run")?;
+    let error = crate::provider_provenance::promoted_inputs(&fixture.root, &source)
+        .err()
+        .map(|error| format!("{error:#}"));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|text| text.contains("are not HEAD's")),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_g4_source_with_another_lock_resolution_is_refused() -> Result<()> {
+    let fixture = Fixture::new("source-lock")?;
+    let source = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write(INPUTS_PATH, &LIST.replace("aaaa", "cccc"))?;
+    fixture.commit("re-resolved after the G4 run")?;
+    assert!(crate::provider_provenance::promoted_inputs(&fixture.root, &source).is_err());
+    Ok(())
+}
+
+#[test]
+fn g4_hash_files_must_name_the_candidate() -> Result<()> {
+    let fixture = Fixture::new("hash-files")?;
+    let directory = fixture.root.join("candidates");
+    fs::create_dir_all(&directory)?;
+    let check = || crate::provider_provenance::check_hash_files(&directory, "lowerer", FILLER);
+    assert!(check().is_err(), "missing hash files are refused");
+    fixture.write(
+        "candidates/lowerer-hash1.txt",
+        &format!("{FILLER}  x.wasm\n"),
+    )?;
+    fixture.write(
+        "candidates/lowerer-hash2.txt",
+        &format!("{}  x.wasm\n", "2".repeat(64)),
+    )?;
+    assert!(
+        check().is_err(),
+        "a hash file naming another digest is refused"
+    );
+    fixture.write(
+        "candidates/lowerer-hash2.txt",
+        &format!("{FILLER}  x.wasm\n"),
+    )?;
+    check()?;
+    Ok(())
 }

@@ -26,6 +26,7 @@ mod provider_embedded_inputs;
 mod provider_inputs;
 mod provider_lowerer_component;
 mod provider_promotion;
+mod provider_provenance;
 mod provider_status;
 mod run_edict_operation;
 mod runtime_counter_diagnostic;
@@ -102,6 +103,15 @@ enum ProviderComponentsCommand {
     Regenerate(ProviderComponentsRegenerateArgs),
     /// Rewrite or check `inputs.paths` from the components' `cargo metadata` closure.
     Inputs(ProviderComponentsInputsArgs),
+    /// Print `current` (exit 0) or `pending` (exit 3) for a commit's promotion state.
+    Status(ProviderComponentsStatusArgs),
+}
+
+#[derive(Args)]
+struct ProviderComponentsStatusArgs {
+    /// Commit to inspect.
+    #[arg(long, default_value = "HEAD")]
+    rev: String,
 }
 
 #[derive(Args)]
@@ -605,6 +615,13 @@ fn run_provider_components(args: ProviderComponentsArgs) -> Result<()> {
                 if args.write { "written" } else { "current" },
                 provider_promotion::PROMOTION_RECORD_PATH
             );
+        }
+        ProviderComponentsCommand::Status(args) => {
+            let state = provider_status::promotion_status(&repository_root, &args.rev)?;
+            println!("{}", state.word());
+            if state == provider_status::PromotionState::Pending {
+                std::process::exit(3);
+            }
         }
         ProviderComponentsCommand::Inputs(args) => {
             let expected = provider_inputs::generate_inputs(&repository_root)?;

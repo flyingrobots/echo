@@ -334,7 +334,16 @@ pub(crate) fn regenerate(
             let Some(run) = run else {
                 bail!("regenerate --write requires --run-id and --source-commit");
             };
-            write_promotion(repository_root, &candidates, run)?;
+            for role in ComponentRole::ALL {
+                crate::provider_provenance::check_hash_files(
+                    candidates_directory,
+                    role.name(),
+                    &sha256_hex(candidates.bytes(role)),
+                )?;
+            }
+            let inputs =
+                crate::provider_provenance::promoted_inputs(repository_root, &run.source_commit)?;
+            write_promotion(repository_root, &candidates, run, inputs)?;
             check_promotion(repository_root, &candidates)
         }
         RegenerateMode::Check => check_promotion(repository_root, &candidates),
@@ -345,6 +354,7 @@ fn write_promotion(
     repository_root: &Path,
     candidates: &Candidates,
     run: RunIdentity,
+    inputs: String,
 ) -> Result<()> {
     for role in ComponentRole::ALL {
         for path in role.owned_paths() {
@@ -368,7 +378,7 @@ fn write_promotion(
             lowerer_candidate_sha256: [lowerer.clone(), lowerer.clone()],
             verifier_candidate_sha256: [verifier.clone(), verifier.clone()],
         },
-        inputs: crate::provider_status::inputs_digest(repository_root, "HEAD")?,
+        inputs,
         lowerer_sha256: lowerer,
         verifier_sha256: verifier,
         package_artifact_sha256: manifest_package_digest(&manifest)?,
@@ -403,6 +413,16 @@ fn check_promotion(repository_root: &Path, candidates: &Candidates) -> Result<()
         );
     }
     check_package(repository_root, record.as_ref(), &mut stale);
+    if let Some(record) = record.as_ref() {
+        match crate::provider_status::inputs_digest(repository_root, "HEAD") {
+            Ok(head) if head == record.inputs => {}
+            Ok(head) => stale.push(format!(
+                "{PROMOTION_RECORD_PATH}: inputs {} is not HEAD's input digest {head}",
+                record.inputs
+            )),
+            Err(error) => stale.push(format!("HEAD input digest: {error:#}")),
+        }
+    }
     if stale.is_empty() {
         Ok(())
     } else {

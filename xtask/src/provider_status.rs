@@ -102,6 +102,9 @@ pub(crate) fn glob_matches(glob: &[u8], path: &[u8]) -> bool {
 
 /// The input projection of tree `rev`, under the list `inputs`.
 ///
+/// The text is the version line, then the sorted, deduplicated entry and
+/// `lock` lines, joined by `\n` with no final newline.
+///
 /// # Errors
 ///
 /// Fails when git fails, a list line is not `path` or `lock`, or a matching
@@ -147,11 +150,11 @@ pub(crate) fn projection(repository_root: &Path, rev: &str, inputs: &str) -> Res
         lines.push(format!("{mode} {oid}\t{path}"));
     }
     lines.sort_unstable();
+    lines.dedup();
     let mut text = PROJECTION_VERSION.to_owned();
-    text.push('\n');
     for line in lines {
-        text.push_str(&line);
         text.push('\n');
+        text.push_str(&line);
     }
     Ok(text)
 }
@@ -178,9 +181,11 @@ pub(crate) fn promotion_status(repository_root: &Path, rev: &str) -> Result<Prom
     let commit = resolve_commit(repository_root, rev)?;
     let record = PromotionRecord::parse(&read_at(repository_root, &commit, PROMOTION_RECORD_PATH)?)
         .with_context(|| format!("{PROMOTION_RECORD_PATH} at {commit}"))?;
-    let _ = record;
-    let _ = inputs_digest(repository_root, &commit)?;
-    Ok(PromotionState::Current)
+    if record.inputs == inputs_digest(repository_root, &commit)? {
+        Ok(PromotionState::Current)
+    } else {
+        Ok(PromotionState::Pending)
+    }
 }
 
 #[cfg(test)]

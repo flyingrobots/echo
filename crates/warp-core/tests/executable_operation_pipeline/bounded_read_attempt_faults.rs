@@ -94,8 +94,9 @@ fn attempt_sequence(owner: &TrustedRuntimeHost, submission: &[u8; 32]) -> u64 {
     result.coordinate().attempt_sequence()
 }
 
-/// Item 12: an attempt append that fails leaves no record; the retry on
-/// the same host writes it, and the next attempt takes a distinct, later
+/// Item 12: the attempt's own frame append fails (the fault skips the
+/// pass's runtime-posture frame, written first); it leaves no record, and
+/// the retry on the same host writes it, and the next attempt takes a distinct, later
 /// sequence. The log validates and a reopened host reports both sequences.
 #[test]
 fn a_failed_attempt_append_then_a_retry_takes_distinct_sequences() {
@@ -104,9 +105,9 @@ fn a_failed_attempt_append_then_a_retry_takes_distinct_sequences() {
         let (mut owner, head_key) = host(wal_dir.path(), false, true);
         let first = submit_violator(&mut owner, head_key, b"hello");
         owner
-            .inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
-                FilesystemWalFaultTarget::AppendFrame,
-            ))
+            .inject_runtime_wal_filesystem_fault_for_test(
+                FilesystemWalFaultPlan::fail_next(FilesystemWalFaultTarget::AppendFrame).after(1),
+            )
             .expect("the fault plan installs");
         assert!(owner.tick_once().is_err(), "the append fails");
         assert!(
@@ -145,25 +146,42 @@ fn a_failed_attempt_append_then_a_retry_takes_distinct_sequences() {
     );
 }
 
-/// Item 13, Table 17a row U: the attempt's commit marker is written and its
-/// sync fails. Column (i): the live host returns the error, publishes no
-/// outcome, leaves the parent and frontier, and refuses later writes.
-/// Column (iii), traced here for an attempt: a host that reopens the log at
-/// once, in the same process, recovers no attempt record. The marker was
-/// never known durable, so the reopened log ends at the last synced commit;
-/// the live host and the reopened host agree that the unit is absent. The
-/// read is still pending, and a later pass decides it again as attempt 0.
+/// The length of the WAL's only segment file.
+fn segment_length(wal_dir: &std::path::Path) -> u64 {
+    let mut files = std::fs::read_dir(wal_dir.join("segments"))
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().len());
+    let length = files.next().expect("one segment");
+    assert!(files.next().is_none(), "one segment");
+    length
+}
+
+/// Item 13, Table 17a row U, for an attempt: the attempt transaction's
+/// commit marker is written and its sync fails. The fault skips the pass's
+/// runtime-posture marker, which is written first and synced, so it lands
+/// on the attempt's own marker.
+///
+/// Column (i): the live host returns the error, publishes no outcome,
+/// leaves the parent and frontier, and refuses later writes. Column (ii):
+/// the attempt's bytes stay in the segment. Column (iii): a host that
+/// reopens the log at once, in the same process, while the bytes survive,
+/// syncs them under its lease and recovers the attempt as committed
+/// history: the violation is terminal with attempt sequence 0 and the
+/// parent unchanged. The live host and the reopened host disagree, as row
+/// U states.
 #[test]
-fn an_attempt_whose_marker_sync_failed_is_absent_on_reopen() {
+fn an_attempt_whose_marker_sync_failed_is_recovered_on_reopen() {
     let wal_dir = super::TempWalDir::new();
-    let (read, before) = {
+    let (read, before, written) = {
         let (mut owner, head_key) = host(wal_dir.path(), false, true);
         let read = submit_violator(&mut owner, head_key, b"hello");
         let before = basis(&owner, head_key);
+        let untouched = segment_length(wal_dir.path());
         owner
-            .inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
-                FilesystemWalFaultTarget::CommitMarkerSync,
-            ))
+            .inject_runtime_wal_filesystem_fault_for_test(
+                FilesystemWalFaultPlan::fail_next(FilesystemWalFaultTarget::CommitMarkerSync)
+                    .after(1),
+            )
             .expect("the fault plan installs");
         assert!(owner.tick_once().is_err(), "the marker sync fails");
         assert!(
@@ -175,9 +193,12 @@ fn an_attempt_whose_marker_sync_failed_is_absent_on_reopen() {
             owner.tick_once().is_err(),
             "the live host refuses later writes"
         );
-        (read, before)
+        let written = segment_length(wal_dir.path());
+        assert!(written > untouched, "the attempt's bytes are on disk");
+        (read, before, written)
     };
-    let (mut reopened, head_key) = host(wal_dir.path(), false, false);
+    assert_eq!(segment_length(wal_dir.path()), written);
+    let (reopened, head_key) = host(wal_dir.path(), false, false);
     assert_eq!(
         reopened
             .runtime_wal()
@@ -185,16 +206,9 @@ fn an_attempt_whose_marker_sync_failed_is_absent_on_reopen() {
             .recover_read_only()
             .unwrap()
             .action_attempt_count_for_test(),
-        0,
-        "the unsynced attempt is not recovered"
+        1,
+        "the surviving attempt is recovered"
     );
-    assert!(reopened.echo_operation_action_outcome_v1(&read).is_none());
-    assert_eq!(basis(&reopened, head_key), before);
-    // The Action admission policies are host configuration, not log
-    // content, so the reopened host installs them again.
-    install_package(&mut reopened);
-    install_grant(&mut reopened, &grant_without_capability());
-    assert!(reopened.tick_once().expect("the pass runs").is_empty());
     assert_eq!(
         violation_of(&reopened, &read),
         warp_core::EchoOperationViolationV1::CapabilityNotGranted {
@@ -206,7 +220,8 @@ fn an_attempt_whose_marker_sync_failed_is_absent_on_reopen() {
 }
 
 /// Item 15: a pass holding an attempt (a violator on one head) and a commit
-/// (a valid read on the other) whose first write the filesystem refuses.
+/// (a valid read on the other) whose first frame append the filesystem
+/// refuses, before either unit's transaction is written.
 /// Neither unit is written: the live host publishes neither outcome, the
 /// log holds no attempt and no new commit, and a reopened host shows both
 /// Actions pending and the parent unchanged.

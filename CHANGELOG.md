@@ -24,10 +24,10 @@
   WAL (C016 "Required outcomes", flyingrobots/echo#1370), in
   `executable_operation_pipeline/bounded_read_attempt_faults.rs`: a failed
   attempt append then a retry takes distinct sequences; an attempt whose
-  commit-marker sync failed is unpublished live and absent from an
-  immediate reopen in the same process, which leaves the read pending and
-  decides it again (Table 17a row U, column (iii), now traced for an
-  attempt); a storage refusal before either
+  commit-marker sync failed is unpublished live, its bytes stay on disk,
+  and an immediate reopen in the same process recovers it as terminal
+  (Table 17a row U, column (iii), now traced for an attempt); a storage
+  refusal before either
   write of a pass holding an attempt and a commit records neither unit. A
   new test-only tamper, `PeerPreparedPatchDigest`, shows that a record
   whose member list matches the unit's replay and whose one arm body

@@ -26,6 +26,7 @@ for the page and relationship contracts.
 - [External actions](ExternalActions.md)
 - [Generated rule authorship](GeneratedRules.md)
 - [Obstructions](Obstructions.md)
+- [Provider component promotion](ProviderComponentPromotion.md)
 - [Runtime authority](RuntimeAuthority.md)
 - [Runtime constellation](RuntimeConstellation.md)
 - [Security posture and threat models](security/README.md)

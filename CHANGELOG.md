@@ -5,6 +5,15 @@
 
 ## Unreleased
 
+### Documentation
+
+- New contributor guide,
+  [Provider component promotion](docs/topics/ProviderComponentPromotion.md):
+  which changes need a promotion, the det-gates G4 builds, `cargo xtask
+  provider-components regenerate`, the `promotion.json` `inputs` digest, and
+  common failures. Linked from `CONTRIBUTING.md` and `README.md`
+  (flyingrobots/echo#1419).
+
 ### Changed
 
 - An engine tick finds which accepted rewrites blocked each rejected one by
@@ -20,6 +29,16 @@
   admitted-Action map when the scheduler coordinator returns an error, as
   its other error exits do (flyingrobots/echo#1072). Witness:
   `coordinator_error_restores_host_admission_state`.
+- Echo's lowerer and `warp-core`'s runtime decoder now refuse alike the
+  three type references outside the Core contract that they used to resolve
+  differently (flyingrobots/echo#1101): an incomplete `Bytes<…`, `Option<…>`
+  and a named `Int` record. Neither decoder looks up text holding whitespace
+  or any of `<>,:=` in the `types` table: this holds for every type the
+  runtime's `Parser::ty` parses and for the lowerer's bounded-read and
+  source-function resolvers. The bounded-read lowerer no longer resolves
+  `kind: "Int"`. The lowerer's `Scope::resolve` documents each form's
+  outcome. Witnesses: one test per form in each decoder
+  (`relation::types::tests`, `edict_read::instructions::tests`).
 
 - `inputs.paths` lock lines name each package's source
   (`lock <name> <version> <source> <checksum>`), and the list covers every
@@ -63,6 +82,7 @@
   A recovery vector that changes only one fixed-evidence identity is
   refused.
 
+- C003 witness 4 through the public tick: after a bounded read commits, a read naming the old parent is `RefusedStale` with no observation, and a `FixedOperation` built on that old parent with corroborated origin evidence and untouched dependencies stays eligible and commits (`intent_on_old_parent_is_stale_after_read_commit`, flyingrobots/echo#1047). The `admitted_but_not_executable_is_o3_not_o2` witness is struck: Table 39 cause O3 described an interim state that ended when preparation began executing the bounded-read kind.
 - A committed Action outcome now carries its decision coordinate, as
   obstructed and conflicting outcomes already did
   (flyingrobots/echo#1084; C003 I3). `EchoOperationReceiptV1::decision_coordinate`

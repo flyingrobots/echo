@@ -20,6 +20,19 @@
 
 ### Added
 
+- The reader-predicate mutation gate of ruling C016 N4 rule 6
+  (flyingrobots/echo#1372). Each predicate of Table 70 that a reader or
+  recovery enforces can be switched off in tests, one at a time. For each
+  one, a test shows its rejection vector refused for that predicate and
+  accepted with only that check removed. V17 waits for flyingrobots/echo#1371.
+- `prepare_action_typed_v1` and `TypedPreparationV1`
+  (flyingrobots/echo#1372). The writer and recovery share one typed
+  preparation, and the public `EchoOperationPreparationV1` is its
+  projection. Witnesses show that the writer and recovery get the same
+  typed cause for every fixed cause and for each bounded-read disposition.
+  A recovery vector that changes only one fixed-evidence identity is
+  refused.
+
 - The W9 package (`tests/ambyte-w9-conformance`) has a new part,
   `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem
   WAL, an invocation with budget `B = U - 1` is refused at admission as

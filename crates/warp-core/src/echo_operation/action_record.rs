@@ -2779,18 +2779,29 @@ pub(crate) fn validate_fixed_arm(
     let code = obstruction_kind_code(recorded.kind);
     match fixed_cause_class(code, recorded.cause) {
         Some(admitted_evaluator::OutcomeClass::Language) => {
+            // The writer's own typed preparation at the parent: the
+            // recorded code and cause must be the typed cause it gives, and
+            // the evidence its projection (flyingrobots/echo#1372).
             let authority = admitted.evaluation_authority.clone();
-            match prepare_operation_v1(
+            let typed = prepare_action_typed_v1(
                 Some(installed),
-                admitted,
+                &admitted,
                 deciding_basis,
                 state,
                 policy_id,
                 &authority,
                 origin_corroborated,
-            ) {
+                &mut admitted_evaluator::ProductionCall,
+            );
+            let same_cause = matches!(
+                typed,
+                TypedPreparationV1::FixedCause(cause)
+                    if cause.kind() == recorded.kind
+                        && ObstructionCauseV1::of(cause) == recorded.cause
+            );
+            match project_typed_preparation_v1(Some(installed), admitted, typed) {
                 EchoOperationPreparationV1::Obstructed(rederived)
-                    if rederived.has_same_predecision_evidence(recorded) =>
+                    if same_cause && rederived.has_same_predecision_evidence(recorded) =>
                 {
                     Ok(())
                 }

@@ -133,6 +133,8 @@ pub(crate) const fn enforced(_predicate: ReaderPredicateV1) -> bool {
 #[path = "reader_predicate_switch.rs"]
 mod switch;
 #[cfg(any(test, feature = "host_test"))]
-pub(crate) use switch::enforced;
+pub use switch::disable_reader_predicate_for_test;
 #[cfg(any(test, feature = "host_test"))]
-pub use switch::{disable_reader_predicate_for_test, ReaderPredicateDisabledForTest};
+pub(crate) use switch::enforced;
+#[cfg(feature = "host_test")]
+pub use switch::ReaderPredicateDisabledForTest;

@@ -8076,15 +8076,17 @@ fn validate_recovered_action_attempts(
                 // member takes it only in a record that does not abort and
                 // holds an effect, which this structural check names first.
                 if let crate::echo_operation::AttemptArmV1::NoArm(cause) = &member.arm {
-                    no_arm_cause_fits_member_v1(
-                        *cause,
-                        is_bounded_read,
-                        invocation.kind
-                            == crate::echo_operation::EchoOperationInvocationKind::EdictEffect,
-                        record.aborts(),
-                        unit_holds_effect,
-                    )
-                    .map_err(refuse)?;
+                    let kind = if is_bounded_read {
+                        NoArmMemberV1::BoundedRead
+                    } else if invocation.kind
+                        == crate::echo_operation::EchoOperationInvocationKind::EdictEffect
+                    {
+                        NoArmMemberV1::Effect
+                    } else {
+                        NoArmMemberV1::Fixed
+                    };
+                    no_arm_cause_fits_member_v1(*cause, kind, record.aborts(), unit_holds_effect)
+                        .map_err(refuse)?;
                 }
                 // A member with no arm (tag 0) stays pending, and so does an
                 // evaluated peer of an aborted unit, whose evidence is
@@ -8321,6 +8323,14 @@ fn validate_recovered_action_attempts(
     Ok(published)
 }
 
+/// The kind of a member with no arm (tag 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoArmMemberV1 {
+    BoundedRead,
+    Effect,
+    Fixed,
+}
+
 /// Whether a member with no arm (tag 0) may carry `cause` for its kind.
 /// Causes 1 to 3 (a void attempt, an aperture stop) are emitted for a
 /// bounded read only. Cause 4, a key deferral, is decided by the unit's
@@ -8328,18 +8338,17 @@ fn validate_recovered_action_attempts(
 /// abort and holds an effect (V20, as amended by #1258).
 fn no_arm_cause_fits_member_v1(
     cause: u8,
-    is_bounded_read: bool,
-    is_effect: bool,
+    member: NoArmMemberV1,
     aborts: bool,
     unit_holds_effect: bool,
 ) -> Result<(), &'static str> {
     let key_deferral = cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
-    if is_effect && !key_deferral {
+    if member == NoArmMemberV1::Effect && !key_deferral {
         // The writer never voids an effect: a host fault while evaluating
         // one fails the Tick (#1279 review).
         return Err("an effect member records a tag 0 cause other than a key deferral");
     }
-    if is_bounded_read || is_effect {
+    if member != NoArmMemberV1::Fixed {
         return Ok(());
     }
     if !key_deferral {
@@ -10709,13 +10718,19 @@ mod tests {
         };
         let deferral = crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
         assert_eq!(
-            no_arm_cause_fits_member_v1(deferral, false, false, false, true),
+            no_arm_cause_fits_member_v1(deferral, NoArmMemberV1::Fixed, false, true),
             Ok(()),
             "a fixed member deferred beside an effect, in a unit that commits"
         );
         for (aborts, unit_holds_effect) in [(true, true), (false, false)] {
-            let check =
-                || no_arm_cause_fits_member_v1(deferral, false, false, aborts, unit_holds_effect);
+            let check = || {
+                no_arm_cause_fits_member_v1(
+                    deferral,
+                    NoArmMemberV1::Fixed,
+                    aborts,
+                    unit_holds_effect,
+                )
+            };
             assert!(check().is_err_and(|error| error.starts_with("V20:")));
             let _off = disable_reader_predicate_for_test(Pred::V20);
             assert_eq!(check(), Ok(()), "V20 is the only check that refuses it");

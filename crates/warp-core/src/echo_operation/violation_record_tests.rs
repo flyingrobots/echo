@@ -558,3 +558,176 @@ fn aperture_stop_predicates_are_proved_by_mutations() {
         "with V5 removed, V6 refuses an address the plan's read does not stop at"
     );
 }
+
+/// C016 Required outcomes (flyingrobots/echo#1372): `prepare_action_typed_v1`
+/// returns the same typed result to the writer, on the invocation its
+/// admission admitted, and to recovery, which re-admits the read from its
+/// retained bytes and the grant recorded before the attempt: for each
+/// bounded-read disposition, with its observation and uncovered reads, and
+/// for a stale basis. `RefusedOutsideKeys` has no public path (the
+/// aperture check precedes every read; C014 K3), so it has no vector here.
+#[cfg(feature = "trusted_runtime")]
+#[test]
+fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_read_disposition() {
+    /// How a vector's pass runs.
+    enum Run {
+        /// The production evaluation step at the read's own parent.
+        Production,
+        /// The evaluator reports a host allocation failure.
+        Void,
+        /// A parent whose state changed since the read's basis.
+        Stale,
+    }
+    type Case = (&'static str, Vec<u8>, Run, fn(&TypedCauseV1) -> bool);
+    let base = fixture(b"hello", b"hello");
+    let grants = RecordedBoundedReadGrantsV1 {
+        grants: &base.grants,
+        attempt_position: 1,
+        worldline: base.basis.writer_head().worldline_id,
+    };
+    // The writer's admission of `bytes` under the grant it names.
+    let writer = |bytes: &[u8]| {
+        let invocation = EchoOperationInvocation::from_canonical_bytes(bytes).unwrap();
+        let grant = grants.resolve(&invocation.authority_grant_identity);
+        let EchoOperationActionAdmissionV1::Admitted(admitted) = admit_action_invocation_v1(
+            Some(&base.installed),
+            EchoOperationInvocationAdmissionPolicy::new(
+                base.installed.authority_profile_identity,
+                invocation.authority_grant_identity,
+                // The policy recovery rebuilds for a record that keeps no
+                // admission evidence: the delegated budget as its maximum.
+                invocation.delegated_budget,
+            ),
+            bytes,
+            EchoOperationEvaluationAuthorityV1::new(),
+            Some(BoundedReadAdmissionAuthorityV1 {
+                grant,
+                worldline: grants.worldline,
+            }),
+        )
+        .unwrap() else {
+            panic!("the writer admits the read");
+        };
+        admitted
+    };
+    let recovery = |bytes: &[u8]| {
+        readmit_bounded_read_v1(&base.installed, bytes, grants).expect("recovery re-admits")
+    };
+    let typed = |admitted: &AdmittedEchoOperationInvocation,
+                 state: &WorldlineState,
+                 deciding: EchoOperationEvaluationBasisV1,
+                 step: &mut dyn admitted_evaluator::EvaluationCall| {
+        prepare_action_typed_v1(
+            Some(&base.installed),
+            admitted,
+            deciding,
+            state,
+            crate::POLICY_ID_NO_POLICY_V0,
+            &admitted.evaluation_authority,
+            false,
+            step,
+        )
+        .cause()
+    };
+    let read = |aperture: Vec<NodeKey>, expected: &[u8]| {
+        let mut invocation =
+            EchoOperationInvocation::from_canonical_bytes(&base.invocation_bytes).unwrap();
+        let fields = invocation.bounded_read.as_mut().unwrap();
+        fields.read_aperture = EchoOperationReadApertureV1::new(aperture).unwrap();
+        invocation.application_input_bytes = Some(input(base.first, document(), expected));
+        invocation.to_canonical_bytes().unwrap()
+    };
+    let other_state = state(atom(document(), b"changed"), atom(document(), b"other"));
+    let stale_basis = EchoOperationEvaluationBasisV1::new(
+        base.basis.writer_head(),
+        base.basis.worldline_tick(),
+        None,
+        other_state.state_root(),
+        base.basis.commit_id(),
+        base.basis.application_basis(),
+    );
+    let cases: [Case; 6] = [
+        (
+            "commit",
+            base.invocation_bytes.clone(),
+            Run::Production,
+            |cause| matches!(cause, TypedCauseV1::ReadCommit(..)),
+        ),
+        (
+            "failed",
+            read(vec![base.first], b"other"),
+            Run::Production,
+            |cause| matches!(cause, TypedCauseV1::ReadFailed(..)),
+        ),
+        (
+            "aperture stop",
+            read(vec![base.second], b"hello"),
+            Run::Production,
+            |cause| matches!(cause, TypedCauseV1::ReadObstructed(_)),
+        ),
+        (
+            "violation",
+            base.naming_lacking.clone(),
+            Run::Production,
+            |cause| matches!(cause, TypedCauseV1::ReadViolated(_)),
+        ),
+        ("void", base.invocation_bytes.clone(), Run::Void, |cause| {
+            matches!(cause, TypedCauseV1::ReadVoid(_))
+        }),
+        (
+            "stale",
+            base.invocation_bytes.clone(),
+            Run::Stale,
+            |cause| matches!(cause, TypedCauseV1::BasisInvalid),
+        ),
+    ];
+    for (label, bytes, run, expected) in cases {
+        let (writer, recovery) = (writer(&bytes), recovery(&bytes));
+        let (written, recovered) = match run {
+            Run::Production => (
+                typed(
+                    &writer,
+                    &base.state,
+                    base.basis,
+                    &mut admitted_evaluator::ProductionCall,
+                ),
+                typed(
+                    &recovery,
+                    &base.state,
+                    base.basis,
+                    &mut admitted_evaluator::ProductionCall,
+                ),
+            ),
+            Run::Void => (
+                typed(
+                    &writer,
+                    &base.state,
+                    base.basis,
+                    &mut HostAllocationFailureCall,
+                ),
+                typed(
+                    &recovery,
+                    &base.state,
+                    base.basis,
+                    &mut HostAllocationFailureCall,
+                ),
+            ),
+            Run::Stale => (
+                typed(
+                    &writer,
+                    &other_state,
+                    stale_basis,
+                    &mut admitted_evaluator::ProductionCall,
+                ),
+                typed(
+                    &recovery,
+                    &other_state,
+                    stale_basis,
+                    &mut admitted_evaluator::ProductionCall,
+                ),
+            ),
+        };
+        assert!(expected(&written), "{label}: {written:?}");
+        assert_eq!(written, recovered, "{label}");
+    }
+}

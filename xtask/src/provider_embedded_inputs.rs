@@ -6,7 +6,8 @@
 //! It walks the module tree from each build target the way rustc does:
 //! `mod name;` and `#[path = "..."] mod name;` (including inside inline
 //! `mod name { .. }` blocks) lead to further files, and `include!`,
-//! `include_bytes!` and `include_str!` name embedded files. Items marked
+//! `include_bytes!` and `include_str!` name embedded files; `mod name;` in
+//! an `include!`d file resolves beside that file. Items marked
 //! `#[cfg(test)]` are skipped with everything they reach, so test-only
 //! fixtures are not build inputs. Comments and string literals are never
 //! read as code.
@@ -131,7 +132,10 @@ fn build_targets(crate_root: &Path) -> Result<Vec<PathBuf>> {
 struct Walk<'a> {
     repository_root: &'a Path,
     crate_dir: &'a Path,
-    visited: BTreeSet<PathBuf>,
+    /// Each file with its child-module base: one file reached under two
+    /// bases (`mod shared;` and `#[path = "shared.rs"] mod alias;`)
+    /// resolves its `mod child;` differently each time.
+    visited: BTreeSet<(PathBuf, PathBuf)>,
     found: BTreeSet<String>,
 }
 
@@ -154,7 +158,7 @@ impl Walk<'_> {
     /// Scans module file `file`, whose child modules live in `children`.
     fn file(&mut self, file: &Path, children: PathBuf) -> Result<()> {
         let file = normalize(file);
-        if !self.visited.insert(file.clone()) {
+        if !self.visited.insert((file.clone(), children.clone())) {
             return Ok(());
         }
         self.record(&file, &file)?;
@@ -194,8 +198,7 @@ impl Walk<'_> {
                         None => {}
                     }
                 } else {
-                    let base = base_of(children, &inline);
-                    self.includes(file, directory, &base, attribute)?;
+                    self.includes(file, directory, attribute)?;
                 }
                 index = next;
                 continue;
@@ -220,8 +223,7 @@ impl Walk<'_> {
                 );
             }
             for attribute in &attributes {
-                let base = base_of(children, &inline);
-                self.includes(file, directory, &base, attribute)?;
+                self.includes(file, directory, attribute)?;
             }
             if !attributes.is_empty() {
                 index = skip_visibility(tokens, index);
@@ -252,8 +254,7 @@ impl Walk<'_> {
                     continue;
                 }
                 Token::Ident(word) if is_include(word) => {
-                    let base = base_of(children, &inline);
-                    if let Some(next) = self.include(file, directory, &base, tokens, index)? {
+                    if let Some(next) = self.include(file, directory, tokens, index)? {
                         index = next;
                         continue;
                     }
@@ -273,16 +274,10 @@ impl Walk<'_> {
     }
 
     /// Scans every include macro in `tokens` (an attribute's contents).
-    fn includes(
-        &mut self,
-        file: &Path,
-        directory: &Path,
-        children: &Path,
-        tokens: &[Token],
-    ) -> Result<()> {
+    fn includes(&mut self, file: &Path, directory: &Path, tokens: &[Token]) -> Result<()> {
         for index in 0..tokens.len() {
             if matches!(&tokens[index], Token::Ident(word) if is_include(word)) {
-                self.include(file, directory, children, tokens, index)?;
+                self.include(file, directory, tokens, index)?;
             }
         }
         Ok(())
@@ -294,7 +289,6 @@ impl Walk<'_> {
         &mut self,
         file: &Path,
         directory: &Path,
-        children: &Path,
         tokens: &[Token],
         index: usize,
     ) -> Result<Option<usize>> {
@@ -310,8 +304,10 @@ impl Walk<'_> {
             (Some(Token::Str(literal)), Some(Token::Punct(')' | ']' | '}' | ','))) => {
                 let target = normalize(&directory.join(literal));
                 if word == "include" {
-                    // Included source is compiled as part of this file.
-                    self.file(&target, children.to_owned())?;
+                    // Included source is compiled into this module, but rustc
+                    // resolves its `mod name;` beside the included file.
+                    let beside = target.parent().context("include has a parent")?.to_owned();
+                    self.file(&target, beside)?;
                 } else {
                     self.record(&target, file)?;
                 }
@@ -431,8 +427,25 @@ fn is_cfg_test(attribute: &[Token]) -> bool {
         [cfg, Token::Punct('('), all, Token::Punct('('), rest @ .., Token::Punct(')'), Token::Punct(')')]
             if *cfg == ident("cfg") && *all == ident("all") =>
         {
-            rest.split(|token| *token == Token::Punct(','))
-                .any(|part| part == [ident("test")])
+            // Split only at `all`'s own depth: `test` inside a nested
+            // `any(..)` does not make the item test-only.
+            let mut depth = 0usize;
+            let mut parts = vec![Vec::new()];
+            for token in rest {
+                match token {
+                    Token::Punct('(' | '[' | '{') => depth += 1,
+                    Token::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+                    Token::Punct(',') if depth == 0 => {
+                        parts.push(Vec::new());
+                        continue;
+                    }
+                    _ => {}
+                }
+                if let Some(part) = parts.last_mut() {
+                    part.push(token);
+                }
+            }
+            parts.iter().any(|part| *part == [&ident("test")])
         }
         _ => false,
     }

@@ -1727,6 +1727,37 @@ pub(crate) fn decode_admission_refusal_record(
     })
 }
 
+/// Writes a tag 10 record, the inverse of [`decode_admission_refusal_record`].
+/// The detail is truncated to its longest prefix of at most 1024 bytes that
+/// ends on a character boundary (C016 N2 rule 7).
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the host writes tag 10 in the next commit")
+)]
+pub(crate) fn encode_admission_refusal_record(record: &AdmissionRefusalRecordV1) -> Vec<u8> {
+    let detail = truncated_detail(&record.detail);
+    let mut out = Vec::with_capacity(8 + 32 + 32 + 4 + 32 + 2 + detail.len() + 32 + 1 + 32);
+    out.extend_from_slice(OUTCOME_MAGIC);
+    out.extend_from_slice(&record.submission_id);
+    out.extend_from_slice(&record.ingress_id);
+    out.push(10);
+    out.push(record.code);
+    if let Some(cause) = record.cause {
+        out.push(cause);
+    }
+    if let Some(digest) = record.aperture_digest {
+        out.extend_from_slice(&digest);
+    }
+    // A truncated detail is at most 1024 bytes, so it fits in u16.
+    let detail_len = u16::try_from(detail.len()).unwrap_or(u16::MAX);
+    out.extend_from_slice(&detail_len.to_le_bytes());
+    out.extend_from_slice(detail.as_bytes());
+    out.extend_from_slice(&record.admission_policy_id);
+    out.push(record.identity_flag);
+    out.extend_from_slice(&record.identity);
+    out
+}
+
 /// The longest prefix of `detail` that is at most 1024 bytes and ends on a
 /// character boundary (C016 N2 rule 7).
 pub(crate) fn truncated_detail(detail: &str) -> &str {

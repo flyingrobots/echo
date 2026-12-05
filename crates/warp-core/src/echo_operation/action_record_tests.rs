@@ -424,6 +424,30 @@ fn admission_refusal_predicates() {
     assert_eq!(record.aperture_digest, Some(h(0xe1)));
 }
 
+/// The tag 10 writer reproduces every pinned reader vector byte for byte.
+#[test]
+fn admission_refusal_encoder_round_trips_pinned_vectors() {
+    let mut aperture = vec![0x0f];
+    aperture.extend_from_slice(&h(0xe1));
+    let vectors = [
+        tag10(&[0x06, 0x01], b"input", 0x01),
+        tag10(&[0x01], b"", 0x02),
+        tag10(&[0x0e, 0x02], b"", 0x01),
+        tag10(&[0x02], &[b'a'; 1024], 0x01),
+        tag10(&aperture, b"", 0x01),
+    ];
+    for bytes in vectors {
+        let record = decode_admission_refusal_record(&bytes).expect("a pinned vector");
+        assert_eq!(encode_admission_refusal_record(&record), bytes);
+    }
+    // The writer truncates an over-long detail on a character boundary.
+    let mut long = decode_admission_refusal_record(&tag10(&[0x02], b"", 0x01)).expect("code 2");
+    long.detail = format!("{}é", "a".repeat(1023));
+    let decoded = decode_admission_refusal_record(&encode_admission_refusal_record(&long))
+        .expect("a truncated detail decodes");
+    assert_eq!(decoded.detail, "a".repeat(1023));
+}
+
 /// A 1025-byte detail whose 1024th byte falls inside a multi-byte
 /// character is stored as its longest prefix that ends on a boundary.
 #[test]

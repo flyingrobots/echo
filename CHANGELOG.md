@@ -20,6 +20,20 @@
 
 ### Added
 
+- Witnesses for the attempt-record writer's failure paths on a filesystem
+  WAL (C016 "Required outcomes", flyingrobots/echo#1370), in
+  `executable_operation_pipeline/bounded_read_attempt_faults.rs`: a failed
+  attempt append then a retry takes distinct sequences; an attempt whose
+  commit-marker sync failed is unpublished live and absent from an
+  immediate reopen in the same process, which leaves the read pending and
+  decides it again (Table 17a row U, column (iii), now traced for an
+  attempt); a storage refusal before either
+  write of a pass holding an attempt and a commit records neither unit. A
+  new test-only tamper, `PeerPreparedPatchDigest`, shows that a record
+  whose member list matches the unit's replay and whose one arm body
+  differs is refused by the replay
+  (`a_record_differing_from_its_replay_in_one_arm_body_is_refused`).
+
 - The W9 package (`tests/ambyte-w9-conformance`) has a new part,
   `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem
   WAL, an invocation with budget `B = U - 1` is refused at admission as

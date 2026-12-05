@@ -403,6 +403,46 @@ fn pinned_admission_refusal_vector_decodes() {
     assert!(decode_outcome_record(&bytes).is_err());
 }
 
+/// flyingrobots/echo#1389: the three effect refusals recovery can prove
+/// from retained data, byte for byte after tag 10. Codes 16 and 17 carry no
+/// cause byte; code 3 cause 3 is the missing effect host policy. Each
+/// carries flag 1 and the invocation identity.
+#[test]
+fn pinned_effect_refusal_vectors_decode() {
+    for (code_and_cause, code, cause) in [
+        (&[0x10][..], 16, None),
+        (&[0x11][..], 17, None),
+        (&[0x03, 0x03][..], 3, Some(3)),
+    ] {
+        let bytes = tag10(code_and_cause, b"", 0x01);
+        let after_tag = &bytes[8 + 32 + 32 + 1..][..code_and_cause.len() + 2];
+        let mut expected = code_and_cause.to_vec();
+        expected.extend_from_slice(&[0x00, 0x00]);
+        assert_eq!(after_tag, expected, "code {code}");
+        let record = decode_admission_refusal_record(&bytes).expect("the pinned vector");
+        assert_eq!(
+            record,
+            AdmissionRefusalRecordV1 {
+                submission_id: SUBMISSION,
+                ingress_id: INGRESS,
+                code,
+                cause,
+                aperture_digest: None,
+                detail: String::new(),
+                admission_policy_id: POLICY,
+                identity_flag: 1,
+                identity: INVOCATION,
+            }
+        );
+        assert_eq!(encode_admission_refusal_record(&record), bytes);
+        // V15: flag 2 is code 1's alone.
+        assert!(decode_admission_refusal_record(&tag10(code_and_cause, b"", 0x02)).is_err());
+    }
+    // Code 18 is unassigned, and code 3 has no cause 4.
+    assert!(decode_admission_refusal_record(&tag10(&[0x12], b"", 0x01)).is_err());
+    assert!(decode_admission_refusal_record(&tag10(&[0x03, 0x04], b"", 0x01)).is_err());
+}
+
 /// V15, V16 and V18.
 #[test]
 fn admission_refusal_predicates() {
@@ -484,6 +524,9 @@ fn every_encodable_admission_kind_round_trips_through_tag_10() {
             15,
             1,
         ),
+        (Kind::ExecutionUnavailable, Some(3), 3, 1),
+        (Kind::EffectProfileMetadataMissing, None, 16, 1),
+        (Kind::EffectKeysUnavailable, None, 17, 1),
     ];
     for (kind, cause, code, flag) in cases {
         let mut error = invocation_admission_error(kind, "refused");
@@ -509,17 +552,12 @@ fn every_encodable_admission_kind_round_trips_through_tag_10() {
     }
 }
 
-/// A refusal with no tag 10 encoding is not written: a kind with no code,
-/// and a code with causes raised where none is assigned.
+/// A refusal with no tag 10 encoding is not written: a code with causes
+/// raised where none is assigned.
 #[test]
 fn unencodable_admission_refusals_have_no_record() {
     use EchoOperationInvocationAdmissionErrorKind as Kind;
-    for kind in [
-        Kind::EffectProfileMetadataMissing,
-        Kind::EffectKeysUnavailable,
-        Kind::ExecutionUnavailable,
-        Kind::BudgetExceeded,
-    ] {
+    for kind in [Kind::ExecutionUnavailable, Kind::BudgetExceeded] {
         let error = invocation_admission_error(kind, "refused");
         assert_eq!(
             admission_refusal_record_v1(SUBMISSION, INGRESS, &error, POLICY, &[0xff], b""),
@@ -898,5 +936,550 @@ fn shared_codes_carry_their_cause_ordinal() {
             Some(cause.class()),
             "{cause:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The reader-predicate gate (flyingrobots/echo#1372; C016 N4 rule 6)
+// ---------------------------------------------------------------------------
+
+mod reader_predicate_gate {
+    use super::*;
+    use crate::echo_operation::reader_predicate::{
+        disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+    };
+
+    /// Which production reader a vector goes through.
+    enum Reader {
+        Outcome,
+        Attempt,
+        AdmissionRefusal,
+    }
+
+    fn read(reader: &Reader, bytes: &[u8]) -> Result<(), RecordError> {
+        match reader {
+            Reader::Outcome => decode_outcome_record(bytes).map(drop),
+            Reader::Attempt => AttemptRecordV1::decode(bytes).map(drop),
+            Reader::AdmissionRefusal => decode_admission_refusal_record(bytes).map(drop),
+        }
+    }
+
+    fn fixed_body(cause: &[u8]) -> Vec<u8> {
+        let mut body = cause.to_vec();
+        body.extend_from_slice(&fe());
+        body
+    }
+
+    fn conflict_body() -> Vec<u8> {
+        let mut conflict = Vec::new();
+        for seed in 0..3 {
+            conflict.extend_from_slice(&h(seed));
+        }
+        for value in [1_u64, 2, 3] {
+            conflict.extend_from_slice(&u64le(value));
+        }
+        for seed in 3..11 {
+            conflict.extend_from_slice(&h(seed));
+        }
+        conflict.extend_from_slice(&u32le(1));
+        conflict.extend_from_slice(&u32le(0));
+        conflict
+    }
+
+    fn violation(class_and_detail: &[u8]) -> Vec<u8> {
+        let mut body = INVOCATION.to_vec();
+        body.extend_from_slice(class_and_detail);
+        terminal(9, &body)
+    }
+
+    fn adapter_breach(maximum: u64, delivered: u64) -> Vec<u8> {
+        let mut detail = vec![0x02];
+        detail.extend_from_slice(&u64le(1));
+        detail.extend_from_slice(&u64le(maximum));
+        detail.extend_from_slice(&h(0x01));
+        detail.extend_from_slice(&h(0x02));
+        detail.extend_from_slice(&u64le(delivered));
+        detail.extend_from_slice(&h(0xbb));
+        violation(&detail)
+    }
+
+    fn class4(cause: &[u8]) -> Vec<u8> {
+        let mut detail = vec![0x04];
+        detail.extend_from_slice(cause);
+        detail.extend_from_slice(&fe());
+        violation(&detail)
+    }
+
+    /// One rejection vector per predicate the production reader enforces,
+    /// each produced under that predicate's false condition alone.
+    fn reader_vectors() -> Vec<(Pred, Reader, Vec<u8>)> {
+        let alone = |arm: Vec<u8>| attempt(&[member(0x01, arm)]);
+        let beside_violator =
+            |arm: Vec<u8>| attempt(&[member(0x01, arm), member(0xf0, violation_f5(11, 10))]);
+        vec![
+            // A language-class cause under tag 2.
+            (
+                Pred::V1,
+                Reader::Outcome,
+                outer(2, &fixed_body(&[0x04]), &attempt_coordinate(1, 0)),
+            ),
+            // A footprint conflict under an Attempt coordinate.
+            (
+                Pred::V3,
+                Reader::Outcome,
+                outer(3, &conflict_body(), &attempt_coordinate(1, 0)),
+            ),
+            // An adapter breach that delivers no more than its maximum.
+            (Pred::V9, Reader::Attempt, alone(adapter_breach(5, 5))),
+            // Class 4 with the language-class `Projection` sub-code 3.
+            (Pred::V11, Reader::Attempt, alone(class4(&[0x06, 0x03]))),
+            // F5 with charge equal to bound.
+            (Pred::V12, Reader::Attempt, alone(violation_f5(10, 10))),
+            // Code 1 with identity flag 1.
+            (
+                Pred::V15,
+                Reader::AdmissionRefusal,
+                tag10(&[0x01], b"", 0x01),
+            ),
+            // Code 14 with reason 7.
+            (
+                Pred::V16,
+                Reader::AdmissionRefusal,
+                tag10(&[0x0e, 0x07], b"", 0x01),
+            ),
+            // A 1025-byte detail.
+            (
+                Pred::V18,
+                Reader::AdmissionRefusal,
+                tag10(&[0x02], &[b'a'; 1025], 0x01),
+            ),
+            // An aperture stop in a record that does not abort.
+            (Pred::V19, Reader::Attempt, alone(vec![0x00, 0x03])),
+            // A language-class result (tag 4) beside a violator.
+            (
+                Pred::V21,
+                Reader::Attempt,
+                beside_violator(terminal(4, &fixed_body(&[0x0a, 0x07]))),
+            ),
+        ]
+    }
+
+    /// The mutation gate at the production reader: each vector is refused
+    /// for its own predicate, and accepted with only that check removed.
+    #[test]
+    fn each_reader_predicate_is_proved_by_a_mutation() {
+        let mut predicates: Vec<Pred> = reader_vectors().into_iter().map(|(p, _, _)| p).collect();
+        predicates.dedup();
+        for predicate in predicates {
+            prove_reader_predicate(predicate);
+        }
+    }
+
+    /// Proves `predicate` by a mutation on its reader vectors; a predicate
+    /// with no reader vector fails.
+    fn prove_reader_predicate(predicate: Pred) {
+        let mut proved = false;
+        for (_, reader, bytes) in reader_vectors()
+            .into_iter()
+            .filter(|(of, _, _)| *of == predicate)
+        {
+            proved = true;
+            let error = read(&reader, &bytes).expect_err("the false condition is refused");
+            assert!(
+                error.0.starts_with(predicate.label()),
+                "{predicate:?} refuses its vector, got {:?}",
+                error.0
+            );
+            let _off = disable_reader_predicate_for_test(predicate);
+            assert_eq!(
+                read(&reader, &bytes),
+                Ok(()),
+                "{predicate:?} is the only check that refuses its vector"
+            );
+        }
+        assert!(proved, "{predicate:?} has a reader vector");
+    }
+
+    /// V18's UTF-8 half: an invalid detail is refused, and accepted with the
+    /// check removed.
+    #[test]
+    fn v18_utf8_is_proved_by_a_mutation() {
+        let bytes = tag10(&[0x02], &[0xff], 0x01);
+        let error = decode_admission_refusal_record(&bytes).expect_err("not UTF-8");
+        assert!(error.0.starts_with("V18:"), "{error:?}");
+        let _off = disable_reader_predicate_for_test(Pred::V18);
+        assert!(decode_admission_refusal_record(&bytes).is_ok());
+    }
+
+    /// V2 at `validate_fixed_arm`, the narrowest boundary where it fails
+    /// alone: at the host, the unit replay of flyingrobots/echo#1289 also
+    /// refuses a `BasisChanged` whose basis holds. A compare-and-set
+    /// recorded as tag 2 code 2 at the parent its basis names is refused for
+    /// V2, and accepted with only that check removed.
+    #[test]
+    fn basis_refusal_predicate_is_proved_by_a_mutation() {
+        use crate::echo_operation::fixed_characterization_tests as fixture;
+        let installed = fixture::compare_and_set_installation();
+        let target = fixture::node("v2-target");
+        let state = fixture::state_with(&[target]);
+        let invocation = fixture::compare_and_set_invocation(
+            &installed,
+            &state,
+            target,
+            b"before",
+            b"after",
+            fixture::package_budget(),
+        );
+        let bytes = invocation.to_canonical_bytes().expect("encodes");
+        let admitted = admit_invocation_v1(
+            Some(&installed),
+            fixture::policy(&installed),
+            &bytes,
+            invocation.evaluation_basis,
+            &state,
+            EchoOperationEvaluationAuthorityV1::new(),
+            None,
+        )
+        .expect("the fixture admits");
+        let recorded = EchoOperationObstructionV1 {
+            kind: EchoOperationObstructionKindV1::BasisChanged,
+            cause: ObstructionCauseV1::NONE,
+            package_id: admitted.invocation.package_id,
+            installed_operation_id: admitted.installed_operation_id,
+            invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
+                policy_id: admitted.admission_policy_id,
+                maximum_budget: admitted.admission_policy.maximum_delegated_budget,
+                admission_id: admitted.admission_id,
+            }),
+            invocation_id: admitted.invocation_id,
+            evaluation_basis_id: invocation.evaluation_basis.identity(),
+            decision_coordinate: None,
+        };
+        let grants = std::collections::BTreeMap::new();
+        let check = || {
+            validate_fixed_arm(
+                &recorded,
+                &installed,
+                &bytes,
+                invocation.evaluation_basis,
+                &state,
+                crate::POLICY_ID_NO_POLICY_V0,
+                RecordedBoundedReadGrantsV1 {
+                    grants: &grants,
+                    attempt_position: 0,
+                    worldline: invocation.evaluation_basis.writer_head().worldline_id,
+                },
+                false,
+            )
+        };
+        let error = check().expect_err("the basis holds at its parent");
+        assert!(error.0.starts_with(Pred::V2.label()), "{error:?}");
+        let _off = disable_reader_predicate_for_test(Pred::V2);
+        assert_eq!(check(), Ok(()), "V2 is the only check that refuses it");
+    }
+
+    /// How a predicate of Table 70 is proved by a mutation.
+    enum Proof {
+        /// Runs the predicate's vectors: each is refused for the predicate,
+        /// and accepted with only its check removed.
+        Run(fn(Pred)),
+        /// The vectors need runtime features this build lacks.
+        #[cfg_attr(
+            feature = "trusted_runtime",
+            allow(dead_code, reason = "every host proof runs with the runtime")
+        )]
+        NeedsFeature(&'static str),
+        /// The task that owns the check.
+        Owner(&'static str),
+    }
+
+    /// A proof that needs the trusted runtime host.
+    #[cfg(feature = "trusted_runtime")]
+    fn host(proof: fn(Pred)) -> Proof {
+        Proof::Run(proof)
+    }
+    #[cfg(not(feature = "trusted_runtime"))]
+    fn host(_proof: fn(Pred)) -> Proof {
+        Proof::NeedsFeature("trusted_runtime")
+    }
+
+    /// V1 at `validate_fixed_arm`, recovery's class check of a fixed arm:
+    /// an obstruction of the invariant class (code 12) recorded as a fixed
+    /// arm is refused for V1, and accepted with only that check removed.
+    #[test]
+    fn fixed_arm_class_predicate_is_proved_by_a_mutation() {
+        use crate::echo_operation::fixed_characterization_tests as fixture;
+        let installed = fixture::compare_and_set_installation();
+        let target = fixture::node("v1-target");
+        let state = fixture::state_with(&[target]);
+        let invocation = fixture::compare_and_set_invocation(
+            &installed,
+            &state,
+            target,
+            b"before",
+            b"after",
+            fixture::package_budget(),
+        );
+        let bytes = invocation.to_canonical_bytes().expect("encodes");
+        let admitted = admit_invocation_v1(
+            Some(&installed),
+            fixture::policy(&installed),
+            &bytes,
+            invocation.evaluation_basis,
+            &state,
+            EchoOperationEvaluationAuthorityV1::new(),
+            None,
+        )
+        .expect("the fixture admits");
+        let recorded = EchoOperationObstructionV1 {
+            kind: obstruction_kind_from_code(12).expect("code 12 is a kind"),
+            cause: ObstructionCauseV1::NONE,
+            package_id: admitted.invocation.package_id,
+            installed_operation_id: admitted.installed_operation_id,
+            invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
+                policy_id: admitted.admission_policy_id,
+                maximum_budget: admitted.admission_policy.maximum_delegated_budget,
+                admission_id: admitted.admission_id,
+            }),
+            invocation_id: admitted.invocation_id,
+            evaluation_basis_id: invocation.evaluation_basis.identity(),
+            decision_coordinate: None,
+        };
+        let grants = std::collections::BTreeMap::new();
+        let check = || {
+            validate_fixed_arm(
+                &recorded,
+                &installed,
+                &bytes,
+                invocation.evaluation_basis,
+                &state,
+                crate::POLICY_ID_NO_POLICY_V0,
+                RecordedBoundedReadGrantsV1 {
+                    grants: &grants,
+                    attempt_position: 0,
+                    worldline: invocation.evaluation_basis.writer_head().worldline_id,
+                },
+                false,
+            )
+        };
+        let error = check().expect_err("an invariant cause is not a fixed arm's class");
+        assert!(error.0.starts_with(Pred::V1.label()), "{error:?}");
+        let _off = disable_reader_predicate_for_test(Pred::V1);
+        assert_eq!(check(), Ok(()), "V1 is the only check that refuses it");
+    }
+
+    /// A cause outside its code's range is V16 only for code 14 (an
+    /// operational reason); for codes 3, 6, 9 and 10 it is a grammar error,
+    /// which no predicate switch accepts.
+    #[test]
+    fn only_code_14_causes_are_v16() {
+        let bytes = tag10(&[0x03, 0x07], b"", 0x01);
+        let error = decode_admission_refusal_record(&bytes).expect_err("cause 7 of code 3");
+        assert_eq!(error.0, "an admission cause outside its code's range");
+        let _off = disable_reader_predicate_for_test(Pred::V16);
+        assert!(decode_admission_refusal_record(&bytes).is_err());
+    }
+
+    /// Unknown and unpaired cause bytes are grammar errors, not V1 or V11:
+    /// no predicate switch accepts them.
+    #[test]
+    fn unpaired_causes_are_grammar_errors() {
+        let error = read(
+            &Reader::Outcome,
+            &outer(2, &fixed_body(&[0x0a, 0x05]), &attempt_coordinate(1, 0)),
+        )
+        .expect_err("code 10 with cause 5 has no class");
+        assert_eq!(error.0, "an obstruction code and cause no writer pairs");
+        let v1_off = disable_reader_predicate_for_test(Pred::V1);
+        assert!(read(
+            &Reader::Outcome,
+            &outer(2, &fixed_body(&[0x0a, 0x05]), &attempt_coordinate(1, 0)),
+        )
+        .is_err());
+        drop(v1_off);
+        // An unknown class 4 sub-code (a Projection cause with sub-code 9).
+        let unknown = attempt(&[member(0x01, class4(&[0x06, 0x09]))]);
+        let error = AttemptRecordV1::decode(&unknown).expect_err("no cause has sub-code 9");
+        assert_eq!(error.0, "tag 9 class 4 carries an unknown cause byte");
+        let _v11 = disable_reader_predicate_for_test(Pred::V11);
+        assert!(AttemptRecordV1::decode(&unknown).is_err());
+    }
+
+    /// Where each predicate of Table 70 is proved, in table order.
+    fn gate() -> [(Pred, Proof); 21] {
+        use crate::echo_operation::{bounded_read_tick_tests, violation_record_tests};
+        #[cfg(feature = "trusted_runtime")]
+        use crate::trusted_runtime_host::tests as host_tests;
+        [
+            (
+                Pred::V1,
+                Proof::Run(|predicate| {
+                    prove_reader_predicate(predicate);
+                    fixed_arm_class_predicate_is_proved_by_a_mutation();
+                }),
+            ),
+            (
+                Pred::V2,
+                Proof::Run(|_| basis_refusal_predicate_is_proved_by_a_mutation()),
+            ),
+            // The Commit coordinate at the reader; the blocker order,
+            // footprint and receipt agreement at their helpers. The host
+            // test of the outcome validator is in
+            // `executable_operation_pipeline_tests`.
+            (Pred::V3, {
+                #[cfg(feature = "trusted_runtime")]
+                {
+                    host(|predicate| {
+                        prove_reader_predicate(predicate);
+                        host_tests::conflict_blocker_predicate_is_proved_by_a_mutation();
+                    })
+                }
+                // Without the host, only the reader's part runs.
+                #[cfg(not(feature = "trusted_runtime"))]
+                {
+                    Proof::Run(prove_reader_predicate)
+                }
+            }),
+            (
+                Pred::V4,
+                Proof::Run(|_| {
+                    bounded_read_tick_tests::stale_refusal_predicate_is_proved_by_a_mutation();
+                }),
+            ),
+            (
+                Pred::V5,
+                Proof::Run(|_| {
+                    violation_record_tests::aperture_membership_predicate_is_proved_by_a_mutation();
+                }),
+            ),
+            (
+                Pred::V6,
+                Proof::Run(|_| {
+                    violation_record_tests::aperture_stop_predicates_are_proved_by_mutations();
+                }),
+            ),
+            (
+                Pred::V7,
+                Proof::Run(|_| {
+                    violation_record_tests::aperture_stop_predicates_are_proved_by_mutations();
+                }),
+            ),
+            (
+                Pred::V8,
+                Proof::Run(violation_record_tests::prove_retained_data_predicate),
+            ),
+            (Pred::V9, Proof::Run(prove_reader_predicate)),
+            (
+                Pred::V10,
+                Proof::Run(violation_record_tests::prove_retained_data_predicate),
+            ),
+            (Pred::V11, Proof::Run(prove_reader_predicate)),
+            (Pred::V12, Proof::Run(prove_reader_predicate)),
+            (
+                Pred::V13,
+                Proof::Run(violation_record_tests::prove_retained_data_predicate),
+            ),
+            (
+                Pred::V14,
+                Proof::Run(violation_record_tests::prove_retained_data_predicate),
+            ),
+            (Pred::V15, Proof::Run(prove_reader_predicate)),
+            (Pred::V16, Proof::Run(prove_reader_predicate)),
+            // No recovery validator of tag 10 exists yet.
+            (Pred::V17, Proof::Owner("flyingrobots/echo#1371")),
+            (
+                Pred::V18,
+                Proof::Run(|predicate| {
+                    prove_reader_predicate(predicate);
+                    v18_utf8_is_proved_by_a_mutation();
+                }),
+            ),
+            (Pred::V19, Proof::Run(prove_reader_predicate)),
+            (Pred::V20, {
+                #[cfg(feature = "trusted_runtime")]
+                {
+                    host(|_| host_tests::key_deferral_predicate_is_proved_by_a_mutation())
+                }
+                #[cfg(not(feature = "trusted_runtime"))]
+                {
+                    host(|_| {})
+                }
+            }),
+            (Pred::V21, Proof::Run(prove_reader_predicate)),
+        ]
+    }
+
+    /// The gate's inventory: every predicate of Table 70 is listed once, in
+    /// table order; each one proved here has a check the switch can remove
+    /// in the production sources, and its vectors run here, so a predicate
+    /// whose vectors are missing fails this test.
+    #[test]
+    fn every_predicate_is_gated() {
+        let sources = [
+            include_str!("action_record.rs"),
+            include_str!("violation_record.rs"),
+            include_str!("../trusted_runtime_host.rs"),
+        ];
+        let gate = gate();
+        assert_eq!(
+            gate.iter()
+                .map(|(predicate, _)| *predicate)
+                .collect::<Vec<_>>(),
+            Pred::ALL
+        );
+        for (predicate, proof) in gate {
+            match proof {
+                Proof::Owner(owner) => {
+                    assert!(owner.starts_with("flyingrobots/echo#"), "{predicate:?}");
+                }
+                Proof::NeedsFeature(feature) => {
+                    assert_eq!(feature, "trusted_runtime", "{predicate:?}");
+                }
+                Proof::Run(run) => {
+                    let name = format!("{predicate:?}");
+                    let guarded = sources.iter().any(|source| {
+                        source.contains(&format!("enforced(Pred::{name})"))
+                            || source.contains(&format!("ReaderPredicateV1::{name},"))
+                    });
+                    assert!(guarded, "{predicate:?} has a removable check");
+                    run(predicate);
+                }
+            }
+        }
+    }
+
+    /// The switch is scoped: dropping the guard restores the check, also
+    /// after a panic.
+    #[test]
+    fn the_switch_restores_the_predicate() {
+        let bytes = attempt(&[member(0x01, violation_f5(10, 10))]);
+        let caught = std::panic::catch_unwind(|| {
+            let _off = disable_reader_predicate_for_test(Pred::V12);
+            panic!("unwinds with the predicate off");
+        });
+        assert!(caught.is_err());
+        assert!(AttemptRecordV1::decode(&bytes).is_err());
+    }
+
+    /// A nested disable is refused before it touches the switch, so a
+    /// caught panic from it leaves the outer guard in charge, and the
+    /// predicate is back on once the outer guard drops.
+    #[test]
+    fn a_refused_nested_disable_leaves_the_switch_intact() {
+        let bytes = attempt(&[member(0x01, violation_f5(10, 10))]);
+        {
+            let _outer = disable_reader_predicate_for_test(Pred::V12);
+            let nested = std::panic::catch_unwind(|| {
+                let _inner = disable_reader_predicate_for_test(Pred::V9);
+            });
+            assert!(nested.is_err(), "a second predicate is refused");
+            let breach = attempt(&[member(0x01, adapter_breach(5, 5))]);
+            assert!(
+                AttemptRecordV1::decode(&breach).is_err(),
+                "the refused nested disable switched nothing off"
+            );
+            assert_eq!(AttemptRecordV1::decode(&bytes).map(drop), Ok(()));
+        }
+        assert!(AttemptRecordV1::decode(&bytes).is_err());
     }
 }

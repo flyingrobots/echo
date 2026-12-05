@@ -5,12 +5,46 @@
 
 ## Unreleased
 
+### Documentation
+
+- New contributor guide,
+  [Provider component promotion](docs/topics/ProviderComponentPromotion.md):
+  which changes need a promotion, the det-gates G4 builds, `cargo xtask
+  provider-components regenerate`, the `promotion.json` `inputs` digest, and
+  common failures. Linked from `CONTRIBUTING.md` and `README.md`
+  (flyingrobots/echo#1419).
+
+### Changed
+
+- An engine tick finds which accepted rewrites blocked each rejected one by
+  looking up a tick-local owner index instead of comparing every rejected
+  footprint with every accepted one. Recorded blockers, receipts, retained
+  provenance and hashes are unchanged. 10,000 rewrites at 50% contention:
+  291 ms to 10 ms per commit. See `docs/studies/lazy-blockers.md` and the
+  `scheduler_conflict_blame` benchmark.
+
 ### Fixed
 
+- Echo's lowerer and runtime read decoder now apply the verifier's rule to a
+  read step's `obstructionFailures` list: it must be the read kind's failure
+  set in strictly ascending bytewise order. The lowerer accepted any
+  permutation and the decoder ignored the list (flyingrobots/echo#1129).
+  Witness: `obstruction_failures_must_be_the_sorted_failure_set` at all three
+  boundaries.
 - `tick_once` rolls back the pass's admission staging and restores the
   admitted-Action map when the scheduler coordinator returns an error, as
   its other error exits do (flyingrobots/echo#1072). Witness:
   `coordinator_error_restores_host_admission_state`.
+- Echo's lowerer and `warp-core`'s runtime decoder now refuse alike the
+  three type references outside the Core contract that they used to resolve
+  differently (flyingrobots/echo#1101): an incomplete `Bytes<…`, `Option<…>`
+  and a named `Int` record. Neither decoder looks up text holding whitespace
+  or any of `<>,:=` in the `types` table: this holds for every type the
+  runtime's `Parser::ty` parses and for the lowerer's bounded-read and
+  source-function resolvers. The bounded-read lowerer no longer resolves
+  `kind: "Int"`. The lowerer's `Scope::resolve` documents each form's
+  outcome. Witnesses: one test per form in each decoder
+  (`relation::types::tests`, `edict_read::instructions::tests`).
 
 - The embedded-input scan behind `inputs.paths` walks each component
   crate's module tree: it reads plain `include!` (refusing a non-literal one
@@ -36,6 +70,66 @@
   (flyingrobots/echo#1386).
 
 ### Added
+
+- WAL recovery re-evaluates every durable tag 10 admission refusal by code
+  (C016 Table 71 and Table 72; flyingrobots/echo#1371). A reconstructable
+  code must be the first failing check that the writer's own admission
+  functions give on the retained invocation and the installation at the
+  record's log position. An attested code (7, 8, 9 cause 2, 15) requires
+  every reconstructable check before it to pass. Otherwise activation
+  refuses the log and leaves the host as it was. Witnesses:
+  `admission_refusal_recovery_tests`,
+  `recovery_re_evaluates_the_effect_codes`.
+- The reader-predicate mutation gate of ruling C016 N4 rule 6
+  (flyingrobots/echo#1372). Each predicate of Table 70 that a reader or
+  recovery enforces can be switched off in tests, one at a time. For each
+  one, a test shows its rejection vector refused for that predicate and
+  accepted with only that check removed. V17 waits for flyingrobots/echo#1371.
+  The gate's inventory test runs every predicate's vectors.
+  Recovery diagnostics change. An aperture stop outside an abort is now
+  refused as "V19: ..." (it was "V21: a member's arm is illegal for its
+  unit"). Every tag 0 member-kind refusal is now "V20: ..." with its
+  own reason (it was "a fixed member records a tag 0 cause" or "an effect
+  member records a tag 0 cause other than a key deferral"). Recovery's
+  structural check now also refuses a bounded read's key deferral, which only
+  the unit replay refused before. Table 70's V20 row is amended to what the
+  writer emits (council ruling on flyingrobots/echo#1372). The two grant-binding refusals of a
+  capability violation no longer begin with "V8:", and an unpaired code and
+  cause, an unknown class 4 cause byte, or a tag 10 cause outside the range
+  of a code other than 14 no longer begins with "V1:", "V11:" or "V16:". They are bindings or grammar errors, not predicates.
+- `prepare_action_typed_v1` and `TypedPreparationV1`
+  (flyingrobots/echo#1372). The writer and recovery share one typed
+  preparation, and the public `EchoOperationPreparationV1` is its
+  projection. Witnesses show that the writer and recovery get the same
+  typed cause for every fixed cause and for each bounded-read disposition.
+  A recovery vector that changes only one fixed-evidence identity is
+  refused.
+
+- C003 witness 4 through the public tick: after a bounded read commits, a read naming the old parent is `RefusedStale` with no observation, and a `FixedOperation` built on that old parent with corroborated origin evidence and untouched dependencies stays eligible and commits (`intent_on_old_parent_is_stale_after_read_commit`, flyingrobots/echo#1047). The `admitted_but_not_executable_is_o3_not_o2` witness is struck: Table 39 cause O3 described an interim state that ended when preparation began executing the bounded-read kind.
+- A committed Action outcome now carries its decision coordinate, as
+  obstructed and conflicting outcomes already did
+  (flyingrobots/echo#1084; C003 I3). `EchoOperationReceiptV1::decision_coordinate`
+  returns the writer head, frontier tick after, global tick, commit identity,
+  tick receipt digest and member index of the Tick that committed it, and
+  `None` for a receipt no scheduler Action batch decided. The coordinate sits
+  beside the receipt: its canonical bytes and digests are unchanged, but
+  receipt equality now includes it. WAL recovery restores it, and outcome
+  validation refuses a committed coordinate that differs from its Tick's
+  correlation or member position. The fixed-only batch goldens now print it.
+  Witnesses: `committed_outcome_carries_decision_coordinate`,
+  `two_committed_fixed_candidates_have_distinct_member_indexes`,
+  `committed_decision_coordinate_survives_wal_recovery` and
+  `forged_committed_member_index_is_refused`.
+
+- Tag 10 encodes the three effect admission refusals that recovery can
+  prove from retained data (flyingrobots/echo#1389): code 16
+  `EffectProfileMetadataMissing`, code 17 `EffectKeysUnavailable` (no cause
+  byte), and code 3 cause 3 for `ExecutionUnavailable` with no effect host
+  policy, each with flag 1. On a WAL host they are now written and terminal
+  instead of quarantined. A `MalformedInvocation` raised after decoding
+  stays quarantined. Recovery re-evaluation by code remains
+  flyingrobots/echo#1371. Witnesses: `pinned_effect_refusal_vectors_decode`
+  and the three tests in `effect_tick_tests/tag10_refusals.rs`.
 
 - The W9 package (`tests/ambyte-w9-conformance`) has a new part,
   `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem
@@ -98,7 +192,7 @@
   `charge_equal_to_u_is_not_a_violation` (`bounded_read_tick_tests.rs`) pin
   spec F5 at the completed-run check (flyingrobots/echo#1083). A bound one
   below the true charge of 13 gives `ChargeExceedsBound { charge: 13,
-  bound: 12 }`, and a bound equal to the charge commits. The test-only
+bound: 12 }`, and a bound equal to the charge commits. The test-only
   `with_semantic_bound_for_test` reaches a bound that installation never
   admits. Runtime behaviour is unchanged.
 
@@ -320,9 +414,9 @@
   xtask's approved identities and the `echo-wesley-gen` package goldens read
   it (flyingrobots/echo#1337, stage 1 of #1336).
   `cargo xtask provider-components regenerate --candidates <dir>
-  (--write|--check)` is the one command that writes the component bytes, the
+(--write|--check)` is the one command that writes the component bytes, the
   provider package and the record. `cargo xtask provider-components inputs
-  (--write|--check)` generates `inputs.paths`, the components' build inputs,
+(--write|--check)` generates `inputs.paths`, the components' build inputs,
   from their `cargo metadata` closure; a test fails when it is stale. CI
   checks are otherwise unchanged.
 - `cargo xtask provider-components status [--rev R]` and
@@ -618,59 +712,59 @@
   `link`, the charges equal the Ambyte oracle's: 2,247 with one edge, 2,418
   with no edges and 1,621 with a missing source. The step meter still enforces
   the frame's ceilings.
-  - An integer is its type's width (Table 1): a local is sized by the static
-    type its Target IR `ref` carries (`Expr::Local` keeps it as a
-    `StaticType`, which never affects structural equality), a field by its
-    record field's type, an integer literal by its width, integer arithmetic
-    by its width. A constructed record, list, variant or option is the sum
-    of its operands. A call's result is sized by its helper's declared
-    type, a fold's by its state type, an option's `unwrap` or `default` by
-    its item type, and a `match` by what its taken arm produced. Untyped
-    values still count an integer as 8.
-  - A failed `core.integer.add` or `subtract` charges `5 +` its two
-    operands at their width, as the oracle charges a failed arithmetic
-    event.
-  - A `match` selection costs `5 +` its active payload's size (a variant's
-    labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
-    `5 + k + 1` for the `k` items evaluated before the short-circuit.
-  - A statement branch charges its selection (6) and a loop 5 per entered
-    round. After a failed read, independent later atom reads are performed
-    through a read whose access and footprint the frame does not keep, and
-    are charged what they deliver (5 if they fail, making their dependents inactive);
-    independent branches and loops are charged as they run. Independent
-    outgoing-edge and closure reads are performed the same way; only a graph read that would end the
-    frame (a footprint-law or budget refusal) ends that walk. The walk's
-    atom read refuses what the recording typed atom read refuses (a warp no
-    permitted portal reaches, a node, portal or atom type the footprint law
-    does not grant, a node outside the aperture or a schema violation) and
-    stops there.
-    A read that fails inside a branch or loop also charges the loop's
-    remaining rounds, the enclosing blocks' independent rest and the result.
-    The walk's reads are the recording reads, performed on a copy of the
-    read session, so they count toward the footprint law's `max_reads` and
-    the session's read budget as the run's own reads do.
-    After a failed read, a `match` whose scrutinee depends on it selects
-    nothing (0), and one whose taken arm depends on it charges only its
-    selection. A guard that is false, or depends on the failure, blocks the
-    rest of its block and the block's result, as the oracle gates a
-    region's steps on its guards.
-  - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
-    charges it. The terminal reason a failed `require` or `attempt` ends
-    with is not an event, and its payload is not charged.
-  - A call costs its 5 when it starts, so it keeps it when its helper body
-    fails.
-  - An absent `checked*` result has size 0, so its event costs `5 +` its two
-    operands, as the oracle charges arithmetic that delivers nothing.
-  - The charge-only walk runs under the frame's step and allocation
-    ceilings, from zero usage, and shares the evaluation's one scan
-    allowance. A walk that crosses a ceiling refuses the frame as over
-    budget.
-  - The shared-read schedule meters tariff/3 with the same events and gives
-    the copying schedule's charge.
-  - An effect receipt's `{tariff, units}` is final: `units` is the frame's
-    tariff/3 charge, `tariff` the admitted `ambyte-tariff/3`. A charge that
-    overflows `u64` refuses the effect as over budget with units `u64::MAX`.
-    Receipts and golden digests that include `units` change.
+    - An integer is its type's width (Table 1): a local is sized by the static
+      type its Target IR `ref` carries (`Expr::Local` keeps it as a
+      `StaticType`, which never affects structural equality), a field by its
+      record field's type, an integer literal by its width, integer arithmetic
+      by its width. A constructed record, list, variant or option is the sum
+      of its operands. A call's result is sized by its helper's declared
+      type, a fold's by its state type, an option's `unwrap` or `default` by
+      its item type, and a `match` by what its taken arm produced. Untyped
+      values still count an integer as 8.
+    - A failed `core.integer.add` or `subtract` charges `5 +` its two
+      operands at their width, as the oracle charges a failed arithmetic
+      event.
+    - A `match` selection costs `5 +` its active payload's size (a variant's
+      labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
+      `5 + k + 1` for the `k` items evaluated before the short-circuit.
+    - A statement branch charges its selection (6) and a loop 5 per entered
+      round. After a failed read, independent later atom reads are performed
+      through a read whose access and footprint the frame does not keep, and
+      are charged what they deliver (5 if they fail, making their dependents inactive);
+      independent branches and loops are charged as they run. Independent
+      outgoing-edge and closure reads are performed the same way; only a graph read that would end the
+      frame (a footprint-law or budget refusal) ends that walk. The walk's
+      atom read refuses what the recording typed atom read refuses (a warp no
+      permitted portal reaches, a node, portal or atom type the footprint law
+      does not grant, a node outside the aperture or a schema violation) and
+      stops there.
+      A read that fails inside a branch or loop also charges the loop's
+      remaining rounds, the enclosing blocks' independent rest and the result.
+      The walk's reads are the recording reads, performed on a copy of the
+      read session, so they count toward the footprint law's `max_reads` and
+      the session's read budget as the run's own reads do.
+      After a failed read, a `match` whose scrutinee depends on it selects
+      nothing (0), and one whose taken arm depends on it charges only its
+      selection. A guard that is false, or depends on the failure, blocks the
+      rest of its block and the block's result, as the oracle gates a
+      region's steps on its guards.
+    - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
+      charges it. The terminal reason a failed `require` or `attempt` ends
+      with is not an event, and its payload is not charged.
+    - A call costs its 5 when it starts, so it keeps it when its helper body
+      fails.
+    - An absent `checked*` result has size 0, so its event costs `5 +` its two
+      operands, as the oracle charges arithmetic that delivers nothing.
+    - The charge-only walk runs under the frame's step and allocation
+      ceilings, from zero usage, and shares the evaluation's one scan
+      allowance. A walk that crosses a ceiling refuses the frame as over
+      budget.
+    - The shared-read schedule meters tariff/3 with the same events and gives
+      the copying schedule's charge.
+    - An effect receipt's `{tariff, units}` is final: `units` is the frame's
+      tariff/3 charge, `tariff` the admitted `ambyte-tariff/3`. A charge that
+      overflows `u64` refuses the effect as over budget with units `u64::MAX`.
+      Receipts and golden digests that include `units` change.
 
 - An effect Action whose claimed basis is not the frozen parent is refused
   `RefusedStale` before selection; a refused effect's reservation is a valid

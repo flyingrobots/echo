@@ -545,6 +545,10 @@ pub use tick_patch::{
 #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
 pub use trusted_runtime_host::EchoOperationParentStateWorkForTest;
 
+#[cfg(feature = "host_test")]
+pub use echo_operation::reader_predicate::{
+    disable_reader_predicate_for_test, ReaderPredicateDisabledForTest, ReaderPredicateV1,
+};
 #[cfg(feature = "trusted_runtime")]
 pub use effect_package_host::{EffectPackageHost, EffectPackageHostError};
 #[cfg(all(feature = "trusted_runtime", feature = "host_test"))]

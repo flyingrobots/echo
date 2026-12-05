@@ -25,7 +25,7 @@ use echo_edict_canonical::{
 use support::{
     boundary_guide, canonical, closure_build, closure_request, edge_build, edge_request, edge_row,
     graph_reads, guide, id, kind, limits, link, node, node_row, obstruction, occurrence, package,
-    put, record, run, text, tree, Build, NODE, NODE_FOOTPRINT, SINGLE,
+    put, record, run, run_with_failures, text, tree, Build, NODE, NODE_FOOTPRINT, SINGLE,
 };
 use warp_core::edict_pure::EvaluationError;
 use warp_core::edict_read::{
@@ -921,4 +921,31 @@ fn a_full_edge_list_is_the_work_bound_even_before_a_dangling_target() {
         )),
         Obstruction::ClosureWorkBoundExceeded
     );
+}
+
+/// The `obstructionFailures` rule (flyingrobots/echo#1129) for edge and
+/// closure reads: the unchanged control evaluates, and a reversed list is
+/// refused as an unsupported program.
+#[test]
+fn graph_read_obstruction_failures_must_be_the_sorted_failure_set() {
+    let (frontier, root) = tree(|_| {});
+    let cases = [
+        (edge_build(2), edge_request(root, "left"), 3),
+        (
+            closure_build(7, 6, 5),
+            closure_request(root, boundary_guide(), 7, 2),
+            14,
+        ),
+    ];
+    for (build, read, scans) in cases {
+        run(&frontier, root, &build, read.clone(), scans, limits()).unwrap();
+        assert_eq!(
+            run_with_failures(&frontier, root, &build, read, scans, limits(), |failures| {
+                failures.reverse();
+            }),
+            Err(ReadError::Evaluation(EvaluationError::UnsupportedProgram)),
+            "{} reversed list",
+            build.intrinsic
+        );
+    }
 }

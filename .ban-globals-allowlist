@@ -29,3 +29,5 @@ static-non-reference crates/warp-core/src/echo_operation/effect_tick_faults.rs t
 once-lock crates/warp-core/src/edict_effects/package.rs per-package field, not a global: PreparedProgram holds the program prepared once at admission (C020 T6) inside each admitted package value.
 thread-local crates/echo-edict-pure/src/syntax.rs test-only parser-entry probe proving evaluation never reaches the parser (#1241); compiled only under cfg(test) or the parse_probe feature.
 static-non-reference crates/echo-edict-pure/src/syntax.rs the parser-entry counter declared inside that test-only thread_local block.
+thread-local crates/warp-core/src/echo_operation/reader_predicate_switch.rs test-only reader-predicate mutation switch (#1372); compiled only under cfg(any(test, feature = "host_test")); outside that cfg, enforced() is a const fn that returns true.
+static-non-reference crates/warp-core/src/echo_operation/reader_predicate_switch.rs the disabled-predicate cell declared inside that test-only thread_local block.

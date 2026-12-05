@@ -30,6 +30,8 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 pub(crate) mod action_record;
+#[cfg(all(test, feature = "trusted_runtime"))]
+mod admission_refusal_recovery_tests;
 mod admitted_evaluator;
 #[cfg(test)]
 mod authority_scan_tests;
@@ -74,6 +76,7 @@ mod effect_settlement_tests;
 #[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
+pub(crate) mod reader_predicate;
 pub(crate) mod settlement;
 pub(crate) mod violation_record;
 #[cfg(test)]
@@ -4622,6 +4625,9 @@ pub(crate) enum ExecutionCause {
     KindNotImplemented = 1,
     /// An Action without a node anchor has no execution path.
     NoAnchor = 2,
+    /// A profiled effect's installed admission policy has no effect host
+    /// policy (C023 rule 3).
+    NoEffectHostPolicy = 3,
 }
 
 /// The delegated-budget check of admission (C016 Table 72, code 9): the
@@ -4783,6 +4789,39 @@ enum StaticAdmissionV1<'a> {
         bounded_read_grant: Option<EchoBoundedReadGrantV1>,
     },
     AwaitingGrant,
+    /// Recovery reached the attested check it stops at: every check before
+    /// it passed (C016 N10, "Checks before the recorded one").
+    ReachedAttested,
+}
+
+/// A check the log attests in a tag 10 record (C016 Table 71): recovery
+/// does not re-evaluate it, but every reconstructable check before it must
+/// pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttestedCheckV1 {
+    /// Codes 7 and 8: the authority profile and grant of the admission
+    /// policy, held in memory.
+    Policy,
+    /// Code 9 cause 2: the host policy's maximum delegated budget.
+    PolicyMaximum,
+    /// Code 15: the read aperture against the grant.
+    Aperture,
+}
+
+/// How the admission checks run: live, under the host's policy and grant,
+/// or in recovery, where the policy, the grant lookup and the aperture are
+/// attested by the log and taken as passed, stopping at the attested check
+/// a record names, if any.
+#[derive(Clone, Copy, Debug)]
+enum AdmissionModeV1<'g> {
+    Live(Option<BoundedReadAdmissionAuthorityV1<'g>>),
+    Recovery(Option<AttestedCheckV1>),
+}
+
+impl AdmissionModeV1<'_> {
+    fn stops_at(self, check: AttestedCheckV1) -> bool {
+        matches!(self, Self::Recovery(Some(stop)) if stop == check)
+    }
 }
 
 pub(crate) fn admit_invocation_v1(
@@ -4870,11 +4909,29 @@ pub(crate) fn admit_action_invocation_v1(
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
     bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
 ) -> Result<EchoOperationActionAdmissionV1, EchoOperationInvocationAdmissionError> {
+    admit_action_invocation_mode_v1(
+        installed,
+        policy,
+        canonical_invocation_bytes,
+        evaluation_authority,
+        AdmissionModeV1::Live(bounded_read),
+    )
+}
+
+/// The checks of [`admit_action_invocation_v1`] in `mode`. In recovery,
+/// `AwaitingGrant` means the attested check was reached.
+fn admit_action_invocation_mode_v1(
+    installed: Option<&InstalledEchoOperation>,
+    policy: EchoOperationInvocationAdmissionPolicy,
+    canonical_invocation_bytes: &[u8],
+    evaluation_authority: EchoOperationEvaluationAuthorityV1,
+    mode: AdmissionModeV1<'_>,
+) -> Result<EchoOperationActionAdmissionV1, EchoOperationInvocationAdmissionError> {
     let StaticAdmissionV1::Ready {
         invocation,
         installed,
         bounded_read_grant,
-    } = admit_invocation_static_v1(installed, policy, canonical_invocation_bytes, bounded_read)?
+    } = admit_invocation_static_mode_v1(installed, policy, canonical_invocation_bytes, mode)?
     else {
         return Ok(EchoOperationActionAdmissionV1::AwaitingGrant);
     };
@@ -4935,6 +4992,93 @@ pub(crate) fn admit_action_invocation_v1(
             bounded_read_grant,
         ),
     )))
+}
+
+/// Recovery of one tag 10 record (C016 N10, Table 71 and Table 72):
+/// re-evaluates the record's code through the writer's own admission
+/// functions on the retained invocation bytes and `installed`, the
+/// installation the invocation names at the record's log position (`None`
+/// when none was installed before it). A reconstructable code must be the
+/// one the writer would emit; an attested code (7, 8, 9 cause 2 and 15)
+/// requires every reconstructable check before it to pass. The admission
+/// policy, the grant lookup and the aperture are attested by the log and
+/// taken as passed.
+///
+/// # Errors
+///
+/// The reason the writer would not have emitted the record.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn admission_refusal_recovers_v1(
+    record: &AdmissionRefusalRecordV1,
+    installed: Option<&InstalledEchoOperation>,
+    invocation_bytes: &[u8],
+) -> Result<(), &'static str> {
+    let decodes = decode_invocation_route_v1(invocation_bytes).is_ok();
+    // Code 1 has one cause: the inner invocation bytes do not decode.
+    if record.code == 1 {
+        return if decodes {
+            Err("a MalformedInvocation record names an invocation that decodes")
+        } else {
+            Ok(())
+        };
+    }
+    if !decodes {
+        return Err("an invocation that does not decode is refused as code 1");
+    }
+    let stop = match (record.code, record.cause) {
+        (7 | 8, _) => Some(AttestedCheckV1::Policy),
+        (9, Some(2)) => Some(AttestedCheckV1::PolicyMaximum),
+        (15, _) => Some(AttestedCheckV1::Aperture),
+        _ => None,
+    };
+    // The policy is attested: recovery uses one that passes its checks.
+    // Its maximum is unbounded; every code after the policy maximum check
+    // attests that the delegation fits it, so the delegation-capped
+    // allowances (`effective_allowances_v1`) are the writer's.
+    let unbounded = EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX);
+    let policy = match (
+        installed,
+        EchoOperationInvocation::from_canonical_bytes(invocation_bytes),
+    ) {
+        (Some(installed), Ok(invocation)) => EchoOperationInvocationAdmissionPolicy::new(
+            installed.authority_profile_identity,
+            invocation.authority_grant_identity,
+            unbounded,
+        ),
+        // Static admission refuses before the policy is read.
+        _ => EchoOperationInvocationAdmissionPolicy::new([0; 32], [0; 32], unbounded),
+    };
+    let verdict = admit_action_invocation_mode_v1(
+        installed,
+        policy,
+        invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+        AdmissionModeV1::Recovery(stop),
+    );
+    match (stop, verdict) {
+        (Some(_), Ok(EchoOperationActionAdmissionV1::AwaitingGrant)) => Ok(()),
+        (Some(_), _) => Err("a reconstructable check before the attested code fails"),
+        (None, Ok(_)) => Err("the recorded check passes on recovery"),
+        (None, Err(error)) if error.is_void() => {
+            Err("the recorded check is interrupted on recovery, which records nothing")
+        }
+        (None, Err(error)) => {
+            let derived = admission_refusal_record_v1(
+                record.submission_id,
+                record.ingress_id,
+                &error,
+                record.admission_policy_id,
+                invocation_bytes,
+                &[],
+            )
+            .ok_or("the writer records no tag 10 form for the refusal recovery derives")?;
+            if (derived.code, derived.cause) == (record.code, record.cause) {
+                Ok(())
+            } else {
+                Err("the recorded code or cause differs from the one recovery derives")
+            }
+        }
+    }
 }
 
 impl EchoOperationInvocationKind {
@@ -5133,7 +5277,7 @@ fn effect_tick_execution_v1(
         EchoOperationInvocationKind::BoundedRead => Ok(()),
         #[cfg(feature = "trusted_runtime")]
         EchoOperationInvocationKind::EdictEffect if profiled && !has_effect_host_policy => {
-            Err("the installed effect's admission policy has no effect host policy (C023 rule 3)")
+            Err(NO_EFFECT_HOST_POLICY_DETAIL)
         }
         #[cfg(feature = "trusted_runtime")]
         EchoOperationInvocationKind::EdictEffect if profiled => Ok(()),
@@ -5146,11 +5290,20 @@ fn effect_tick_execution_v1(
 /// cause: an Action with no anchor and no other execution path.
 const NO_ANCHOR_EXECUTION_DETAIL: &str = "authored-effect Action execution is not implemented";
 
-/// The typed cause of an `effect_tick_execution_v1` refusal: an Action with
-/// no anchor and no other execution path is cause 2. The C023 effect host
-/// policy refusal has no Table 72 cause and carries none.
+/// The detail of the C023 rule 3 refusal: a profiled effect whose installed
+/// admission policy has no effect host policy (Table 72, code 3 cause 3).
+const NO_EFFECT_HOST_POLICY_DETAIL: &str =
+    "the installed effect's admission policy has no effect host policy (C023 rule 3)";
+
+/// The typed cause of an `effect_tick_execution_v1` refusal (Table 72,
+/// code 3): an Action with no anchor and no other execution path is cause
+/// 2, and a profiled effect with no effect host policy is cause 3.
 fn execution_cause_v1(detail: &str) -> Option<ExecutionCause> {
-    (detail == NO_ANCHOR_EXECUTION_DETAIL).then_some(ExecutionCause::NoAnchor)
+    match detail {
+        NO_ANCHOR_EXECUTION_DETAIL => Some(ExecutionCause::NoAnchor),
+        NO_EFFECT_HOST_POLICY_DETAIL => Some(ExecutionCause::NoEffectHostPolicy),
+        _ => None,
+    }
 }
 
 /// Step A, then for a bounded read the grant skip, the C005 checks and the
@@ -5161,6 +5314,21 @@ fn admit_invocation_static_v1<'a>(
     policy: EchoOperationInvocationAdmissionPolicy,
     canonical_invocation_bytes: &[u8],
     bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
+) -> Result<StaticAdmissionV1<'a>, EchoOperationInvocationAdmissionError> {
+    admit_invocation_static_mode_v1(
+        installed,
+        policy,
+        canonical_invocation_bytes,
+        AdmissionModeV1::Live(bounded_read),
+    )
+}
+
+/// The static checks of [`admit_invocation_static_v1`] in `mode`.
+fn admit_invocation_static_mode_v1<'a>(
+    installed: Option<&'a InstalledEchoOperation>,
+    policy: EchoOperationInvocationAdmissionPolicy,
+    canonical_invocation_bytes: &[u8],
+    mode: AdmissionModeV1<'_>,
 ) -> Result<StaticAdmissionV1<'a>, EchoOperationInvocationAdmissionError> {
     let invocation = EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes)
         .map_err(|error| {
@@ -5199,6 +5367,9 @@ fn admit_invocation_static_v1<'a>(
             )
             .with_cause(1)
         })?;
+    if mode.stops_at(AttestedCheckV1::Policy) {
+        return Ok(StaticAdmissionV1::ReachedAttested);
+    }
     if policy.authority_profile_identity != installed.authority_profile_identity {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::AuthorityProfileMismatch,
@@ -5211,7 +5382,13 @@ fn admit_invocation_static_v1<'a>(
             "invocation authority grant was not admitted by runtime policy",
         ));
     }
-    budget_admission_v1(installed, policy, invocation.delegated_budget).map_err(|cause| {
+    let budget = budget_admission_v1(installed, policy, invocation.delegated_budget);
+    // A recorded policy-maximum refusal attests the policy comparison only:
+    // the package ceiling before it is re-evaluated (C016 Table 72).
+    if mode.stops_at(AttestedCheckV1::PolicyMaximum) && budget != Err(BudgetCause::PackageCeiling) {
+        return Ok(StaticAdmissionV1::ReachedAttested);
+    }
+    budget.map_err(|cause| {
         invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BudgetExceeded,
             "delegated budget is below the program minimum or exceeds an admitted ceiling",
@@ -5220,10 +5397,18 @@ fn admit_invocation_static_v1<'a>(
     })?;
     let bounded_read_grant = if let EchoOperationProgram::BoundedRead(program) = &installed.program
     {
-        let Some((grant, worldline)) = bounded_read
-            .and_then(|authority| authority.grant.map(|grant| (grant, authority.worldline)))
-        else {
-            return Ok(StaticAdmissionV1::AwaitingGrant);
+        let grant = match mode {
+            AdmissionModeV1::Live(bounded_read) => {
+                let Some((grant, worldline)) = bounded_read.and_then(|authority| {
+                    authority.grant.map(|grant| (grant, authority.worldline))
+                }) else {
+                    return Ok(StaticAdmissionV1::AwaitingGrant);
+                };
+                Some((grant, worldline))
+            }
+            // A tag 10 record attests that a matching grant was present
+            // (C016 N10, "Checks before the recorded one").
+            AdmissionModeV1::Recovery(_) => None,
         };
         admit_bounded_read_v1(&invocation, program, policy)?;
         let aperture = invocation.read_aperture().ok_or_else(|| {
@@ -5232,9 +5417,19 @@ fn admit_invocation_static_v1<'a>(
                 "bounded-read invocation has no read aperture",
             )
         })?;
-        authorize_read_aperture_v1(grant, &worldline, aperture)
-            .map_err(|kind| invocation_admission_error(kind, "read aperture refused"))?;
-        Some(grant.clone())
+        if mode.stops_at(AttestedCheckV1::Aperture) {
+            return Ok(StaticAdmissionV1::ReachedAttested);
+        }
+        // In recovery the aperture check is attested: the grant is not
+        // retained in a refusal record (C016 Table 71, code 15).
+        match grant {
+            Some((grant, worldline)) => {
+                authorize_read_aperture_v1(grant, &worldline, aperture)
+                    .map_err(|kind| invocation_admission_error(kind, "read aperture refused"))?;
+                Some(grant.clone())
+            }
+            None => None,
+        }
     } else {
         None
     };
@@ -6717,6 +6912,20 @@ pub struct EchoOperationObstructionV1 {
 }
 
 impl EchoOperationObstructionV1 {
+    /// Flips one byte of one fixed-evidence identity: the installed
+    /// operation id, or else the invocation id (C016 Required outcomes, a
+    /// recovery vector that changes only one FE identity).
+    #[cfg(any(test, feature = "host_test"))]
+    pub(crate) fn change_evidence_identity_for_test(&mut self, installed_operation: bool) {
+        if installed_operation {
+            self.installed_operation_id.0[0] ^= 1;
+        } else {
+            self.invocation_id.0[0] ^= 1;
+        }
+    }
+}
+
+impl EchoOperationObstructionV1 {
     /// Returns the stable obstruction category.
     #[must_use]
     pub const fn kind(&self) -> EchoOperationObstructionKindV1 {
@@ -6975,6 +7184,13 @@ impl EchoOperationActionOutcomeV1 {
     }
 
     #[cfg(any(test, feature = "host_test"))]
+    pub(crate) fn replace_conflict_invocation_id_for_test(&mut self, digest: Hash) {
+        if let Self::RejectedFootprintConflict(conflict) = self {
+            conflict.invocation_id = EchoOperationInvocationIdV1(digest);
+        }
+    }
+
+    #[cfg(any(test, feature = "host_test"))]
     pub(crate) fn replace_conflict_blockers_for_test(&mut self, replacement: Vec<u32>) {
         if let Self::RejectedFootprintConflict(conflict) = self {
             conflict.blocked_by = replacement;
@@ -6984,7 +7200,12 @@ impl EchoOperationActionOutcomeV1 {
     #[cfg(any(test, feature = "host_test"))]
     pub(crate) fn replace_decision_member_index_for_test(&mut self, replacement: u32) {
         match self {
-            Self::Committed(_) | Self::BoundedRead(_) | Self::Violated(_) => {}
+            Self::BoundedRead(_) | Self::Violated(_) => {}
+            Self::Committed(receipt) => {
+                if let Some(coordinate) = receipt.decision_coordinate.as_mut() {
+                    coordinate.member_index = replacement;
+                }
+            }
             Self::Effect(result) => {
                 if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
                     result.coordinate.as_mut()
@@ -7371,86 +7592,171 @@ pub(crate) fn prepare_operation_through_v1(
     origin_corroborated: bool,
     call: &mut impl admitted_evaluator::EvaluationCall,
 ) -> EchoOperationPreparationV1 {
-    let package_id = admitted.invocation.package_id;
-    let invocation_id = admitted.invocation_id;
-    let refusal = |kind, cause| EchoOperationObstructionV1 {
-        kind,
-        cause,
-        package_id,
-        installed_operation_id: admitted.installed_operation_id,
-        invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
-            policy_id: admitted.admission_policy_id,
-            maximum_budget: admitted.admission_policy.maximum_delegated_budget,
-            admission_id: admitted.admission_id,
-        }),
-        invocation_id,
-        evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
-        decision_coordinate: None,
-    };
-    // A fixed invariant cause: tag 9 class 4 with its fixed evidence, which
-    // aborts a unit with a bounded read (O10; C016 N2 rules 5a and 6).
-    let fixed_violator = |refused: EchoOperationObstructionV1| {
-        EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
-            violation: EchoOperationViolationV1::FixedInvariant(Box::new(refused.clone())),
-            obstruction: refused,
-        }))
-    };
-    // A refusal with no evaluator cause: rule 5a's cause 0 for code 1. Code
-    // 12 (`EvaluationAuthorityMismatch`) is an invariant cause.
-    let obstruction = |kind| {
-        let refused = refusal(kind, action_record::ObstructionCauseV1::NONE);
-        if kind == EchoOperationObstructionKindV1::EvaluationAuthorityMismatch {
-            return fixed_violator(refused);
+    let typed = prepare_action_typed_v1(
+        installed,
+        &admitted,
+        current_basis,
+        state,
+        policy_id,
+        evaluation_authority,
+        origin_corroborated,
+        call,
+    );
+    project_typed_preparation_v1(installed, admitted, typed)
+}
+
+/// The typed result of preparing one Action (ruling C016 Table 69, "What
+/// #1065 changes in preparation"; flyingrobots/echo#1372). Each outcome has
+/// one representation: a refusal before evaluation, a failed basis, a fixed
+/// operation's prepared consequence or typed cause, or a bounded read's
+/// disposition with its observation and uncovered reads. The writer's
+/// public result is a projection of it (`project_typed_preparation_v1`),
+/// and recovery re-derives the same value.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "moved once from preparation into its projection, as the disposition it holds"
+)]
+pub(crate) enum TypedPreparationV1 {
+    /// Refused before evaluation with no evaluator cause (rule 5a's cause
+    /// 0): the installation is missing or differs, the evaluation authority
+    /// differs, the kind has no evaluator, or a fixed evaluator stopped
+    /// without a cause.
+    Refused(EchoOperationObstructionKindV1),
+    /// The basis-validity decision failed: `BasisChanged` for a fixed
+    /// operation, a stale refusal (tag 5) for a bounded read.
+    BasisInvalid,
+    /// A fixed operation's prepared consequence.
+    FixedPrepared(Box<admitted_evaluator::FixedPreparation>),
+    /// A fixed operation's typed cause (C007 Tables 38 and 39).
+    FixedCause(admitted_evaluator::FixedOperationCause),
+    /// A bounded read's disposition (C014 K3).
+    BoundedRead(bounded_read_commit::BoundedReadDisposition),
+}
+
+/// The comparable part of a [`TypedPreparationV1`]: the typed cause, and for
+/// a bounded read its observation and uncovered reads. Test support: the
+/// witness that the writer and recovery get the same typed result.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TypedCauseV1 {
+    /// As [`TypedPreparationV1::Refused`].
+    Refused(EchoOperationObstructionKindV1),
+    /// As [`TypedPreparationV1::BasisInvalid`].
+    BasisInvalid,
+    /// A fixed operation prepared, by its preparation identity.
+    FixedPrepared(PreparedEchoOperationIdV1),
+    /// As [`TypedPreparationV1::FixedCause`].
+    FixedCause(admitted_evaluator::FixedOperationCause),
+    /// A bounded read committed, with its evaluation.
+    ReadCommit(
+        PreparedEchoOperationIdV1,
+        Box<bounded_read_evaluator::BoundedReadEvaluation>,
+    ),
+    /// A bounded read failed, with its evaluation and uncovered reads.
+    ReadFailed(
+        Box<bounded_read_evaluator::BoundedReadEvaluation>,
+        Vec<bounded_read_evaluator::RecordedRead>,
+    ),
+    /// A bounded read succeeded outside its keys.
+    ReadOutsideKeys(
+        Box<bounded_read_evaluator::BoundedReadEvaluation>,
+        Vec<bounded_read_evaluator::RecordedRead>,
+    ),
+    /// A bounded read's host stop.
+    ReadObstructed(bounded_read_evaluator::BoundedReadObstruction),
+    /// A bounded read's violation.
+    ReadViolated(bounded_read_evaluator::BoundedReadViolation),
+    /// A bounded read's void attempt.
+    ReadVoid(bounded_read_evaluator::OperationalLimit),
+}
+
+#[cfg(test)]
+impl TypedPreparationV1 {
+    /// The typed cause this preparation decided.
+    pub(crate) fn cause(&self) -> TypedCauseV1 {
+        use bounded_read_commit::BoundedReadDisposition as D;
+        match self {
+            Self::Refused(kind) => TypedCauseV1::Refused(*kind),
+            Self::BasisInvalid => TypedCauseV1::BasisInvalid,
+            Self::FixedPrepared(prepared) => TypedCauseV1::FixedPrepared(prepared.preparation_id),
+            Self::FixedCause(cause) => TypedCauseV1::FixedCause(*cause),
+            Self::BoundedRead(disposition) => match disposition {
+                D::Commit {
+                    preparation,
+                    evaluation,
+                } => TypedCauseV1::ReadCommit(
+                    preparation.preparation_id,
+                    Box::new(evaluation.clone()),
+                ),
+                D::Failed {
+                    evaluation,
+                    uncovered,
+                } => TypedCauseV1::ReadFailed(Box::new(evaluation.clone()), uncovered.clone()),
+                D::RefusedOutsideKeys {
+                    evaluation,
+                    uncovered,
+                } => TypedCauseV1::ReadOutsideKeys(Box::new(evaluation.clone()), uncovered.clone()),
+                D::Obstructed(obstruction) => TypedCauseV1::ReadObstructed(obstruction.clone()),
+                D::Violated(violation) => TypedCauseV1::ReadViolated(violation.clone()),
+                D::Void(limit) => TypedCauseV1::ReadVoid(*limit),
+            },
         }
-        EchoOperationPreparationV1::Obstructed(refused)
-    };
+    }
+}
+
+/// Prepares one admitted Action at its deciding parent and keeps the typed
+/// result (ruling C016 Table 69; flyingrobots/echo#1065 and #1372): the
+/// installation, authority and basis checks, then the evaluation step on
+/// the program kind's evaluator. The writer and recovery both call it,
+/// through [`prepare_operation_through_v1`], so a recorded cause is
+/// compared against the cause the writer's own function gives.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preparation inputs plus the evaluator call"
+)]
+pub(crate) fn prepare_action_typed_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: &AdmittedEchoOperationInvocation,
+    deciding_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    authority: &EchoOperationEvaluationAuthorityV1,
+    origin_corroborated: bool,
+    call: &mut dyn admitted_evaluator::EvaluationCall,
+) -> TypedPreparationV1 {
+    use EchoOperationObstructionKindV1 as Kind;
     // The fault witness's fixed violator (test builds only; #1279 review).
-    if effect_tick::injected_fixed_invariant(invocation_id.as_hash()) {
-        return obstruction(EchoOperationObstructionKindV1::EvaluationAuthorityMismatch);
+    if effect_tick::injected_fixed_invariant(admitted.invocation_id.as_hash()) {
+        return TypedPreparationV1::Refused(Kind::EvaluationAuthorityMismatch);
     }
     let Some(installed) = installed else {
-        return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
+        return TypedPreparationV1::Refused(Kind::OperationUnavailable);
     };
-    if installed.package_id != package_id
+    if installed.package_id != admitted.invocation.package_id
         || *installed.operation_coordinate != *admitted.invocation.operation_coordinate
         || installed.installed_operation_id != admitted.installed_operation_id
     {
-        return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
+        return TypedPreparationV1::Refused(Kind::OperationUnavailable);
     }
-    if !admitted
-        .evaluation_authority
-        .same_owner(evaluation_authority)
-    {
-        return obstruction(EchoOperationObstructionKindV1::EvaluationAuthorityMismatch);
+    if !admitted.evaluation_authority.same_owner(authority) {
+        return TypedPreparationV1::Refused(Kind::EvaluationAuthorityMismatch);
     }
     if action_record::action_basis_validity_v1(
         installed,
         &admitted.invocation,
-        current_basis,
+        deciding_basis,
         state,
         origin_corroborated,
     )
     .is_err()
     {
-        // A bounded read never takes the dependency-scoped path: its stale
-        // refusal is tag 5 of ruling C016 (C014 K3 step 2).
-        if let EchoOperationProgram::BoundedRead(_) = &installed.program {
-            return EchoOperationPreparationV1::BoundedRead(Box::new(
-                EchoOperationBoundedReadPreparationV1 {
-                    arm: EchoOperationBoundedReadArmV1::RefusedStale {
-                        invocation_id,
-                        evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
-                    },
-                    observation: None,
-                },
-            ));
-        }
-        return obstruction(EchoOperationObstructionKindV1::BasisChanged);
+        return TypedPreparationV1::BasisInvalid;
     }
 
     let parent = admitted_evaluator::FrozenParent {
         state,
-        basis: current_basis,
+        basis: deciding_basis,
         policy_id,
     };
     let compare_and_set;
@@ -7488,7 +7794,7 @@ pub(crate) fn prepare_operation_through_v1(
         EchoOperationProgram::BoundedRead(program) => {
             bounded_read = bounded_read_evaluator::BoundedReadEvaluator::new(
                 program,
-                bounded_read_commit::effective_ceilings(program, &admitted),
+                bounded_read_commit::effective_ceilings(program, admitted),
             );
             &bounded_read
         }
@@ -7496,13 +7802,105 @@ pub(crate) fn prepare_operation_through_v1(
         // A program and invocation disagreement (O2) is the fixed
         // evaluators' own `ProgramInvocationKindMismatch`.
         EchoOperationProgram::EdictEffect(_) => {
-            return obstruction(EchoOperationObstructionKindV1::OperationUnavailable);
+            return TypedPreparationV1::Refused(Kind::OperationUnavailable);
         }
     };
-    let verdict = call.call(evaluator, &admitted, &parent);
-    let (prepared, bounded_read) =
-        if let EchoOperationProgram::BoundedRead(_) = &installed.program {
-            match bounded_read_commit::dispose(installed, &admitted, &parent, verdict) {
+    let verdict = call.call(evaluator, admitted, &parent);
+    if let EchoOperationProgram::BoundedRead(_) = &installed.program {
+        return TypedPreparationV1::BoundedRead(bounded_read_commit::dispose(
+            installed, admitted, &parent, verdict,
+        ));
+    }
+    match verdict {
+        Ok(verdict) => match verdict.into_fixed_preparation() {
+            Ok(prepared) => TypedPreparationV1::FixedPrepared(Box::new(prepared)),
+            Err(Some(cause)) => TypedPreparationV1::FixedCause(cause),
+            Err(None) => TypedPreparationV1::Refused(Kind::OperationUnavailable),
+        },
+        // No fixed evaluator reports an infrastructure fault (C007, Tables
+        // 38 and 39).
+        Err(admitted_evaluator::InfrastructureFault::OperationalLimit(_)) => {
+            TypedPreparationV1::Refused(Kind::OperationUnavailable)
+        }
+    }
+}
+
+/// The public preparation result a typed preparation projects to. Today's
+/// results are unchanged: `EchoOperationPreparationV1` and the fixed
+/// obstruction kinds are derived from the typed result (ruling C016, "What
+/// #1065 changes in preparation").
+pub(crate) fn project_typed_preparation_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: AdmittedEchoOperationInvocation,
+    typed: TypedPreparationV1,
+) -> EchoOperationPreparationV1 {
+    let package_id = admitted.invocation.package_id;
+    let invocation_id = admitted.invocation_id;
+    let refusal = |kind, cause| EchoOperationObstructionV1 {
+        kind,
+        cause,
+        package_id,
+        installed_operation_id: admitted.installed_operation_id,
+        invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
+            policy_id: admitted.admission_policy_id,
+            maximum_budget: admitted.admission_policy.maximum_delegated_budget,
+            admission_id: admitted.admission_id,
+        }),
+        invocation_id,
+        evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
+        decision_coordinate: None,
+    };
+    // A fixed invariant cause: tag 9 class 4 with its fixed evidence, which
+    // aborts a unit with a bounded read (O10; C016 N2 rules 5a and 6).
+    let fixed_violator = |refused: EchoOperationObstructionV1| {
+        EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+            violation: EchoOperationViolationV1::FixedInvariant(Box::new(refused.clone())),
+            obstruction: refused,
+        }))
+    };
+    // A refusal with no evaluator cause: rule 5a's cause 0 for code 1. Code
+    // 12 (`EvaluationAuthorityMismatch`) is an invariant cause.
+    let obstruction = |kind| {
+        let refused = refusal(kind, action_record::ObstructionCauseV1::NONE);
+        if kind == EchoOperationObstructionKindV1::EvaluationAuthorityMismatch {
+            return fixed_violator(refused);
+        }
+        EchoOperationPreparationV1::Obstructed(refused)
+    };
+    let is_bounded_read = matches!(
+        installed.map(|installed| &installed.program),
+        Some(EchoOperationProgram::BoundedRead(_))
+    );
+    let (prepared, bounded_read) = match typed {
+        TypedPreparationV1::Refused(kind) => return obstruction(kind),
+        // A bounded read never takes the dependency-scoped path: its stale
+        // refusal is tag 5 of ruling C016 (C014 K3 step 2).
+        TypedPreparationV1::BasisInvalid if is_bounded_read => {
+            return EchoOperationPreparationV1::BoundedRead(Box::new(
+                EchoOperationBoundedReadPreparationV1 {
+                    arm: EchoOperationBoundedReadArmV1::RefusedStale {
+                        invocation_id,
+                        evaluation_basis_id: admitted.invocation.evaluation_basis.identity(),
+                    },
+                    observation: None,
+                },
+            ));
+        }
+        TypedPreparationV1::BasisInvalid => {
+            return obstruction(EchoOperationObstructionKindV1::BasisChanged)
+        }
+        TypedPreparationV1::FixedPrepared(prepared) => (*prepared, None),
+        // C016 N2 rule 5a keeps the cause; an invariant cause is a
+        // violator, which aborts a unit with a bounded read (O10).
+        TypedPreparationV1::FixedCause(cause) => {
+            let refused = refusal(cause.kind(), action_record::ObstructionCauseV1::of(cause));
+            return if cause.class() == admitted_evaluator::OutcomeClass::Invariant {
+                fixed_violator(refused)
+            } else {
+                EchoOperationPreparationV1::Obstructed(refused)
+            };
+        }
+        TypedPreparationV1::BoundedRead(disposition) => match disposition {
             bounded_read_commit::BoundedReadDisposition::Commit {
                 preparation,
                 evaluation,
@@ -7528,51 +7926,33 @@ pub(crate) fn prepare_operation_through_v1(
             // uncovered success (tag 7), each with its observation and
             // coverage evidence, and the aperture stop (tag 8).
             disposition @ (bounded_read_commit::BoundedReadDisposition::Failed { .. }
-            | bounded_read_commit::BoundedReadDisposition::RefusedOutsideKeys { .. }
+            | bounded_read_commit::BoundedReadDisposition::RefusedOutsideKeys {
+                ..
+            }
             | bounded_read_commit::BoundedReadDisposition::Obstructed(_)) => {
                 return match bounded_read_commit::terminal_arm(&admitted, disposition) {
                     Some(prepared) => EchoOperationPreparationV1::BoundedRead(Box::new(prepared)),
                     // `dispose` decides an unobservable run as a violation,
                     // so every evaluated arm has its observation.
-                    None => EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
-                        obstruction: refusal(
-                            EchoOperationObstructionKindV1::OperationUnavailable,
-                            action_record::ObstructionCauseV1::NONE,
-                        ),
-                        violation: EchoOperationViolationV1::Program {
-                            error: 5,
-                            detail: None,
-                        },
-                    })),
+                    None => {
+                        EchoOperationPreparationV1::Violated(Box::new(EchoOperationViolatorV1 {
+                            obstruction: refusal(
+                                EchoOperationObstructionKindV1::OperationUnavailable,
+                                action_record::ObstructionCauseV1::NONE,
+                            ),
+                            violation: EchoOperationViolationV1::Program {
+                                error: 5,
+                                detail: None,
+                            },
+                        }))
+                    }
                 };
             }
-        }
-        } else {
-            match verdict {
-                Ok(verdict) => match verdict.into_fixed_preparation() {
-                    Ok(prepared) => (prepared, None),
-                    // C016 N2 rule 5a keeps the cause; an invariant cause is a
-                    // violator, which aborts a unit with a bounded read (O10).
-                    Err(Some(cause)) => {
-                        let refused =
-                            refusal(cause.kind(), action_record::ObstructionCauseV1::of(cause));
-                        return if cause.class() == admitted_evaluator::OutcomeClass::Invariant {
-                            fixed_violator(refused)
-                        } else {
-                            EchoOperationPreparationV1::Obstructed(refused)
-                        };
-                    }
-                    Err(None) => {
-                        return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
-                    }
-                },
-                // No fixed evaluator reports an infrastructure fault (C007,
-                // Tables 38 and 39).
-                Err(admitted_evaluator::InfrastructureFault::OperationalLimit(_)) => {
-                    return obstruction(EchoOperationObstructionKindV1::OperationUnavailable)
-                }
-            }
-        };
+        },
+    };
+    let Some(installed) = installed else {
+        unreachable!("a prepared consequence has an installation");
+    };
     let admitted_evaluator::FixedPreparation {
         scope,
         declared_footprint,
@@ -7673,9 +8053,21 @@ pub struct EchoOperationReceiptV1 {
     terminal_posture: EchoOperationTerminalPostureV1,
     terminal_outcome_digest: Hash,
     receipt_digest: Hash,
+    /// The scheduler Tick coordinate which committed this receipt's Action
+    /// (C003 I3). Held beside the receipt, outside its canonical bytes and
+    /// digests; `None` outside the scheduler's Action batch.
+    decision_coordinate: Option<EchoOperationActionDecisionCoordinateV1>,
 }
 
 impl EchoOperationReceiptV1 {
+    /// Returns the scheduler Tick coordinate which committed this Action,
+    /// with its member index in that Tick. `None` for a receipt that no
+    /// scheduler Action batch decided.
+    #[must_use]
+    pub const fn decision_coordinate(&self) -> Option<EchoOperationActionDecisionCoordinateV1> {
+        self.decision_coordinate
+    }
+
     /// Returns the terminal disposition.
     #[must_use]
     pub const fn terminal_posture(&self) -> EchoOperationTerminalPostureV1 {
@@ -8245,6 +8637,7 @@ impl EchoOperationReceiptV1 {
             terminal_posture,
             terminal_outcome_digest: take_hash(&mut fields, "terminal_outcome_digest")?,
             receipt_digest: take_hash(&mut fields, "receipt_digest")?,
+            decision_coordinate: None,
         };
         if receipt.evaluation_basis.identity() != receipt.evaluation_basis_id {
             return Err(invalid_structure(
@@ -9041,6 +9434,7 @@ fn build_receipt(
         terminal_posture: terminal.posture,
         terminal_outcome_digest: [0; 32],
         receipt_digest: [0; 32],
+        decision_coordinate: None,
     };
     receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
     receipt.receipt_digest = receipt_digest(&receipt);
@@ -9056,6 +9450,9 @@ pub(crate) fn rebind_receipt_tick_receipt_digest_for_test(
     tick_receipt_digest: Hash,
 ) {
     receipt.tick_receipt_digest = tick_receipt_digest;
+    if let Some(coordinate) = receipt.decision_coordinate.as_mut() {
+        coordinate.tick_receipt_digest = tick_receipt_digest;
+    }
     receipt.terminal_outcome_digest = terminal_outcome_digest(receipt);
     receipt.receipt_digest = receipt_digest(receipt);
 }
@@ -11413,6 +11810,7 @@ mod tests {
             terminal_posture: EchoOperationTerminalPostureV1::Committed,
             terminal_outcome_digest: [0; 32],
             receipt_digest: [0; 32],
+            decision_coordinate: None,
         };
         receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
         receipt.receipt_digest = receipt_digest(&receipt);

@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+### Added (benchmarks)
+
+- `tick_allocation_census` (echo-alloc-witness, ignored by default) prints
+  allocation calls and bytes for one engine tick of 100 and 10,000 rewrites,
+  fresh and in steady state (flyingrobots/echo#1422).
+
 ### Fixed
 
 - `tick_once` rolls back the pass's admission staging and restores the

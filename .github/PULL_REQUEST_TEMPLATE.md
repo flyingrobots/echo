@@ -21,3 +21,11 @@ Checklist
 
 - [ ] CI green (fmt, clippy, tests, rustdoc, audit/deny)
 - [ ] Kept PR small and focused (one thing)
+
+## Changelog
+
+<!-- Required; keep this section last, since it runs to the end of the
+description or the next heading. Describe the user-visible change as
+paragraphs or a Markdown list; the release process copies this into
+CHANGELOG.md. With no user-visible effect, write `none: <reason>`.
+Do not edit CHANGELOG.md in this PR. -->

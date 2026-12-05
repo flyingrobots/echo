@@ -1,3 +1,31 @@
+---
+kind: study
+title: Footprint blockers from an owner index
+date: "2026-12-05"
+commit: 3a5ff0fdefbed5527659858da4b38deaf75c8163
+machine: Apple M5 Pro, macOS
+toolchain: Rust 1.96.0, release profile
+reproduce:
+    - git checkout 3a5ff0fdefbed5527659858da4b38deaf75c8163
+    - git checkout 8a637afe7b7f5729a9f1686f8c6270d17db7077a -- crates/warp-benches
+    - cargo bench -p warp-benches --bench scheduler_conflict_blame
+    - git checkout 8a637afe7b7f5729a9f1686f8c6270d17db7077a
+    - cargo bench -p warp-benches --bench scheduler_conflict_blame
+    - cargo test -p warp-core --lib -- blocker_index range_tests
+data:
+    - lazy-blockers/bench-main.txt
+    - lazy-blockers/bench-index.txt
+spec: docs/spec/scheduler-warp-core.md
+status: current
+variants:
+    - name: main
+      revision: 3a5ff0fdefbed5527659858da4b38deaf75c8163 plus crates/warp-benches from 8a637afe7b7f5729a9f1686f8c6270d17db7077a (the benchmark only)
+      data: [lazy-blockers/bench-main.txt]
+    - name: index
+      revision: 8a637afe7b7f5729a9f1686f8c6270d17db7077a
+      data: [lazy-blockers/bench-index.txt]
+---
+
 <!-- SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0 -->
 <!-- © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots> -->
 
@@ -86,7 +114,15 @@ speed-up.
 
 ## Reproduce
 
+The frontmatter lists the full sequence. The "main" column is
+`3a5ff0fd` with only the benchmark (`crates/warp-benches` from `8a637afe`)
+added; the "index" column is `8a637afe`, the commit that added the index.
+On each revision:
+
 ```sh
 cargo bench -p warp-benches --bench scheduler_conflict_blame
 cargo test -p warp-core --lib -- blocker_index range_tests
 ```
+
+The test command applies only to `8a637afe` and later; the base revision has
+no blocker index tests.

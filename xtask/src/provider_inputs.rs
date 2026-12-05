@@ -299,19 +299,26 @@ pub(crate) fn generate_inputs(repository_root: &Path) -> Result<String> {
 
 /// Adds every file a closure crate embeds from outside its own directory.
 fn add_embedded_paths(repository_root: &Path, rendered: &str) -> Result<String> {
+    let directories: Vec<&str> = rendered
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("path ")
+                .and_then(|path| path.strip_suffix("/**"))
+        })
+        .collect();
     let mut paths = BTreeSet::new();
-    for line in rendered.lines() {
-        let Some(directory) = line
-            .strip_prefix("path ")
-            .and_then(|path| path.strip_suffix("/**"))
-        else {
-            continue;
-        };
+    for directory in &directories {
         for embedded in crate::provider_embedded_inputs::embedded_outside(
             repository_root,
             Path::new(directory),
         )? {
-            paths.insert(format!("path {embedded}"));
+            // A file inside another listed crate is already covered.
+            let covered = directories
+                .iter()
+                .any(|other| Path::new(&embedded).starts_with(other));
+            if !covered {
+                paths.insert(format!("path {embedded}"));
+            }
         }
     }
     let mut lines: Vec<&str> = rendered.lines().filter(|line| !line.is_empty()).collect();

@@ -52,21 +52,32 @@ fn build_targets(crate_root: &Path) -> Result<Vec<PathBuf>> {
     if manifest.is_file() {
         let text = fs::read_to_string(&manifest)
             .with_context(|| format!("failed to read {}", manifest.display()))?;
-        let mut section = "";
-        for line in text.lines().map(str::trim) {
+        let mut section = String::new();
+        for raw in text.lines() {
+            // Comments, spaces and key quotes do not change the meaning.
+            let line: String = raw
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+                .collect();
             if line.starts_with('[') {
                 section = line;
                 continue;
             }
-            let (key, value) = line.split_once('=').unwrap_or((line, ""));
-            let (key, value) = (key.trim(), value.trim());
-            let custom = (key == "path" && matches!(section, "[lib]" | "[[bin]]"))
-                || (section == "[package]" && key == "build" && value != "\"build.rs\"")
-                || (section == "[package]" && key == "autobins");
+            let (key, value) = line.split_once('=').unwrap_or((&line, ""));
+            let key = match section.as_str() {
+                "" => key.to_owned(),
+                _ => format!("{}.{key}", section.trim_matches(['[', ']'])),
+            };
+            let custom = matches!(key.as_str(), "lib.path" | "bin.path" | "package.autobins")
+                || (key == "package.build" && value != "build.rs");
             if custom {
                 bail!(
-                    "{}: `{line}` in {section}: only the default target layout is scanned",
-                    manifest.display()
+                    "{}: `{}`: only the default target layout is scanned",
+                    manifest.display(),
+                    raw.trim()
                 );
             }
         }
@@ -177,6 +188,15 @@ impl Walk<'_> {
             if attributes.iter().any(|attribute| is_cfg_test(attribute)) {
                 index = skip_item(tokens, index);
                 continue;
+            }
+            if attributes
+                .iter()
+                .any(|attribute| is_conditional_path(attribute))
+            {
+                bail!(
+                    "{}: `cfg_attr(.., path = ..)`: the module file cannot be derived",
+                    file.display()
+                );
             }
             for attribute in &attributes {
                 let base = base_of(children, &inline);
@@ -366,6 +386,14 @@ fn base_of(children: &Path, inline: &[(usize, String)]) -> PathBuf {
     inline
         .iter()
         .fold(children.to_owned(), |base, (_, name)| base.join(name))
+}
+
+/// `cfg_attr(.., path = ..)`.
+fn is_conditional_path(attribute: &[Token]) -> bool {
+    attribute.first() == Some(&Token::Ident("cfg_attr".to_owned()))
+        && attribute
+            .windows(2)
+            .any(|pair| pair[0] == Token::Ident("path".to_owned()) && pair[1] == Token::Punct('='))
 }
 
 fn is_include(word: &str) -> bool {

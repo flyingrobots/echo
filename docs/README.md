@@ -32,6 +32,10 @@ causal history. Git history is the archive; GitHub owns live work and status.
 
 - [Jim and Echo](case-studies/JimAndEcho.md)
 
+## Studies
+
+- [Footprint blockers from an owner index](studies/lazy-blockers.md)
+
 ## Living Topics
 
 - [Topic map](topics/README.md)

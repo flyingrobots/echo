@@ -59,11 +59,11 @@ use warp_core::{
     EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
     EchoOperationBoundedReadArmV1, EchoOperationBoundedReadCeilingsV1,
     EchoOperationBoundedReadHostPolicyV1, EchoOperationBudgetV1, EchoOperationInvocation,
-    EchoOperationInvocationAdmissionPolicy, EchoOperationProgram,
-    EchoOperationViolationCapabilityV1, EchoOperationViolationV1, EngineBuilder, GraphStore,
-    InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey, NodeRecord, PlaybackMode,
-    SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig, WorldlineId, WorldlineRuntime,
-    WorldlineState, WriterHead, WriterHeadKey,
+    EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
+    EchoOperationProgram, EchoOperationViolationCapabilityV1, EchoOperationViolationV1,
+    EngineBuilder, GraphStore, InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey,
+    NodeRecord, PlaybackMode, SchedulerKind, TrustedRuntimeHost, TrustedRuntimeWalConfig,
+    WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
 };
 
 // ---------------------------------------------------------------------------
@@ -213,6 +213,10 @@ const PARTS: &[NamedPart] = &[
     ("stale_basis_refused", stale_basis_refused),
     ("admits_at_b_equal_u", admits_at_b_equal_u),
     ("refuses_at_b_below_u", refuses_at_b_below_u),
+    (
+        "b_below_u_refusal_is_terminal",
+        b_below_u_refusal_is_terminal,
+    ),
     ("u_agreement", u_agreement),
     ("commit_and_reopen", commit_and_reopen),
 ];
@@ -856,6 +860,16 @@ fn echo_drive(
     echo_drive_package(package(), stored, input, wal)
 }
 
+/// One Action submitted durably and one `tick_once` run, before its outcome
+/// is read.
+struct Submitted {
+    echo: Echo,
+    installed: InstalledEchoOperation,
+    grant_identity: [u8; 32],
+    submission: [u8; 32],
+    invocation: Vec<u8>,
+}
+
 /// [`echo_drive`] for the given package bytes.
 fn echo_drive_package(
     bytes: Vec<u8>,
@@ -863,62 +877,13 @@ fn echo_drive_package(
     input: &Input,
     wal: &TrustedRuntimeWalConfig,
 ) -> Result<Reached, Stop> {
-    let mut echo = echo_host(stored, wal);
-    let admitted = at(
-        Step::EchoPackageAdmission,
-        echo.host
-            .admit_echo_operation_package(&admission_policy(&bytes), bytes),
-    )?;
-    let installed = at(
-        Step::EchoInstallation,
-        echo.host.install_admitted_echo_operation_package(admitted),
-    )?;
-    // The runtime owner's bounded-read grant (C009) and invocation policy,
-    // installed together through the public installer. Without the
-    // capability the grant holds no `ReadAtoms` (C009 grant B).
-    let capabilities = if input.capability {
-        vec![EchoBoundedReadCapabilityV1::ReadAtoms]
-    } else {
-        Vec::new()
-    };
-    let authorization = if input.outside_aperture {
-        EchoBoundedReadAuthorizationV1::Nodes {
-            worldline_id: echo.head.worldline_id,
-            nodes: vec![outside_node()],
-        }
-    } else {
-        EchoBoundedReadAuthorizationV1::WholeWorldline {
-            worldline_id: echo.head.worldline_id,
-        }
-    };
-    let grant = EchoBoundedReadGrantV1::new(capabilities, vec![authorization])
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    let grant_identity = grant.identity();
-    at(
-        Step::EchoAdmission,
-        echo.host.install_bounded_read_admission_v1(
-            EchoOperationInvocationAdmissionPolicy::new(
-                profile_digest(AUTHORITY_PROFILE),
-                grant_identity,
-                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
-            ),
-            grant,
-        ),
-    )?;
-    let invocation = echo_invocation(&echo, &installed, stored, input, grant_identity);
-    let envelope = at(
-        Step::EchoEnvelope,
-        echo_operation_action_envelope_v1(
-            IngressTarget::ExactHead { key: echo.head },
-            invocation.clone(),
-        ),
-    )?;
-    let submission = at(
-        Step::EchoSubmission,
-        echo.host.app().submit_intent_with_runtime_wal_ack(envelope),
-    )?
-    .submission_id;
-    at(Step::EchoTick, echo.host.tick_once())?;
+    let Submitted {
+        mut echo,
+        installed,
+        grant_identity,
+        submission,
+        invocation,
+    } = echo_submit_and_tick(bytes, stored, input, wal)?;
     let Some(outcome) = echo
         .host
         .echo_operation_action_outcome_v1(&submission)
@@ -953,6 +918,85 @@ fn echo_drive_package(
         grant_identity,
         submission,
         outcome,
+        invocation,
+    })
+}
+
+/// Echo's bounded-read admission policy and the runtime owner's grant for
+/// `input`, installed together through the public installer.
+fn install_read_admission(echo: &mut Echo, input: &Input) -> Result<[u8; 32], Stop> {
+    // The runtime owner's bounded-read grant (C009) and invocation policy,
+    // installed together through the public installer. Without the
+    // capability the grant holds no `ReadAtoms` (C009 grant B).
+    let capabilities = if input.capability {
+        vec![EchoBoundedReadCapabilityV1::ReadAtoms]
+    } else {
+        Vec::new()
+    };
+    let authorization = if input.outside_aperture {
+        EchoBoundedReadAuthorizationV1::Nodes {
+            worldline_id: echo.head.worldline_id,
+            nodes: vec![outside_node()],
+        }
+    } else {
+        EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: echo.head.worldline_id,
+        }
+    };
+    let grant = EchoBoundedReadGrantV1::new(capabilities, vec![authorization])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let grant_identity = grant.identity();
+    at(
+        Step::EchoAdmission,
+        echo.host.install_bounded_read_admission_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest(AUTHORITY_PROFILE),
+                grant_identity,
+                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            grant,
+        ),
+    )?;
+    Ok(grant_identity)
+}
+
+/// Admit, install, wrap, submit durably and run `tick_once`.
+fn echo_submit_and_tick(
+    bytes: Vec<u8>,
+    stored: &Stored,
+    input: &Input,
+    wal: &TrustedRuntimeWalConfig,
+) -> Result<Submitted, Stop> {
+    let mut echo = echo_host(stored, wal);
+    let admitted = at(
+        Step::EchoPackageAdmission,
+        echo.host
+            .admit_echo_operation_package(&admission_policy(&bytes), bytes),
+    )?;
+    let installed = at(
+        Step::EchoInstallation,
+        echo.host.install_admitted_echo_operation_package(admitted),
+    )?;
+    let grant_identity = install_read_admission(&mut echo, input)?;
+    let invocation = echo_invocation(&echo, &installed, stored, input, grant_identity);
+    let envelope = at(
+        Step::EchoEnvelope,
+        echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: echo.head },
+            invocation.clone(),
+        ),
+    )?;
+    let submission = at(
+        Step::EchoSubmission,
+        echo.host.app().submit_intent_with_runtime_wal_ack(envelope),
+    )?
+    .submission_id;
+    at(Step::EchoTick, echo.host.tick_once())?;
+    Ok(Submitted {
+        echo,
+        installed,
+        grant_identity,
+        submission,
         invocation,
     })
 }
@@ -1873,9 +1917,9 @@ fn admits_at_b_equal_u() -> Part {
     }
 }
 
-/// Echo obstructs the submission at `B = U - 1`: a pending admission
-/// obstruction before evaluation, with a WAL. It is not a terminal refusal:
-/// no settlement, outcome or observation exists for the submission.
+/// Echo refuses the submission at `B = U - 1` at admission, before
+/// evaluation, with a WAL: no settlement, outcome or observation exists for
+/// it. That the refusal is terminal is `b_below_u_refusal_is_terminal`.
 fn refuses_at_b_below_u() -> Part {
     let mut input = Input::new(b"alpha");
     input.budget = U - 1;
@@ -2015,6 +2059,110 @@ fn u_agreement() -> Part {
     Ok(())
 }
 
+/// The refusal `B = U - 1` must carry: `SemanticBudgetExceeded`, C016 tag 10
+/// code 13.
+const BUDGET_REFUSAL: EchoOperationInvocationAdmissionErrorKind =
+    EchoOperationInvocationAdmissionErrorKind::SemanticBudgetExceeded;
+
+/// The `B = U - 1` refusal is terminal (flyingrobots/echo#1141; ruling C007
+/// M5, activated by flyingrobots/echo#1073). On a filesystem WAL, admission
+/// refuses the read `SemanticBudgetExceeded` (tag 10 code 13) and the
+/// refusal is terminal. It stays terminal and unsettled through a further
+/// `tick_once`, a later installation of the admission policy (which requeues
+/// a refusal that is not terminal) and its next pass, and a fresh host
+/// reopened on the same WAL, before and after it installs the package and
+/// policy again and runs a pass.
+///
+/// The oracle has no refusal to compare (specification §4.3: a violation
+/// negative is compared by outcome identity and charge rule). Its admission
+/// does not check the delegated budget (oracle `context.rs`, "It does not
+/// check ... the delegated budget"), so the comparison is of the charge
+/// rule: the oracle's static bound is `U`, which `B` falls short of by one,
+/// and Echo evaluates nothing, so neither side has an observation or charge.
+fn b_below_u_refusal_is_terminal() -> Part {
+    let dir = fresh_dir("w9-terminal-refusal");
+    let result = b_below_u_refusal_is_terminal_in(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn b_below_u_refusal_is_terminal_in(dir: &std::path::Path) -> Part {
+    let mut input = Input::new(b"alpha");
+    input.budget = U - 1;
+    let t = oracle_translation()?;
+    let bound = oracle_admit(&t)?.static_bound();
+    assert_eq!(bound, U, "the oracle's static bound");
+    assert!(input.budget < bound, "B is below the oracle's bound");
+
+    let wal = TrustedRuntimeWalConfig::filesystem(dir);
+    let stored = Stored::Document(b"alpha".to_vec());
+    let Submitted {
+        mut echo,
+        submission,
+        ..
+    } = echo_submit_and_tick(package(), &stored, &input, &wal)?;
+    require_terminal_refusal(&echo, &submission, Step::EchoAdmission)?;
+
+    at(Step::EchoTick, echo.host.tick_once())?;
+    require_terminal_refusal(&echo, &submission, Step::EchoTick)?;
+
+    install_read_admission(&mut echo, &input)?;
+    at(Step::EchoTick, echo.host.tick_once())?;
+    require_terminal_refusal(&echo, &submission, Step::EchoInstallation)?;
+    drop(echo);
+
+    let mut reopened = echo_host(&stored, &wal);
+    require_terminal_refusal(&reopened, &submission, Step::EchoReopen)?;
+    let bytes = package();
+    let admitted = at(
+        Step::EchoPackageAdmission,
+        reopened
+            .host
+            .admit_echo_operation_package(&admission_policy(&bytes), bytes),
+    )?;
+    at(
+        Step::EchoInstallation,
+        reopened
+            .host
+            .install_admitted_echo_operation_package(admitted),
+    )?;
+    install_read_admission(&mut reopened, &input)?;
+    at(Step::EchoTick, reopened.host.tick_once())?;
+    require_terminal_refusal(&reopened, &submission, Step::EchoReopen)
+}
+
+/// `submission` is refused [`BUDGET_REFUSAL`] at admission, the refusal is
+/// terminal, and nothing settled: no outcome and no observation.
+fn require_terminal_refusal(echo: &Echo, submission: &[u8; 32], step: Step) -> Part {
+    if let Some(outcome) = echo.host.echo_operation_action_outcome_v1(submission) {
+        return Err(refused(step)(outcome));
+    }
+    assert!(
+        echo.host
+            .echo_operation_bounded_read_observation_v1(submission)
+            .is_none(),
+        "a refused submission has no observation"
+    );
+    match echo
+        .host
+        .echo_operation_action_admission_obstruction_v1(submission)
+    {
+        Some(BUDGET_REFUSAL) => {}
+        other => return Err(refused(step)(&other)),
+    }
+    if echo
+        .host
+        .echo_operation_action_admission_refusal_is_terminal_v1(submission)
+    {
+        Ok(())
+    } else {
+        Err(Stop {
+            at: step,
+            error: format!("{BUDGET_REFUSAL:?} is not terminal"),
+        })
+    }
+}
+
 /// The `U` Echo records for the installed package, through the public
 /// admission and installation path. Installation accepts only
 /// `ambyte-tariff/2`; `main` exposes no accessor for the recorded tariff.
@@ -2039,18 +2187,24 @@ fn echo_installed_bound() -> Result<u64, Stop> {
 /// The five-byte read commits durably: a filesystem WAL, then a fresh host
 /// reopened on the same WAL recovers the same committed outcome.
 fn commit_and_reopen() -> Part {
-    // A directory of this invocation alone: the part test and the aggregate
-    // test may run in parallel, and each removes only its own.
+    let dir = fresh_dir("w9-commit-and-reopen");
+    let result = commit_and_reopen_in(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// A new directory of this invocation alone for a filesystem WAL: the part
+/// test and the aggregate test may run in parallel, and each removes only
+/// its own.
+fn fresh_dir(label: &str) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "w9-commit-and-reopen-{}-{}",
+        "{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-    let result = commit_and_reopen_in(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
-    result
+    dir
 }
 
 fn commit_and_reopen_in(dir: &std::path::Path) -> Part {
@@ -2216,6 +2370,7 @@ mod part {
         stale_basis_refused,
         admits_at_b_equal_u,
         refuses_at_b_below_u,
+        b_below_u_refusal_is_terminal,
         u_agreement,
         commit_and_reopen,
         two_both_succeed,

@@ -62,6 +62,18 @@ fn fixed_invocation(
     identity: [u8; 32],
     expected: &[u8],
 ) -> Vec<u8> {
+    fixed_invocation_writing(owner, fixed, head_key, identity, expected, b"world")
+}
+
+/// `fixed_invocation` writing `replacement` instead of `world`.
+fn fixed_invocation_writing(
+    owner: &TrustedRuntimeHost,
+    fixed: &warp_core::InstalledEchoOperation,
+    head_key: WriterHeadKey,
+    identity: [u8; 32],
+    expected: &[u8],
+    replacement: &[u8],
+) -> Vec<u8> {
     // The application basis is the stored value, `hello`: the precondition
     // is what differs.
     let basis = owner
@@ -82,7 +94,7 @@ fn fixed_invocation(
         EchoOperationBudgetV1::new(16, 4_096, 4_096),
         root(),
         warp_core::echo_operation_atom_value_digest_v1(document(), expected),
-        b"world".to_vec(),
+        replacement.to_vec(),
     )
     .to_canonical_bytes()
     .expect("the fixed invocation encodes")
@@ -788,7 +800,9 @@ fn a_fixed_language_result_beside_a_bounded_read_records_an_attempt() {
         .expect("the fixed invocation decodes");
     assert_eq!(
         obstruction.invocation_id(),
-        invocation.identity().expect("the invocation has an identity")
+        invocation
+            .identity()
+            .expect("the invocation has an identity")
     );
     assert!(
         owner
@@ -799,7 +813,11 @@ fn a_fixed_language_result_beside_a_bounded_read_records_an_attempt() {
     let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
     let mut arms = recovered.action_attempt_member_arms_for_test(0);
     arms.sort();
-    assert_eq!(arms, ["4", "6"], "one attempt: the fixed tag 4, the read tag 6");
+    assert_eq!(
+        arms,
+        ["4", "6"],
+        "one attempt: the fixed tag 4, the read tag 6"
+    );
     recovered
         .validate_action_attempts_for_test(&owner)
         .expect("recovery attests the attempt record");
@@ -932,4 +950,62 @@ fn the_n6b_comparison_through_the_tick() {
         .decision_coordinate()
         .expect("the read's commit decides the refusal");
     assert_eq!(decided.commit_id(), after.commit_id());
+}
+
+/// C016 "Required outcomes", the complement of
+/// `a_corroborated_fixed_peer_is_not_recorded_as_basis_changed`: a fixed
+/// peer whose origin is corroborated but whose application basis changed at
+/// the deciding parent. A commit rewrites the `document` atom the peer's
+/// application basis names, so `action_basis_validity_v1` reports
+/// `BasisChanged`: beside a violator the peer is a terminal host refusal
+/// (tag 2 code 2), and recovery accepts it.
+#[test]
+fn a_fixed_peer_whose_basis_changed_is_recorded_as_basis_changed() {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let without = grant_without_capability();
+    // The peer is built on the origin basis, `hello`.
+    let peer_invocation = fixed_invocation(&owner, &fixed, head_key, without.identity(), b"hello");
+    // A commit that changes the peer's application basis: `hello` to
+    // `other`.
+    let rewrite = fixed_invocation_writing(
+        &owner,
+        &fixed,
+        head_key,
+        without.identity(),
+        b"hello",
+        b"other",
+    );
+    install_grant(&mut owner, &without);
+    let rewrite = submit(&mut owner, head_key, rewrite);
+    assert_eq!(owner.tick_once().expect("the rewrite pass runs").len(), 1);
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&rewrite),
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ));
+
+    let violator = naming(&read_root_invocation(&owner, head_key), without.identity());
+    submit(&mut owner, head_key, violator);
+    let peer = submit(&mut owner, head_key, peer_invocation);
+    assert!(owner.tick_once().expect("the abort pass runs").is_empty());
+    let Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) =
+        owner.echo_operation_action_outcome_v1(&peer)
+    else {
+        panic!(
+            "the peer is a terminal refusal: {:?}",
+            owner.echo_operation_action_outcome_v1(&peer)
+        );
+    };
+    assert_eq!(
+        obstruction.kind(),
+        warp_core::EchoOperationObstructionKindV1::BasisChanged
+    );
+    let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    let last = recovered.action_attempt_count_for_test() - 1;
+    let mut arms = recovered.action_attempt_member_arms_for_test(last);
+    arms.sort();
+    assert_eq!(arms, ["2", "9"]);
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("a BasisChanged peer whose basis changed is valid (V2)");
 }

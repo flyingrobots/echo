@@ -9,6 +9,40 @@ Issue #655 binds these exact components by digest. Checked presence and package
 binding do not claim that Echo has installed, admitted, authorized, or executed
 them.
 
+## Promotion record and build inputs
+
+`promotion.json` is the one record of the promoted digests: both component
+SHA-256 values, the provider package digest, the provider manifest's raw
+SHA-256, and the G4 run (run id, source commit, both candidates' hashes) that
+built the bytes. xtask's approved identities and the `echo-wesley-gen` package
+goldens read it; the digests quoted below are descriptive copies.
+
+Promote only with:
+
+```sh
+cargo xtask provider-components regenerate --candidates <dir> --write \
+  --run-id <det-gates run id> --source-commit <commit>
+```
+
+`<dir>` holds the G4 candidates `build{1,2}.{lowerer,verifier}.component.wasm`
+(the `build-repro-artifacts` artifact). The command audits both candidates,
+requires them to be byte-identical, writes the component bytes and their
+`echo-wesley-gen` asset carriers, regenerates the provider package and its
+manifest through `echo-edict-provider-package`, resynchronizes the carriers, and
+rewrites `promotion.json`. `--check` writes nothing and reports every stale
+output in one pass. It never regenerates the C010 witness or any golden that
+records behaviour rather than a digest.
+
+`inputs.paths` lists the components' build inputs. It is generated, never
+edited, by `cargo xtask provider-components inputs --write` from the
+`cargo metadata` closure of `echo-edict-provider-lowerer` and
+`echo-edict-provider-verifier` (wasm target, normal and build edges): each
+workspace crate's directory, each external package's `Cargo.lock` version and
+checksum, the closure of xtask's componentization crates, `rust-toolchain*`,
+`.cargo/config*`, the workspace `Cargo.toml` (release profile), the G4 workflow
+and xtask's component build driver. An xtask test fails when the list is stale
+or misses a closure dependency (`inputs --check` reports the drift).
+
 `lowerer.echo-dpo.component.wasm` implements
 `edict:target-provider/lowerer@1.0.0`. It was built from
 `echo-edict-provider-lowerer` in the `linux/amd64` image

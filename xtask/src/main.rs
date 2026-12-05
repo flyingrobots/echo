@@ -22,7 +22,9 @@ use std::process::Command;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+mod provider_inputs;
 mod provider_lowerer_component;
+mod provider_promotion;
 mod run_edict_operation;
 mod runtime_counter_diagnostic;
 
@@ -53,6 +55,8 @@ enum Commands {
     ProviderLowererComponent(ProviderLowererComponentArgs),
     /// Build or check the exact Echo Edict provider verifier component.
     ProviderVerifierComponent(ProviderLowererComponentArgs),
+    /// Regenerate or check the promoted provider components and their build inputs.
+    ProviderComponents(ProviderComponentsArgs),
     /// Run one compiler-produced Edict operation through Echo's durable scheduler.
     RunEdictOperation(RunEdictOperationArgs),
     /// List, reply to, or resolve PR review threads via `gh`.
@@ -81,6 +85,52 @@ struct TestSliceArgs {
     /// Print the exact commands without running them.
     #[arg(long)]
     dry_run: bool,
+}
+
+#[derive(Args)]
+struct ProviderComponentsArgs {
+    /// Promotion operation to perform.
+    #[command(subcommand)]
+    command: ProviderComponentsCommand,
+}
+
+#[derive(Subcommand)]
+enum ProviderComponentsCommand {
+    /// Rewrite or check the component bytes, provider package and `promotion.json`.
+    Regenerate(ProviderComponentsRegenerateArgs),
+    /// Rewrite or check `inputs.paths` from the components' `cargo metadata` closure.
+    Inputs(ProviderComponentsInputsArgs),
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("mode").required(true).args(["write", "check"])))]
+struct ProviderComponentsRegenerateArgs {
+    /// Directory holding the G4 candidates `build{1,2}.{lowerer,verifier}.component.wasm`.
+    #[arg(long)]
+    candidates: PathBuf,
+    /// Write the promoted bytes, package and record.
+    #[arg(long, requires_all = ["run_id", "source_commit"])]
+    write: bool,
+    /// Report every stale output without writing.
+    #[arg(long)]
+    check: bool,
+    /// det-gates run id that built the candidates (recorded by `--write`).
+    #[arg(long)]
+    run_id: Option<u64>,
+    /// Full commit the det-gates run built (recorded by `--write`).
+    #[arg(long)]
+    source_commit: Option<String>,
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("mode").required(true).args(["write", "check"])))]
+struct ProviderComponentsInputsArgs {
+    /// Write the generated list.
+    #[arg(long)]
+    write: bool,
+    /// Fail when the committed list is stale.
+    #[arg(long)]
+    check: bool,
 }
 
 #[derive(Args)]
@@ -476,6 +526,7 @@ fn main() -> Result<()> {
         Commands::PrSnapshot(args) => run_pr_snapshot(args),
         Commands::ProviderLowererComponent(args) => run_provider_lowerer_component(args),
         Commands::ProviderVerifierComponent(args) => run_provider_verifier_component(args),
+        Commands::ProviderComponents(args) => run_provider_components(args),
         Commands::RunEdictOperation(args) => run_edict_operation(args),
         Commands::PrThreads(args) => run_pr_threads(args),
         Commands::PrPreflight(args) => run_pr_preflight(args),
@@ -526,6 +577,60 @@ fn run_edict_operation(args: RunEdictOperationArgs) -> Result<()> {
         );
     }
 
+    Ok(())
+}
+
+fn run_provider_components(args: ProviderComponentsArgs) -> Result<()> {
+    let repository_root = find_repo_root()?;
+    match args.command {
+        ProviderComponentsCommand::Regenerate(args) => {
+            let candidates = repository_path(&repository_root, args.candidates);
+            let (mode, run) = if args.write {
+                let run = match (args.run_id, args.source_commit) {
+                    (Some(run_id), Some(source_commit)) => provider_promotion::RunIdentity {
+                        run_id,
+                        source_commit,
+                    },
+                    _ => bail!("regenerate --write requires --run-id and --source-commit"),
+                };
+                (provider_promotion::RegenerateMode::Write, Some(run))
+            } else {
+                (provider_promotion::RegenerateMode::Check, None)
+            };
+            provider_promotion::regenerate(&repository_root, &candidates, mode, run)?;
+            println!(
+                "provider components: promotion {} ({})",
+                if args.write { "written" } else { "current" },
+                provider_promotion::PROMOTION_RECORD_PATH
+            );
+        }
+        ProviderComponentsCommand::Inputs(args) => {
+            let expected = provider_inputs::generate_inputs(&repository_root)?;
+            let path = repository_root.join(provider_inputs::INPUTS_PATH);
+            if args.write {
+                std::fs::write(&path, &expected)
+                    .with_context(|| format!("failed to write {}", path.display()))?;
+                println!(
+                    "provider components: inputs written ({})",
+                    provider_inputs::INPUTS_PATH
+                );
+            } else {
+                let committed = std::fs::read_to_string(&path).unwrap_or_default();
+                let drift = provider_inputs::inputs_drift(&expected, &committed);
+                if !drift.is_empty() || expected != committed {
+                    bail!(
+                        "{} is stale; run `cargo xtask provider-components inputs --write`:\n  {}",
+                        provider_inputs::INPUTS_PATH,
+                        drift.join("\n  ")
+                    );
+                }
+                println!(
+                    "provider components: inputs current ({})",
+                    provider_inputs::INPUTS_PATH
+                );
+            }
+        }
+    }
     Ok(())
 }
 

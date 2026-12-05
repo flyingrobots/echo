@@ -6925,7 +6925,7 @@ fn validate_recovered_echo_operation_parent_states(
                     })?);
                 }
             }
-            if expected_blockers != conflict.blocked_by {
+            if !conflict_blockers_agree_v1(&expected_blockers, &conflict.blocked_by) {
                 return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
                     detail: "conflicting Action blockers disagree with reconstructed footprints",
                 });
@@ -7503,18 +7503,16 @@ fn validate_recovered_echo_operation_action_outcomes(
                         conflict.invocation_admission_id,
                     )
                     || conflict.evaluation_basis_id != invocation.evaluation_basis.identity()
-                    || !action_preparation_identity_matches_v1(
-                        conflict.private_evaluation_id,
-                        conflict.prepared_patch_digest,
-                        conflict.prepared_result_id,
-                        conflict.preparation_id,
-                    )
-                    || conflict.blocked_by.is_empty()
-                    || conflict
-                        .blocked_by
-                        .windows(2)
-                        .any(|pair| pair[0] >= pair[1])
-                    || conflict.invocation_id != invocation.invocation_id
+                    // V3: the preparation and invocation identities are
+                    // bound to the member's retained invocation.
+                    || (v3_enforced()
+                        && (!action_preparation_identity_matches_v1(
+                            conflict.private_evaluation_id,
+                            conflict.prepared_patch_digest,
+                            conflict.prepared_result_id,
+                            conflict.preparation_id,
+                        ) || conflict.invocation_id != invocation.invocation_id))
+                    || !conflict_blockers_are_ordered_v1(&conflict.blocked_by)
                 {
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                 }
@@ -7742,7 +7740,7 @@ fn validate_recovered_echo_operation_action_outcomes(
                     if tick_entry.disposition
                         != TickReceiptDisposition::Rejected(TickReceiptRejection::FootprintConflict)
                         || tick_entry.rule_id != conflict.installed_operation_id.as_hash()
-                        || blockers != conflict.blocked_by
+                        || !conflict_blockers_agree_v1(blockers, &conflict.blocked_by)
                         || !decision_coordinate_matches
                     {
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
@@ -8321,6 +8319,27 @@ fn validate_recovered_action_attempts(
     }
     published.next_sequence = last_sequence.map_or(0, |last| last.saturating_add(1));
     Ok(published)
+}
+
+/// Whether V3 of C016 Table 70 is checked: always, outside a mutation test
+/// (flyingrobots/echo#1372).
+fn v3_enforced() -> bool {
+    crate::echo_operation::reader_predicate::enforced(
+        crate::echo_operation::reader_predicate::ReaderPredicateV1::V3,
+    )
+}
+
+/// V3: a conflict's blocker list is nonempty and strictly increasing.
+fn conflict_blockers_are_ordered_v1(blocked_by: &[u32]) -> bool {
+    !v3_enforced()
+        || (!blocked_by.is_empty() && blocked_by.windows(2).all(|pair| pair[0] < pair[1]))
+}
+
+/// V3: a conflict's recorded blockers equal the expected ones, whether
+/// recomputed from the reconstructed footprints or read from the commit's
+/// receipt.
+fn conflict_blockers_agree_v1(expected: &[u32], recorded: &[u32]) -> bool {
+    !v3_enforced() || expected == recorded
 }
 
 /// The kind of a member with no arm (tag 0).
@@ -10706,6 +10725,34 @@ mod tests {
         WorldlineTick, WriterHeadKey,
     };
     use bytes::Bytes;
+
+    /// The reader-predicate gate for V3's blocker checks at their helpers
+    /// (flyingrobots/echo#1372): an empty list, a list out of order, and a
+    /// list that differs from the expected one are refused, and accepted
+    /// with only V3 removed.
+    #[test]
+    fn conflict_blocker_predicate_is_proved_by_a_mutation() {
+        use crate::echo_operation::reader_predicate::{
+            disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+        };
+        assert!(conflict_blockers_are_ordered_v1(&[0, 2]));
+        assert!(conflict_blockers_agree_v1(&[0, 2], &[0, 2]));
+        let ordered: [&[u32]; 3] = [&[], &[1, 0], &[0, 0]];
+        for blocked_by in ordered {
+            assert!(
+                !conflict_blockers_are_ordered_v1(blocked_by),
+                "{blocked_by:?}"
+            );
+            let _off = disable_reader_predicate_for_test(Pred::V3);
+            assert!(
+                conflict_blockers_are_ordered_v1(blocked_by),
+                "{blocked_by:?}"
+            );
+        }
+        assert!(!conflict_blockers_agree_v1(&[0], &[1]));
+        let _off = disable_reader_predicate_for_test(Pred::V3);
+        assert!(conflict_blockers_agree_v1(&[0], &[1]));
+    }
 
     /// The reader-predicate gate for V20 at the member-kind check, the
     /// narrowest boundary where it fails alone (flyingrobots/echo#1372; C016

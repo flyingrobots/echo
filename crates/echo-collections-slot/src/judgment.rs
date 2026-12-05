@@ -259,9 +259,34 @@ pub fn judge_slot_artifact(
     offer: &SlotOffer,
     ceilings: &Limits,
 ) -> Result<SlotArtifact, JudgmentError> {
-    // RED stub: the codec only; no target judgment yet.
-    let _ = (requirement, offer, ceilings);
+    let (required, required_digest) = requirement_features(requirement)?;
     let artifact = SlotArtifact::decode(bytes, max_bytes)?;
+    if artifact.semantics_digest() != &required_digest {
+        return Err(JudgmentError::ArtifactSemanticsMismatch);
+    }
+    if artifact.features().iter().any(|f| !required.contains(f)) {
+        return Err(JudgmentError::UndeclaredFeature);
+    }
+    if required.iter().any(|f| !artifact.features().contains(f)) {
+        return Err(JudgmentError::OverdeclaredFeature);
+    }
+    if offer.semantics_digest != required_digest {
+        return Err(JudgmentError::SemanticsMismatch);
+    }
+    if required.iter().any(|f| !offer.features.contains(f)) {
+        return Err(JudgmentError::UnsupportedFeature);
+    }
+    let mut roots = Vec::new();
+    collect_roots(artifact.body(), &mut roots);
+    if roots
+        .iter()
+        .any(|root| root.target_profile != offer.target_profile)
+    {
+        return Err(JudgmentError::TargetProfileMismatch);
+    }
+    if let Some(limits) = declared_limits(artifact.body()) {
+        budget(limits, ceilings)?;
+    }
     Ok(artifact)
 }
 

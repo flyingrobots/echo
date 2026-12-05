@@ -5,6 +5,15 @@
 
 ## Unreleased
 
+### Changed
+
+- An engine tick finds which accepted rewrites blocked each rejected one by
+  looking up a tick-local owner index instead of comparing every rejected
+  footprint with every accepted one. Recorded blockers, receipts, retained
+  provenance and hashes are unchanged. 10,000 rewrites at 50% contention:
+  291 ms to 10 ms per commit. See `docs/studies/lazy-blockers.md` and the
+  `scheduler_conflict_blame` benchmark.
+
 ### Fixed
 
 - `tick_once` rolls back the pass's admission staging and restores the

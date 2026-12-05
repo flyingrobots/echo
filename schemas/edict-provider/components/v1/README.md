@@ -71,9 +71,10 @@ not by `status`.
 
 Both refuse, alike, anything outside this contract: a record that is not in
 the canonical form `regenerate` writes (two-space JSON in xtask's field
-order, final newline), whose `g4.runId` has more than 19 digits, or whose
-`g4.sourceCommit` is not a full lowercase object id; a list holding a carriage return;
-a tree path holding byte 0x1e; and an input path that is not UTF-8.
+order, final newline), whose `g4.runId` is not below 2^53, or whose
+`g4.sourceCommit` is not a full lowercase object id; a list holding a
+carriage return or NUL, or that is not UTF-8; a tree path holding byte
+0x1e; and an input path that is not UTF-8.
 
 `regenerate --write` records `HEAD`'s projection digest. Before writing, it
 checks provenance separately: the G4 hash files

@@ -104,6 +104,10 @@ inputs_digest() {
   local list
   local lines
   local text
+  local nuls
+  nuls="$(git cat-file blob "$commit:$INPUTS_PATH" | tr -dc '\000' | wc -c)" || fail "$INPUTS_PATH is missing at $commit"
+  [[ "${nuls// /}" == "0" ]] || fail "$INPUTS_PATH: NUL in the list"
+  git cat-file blob "$commit:$INPUTS_PATH" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || fail "$INPUTS_PATH at $commit is not UTF-8"
   list="$(git cat-file blob "$commit:$INPUTS_PATH")" || fail "$INPUTS_PATH is missing at $commit"
   lines="$(projection_lines "$commit" "$list")" || exit 1
   lines="$(printf '%s\n' "$lines" | LC_ALL=C sort -u | sed '/^$/d')" || fail "sort failed"
@@ -146,7 +150,7 @@ record_inputs() {
       and .apiVersion == "echo.provider-component-promotion/v1"
       and (.g4 | type == "object")
       and (.g4 | keys == ["lowererCandidateSha256","runId","sourceCommit","verifierCandidateSha256"])
-      and (.g4.runId | type == "number" and (tostring | test("^[0-9]{1,19}$")))
+      and (.g4.runId | type == "number" and (tostring | test("^[0-9]{1,16}$")) and . < 9007199254740992)
       and (.g4.sourceCommit | type == "string" and test("^([0-9a-f]{40}|[0-9a-f]{64})$"))
       and ([.g4.lowererCandidateSha256, .g4.verifierCandidateSha256] | all(type == "array" and length == 2 and all(sha)))
       and ([.inputs, .lowererSha256, .verifierSha256, .packageArtifactSha256, .manifestRawSha256] | all(sha))

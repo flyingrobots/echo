@@ -143,8 +143,8 @@ fn entry_line(entry: &[u8], globs: &[&[u8]]) -> Result<Option<String>> {
 /// Fails when git fails, a list line is not `path` or `lock`, or a matching
 /// path holds a newline.
 pub(crate) fn projection(repository_root: &Path, rev: &str, inputs: &str) -> Result<String> {
-    if inputs.contains('\r') {
-        bail!("{INPUTS_PATH}: carriage return in the list");
+    if inputs.contains(['\r', '\0']) {
+        bail!("{INPUTS_PATH}: carriage return or NUL in the list");
     }
     let mut globs = Vec::new();
     let mut lines = Vec::new();

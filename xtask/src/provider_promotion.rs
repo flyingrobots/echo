@@ -34,8 +34,8 @@ pub(crate) const PROMOTED_LOWERER_SHA256: Option<&str> =
 pub(crate) const PROMOTED_VERIFIER_SHA256: Option<&str> =
     record_sha256(PROMOTION_RECORD, b"verifierSha256");
 
-/// Run ids are below 10^19, a bound the shell twin can check exactly.
-const MAX_RUN_ID_EXCLUSIVE: u64 = 10_000_000_000_000_000_000;
+/// Run ids are below 2^53, so every jq version holds them exactly.
+const MAX_RUN_ID_EXCLUSIVE: u64 = 1 << 53;
 
 const RECORD_API_VERSION: &str = "echo.provider-component-promotion/v1";
 const PACKAGE_MANIFEST_PATH: &str = "schemas/edict-provider/package/v1/provider-manifest.echo.json";
@@ -140,7 +140,7 @@ impl PromotionRecord {
             bail!("promotion record g4.sourceCommit is not a full lowercase object id");
         }
         if record.g4.run_id >= MAX_RUN_ID_EXCLUSIVE {
-            bail!("promotion record g4.runId has more than 19 digits");
+            bail!("promotion record g4.runId is not below 2^53");
         }
         // One canonical encoding, so the shell twin of `status` can enforce
         // the same record rules (echo#1338).

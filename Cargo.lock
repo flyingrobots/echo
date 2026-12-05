@@ -588,6 +588,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-collections-slot"
+version = "0.1.0"
+dependencies = [
+ "echo-edict-canonical",
+ "hex",
+]
+
+[[package]]
 name = "echo-dind-harness"
 version = "0.1.0"
 dependencies = [

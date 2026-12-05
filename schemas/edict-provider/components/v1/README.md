@@ -69,6 +69,11 @@ before this field never reads as `current`. The script's `--digest R`
 prints the projection digest. A stale list is caught by `inputs --check`,
 not by `status`.
 
+Both refuse, alike, anything outside this contract: a record that is not in
+the canonical form `regenerate` writes (two-space JSON, final newline) or
+whose `g4.runId` has more than 19 digits; a list holding a carriage return;
+a tree path holding byte 0x1e; and an input path that is not UTF-8.
+
 `regenerate --write` records `HEAD`'s projection digest. Before writing, it
 checks provenance separately: the G4 hash files
 `{lowerer,verifier}-hash{1,2}.txt` in `<dir>` must name the candidates'

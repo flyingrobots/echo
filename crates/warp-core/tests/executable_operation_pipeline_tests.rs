@@ -4353,6 +4353,75 @@ fn footprint_conflict_recovery_reconstructs_the_rejected_preparation() {
                     "V3 refuses the blockers {blockers:?}"
                 );
             }
+
+            // The reader-predicate gate for V3's recovery parts
+            // (flyingrobots/echo#1372; C016 N4 rule 6), at the outcome
+            // validator: the blocker order, the receipt's blockers and the
+            // identity bindings. Each vector is refused there, and accepted
+            // with only V3 removed: an empty blocker list, a list out of
+            // order, a changed preparation identity and a changed invocation
+            // identity. Parent-state
+            // validation re-derives the conflict (the unit replay of
+            // flyingrobots/echo#1289 and the preparation re-derivation), so
+            // it still refuses each one with V3 removed; that overlap is
+            // witnessed here, and the footprint recomputation is proved at
+            // its helper (`conflict_blocker_predicate_is_proved_by_a_mutation`).
+            let honest = || {
+                host.runtime_wal()
+                    .expect("the conflict WAL remains enabled")
+                    .recover_read_only()
+                    .expect("the honest conflict batch recovers")
+            };
+            let blockers = |replacement: Vec<u32>| {
+                let mut recovery = honest();
+                recovery.replace_echo_operation_action_conflict_blockers_for_test(
+                    conflict_submission_id,
+                    replacement,
+                );
+                recovery
+            };
+            let mut preparation = honest();
+            preparation.replace_echo_operation_action_conflict_preparation_for_test(
+                conflict_submission_id,
+                digest("forged-conflict-preparation"),
+            );
+            let mut invocation = honest();
+            invocation.replace_echo_operation_action_conflict_invocation_for_test(
+                conflict_submission_id,
+                digest("forged-conflict-invocation"),
+            );
+            for vector in [
+                blockers(Vec::new()),
+                blockers(vec![0, 0]),
+                preparation,
+                invocation,
+            ] {
+                use warp_core::{disable_reader_predicate_for_test, ReaderPredicateV1 as Pred};
+                assert!(
+                    matches!(
+                        vector.validate_echo_operation_action_outcomes_for_test(),
+                        Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+                    ),
+                    "V3 refuses the vector"
+                );
+                let _off = disable_reader_predicate_for_test(Pred::V3);
+                let accepted = vector.validate_echo_operation_action_outcomes_for_test();
+                assert!(
+                    accepted.is_ok(),
+                    "V3 is the only outcome check that refuses the vector: {accepted:?}"
+                );
+                let replayed = vector.validate_echo_operation_parent_states_for_test(
+                    host.runtime(),
+                    host.provenance(),
+                );
+                assert!(
+                    matches!(
+                        replayed,
+                        Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch { .. })
+                    ),
+                    "the re-derivation still refuses the vector: {replayed:?}"
+                );
+            }
         }
     }
 
@@ -9193,6 +9262,10 @@ mod bounded_read_abort;
 #[cfg(feature = "host_test")]
 #[path = "executable_operation_pipeline/bounded_read_low_bound.rs"]
 mod bounded_read_low_bound;
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_old_parent.rs"]
+mod bounded_read_old_parent;
 
 #[path = "executable_operation_pipeline/committed_decision_coordinate.rs"]
 mod committed_decision_coordinate;

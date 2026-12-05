@@ -505,6 +505,16 @@ impl<'a> Judgment<'a> {
         }
         let prefix = format!("{}.", string(get(self.core, "coordinate")?)?);
         let key = name.strip_prefix(&prefix).unwrap_or(name);
+        // Text holding whitespace or any of `<>,:=` is not a `named-ref`;
+        // it is refused, never looked up, as `warp-core`'s `Parser::ty`
+        // refuses it (flyingrobots/echo#1101).
+        if key.is_empty()
+            || key
+                .chars()
+                .any(|c| c.is_whitespace() || "<>,:=".contains(c))
+        {
+            return Err(());
+        }
         let definition = get(get(self.core, "types")?, key)?;
         match string(get(definition, "kind")?)? {
             "Bool" => Ok(Ty::Bool),
@@ -1566,6 +1576,74 @@ mod tests {
             ("pureFunctions", Value::Array(vec![])),
         ]);
         assert!(validate(&core, &exports, true, 0).is_ok());
+    }
+    /// flyingrobots/echo#1101: text that cannot be a `named-ref` (whitespace
+    /// or any of `<>,:=`) is never looked up in `types`, as `warp-core`'s
+    /// `Parser::ty` refuses it; a well-formed name is the control.
+    #[test]
+    fn source_functions_refuse_type_text_that_is_not_a_named_ref() {
+        let core_with = |name: &str| {
+            let parameter = map([
+                ("id", Value::Text("arg.0".into())),
+                ("type", Value::Text(name.into())),
+                ("alphaName", Value::Text("value".into())),
+            ]);
+            map([
+                ("coordinate", Value::Text("example@1".into())),
+                (
+                    "types",
+                    Value::Map(vec![(
+                        Value::Text(name.trim_start_matches("example@1.").into()),
+                        map([
+                            ("kind", Value::Text("Bytes".into())),
+                            ("max", Value::Integer(7)),
+                        ]),
+                    )]),
+                ),
+                ("intents", map([])),
+                (
+                    "functions",
+                    map([(
+                        "identity",
+                        map([
+                            ("params", Value::Array(vec![parameter.clone()])),
+                            ("returnType", Value::Text(name.into())),
+                            (
+                                "body",
+                                map([
+                                    ("locals", Value::Array(vec![])),
+                                    ("bindings", Value::Array(vec![])),
+                                    (
+                                        "result",
+                                        map([
+                                            ("kind", Value::Text("local".into())),
+                                            ("ref", parameter),
+                                        ]),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    )]),
+                ),
+            ])
+        };
+        let exports = map([
+            ("effects", Value::Array(vec![])),
+            ("pureFunctions", Value::Array(vec![])),
+        ]);
+        assert!(validate(&core_with("Payload"), &exports, false, 0).is_ok());
+        for name in [
+            "Bytes<max=7",
+            "Option<X",
+            "example@1.Option<X>",
+            "Foo:Bar",
+            "A B",
+        ] {
+            assert!(
+                validate(&core_with(name), &exports, false, 0).is_err(),
+                "{name}"
+            );
+        }
     }
     #[test]
     fn source_functions_accept_named_unsigned_int_aliases() {

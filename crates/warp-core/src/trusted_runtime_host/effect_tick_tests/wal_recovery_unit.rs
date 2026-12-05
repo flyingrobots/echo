@@ -424,3 +424,40 @@ fn a_stale_refusal_naming_an_unknown_worldline_recovers() {
     let (fresh, _) = reopen_link(dir.path());
     assert_eq!(effect_outcome(&fresh, &effect), written);
 }
+
+/// The council ruling on V20 (flyingrobots/echo#1372, 2026-12-05): a
+/// bounded read never carries a key deferral. In the unit of
+/// [`two_refused_effects`], whose writer-produced record holds a lawful key
+/// deferral (the second effect), the failed bounded read rewritten as a key
+/// deferral is refused for V20. With V20 removed, the unit replay of
+/// flyingrobots/echo#1289 still refuses it (the overlap).
+#[test]
+fn a_bounded_read_key_deferral_is_refused_for_v20() {
+    use crate::echo_operation::reader_predicate::{
+        disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+    };
+    let dir = wal_dir();
+    let (host, _, ids, _) = two_refused_effects(dir.path());
+    let recovery = recover(&host);
+    recovery
+        .validate_action_attempts_for_test(&host)
+        .expect("the writer's record, with its effect's key deferral, is accepted");
+    let forged = rewrite(
+        &recovery,
+        ids[0],
+        &crate::echo_operation::AttemptArmV1::NoArm(
+            crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL,
+        ),
+    );
+    let error = forged
+        .validate_action_attempts_for_test(&host)
+        .expect_err("a bounded read's key deferral is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("V20: a bounded-read member records a tag 0 key deferral"),
+        "{error}"
+    );
+    let _off = disable_reader_predicate_for_test(Pred::V20);
+    refused_by_replay(&forged, &host);
+}

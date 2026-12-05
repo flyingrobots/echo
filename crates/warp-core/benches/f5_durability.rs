@@ -17,9 +17,9 @@
 //! ```
 //!
 //! The filesystem runs need `ECHO_F5_WAL_DIR`; each round writes a fresh
-//! subdirectory there (`<profile>-r<round>`) and removes it afterwards; a
-//! subdirectory of that name that already exists is deleted first, so point
-//! it at an empty directory you own. Without it, they are
+//! subdirectory there (`<profile>-r<round>`) and removes it afterwards. The
+//! run stops if that subdirectory already exists, so point it at an empty
+//! directory you own. Without it, they are
 //! skipped and the output says so. Every round is validated; only a run
 //! whose rounds are all valid prints a summary.
 
@@ -84,8 +84,11 @@ fn run(profile: &str, prepare: fn(WorldlineState) -> WorldlineState, mode: &str)
                     .as_ref()
                     .expect("checked above")
                     .join(format!("{profile}-r{round}"));
-                let _ = std::fs::remove_dir_all(&dir);
-                std::fs::create_dir_all(&dir).expect("WAL directory creates");
+                // `create_dir` fails if the round directory already exists, so
+                // the bench never deletes anything it did not create.
+                std::fs::create_dir(&dir).expect(
+                    "WAL round directory is new: point ECHO_F5_WAL_DIR at an empty directory",
+                );
                 Durability::Filesystem(dir)
             }
         };

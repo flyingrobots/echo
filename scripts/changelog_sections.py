@@ -42,6 +42,7 @@ _NEXT_RELEASE = re.compile(r"^## ", re.MULTILINE)
 _MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) ")
 _SQUASH_SUBJECT = re.compile(r"\(#(\d+)\)\s*$")
 _LIST_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s")
+_FENCE = re.compile(r"^ {0,3}(```|~~~)")
 
 
 class Section(NamedTuple):
@@ -51,16 +52,19 @@ class Section(NamedTuple):
 
 class MergedPr(NamedTuple):
     number: int
-    body: str
+    body: Optional[str]  # None when the PR could not be read
 
 
 def extract(body: str) -> Section:
     """Return the PR body's `## Changelog` section, classified."""
     lines = _COMMENT.sub("", body.replace("\r\n", "\n")).split("\n")
-    start = next((i for i, line in enumerate(lines) if _HEADING.match(line)), None)
+    outside = _outside_fences(lines)
+    start = next((i for i, line in enumerate(lines) if outside[i] and _HEADING.match(line)), None)
     if start is None:
         return Section(MISSING, "")
-    end = next((i for i in range(start + 1, len(lines)) if _NEXT_HEADING.match(lines[i])), len(lines))
+    end = next(
+        (i for i in range(start + 1, len(lines)) if outside[i] and _NEXT_HEADING.match(lines[i])), len(lines)
+    )
     text = "\n".join(line.rstrip() for line in lines[start + 1 : end]).strip("\n")
     text = re.sub(r"\n{3,}", "\n\n", text)
     if not text.strip():
@@ -72,10 +76,28 @@ def extract(body: str) -> Section:
     return Section(ENTRY, text)
 
 
+def _outside_fences(lines: Sequence[str]) -> List[bool]:
+    """Mark each line True when it is outside a fenced code block (fence lines count as inside)."""
+    marks = []
+    fence = None
+    for line in lines:
+        opener = _FENCE.match(line)
+        if fence is None and opener:
+            fence = opener.group(1)
+            marks.append(False)
+        elif fence is not None:
+            marks.append(False)
+            if line.lstrip().startswith(fence):
+                fence = None
+        else:
+            marks.append(True)
+    return marks
+
+
 def check_message(section: Section) -> Optional[str]:
     """Return why a PR body fails the changelog check, or None when it passes."""
     if section.kind == MISSING:
-        return "The PR description is missing a `## Changelog` section."
+        return "The PR description is missing a `## Changelog` section (a line reading exactly `## Changelog`)."
     if section.kind == EMPTY:
         return "The `## Changelog` section is empty: describe the change, or write `none: <reason>`."
     return None
@@ -102,7 +124,16 @@ def pr_numbers(subjects: Sequence[str]) -> List[int]:
 
 
 def _blocks(text: str) -> List[str]:
-    return [block for block in text.split("\n\n") if block.strip()]
+    """Split on blank lines outside fenced code; a fenced block is never split."""
+    lines = text.split("\n")
+    outside = _outside_fences(lines)
+    blocks: List[List[str]] = [[]]
+    for line, out in zip(lines, outside):
+        if out and not line.strip():
+            blocks.append([])
+        else:
+            blocks[-1].append(line)
+    return ["\n".join(block) for block in blocks if block]
 
 
 def _render_entry(number: int, text: str) -> List[str]:
@@ -110,7 +141,10 @@ def _render_entry(number: int, text: str) -> List[str]:
     prose_open = False
     for block in _blocks(text):
         lines = block.split("\n")
-        if _LIST_ITEM.match(lines[0]):
+        if _FENCE.match(lines[0]) and out:
+            out.append("")
+            out.extend("  " + line if line else "" for line in lines)
+        elif _LIST_ITEM.match(lines[0]):
             for i, line in enumerate(lines):
                 last = i + 1 == len(lines) or _LIST_ITEM.match(lines[i + 1])
                 out.append(f"{line} (#{number})" if last else line)
@@ -122,7 +156,7 @@ def _render_entry(number: int, text: str) -> List[str]:
             prose_open = True
         else:
             out.append("")
-            out.extend("  " + line for line in lines)
+            out.extend("  " + line if line else "" for line in lines)
     return out
 
 
@@ -131,6 +165,9 @@ def render_release(version: str, date: str, prs: Sequence[MergedPr]) -> Tuple[st
     entries: List[str] = []
     missing: List[int] = []
     for pr in prs:
+        if pr.body is None:
+            missing.append(pr.number)
+            continue
         section = extract(pr.body)
         if section.kind == ENTRY:
             entries.extend(_render_entry(pr.number, section.text))
@@ -143,10 +180,18 @@ def render_release(version: str, date: str, prs: Sequence[MergedPr]) -> Tuple[st
 def insert_release(changelog: str, section: str) -> str:
     """Put the release section under an emptied Unreleased heading, folding legacy Unreleased text in."""
     release_heading, _, entries = section.partition("\n")
-    existing = re.search("^" + re.escape(release_heading) + "[ \t]*$", changelog, re.MULTILINE)
+    version = release_heading.split("]")[0] + "]"
+    existing = re.search("^" + re.escape(version) + ".*$", changelog, re.MULTILINE)
     if existing is not None:
         # A release-prep scaffold already wrote this heading: put the entries first under it.
+        if existing.group(0).rstrip() != release_heading.rstrip():
+            raise ValueError(f"CHANGELOG.md has `{existing.group(0)}`, not `{release_heading}`: pass its --date")
         cut = existing.end() + 1
+        following = _NEXT_RELEASE.search(changelog, cut)
+        present = changelog[cut : following.start() if following else len(changelog)]
+        refs = set(re.findall(r"\(#\d+\)", entries))
+        if any(ref in present for ref in refs):
+            raise ValueError(f"`{release_heading}` already holds these entries; write them once")
         entries = entries.strip("\n")
         return changelog[:cut] + ("\n" + entries + "\n" if entries else "") + changelog[cut:]
     heading = _UNRELEASED.search(changelog)
@@ -169,11 +214,11 @@ def _git_subjects(base: str, head: str) -> List[str]:
     return out.splitlines()
 
 
-def _pr_body(number: int) -> str:
-    out = subprocess.run(
-        ["gh", "pr", "view", str(number), "--json", "body"], check=True, capture_output=True, text=True
-    ).stdout
-    return json.loads(out)["body"] or ""
+def _pr_body(number: int) -> Optional[str]:
+    result = subprocess.run(["gh", "pr", "view", str(number), "--json", "body"], capture_output=True, text=True)
+    if result.returncode != 0:
+        return None  # e.g. a squash-style subject that names an issue, not a PR
+    return json.loads(result.stdout)["body"] or ""
 
 
 def _release(args: List[str]) -> int:
@@ -181,6 +226,9 @@ def _release(args: List[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     base, head, version = args[:3]
+    if "--date" in args and args.index("--date") + 1 >= len(args):
+        print("--date needs a YYYY-MM-DD value", file=sys.stderr)
+        return 2
     date = args[args.index("--date") + 1] if "--date" in args else datetime.date.today().isoformat()
     prs = [MergedPr(n, _pr_body(n)) for n in pr_numbers(_git_subjects(base, head))]
     section, missing = render_release(version, date, prs)

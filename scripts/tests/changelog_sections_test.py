@@ -56,9 +56,19 @@ class Extract(unittest.TestCase):
             "- Added `echo-cli verify`.\n- Removed the `--legacy` flag;\n  use `--strict` instead.\n  - nested detail",
         )
 
+    def test_fenced_code_does_not_end_the_section(self):
+        section = cs.extract(fixture("fenced.md"))
+        self.assertEqual(section.kind, cs.ENTRY)
+        self.assertEqual(
+            section.text,
+            "Added the `--trace` flag:\n\n```sh\n# run it\n\necho-cli --trace\n```",
+        )
+
+    def test_heading_inside_a_fence_is_not_the_section(self):
+        self.assertEqual(cs.extract(fixture("heading-in-fence.md")).kind, cs.MISSING)
+
 
 CUTOFF = "2026-12-06T00:00:00Z"
-
 
 class ChangelogEdits(unittest.TestCase):
     def test_pr_touching_changelog_fails_and_points_to_the_section(self):
@@ -112,6 +122,18 @@ class Render(unittest.TestCase):
             "- Removed the `--legacy` flag;\n  use `--strict` instead.\n  - nested detail (#9)\n",
         )
 
+    def test_fenced_block_stays_inside_its_entry(self):
+        rendered, _ = cs.render_release("0.2.0", "2026-12-05", [cs.MergedPr(5, fixture("fenced.md"))])
+        self.assertEqual(
+            rendered,
+            "## [0.2.0] - 2026-12-05\n\n"
+            "- Added the `--trace` flag: (#5)\n\n  ```sh\n  # run it\n\n  echo-cli --trace\n  ```\n",
+        )
+
+    def test_unreadable_pr_is_reported_not_fatal(self):
+        rendered, missing = cs.render_release("0.2.0", "2026-12-05", [cs.MergedPr(5, None)])
+        self.assertEqual((rendered, missing), ("## [0.2.0] - 2026-12-05\n", [5]))
+
     def test_prs_without_a_valid_section_are_reported_not_rendered(self):
         prs = [cs.MergedPr(3, fixture("missing.md")), cs.MergedPr(4, fixture("empty.md"))]
         rendered, missing = cs.render_release("0.2.0", "2026-12-05", prs)
@@ -139,6 +161,16 @@ class Render(unittest.TestCase):
             out,
             "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n- new (#9)\n\n- scaffolded\n\n## [0.1.0]\n",
         )
+
+    def test_existing_release_heading_with_another_date_is_refused(self):
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-10\n\n- scaffolded\n"
+        with self.assertRaises(ValueError):
+            cs.insert_release(changelog, "## [0.2.0] - 2026-12-11\n\n- new (#9)\n")
+
+    def test_second_write_of_the_same_entries_is_refused(self):
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n- new (#9)\n"
+        with self.assertRaises(ValueError):
+            cs.insert_release(changelog, "## [0.2.0] - 2026-12-05\n\n- new (#9)\n")
 
     def test_changelog_without_unreleased_heading_is_refused(self):
         with self.assertRaises(ValueError):

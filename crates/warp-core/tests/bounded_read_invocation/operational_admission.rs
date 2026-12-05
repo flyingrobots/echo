@@ -359,6 +359,88 @@ fn admission_receives_the_submissions_worldline() {
     assert!(committed(&result), "{result:?}");
 }
 
+/// C009 boundary vector 4 with two submission heads: one host holds two
+/// worldlines, each with a writer head and the same root atom, and one
+/// grant authorizes the root only on the first. The same read, built on
+/// each head's own exact basis, commits on the first worldline and is
+/// refused on the second. Admission therefore checks each submission
+/// against its own head's worldline, not a fixed one.
+#[test]
+fn each_submission_is_checked_against_its_own_heads_worldline() {
+    let first = WriterHeadKey {
+        worldline_id: host_worldline(),
+        head_id: make_head_id("bounded-read-writer"),
+    };
+    let second = WriterHeadKey {
+        worldline_id: WorldlineId::from_bytes([0x77; 32]),
+        head_id: make_head_id("bounded-read-second-writer"),
+    };
+    let mut owner = runtime_host_installing_on(
+        candidate_bytes(),
+        R_HOST,
+        Wal::Off,
+        Some(warp_core::AttachmentValue::Atom(
+            warp_core::AtomPayload::new(
+                super::tick::document(),
+                bytes::Bytes::from_static(b"hello"),
+            ),
+        )),
+        &[first, second],
+    );
+    let grant = root_grant(true);
+    owner
+        .install_bounded_read_admission_v1(policy_for_grant(grant.identity()), grant.clone())
+        .unwrap();
+    let read_on = |owner: &TrustedRuntimeHost, head| {
+        let mut value =
+            decode_canonical_cbor_v1(&super::tick::read_root_invocation(owner, head)).unwrap();
+        with_units(U)(&mut value);
+        set(
+            &mut value,
+            "delegated_budget",
+            Value::Map(vec![
+                (text("steps"), Value::Integer(R_STEPS.into())),
+                (text("read_bytes"), Value::Integer(R_READ_BYTES.into())),
+                (text("write_bytes"), Value::Integer(0.into())),
+            ]),
+        );
+        set(
+            &mut value,
+            "authority_grant_identity",
+            Value::Bytes(grant.identity().to_vec()),
+        );
+        encode_canonical_cbor_v1(&value).unwrap()
+    };
+    let on_first = read_on(&owner, first);
+    let on_second = read_on(&owner, second);
+    let first_submission = submit_only(&mut owner, first, on_first);
+    let second_submission = submit_only(&mut owner, second, on_second);
+    owner.tick_once().expect("the pass runs");
+    assert_eq!(
+        owner.echo_operation_action_admission_obstruction_v1(&first_submission),
+        None
+    );
+    assert!(
+        matches!(
+            owner.echo_operation_action_outcome_v1(&first_submission),
+            Some(warp_core::EchoOperationActionOutcomeV1::Committed(_))
+        ),
+        "the read on the authorized worldline commits"
+    );
+    assert_eq!(
+        owner.echo_operation_action_admission_obstruction_v1(&second_submission),
+        Some(Kind::ReadApertureUnauthorized {
+            aperture_digest: echo_operation_read_aperture_digest_v1(
+                &EchoOperationReadApertureV1::new(vec![fixture_root()]).unwrap()
+            ),
+        })
+    );
+    assert_eq!(
+        owner.echo_operation_action_outcome_v1(&second_submission),
+        None
+    );
+}
+
 /// Ruling C016 N10 rule 4 step 4 at public admission: the root read whose
 /// claimed application basis is not its selection (`address.nodeId`) is
 /// refused as `BasisMismatch`, with no evaluation and no outcome, though

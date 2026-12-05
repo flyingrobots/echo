@@ -24,6 +24,17 @@
   `empty_candidate_vector_makes_no_commit`. They pass on the behaviour
   #1216 and #1217 delivered; runtime behaviour is unchanged.
 
+- Tests for the last two items of flyingrobots/echo#1078 (ruling C009).
+  `each_submission_is_checked_against_its_own_heads_worldline`
+  (`tests/bounded_read_invocation/operational_admission.rs`) covers boundary
+  vector 4 with two worldlines on one host and one grant that authorizes
+  only the first: the same read commits on the first and is
+  `ReadApertureUnauthorized` on the second.
+  `replacement_after_admission_keeps_the_admitted_grant` (an in-crate host
+  test) covers installation case 4. A read admitted under grant A′ keeps
+  A′'s canonical bytes and commits after policy B and grant B replace the
+  pair. Runtime behaviour is unchanged.
+
 - Internal tests `semantic_meter_overflow_is_charge_overflow`
   (`bounded_read_tick_tests.rs`) and
   `step_counter_overflow_is_void_not_charge_overflow`

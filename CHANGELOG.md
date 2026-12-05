@@ -5,6 +5,13 @@
 
 ## Unreleased
 
+### Added (benchmarks)
+
+- `scheduler_workers` (warp-benches) reports the commit cost of one engine
+  tick by worker count, rewrite count and per-rewrite hashing; and
+  `scene_fixtures_profile` (warp-core, feature `application_root_profile`)
+  repeats F5 tier M appends for a sampling profiler (flyingrobots/echo#1420).
+
 ### Fixed
 
 - `tick_once` rolls back the pass's admission staging and restores the

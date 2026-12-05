@@ -63,6 +63,19 @@
 
 ### Added
 
+- The W9 package (`tests/ambyte-w9-conformance`) derives the reference
+  oracle's arguments, budget and atom-read declarations from the exact C006
+  invocation bytes Echo admits, instead of a second encoder of the same case
+  (flyingrobots/echo#1114). The reader, `oracle_case`, lives in the
+  conformance package, so the oracle does not depend on Echo. Witness:
+  `reader::one_field_change_reaches_both_runtimes`: each one-field change
+  (the expected bytes, the address, `semantic_budget` or `read_aperture`) is
+  submitted through Echo's public ingress as a new submission, and the oracle
+  receives the changed arguments, budget or declarations. The oracle's
+  declaration function reads arguments only, so the harness requires it to
+  equal the admitted `read_aperture`. The test runs apart from the parts in
+  `scripts/verify-ambyte-w9-conformance.sh`, by exact name.
+
 - WAL recovery re-evaluates every durable tag 10 admission refusal by code
   (C016 Table 71 and Table 72; flyingrobots/echo#1371). A reconstructable
   code must be the first failing check that the writer's own admission

@@ -157,6 +157,14 @@ impl Parser<'_> {
             .strip_prefix(self.coordinate)
             .and_then(|name| name.strip_prefix('.'))
             .unwrap_or(name);
+        // A named reference never holds whitespace or `<>,:=` (the Core
+        // type-reference grammar's `named-ref`). Such text is a structural
+        // spelling this parser did not recognize, such as an incomplete
+        // `Bytes<…` or `Option<…`, and is refused rather than looked up in
+        // the declarations (flyingrobots/echo#1101).
+        if !is_named_ref(name) {
+            return Err(Error::InvalidArtifact);
+        }
         if let Some(ty) = self.certified.as_ref().and_then(|types| types.get(name)) {
             return Ok(ty.clone());
         }
@@ -605,6 +613,15 @@ fn constant(literal: &Value) -> Result<Expr, Error> {
         _ => return Err(Error::UnsupportedProgram),
     };
     Ok(Expr::Constant(Value::Integer(number.into()), Some(width)))
+}
+
+/// Whether `name` can be a `named-ref` of the Core type-reference grammar:
+/// nonempty, with no whitespace and none of `<`, `>`, `,`, `:` and `=`.
+fn is_named_ref(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| c.is_whitespace() || "<>,:=".contains(c))
 }
 
 // Core's canonical structural Bytes coordinates are self-describing. They do

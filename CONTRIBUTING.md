@@ -77,6 +77,9 @@ prioritize:
 - Record durable architectural decisions with their owning concept under
   `docs/DOCUMENTATION_STANDARDS.md`. Keep change-local rationale in the issue or
   pull request; treat `docs/adr/` as a closed historical archive.
+- If you change the provider lowerer or verifier, or anything they build
+  from, the checked-in components need a promotion. Follow
+  [Provider component promotion](docs/topics/ProviderComponentPromotion.md).
 
 ## Submitting Changes
 

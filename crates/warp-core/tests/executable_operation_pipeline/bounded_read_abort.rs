@@ -804,3 +804,26 @@ fn a_fixed_language_result_beside_a_bounded_read_records_an_attempt() {
         .validate_action_attempts_for_test(&owner)
         .expect("recovery attests the attempt record");
 }
+
+/// C016 "Required outcomes": a recovery vector for tag 9 class 4 code 7
+/// (`EvaluationAuthorityMismatch`) in a unit that holds a bounded read. The
+/// record makes the language-class fixed peer of a real abort a class-4
+/// fixed violator, its evidence and ticket its own. Recovery accepts the
+/// abort: two violators, the would-commit peer pending (129/1), no commit.
+/// `a_fixed_peers_altered_admission_evidence_is_refused` is its refusal
+/// control.
+#[test]
+fn an_authority_mismatch_beside_a_bounded_read_aborts_the_unit() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = runtime_host();
+    aborting_unit(&mut owner, head_key);
+    owner.tick_once().expect("the pass runs");
+    let mut recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    recovered.tamper_action_attempt_for_test(0, Tamper::PeerAuthorityMismatch);
+    let mut arms = recovered.action_attempt_member_arms_for_test(0);
+    arms.sort();
+    assert_eq!(arms, ["129/1", "9", "9"]);
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("a fixed invariant cause beside a bounded read is a legal abort");
+}

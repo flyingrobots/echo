@@ -9036,6 +9036,11 @@ pub enum ActionAttemptTamperForTest {
         /// Alter the maximum budget; otherwise the policy identity.
         budget: bool,
     },
+    /// Makes the first language-class fixed peer (129/2) a class-4 fixed
+    /// violator, code 7 `EvaluationAuthorityMismatch`, beside the
+    /// bounded-read violator, with its own valid ticket and its evidence
+    /// unaltered.
+    PeerAuthorityMismatch,
     /// Makes the first pending fixed peer a terminal host refusal
     /// `BasisChanged` (tag 2) with its own valid ticket: recovery accepts it
     /// only when the writer's basis predicate also fails at the parent.
@@ -9214,9 +9219,19 @@ impl TrustedRuntimeWalRecovery {
             _ => {}
         }
         let record = &mut self.action_attempts[index].record;
-        if let ActionAttemptTamperForTest::AlterPeerAdmission { invariant, budget } = tamper {
+        let alteration = match tamper {
+            ActionAttemptTamperForTest::AlterPeerAdmission { invariant, budget } => {
+                Some((invariant, Some(budget)))
+            }
+            ActionAttemptTamperForTest::PeerAuthorityMismatch => Some((true, None)),
+            _ => None,
+        };
+        if let Some((invariant, budget)) = alteration {
             use crate::echo_operation::action_record::PendingArmV1;
             let alter = |evidence: &mut crate::echo_operation::action_record::FixedEvidenceV1| {
+                let Some(budget) = budget else {
+                    return;
+                };
                 if budget {
                     let budget = evidence.maximum_budget;
                     evidence.maximum_budget = crate::EchoOperationBudgetV1::new(

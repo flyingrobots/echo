@@ -18,6 +18,14 @@
   from their `cargo metadata` closure; a test fails when it is stale. CI
   checks are otherwise unchanged.
 
+||||||| 83a7aaf8
+
+- `docs/architecture/one-admission-path.md` (B9) records how W9 constructs
+  its low-`U` negative: the owner chose option 3 of flyingrobots/echo#1085,
+  a labelled mutation run kept apart from the ordinary conformance run,
+  which still rejects unequal independently computed bounds. The section
+  says what the mutation run proves and what it does not.
+
 - Runtime installation in `warp-core` refuses an authored-effect program
   whose `max_allocated_bytes` is below its static allocation bound, with
   `EffectProgramRefusal::AllocationBelowBound { configured, bound }`

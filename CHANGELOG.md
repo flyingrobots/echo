@@ -7,6 +7,12 @@
 
 ### Added (benchmarks)
 
+- `f5_durability` runs F5 tier M with the host's runtime WAL off, in
+  memory and on disk (`ECHO_F5_WAL_DIR`), validates every round and prints
+  the warp's record census (flyingrobots/echo#1421).
+
+### Added (benchmarks)
+
 - `tick_allocation_census` (echo-alloc-witness, ignored by default) prints
   allocation calls and bytes for one engine tick of 100 and 10,000 rewrites,
   fresh and in steady state (flyingrobots/echo#1422).

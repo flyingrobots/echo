@@ -18,7 +18,7 @@ use warp_core::{
     TrustedRuntimeHost, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
 };
 
-const PACKAGE_HEX: &str =
+pub(super) const PACKAGE_HEX: &str =
     include_str!("../fixtures/ambyte-node-atom-read/executable-operation-package.hex");
 const COORDINATE: &str = "jedit.text.replace_range@1.replaceRange";
 const FIXTURE_TARGET: &str = "2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04";

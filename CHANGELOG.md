@@ -5,6 +5,15 @@
 
 ## Unreleased
 
+### Documentation
+
+- New contributor guide,
+  [Provider component promotion](docs/topics/ProviderComponentPromotion.md):
+  which changes need a promotion, the det-gates G4 builds, `cargo xtask
+  provider-components regenerate`, the `promotion.json` `inputs` digest, and
+  common failures. Linked from `CONTRIBUTING.md` and `README.md`
+  (flyingrobots/echo#1419).
+
 ### Changed
 
 - An engine tick finds which accepted rewrites blocked each rejected one by
@@ -20,6 +29,16 @@
   admitted-Action map when the scheduler coordinator returns an error, as
   its other error exits do (flyingrobots/echo#1072). Witness:
   `coordinator_error_restores_host_admission_state`.
+- Echo's lowerer and `warp-core`'s runtime decoder now refuse alike the
+  three type references outside the Core contract that they used to resolve
+  differently (flyingrobots/echo#1101): an incomplete `Bytes<…`, `Option<…>`
+  and a named `Int` record. Neither decoder looks up text holding whitespace
+  or any of `<>,:=` in the `types` table: this holds for every type the
+  runtime's `Parser::ty` parses and for the lowerer's bounded-read and
+  source-function resolvers. The bounded-read lowerer no longer resolves
+  `kind: "Int"`. The lowerer's `Scope::resolve` documents each form's
+  outcome. Witnesses: one test per form in each decoder
+  (`relation::types::tests`, `edict_read::instructions::tests`).
 
 - `inputs.paths` lock lines name each package's source
   (`lock <name> <version> <source> <checksum>`), and the list covers every
@@ -47,6 +66,32 @@
   refuses the log and leaves the host as it was. Witnesses:
   `admission_refusal_recovery_tests`,
   `recovery_re_evaluates_the_effect_codes`.
+- The reader-predicate mutation gate of ruling C016 N4 rule 6
+  (flyingrobots/echo#1372). Each predicate of Table 70 that a reader or
+  recovery enforces can be switched off in tests, one at a time. For each
+  one, a test shows its rejection vector refused for that predicate and
+  accepted with only that check removed. V17 waits for flyingrobots/echo#1371.
+  The gate's inventory test runs every predicate's vectors.
+  Recovery diagnostics change. An aperture stop outside an abort is now
+  refused as "V19: ..." (it was "V21: a member's arm is illegal for its
+  unit"). Every tag 0 member-kind refusal is now "V20: ..." with its
+  own reason (it was "a fixed member records a tag 0 cause" or "an effect
+  member records a tag 0 cause other than a key deferral"). Recovery's
+  structural check now also refuses a bounded read's key deferral, which only
+  the unit replay refused before. Table 70's V20 row is amended to what the
+  writer emits (council ruling on flyingrobots/echo#1372). The two grant-binding refusals of a
+  capability violation no longer begin with "V8:", and an unpaired code and
+  cause, an unknown class 4 cause byte, or a tag 10 cause outside the range
+  of a code other than 14 no longer begins with "V1:", "V11:" or "V16:". They are bindings or grammar errors, not predicates.
+- `prepare_action_typed_v1` and `TypedPreparationV1`
+  (flyingrobots/echo#1372). The writer and recovery share one typed
+  preparation, and the public `EchoOperationPreparationV1` is its
+  projection. Witnesses show that the writer and recovery get the same
+  typed cause for every fixed cause and for each bounded-read disposition.
+  A recovery vector that changes only one fixed-evidence identity is
+  refused.
+
+- C003 witness 4 through the public tick: after a bounded read commits, a read naming the old parent is `RefusedStale` with no observation, and a `FixedOperation` built on that old parent with corroborated origin evidence and untouched dependencies stays eligible and commits (`intent_on_old_parent_is_stale_after_read_commit`, flyingrobots/echo#1047). The `admitted_but_not_executable_is_o3_not_o2` witness is struck: Table 39 cause O3 described an interim state that ended when preparation began executing the bounded-read kind.
 - A committed Action outcome now carries its decision coordinate, as
   obstructed and conflicting outcomes already did
   (flyingrobots/echo#1084; C003 I3). `EchoOperationReceiptV1::decision_coordinate`

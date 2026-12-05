@@ -598,9 +598,10 @@ const STRUCTURAL_PREFIXES: [&str; 10] = [
 /// `C.`, including `C.` with an empty rest, tested before any imported
 /// qualifier; any intrinsic name or reserved bare constructor name; any
 /// structural spelling, complete or not, inline `Bytes<…>` included; a record with `min` (even
-/// 0) or any other field; a form on which Echo's decoders differ (an
-/// incomplete `Bytes<…`, `Option<…>`, a named `Int` record), each of which
-/// one of the rules above already refuses.
+/// 0) or any other field; an incomplete `Bytes<…`, `Option<…>` and a
+/// named `Int` record, each of which one of the rules above already refuses
+/// and both of Echo's decoders refuse (flyingrobots/echo#1101; the lowerer's
+/// `Scope::resolve` documents each form's outcome).
 ///
 /// D3's range `1 <= M <= 67,108,864` is not checked here. C008 D3: Echo's
 /// read decoder "already limits that type to `Bytes { min: 0, max }` with

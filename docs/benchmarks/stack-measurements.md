@@ -4,7 +4,8 @@
 # Stack measurements on main
 
 This study re-runs the measurements first taken on the `claude/measure-stack`
-branch (2026-10-19 to 2026-10-21, docs/studies/stack-on-main there) against
+branch (2026-10-19 to 2026-10-21, `docs/studies/stack-on-main.md` and
+`docs/studies/stack-on-main/` there) against
 current main. Every table names the command, the date, the Echo commit and the
 host. The October numbers are quoted only where a reader needs the comparison,
 and are labeled with their own revision.
@@ -17,10 +18,14 @@ Tracking: flyingrobots/echo#1426, under flyingrobots/echo#1427.
 - The host was shared with other build jobs during every run (load average
   about 10 on 18 cores at 2026-12-05 12:51 UTC). Treat differences under about
   15% as noise; the F6 tail percentiles are the most affected.
-- Base commit: main `3a5ff0fd` (2026-12-05). The benches came from the port
-  branches named in each section, which add bench and test targets only.
+- Base commit: main `3a5ff0fd` (2026-12-05). Sections that name a port
+  branch ran benches from that branch, which adds bench and test targets
+  only; the F5 append and replay, F6 and conflict-heavy sections ran benches
+  already on main, with no port. Their raw summary lines are in the comments
+  of the pull request that adds this page.
 - Rounds: F5 and F5 durability report the upper median of five validated
-  rounds; the worker sweep reports p50 and p90 of 15 ticks per row; F6 runs
+  rounds; the worker sweep measures 15 ticks per row (this page shows p50;
+  p90 is in the pull request for flyingrobots/echo#1420); F6 runs
   600 frames per scene.
 
 ## Engine tick commit, worker sweep
@@ -28,15 +33,15 @@ Tracking: flyingrobots/echo#1426, under flyingrobots/echo#1427.
 `cargo bench -p warp-benches --bench scheduler_workers`, 2026-12-05, main
 `3a5ff0fd` + `b60f5317` (flyingrobots/echo#1428). Commit p50 ms.
 
-| rewrites | hashes/rewrite | 1 worker | 2 | 4 | 8 | 16 | 18 | 32 | 64 | 256 |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0 | 0.007 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 |
-| 100 | 0 | 0.137 | 0.192 | 0.240 | 0.241 | 0.343 | 0.360 | 0.517 | 0.867 | 1.187 |
-| 100 | 100 | 0.727 | 0.482 | 0.428 | 0.382 | 0.398 | 0.425 | 0.558 | 0.907 | 1.233 |
-| 100 | 1000 | 6.519 | 3.272 | 1.857 | 1.136 | 0.840 | 0.850 | 0.966 | 1.262 | 1.456 |
-| 10000 | 0 | 27.125 | 27.844 | 27.311 | 28.251 | 28.250 | 27.171 | 25.800 | 24.827 | 27.020 |
-| 10000 | 100 | 85.819 | 59.127 | 43.404 | 36.323 | 31.615 | 30.337 | 30.342 | 30.689 | 29.134 |
-| 10000 | 1000 | 719.280 | 330.185 | 175.526 | 114.580 | 86.240 | 80.945 | 75.866 | 66.881 | 66.550 |
+| rewrites | hashes/rewrite | 1 worker | 2 | 4 | 8 | 16 | 18 | 32 | 64 | 128 | 256 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 0.007 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 | 0.004 |
+| 100 | 0 | 0.137 | 0.192 | 0.240 | 0.241 | 0.343 | 0.360 | 0.517 | 0.867 | 1.198 | 1.187 |
+| 100 | 100 | 0.727 | 0.482 | 0.428 | 0.382 | 0.398 | 0.425 | 0.558 | 0.907 | 1.152 | 1.233 |
+| 100 | 1000 | 6.519 | 3.272 | 1.857 | 1.136 | 0.840 | 0.850 | 0.966 | 1.262 | 1.386 | 1.456 |
+| 10000 | 0 | 27.125 | 27.844 | 27.311 | 28.251 | 28.250 | 27.171 | 25.800 | 24.827 | 24.854 | 27.020 |
+| 10000 | 100 | 85.819 | 59.127 | 43.404 | 36.323 | 31.615 | 30.337 | 30.342 | 30.689 | 29.332 | 29.134 |
+| 10000 | 1000 | 719.280 | 330.185 | 175.526 | 114.580 | 86.240 | 80.945 | 75.866 | 66.881 | 66.857 | 66.550 |
 
 Reading: with no per-rewrite work, extra workers cost more than they save at
 100 rewrites and do nothing at 10,000; the commit itself is serial. With real
@@ -73,7 +78,7 @@ ms on a loaded host, 22.177 ms in the quieter A/B run below.
 Every row's census after tier M: 5033 fixture nodes, 5001 other nodes, 5032
 fixture edges, 5000 other edges, 5000 fixture and 5000 other node
 attachments, no edge attachments, the same as in October. The filesystem WAL
-still dominates: about 4 ms per append for either profile.
+still dominates: about 4 to 5 ms per append (5.05 legacy, 3.96 radix).
 
 ## Allocations per committed engine tick
 
@@ -81,15 +86,15 @@ still dominates: about 4 ms per append for either profile.
 2026-12-05, main `3a5ff0fd` + `b7875af5` (flyingrobots/echo#1430). The bytes
 are bytes requested, not live bytes.
 
-| rewrites | tick | allocations | bytes | allocs/rewrite | bytes/rewrite | Oct stack tip allocs/rewrite |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 1 | 637 | 1182792 | 6.37 | 11827.9 | 16.26 |
-| 100 | 2, 3, 4 | 603 | 1009816 | 6.03 | 10098.2 | 15.92 |
-| 10000 | 1 | 46393 | 128602944 | 4.64 | 12860.3 | 13.86 |
-| 10000 | 2, 3, 4 | 44703 | 110802464 | 4.47 | 11080.2 | 13.69 |
+| rewrites | tick | allocations | bytes | allocs/rewrite | bytes/rewrite | Oct allocs/rewrite | Oct bytes/rewrite |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1 | 637 | 1182792 | 6.37 | 11827.9 | 16.26 | 18090.2 |
+| 100 | 2, 3, 4 | 603 | 1009816 | 6.03 | 10098.2 | 15.92 | 16204.0 |
+| 10000 | 1 | 46393 | 128602944 | 4.64 | 12860.3 | 13.86 | 19293.8 |
+| 10000 | 2, 3, 4 | 44703 | 110802464 | 4.47 | 11080.2 | 13.69 | 17353.8 |
 
-Allocation calls per rewrite fell by about two thirds since October, and
-bytes per rewrite by about 40%.
+Since the October stack tip, allocation calls per rewrite fell by 61% to
+67%, and bytes per rewrite by 33% to 38%.
 
 ## F6 game scenes
 
@@ -112,6 +117,18 @@ The bullets and pile scenes are slower than in October and their tails are
 much longer. The loaded host explains some of the tail; it does not obviously
 explain the bullets p50 rising by half. That is a lead for a follow-up, not a
 finding: re-run on an idle host before attributing it.
+
+## Conflict-heavy engine ticks
+
+`cargo bench -p warp-benches --bench scheduler_conflict_blame`, 2026-12-05,
+main `106e9b06` (the bench arrived with the lazy-blockers work, `8a637afe`).
+Commit p50 ms by share of rewrites that overlap.
+
+| rewrites | 0% | 10% | 50% | 90% |
+| ---: | ---: | ---: | ---: | ---: |
+| 1000 | 0.96 | 0.82 | 0.57 | 0.39 |
+| 3000 | 2.73 | 2.85 | 2.31 | 1.66 |
+| 10000 | 10.20 | 10.63 | 8.12 | 6.50 |
 
 ## The two commit-path speedups
 
@@ -141,8 +158,5 @@ Both changes from the branch are already on main; neither needed a port.
 
 - The branch's raw logs, campaign scripts and ledger generator: they describe
   revisions about 1,700 commits behind main.
-- The conflict-heavy bench `scheduler_conflict_blame`: it arrives with the
-  lazy-blockers work (flyingrobots/echo#1416); flyingrobots/echo#1425 checks
-  it after that merges.
 - Sampling profiles: `scene_fixtures_profile` (flyingrobots/echo#1428) is the
   driver for taking them again.

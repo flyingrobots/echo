@@ -17,7 +17,9 @@
 //! ```
 //!
 //! The filesystem runs need `ECHO_F5_WAL_DIR`; each round writes a fresh
-//! subdirectory there and removes it afterwards. Without it, they are
+//! subdirectory there (`<profile>-r<round>`) and removes it afterwards; a
+//! subdirectory of that name that already exists is deleted first, so point
+//! it at an empty directory you own. Without it, they are
 //! skipped and the output says so. Every round is validated; only a run
 //! whose rounds are all valid prints a summary.
 

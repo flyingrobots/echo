@@ -146,16 +146,6 @@ fn a_failed_attempt_append_then_a_retry_takes_distinct_sequences() {
     );
 }
 
-/// The length of the WAL's only segment file.
-fn segment_length(wal_dir: &std::path::Path) -> u64 {
-    let mut files = std::fs::read_dir(wal_dir.join("segments"))
-        .unwrap()
-        .map(|entry| entry.unwrap().metadata().unwrap().len());
-    let length = files.next().expect("one segment");
-    assert!(files.next().is_none(), "one segment");
-    length
-}
-
 /// Item 13, Table 17a row U, for an attempt: the attempt transaction's
 /// commit marker is written and its sync fails. The fault skips the pass's
 /// runtime-posture marker, which is written first and synced, so it lands
@@ -176,7 +166,7 @@ fn an_attempt_whose_marker_sync_failed_is_recovered_on_reopen() {
         let (mut owner, head_key) = host(wal_dir.path(), false, true);
         let read = submit_violator(&mut owner, head_key, b"hello");
         let before = basis(&owner, head_key);
-        let untouched = segment_length(wal_dir.path());
+        let untouched = wal_dir.segment_length();
         owner
             .inject_runtime_wal_filesystem_fault_for_test(
                 FilesystemWalFaultPlan::fail_next(FilesystemWalFaultTarget::CommitMarkerSync)
@@ -193,11 +183,11 @@ fn an_attempt_whose_marker_sync_failed_is_recovered_on_reopen() {
             owner.tick_once().is_err(),
             "the live host refuses later writes"
         );
-        let written = segment_length(wal_dir.path());
+        let written = wal_dir.segment_length();
         assert!(written > untouched, "the attempt's bytes are on disk");
         (read, before, written)
     };
-    assert_eq!(segment_length(wal_dir.path()), written);
+    assert_eq!(wal_dir.segment_length(), written);
     let (reopened, head_key) = host(wal_dir.path(), false, false);
     assert_eq!(
         reopened

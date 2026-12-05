@@ -11,6 +11,12 @@
   memory and on disk (`ECHO_F5_WAL_DIR`), validates every round and prints
   the warp's record census (flyingrobots/echo#1421).
 
+### Added (benchmarks)
+
+- `tick_allocation_census` (echo-alloc-witness, ignored by default) prints
+  allocation calls and bytes for one engine tick of 100 and 10,000 rewrites,
+  fresh and in steady state (flyingrobots/echo#1422).
+
 ### Documentation
 
 - New contributor guide,
@@ -26,7 +32,7 @@
   looking up a tick-local owner index instead of comparing every rejected
   footprint with every accepted one. Recorded blockers, receipts, retained
   provenance and hashes are unchanged. 10,000 rewrites at 50% contention:
-  291 ms to 10 ms per commit. See `docs/studies/lazy-blockers.md` and the
+  291 ms to 10 ms per commit. See `docs/topics/scheduler/studies/lazy-blockers.md` and the
   `scheduler_conflict_blame` benchmark.
 
 ### Fixed
@@ -68,6 +74,14 @@
   (flyingrobots/echo#1386).
 
 ### Added
+
+- Studies (point-in-time measurements with their commands and raw data) live
+  at `docs/topics/<topic>/studies/<study>.md` with YAML frontmatter that names
+  the commit, machine, toolchain, reproduce commands, data files, owning spec
+  and status. `cargo xtask lint-studies` checks it, and `docs-lint` runs
+  it. The footprint-blockers study moved there from `docs/studies/`.
+  `scripts/ensure_spdx.sh` now accepts the blank line Prettier puts after
+  Markdown frontmatter.
 
 - Witnesses for the attempt-record writer's failure paths on a filesystem
   WAL (C016 "Required outcomes", flyingrobots/echo#1370), in

@@ -310,7 +310,10 @@ mod tests {
     fn an_incomplete_bytes_spelling_is_refused_even_when_named() {
         let types = types(&["Bytes<max=7", "example@1.Bytes<max=7"]);
         for name in ["Bytes<max=7", "Bytes<", "example@1.Bytes<max=7"] {
-            assert!(decode(&types, name).is_err(), "{name}");
+            assert!(
+                matches!(decode(&types, name), Err(Error::InvalidArtifact)),
+                "{name}"
+            );
         }
     }
 
@@ -319,8 +322,16 @@ mod tests {
     #[test]
     fn an_option_spelling_is_refused_even_when_named() {
         let types = types(&["Option<X>", "Option<X"]);
-        for name in ["Option<X>", "Option<X", "example@1.Option<X>"] {
-            assert!(decode(&types, name).is_err(), "{name}");
+        // A complete `Option<X>` is an `Option` type, not `Bytes`.
+        assert!(matches!(
+            decode(&types, "Option<X>"),
+            Err(Error::UnsupportedProgram)
+        ));
+        for name in ["Option<X", "example@1.Option<X>"] {
+            assert!(
+                matches!(decode(&types, name), Err(Error::InvalidArtifact)),
+                "{name}"
+            );
         }
     }
 

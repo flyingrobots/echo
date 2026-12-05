@@ -7,6 +7,16 @@
 
 ### Added
 
+- The seven Acceptance witnesses of flyingrobots/echo#1065, under ruling
+  C016 N6-b (units that hold a bounded read): `all_refused_tick_does_not_advance_the_parent`,
+  `failed_candidate_does_not_advance_the_parent` (through `tick_once` and
+  through `settle_action_batch_v1`), `successive_refused_attempts_stay_separately_attributable`,
+  `fresh_intent_on_the_unchanged_parent_is_still_eligible`,
+  `committed_empty_proposal_advances_the_parent`,
+  `recovered_host_reproduces_the_refusal_without_a_commit` and
+  `empty_candidate_vector_makes_no_commit`. They pass on the behaviour
+  #1216 and #1217 delivered; runtime behaviour is unchanged.
+
 - Internal tests `charge_above_u_is_a_violation` and
   `charge_equal_to_u_is_not_a_violation` (`bounded_read_tick_tests.rs`) pin
   spec F5 at the completed-run check (flyingrobots/echo#1083). A bound one

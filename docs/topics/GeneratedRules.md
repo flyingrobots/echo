@@ -375,7 +375,7 @@ addition's constant bound is read from `term <= c`, `term < c` (as `c - 1`),
 `term == c` and the reversed forms `c >= term`, `c > term`, `c == term`, so
 `at < 11`, `11 > at` and `at <= 10` all bound `at` by 10 (#1010). A guard over a different term proves
 nothing. Edict's totality rule (`crates/amblicit-syntax/src/target_ir/totality.rs`
-in `flyingrobots/amblicit`) uses no other facts here: a `require` stops
+in `ambyte-lang/ambyte`) uses no other facts here: a `require` stops
 evaluation when it fails, so its predicate does hold at later nodes, but the
 rule does not assume it, and Echo follows the rule. State such a bound as an
 input constraint, inside the same `all`, or as the predicate of an `if` whose
@@ -739,7 +739,7 @@ outside the workspace because warp-core's own test targets inherit
 **Decision 2026-10-15, accepted, effective when
 [flyingrobots/echo#889](https://github.com/flyingrobots/echo/pull/889) merges to
 `main`; until that merge it is a proposal and ADR 0023 governs unchanged. Tracks
-[flyingrobots/jedit#296](https://github.com/flyingrobots/jedit/issues/296).
+[flyingrobots/jedit#296](https://github.com/flyingrobots/jim-editor/issues/296).
 Supersedes in part [ADR 0023](../adr/0023-admitted-executable-operation-packages.md):
 every requirement that assumes the rope law is an imported declarative
 resource or lawpack, wherever it appears in ADR 0023 (the rope-law closure,

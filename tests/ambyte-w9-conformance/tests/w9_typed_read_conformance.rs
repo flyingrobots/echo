@@ -1623,6 +1623,26 @@ fn low_u_mutation_run(stored: &Stored, oracle: &Outcome, calculated: u64) -> Par
         }
         other => other?,
     };
+    // The oracle again, on the exact invocation bytes Echo admitted
+    // (flyingrobots/echo#1114): the same violation.
+    let t = oracle_translation()?;
+    let ctx =
+        AdmittedContext::with_bound_unchecked(read_grant(), versions(), Tariff::ambyte_v2(), U_LOW);
+    let case = oracle_case(&t, &reached.invocation, 0);
+    case.declarations();
+    let again = ambyte_oracle::evaluate(
+        &t.plan,
+        &case.invocation,
+        &ctx,
+        &oracle_basis(stored),
+        &MemoryIntrinsics,
+        &mut Standard::Source,
+    );
+    assert_eq!(
+        again.outcome(),
+        oracle,
+        "the oracle on Echo's admitted bytes"
+    );
     let EchoOperationActionOutcomeV1::Violated(result) = &reached.outcome else {
         return Err(refused(Step::EchoOutcome)(&reached.outcome));
     };

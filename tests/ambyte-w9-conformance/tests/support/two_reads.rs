@@ -473,6 +473,7 @@ fn two_case(
     // Echo first: the oracle reads the exact invocation bytes Echo admitted.
     let reached = two_drive(stored, input)?;
     let case = oracle_case(&t, &reached.invocation, 0);
+    case.declarations();
     let inv = case.invocation;
     let obs = two_oracle_observe(&t, &ctx, stored, &inv);
     assert!(want(obs.outcome()), "oracle outcome {:?}", obs.outcome());

@@ -380,6 +380,15 @@ fn strip_bound(package: &mut Value, target: &mut Value) {
 }
 
 pub fn package(build: &Build) -> (Vec<u8>, [u8; 32]) {
+    package_with_failures(build, |_| {})
+}
+
+/// Builds the package with `edit` applied to the read step's
+/// `obstructionFailures` list, repinned coherently.
+pub fn package_with_failures(
+    build: &Build,
+    edit: impl FnOnce(&mut Vec<Value>),
+) -> (Vec<u8>, [u8; 32]) {
     let mut package = decode(&hex::decode(SINGLE.trim()).unwrap()).unwrap();
     let mut program = embedded(&package, "program");
     let mut core = embedded(&program, "core_artifact");
@@ -460,15 +469,17 @@ pub fn package(build: &Build) -> (Vec<u8>, [u8; 32]) {
             "obstructionFailures",
             // The compiler's form: the failure set in bytewise order
             // (flyingrobots/echo#1129).
-            Value::Array(
-                declared
+            Value::Array({
+                let mut listed: Vec<Value> = declared
                     .iter()
                     .map(|failure| failure.runtime_tag())
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .map(text)
-                    .collect(),
-            ),
+                    .collect();
+                edit(&mut listed);
+                listed
+            }),
         ),
     ]);
     let core_identity = digest("edict.core.module/v1", &core).unwrap();
@@ -650,6 +661,19 @@ pub fn run(
     scans: u64,
     limits: ReadLimits,
 ) -> Result<ReadResult, ReadError> {
+    run_with_failures(frontier, start, build, read, scans, limits, |_| {})
+}
+
+/// [`run`] over a package whose `obstructionFailures` list `edit` changed.
+pub fn run_with_failures(
+    frontier: &WorldlineFrontier,
+    start: NodeKey,
+    build: &Build,
+    read: Value,
+    scans: u64,
+    limits: ReadLimits,
+    edit: impl FnOnce(&mut Vec<Value>),
+) -> Result<ReadResult, ReadError> {
     let aperture = [start];
     let (edge_types, node_types) = (sorted(&["left", "right"]), sorted(&["branch", "leaf"]));
     let view = ReadView::at(frontier, &aperture)
@@ -660,7 +684,7 @@ pub fn run(
             max_edge_scans: scans,
         })
         .unwrap();
-    let (package, pin) = package(build);
+    let (package, pin) = package_with_failures(build, edit);
     let input = encode(&record([("read", read)])).unwrap();
     evaluate(&package, pin, &input, &view, limits)
 }

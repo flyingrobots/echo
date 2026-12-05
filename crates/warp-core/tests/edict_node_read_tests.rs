@@ -841,9 +841,10 @@ fn obstruction_failures_must_be_the_sorted_failure_set() {
     ];
     for (name, edit) in edits {
         let (changed, pin) = change(&raw, edit);
-        assert!(
-            evaluate(&changed, pin, &input, &view, limits()).is_err(),
-            "{name} list was evaluated"
+        assert_eq!(
+            evaluate(&changed, pin, &input, &view, limits()),
+            Err(ReadError::Evaluation(EvaluationError::UnsupportedProgram)),
+            "{name} list"
         );
     }
 }

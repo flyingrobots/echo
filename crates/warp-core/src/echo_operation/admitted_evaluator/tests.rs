@@ -696,6 +696,15 @@ impl super::EvaluationCall for CauseCall {
 /// bytes and the admission evidence its record keeps. For every fixed cause,
 /// and for a prepared compare-and-set; the writer's public result is the
 /// projection of that typed cause (rule 5a: its kind and cause byte).
+///
+/// The cause is injected here on both sides, so this proves the projection
+/// and the shared path, not the evaluator. Eight causes are also driven
+/// through the production evaluator in
+/// `prepare_action_typed_v1_gives_writer_and_recovery_the_natural_fixed_cause`.
+/// The rest are injected only, because no fixture here reaches them
+/// through the production evaluator: the kind mismatch, the anchor and warp
+/// causes, the descent and footprint causes, an observation that changed or
+/// is unavailable, and every `Projection` sub-cause.
 #[test]
 fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_fixed_cause() {
     use super::super::{
@@ -808,6 +817,250 @@ fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_fixed_cause() {
             (recorded.kind, recorded.cause),
             (cause.kind(), ObstructionCauseV1::of(cause)),
             "{cause:?}"
+        );
+    }
+}
+
+/// A one-warp state like `state_with(&[target])`, with `target` shaped by
+/// `shape` instead of holding the fixture's atom.
+fn state_shaped(
+    target: NodeKey,
+    shape: impl FnOnce(&mut crate::GraphStore, crate::NodeId),
+) -> crate::WorldlineState {
+    use super::super::fixed_characterization_tests::warp;
+    let root_node = crate::make_node_id("characterization-root");
+    let mut store = crate::GraphStore::new(warp());
+    store.insert_node(
+        root_node,
+        crate::NodeRecord {
+            ty: crate::make_type_id("characterization-root-type"),
+        },
+    );
+    shape(&mut store, target.local_id);
+    let mut warp_state = crate::WarpState::new();
+    warp_state.upsert_instance(
+        crate::WarpInstance {
+            warp_id: warp(),
+            root_node,
+            parent: None,
+        },
+        store,
+    );
+    crate::WorldlineState::new(
+        warp_state,
+        NodeKey {
+            warp_id: warp(),
+            local_id: root_node,
+        },
+    )
+    .expect("fixture state is lawful")
+}
+
+/// C016 Required outcomes (flyingrobots/echo#1372), driven through the
+/// production evaluator: for each fixed cause a compare-and-set or a create
+/// reaches naturally, the writer (on its admitted invocation) and recovery
+/// (which re-admits from the retained bytes and admission evidence) both
+/// get exactly the cause the deciding parent warrants. The invocation is
+/// admitted at the fixture state and decided at a parent that differs from
+/// it, so an evaluator or a parent other than the deciding one gives
+/// another cause. The causes no fixture reaches through the production
+/// evaluator are injected in
+/// `prepare_action_typed_v1_gives_writer_and_recovery_the_same_fixed_cause`.
+#[test]
+fn prepare_action_typed_v1_gives_writer_and_recovery_the_natural_fixed_cause() {
+    use super::super::fixed_characterization_tests::{policy, ATOM_TYPE, NODE_TYPE};
+    use super::super::{
+        prepare_action_typed_v1, readmit_recorded_action_v1, RecordedBoundedReadGrantsV1,
+        TypedCauseV1,
+    };
+    use super::FixedOperationCause as C;
+    use crate::attachment::{AtomPayload, AttachmentValue};
+    use crate::EchoOperationBudgetV1;
+    let atom = |ty: &str, bytes: &'static [u8]| {
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            crate::make_type_id(ty),
+            bytes::Bytes::from_static(bytes),
+        )))
+    };
+    let node_of = |store: &mut crate::GraphStore, id: crate::NodeId, ty: &str| {
+        store.insert_node(
+            id,
+            crate::NodeRecord {
+                ty: crate::make_type_id(ty),
+            },
+        );
+    };
+    let cas = compare_and_set_installation();
+    let create = create_installation();
+    let present = node("present");
+    let absent = node("absent");
+    let state = state_with(&[present]);
+    let empty = state_with(&[]);
+    let budget = package_budget();
+    let cas_with = |expected: &[u8], replacement: &[u8], budget| {
+        compare_and_set_invocation(&cas, &state, present, expected, replacement, budget)
+    };
+    let created = |budget| create_invocation(&create, &empty, absent, b"created", budget);
+    let committing = cas_with(b"before", b"after", budget);
+    // (label, installation, invocation, admission state, deciding parent,
+    // expected cause)
+    let cases = [
+        (
+            "cas precondition mismatch",
+            &cas,
+            cas_with(b"other", b"after", budget),
+            &state,
+            state.clone(),
+            C::PreconditionMismatch,
+        ),
+        (
+            "cas replacement too large",
+            &cas,
+            cas_with(b"before", &[7; 17], budget),
+            &state,
+            state.clone(),
+            C::ReplacementTooLarge,
+        ),
+        (
+            "cas budget exhausted",
+            &cas,
+            cas_with(
+                b"before",
+                b"after",
+                EchoOperationBudgetV1::new(4, 4_096, 36),
+            ),
+            &state,
+            state.clone(),
+            C::BudgetExhausted,
+        ),
+        (
+            "cas node missing at the parent",
+            &cas,
+            committing.clone(),
+            &state,
+            state_with(&[]),
+            C::NodeMissing,
+        ),
+        (
+            "cas node of another type at the parent",
+            &cas,
+            committing.clone(),
+            &state,
+            state_shaped(present, |store, id| {
+                node_of(store, id, "another-node-type");
+                store.set_node_attachment(id, atom(ATOM_TYPE, b"before"));
+            }),
+            C::NodeTypeMismatch,
+        ),
+        (
+            "cas attachment missing at the parent",
+            &cas,
+            committing.clone(),
+            &state,
+            state_shaped(present, |store, id| node_of(store, id, NODE_TYPE)),
+            C::AttachmentMissing,
+        ),
+        (
+            "cas attachment of another type at the parent",
+            &cas,
+            committing.clone(),
+            &state,
+            state_shaped(present, |store, id| {
+                node_of(store, id, NODE_TYPE);
+                store.set_node_attachment(id, atom("another-atom-type", b"before"));
+            }),
+            C::AttachmentTypeMismatch,
+        ),
+        (
+            "cas attachment that descends at the parent",
+            &cas,
+            committing.clone(),
+            &state,
+            state_shaped(present, |store, id| {
+                node_of(store, id, NODE_TYPE);
+                store.set_node_attachment(
+                    id,
+                    Some(AttachmentValue::Descend(crate::make_warp_id("elsewhere"))),
+                );
+            }),
+            C::AttachmentNotAtom,
+        ),
+        (
+            "cas changed atom at the parent",
+            &cas,
+            committing.clone(),
+            &state,
+            state_shaped(present, |store, id| {
+                node_of(store, id, NODE_TYPE);
+                store.set_node_attachment(id, atom(ATOM_TYPE, b"changed"));
+            }),
+            C::PreconditionMismatch,
+        ),
+        (
+            "create budget exhausted",
+            &create,
+            created(EchoOperationBudgetV1::new(3, 64, 64)),
+            &empty,
+            empty.clone(),
+            C::BudgetExhausted,
+        ),
+        (
+            "create occupied at the parent",
+            &create,
+            created(budget),
+            &empty,
+            state_with(&[absent]),
+            C::PreconditionMismatch,
+        ),
+    ];
+    let grants = std::collections::BTreeMap::new();
+    for (label, installed, invocation, admission_state, parent, expected) in cases {
+        let bytes = invocation.to_canonical_bytes().expect("invocation encodes");
+        let writer = admit_invocation_v1(
+            Some(installed),
+            policy(installed),
+            &bytes,
+            invocation.evaluation_basis,
+            admission_state,
+            EchoOperationEvaluationAuthorityV1::new(),
+            None,
+        )
+        .expect("fixture invocation admits");
+        let recovery = readmit_recorded_action_v1(
+            installed,
+            &bytes,
+            writer.admission_policy.maximum_delegated_budget,
+            writer.admission_policy_id,
+            writer.admission_id,
+            RecordedBoundedReadGrantsV1 {
+                grants: &grants,
+                attempt_position: 0,
+                worldline: invocation.evaluation_basis.writer_head().worldline_id,
+            },
+        )
+        .expect("recovery re-admits the member from its evidence");
+        let typed = |admitted: &AdmittedEchoOperationInvocation| {
+            prepare_action_typed_v1(
+                Some(installed),
+                admitted,
+                invocation.evaluation_basis,
+                &parent,
+                crate::POLICY_ID_NO_POLICY_V0,
+                &admitted.evaluation_authority,
+                false,
+                &mut super::ProductionCall,
+            )
+            .cause()
+        };
+        assert_eq!(
+            typed(&writer),
+            TypedCauseV1::FixedCause(expected),
+            "{label}: the writer"
+        );
+        assert_eq!(
+            typed(&recovery),
+            TypedCauseV1::FixedCause(expected),
+            "{label}: recovery"
         );
     }
 }

@@ -614,7 +614,10 @@ pub(crate) fn aperture_membership_predicate_is_proved_by_a_mutation() {
 /// retained bytes and the grant recorded before the attempt: for each
 /// bounded-read disposition, with its observation and uncovered reads, and
 /// for a stale basis. `RefusedOutsideKeys` has no public path (the
-/// aperture check precedes every read; C014 K3), so it has no vector here.
+/// aperture check precedes every read; C014 K3), so its vector injects one
+/// step: the production evaluator runs the same read with an aperture that
+/// covers its node, and its completed success is handed to preparation for
+/// the record's narrower aperture, which leaves that read uncovered.
 #[cfg(feature = "trusted_runtime")]
 #[test]
 fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_read_disposition() {
@@ -626,6 +629,23 @@ fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_read_disposition()
         Void,
         /// A parent whose state changed since the read's basis.
         Stale,
+        /// The production evaluator's completed success under a wider
+        /// aperture (`RefusedOutsideKeys`).
+        Wide,
+    }
+    /// Evaluates `wide` with the production evaluator in place of the
+    /// invocation preparation hands it.
+    struct WideCall<'a>(&'a AdmittedEchoOperationInvocation);
+    impl admitted_evaluator::EvaluationCall for WideCall<'_> {
+        fn call(
+            &mut self,
+            evaluator: &dyn admitted_evaluator::AdmittedEvaluator,
+            _: &AdmittedEchoOperationInvocation,
+            parent: &admitted_evaluator::FrozenParent<'_>,
+        ) -> Result<admitted_evaluator::EvaluationVerdict, admitted_evaluator::InfrastructureFault>
+        {
+            evaluator.evaluate(self.0, parent)
+        }
     }
     type Case = (&'static str, Vec<u8>, Run, fn(&TypedCauseV1) -> bool);
     let base = fixture(b"hello", b"hello");
@@ -695,7 +715,13 @@ fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_read_disposition()
         base.basis.commit_id(),
         base.basis.application_basis(),
     );
-    let cases: [Case; 6] = [
+    let both = if base.first < base.second {
+        vec![base.first, base.second]
+    } else {
+        vec![base.second, base.first]
+    };
+    let wide = writer(&read(both, b"hello"));
+    let cases: [Case; 7] = [
         (
             "commit",
             base.invocation_bytes.clone(),
@@ -728,6 +754,12 @@ fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_read_disposition()
             base.invocation_bytes.clone(),
             Run::Stale,
             |cause| matches!(cause, TypedCauseV1::BasisInvalid),
+        ),
+        (
+            "outside keys",
+            read(vec![base.second], b"hello"),
+            Run::Wide,
+            |cause| matches!(cause, TypedCauseV1::ReadOutsideKeys(_, uncovered) if !uncovered.is_empty()),
         ),
     ];
     for (label, bytes, run, expected) in cases {
@@ -774,6 +806,10 @@ fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_read_disposition()
                     stale_basis,
                     &mut admitted_evaluator::ProductionCall,
                 ),
+            ),
+            Run::Wide => (
+                typed(&writer, &base.state, base.basis, &mut WideCall(&wide)),
+                typed(&recovery, &base.state, base.basis, &mut WideCall(&wide)),
             ),
         };
         assert!(expected(&written), "{label}: {written:?}");

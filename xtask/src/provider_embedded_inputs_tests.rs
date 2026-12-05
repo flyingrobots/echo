@@ -5,6 +5,8 @@
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+const PACKAGE: &str = "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+
 /// A throwaway repository root holding crate `crates/a`.
 struct Tree {
     root: PathBuf,
@@ -18,7 +20,8 @@ impl Tree {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&root)?;
+        fs::create_dir_all(root.join("crates/a"))?;
+        fs::write(root.join("crates/a/Cargo.toml"), PACKAGE)?;
         Ok(Self { root })
     }
 
@@ -236,17 +239,6 @@ fn c_string_literals_are_lexed() -> Result<()> {
 }
 
 #[test]
-fn a_custom_target_path_in_the_manifest_is_refused() -> Result<()> {
-    let tree = Tree::new("manifest")?;
-    tree.write("crates/a/src/lib.rs", "")?.write(
-        "crates/a/Cargo.toml",
-        "[package]\nname = \"a\"\n\n[lib]\npath = \"src/other.rs\"\n",
-    )?;
-    assert!(tree.scan().is_err());
-    Ok(())
-}
-
-#[test]
 fn a_test_only_function_with_generic_commas_is_skipped_whole() -> Result<()> {
     assert_eq!(
         scan_before_x(
@@ -268,23 +260,6 @@ fn a_raw_c_string_ending_in_a_backslash_is_lexed() -> Result<()> {
 }
 
 #[test]
-fn custom_target_paths_in_any_toml_spelling_are_refused() -> Result<()> {
-    for manifest in [
-        "[lib] # c\npath = \"src/other.rs\"\n",
-        "[ lib ]\npath = \"src/other.rs\"\n",
-        "lib.path = \"src/other.rs\"\n",
-        "[lib]\n\"path\" = \"src/other.rs\"\n",
-        "[package]\nbuild = \"gen.rs\"\n",
-    ] {
-        let tree = Tree::new("manifest-spelling")?;
-        tree.write("crates/a/src/lib.rs", "")?
-            .write("crates/a/Cargo.toml", manifest)?;
-        assert!(tree.scan().is_err(), "{manifest}");
-    }
-    Ok(())
-}
-
-#[test]
 fn a_conditional_path_attribute_is_refused() -> Result<()> {
     let tree = Tree::new("cfg-attr-path")?;
     tree.write(
@@ -294,5 +269,49 @@ fn a_conditional_path_attribute_is_refused() -> Result<()> {
     .write("crates/a/src/m.rs", "")?
     .write("crates/a/src/real.rs", "")?;
     assert!(tree.scan().is_err());
+    Ok(())
+}
+
+#[test]
+fn build_targets_come_from_cargo_not_from_the_manifest_text() -> Result<()> {
+    // Cargo resolves every TOML spelling of a target path; the scan starts
+    // from the files Cargo builds (echo#1393 Baker Street rounds 2 and 3).
+    for (manifest, root_file) in [
+        ("[lib]\npath = \"src/other.rs\"\n", "src/other.rs"),
+        ("[lib] # c\npath = \"src/other.rs\"\n", "src/other.rs"),
+        ("[ lib ]\npath = \"src/other.rs\"\n", "src/other.rs"),
+        ("lib = { path = \"src/other.rs\" }\n", "src/other.rs"),
+        ("[lib]\n\"path\" = \"src/other.rs\"\n", "src/other.rs"),
+        (
+            "bin = [{ name = \"b\", path = \"src/other.rs\" }]\n",
+            "src/other.rs",
+        ),
+    ] {
+        let tree = Tree::new("targets")?;
+        let package = if manifest.starts_with('[') {
+            format!("{PACKAGE}{manifest}")
+        } else {
+            // A top-level key must precede the first table.
+            format!("{manifest}{PACKAGE}")
+        };
+        tree.write("crates/a/Cargo.toml", &package)?
+            .write("crates/a/src/lib.rs", "")?
+            .write(
+                &format!("crates/a/{root_file}"),
+                "const O: &[u8] = include_bytes!(\"../../../o.bin\");\nfn main() {}\n",
+            )?;
+        assert_eq!(tree.scan()?, vec!["o.bin".to_owned()], "{manifest}");
+    }
+    let tree = Tree::new("build-script")?;
+    tree.write(
+        "crates/a/Cargo.toml",
+        &PACKAGE.replace("edition", "build = \"gen.rs\"\nedition"),
+    )?
+    .write("crates/a/src/lib.rs", "")?
+    .write(
+        "crates/a/gen.rs",
+        "const G: &[u8] = include_bytes!(\"../../g.bin\");\nfn main() {}\n",
+    )?;
+    assert_eq!(tree.scan()?, vec!["g.bin".to_owned()]);
     Ok(())
 }

@@ -516,6 +516,12 @@ checksum = "c4"
         std::fs::create_dir_all(root.join("crates/a/src"))?;
         std::fs::create_dir_all(root.join("crates/b/src"))?;
         std::fs::write(root.join("crates/b/src/lib.rs"), "")?;
+        for name in ["a", "b"] {
+            std::fs::write(
+                root.join(format!("crates/{name}/Cargo.toml")),
+                format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"),
+            )?;
+        }
         std::fs::write(
             root.join("crates/a/src/lib.rs"),
             "const B: &[u8] = include_bytes!(\"../../b/x.bin\");\n\

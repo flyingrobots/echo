@@ -51,18 +51,19 @@ const PINNED_RUST_TOOLCHAIN: &str = "1.90.0";
 const PINNED_RUSTC_COMMIT: &str = "1159e78c4747b02ef996e55082b704c09b970588";
 const PINNED_CARGO_COMMIT: &str = "840b83a10fb0e039a83f4d70ad032892c287570a";
 
-/// Reviewed identity that the portable promotion command is permitted to install.
-pub(crate) const APPROVED_CHECKED_COMPONENT_SHA256: &str =
-    "4559a84f5e003ef1b3eae1452869a7cd41f03e8115a30e7049dc325aa2103e2e";
+/// Reviewed identity that the portable promotion command is permitted to install,
+/// read from `promotion.json`.
+pub(crate) const APPROVED_CHECKED_COMPONENT_SHA256: Option<&str> =
+    crate::provider_promotion::PROMOTED_LOWERER_SHA256;
 pub(crate) const CHECKED_COMPONENT_REPOSITORY_PATH: &str =
     "schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm";
 
 /// Repository path reserved for the approved verifier component.
 pub(crate) const VERIFIER_CHECKED_COMPONENT_REPOSITORY_PATH: &str =
     "schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm";
-/// Approved SHA-256 identity of the checked verifier component.
-pub(crate) const APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256: &str =
-    "6be2887f08628e076491bf0b925dd0b51540844cc2d0b0700fcca6d9638855fc";
+/// Approved SHA-256 identity of the checked verifier component, read from `promotion.json`.
+pub(crate) const APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256: Option<&str> =
+    crate::provider_promotion::PROMOTED_VERIFIER_SHA256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ProviderComponentSpec {
@@ -86,7 +87,7 @@ const LOWERER_SPEC: ProviderComponentSpec = ProviderComponentSpec {
     wit_source: LOWERER_WIT_SOURCE,
     callable_export: LOWER_EXPORT,
     checked_repository_path: CHECKED_COMPONENT_REPOSITORY_PATH,
-    approved_sha256: Some(APPROVED_CHECKED_COMPONENT_SHA256),
+    approved_sha256: APPROVED_CHECKED_COMPONENT_SHA256,
 };
 
 const VERIFIER_SPEC: ProviderComponentSpec = ProviderComponentSpec {
@@ -98,7 +99,7 @@ const VERIFIER_SPEC: ProviderComponentSpec = ProviderComponentSpec {
     wit_source: VERIFIER_WIT_SOURCE,
     callable_export: VERIFY_EXPORT,
     checked_repository_path: VERIFIER_CHECKED_COMPONENT_REPOSITORY_PATH,
-    approved_sha256: Some(APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256),
+    approved_sha256: APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256,
 };
 
 fn export_missing_kind(spec: &ProviderComponentSpec) -> ProviderLowererComponentErrorKind {
@@ -803,7 +804,13 @@ fn require_component_identity_for(
 }
 
 fn require_approved_checked_digest(spec: &ProviderComponentSpec) -> Result<&'static str> {
-    spec.approved_sha256.ok_or_else(|| {
+    // The compile-time digests are approvals only when the whole record parses.
+    let approved = if crate::provider_promotion::compiled_record_is_valid() {
+        spec.approved_sha256
+    } else {
+        None
+    };
+    approved.ok_or_else(|| {
         ProviderLowererComponentError::new(
             ProviderLowererComponentErrorKind::CheckedIdentityUnapproved,
             spec.contract_coordinate,
@@ -1771,7 +1778,7 @@ mod tests {
         );
         assert_eq!(
             VERIFIER_SPEC.approved_sha256,
-            Some(APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256)
+            APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256
         );
         assert_eq!(
             sha256(VERIFIER_SPEC.wit_source.as_bytes()),
@@ -1791,11 +1798,11 @@ mod tests {
         )?;
         require_lowerer_component_identity(&lowerer)?;
         assert_eq!(
-            require_approved_checked_digest(&VERIFIER_SPEC)?,
+            Some(require_approved_checked_digest(&VERIFIER_SPEC)?),
             APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256
         );
         assert_eq!(
-            require_verifier_checked_identity()?,
+            Some(require_verifier_checked_identity()?),
             APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256
         );
         Ok(())
@@ -1871,7 +1878,7 @@ mod tests {
         );
         assert_eq!(
             LOWERER_SPEC.approved_sha256,
-            Some(APPROVED_CHECKED_COMPONENT_SHA256)
+            APPROVED_CHECKED_COMPONENT_SHA256
         );
         assert_eq!(
             LOWERER_SPEC.checked_repository_path,
@@ -1985,7 +1992,7 @@ mod tests {
             "../../schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm"
         );
         assert_eq!(
-            digest_hex(&sha256(bytes)),
+            Some(digest_hex(&sha256(bytes)).as_str()),
             APPROVED_CHECKED_VERIFIER_COMPONENT_SHA256
         );
         let first = temporary_output("verifier-promotion-valid-a");
@@ -2724,7 +2731,7 @@ mod tests {
             "../../schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm"
         );
         assert_eq!(
-            digest_hex(&sha256(bytes)),
+            Some(digest_hex(&sha256(bytes)).as_str()),
             APPROVED_CHECKED_COMPONENT_SHA256
         );
         let first = temporary_output("promotion-valid-a");

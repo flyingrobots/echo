@@ -5,6 +5,9 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[allow(dead_code)]
+mod promotion_record;
+
 #[rustfmt::skip]
 #[allow(dead_code)]
 #[path = "../../echo-edict-provider-lowerer/tests/fixtures/generated_echo_dpo.rs"]
@@ -64,8 +67,7 @@ const SEMANTIC_DIGEST: &str =
     "sha256:d3b9170373dc30369b1c7d3435f8c3d2183de063dc9e3b18d4b1f41eeac334c9";
 const RELEASE_DIGEST: &str =
     "sha256:c39449495281b51f978468d08c21e93bcfa423176063b41675da61e4674b0066";
-const PACKAGE_ARTIFACT_SHA256: &str =
-    "ba3937dc44fcf561d5cb5aa1eff1ed006806708a7387e7b2816880ede48583fb";
+const PACKAGE_ARTIFACT_SHA256: &str = promotion_record::PACKAGE_ARTIFACT_SHA256;
 const OTHER_PACKAGE_ARTIFACT_SHA256: &str =
     "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 

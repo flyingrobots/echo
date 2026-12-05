@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest as _, Sha256};
 
-const EXPECTED_PROVIDER_DIGEST: &str =
-    "sha256:ba3937dc44fcf561d5cb5aa1eff1ed006806708a7387e7b2816880ede48583fb";
-const EXPECTED_MANIFEST_RAW_SHA256: &str =
-    "a3872fde001c575c9f118999cb636a8941e7e6e088cda175f1c3f2069ef940e6";
+mod promotion_record;
+
+const EXPECTED_PROVIDER_SHA256: &str = promotion_record::PACKAGE_ARTIFACT_SHA256;
+const EXPECTED_MANIFEST_RAW_SHA256: &str = promotion_record::MANIFEST_RAW_SHA256;
 
 const PACKAGE_PATHS: [&str; 28] = [
     "components/lowerer.echo-dpo.component.wasm",
@@ -138,6 +138,22 @@ fn expected_paths() -> Vec<String> {
 }
 
 #[test]
+fn the_promotion_record_is_whole_json_with_the_extracted_digests() {
+    let record: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/edict-provider/components/v1/promotion.json"
+    ))
+    .expect("promotion record is JSON");
+    assert_eq!(
+        record["packageArtifactSha256"].as_str(),
+        Some(EXPECTED_PROVIDER_SHA256)
+    );
+    assert_eq!(
+        record["manifestRawSha256"].as_str(),
+        Some(EXPECTED_MANIFEST_RAW_SHA256)
+    );
+}
+
+#[test]
 fn generation_writes_the_exact_package_and_check_mode_is_read_only() {
     let directory = TestDirectory::new("write-check");
     let generated = run_package(directory.path(), false);
@@ -155,8 +171,10 @@ fn generation_writes_the_exact_package_and_check_mode_is_read_only() {
     let manifest: serde_json::Value =
         serde_json::from_slice(manifest_bytes).expect("provider manifest is JSON");
     assert_eq!(
-        manifest["provider"]["digest"].as_str(),
-        Some(EXPECTED_PROVIDER_DIGEST)
+        manifest["provider"]["digest"]
+            .as_str()
+            .and_then(|digest| digest.strip_prefix("sha256:")),
+        Some(EXPECTED_PROVIDER_SHA256)
     );
     assert_eq!(
         hex::encode(Sha256::digest(manifest_bytes)),

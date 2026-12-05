@@ -254,6 +254,17 @@
   bounds are not exactly those, in the judgment's order. An external action and input constraints are
   refused.
 
+- `schemas/edict-provider/components/v1/promotion.json` records every
+  promoted provider-component digest and the G4 run that built the bytes;
+  xtask's approved identities and the `echo-wesley-gen` package goldens read
+  it (flyingrobots/echo#1337, stage 1 of #1336).
+  `cargo xtask provider-components regenerate --candidates <dir>
+  (--write|--check)` is the one command that writes the component bytes, the
+  provider package and the record. `cargo xtask provider-components inputs
+  (--write|--check)` generates `inputs.paths`, the components' build inputs,
+  from their `cargo metadata` closure; a test fails when it is stale. CI
+  checks are otherwise unchanged.
+
 ### Changed
 
 - Maintained docs name the renamed repositories (`flyingrobots/jim-editor`,

@@ -9,6 +9,43 @@ Issue #655 binds these exact components by digest. Checked presence and package
 binding do not claim that Echo has installed, admitted, authorized, or executed
 them.
 
+## Promotion record and build inputs
+
+`promotion.json` is the one record of the promoted digests: both component
+SHA-256 values, the provider package digest, the provider manifest's raw
+SHA-256, and the G4 run (run id, source commit, both candidates' hashes) that
+built the bytes. xtask's approved identities and the `echo-wesley-gen` package
+goldens read it; the digests quoted below are descriptive copies.
+
+Promote only with:
+
+```sh
+cargo xtask provider-components regenerate --candidates <dir> --write \
+  --run-id <det-gates run id> --source-commit <commit>
+```
+
+`<dir>` holds the G4 candidates `build{1,2}.{lowerer,verifier}.component.wasm`
+(the `build-repro-artifacts` artifact). The command audits both candidates,
+requires them to be byte-identical, writes the component bytes and their
+`echo-wesley-gen` asset carriers, regenerates the provider package and its
+manifest through `echo-edict-provider-package`, resynchronizes the carriers, and
+rewrites `promotion.json`. `--check` writes nothing and reports every stale
+output in one pass. It never regenerates the C010 witness or any golden that
+records behaviour rather than a digest.
+
+`inputs.paths` lists the components' build inputs. It is generated, never
+edited, by `cargo xtask provider-components inputs --write` from the
+`cargo metadata` closure of `echo-edict-provider-lowerer` and
+`echo-edict-provider-verifier` (the wasm target, plus the unfiltered host closure for build scripts and
+proc-macros; normal and build edges): each
+workspace crate's directory, each external package's `Cargo.lock` version and
+checksum, each file a closure crate's `src/` or `build.rs` embeds from
+outside its directory (`include_bytes!`, `include_str!`, `#[path]`), the
+closure of xtask's componentization crates, `rust-toolchain*`,
+`.cargo/config*`, the workspace `Cargo.toml` (release profile), the G4 workflow
+and xtask's component build driver. An xtask test fails when the list is stale
+or misses a closure dependency (`inputs --check` reports the drift).
+
 `lowerer.echo-dpo.component.wasm` implements
 `edict:target-provider/lowerer@1.0.0`. It was built from
 `echo-edict-provider-lowerer` in the `linux/amd64` image
@@ -116,35 +153,22 @@ processes reproduce each completed verifier outcome identically. Exact
 component identity is build evidence for its translation or verification
 crossing only; neither host replay nor identity is runtime Echo authority.
 
-After two designated-builder candidates compare exactly, promote either explicit
-candidate through the same structural admission boundary:
-
-```sh
-cargo +1.96.0 xtask provider-lowerer-component promote \
-  --candidate-a /explicit/build-a/lowerer.echo-dpo.component.wasm \
-  --candidate-b /explicit/build-b/lowerer.echo-dpo.component.wasm \
-  --output schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm \
-  --write
-
-cargo +1.96.0 xtask provider-verifier-component promote \
-  --candidate-a /explicit/build-a/verifier.echo-dpo.component.wasm \
-  --candidate-b /explicit/build-b/verifier.echo-dpo.component.wasm \
-  --output schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm \
-  --write
-```
+After two designated-builder candidates compare exactly, promote them only with
+`cargo xtask provider-components regenerate --write` (see "Promotion record and
+build inputs" above). The per-component `promote` commands that G4 runs install
+only the digest `promotion.json` already approves; they never change a pin.
 
 Promotion performs no discovery. It requires two distinct underlying files,
-exact byte equality, the corresponding repository-approved SHA-256 identity
-above, and complete component/world admission. It then synchronizes a
-same-directory temporary file and atomically replaces a regular output; symlink
-and non-regular outputs fail closed. Each one-build `designated-build` command
-refuses its checked repository path, so a refresh must cross the promotion
-boundary. Neither command infers how the two files were produced. G4's two
-separately provisioned designated container jobs and exact source checkouts—or
-equivalent explicit operator evidence—establish independent build provenance.
+exact byte equality, and complete component/world admission. It then
+synchronizes a same-directory temporary file and atomically replaces a regular
+output; symlink and non-regular outputs fail closed. Each one-build
+`designated-build` command refuses its checked repository path, so a refresh
+must cross the promotion boundary. Neither command infers how the two files were
+produced. G4's two separately provisioned designated container jobs and exact
+source checkouts—or equivalent explicit operator evidence—establish independent
+build provenance.
 
-After regenerating the checked package and packaged assets, refresh their exact
-identity goldens in `provider_package.rs` and `provider_package_corpus.rs` and
-the component identities in both provider READMEs. Run
+The package goldens in `provider_package.rs` and `provider_package_corpus.rs`
+read `promotion.json`, so they need no hand refresh. Run
 `cargo test --locked -p echo-wesley-gen` in the guarded Docker worker; generator
 `--check` commands alone do not exercise package corroboration and corpus pins.

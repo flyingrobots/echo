@@ -1,8 +1,8 @@
 {
   "apiVersion": "echo.provider-component-promotion/v1",
   "g4": {
-    "runId": 47513228592,
-    "sourceCommit": "5c596160d134f6cfa10e62fcfae91a480299c0f5",
+    "runId": 47522811181,
+    "sourceCommit": "8668820c95915231143af0af6a2f79d4e6e7e050",
     "lowererCandidateSha256": [
       "4a351482fdd900a65f8656d8ea436ab4e5ab7bb567072e83d0e856823b2385fd",
       "4a351482fdd900a65f8656d8ea436ab4e5ab7bb567072e83d0e856823b2385fd"
@@ -12,7 +12,7 @@
       "5f730859cb883775f41e72acfc8e1190e977aca7f6549ac3e9ce516a02dd04b9"
     ]
   },
-  "inputs": "876a6d180d40e5a566fcb2a1ff3bab8c130e67d8f6fa56e23ac5a01c3806504d",
+  "inputs": "3e13790234d6440e9dacec2495ada910834bc9b3ba129e27901b791b3fe54f04",
   "lowererSha256": "4a351482fdd900a65f8656d8ea436ab4e5ab7bb567072e83d0e856823b2385fd",
   "verifierSha256": "5f730859cb883775f41e72acfc8e1190e977aca7f6549ac3e9ce516a02dd04b9",
   "packageArtifactSha256": "77d369ccf97c1981b471ec658c30124b3f1f2d3db97d37aa3ba499c89637807c",

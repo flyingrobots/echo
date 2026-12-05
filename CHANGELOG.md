@@ -29,6 +29,21 @@
 
 ### Added
 
+- A committed Action outcome now carries its decision coordinate, as
+  obstructed and conflicting outcomes already did
+  (flyingrobots/echo#1084; C003 I3). `EchoOperationReceiptV1::decision_coordinate`
+  returns the writer head, frontier tick after, global tick, commit identity,
+  tick receipt digest and member index of the Tick that committed it, and
+  `None` for a receipt no scheduler Action batch decided. The coordinate sits
+  beside the receipt: its canonical bytes and digests are unchanged, but
+  receipt equality now includes it. WAL recovery restores it, and outcome
+  validation refuses a committed coordinate that differs from its Tick's
+  correlation or member position. The fixed-only batch goldens now print it.
+  Witnesses: `committed_outcome_carries_decision_coordinate`,
+  `two_committed_fixed_candidates_have_distinct_member_indexes`,
+  `committed_decision_coordinate_survives_wal_recovery` and
+  `forged_committed_member_index_is_refused`.
+
 - Tag 10 encodes the three effect admission refusals that recovery can
   prove from retained data (flyingrobots/echo#1389): code 16
   `EffectProfileMetadataMissing`, code 17 `EffectKeysUnavailable` (no cause

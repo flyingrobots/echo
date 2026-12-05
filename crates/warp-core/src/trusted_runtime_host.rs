@@ -2742,14 +2742,25 @@ impl TrustedRuntimeHost {
                     return Err(error);
                 }
             };
+        // A coordinator error restores its own checkpoint; the host restores
+        // this pass's admission staging and admitted-Action map, as its
+        // other error exits do (flyingrobots/echo#1072).
         let (records, action_outcomes, new_correlations, tick_undo, action_attempts) =
-            SchedulerCoordinator::super_tick_with_echo_operation_actions_v1(
+            match SchedulerCoordinator::super_tick_with_echo_operation_actions_v1(
                 &mut self.runtime,
                 &mut self.provenance,
                 &mut self.engine,
                 &admitted_actions,
                 &self.echo_operation_evaluation_authority,
-            )?;
+            ) {
+                Ok(pass) => pass,
+                Err(error) => {
+                    self.runtime
+                        .rollback_ticketed_ingress_staging(action_staging);
+                    self.admitted_echo_operation_actions = admitted_actions_before;
+                    return Err(error.into());
+                }
+            };
         // Ruling C016 N1: each unit that made no commit becomes one attempt
         // record under the host's next sequence, which advances before the
         // WAL write in every host mode and is never undone (rule 5).

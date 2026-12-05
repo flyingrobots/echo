@@ -5,6 +5,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- `tick_once` rolls back the pass's admission staging and restores the
+  admitted-Action map when the scheduler coordinator returns an error, as
+  its other error exits do (flyingrobots/echo#1072). Witness:
+  `coordinator_error_restores_host_admission_state`.
+
 ### Fixed (CI)
 
 - `classify-changes` no longer shallow-fetches the base ref, so a pull
@@ -26,6 +33,28 @@
   causes; admission order and diagnostics are unchanged. Hosts without a WAL
   keep the quarantine and requeue. Re-evaluation of a recovered refusal by
   code is flyingrobots/echo#1371.
+
+- The seven Acceptance witnesses of flyingrobots/echo#1065, under ruling
+  C016 N6-b (units that hold a bounded read): `all_refused_tick_does_not_advance_the_parent`,
+  `failed_candidate_does_not_advance_the_parent` (a failed bounded read
+  through `tick_once` and through `settle_action_batch_v1`; the mixed-unit
+  fixed language-class witness is reassigned to flyingrobots/echo#1373), `successive_refused_attempts_stay_separately_attributable`,
+  `fresh_intent_on_the_unchanged_parent_is_still_eligible`,
+  `committed_empty_proposal_advances_the_parent`,
+  `recovered_host_reproduces_the_refusal_without_a_commit` and
+  `empty_candidate_vector_makes_no_commit`. They pass on the behaviour
+  #1216 and #1217 delivered; runtime behaviour is unchanged.
+
+- Tests for the last two items of flyingrobots/echo#1078 (ruling C009).
+  `each_submission_is_checked_against_its_own_heads_worldline`
+  (`tests/bounded_read_invocation/operational_admission.rs`) covers boundary
+  vector 4 with two worldlines on one host and one grant that authorizes
+  only the first: the same read commits on the first and is
+  `ReadApertureUnauthorized` on the second.
+  `replacement_after_admission_keeps_the_admitted_grant` (an in-crate host
+  test) covers installation case 4. A read admitted under grant A′ keeps
+  A′'s canonical bytes and commits after policy B and grant B replace the
+  pair. Runtime behaviour is unchanged.
 
 - Internal tests `semantic_meter_overflow_is_charge_overflow`
   (`bounded_read_tick_tests.rs`) and

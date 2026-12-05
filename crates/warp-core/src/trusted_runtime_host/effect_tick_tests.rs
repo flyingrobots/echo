@@ -1583,3 +1583,91 @@ fn a_carriage_on_the_core_intent_is_refused_at_preparation() {
         "unexpected refusal: {refusal:?}"
     );
 }
+
+/// flyingrobots/echo#1072: a coordinator error inside the attempt leaves the
+/// host's admission staging and admitted-Action map as they were before the
+/// pass, as the host's other error exits do. The next `tick_once` admits
+/// and decides the same Action once.
+#[test]
+fn coordinator_error_restores_host_admission_state() {
+    let (mut host, head, installed) = host();
+    let bytes = invocation(&host, head, &installed);
+    let submission = submit(&mut host, head, bytes);
+    let ingress = host
+        .runtime()
+        .witnessed_submission(&submission)
+        .expect("witnessed")
+        .ingress_id;
+    let admitted_before = host
+        .admitted_echo_operation_actions
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
+    let pending_before = host.pending_echo_operation_actions.clone();
+    assert!(admitted_before.is_empty());
+    assert!(pending_before.contains(&submission));
+    assert!(host
+        .runtime
+        .ticketed_runtime_ingress_for_target(head, ingress)
+        .is_none());
+
+    host.inject_echo_operation_action_tick_construction_failure_for_test();
+    let error = host
+        .tick_once()
+        .expect_err("the injected failure is an error");
+    assert!(
+        matches!(
+            &error,
+            TrustedRuntimeHostError::Runtime(error)
+                if matches!(
+                    error.as_ref(),
+                    RuntimeError::EchoOperationCommit(
+                        EchoOperationCommitErrorV1::InjectedTickConstructionFailure
+                    )
+                )
+        ),
+        "unexpected error: {error:?}"
+    );
+    assert_eq!(
+        host.admitted_echo_operation_actions
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        admitted_before,
+        "the admitted-Action map is restored"
+    );
+    assert_eq!(host.pending_echo_operation_actions, pending_before);
+    assert!(
+        host.runtime
+            .ticketed_runtime_ingress_for_target(head, ingress)
+            .is_none(),
+        "the admission staging is rolled back"
+    );
+    assert!(host.echo_operation_action_outcome_v1(&submission).is_none());
+
+    // The coordinator quarantines the head on the error; the runtime owner
+    // resolves the fault before the head runs again.
+    let fault = host
+        .runtime()
+        .scheduler_fault_for_head(&head)
+        .expect("the error faults the head")
+        .fault_id;
+    host.runtime
+        .resolve_scheduler_fault(
+            &crate::SchedulerFaultRecoveryAuthority::assume_runtime_owner(),
+            fault,
+            [7; 32],
+        )
+        .expect("the fault resolves");
+    host.tick_once().expect("the next Tick runs");
+    let result = effect_outcome(&host, &submission);
+    assert!(
+        matches!(result.arm(), EchoOperationEffectArmV1::Committed { .. }),
+        "decided once and committed: {result:?}"
+    );
+    assert!(host.admitted_echo_operation_actions.is_empty());
+    assert!(!host.pending_echo_operation_actions.contains(&submission));
+    let commits = crate::ProvenanceStore::len(host.provenance(), head.worldline_id)
+        .expect("the worldline is retained");
+    assert_eq!(commits, 1, "exactly one commit for the Action");
+}

@@ -1343,3 +1343,298 @@ fn acceptance_count_excludes_refusals() {
         1
     );
 }
+
+// =============================================================================
+// flyingrobots/echo#1065 acceptance, within ruling C016 N6-b's interim scope
+// (units that hold a bounded read). A fixed-only unit keeps its empty commit
+// (`fixed_only_refused_unit_keeps_its_empty_commit`); flyingrobots/echo#1205
+// changes that.
+// =============================================================================
+
+/// The basis Echo resolves now for a read of `node`.
+fn basis_now(
+    owner: &TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    node: [u8; 32],
+) -> warp_core::EchoOperationEvaluationBasisV1 {
+    let schema = profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1");
+    owner
+        .echo_operation_evaluation_basis_v1(
+            head_key,
+            EchoOperationApplicationBasisV1::new(schema, node),
+        )
+        .expect("Echo resolves the basis")
+}
+
+/// Submits `invocation` durably and returns its submission.
+fn submit(
+    owner: &mut TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    invocation: Vec<u8>,
+) -> [u8; 32] {
+    let envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head_key }, invocation)
+            .expect("public invocation decoding accepts the read");
+    owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id
+}
+
+/// The published bounded-read result of `submission_id` and its Attempt
+/// coordinate.
+fn attempt_result(
+    owner: &TrustedRuntimeHost,
+    submission_id: &[u8; 32],
+) -> (
+    warp_core::EchoOperationBoundedReadArmV1,
+    warp_core::EchoOperationActionAttemptCoordinateV1,
+) {
+    let outcome = owner.echo_operation_action_outcome_v1(submission_id);
+    let Some(EchoOperationActionOutcomeV1::BoundedRead(result)) = outcome else {
+        panic!("a bounded-read result is published: {outcome:?}");
+    };
+    let Some(warp_core::EchoOperationActionCoordinateV1::Attempt(coordinate)) = result.coordinate()
+    else {
+        panic!("a unit with no commit gives an Attempt coordinate: {result:?}");
+    };
+    (result.arm().clone(), coordinate)
+}
+
+/// An in-memory WAL host with the package installed, on the stored `alpha`.
+fn read_host() -> (TrustedRuntimeHost, WriterHeadKey) {
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_in_memory_runtime_wal()
+        .expect("the in-memory WAL opens");
+    install_package(&mut owner);
+    (owner, head_key)
+}
+
+/// #1065 acceptance 1: one refused Action through `tick_once`. A read
+/// admitted on the genesis basis reaches a later parent and is refused
+/// stale (C016 Table 66 tag 5). The state root, parent and frontier are
+/// unchanged, and the refusal is recorded and terminal: the next pass
+/// leaves it as it was and does not reconsider it.
+#[test]
+fn all_refused_tick_does_not_advance_the_parent() {
+    let (mut owner, head_key) = read_host();
+    let stale = read_invocation_of(&owner, head_key, [0x0a; 32], b"alpha");
+    commit_read(&mut owner, head_key, b"alpha");
+    let before = basis_now(&owner, head_key, [0x0a; 32]);
+
+    let submission_id = submit(&mut owner, head_key, stale);
+    let steps = owner.tick_once().expect("the pass runs").len();
+    assert_eq!(
+        owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+        None,
+        "admission accepts the read; preparation refuses it"
+    );
+    let after = basis_now(&owner, head_key, [0x0a; 32]);
+    assert_eq!(steps, 0, "no commit: the pass makes no step");
+    assert_eq!(after.state_root(), before.state_root());
+    assert_eq!(
+        after.commit_id(),
+        before.commit_id(),
+        "the parent is unchanged"
+    );
+    assert_eq!(
+        after.worldline_tick(),
+        before.worldline_tick(),
+        "the frontier is unchanged"
+    );
+
+    let (arm, coordinate) = attempt_result(&owner, &submission_id);
+    assert!(
+        matches!(
+            arm,
+            warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
+        ),
+        "the read is refused stale: {arm:?}"
+    );
+    assert_eq!(coordinate.parent_commit_id(), before.commit_id());
+    assert_eq!(coordinate.parent_frontier_tick(), before.worldline_tick());
+    assert_eq!(coordinate.member_index(), 0);
+
+    let recorded = owner
+        .echo_operation_action_outcome_v1(&submission_id)
+        .cloned();
+    assert_eq!(owner.tick_once().expect("the next pass runs").len(), 0);
+    assert_eq!(
+        owner
+            .echo_operation_action_outcome_v1(&submission_id)
+            .cloned(),
+        recorded,
+        "the refusal is terminal"
+    );
+    assert_eq!(
+        basis_now(&owner, head_key, [0x0a; 32]).commit_id(),
+        before.commit_id()
+    );
+}
+
+/// #1065 acceptance 2, `tick_once` half: a language failure (`Failed`, vector
+/// T3) leaves the parent and frontier unchanged, keeps its observation, and
+/// is terminal on the next pass. The settlement-function half is
+/// `failed_candidate_does_not_advance_the_parent` in
+/// `src/echo_operation/bounded_read_tick_tests.rs`.
+#[test]
+fn failed_candidate_does_not_advance_the_parent() {
+    let (mut owner, head_key) = read_host();
+    let submission_id = assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+    let before = basis_now(&owner, head_key, GONE);
+    let recorded = owner
+        .echo_operation_action_outcome_v1(&submission_id)
+        .cloned();
+    assert_eq!(owner.tick_once().expect("the next pass runs").len(), 0);
+    assert_eq!(
+        owner
+            .echo_operation_action_outcome_v1(&submission_id)
+            .cloned(),
+        recorded,
+        "the failure is terminal"
+    );
+    assert_eq!(
+        basis_now(&owner, head_key, GONE).commit_id(),
+        before.commit_id()
+    );
+    assert_eq!(retained(&owner, &submission_id).charge(), 5);
+}
+
+/// #1065 acceptance 3 (C003 witness 6): two all-refused attempts against
+/// one parent, each with member zero and a different submission. Each
+/// stays attributable to its own attempt, and neither is reconsidered.
+#[test]
+fn successive_refused_attempts_stay_separately_attributable() {
+    let (mut owner, head_key) = read_host();
+    let first = assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+    // The same missing read expecting other bytes: a different invocation
+    // and submission, on the same unchanged parent.
+    let parent = basis_now(&owner, head_key, GONE);
+    let other = read_invocation_of(&owner, head_key, GONE, b"other");
+    let second = submit(&mut owner, head_key, other);
+    assert_eq!(owner.tick_once().expect("the second pass runs").len(), 0);
+    assert_eq!(
+        basis_now(&owner, head_key, GONE).commit_id(),
+        parent.commit_id()
+    );
+    assert_ne!(first, second);
+    let (first_arm, first_at) = attempt_result(&owner, &first);
+    let (second_arm, second_at) = attempt_result(&owner, &second);
+    assert_eq!(first_at.member_index(), 0);
+    assert_eq!(second_at.member_index(), 0);
+    assert_eq!(
+        first_at.parent_commit_id(),
+        second_at.parent_commit_id(),
+        "one parent"
+    );
+    assert!(
+        second_at.attempt_sequence() > first_at.attempt_sequence(),
+        "each attempt has its own sequence: {first_at:?} {second_at:?}"
+    );
+    assert_ne!(
+        first_arm, second_arm,
+        "each result names its own invocation"
+    );
+    owner.tick_once().expect("a further pass runs");
+    assert_eq!(attempt_result(&owner, &first), (first_arm, first_at));
+    assert_eq!(attempt_result(&owner, &second), (second_arm, second_at));
+}
+
+/// #1065 acceptance 4: after an all-refused pass, a fresh intent naming the
+/// unchanged parent is still eligible and commits, and the refused
+/// submission stays terminal on that next pass.
+#[test]
+fn fresh_intent_on_the_unchanged_parent_is_still_eligible() {
+    let (mut owner, head_key) = read_host();
+    let refused = assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+    let recorded = owner.echo_operation_action_outcome_v1(&refused).cloned();
+    let (_, receipt) = commit_read(&mut owner, head_key, b"alpha");
+    assert_eq!(
+        receipt.evaluation_basis().worldline_tick().as_u64(),
+        0,
+        "the fresh intent named the unchanged genesis parent"
+    );
+    assert_eq!(
+        owner.echo_operation_action_outcome_v1(&refused).cloned(),
+        recorded,
+        "the refused submission stays terminal"
+    );
+}
+
+/// #1065 acceptance 5 (C003 I1): a committed bounded read has no effects.
+/// The state root is unchanged, the parent and frontier advance, and the
+/// receipt is bound to the commit (served by receipt).
+#[test]
+fn committed_empty_proposal_advances_the_parent() {
+    let (mut owner, head_key) = read_host();
+    let before = basis_now(&owner, head_key, NODE);
+    let (submission_id, receipt) = commit_read(&mut owner, head_key, b"alpha");
+    let after = basis_now(&owner, head_key, NODE);
+    assert_eq!(after.state_root(), before.state_root(), "no effects");
+    assert_ne!(after.commit_id(), before.commit_id(), "the parent advances");
+    assert_eq!(
+        after.worldline_tick().as_u64(),
+        before.worldline_tick().as_u64() + 1,
+        "the frontier advances"
+    );
+    assert_eq!(receipt.evaluation_basis().commit_id(), before.commit_id());
+    // The receipt is bound into the new commit: the retained Tick at the
+    // old frontier is that commit, and it holds the Tick receipt.
+    let entry = warp_core::ProvenanceStore::entry(
+        owner.provenance(),
+        head_key.worldline_id,
+        before.worldline_tick(),
+    )
+    .expect("the Tick is retained");
+    assert_eq!(entry.expected.commit_hash, after.commit_id());
+    assert_eq!(
+        entry
+            .tick_receipt
+            .expect("a scheduler Tick retains its receipt")
+            .entries()
+            .len(),
+        1
+    );
+    observation_of(&owner, &submission_id, &receipt);
+}
+
+/// #1065 acceptance 6: a recovered host reproduces the recorded refusal and
+/// does not advance the parent for it.
+#[test]
+fn recovered_host_reproduces_the_refusal_without_a_commit() {
+    let wal_dir = super::TempWalDir::new();
+    let (submission_id, outcome, before) = {
+        let (mut owner, head_key) = bare_host(b"alpha");
+        owner
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the filesystem WAL opens");
+        install_package(&mut owner);
+        let submission_id = assert_failed_without_commit(&mut owner, head_key, GONE, "T3");
+        (
+            submission_id,
+            owner
+                .echo_operation_action_outcome_v1(&submission_id)
+                .cloned()
+                .expect("published"),
+            basis_now(&owner, head_key, GONE),
+        )
+    };
+    let (mut reopened, head_key) = bare_host(b"alpha");
+    reopened
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("a fresh writer host activates against the WAL");
+    assert_eq!(
+        reopened.echo_operation_action_outcome_v1(&submission_id),
+        Some(&outcome)
+    );
+    let recovered = basis_now(&reopened, head_key, GONE);
+    assert_eq!(
+        recovered.commit_id(),
+        before.commit_id(),
+        "no commit recovered"
+    );
+    assert_eq!(recovered.worldline_tick(), before.worldline_tick());
+    assert_eq!(recovered.state_root(), before.state_root());
+}

@@ -47,6 +47,7 @@
 
 ### Added
 
+- C003 witness 4 through the public tick: after a bounded read commits, a read naming the old parent is `RefusedStale` with no observation, and a `FixedOperation` built on that old parent with corroborated origin evidence and untouched dependencies stays eligible and commits (`intent_on_old_parent_is_stale_after_read_commit`, flyingrobots/echo#1047). The `admitted_but_not_executable_is_o3_not_o2` witness is struck: Table 39 cause O3 described an interim state that ended when preparation began executing the bounded-read kind.
 - A committed Action outcome now carries its decision coordinate, as
   obstructed and conflicting outcomes already did
   (flyingrobots/echo#1084; C003 I3). `EchoOperationReceiptV1::decision_coordinate`

@@ -899,22 +899,6 @@ fn activation_accepts_an_attempt_terminal_ticket() {
     );
 }
 
-/// Copies the WAL directory `from` into the fresh directory `to`, file by
-/// file: a snapshot of the log as it stood.
-#[cfg(feature = "host_test")]
-fn copy_wal(from: &std::path::Path, to: &std::path::Path) {
-    for entry in std::fs::read_dir(from).expect("the WAL directory lists") {
-        let entry = entry.expect("a WAL entry");
-        let target = to.join(entry.file_name());
-        if entry.file_type().expect("a file type").is_dir() {
-            std::fs::create_dir_all(&target).expect("the subdirectory is creatable");
-            copy_wal(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).expect("the WAL file copies");
-        }
-    }
-}
-
 /// C016 N4 rule 2, an orphan ticket: a runtime that holds a ticket with no
 /// custody in the log is refused at activation. The read is durably
 /// accepted, the log is snapshotted, and the read then fails in an attempt
@@ -942,7 +926,7 @@ fn activation_refuses_an_orphan_ticket() {
         .submit_intent_with_runtime_wal_ack(envelope)
         .expect("the read is durably submitted")
         .submission_id;
-    copy_wal(wal_dir.path(), snapshot.path());
+    wal_dir.copy_into(&snapshot);
     assert!(owner.tick_once().expect("the pass runs").is_empty());
     assert!(matches!(
         owner.echo_operation_action_outcome_v1(&read),

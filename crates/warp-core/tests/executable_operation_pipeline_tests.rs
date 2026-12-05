@@ -63,6 +63,25 @@ impl TempWalDir {
     fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Copies this WAL directory into the fresh directory `snapshot`, file
+    /// by file: a snapshot of the log as it stands.
+    #[cfg(feature = "host_test")]
+    fn copy_into(&self, snapshot: &Self) {
+        fn copy(from: &Path, to: &Path) {
+            for entry in fs::read_dir(from).expect("the WAL directory lists") {
+                let entry = entry.expect("a WAL entry");
+                let target = to.join(entry.file_name());
+                if entry.file_type().expect("a file type").is_dir() {
+                    fs::create_dir_all(&target).expect("the subdirectory is creatable");
+                    copy(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), &target).expect("the WAL file copies");
+                }
+            }
+        }
+        copy(self.path(), snapshot.path());
+    }
 }
 
 impl Drop for TempWalDir {

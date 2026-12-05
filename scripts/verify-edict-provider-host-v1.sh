@@ -168,7 +168,11 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # result, so its ReplaceRange bound equals Echo's.
   # Moved to the merge of ambyte-lang/ambyte#501 (flyingrobots/echo#1456),
   # which adds the collections-slot optic lowering; every existing witness
-  # still passes at this revision.
+  # still passes at this revision. The provider is unchanged, so the
+  # predecessor and its arm-payload control stay as they are: the control
+  # exercises the rule that differs between the two providers, and no compiler
+  # change in this range (including #478's `fail`-arm effect-bound shape)
+  # alters it.
   readonly AMBLICIT_REVISION=7703c6c44a408a0b97db9461bc118a04ce5eba89
   # The predecessor provider: Echo's provider one generation behind this one,
   # main's at the merge of flyingrobots/echo#1316, whose package carries the

@@ -20,6 +20,20 @@
 
 ### Added
 
+- On a host with a runtime WAL, a static admission refusal of an Action is
+  terminal once its record is durable (flyingrobots/echo#1073; C007 M5).
+  `warp-core` writes each refusal as a standalone `SubmissionIntake`
+  transaction holding one `EOACT004` tag 10 record (new WAL record kind
+  `ActionAdmissionRefusalRecorded`, code 34), and publishes it only after the
+  commit marker syncs, or after a failed write once the store shows the
+  record durable. WAL activation restores each durable refusal as terminal,
+  and installing a package later no longer requeues it. The new
+  `echo_operation_action_admission_refusal_is_terminal_v1` reports it.
+  `budget_admission_v1` and `ExecutionCause` give codes 9 and 3 their typed
+  causes; admission order and diagnostics are unchanged. Hosts without a WAL
+  keep the quarantine and requeue. Re-evaluation of a recovered refusal by
+  code is flyingrobots/echo#1371.
+
 - The seven Acceptance witnesses of flyingrobots/echo#1065, under ruling
   C016 N6-b (units that hold a bounded read): `all_refused_tick_does_not_advance_the_parent`,
   `failed_candidate_does_not_advance_the_parent` (a failed bounded read

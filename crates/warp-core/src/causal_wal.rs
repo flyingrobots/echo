@@ -489,6 +489,10 @@ pub enum WalRecordKind {
     /// commit (`ActionAttemptRecorded`, ruling C016 N1): the only frame of its
     /// `SchedulerTick` transaction.
     ActionAttemptRecorded,
+    /// Echo recorded a static admission refusal (`EOACT004` tag 10, ruling
+    /// C016 N2 rule 8): the only frame of its `SubmissionIntake`
+    /// transaction.
+    ActionAdmissionRefusalRecorded,
 }
 
 impl WalRecordKind {
@@ -530,6 +534,7 @@ impl WalRecordKind {
             Self::ExternalActionSettlementRecorded => "ExternalActionSettlementRecorded",
             Self::ExecutableOperationContextRetained => "ExecutableOperationContextRetained",
             Self::ActionAttemptRecorded => "ActionAttemptRecorded",
+            Self::ActionAdmissionRefusalRecorded => "ActionAdmissionRefusalRecorded",
         }
     }
 
@@ -538,7 +543,8 @@ impl WalRecordKind {
         match self {
             Self::SubmissionAcceptedRecorded
             | Self::SubmissionAcceptanceEvidenceRecorded
-            | Self::SubmissionEnvelopeRetained => WalAppendAuthority::SubmissionIntake,
+            | Self::SubmissionEnvelopeRetained
+            | Self::ActionAdmissionRefusalRecorded => WalAppendAuthority::SubmissionIntake,
             Self::RuntimeLawWitnessRecorded
             | Self::RuntimeAdmissionTicketIssued
             | Self::TicketedRuntimeIngressRecorded
@@ -623,6 +629,7 @@ impl WalRecordKind {
             Self::ExternalActionSettlementRecorded => 31,
             Self::ExecutableOperationContextRetained => 32,
             Self::ActionAttemptRecorded => 33,
+            Self::ActionAdmissionRefusalRecorded => 34,
         }
     }
 
@@ -661,6 +668,7 @@ impl WalRecordKind {
             31 => Ok(Self::ExternalActionSettlementRecorded),
             32 => Ok(Self::ExecutableOperationContextRetained),
             33 => Ok(Self::ActionAttemptRecorded),
+            34 => Ok(Self::ActionAdmissionRefusalRecorded),
             _ => Err(WalDecodeError::UnknownEnumCode {
                 enum_name: "WalRecordKind",
                 code,
@@ -9348,6 +9356,22 @@ pub(crate) fn build_action_attempt_transaction(
     affected_frontier: AffectedFrontier,
 ) -> Result<WalCommittedTransaction, WalBuildError> {
     builder.push_record(WalRecordKind::ActionAttemptRecorded, attempt_payload)?;
+    builder.commit(vec![affected_frontier])
+}
+
+/// Builds one admission refusal transaction (ruling C016 N2 rule 8): a
+/// `SubmissionIntake` whose only frame is `ActionAdmissionRefusalRecorded`,
+/// advancing only the `SubmissionQueue` frontier.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn build_action_admission_refusal_transaction(
+    mut builder: WalTransactionBuilder,
+    refusal_payload: Vec<u8>,
+    affected_frontier: AffectedFrontier,
+) -> Result<WalCommittedTransaction, WalBuildError> {
+    builder.push_record(
+        WalRecordKind::ActionAdmissionRefusalRecorded,
+        refusal_payload,
+    )?;
     builder.commit(vec![affected_frontier])
 }
 

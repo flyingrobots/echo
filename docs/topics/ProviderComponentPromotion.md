@@ -94,7 +94,7 @@ scripts/component-promotion-status.sh --digest HEAD
 ```
 
 ```text
-aaa2a36b2749f6f6f9996deeac05207869defc0baf6190c3f17df8974fa7257f
+f22c90cd567b50968f45c134d14cfec7ac1ddd06b92061ac26dbe613ebdc906d
 ```
 
 That value is what `promotion.json` records as `inputs` (see
@@ -212,7 +212,7 @@ On current `main` it reads:
         "lowererCandidateSha256": ["4559a84f…", "4559a84f…"],
         "verifierCandidateSha256": ["6be2887f…", "6be2887f…"]
     },
-    "inputs": "aaa2a36b2749f6f6f9996deeac05207869defc0baf6190c3f17df8974fa7257f",
+    "inputs": "f22c90cd567b50968f45c134d14cfec7ac1ddd06b92061ac26dbe613ebdc906d",
     "lowererSha256": "4559a84f…",
     "verifierSha256": "6be2887f…",
     "packageArtifactSha256": "ba3937dc…",
@@ -366,7 +366,13 @@ Before you commit, check the written files against the candidates:
 cargo xtask provider-components regenerate --candidates g4-candidates --check
 ```
 
-It exits 0 and prints nothing. After you commit, check the committed record:
+It exits 0. For the candidates of the current promotion (det-gates run 47412999629) on current `main`, it prints:
+
+```text
+provider components: promotion current (schemas/edict-provider/components/v1/promotion.json)
+```
+
+On a stale output it exits 1 and lists every stale file and digest. After you commit, check the committed record:
 
 ```sh
 cargo xtask provider-components status

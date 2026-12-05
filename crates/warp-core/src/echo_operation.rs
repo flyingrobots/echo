@@ -30,6 +30,8 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 pub(crate) mod action_record;
+#[cfg(all(test, feature = "trusted_runtime"))]
+mod admission_refusal_recovery_tests;
 mod admitted_evaluator;
 #[cfg(test)]
 mod authority_scan_tests;
@@ -4787,6 +4789,39 @@ enum StaticAdmissionV1<'a> {
         bounded_read_grant: Option<EchoBoundedReadGrantV1>,
     },
     AwaitingGrant,
+    /// Recovery reached the attested check it stops at: every check before
+    /// it passed (C016 N10, "Checks before the recorded one").
+    ReachedAttested,
+}
+
+/// A check the log attests in a tag 10 record (C016 Table 71): recovery
+/// does not re-evaluate it, but every reconstructable check before it must
+/// pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttestedCheckV1 {
+    /// Codes 7 and 8: the authority profile and grant of the admission
+    /// policy, held in memory.
+    Policy,
+    /// Code 9 cause 2: the host policy's maximum delegated budget.
+    PolicyMaximum,
+    /// Code 15: the read aperture against the grant.
+    Aperture,
+}
+
+/// How the admission checks run: live, under the host's policy and grant,
+/// or in recovery, where the policy, the grant lookup and the aperture are
+/// attested by the log and taken as passed, stopping at the attested check
+/// a record names, if any.
+#[derive(Clone, Copy, Debug)]
+enum AdmissionModeV1<'g> {
+    Live(Option<BoundedReadAdmissionAuthorityV1<'g>>),
+    Recovery(Option<AttestedCheckV1>),
+}
+
+impl AdmissionModeV1<'_> {
+    fn stops_at(self, check: AttestedCheckV1) -> bool {
+        matches!(self, Self::Recovery(Some(stop)) if stop == check)
+    }
 }
 
 pub(crate) fn admit_invocation_v1(
@@ -4874,11 +4909,29 @@ pub(crate) fn admit_action_invocation_v1(
     evaluation_authority: EchoOperationEvaluationAuthorityV1,
     bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
 ) -> Result<EchoOperationActionAdmissionV1, EchoOperationInvocationAdmissionError> {
+    admit_action_invocation_mode_v1(
+        installed,
+        policy,
+        canonical_invocation_bytes,
+        evaluation_authority,
+        AdmissionModeV1::Live(bounded_read),
+    )
+}
+
+/// The checks of [`admit_action_invocation_v1`] in `mode`. In recovery,
+/// `AwaitingGrant` means the attested check was reached.
+fn admit_action_invocation_mode_v1(
+    installed: Option<&InstalledEchoOperation>,
+    policy: EchoOperationInvocationAdmissionPolicy,
+    canonical_invocation_bytes: &[u8],
+    evaluation_authority: EchoOperationEvaluationAuthorityV1,
+    mode: AdmissionModeV1<'_>,
+) -> Result<EchoOperationActionAdmissionV1, EchoOperationInvocationAdmissionError> {
     let StaticAdmissionV1::Ready {
         invocation,
         installed,
         bounded_read_grant,
-    } = admit_invocation_static_v1(installed, policy, canonical_invocation_bytes, bounded_read)?
+    } = admit_invocation_static_mode_v1(installed, policy, canonical_invocation_bytes, mode)?
     else {
         return Ok(EchoOperationActionAdmissionV1::AwaitingGrant);
     };
@@ -4939,6 +4992,93 @@ pub(crate) fn admit_action_invocation_v1(
             bounded_read_grant,
         ),
     )))
+}
+
+/// Recovery of one tag 10 record (C016 N10, Table 71 and Table 72):
+/// re-evaluates the record's code through the writer's own admission
+/// functions on the retained invocation bytes and `installed`, the
+/// installation the invocation names at the record's log position (`None`
+/// when none was installed before it). A reconstructable code must be the
+/// one the writer would emit; an attested code (7, 8, 9 cause 2 and 15)
+/// requires every reconstructable check before it to pass. The admission
+/// policy, the grant lookup and the aperture are attested by the log and
+/// taken as passed.
+///
+/// # Errors
+///
+/// The reason the writer would not have emitted the record.
+#[cfg(feature = "trusted_runtime")]
+pub(crate) fn admission_refusal_recovers_v1(
+    record: &AdmissionRefusalRecordV1,
+    installed: Option<&InstalledEchoOperation>,
+    invocation_bytes: &[u8],
+) -> Result<(), &'static str> {
+    let decodes = decode_invocation_route_v1(invocation_bytes).is_ok();
+    // Code 1 has one cause: the inner invocation bytes do not decode.
+    if record.code == 1 {
+        return if decodes {
+            Err("a MalformedInvocation record names an invocation that decodes")
+        } else {
+            Ok(())
+        };
+    }
+    if !decodes {
+        return Err("an invocation that does not decode is refused as code 1");
+    }
+    let stop = match (record.code, record.cause) {
+        (7 | 8, _) => Some(AttestedCheckV1::Policy),
+        (9, Some(2)) => Some(AttestedCheckV1::PolicyMaximum),
+        (15, _) => Some(AttestedCheckV1::Aperture),
+        _ => None,
+    };
+    // The policy is attested: recovery uses one that passes its checks.
+    // Its maximum is unbounded; every code after the policy maximum check
+    // attests that the delegation fits it, so the delegation-capped
+    // allowances (`effective_allowances_v1`) are the writer's.
+    let unbounded = EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX);
+    let policy = match (
+        installed,
+        EchoOperationInvocation::from_canonical_bytes(invocation_bytes),
+    ) {
+        (Some(installed), Ok(invocation)) => EchoOperationInvocationAdmissionPolicy::new(
+            installed.authority_profile_identity,
+            invocation.authority_grant_identity,
+            unbounded,
+        ),
+        // Static admission refuses before the policy is read.
+        _ => EchoOperationInvocationAdmissionPolicy::new([0; 32], [0; 32], unbounded),
+    };
+    let verdict = admit_action_invocation_mode_v1(
+        installed,
+        policy,
+        invocation_bytes,
+        EchoOperationEvaluationAuthorityV1::new(),
+        AdmissionModeV1::Recovery(stop),
+    );
+    match (stop, verdict) {
+        (Some(_), Ok(EchoOperationActionAdmissionV1::AwaitingGrant)) => Ok(()),
+        (Some(_), _) => Err("a reconstructable check before the attested code fails"),
+        (None, Ok(_)) => Err("the recorded check passes on recovery"),
+        (None, Err(error)) if error.is_void() => {
+            Err("the recorded check is interrupted on recovery, which records nothing")
+        }
+        (None, Err(error)) => {
+            let derived = admission_refusal_record_v1(
+                record.submission_id,
+                record.ingress_id,
+                &error,
+                record.admission_policy_id,
+                invocation_bytes,
+                &[],
+            )
+            .ok_or("the writer records no tag 10 form for the refusal recovery derives")?;
+            if (derived.code, derived.cause) == (record.code, record.cause) {
+                Ok(())
+            } else {
+                Err("the recorded code or cause differs from the one recovery derives")
+            }
+        }
+    }
 }
 
 impl EchoOperationInvocationKind {
@@ -5175,6 +5315,21 @@ fn admit_invocation_static_v1<'a>(
     canonical_invocation_bytes: &[u8],
     bounded_read: Option<BoundedReadAdmissionAuthorityV1<'_>>,
 ) -> Result<StaticAdmissionV1<'a>, EchoOperationInvocationAdmissionError> {
+    admit_invocation_static_mode_v1(
+        installed,
+        policy,
+        canonical_invocation_bytes,
+        AdmissionModeV1::Live(bounded_read),
+    )
+}
+
+/// The static checks of [`admit_invocation_static_v1`] in `mode`.
+fn admit_invocation_static_mode_v1<'a>(
+    installed: Option<&'a InstalledEchoOperation>,
+    policy: EchoOperationInvocationAdmissionPolicy,
+    canonical_invocation_bytes: &[u8],
+    mode: AdmissionModeV1<'_>,
+) -> Result<StaticAdmissionV1<'a>, EchoOperationInvocationAdmissionError> {
     let invocation = EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes)
         .map_err(|error| {
             invocation_admission_error(
@@ -5212,6 +5367,9 @@ fn admit_invocation_static_v1<'a>(
             )
             .with_cause(1)
         })?;
+    if mode.stops_at(AttestedCheckV1::Policy) {
+        return Ok(StaticAdmissionV1::ReachedAttested);
+    }
     if policy.authority_profile_identity != installed.authority_profile_identity {
         return Err(invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::AuthorityProfileMismatch,
@@ -5224,7 +5382,13 @@ fn admit_invocation_static_v1<'a>(
             "invocation authority grant was not admitted by runtime policy",
         ));
     }
-    budget_admission_v1(installed, policy, invocation.delegated_budget).map_err(|cause| {
+    let budget = budget_admission_v1(installed, policy, invocation.delegated_budget);
+    // A recorded policy-maximum refusal attests the policy comparison only:
+    // the package ceiling before it is re-evaluated (C016 Table 72).
+    if mode.stops_at(AttestedCheckV1::PolicyMaximum) && budget != Err(BudgetCause::PackageCeiling) {
+        return Ok(StaticAdmissionV1::ReachedAttested);
+    }
+    budget.map_err(|cause| {
         invocation_admission_error(
             EchoOperationInvocationAdmissionErrorKind::BudgetExceeded,
             "delegated budget is below the program minimum or exceeds an admitted ceiling",
@@ -5233,10 +5397,18 @@ fn admit_invocation_static_v1<'a>(
     })?;
     let bounded_read_grant = if let EchoOperationProgram::BoundedRead(program) = &installed.program
     {
-        let Some((grant, worldline)) = bounded_read
-            .and_then(|authority| authority.grant.map(|grant| (grant, authority.worldline)))
-        else {
-            return Ok(StaticAdmissionV1::AwaitingGrant);
+        let grant = match mode {
+            AdmissionModeV1::Live(bounded_read) => {
+                let Some((grant, worldline)) = bounded_read.and_then(|authority| {
+                    authority.grant.map(|grant| (grant, authority.worldline))
+                }) else {
+                    return Ok(StaticAdmissionV1::AwaitingGrant);
+                };
+                Some((grant, worldline))
+            }
+            // A tag 10 record attests that a matching grant was present
+            // (C016 N10, "Checks before the recorded one").
+            AdmissionModeV1::Recovery(_) => None,
         };
         admit_bounded_read_v1(&invocation, program, policy)?;
         let aperture = invocation.read_aperture().ok_or_else(|| {
@@ -5245,9 +5417,19 @@ fn admit_invocation_static_v1<'a>(
                 "bounded-read invocation has no read aperture",
             )
         })?;
-        authorize_read_aperture_v1(grant, &worldline, aperture)
-            .map_err(|kind| invocation_admission_error(kind, "read aperture refused"))?;
-        Some(grant.clone())
+        if mode.stops_at(AttestedCheckV1::Aperture) {
+            return Ok(StaticAdmissionV1::ReachedAttested);
+        }
+        // In recovery the aperture check is attested: the grant is not
+        // retained in a refusal record (C016 Table 71, code 15).
+        match grant {
+            Some((grant, worldline)) => {
+                authorize_read_aperture_v1(grant, &worldline, aperture)
+                    .map_err(|kind| invocation_admission_error(kind, "read aperture refused"))?;
+                Some(grant.clone())
+            }
+            None => None,
+        }
     } else {
         None
     };

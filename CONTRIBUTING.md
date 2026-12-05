@@ -15,6 +15,7 @@ Welcome, chrononaut! Echo thrives when timelines collaborate. Please read this g
     - [Testing Expectations](#testing-expectations)
     - [Documentation \& Telemetry](#documentation--telemetry)
     - [Submitting Changes](#submitting-changes)
+        - [Changelog](#changelog)
     - [Code Style](#code-style)
         - [Git Hooks (recommended)](#git-hooks-recommended)
             - [Partial Staging \& rustfmt](#partial-staging--rustfmt)
@@ -89,7 +90,27 @@ prioritize:
     - Summary of changes and motivation.
     - Tests performed.
     - Any timeline or determinism considerations.
+    - A `## Changelog` section (see [Changelog](#changelog)).
 4. Request review from maintainers (see CODEOWNERS).
+
+### Changelog
+
+Pull requests do not edit `CHANGELOG.md`. Describe the user-visible change in
+the PR description's `## Changelog` section instead, as one or more paragraphs
+or a Markdown list. For a change with no user-visible effect, write
+`none: <reason>`, for example `none: CI configuration only`.
+
+The `PR Changelog` CI check fails when the section is missing or empty, or when
+the PR edits `CHANGELOG.md`. At release time, a release PR from a `release/*`
+branch runs
+`python3 scripts/changelog_sections.py release <previous-tag> <release-commit> <version> --write`,
+which lists the PRs merged on `main`'s first-parent line between the two refs,
+extracts their `## Changelog` sections and writes the new release section. Only
+`release/*` branches may edit `CHANGELOG.md`.
+
+Transition: pull requests opened before 2026-12-06 00:00 UTC keep their existing
+`CHANGELOG.md` edits and are not rewritten. The existing Unreleased entries stay
+until the next release folds them into its section.
 
 ## Code Style
 

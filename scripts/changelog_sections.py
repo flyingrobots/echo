@@ -1,30 +1,212 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
-"""Extract PR `## Changelog` sections, check PR bodies and render release sections."""
+"""Extract PR `## Changelog` sections, check PR bodies and render release sections.
+
+Usage:
+  changelog_sections.py check
+      Read the PR body from $PR_BODY, the changed paths (one per line) from
+      $CHANGED_FILES, the head branch from $HEAD_REF and the PR creation time
+      from $PR_CREATED_AT; exit 1 when the `## Changelog` section is missing or
+      empty, or when the PR edits CHANGELOG.md.
+  changelog_sections.py release FROM TO VERSION [--date YYYY-MM-DD] [--write]
+      List the PRs merged on the first-parent line FROM..TO, extract their
+      `## Changelog` sections with `gh`, and print the release section, or
+      fold it into CHANGELOG.md with --write.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import List, NamedTuple, Optional, Sequence, Tuple
+
 MISSING, EMPTY, NONE, ENTRY = "missing", "empty", "none", "entry"
 
+# PRs created before this instant keep their CHANGELOG.md edits (transition rule).
+EDIT_CUTOFF = "2026-12-06T00:00:00Z"
+RELEASE_BRANCH_PREFIX = "release/"
 
-def extract(body):
-    raise NotImplementedError
-
-
-def check_message(section):
-    raise NotImplementedError
-
-
-def pr_numbers(subjects):
-    raise NotImplementedError
-
-
-class MergedPr:
-    def __init__(self, number, body):
-        raise NotImplementedError
+_HEADING = re.compile(r"^##\s+changelog\s*$", re.IGNORECASE)
+_NEXT_HEADING = re.compile(r"^#{1,2}\s")
+_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_NONE = re.compile(r"^none:\s*(.*)$", re.IGNORECASE | re.DOTALL)
+_UNRELEASED = re.compile(r"^## \[?Unreleased\]?[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_NEXT_RELEASE = re.compile(r"^## ", re.MULTILINE)
+_MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) ")
+_SQUASH_SUBJECT = re.compile(r"\(#(\d+)\)\s*$")
+_LIST_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s")
 
 
-def render_release(version, date, prs):
-    raise NotImplementedError
+class Section(NamedTuple):
+    kind: str
+    text: str
 
 
-def insert_release(changelog, section):
-    raise NotImplementedError
+class MergedPr(NamedTuple):
+    number: int
+    body: str
+
+
+def extract(body: str) -> Section:
+    """Return the PR body's `## Changelog` section, classified."""
+    lines = _COMMENT.sub("", body.replace("\r\n", "\n")).split("\n")
+    start = next((i for i, line in enumerate(lines) if _HEADING.match(line)), None)
+    if start is None:
+        return Section(MISSING, "")
+    end = next((i for i in range(start + 1, len(lines)) if _NEXT_HEADING.match(lines[i])), len(lines))
+    text = "\n".join(line.rstrip() for line in lines[start + 1 : end]).strip("\n")
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    if not text.strip():
+        return Section(EMPTY, "")
+    none = _NONE.match(text.strip())
+    if none:
+        reason = none.group(1).strip()
+        return Section(NONE, reason) if reason else Section(EMPTY, "")
+    return Section(ENTRY, text)
+
+
+def check_message(section: Section) -> Optional[str]:
+    """Return why a PR body fails the changelog check, or None when it passes."""
+    if section.kind == MISSING:
+        return "The PR description is missing a `## Changelog` section."
+    if section.kind == EMPTY:
+        return "The `## Changelog` section is empty: describe the change, or write `none: <reason>`."
+    return None
+
+
+def edit_message(changed: Sequence[str], head_ref: str, created_at: str, cutoff: str = EDIT_CUTOFF) -> Optional[str]:
+    """Return why a PR may not edit CHANGELOG.md, or None when the edit is allowed or absent."""
+    if "CHANGELOG.md" not in changed or head_ref.startswith(RELEASE_BRANCH_PREFIX) or created_at < cutoff:
+        return None
+    return (
+        "This PR edits CHANGELOG.md. Describe the change in the PR description's `## Changelog` "
+        "section instead; the release process writes CHANGELOG.md from those sections."
+    )
+
+
+def pr_numbers(subjects: Sequence[str]) -> List[int]:
+    """Return the PR numbers named by merge-commit or squash-commit subjects, in order."""
+    numbers = []
+    for subject in subjects:
+        match = _MERGE_SUBJECT.match(subject) or _SQUASH_SUBJECT.search(subject)
+        if match:
+            numbers.append(int(match.group(1)))
+    return numbers
+
+
+def _blocks(text: str) -> List[str]:
+    return [block for block in text.split("\n\n") if block.strip()]
+
+
+def _render_entry(number: int, text: str) -> List[str]:
+    out: List[str] = []
+    prose_open = False
+    for block in _blocks(text):
+        lines = block.split("\n")
+        if _LIST_ITEM.match(lines[0]):
+            for i, line in enumerate(lines):
+                last = i + 1 == len(lines) or _LIST_ITEM.match(lines[i + 1])
+                out.append(f"{line} (#{number})" if last else line)
+            prose_open = False
+        elif not prose_open:
+            out.append("- " + lines[0])
+            out.extend("  " + line for line in lines[1:])
+            out[-1] += f" (#{number})"
+            prose_open = True
+        else:
+            out.append("")
+            out.extend("  " + line for line in lines)
+    return out
+
+
+def render_release(version: str, date: str, prs: Sequence[MergedPr]) -> Tuple[str, List[int]]:
+    """Render the release section; return it with the PRs lacking a valid section."""
+    entries: List[str] = []
+    missing: List[int] = []
+    for pr in prs:
+        section = extract(pr.body)
+        if section.kind == ENTRY:
+            entries.extend(_render_entry(pr.number, section.text))
+        elif section.kind != NONE:
+            missing.append(pr.number)
+    heading = f"## [{version}] - {date}\n"
+    return (heading + "\n" + "\n".join(entries) + "\n" if entries else heading), missing
+
+
+def insert_release(changelog: str, section: str) -> str:
+    """Put the release section under an emptied Unreleased heading, folding legacy Unreleased text in."""
+    heading = _UNRELEASED.search(changelog)
+    if heading is None:
+        raise ValueError("CHANGELOG.md has no `## Unreleased` heading")
+    body_start = heading.end() + 1
+    following = _NEXT_RELEASE.search(changelog, body_start)
+    body_end = following.start() if following else len(changelog)
+    legacy = changelog[body_start:body_end].strip("\n")
+    release = section.rstrip("\n") + "\n\n" + (legacy + "\n\n" if legacy else "")
+    tail = changelog[body_end:]
+    return changelog[:body_start] + "\n" + (release if tail else release.rstrip("\n") + "\n") + tail
+
+
+def _git_subjects(base: str, head: str) -> List[str]:
+    out = subprocess.run(
+        ["git", "log", "--first-parent", "--format=%s", "--reverse", f"{base}..{head}"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    return out.splitlines()
+
+
+def _pr_body(number: int) -> str:
+    out = subprocess.run(
+        ["gh", "pr", "view", str(number), "--json", "body"], check=True, capture_output=True, text=True
+    ).stdout
+    return json.loads(out)["body"] or ""
+
+
+def _release(args: List[str]) -> int:
+    if len(args) < 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    base, head, version = args[:3]
+    date = args[args.index("--date") + 1] if "--date" in args else datetime.date.today().isoformat()
+    prs = [MergedPr(n, _pr_body(n)) for n in pr_numbers(_git_subjects(base, head))]
+    section, missing = render_release(version, date, prs)
+    for number in missing:
+        print(f"warning: #{number} has no valid `## Changelog` section; not rendered", file=sys.stderr)
+    if "--write" in args:
+        path = Path("CHANGELOG.md")
+        path.write_text(insert_release(path.read_text(), section))
+    else:
+        sys.stdout.write(section)
+    return 0
+
+
+def main(argv: List[str]) -> int:
+    if argv[:1] == ["check"]:
+        env = os.environ.get
+        changed = [line.strip() for line in env("CHANGED_FILES", "").splitlines() if line.strip()]
+        messages = [
+            m
+            for m in (
+                check_message(extract(env("PR_BODY", ""))),
+                edit_message(changed, env("HEAD_REF", ""), env("PR_CREATED_AT", "")),
+            )
+            if m
+        ]
+        for message in messages:
+            print(f"::error::{message}")
+        if not messages:
+            print("PR description has a valid `## Changelog` section and CHANGELOG.md is untouched.")
+        return 1 if messages else 0
+    if argv[:1] == ["release"]:
+        return _release(argv[1:])
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

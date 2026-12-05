@@ -42,7 +42,7 @@ does not adopt Colorful's roadmap, goalpost, or topic test-plan machinery.
 | `docs/determinism/`                                        | Determinism policy, hazards, and evidence contracts.                |
 | `docs/adr/`                                                | Closed archive of numbered historical decision records.             |
 | GitHub Issues, Projects, pull requests, and review threads | Live work, plans, priority, blockers, and status.                   |
-| `CHANGELOG.md`                                             | Externally meaningful behavior that shipped.                        |
+| `CHANGELOG.md`                                             | Shipped behavior, from PR `## Changelog` sections at release.       |
 | Git history                                                | Removed material and the exact evolution of checked-in documents.   |
 
 Do not create a second current reference merely because another directory or

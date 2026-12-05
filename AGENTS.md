@@ -94,7 +94,9 @@ Repository knowledge has one owner for each kind of truth:
 - **Historical numbered decisions**: the closed archive in `docs/adr/`.
 - **Live work, priority, dependencies, and status**: GitHub Issues, Projects,
   pull requests, and review threads.
-- **Shipped externally meaningful behavior**: `CHANGELOG.md`.
+- **Shipped externally meaningful behavior**: `CHANGELOG.md`, written at
+  release time from each PR description's `## Changelog` section. PRs never
+  edit it (see `CONTRIBUTING.md`, "Changelog").
 - **Historical source material**: Git history.
 
 Use `README.md`, `GUIDE.md`, and `docs/README.md` as entrances. Do not recreate
@@ -122,7 +124,7 @@ scope claim
 -> name the test plan and executable witness
 -> RED
 -> GREEN
--> update current docs and CHANGELOG when applicable
+-> update current docs and the PR's `## Changelog` section
 -> validate
 -> stop
 ```
@@ -158,7 +160,8 @@ commit, no push, or no PR comment.
 ## Validation
 
 After altering files, update canonical documentation when behavior or structure
-changed, update `CHANGELOG.md` when shipped behavior changed, run the narrow
+changed, describe shipped behavior changes in the PR description's
+`## Changelog` section (never in `CHANGELOG.md`), run the narrow
 witness and directly relevant checks, and commit the result as a focused new
 commit. Record follow-on work in GitHub rather than in the repository.
 

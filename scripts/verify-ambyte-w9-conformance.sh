@@ -51,7 +51,13 @@ fi
 
 # The harness's own tests (flyingrobots/echo#1114: the oracle reads the
 # invocation bytes Echo admits).
-cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- reader::
+cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
+  --exact reader::one_field_change_reaches_both_runtimes 2>&1 | tee "$top_log"
+if ! grep -qx 'running 1 test' "$top_log" ||
+  ! grep -Eq '^test reader::one_field_change_reaches_both_runtimes \.\.\. ok$' "$top_log"; then
+  echo "expected the reader test to run and pass" >&2
+  exit 1
+fi
 
 cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
   --exact "$TWO_TEST" 2>&1 | tee "$top_log"

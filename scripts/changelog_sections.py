@@ -28,6 +28,8 @@ from typing import List, NamedTuple, Optional, Sequence, Tuple
 MISSING, EMPTY, NONE, ENTRY = "missing", "empty", "none", "entry"
 
 # PRs created before this instant keep their CHANGELOG.md edits (transition rule).
+# Set to the merge time (UTC) of the PR that introduced this check, in its final
+# commit before merging.
 EDIT_CUTOFF = "2026-12-06T00:00:00Z"
 RELEASE_BRANCH_PREFIX = "release/"
 

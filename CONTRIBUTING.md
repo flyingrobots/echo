@@ -108,7 +108,8 @@ which lists the PRs merged on `main`'s first-parent line between the two refs,
 extracts their `## Changelog` sections and writes the new release section. Only
 `release/*` branches may edit `CHANGELOG.md`.
 
-Transition: pull requests opened before 2026-12-06 00:00 UTC keep their existing
+Transition: pull requests opened before this rule merged (`EDIT_CUTOFF` in
+`scripts/changelog_sections.py`) keep their existing
 `CHANGELOG.md` edits and are not rewritten. The existing Unreleased entries stay
 until the next release folds them into its section.
 

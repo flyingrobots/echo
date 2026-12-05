@@ -75,6 +75,11 @@ class ChangelogEdits(unittest.TestCase):
     def test_pr_opened_before_cutoff_keeps_its_changelog_edit(self):
         self.assertIsNone(cs.edit_message(["CHANGELOG.md"], "feat/x", "2026-12-05T10:00:00Z", CUTOFF))
 
+    def test_edit_cutoff_is_a_utc_timestamp_to_the_second(self):
+        # The merger sets EDIT_CUTOFF to this PR's merge time; string comparison with
+        # GitHub's created_at needs exactly this form.
+        self.assertRegex(cs.EDIT_CUTOFF, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
     def test_nested_changelog_files_are_not_the_root_changelog(self):
         self.assertIsNone(cs.edit_message(["crates/a/CHANGELOG.md"], "feat/x", "2026-12-07T10:00:00Z", CUTOFF))
 

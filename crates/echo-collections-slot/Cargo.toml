@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+[package]
+name = "echo-collections-slot"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90.0"
+description = "Echo's independent decoder and validator for Ambyte slot collections artifacts."
+license = "Apache-2.0"
+repository = "https://github.com/flyingrobots/echo"
+readme = "README.md"
+keywords = ["echo", "ambyte", "collections", "cbor", "verification"]
+categories = ["encoding", "development-tools"]
+publish = false
+
+[dependencies]
+echo-edict-canonical = { workspace = true }
+
+[dev-dependencies]
+hex = "0.4"
+
+[lints]
+workspace = true

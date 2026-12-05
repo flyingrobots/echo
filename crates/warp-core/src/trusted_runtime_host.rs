@@ -616,6 +616,8 @@ fn restore_admission_refusals_v1(
     runtime: &WorldlineRuntime,
     outcomes: &BTreeMap<Hash, EchoOperationActionOutcomeV1>,
     refusals: &[RecoveredAdmissionRefusalV1],
+    installations: &[InstalledEchoOperation],
+    installation_positions: &BTreeMap<crate::EchoOperationPackageIdV1, usize>,
 ) -> Result<BTreeMap<Hash, AdmissionObstructionV1>, TrustedRuntimeWalError> {
     let mismatch = |detail| TrustedRuntimeWalError::EchoOperationExecutionMismatch { detail };
     let mut restored = BTreeMap::new();
@@ -644,6 +646,22 @@ fn restore_admission_refusals_v1(
         if outcomes.contains_key(&record.submission_id) {
             return Err(mismatch("a refused submission also has an outcome"));
         }
+        // Re-evaluation by code (C016 Table 71): against the installation
+        // the invocation names, if it was installed before the record.
+        let installed = decode_invocation_route_v1(invocation_bytes)
+            .ok()
+            .filter(|(package_id, _)| {
+                installation_positions
+                    .get(package_id)
+                    .is_some_and(|installed_at| *installed_at < refusal.position)
+            })
+            .and_then(|(package_id, _)| {
+                installations
+                    .iter()
+                    .find(|installed| installed.package_id() == package_id)
+            });
+        crate::echo_operation::admission_refusal_recovers_v1(record, installed, invocation_bytes)
+            .map_err(mismatch)?;
         let kind = crate::echo_operation::admission_refusal_kind_v1(record)
             .ok_or_else(|| mismatch("an admission refusal names no admission error"))?;
         restored.insert(
@@ -1948,12 +1966,14 @@ impl TrustedRuntimeHost {
             .collect();
         // A durable refusal is terminal (C007 M5): it is restored as refused
         // and never admitted again. It is validated before the host changes,
-        // so a rejected record leaves the host as it was. Re-evaluation by
-        // code (C016 Table 71) is flyingrobots/echo#1371.
+        // so a rejected record leaves the host as it was. Each record's code
+        // is re-evaluated (C016 Table 71).
         let restored_obstructions = restore_admission_refusals_v1(
             &restored_runtime,
             &recovered_outcomes,
             &recovered_refusals,
+            &recovery.installed_echo_operations,
+            &recovery.installation_positions,
         )?;
 
         self.engine

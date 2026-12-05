@@ -34,6 +34,9 @@ pub(crate) const PROMOTED_LOWERER_SHA256: Option<&str> =
 pub(crate) const PROMOTED_VERIFIER_SHA256: Option<&str> =
     record_sha256(PROMOTION_RECORD, b"verifierSha256");
 
+/// Run ids are below 10^19, a bound the shell twin can check exactly.
+const MAX_RUN_ID_EXCLUSIVE: u64 = 10_000_000_000_000_000_000;
+
 const RECORD_API_VERSION: &str = "echo.provider-component-promotion/v1";
 const PACKAGE_MANIFEST_PATH: &str = "schemas/edict-provider/package/v1/provider-manifest.echo.json";
 
@@ -127,6 +130,14 @@ impl PromotionRecord {
             if !is_lowercase_sha256(value) {
                 bail!("promotion record {field} is not a lowercase SHA-256: {value}");
             }
+        }
+        if record.g4.run_id >= MAX_RUN_ID_EXCLUSIVE {
+            bail!("promotion record g4.runId has more than 19 digits");
+        }
+        // One canonical encoding, so the shell twin of `status` can enforce
+        // the same record rules (echo#1338).
+        if record.render()? != text {
+            bail!("promotion record is not in its canonical form; rewrite it with `regenerate`");
         }
         Ok(record)
     }

@@ -20,6 +20,9 @@ use std::process::Command;
 /// First line of every projection; names the digest algorithm.
 const PROJECTION_VERSION: &str = "echo.provider-component-inputs/v1";
 
+/// The byte the shell twin frames tree entries with; refused in any path.
+const RECORD_SEPARATOR: u8 = 0x1e;
+
 /// Whether a commit's component bytes are promoted for its inputs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PromotionState {
@@ -100,6 +103,36 @@ pub(crate) fn glob_matches(glob: &[u8], path: &[u8]) -> bool {
     }
 }
 
+/// The projection line of one `git ls-tree -z` entry, or `None` when no glob
+/// matches its path.
+///
+/// Every entry is refused if it holds byte 0x1e (the shell twin's framing);
+/// a matching path must be UTF-8 without a newline.
+fn entry_line(entry: &[u8], globs: &[&[u8]]) -> Result<Option<String>> {
+    if entry.contains(&RECORD_SEPARATOR) {
+        bail!("a tree path holds byte 0x1e, which the shell twin cannot frame");
+    }
+    let tab = entry
+        .iter()
+        .position(|byte| *byte == b'\t')
+        .context("git ls-tree entry has no path")?;
+    let (meta, path) = entry.split_at(tab);
+    let path = path.get(1..).unwrap_or_default();
+    if !globs.iter().any(|glob| glob_matches(glob, path)) {
+        return Ok(None);
+    }
+    let path = std::str::from_utf8(path).context("an input path is not UTF-8")?;
+    if path.contains('\n') {
+        bail!("input path {path:?} holds a newline");
+    }
+    let meta = std::str::from_utf8(meta).context("git ls-tree entry is not UTF-8")?;
+    let mut fields = meta.split(' ');
+    let (Some(mode), Some(_kind), Some(oid)) = (fields.next(), fields.next(), fields.next()) else {
+        bail!("git ls-tree entry {meta:?} is malformed");
+    };
+    Ok(Some(format!("{mode} {oid}\t{path}")))
+}
+
 /// The input projection of tree `rev`, under the list `inputs`.
 ///
 /// The text is the version line, then the sorted, deduplicated entry and
@@ -110,6 +143,9 @@ pub(crate) fn glob_matches(glob: &[u8], path: &[u8]) -> bool {
 /// Fails when git fails, a list line is not `path` or `lock`, or a matching
 /// path holds a newline.
 pub(crate) fn projection(repository_root: &Path, rev: &str, inputs: &str) -> Result<String> {
+    if inputs.contains('\r') {
+        bail!("{INPUTS_PATH}: carriage return in the list");
+    }
     let mut globs = Vec::new();
     let mut lines = Vec::new();
     for line in inputs.lines() {
@@ -132,22 +168,9 @@ pub(crate) fn projection(repository_root: &Path, rev: &str, inputs: &str) -> Res
         .split(|byte| *byte == 0)
         .filter(|entry| !entry.is_empty())
     {
-        let text = std::str::from_utf8(entry).context("git ls-tree entry is not UTF-8")?;
-        let (meta, path) = text
-            .split_once('\t')
-            .with_context(|| format!("git ls-tree entry {text:?} has no path"))?;
-        if !globs.iter().any(|glob| glob_matches(glob, path.as_bytes())) {
-            continue;
+        if let Some(line) = entry_line(entry, &globs)? {
+            lines.push(line);
         }
-        if path.contains('\n') {
-            bail!("input path {path:?} holds a newline");
-        }
-        let mut fields = meta.split(' ');
-        let (Some(mode), Some(_kind), Some(oid)) = (fields.next(), fields.next(), fields.next())
-        else {
-            bail!("git ls-tree entry {text:?} is malformed");
-        };
-        lines.push(format!("{mode} {oid}\t{path}"));
     }
     lines.sort_unstable();
     lines.dedup();

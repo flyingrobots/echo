@@ -68,6 +68,7 @@ projection_lines() {
   local list="$2"
   local line
   local alternation=""
+  [[ "$list" != *$'\r'* ]] || fail "$INPUTS_PATH: carriage return in the list"
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
       "" | "#"*) ;;
@@ -82,12 +83,18 @@ projection_lines() {
   local meta
   local path
   local tree
+  local separators
+  separators="$(git ls-tree -r -z --full-tree "$commit" | tr -dc '\036' | wc -c)" || fail "git ls-tree $commit failed"
+  [[ "${separators// /}" == "0" ]] || fail "a tree path holds byte 0x1e, which this script cannot frame"
   tree="$(git ls-tree -r -z --full-tree "$commit" | tr '\0' '\036')" || fail "git ls-tree $commit failed"
   while IFS= read -r -d $'\036' entry; do
     meta="${entry%%$'\t'*}"
     path="${entry#*$'\t'}"
     [[ "$path" =~ $pattern ]] || continue
     [[ "$path" != *$'\n'* ]] || fail "input path holds a newline"
+    if [[ "$path" == *[$'\x80'-$'\xff']* ]]; then
+      printf '%s' "$path" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || fail "an input path is not UTF-8"
+    fi
     printf '%s %s\t%s\n' "${meta%% *}" "${meta##* }" "$path"
   done <<<"$tree"
 }
@@ -111,7 +118,12 @@ inputs_digest() {
 record_inputs() {
   local commit="$1"
   local record
-  record="$(git cat-file blob "$commit:$RECORD_PATH")" || fail "$RECORD_PATH is missing at $commit"
+  # The trailing x keeps the record's final newline through the substitution.
+  record="$(git cat-file blob "$commit:$RECORD_PATH" && printf x)" || fail "$RECORD_PATH is missing at $commit"
+  record="${record%x}"
+  local canonical
+  canonical="$(jq --indent 2 . <<<"$record" && printf x)" || fail "$RECORD_PATH at $commit is not valid JSON"
+  [[ "${canonical%x}" == "$record" ]] || fail "$RECORD_PATH at $commit is not in its canonical form"
   local duplicates
   duplicates="$(jq -n --stream '[inputs | select(length == 2) | .[0]] | group_by(.) | map(select(length > 1)) | length' <<<"$record")" ||
     fail "$RECORD_PATH at $commit is not valid JSON"
@@ -124,7 +136,7 @@ record_inputs() {
       and .apiVersion == "echo.provider-component-promotion/v1"
       and (.g4 | type == "object")
       and (.g4 | keys == ["lowererCandidateSha256","runId","sourceCommit","verifierCandidateSha256"])
-      and (.g4.runId | type == "number" and . >= 0 and . == floor)
+      and (.g4.runId | type == "number" and (tostring | test("^[0-9]{1,19}$")))
       and (.g4.sourceCommit | type == "string")
       and ([.g4.lowererCandidateSha256, .g4.verifierCandidateSha256] | all(type == "array" and length == 2 and all(sha)))
       and ([.inputs, .lowererSha256, .verifierSha256, .packageArtifactSha256, .manifestRawSha256] | all(sha))
@@ -170,5 +182,6 @@ main() {
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   set -euo pipefail
+  export LC_ALL=C
   main "$@"
 fi

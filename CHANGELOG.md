@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+### Changed (CI)
+
+- The public compiler witnesses build the compiler from ambyte-lang/ambyte
+  `7703c6c4`, the merge of ambyte#501; every existing witness and predecessor
+  control passes unchanged (flyingrobots/echo#1456).
+
 ### Added (benchmarks)
 
 - `scheduler_workers` (warp-benches) reports the commit cost of one engine

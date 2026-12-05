@@ -245,3 +245,15 @@ fn a_custom_target_path_in_the_manifest_is_refused() -> Result<()> {
     assert!(tree.scan().is_err());
     Ok(())
 }
+
+#[test]
+fn a_test_only_function_with_generic_commas_is_skipped_whole() -> Result<()> {
+    assert_eq!(
+        scan_before_x(
+            "#[cfg(test)]\nfn t() -> std::collections::BTreeMap<u8, u8> {\n    \
+             let _ = include_bytes!(concat!(\"a\", \"b\"));\n    Default::default()\n}"
+        )?,
+        vec!["x.bin".to_owned()]
+    );
+    Ok(())
+}

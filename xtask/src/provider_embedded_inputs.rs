@@ -43,7 +43,34 @@ pub(crate) fn embedded_outside(
 }
 
 /// The crate's build-target root files.
+///
+/// Only Cargo's default target layout is supported: a manifest that sets a
+/// target `path`, a non-default `build` script or `autobins` is refused
+/// rather than scanned from the wrong root.
 fn build_targets(crate_root: &Path) -> Result<Vec<PathBuf>> {
+    let manifest = crate_root.join("Cargo.toml");
+    if manifest.is_file() {
+        let text = fs::read_to_string(&manifest)
+            .with_context(|| format!("failed to read {}", manifest.display()))?;
+        let mut section = "";
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                section = line;
+                continue;
+            }
+            let (key, value) = line.split_once('=').unwrap_or((line, ""));
+            let (key, value) = (key.trim(), value.trim());
+            let custom = (key == "path" && matches!(section, "[lib]" | "[[bin]]"))
+                || (section == "[package]" && key == "build" && value != "\"build.rs\"")
+                || (section == "[package]" && key == "autobins");
+            if custom {
+                bail!(
+                    "{}: `{line}` in {section}: only the default target layout is scanned",
+                    manifest.display()
+                );
+            }
+        }
+    }
     let mut targets: Vec<PathBuf> = ["src/lib.rs", "src/main.rs", "build.rs"]
         .iter()
         .map(|path| crate_root.join(path))
@@ -118,15 +145,30 @@ impl Walk<'_> {
         let mut inline: Vec<(usize, String)> = Vec::new();
         let mut depth = 0usize;
         let mut index = 0;
+        // Where inner attributes may stand: the file start, or just inside an
+        // inline module's brace (its index).
+        let mut inner_scope: Option<Option<usize>> = Some(None);
         while index < tokens.len() {
-            // Inner `#![cfg(test)]` makes the whole file test-only.
             if let Some((attribute, next)) = attribute(tokens, index, true) {
                 if is_cfg_test(attribute) {
-                    return Ok(());
+                    match inner_scope {
+                        // `#![cfg(test)]` at the file start: the file is test-only.
+                        Some(None) => return Ok(()),
+                        // Inside an inline module: skip to that module's `}`.
+                        Some(Some(open)) => {
+                            index = matching(tokens, open).unwrap_or(tokens.len());
+                            continue;
+                        }
+                        None => {}
+                    }
+                } else {
+                    let base = base_of(children, &inline);
+                    self.includes(file, directory, &base, attribute)?;
                 }
                 index = next;
                 continue;
             }
+            inner_scope = None;
             let mut attributes = Vec::new();
             while let Some((attribute, next)) = attribute(tokens, index, false) {
                 attributes.push(attribute);
@@ -136,15 +178,17 @@ impl Walk<'_> {
                 index = skip_item(tokens, index);
                 continue;
             }
+            for attribute in &attributes {
+                let base = base_of(children, &inline);
+                self.includes(file, directory, &base, attribute)?;
+            }
             if !attributes.is_empty() {
                 index = skip_visibility(tokens, index);
             }
             let Some(token) = tokens.get(index) else {
                 break;
             };
-            let base = inline
-                .iter()
-                .fold(children.to_owned(), |base, (_, name)| base.join(name));
+            let base = base_of(children, &inline);
             match token {
                 Token::Ident(word) if word == "mod" => {
                     let Some(Token::Ident(name)) = tokens.get(index + 1) else {
@@ -159,34 +203,19 @@ impl Walk<'_> {
                         Some(Token::Punct('{')) => {
                             depth += 1;
                             inline.push((depth, name.clone()));
+                            inner_scope = Some(Some(index + 2));
                             index += 3;
                         }
                         _ => bail!("{}: malformed `mod {name}`", file.display()),
                     }
                     continue;
                 }
-                Token::Ident(word)
-                    if matches!(word.as_str(), "include" | "include_bytes" | "include_str")
-                        && tokens.get(index + 1) == Some(&Token::Punct('!'))
-                        && tokens.get(index + 2) == Some(&Token::Punct('(')) =>
-                {
-                    match (tokens.get(index + 3), tokens.get(index + 4)) {
-                        (Some(Token::Str(literal)), Some(Token::Punct(')' | ','))) => {
-                            let target = normalize(&directory.join(literal));
-                            if word == "include" {
-                                // Included source is compiled as part of this file.
-                                self.file(&target, children.to_owned())?;
-                            } else {
-                                self.record(&target, file)?;
-                            }
-                        }
-                        _ => bail!(
-                            "{}: `{word}!` without a string literal; inputs cannot be derived",
-                            file.display()
-                        ),
+                Token::Ident(word) if is_include(word) => {
+                    let base = base_of(children, &inline);
+                    if let Some(next) = self.include(file, directory, &base, tokens, index)? {
+                        index = next;
+                        continue;
                     }
-                    index += 4;
-                    continue;
                 }
                 Token::Punct('{') => depth += 1,
                 Token::Punct('}') => {
@@ -200,6 +229,58 @@ impl Walk<'_> {
             index += 1;
         }
         Ok(())
+    }
+
+    /// Scans every include macro in `tokens` (an attribute's contents).
+    fn includes(
+        &mut self,
+        file: &Path,
+        directory: &Path,
+        children: &Path,
+        tokens: &[Token],
+    ) -> Result<()> {
+        for index in 0..tokens.len() {
+            if matches!(&tokens[index], Token::Ident(word) if is_include(word)) {
+                self.include(file, directory, children, tokens, index)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Follows the include macro call at `index`, if it is one, and returns
+    /// the index after its literal.
+    fn include(
+        &mut self,
+        file: &Path,
+        directory: &Path,
+        children: &Path,
+        tokens: &[Token],
+        index: usize,
+    ) -> Result<Option<usize>> {
+        let Some(Token::Ident(word)) = tokens.get(index) else {
+            return Ok(None);
+        };
+        if tokens.get(index + 1) != Some(&Token::Punct('!'))
+            || !matches!(tokens.get(index + 2), Some(Token::Punct('(' | '[' | '{')))
+        {
+            return Ok(None);
+        }
+        match (tokens.get(index + 3), tokens.get(index + 4)) {
+            (Some(Token::Str(literal)), Some(Token::Punct(')' | ']' | '}' | ','))) => {
+                let target = normalize(&directory.join(literal));
+                if word == "include" {
+                    // Included source is compiled as part of this file.
+                    self.file(&target, children.to_owned())?;
+                } else {
+                    self.record(&target, file)?;
+                }
+                Ok(Some(index + 4))
+            }
+            _ => bail!(
+                "{}: `{word}!` without a string literal; inputs cannot be derived",
+                file.display()
+            ),
+        }
     }
 
     /// Follows `mod name;`, declared in `file` with child base `base`.
@@ -280,6 +361,17 @@ fn matching(tokens: &[Token], open: usize) -> Option<usize> {
     None
 }
 
+/// The directory for child modules inside the `inline` blocks.
+fn base_of(children: &Path, inline: &[(usize, String)]) -> PathBuf {
+    inline
+        .iter()
+        .fold(children.to_owned(), |base, (_, name)| base.join(name))
+}
+
+fn is_include(word: &str) -> bool {
+    matches!(word, "include" | "include_bytes" | "include_str")
+}
+
 /// `cfg(test)` or `cfg(all(.., test, ..))`.
 fn is_cfg_test(attribute: &[Token]) -> bool {
     let ident = |word: &str| Token::Ident(word.to_owned());
@@ -318,12 +410,42 @@ fn skip_visibility(tokens: &[Token], index: usize) -> usize {
     index + 1
 }
 
+/// Keywords that start an item, whose generics may hold commas.
+const ITEM_KEYWORDS: [&str; 15] = [
+    "async",
+    "const",
+    "enum",
+    "extern",
+    "fn",
+    "impl",
+    "macro_rules",
+    "mod",
+    "pub",
+    "static",
+    "struct",
+    "trait",
+    "type",
+    "unsafe",
+    "use",
+];
+
 /// The index after the item starting at `index`: its first `;` or braced
-/// body at bracket depth zero.
+/// body at bracket depth zero. A field, variant or match arm also ends at a
+/// `,` or the enclosing closing bracket.
 fn skip_item(tokens: &[Token], mut index: usize) -> usize {
+    let item = matches!(tokens.get(index), Some(Token::Ident(word)) if ITEM_KEYWORDS.contains(&word.as_str()));
     while let Some(token) = tokens.get(index) {
         match token {
             Token::Punct(';') => return index + 1,
+            Token::Punct(',') if !item => return index + 1,
+            Token::Punct('}' | ')' | ']') => return index,
+            // A match arm: `pattern => body`.
+            Token::Punct('=') if tokens.get(index + 1) == Some(&Token::Punct('>')) => {
+                index += 2;
+                if tokens.get(index) == Some(&Token::Punct('{')) {
+                    return matching(tokens, index).map_or(tokens.len(), |close| close + 1);
+                }
+            }
             Token::Punct('{') => {
                 return matching(tokens, index).map_or(tokens.len(), |close| close + 1)
             }
@@ -373,8 +495,10 @@ fn lex(source: &str) -> Result<Vec<Token>> {
         } else if let Some((literal, end)) = raw_string(&chars, index) {
             tokens.push(Token::Str(literal));
             index = end;
-        } else if c == '"' || (c == 'b' && next == Some('"')) {
-            let start = if c == 'b' { index + 2 } else { index + 1 };
+        } else if c == '"'
+            || (matches!(c, 'b' | 'c') && next == Some('"') && !ident_before(&chars, index))
+        {
+            let start = if c == '"' { index + 1 } else { index + 2 };
             let (literal, end) = quoted(&chars, start)?;
             tokens.push(Token::Str(literal));
             index = end;
@@ -425,17 +549,13 @@ fn quoted(chars: &[char], mut index: usize) -> Result<(String, usize)> {
 /// An `r"..."`, `r#"..."#` or `br#"..."#` literal at `index`.
 fn raw_string(chars: &[char], index: usize) -> Option<(String, usize)> {
     let mut cursor = index;
-    if chars.get(cursor) == Some(&'b') {
+    if matches!(chars.get(cursor), Some('b' | 'c')) {
         cursor += 1;
     }
     if chars.get(cursor) != Some(&'r') {
         return None;
     }
-    if index > 0
-        && chars
-            .get(index - 1)
-            .is_some_and(|c| c.is_alphanumeric() || *c == '_')
-    {
+    if ident_before(chars, index) {
         return None;
     }
     cursor += 1;
@@ -460,6 +580,14 @@ fn raw_string(chars: &[char], index: usize) -> Option<(String, usize)> {
         end += 1;
     }
     None
+}
+
+/// Whether `index` continues an identifier.
+fn ident_before(chars: &[char], index: usize) -> bool {
+    index > 0
+        && chars
+            .get(index - 1)
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_')
 }
 
 /// The index after a char literal or lifetime starting at the quote `index`.

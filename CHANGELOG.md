@@ -25,6 +25,14 @@
   recovery enforces can be switched off in tests, one at a time. For each
   one, a test shows its rejection vector refused for that predicate and
   accepted with only that check removed. V17 waits for flyingrobots/echo#1371.
+  The gate's inventory test runs every predicate's vectors.
+  Three recovery diagnostics change. An aperture stop outside an abort is now
+  refused as "V19: ..." (it was "V21: a member's arm is illegal for its
+  unit"). A fixed member's key deferral is refused as "V20: ..." with its own
+  reason: in an aborting unit, or in a unit without an effect (it was "a fixed
+  member records a tag 0 cause"). The two grant-binding refusals of a
+  capability violation no longer begin with "V8:", since they are bindings,
+  not V8.
 - `prepare_action_typed_v1` and `TypedPreparationV1`
   (flyingrobots/echo#1372). The writer and recovery share one typed
   preparation, and the public `EchoOperationPreparationV1` is its

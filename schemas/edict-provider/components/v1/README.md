@@ -46,6 +46,38 @@ closure of xtask's componentization crates, `rust-toolchain*`,
 and xtask's component build driver. An xtask test fails when the list is stale
 or misses a closure dependency (`inputs --check` reports the drift).
 
+### Promotion state
+
+`promotion.json` also records `inputs`, the SHA-256 of the input projection
+the bytes are promoted for. The projection of a commit is read from git
+objects alone, under that commit's own `inputs.paths`: one
+`<mode> <oid>\t<path>` line for every tracked entry whose path matches a
+`path` glob (`**` matches any characters, `*` any characters except `/`),
+plus the list's `lock` lines verbatim, sorted and deduplicated, after the
+version line `echo.provider-component-inputs/v1`, joined by newlines with no
+final newline.
+
+```sh
+cargo xtask provider-components status [--rev R]   # Rust
+scripts/component-promotion-status.sh [R]           # git, jq and a shell
+```
+
+Both print `current` (exit 0) when the recorded `inputs` equals the
+projection digest at `R` (default `HEAD`), `pending` (exit 3) otherwise, and
+fail (exit 1) on a missing or malformed record or list, so a commit from
+before this field never reads as `current`. The script's `--digest R`
+prints the projection digest. A stale list is caught by `inputs --check`,
+not by `status`.
+
+`regenerate --write` records `HEAD`'s projection digest. Before writing, it
+checks provenance separately: the G4 hash files
+`{lowerer,verifier}-hash{1,2}.txt` in `<dir>` must name the candidates'
+SHA-256, and `--source-commit` must have the same projection digest as
+`HEAD`, each under its own list. det-gates does not yet record the built
+commit in the candidate artifacts, so `--source-commit` is the operator's
+assertion until echo#1339. `regenerate --check` reports a recorded `inputs`
+that is not `HEAD`'s.
+
 `lowerer.echo-dpo.component.wasm` implements
 `edict:target-provider/lowerer@1.0.0`. It was built from
 `echo-edict-provider-lowerer` in the `linux/amd64` image

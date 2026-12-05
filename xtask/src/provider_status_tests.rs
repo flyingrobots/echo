@@ -192,8 +192,21 @@ fn the_script_and_xtask_agree_on_state_and_digest() -> Result<()> {
         "pub fn lower() { let _ = 2; }\n",
     )?;
     let lowerer = fixture.commit("change the lowerer")?;
+    fixture.write("crates/lowerer/src/added.rs", "pub fn added() {}\n")?;
+    let added = fixture.commit("add a lowerer file")?;
+    fixture.git(&["rm", "-q", "crates/lowerer/tests/t.rs"])?;
+    let removed = fixture.commit("remove a lowerer file")?;
+    fixture.write(INPUTS_PATH, &LIST.replace("aaaa", "dddd"))?;
+    let lock = fixture.commit("re-resolve serde")?;
     let mut witnesses = 0;
-    for (commit, code) in [(&promoted, 0), (&docs, 0), (&lowerer, 3)] {
+    for (commit, code) in [
+        (&promoted, 0),
+        (&docs, 0),
+        (&lowerer, 3),
+        (&added, 3),
+        (&removed, 3),
+        (&lock, 3),
+    ] {
         let state = fixture.status(commit)?;
         assert_eq!(
             fixture.script(&[commit])?,
@@ -203,7 +216,7 @@ fn the_script_and_xtask_agree_on_state_and_digest() -> Result<()> {
         assert_eq!(digest, (inputs_digest(&fixture.root, commit)?, Some(0)));
         witnesses += 1;
     }
-    assert_eq!(witnesses, 3);
+    assert_eq!(witnesses, 6);
     Ok(())
 }
 

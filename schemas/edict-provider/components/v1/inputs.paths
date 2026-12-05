@@ -5,6 +5,7 @@
 path .cargo/config*
 path .github/workflows/det-gates.yml
 path Cargo.toml
+path crates/echo-collections-slot/Cargo.toml
 path crates/echo-edict-canonical/**
 path crates/echo-edict-provider-lowerer/**
 path crates/echo-edict-provider-lowerer/tests/fixtures/branch_fact_corpus.rs

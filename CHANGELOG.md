@@ -10,7 +10,7 @@
 - New contributor guide,
   [Provider component promotion](docs/topics/ProviderComponentPromotion.md):
   which changes need a promotion, the det-gates G4 builds, `cargo xtask
-provider-components regenerate`, the `promotion.json` `inputs` digest, and
+  provider-components regenerate`, the `promotion.json` `inputs` digest, and
   common failures. Linked from `CONTRIBUTING.md` and `README.md`
   (flyingrobots/echo#1419).
 

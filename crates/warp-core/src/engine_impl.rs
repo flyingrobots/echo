@@ -3361,7 +3361,7 @@ fn attach_footprint_guards(
 /// The accepted rewrites of one tick, indexed by the keys they claim.
 ///
 /// [`Self::blockers`] returns exactly the accepted entries `prior` for which
-/// [`footprints_conflict`]`(candidate, prior)` holds, in ascending order, by
+/// `footprints_conflict(candidate, prior)` holds, in ascending order, by
 /// looking up the candidate's keys instead of comparing it with every accepted
 /// footprint. Each arm mirrors one arm of `footprints_conflict` (and of
 /// `RadixScheduler::has_conflict`); a change to one must change the others.

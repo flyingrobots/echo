@@ -314,3 +314,100 @@ fn g4_hash_files_must_name_the_candidate() -> Result<()> {
     check()?;
     Ok(())
 }
+
+// Inputs outside the contract: both entry points must refuse them alike
+// (Baker Street round 1 on PR #1394).
+
+impl Fixture {
+    /// Adds a blob at a raw byte path through the index and commits it.
+    #[cfg(unix)]
+    fn commit_raw_path(&self, path: &[u8], message: &str) -> Result<String> {
+        use std::os::unix::ffi::OsStrExt;
+        // `git` runs with a null stdin, so this hashes the empty blob.
+        let oid = self.git(&["hash-object", "-w", "--stdin"])?;
+        let mut cacheinfo = std::ffi::OsString::from(format!("100644,{oid},"));
+        cacheinfo.push(std::ffi::OsStr::from_bytes(path));
+        let status = Command::new("git")
+            .current_dir(&self.root)
+            .args(["update-index", "--add", "--cacheinfo"])
+            .arg(cacheinfo)
+            .status()?;
+        assert!(status.success(), "git update-index failed");
+        self.git(&["commit", "-q", "-m", message])?;
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// Asserts that xtask and the script both refuse `commit`.
+    fn assert_both_refuse(&self, commit: &str) -> Result<()> {
+        let xtask = self.status(commit);
+        assert!(xtask.is_err(), "xtask accepted {commit}: {xtask:?}");
+        assert_eq!(
+            self.script(&[commit])?.1,
+            Some(1),
+            "the script accepted {commit}"
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn a_record_not_in_canonical_form_is_refused_by_both() -> Result<()> {
+    let fixture = Fixture::new("noncanonical")?;
+    let record = fs::read_to_string(fixture.root.join(PROMOTION_RECORD_PATH))?;
+    fixture.write(
+        PROMOTION_RECORD_PATH,
+        &record.replace("\"runId\": 1,", "\"runId\": 1.0e0,"),
+    )?;
+    let float = fixture.commit("a float run id")?;
+    fixture.assert_both_refuse(&float)?;
+    fixture.write(PROMOTION_RECORD_PATH, record.trim_end())?;
+    let unterminated = fixture.commit("no final newline")?;
+    fixture.assert_both_refuse(&unterminated)?;
+    Ok(())
+}
+
+#[test]
+fn a_run_id_beyond_nineteen_digits_is_refused_by_both() -> Result<()> {
+    let fixture = Fixture::new("runid")?;
+    let record = fs::read_to_string(fixture.root.join(PROMOTION_RECORD_PATH))?;
+    fixture.write(
+        PROMOTION_RECORD_PATH,
+        &record.replace("\"runId\": 1,", "\"runId\": 18446744073709551615,"),
+    )?;
+    let commit = fixture.commit("a twenty-digit run id")?;
+    fixture.assert_both_refuse(&commit)?;
+    Ok(())
+}
+
+#[test]
+fn a_list_with_carriage_returns_is_refused_by_both() -> Result<()> {
+    let fixture = Fixture::new("crlf")?;
+    fixture.write(INPUTS_PATH, &LIST.replace('\n', "\r\n"))?;
+    let commit = fixture.commit("CRLF list")?;
+    fixture.assert_both_refuse(&commit)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_holding_the_record_separator_is_refused_by_both() -> Result<()> {
+    let fixture = Fixture::new("separator")?;
+    let commit = fixture.commit_raw_path(b"docs/odd\x1ename.md", "odd path")?;
+    fixture.assert_both_refuse(&commit)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_paths_are_refused_only_when_they_are_inputs() -> Result<()> {
+    let fixture = Fixture::new("non-utf8")?;
+    let outside = fixture.commit_raw_path(b"docs/caf\xe9.md", "non-UTF-8 docs path")?;
+    assert_eq!(fixture.status(&outside)?, PromotionState::Current);
+    assert_eq!(
+        fixture.script(&[&outside])?,
+        ("current".to_owned(), Some(0))
+    );
+    let inside = fixture.commit_raw_path(b"crates/lowerer/caf\xe9.rs", "non-UTF-8 input")?;
+    fixture.assert_both_refuse(&inside)?;
+    Ok(())
+}

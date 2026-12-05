@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+"""Check the PR `## Changelog` extractor, the PR-body check and the release renderer."""
+import importlib.util
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = ROOT / "scripts/tests/fixtures/changelog"
+_spec = importlib.util.spec_from_file_location("changelog_sections", ROOT / "scripts/changelog_sections.py")
+cs = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cs)
+
+
+def fixture(name):
+    return (FIXTURES / name).read_text()
+
+
+class Extract(unittest.TestCase):
+    def test_missing_section_is_refused(self):
+        section = cs.extract(fixture("missing.md"))
+        self.assertEqual(section.kind, cs.MISSING)
+        self.assertIn("missing", cs.check_message(section))
+
+    def test_section_with_only_template_comment_is_empty(self):
+        section = cs.extract(fixture("empty.md"))
+        self.assertEqual(section.kind, cs.EMPTY)
+        self.assertIn("empty", cs.check_message(section))
+
+    def test_none_with_reason_is_accepted_and_keeps_reason(self):
+        section = cs.extract(fixture("none.md"))
+        self.assertEqual(section.kind, cs.NONE)
+        self.assertEqual(section.text, "CI configuration only, no shipped behaviour changes.")
+        self.assertIsNone(cs.check_message(section))
+
+    def test_none_without_reason_is_refused(self):
+        section = cs.extract(fixture("none-without-reason.md"))
+        self.assertEqual(section.kind, cs.EMPTY)
+        self.assertIsNotNone(cs.check_message(section))
+
+    def test_multiple_paragraphs_are_kept_up_to_the_next_heading(self):
+        section = cs.extract(fixture("paragraphs.md"))
+        self.assertEqual(section.kind, cs.ENTRY)
+        self.assertEqual(
+            section.text,
+            "The reader accepts empty ropes.\n\nAn empty rope now reads back as zero\nbytes instead of failing.",
+        )
+        self.assertIsNone(cs.check_message(section))
+
+    def test_markdown_list_is_kept_verbatim(self):
+        section = cs.extract(fixture("list.md"))
+        self.assertEqual(section.kind, cs.ENTRY)
+        self.assertEqual(
+            section.text,
+            "- Added `echo-cli verify`.\n- Removed the `--legacy` flag;\n  use `--strict` instead.\n  - nested detail",
+        )
+
+
+class PullRequestNumbers(unittest.TestCase):
+    def test_merge_and_squash_subjects_name_their_pr(self):
+        subjects = [
+            "Merge pull request #1399 from flyingrobots/fix/read-type-forms-1101",
+            "ci: select the merged Jedit commit (#412)",
+            "docs: a direct commit with no PR",
+        ]
+        self.assertEqual(cs.pr_numbers(subjects), [1399, 412])
+
+
+class Render(unittest.TestCase):
+    def test_release_section_lists_entries_with_pr_refs_and_skips_none(self):
+        prs = [
+            cs.MergedPr(7, fixture("paragraphs.md")),
+            cs.MergedPr(8, fixture("none.md")),
+            cs.MergedPr(9, fixture("list.md")),
+        ]
+        rendered, missing = cs.render_release("0.2.0", "2026-12-05", prs)
+        self.assertEqual(missing, [])
+        self.assertEqual(
+            rendered,
+            "## [0.2.0] - 2026-12-05\n\n"
+            "- The reader accepts empty ropes. (#7)\n\n"
+            "  An empty rope now reads back as zero\n  bytes instead of failing.\n"
+            "- Added `echo-cli verify`. (#9)\n"
+            "- Removed the `--legacy` flag;\n  use `--strict` instead.\n  - nested detail (#9)\n",
+        )
+
+    def test_prs_without_a_valid_section_are_reported_not_rendered(self):
+        prs = [cs.MergedPr(3, fixture("missing.md")), cs.MergedPr(4, fixture("empty.md"))]
+        rendered, missing = cs.render_release("0.2.0", "2026-12-05", prs)
+        self.assertEqual(missing, [3, 4])
+        self.assertEqual(rendered, "## [0.2.0] - 2026-12-05\n")
+
+    def test_release_folds_legacy_unreleased_text_and_leaves_empty_unreleased(self):
+        changelog = "# Changelog\n\n## Unreleased\n\n- legacy entry\n\n## [0.1.0] - 2026-01-01\n\n- old\n"
+        section = "## [0.2.0] - 2026-12-05\n\n- new (#9)\n"
+        self.assertEqual(
+            cs.insert_release(changelog, section),
+            "# Changelog\n\n## Unreleased\n\n## [0.2.0] - 2026-12-05\n\n- new (#9)\n\n- legacy entry\n\n"
+            "## [0.1.0] - 2026-01-01\n\n- old\n",
+        )
+
+    def test_bracketed_unreleased_heading_is_recognised(self):
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0]\n"
+        out = cs.insert_release(changelog, "## [0.2.0] - 2026-12-05\n\n- new (#9)\n")
+        self.assertEqual(out, "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n- new (#9)\n\n## [0.1.0]\n")
+
+    def test_changelog_without_unreleased_heading_is_refused(self):
+        with self.assertRaises(ValueError):
+            cs.insert_release("# Changelog\n", "## [0.2.0]\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

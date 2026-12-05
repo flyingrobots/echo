@@ -103,44 +103,5 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_includes_outside_the_crate_and_ignores_inside_ones() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("echo-embedded-{}", std::process::id()));
-        let source = root.join("crates/a/src");
-        fs::create_dir_all(&source)?;
-        fs::write(
-            source.join("lib.rs"),
-            "const A: &[u8] = include_bytes!(\n    \"../../../schemas/x.cbor\"\n);\n\
-             const B: &str = include_str!(\"../resources/y.txt\");\n\
-             #[path = \"../../b/tests/m.rs\"]\nmod m;\n",
-        )?;
-        let found = embedded_outside(&root, Path::new("crates/a"))?;
-        fs::remove_dir_all(&root)?;
-        assert_eq!(
-            found.into_iter().collect::<Vec<_>>(),
-            vec![
-                "crates/b/tests/m.rs".to_owned(),
-                "schemas/x.cbor".to_owned()
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_non_literal_include_is_refused() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("echo-embedded-bad-{}", std::process::id()));
-        let source = root.join("crates/a/src");
-        fs::create_dir_all(&source)?;
-        fs::write(
-            source.join("lib.rs"),
-            "const A: &[u8] = include_bytes!(concat!(\"x\"));\n",
-        )?;
-        let result = embedded_outside(&root, Path::new("crates/a"));
-        fs::remove_dir_all(&root)?;
-        assert!(result.is_err());
-        Ok(())
-    }
-}
+#[path = "provider_embedded_inputs_tests.rs"]
+mod tests;

@@ -488,15 +488,38 @@ checksum = "c4"
     }
 
     #[test]
-    fn a_file_embedded_from_outside_a_crate_is_an_input() -> Result<()> {
+    fn a_test_only_fixture_is_not_an_input() -> Result<()> {
+        // `cost_templates` is a `#[cfg(test)]` module of the lowerer, so the
+        // catalog it embeds never reaches the component bytes (echo#1393).
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .context("xtask has a parent")?;
         let text = generate_inputs(root)?;
         let line = "path schemas/edict-provider/package/v1/generated/resources/resource.target-intrinsics-3.cbor";
         assert!(
-            text.lines().any(|candidate| candidate == line),
-            "missing {line}"
+            !text.lines().any(|candidate| candidate == line),
+            "test-only {line} is listed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_embedded_file_inside_a_listed_crate_is_not_listed_again() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("echo-covered-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("crates/a/src"))?;
+        std::fs::create_dir_all(root.join("crates/b/src"))?;
+        std::fs::write(root.join("crates/b/src/lib.rs"), "")?;
+        std::fs::write(
+            root.join("crates/a/src/lib.rs"),
+            "const B: &[u8] = include_bytes!(\"../../b/x.bin\");\n\
+             const S: &[u8] = include_bytes!(\"../../../schemas/s.bin\");\n",
+        )?;
+        let rendered = format!("{HEADER}path crates/a/**\npath crates/b/**\n");
+        let text = add_embedded_paths(&root, &rendered);
+        std::fs::remove_dir_all(&root)?;
+        assert_eq!(
+            text?,
+            format!("{HEADER}path crates/a/**\npath crates/b/**\npath schemas/s.bin\n")
         );
         Ok(())
     }

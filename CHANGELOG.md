@@ -61,6 +61,21 @@
   outcome. Witnesses: one test per form in each decoder
   (`relation::types::tests`, `edict_read::instructions::tests`).
 
+- The embedded-input scan behind `inputs.paths` walks each component
+  crate's module tree: it reads plain `include!` (refusing a non-literal one
+  outside `cfg(test)`), scans files reached through `#[path]`, resolves
+  `#[path]` inside inline `mod {}` blocks from that module, ignores comments
+  and string contents, and skips `#[cfg(test)]` items (but not `test` nested
+  in `any(..)`). It rescans a file reached under a second module base and
+  resolves `mod` in an `include!`d file beside that file, as rustc does. It refuses an
+  include literal holding an escape it does not decode, rather than record
+  the wrong path. The 22 test-only
+  fixtures it used to list are no longer inputs, so test-only changes no
+  longer make `status` report `pending` (flyingrobots/echo#1393).
+  `promotion.json` records the new `inputs` digest
+  `20e755d49c3faf09aa98e79ed08fbd46d41cff8db6c9d9a3dbef35126089e491` from
+  det-gates run 47550394781; the component bytes are unchanged.
+
 - `inputs.paths` lock lines name each package's source
   (`lock <name> <version> <source> <checksum>`), and the list covers every
   xtask source file (`xtask/src/**`) and the external packages the xtask

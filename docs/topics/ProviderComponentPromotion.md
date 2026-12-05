@@ -57,13 +57,23 @@ hand-copied into code.
 A change needs a promotion when it touches a build input of the components.
 The inputs are listed in
 [`inputs.paths`](../../schemas/edict-provider/components/v1/inputs.paths), a
-generated file of `path <glob>` and `lock <name> <version> <checksum>` lines.
-It covers the lowerer, verifier, `echo-edict-pure`,
-`echo-edict-semantic-bound` and `echo-edict-canonical` crates (every file in
-them, `README.md` included), the files they embed from elsewhere, their
-`Cargo.lock` closure, `rust-toolchain*`, `.cargo/config*`, the workspace
-`Cargo.toml`, `.github/workflows/det-gates.yml` and xtask's component build
-driver.
+generated file of `path <glob>` and `lock <name> <version> <source> <checksum>` lines.
+It covers more than the provider crates, so read it before assuming a change
+is outside it. On current `main` it lists:
+
+- every file in the lowerer, verifier, `echo-edict-pure`,
+  `echo-edict-semantic-bound` and `echo-edict-canonical` crates, `README.md`
+  included;
+- all of `xtask/src/**` and `xtask/Cargo.toml`;
+- the `Cargo.toml` of other workspace crates xtask links, such as
+  `crates/warp-core/Cargo.toml`;
+- individual files the closure embeds from elsewhere, such as
+  `crates/warp-core/tests/fixtures/content-address-v1/*.hex` and a package
+  resource `.cbor`;
+- the `Cargo.lock` closure, as `lock` lines; a change to an entry's version,
+  source or checksum counts;
+- `rust-toolchain*`, `.cargo/config*`, the workspace `Cargo.toml` and
+  `.github/workflows/det-gates.yml`.
 
 Ask the repository directly instead of reading the list:
 
@@ -157,8 +167,9 @@ gh run download "$RUN_ID" --repo flyingrobots/echo --name build-repro-artifacts 
 ```
 
 The directory then holds `build1.lowerer.component.wasm`,
-`build2.lowerer.component.wasm`, the two verifier candidates and the four hash
-files, which is what `regenerate` reads.
+`build2.lowerer.component.wasm`, the two verifier candidates, their four hash
+files, and the `warp-wasm` builds with their hashes. `regenerate` reads the
+component candidates and their hash files.
 
 ## What `regenerate` rewrites
 
@@ -322,8 +333,7 @@ review and CI gates every pull request also passes.
    promotion produces (see [Common failures](#common-failures)).
 
 3. Push, and wait for the `det-gates` run on your head commit. Find it and
-   check that its head commit is exactly your `git rev-parse HEAD`, with a
-   clean tree:
+   note its run id:
 
     ```sh
     BRANCH="${BRANCH:?set BRANCH to your pull request branch}"
@@ -335,6 +345,20 @@ review and CI gates every pull request also passes.
     expected. If G4 did not run, see
     [the det-gates G4 job](#the-det-gates-g4-job).
 
+    Then read the commit the run built, and check that it is exactly your
+    clean, committed `HEAD`:
+
+    ```sh
+    RUN_ID="${RUN_ID:?set RUN_ID to the det-gates run id}"
+    SOURCE_COMMIT="$(gh run view "$RUN_ID" --repo flyingrobots/echo --json headSha --jq .headSha)"
+    test "$SOURCE_COMMIT" = "$(git rev-parse HEAD)" && git diff --quiet HEAD && echo same
+    ```
+
+    For run 47412999629, `gh run view … --json headSha --jq .headSha` prints
+    `03a0c7441f485a126c1c4cdc60ce97f30dde1a77`, the `g4.sourceCommit` of the
+    current promotion. The `test` line prints `same`; if it prints nothing,
+    push your latest commit and use that run instead.
+
 4. Download the candidates:
 
     ```sh
@@ -342,7 +366,7 @@ review and CI gates every pull request also passes.
     gh run download "$RUN_ID" --repo flyingrobots/echo --name build-repro-artifacts --dir g4-candidates
     ```
 
-5. Promote them. `--source-commit` must be the full commit the run built:
+5. Promote them, with `SOURCE_COMMIT` from step 3:
 
     ```sh
     RUN_ID="${RUN_ID:?set RUN_ID to the det-gates run id}"
@@ -360,7 +384,7 @@ review and CI gates every pull request also passes.
 
 ### Verify the promotion
 
-Before you commit, check the written files against the candidates:
+Run the first check after step 5, before you commit:
 
 ```sh
 cargo xtask provider-components regenerate --candidates g4-candidates --check
@@ -372,7 +396,7 @@ It exits 0. For the candidates of the current promotion (det-gates run 474129996
 provider components: promotion current (schemas/edict-provider/components/v1/promotion.json)
 ```
 
-On a stale output it exits 1 and lists every stale file and digest. After you commit, check the committed record:
+On a stale output it exits 1 and lists every stale file and digest. Run the second after step 7, once the promotion is committed:
 
 ```sh
 cargo xtask provider-components status

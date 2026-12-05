@@ -446,6 +446,46 @@ fn pinned_admission_refusal_vector_decodes() {
     assert!(decode_outcome_record(&bytes).is_err());
 }
 
+/// flyingrobots/echo#1389: the three effect refusals recovery can prove
+/// from retained data, byte for byte after tag 10. Codes 16 and 17 carry no
+/// cause byte; code 3 cause 3 is the missing effect host policy. Each
+/// carries flag 1 and the invocation identity.
+#[test]
+fn pinned_effect_refusal_vectors_decode() {
+    for (code_and_cause, code, cause) in [
+        (&[0x10][..], 16, None),
+        (&[0x11][..], 17, None),
+        (&[0x03, 0x03][..], 3, Some(3)),
+    ] {
+        let bytes = tag10(code_and_cause, b"", 0x01);
+        let after_tag = &bytes[8 + 32 + 32 + 1..][..code_and_cause.len() + 2];
+        let mut expected = code_and_cause.to_vec();
+        expected.extend_from_slice(&[0x00, 0x00]);
+        assert_eq!(after_tag, expected, "code {code}");
+        let record = decode_admission_refusal_record(&bytes).expect("the pinned vector");
+        assert_eq!(
+            record,
+            AdmissionRefusalRecordV1 {
+                submission_id: SUBMISSION,
+                ingress_id: INGRESS,
+                code,
+                cause,
+                aperture_digest: None,
+                detail: String::new(),
+                admission_policy_id: POLICY,
+                identity_flag: 1,
+                identity: INVOCATION,
+            }
+        );
+        assert_eq!(encode_admission_refusal_record(&record), bytes);
+        // V15: flag 2 is code 1's alone.
+        assert!(decode_admission_refusal_record(&tag10(code_and_cause, b"", 0x02)).is_err());
+    }
+    // Code 18 is unassigned, and code 3 has no cause 4.
+    assert!(decode_admission_refusal_record(&tag10(&[0x12], b"", 0x01)).is_err());
+    assert!(decode_admission_refusal_record(&tag10(&[0x03, 0x04], b"", 0x01)).is_err());
+}
+
 /// V15, V16 and V18.
 #[test]
 fn admission_refusal_predicates() {
@@ -527,6 +567,9 @@ fn every_encodable_admission_kind_round_trips_through_tag_10() {
             15,
             1,
         ),
+        (Kind::ExecutionUnavailable, Some(3), 3, 1),
+        (Kind::EffectProfileMetadataMissing, None, 16, 1),
+        (Kind::EffectKeysUnavailable, None, 17, 1),
     ];
     for (kind, cause, code, flag) in cases {
         let mut error = invocation_admission_error(kind, "refused");
@@ -552,17 +595,12 @@ fn every_encodable_admission_kind_round_trips_through_tag_10() {
     }
 }
 
-/// A refusal with no tag 10 encoding is not written: a kind with no code,
-/// and a code with causes raised where none is assigned.
+/// A refusal with no tag 10 encoding is not written: a code with causes
+/// raised where none is assigned.
 #[test]
 fn unencodable_admission_refusals_have_no_record() {
     use EchoOperationInvocationAdmissionErrorKind as Kind;
-    for kind in [
-        Kind::EffectProfileMetadataMissing,
-        Kind::EffectKeysUnavailable,
-        Kind::ExecutionUnavailable,
-        Kind::BudgetExceeded,
-    ] {
+    for kind in [Kind::ExecutionUnavailable, Kind::BudgetExceeded] {
         let error = invocation_admission_error(kind, "refused");
         assert_eq!(
             admission_refusal_record_v1(SUBMISSION, INGRESS, &error, POLICY, &[0xff], b""),

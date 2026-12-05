@@ -440,3 +440,33 @@ fn attempt_replay_holds_no_observations_outside_the_store() {
         0
     );
 }
+
+/// The reader-predicate gate's overlap at the host (flyingrobots/echo#1372;
+/// C016 N4 rule 6): the aperture stop's rejection vectors V5, V6 and V7 are
+/// each refused for their own predicate, and with that check removed the
+/// record is still refused: by the unit replay of flyingrobots/echo#1289,
+/// or for V5 by V6. Each
+/// predicate is proved alone at `validate_bounded_read_arm`
+/// (`aperture_stop_predicates_are_proved_by_mutations` in the crate).
+#[test]
+fn aperture_stop_predicates_overlap_the_unit_replay() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    use warp_core::{disable_reader_predicate_for_test, ReaderPredicateV1 as Pred};
+    let (mut owner, head_key) = hello_host();
+    let read = submit(&mut owner, head_key, |owner| {
+        outside_aperture(owner, head_key)
+    });
+    tick_without_commit(&mut owner, head_key, &read);
+    let replay = "differs from the writer's replay";
+    for (tamper, predicate, overlap) in [
+        (Tamper::InputDigest, Pred::V7, replay),
+        // An address inside the aperture is never where the plan's read
+        // stops, so V6 refuses it too.
+        (Tamper::AddressInsideAperture([0x0d; 32]), Pred::V5, "V6:"),
+        (Tamper::AddressUnrelatedToRead([0x0e; 32]), Pred::V6, replay),
+    ] {
+        refused(&owner, 0, tamper, predicate.label());
+        let _off = disable_reader_predicate_for_test(predicate);
+        refused(&owner, 0, tamper, overlap);
+    }
+}

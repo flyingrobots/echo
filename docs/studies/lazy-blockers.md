@@ -22,15 +22,15 @@ Commit p50 from `cargo bench -p warp-benches --bench scheduler_conflict_blame`
 measured on the same base, Echo `main` at `3a5ff0fd`; "main" is that commit
 with only the benchmark added.
 
-| Rewrites | Contended | Rejected | main p50 | index p50 |
-| ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 0% | 0 | 0.72 ms | 0.79 ms |
-| 1,000 | 50% | 499 | 2.74 ms | 0.61 ms |
-| 3,000 | 50% | 1,499 | 25.33 ms | 2.69 ms |
-| 10,000 | 0% | 0 | 11.46 ms | 12.71 ms |
-| 10,000 | 10% | 999 | 108.85 ms | 13.56 ms |
-| 10,000 | 50% | 4,999 | 291.45 ms | 9.78 ms |
-| 10,000 | 90% | 8,999 | 123.93 ms | 6.83 ms |
+| Rewrites | Contended | Rejected |  main p50 | index p50 |
+| -------: | --------: | -------: | --------: | --------: |
+|    1,000 |        0% |        0 |   0.72 ms |   0.79 ms |
+|    1,000 |       50% |      499 |   2.74 ms |   0.61 ms |
+|    3,000 |       50% |    1,499 |  25.33 ms |   2.69 ms |
+|   10,000 |        0% |        0 |  11.46 ms |  12.71 ms |
+|   10,000 |       10% |      999 | 108.85 ms |  13.56 ms |
+|   10,000 |       50% |    4,999 | 291.45 ms |   9.78 ms |
+|   10,000 |       90% |    8,999 | 123.93 ms |   6.83 ms |
 
 Full tables: [`lazy-blockers/bench-main.txt`](lazy-blockers/bench-main.txt)
 and [`lazy-blockers/bench-index.txt`](lazy-blockers/bench-index.txt). The

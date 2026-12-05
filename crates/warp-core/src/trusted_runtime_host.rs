@@ -8372,13 +8372,11 @@ fn no_arm_cause_fits_member_v1(
         NoArmMemberV1::BoundedRead if key_deferral => {
             Err("V20: a bounded-read member records a tag 0 key deferral")
         }
-        NoArmMemberV1::BoundedRead => Ok(()),
         // The writer never voids an effect: a host fault while evaluating
         // one fails the Tick (#1279 review).
         NoArmMemberV1::Effect if !key_deferral => {
             Err("V20: an effect member records a tag 0 cause other than a key deferral")
         }
-        NoArmMemberV1::Effect => Ok(()),
         NoArmMemberV1::Fixed if !key_deferral => {
             Err("V20: a fixed member records a tag 0 cause other than a key deferral")
         }
@@ -8388,7 +8386,7 @@ fn no_arm_cause_fits_member_v1(
         NoArmMemberV1::Fixed if !unit_holds_effect => {
             Err("V20: a fixed member records a tag 0 key deferral in a unit without an effect")
         }
-        NoArmMemberV1::Fixed => Ok(()),
+        NoArmMemberV1::BoundedRead | NoArmMemberV1::Effect | NoArmMemberV1::Fixed => Ok(()),
     }
 }
 

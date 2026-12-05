@@ -38,7 +38,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            git fetch origin "$BASE_REF" --depth=1
+            # The checkout holds full history; a shallow fetch here would cut the
+            # merge base of a branch that left an older main (#1386).
+            git fetch origin "$BASE_REF"
             git diff --name-only "origin/$BASE_REF...HEAD" > changed.txt
           else
             git diff --name-only HEAD~1..HEAD > changed.txt || true

@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+### Fixed (CI)
+
+- `classify-changes` no longer shallow-fetches the base ref, so a pull
+  request branched from an older `main` keeps its merge base
+  (flyingrobots/echo#1386).
+
 ### Added
 
 - On a host with a runtime WAL, a static admission refusal of an Action is
@@ -20,6 +26,15 @@
   causes; admission order and diagnostics are unchanged. Hosts without a WAL
   keep the quarantine and requeue. Re-evaluation of a recovered refusal by
   code is flyingrobots/echo#1371.
+
+- Internal tests `semantic_meter_overflow_is_charge_overflow`
+  (`bounded_read_tick_tests.rs`) and
+  `step_counter_overflow_is_void_not_charge_overflow`
+  (`bounded_read_evaluator/tests.rs`) pin C007 Tables 45 and 46
+  (flyingrobots/echo#1136). A completed run whose `ambyte-tariff/2` charge
+  overflows `u64` is `Violated(ChargeOverflow)`. An overflow of the internal
+  step counter is reported as the step limit and stays void, never
+  `ChargeOverflow`. Runtime behaviour is unchanged.
 
 - Internal tests `charge_above_u_is_a_violation` and
   `charge_equal_to_u_is_not_a_violation` (`bounded_read_tick_tests.rs`) pin

@@ -440,6 +440,52 @@ fn charge_equal_to_u_is_not_a_violation() {
     }
 }
 
+/// C007 Table 45 (spec Section 4.3): a complete run whose semantic charge
+/// meter overflows `u64` is `Violated(ChargeOverflow)`, not a commit and not
+/// void. No package Echo admits can deliver `u64::MAX` bytes, so the test
+/// takes the real evaluation of the `hello` read and sets its one delivered
+/// length to `u64::MAX`: `READ_PER_BYTE * u64::MAX` cannot be represented.
+#[test]
+fn semantic_meter_overflow_is_charge_overflow() {
+    use admitted_evaluator::{
+        AdmittedEvaluator as _, CompletedEvaluation, EvaluationVerdict, ProgramResult,
+    };
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    let program = installed.program.as_bounded_read().expect("a bounded read");
+    let parent = admitted_evaluator::FrozenParent {
+        state: &state,
+        basis: read.invocation.evaluation_basis,
+        policy_id: crate::POLICY_ID_NO_POLICY_V0,
+    };
+    let ceilings = bounded_read_commit::effective_ceilings(program, &read);
+    let verdict = bounded_read_evaluator::BoundedReadEvaluator::new(program, ceilings)
+        .evaluate(&read, &parent);
+    let Ok(EvaluationVerdict::Complete(CompletedEvaluation {
+        result: ProgramResult::BoundedRead(mut evaluation),
+    })) = verdict
+    else {
+        panic!("the hello read completes, got {verdict:?}");
+    };
+    let [only] = evaluation.reads.as_mut_slice() else {
+        panic!("the hello read records one read");
+    };
+    only.dependency = bounded_read_evaluator::ReadDependency::Present {
+        delivered: u64::MAX,
+    };
+    let overflowed = Ok(EvaluationVerdict::Complete(CompletedEvaluation {
+        result: ProgramResult::BoundedRead(evaluation),
+    }));
+    match bounded_read_commit::dispose(&installed, &read, &parent, overflowed) {
+        bounded_read_commit::BoundedReadDisposition::Violated(violation) => assert_eq!(
+            violation,
+            bounded_read_evaluator::BoundedReadViolation::ChargeOverflow
+        ),
+        other => panic!("expected ChargeOverflow, got {other:?}"),
+    }
+}
+
 /// C014 K3 step 4 (C007, "Aperture codes"): a read outside the accepted
 /// aperture stops before the read, with no observation; it is not committed.
 #[test]

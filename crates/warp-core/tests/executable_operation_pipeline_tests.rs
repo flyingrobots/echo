@@ -63,6 +63,25 @@ impl TempWalDir {
     fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Copies this WAL directory into the fresh directory `snapshot`, file
+    /// by file: a snapshot of the log as it stands.
+    #[cfg(feature = "host_test")]
+    fn copy_into(&self, snapshot: &Self) {
+        fn copy(from: &Path, to: &Path) {
+            for entry in fs::read_dir(from).expect("the WAL directory lists") {
+                let entry = entry.expect("a WAL entry");
+                let target = to.join(entry.file_name());
+                if entry.file_type().expect("a file type").is_dir() {
+                    fs::create_dir_all(&target).expect("the subdirectory is creatable");
+                    copy(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), &target).expect("the WAL file copies");
+                }
+            }
+        }
+        copy(self.path(), snapshot.path());
+    }
 }
 
 impl Drop for TempWalDir {
@@ -4310,6 +4329,30 @@ fn footprint_conflict_recovery_reconstructs_the_rejected_preparation() {
                 ),
                 Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch { .. })
             ));
+            // V3's other blocker rules (C016 "Required outcomes"): a blocker
+            // list that does not strictly increase, a blocker that is not an
+            // earlier member, and a blocker list unequal to the receipt's,
+            // each refused.
+            for blockers in [vec![0, 0], vec![1], vec![0, 2]] {
+                let mut forged = host
+                    .runtime_wal()
+                    .expect("the conflict WAL remains enabled")
+                    .recover_read_only()
+                    .expect("the honest conflict batch recovers again");
+                forged.replace_echo_operation_action_conflict_blockers_for_test(
+                    conflict_submission_id,
+                    blockers.clone(),
+                );
+                assert!(
+                    forged
+                        .validate_echo_operation_parent_states_for_test(
+                            host.runtime(),
+                            host.provenance()
+                        )
+                        .is_err(),
+                    "V3 refuses the blockers {blockers:?}"
+                );
+            }
 
             // The reader-predicate gate for V3's recovery parts
             // (flyingrobots/echo#1372; C016 N4 rule 6), at the outcome

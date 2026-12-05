@@ -9073,7 +9073,7 @@ fn recover_echo_operation_action_positions(
 #[cfg(any(test, feature = "host_test"))]
 #[derive(Clone, Copy, Debug)]
 pub enum ActionAttemptTamperForTest {
-    /// Replaces the first terminal arm's invocation identity.
+    /// Replaces the first terminal arm's invocation identity (tags 5 to 9).
     InvocationId,
     /// Flips one byte of a re-derived observation (tags 6 and 7).
     Observation,
@@ -9159,6 +9159,11 @@ pub enum ActionAttemptTamperForTest {
         /// Alter the maximum budget; otherwise the policy identity.
         budget: bool,
     },
+    /// Makes the first language-class fixed peer (129/2) a class-4 fixed
+    /// violator, code 7 `EvaluationAuthorityMismatch`, beside the
+    /// bounded-read violator, with its own valid ticket and its evidence
+    /// unaltered.
+    PeerAuthorityMismatch,
     /// Makes the first pending fixed peer a terminal host refusal
     /// `BasisChanged` (tag 2) with its own valid ticket: recovery accepts it
     /// only when the writer's basis predicate also fails at the parent.
@@ -9337,9 +9342,19 @@ impl TrustedRuntimeWalRecovery {
             _ => {}
         }
         let record = &mut self.action_attempts[index].record;
-        if let ActionAttemptTamperForTest::AlterPeerAdmission { invariant, budget } = tamper {
+        let alteration = match tamper {
+            ActionAttemptTamperForTest::AlterPeerAdmission { invariant, budget } => {
+                Some((invariant, Some(budget)))
+            }
+            ActionAttemptTamperForTest::PeerAuthorityMismatch => Some((true, None)),
+            _ => None,
+        };
+        if let Some((invariant, budget)) = alteration {
             use crate::echo_operation::action_record::PendingArmV1;
             let alter = |evidence: &mut crate::echo_operation::action_record::FixedEvidenceV1| {
+                let Some(budget) = budget else {
+                    return;
+                };
                 if budget {
                     let budget = evidence.maximum_budget;
                     evidence.maximum_budget = crate::EchoOperationBudgetV1::new(
@@ -9663,6 +9678,10 @@ impl TrustedRuntimeWalRecovery {
                         bytes[0] ^= 1;
                         *invocation_id = crate::EchoOperationInvocationIdV1::from_recorded(bytes);
                     }
+                    (
+                        ActionAttemptTamperForTest::InvocationId,
+                        TerminalArmV1::Violation { invocation_id, .. },
+                    ) => invocation_id[0] ^= 1,
                     (
                         ActionAttemptTamperForTest::Observation,
                         TerminalArmV1::BoundedRead(

@@ -239,7 +239,8 @@ fn read_outside_aperture_vector_decodes() {
 }
 
 /// Rule 5a: a vector on each side of the tag 2 and tag 4 boundary for
-/// codes 10 and 13 under each cause, and the refusal of each illegal
+/// codes 10 and 13 under each cause (code 13 under every projection
+/// sub-code: 3 is language class, 1, 2 and 4 to 8 invariant), and the refusal of each illegal
 /// pairing (V1). An invariant cause in tag 2 is legal only under a Commit
 /// coordinate.
 #[test]
@@ -288,6 +289,11 @@ fn rule_5a_boundary_vectors() {
         &[0x0a, 0x0b],
         &[0x0c],
         &[0x0d, 0x12, 0x01],
+        &[0x0d, 0x12, 0x02],
+        &[0x0d, 0x12, 0x04],
+        &[0x0d, 0x12, 0x05],
+        &[0x0d, 0x12, 0x06],
+        &[0x0d, 0x12, 0x07],
         &[0x0d, 0x12, 0x08],
     ] {
         assert!(
@@ -303,6 +309,11 @@ fn rule_5a_boundary_vectors() {
     // A cause no writer pairs with its code.
     assert!(fixed(2, &[0x0a, 0x01], &commit).is_err());
     assert!(fixed(2, &[0x01, 0x07], &commit).is_err());
+    // A projection sub-code outside P1 to P8.
+    for projection in [0x00, 0x09] {
+        assert!(fixed(2, &[0x0d, 0x12, projection], &commit).is_err());
+        assert!(fixed(4, &[0x0d, 0x12, projection], &attempt).is_err());
+    }
 }
 
 /// The reader refuses a pending arm, an attempt-only arm and an admission
@@ -354,6 +365,38 @@ fn outcome_reader_refusals() {
         decode(&outer(3, &conflict, &attempt_coordinate(1, 0))).is_err(),
         "V3: a conflict is decided only in a commit"
     );
+}
+
+/// C016 "Required outcomes", an attempt-only arm under a Commit coordinate.
+/// Tags 6 (`Failed`), 7 (`RefusedOutsideKeys`) and 8
+/// (`ReadOutsideAperture`) are not attempt-only: a unit in which a peer
+/// commits records them with the commit's coordinate, so each decodes under
+/// either coordinate. Tag 9 is attempt-only and is refused under a Commit
+/// coordinate (`outcome_reader_refusals`).
+#[test]
+fn bounded_read_terminal_arms_decode_under_either_coordinate() {
+    let mut aperture = INVOCATION.to_vec();
+    aperture.extend_from_slice(&BASIS);
+    for seed in [0xd1, 0xd2, 0x01, 0x09] {
+        aperture.extend_from_slice(&h(seed));
+    }
+    for (tag, body) in [
+        (6, failed_body(&[])),
+        (7, failed_body(&[(h(0x01), h(0x09), h(0x03))])),
+        (8, aperture),
+    ] {
+        for coordinate in [attempt_coordinate(1, 0), commit_coordinate()] {
+            let bytes = outer(tag, &body, &coordinate);
+            let outcome = decode(&bytes).unwrap_or_else(|error| {
+                panic!("tag {tag} under {:#04x}: {error:?}", coordinate[0])
+            });
+            assert_eq!(
+                encode_outcome_record(SUBMISSION, INGRESS, &outcome, None).expect("writes"),
+                bytes,
+                "tag {tag} round-trips"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

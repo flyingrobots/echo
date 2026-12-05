@@ -441,6 +441,54 @@ fn attempt_replay_holds_no_observations_outside_the_store() {
     );
 }
 
+/// C016 "Required outcomes" (a wrong parent, not only at genesis): after a
+/// commit, a failed read's attempt names that commit as its parent; a record
+/// naming any other parent is refused.
+#[test]
+fn a_wrong_parent_after_a_commit_is_refused() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = hello_host();
+    let first = submit(&mut owner, head_key, |owner| {
+        read_root_invocation(owner, head_key)
+    });
+    assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&first),
+        Some(warp_core::EchoOperationActionOutcomeV1::Committed(_))
+    ));
+    let read = submit(&mut owner, head_key, |owner| {
+        reading_type(owner, head_key, make_type_id("not-document").0)
+    });
+    tick_without_commit(&mut owner, head_key, &read);
+    refused(
+        &owner,
+        0,
+        Tamper::ParentCommit,
+        "parent is not the frontier at its position",
+    );
+}
+
+/// C016 "Required outcomes", an invocation-H32 vector for tag 5: a stale
+/// refusal whose record changes only its invocation identity is refused.
+#[test]
+fn a_stale_refusal_with_another_invocation_is_refused() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = hello_host();
+    let stale_invocation = reading_type(&owner, head_key, make_type_id("not-document").0);
+    submit(&mut owner, head_key, |owner| {
+        read_root_invocation(owner, head_key)
+    });
+    assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+    let stale = submit(&mut owner, head_key, |_| stale_invocation);
+    tick_without_commit(&mut owner, head_key, &stale);
+    refused(
+        &owner,
+        0,
+        Tamper::InvocationId,
+        "not bound to its invocation",
+    );
+}
+
 /// The reader-predicate gate's overlap at the host (flyingrobots/echo#1372;
 /// C016 N4 rule 6): the aperture stop's rejection vectors V5, V6 and V7 are
 /// each refused for their own predicate, and with that check removed the

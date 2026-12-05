@@ -63,6 +63,21 @@
 
 ### Added
 
+- C016 "Required outcomes" rejection vectors that the #1065 audit found
+  partly written (flyingrobots/echo#1373): a wrong attempt parent after a
+  commit; tags 6 to 8 decoded under either coordinate; activation refusing
+  an orphan ticket (`TicketedIngress`); every code 13 projection sub-code at
+  the rule 5a boundary; tag 9 class 4 code 7 beside a bounded read, accepted
+  as an abort; a tag 5 stale refusal under a Commit coordinate beside a
+  committing peer, reopened; the N6-b comparison through `tick_once` with a
+  real failing read and a real zero-effect successful read; invocation-H32
+  vectors for tags 5 and 9; V3's other blocker rules; and a corroborated
+  fixed peer whose application basis changed, recorded `BasisChanged`. A
+  `tick_once` test shows a fixed language-class result beside a bounded read
+  is terminal under an Attempt coordinate with no Ambyte observation. The
+  test-only tamper `ActionAttemptTamperForTest` gains `PeerAuthorityMismatch`
+  and covers tag 9 in `InvocationId`.
+
 - The W9 package (`tests/ambyte-w9-conformance`) derives the reference
   oracle's arguments, budget and atom-read declarations from the exact C006
   invocation bytes Echo admits, instead of a second encoder of the same case

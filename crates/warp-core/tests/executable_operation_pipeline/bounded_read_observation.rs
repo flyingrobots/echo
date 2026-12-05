@@ -899,6 +899,61 @@ fn activation_accepts_an_attempt_terminal_ticket() {
     );
 }
 
+/// C016 N4 rule 2, an orphan ticket: a runtime that holds a ticket with no
+/// custody in the log is refused at activation. The read is durably
+/// accepted, the log is snapshotted, and the read then fails in an attempt
+/// record that only the original log holds. Over the snapshot, the ticket
+/// has no receipt correlation, no attempt member and no envelope in its
+/// head's inbox, so activation refuses with `TicketedIngress`. The same
+/// runtime activates over the original log (the control).
+#[cfg(feature = "host_test")]
+#[test]
+fn activation_refuses_an_orphan_ticket() {
+    let wal_dir = super::TempWalDir::new();
+    let snapshot = super::TempWalDir::new();
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        read_invocation_of(&owner, head_key, GONE, b"alpha"),
+    )
+    .expect("public invocation decoding accepts the read");
+    let read = owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id;
+    wal_dir.copy_into(&snapshot);
+    assert!(owner.tick_once().expect("the pass runs").is_empty());
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&read),
+        Some(EchoOperationActionOutcomeV1::BoundedRead(_))
+    ));
+    assert_eq!(owner.runtime().ticketed_runtime_ingress_count(), 1);
+
+    drop(owner.detach_runtime_wal_for_test());
+    let refusal = owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(snapshot.path()))
+        .expect_err("a ticket with no custody is refused");
+    assert!(
+        matches!(
+            refusal,
+            warp_core::TrustedRuntimeHostError::Wal(
+                warp_core::TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
+                    gap: warp_core::RuntimeWalActivationGap::TicketedIngress,
+                }
+            )
+        ),
+        "{refusal:?}"
+    );
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the ticket's attempt record is its custody");
+}
+
 // =============================================================================
 // flyingrobots/echo#1073: a static admission refusal becomes terminal once its
 // record is durable (ruling C007 M5; C016 tag 10).
@@ -1678,4 +1733,73 @@ fn resending_a_terminally_refused_action_does_not_revive_it() {
             .echo_operation_action_outcome_v1(&submission_id)
             .is_none());
     }
+}
+
+/// C016 "Required outcomes": a tag 5 stale refusal under a Commit coordinate
+/// beside a committing peer, reopened. A read admitted on the genesis basis
+/// shares a unit with a fresh read after a commit has moved the parent; the
+/// fresh read commits, so the stale refusal takes the commit's coordinate.
+/// A host reopened from the log validates it (V4 against the deciding parent
+/// from the correlation's commit) and reports the same outcome.
+#[test]
+fn a_stale_refusal_beside_a_committing_peer_reopens() {
+    let wal_dir = super::TempWalDir::new();
+    let (stale, fresh, recorded) = {
+        let (mut owner, head_key) = bare_host(b"alpha");
+        owner
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the filesystem WAL opens");
+        install_package(&mut owner);
+        let stale_invocation = read_invocation_of(&owner, head_key, [0x0a; 32], b"alpha");
+        commit_read(&mut owner, head_key, b"alpha");
+        let deciding_parent = basis_now(&owner, head_key, [0x0a; 32]);
+        let stale = submit(&mut owner, head_key, stale_invocation);
+        let fresh_invocation = read_invocation(&owner, head_key, b"alpha");
+        let fresh = submit(&mut owner, head_key, fresh_invocation);
+        assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+        assert!(matches!(
+            owner.echo_operation_action_outcome_v1(&fresh),
+            Some(EchoOperationActionOutcomeV1::Committed(_))
+        ));
+        let outcome = owner.echo_operation_action_outcome_v1(&stale).cloned();
+        let Some(EchoOperationActionOutcomeV1::BoundedRead(result)) = &outcome else {
+            panic!("the stale read is a bounded-read arm: {outcome:?}");
+        };
+        assert!(
+            matches!(
+                result.arm(),
+                warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
+            ),
+            "{result:?}"
+        );
+        let Some(warp_core::EchoOperationActionCoordinateV1::Commit(coordinate)) =
+            result.coordinate()
+        else {
+            panic!("a Commit coordinate beside the committing peer: {result:?}");
+        };
+        let committed = basis_now(&owner, head_key, [0x0a; 32]);
+        assert_eq!(coordinate.commit_id(), committed.commit_id());
+        assert_ne!(coordinate.commit_id(), deciding_parent.commit_id());
+        assert_eq!(
+            coordinate.worldline_tick_after().as_u64(),
+            deciding_parent.worldline_tick().as_u64() + 1
+        );
+        (stale, fresh, outcome)
+    };
+
+    let (reopened, _) = {
+        let (mut reopened, head_key) = bare_host(b"alpha");
+        reopened
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("recovery validates the stale refusal against its deciding parent");
+        (reopened, head_key)
+    };
+    assert_eq!(
+        reopened.echo_operation_action_outcome_v1(&stale).cloned(),
+        recorded
+    );
+    assert!(matches!(
+        reopened.echo_operation_action_outcome_v1(&fresh),
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ));
 }

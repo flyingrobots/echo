@@ -358,6 +358,16 @@ impl EchoOperationBoundedReadProgramV1 {
         self.semantic_bound
     }
 
+    /// This program with its admitted bound replaced by `bound`. Installation
+    /// never admits such a program (C008); internal tests use it to reach the
+    /// completed-run check against a bound below the true charge.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_semantic_bound_for_test(mut self, bound: u64) -> Self {
+        self.semantic_bound = bound;
+        self
+    }
+
     /// The capabilities the plan needs, decided from the whole plan: a typed
     /// atom read anywhere in it needs `ReadAtoms` (C009 Table 59).
     pub(crate) const fn required_capabilities(&self) -> ReadCapabilities {

@@ -10718,7 +10718,7 @@ fn wal_tick_decision_from_observation(
     clippy::panic,
     clippy::items_after_test_module
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         CausalTickReceiptRef, GlobalTick, IngressSubmissionGeneration, IngressTarget, WorldlineId,
@@ -10731,7 +10731,7 @@ mod tests {
     /// list that differs from the expected one are refused, and accepted
     /// with only V3 removed.
     #[test]
-    fn conflict_blocker_predicate_is_proved_by_a_mutation() {
+    pub(crate) fn conflict_blocker_predicate_is_proved_by_a_mutation() {
         use crate::echo_operation::reader_predicate::{
             disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
         };
@@ -10761,7 +10761,7 @@ mod tests {
     /// deferral in an aborting unit, and in a unit without an effect, is
     /// refused for V20, and accepted with only that check removed.
     #[test]
-    fn key_deferral_predicate_is_proved_by_a_mutation() {
+    pub(crate) fn key_deferral_predicate_is_proved_by_a_mutation() {
         use crate::echo_operation::reader_predicate::{
             disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
         };

@@ -1708,7 +1708,7 @@ fn empty_candidate_vector_makes_no_commit() {
 /// refuses a stale refusal whose basis holds. The vector is refused for V4,
 /// and accepted with only that check removed.
 #[test]
-fn stale_refusal_predicate_is_proved_by_a_mutation() {
+pub(crate) fn stale_refusal_predicate_is_proved_by_a_mutation() {
     use crate::echo_operation::reader_predicate::{
         disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
     };

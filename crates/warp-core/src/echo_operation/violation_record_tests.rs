@@ -385,6 +385,17 @@ fn violation_charge_is_zero_except_charge_exceeds_bound() {
 /// removed.
 #[test]
 fn each_retained_data_predicate_is_proved_by_a_mutation() {
+    use crate::echo_operation::reader_predicate::ReaderPredicateV1 as Pred;
+    for predicate in [Pred::V8, Pred::V10, Pred::V13, Pred::V14] {
+        prove_retained_data_predicate(predicate);
+    }
+}
+
+/// Proves `predicate` by a mutation on its retained-data vectors; a
+/// predicate with no vector here fails.
+pub(crate) fn prove_retained_data_predicate(
+    predicate: crate::echo_operation::reader_predicate::ReaderPredicateV1,
+) {
     use crate::echo_operation::reader_predicate::{
         disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
     };
@@ -417,7 +428,9 @@ fn each_retained_data_predicate_is_proved_by_a_mutation() {
             },
         ),
     ];
-    for (predicate, violation) in vectors {
+    let mut proved = false;
+    for (_, violation) in vectors.into_iter().filter(|(of, _)| *of == predicate) {
+        proved = true;
         assert!(
             refusal(validate_bounded_read_violation(&violation, &held))
                 .starts_with(predicate.label()),
@@ -430,6 +443,7 @@ fn each_retained_data_predicate_is_proved_by_a_mutation() {
             "{predicate:?} is the only check that refuses its vector"
         );
     }
+    assert!(proved, "{predicate:?} has a retained-data vector");
 }
 
 /// The reader-predicate gate for the aperture stop (tag 8) at
@@ -440,7 +454,7 @@ fn each_retained_data_predicate_is_proved_by_a_mutation() {
 /// address the plan's read stops at (that read would not stop), so V6 also
 /// refuses it: with V5 removed the record is still refused, for V6.
 #[test]
-fn aperture_stop_predicates_are_proved_by_mutations() {
+pub(crate) fn aperture_stop_predicates_are_proved_by_mutations() {
     use crate::echo_operation::reader_predicate::{
         disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
     };
@@ -572,7 +586,7 @@ fn aperture_stop_predicates_are_proved_by_mutations() {
 /// an address inside the aperture is refused for V5, and accepted with only
 /// that check removed. An address outside it is accepted either way.
 #[test]
-fn aperture_membership_predicate_is_proved_by_a_mutation() {
+pub(crate) fn aperture_membership_predicate_is_proved_by_a_mutation() {
     use crate::echo_operation::reader_predicate::{
         disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
     };

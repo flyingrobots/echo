@@ -1030,7 +1030,22 @@ mod reader_predicate_gate {
     /// for its own predicate, and accepted with only that check removed.
     #[test]
     fn each_reader_predicate_is_proved_by_a_mutation() {
-        for (predicate, reader, bytes) in reader_vectors() {
+        let mut predicates: Vec<Pred> = reader_vectors().into_iter().map(|(p, _, _)| p).collect();
+        predicates.dedup();
+        for predicate in predicates {
+            prove_reader_predicate(predicate);
+        }
+    }
+
+    /// Proves `predicate` by a mutation on its reader vectors; a predicate
+    /// with no reader vector fails.
+    fn prove_reader_predicate(predicate: Pred) {
+        let mut proved = false;
+        for (_, reader, bytes) in reader_vectors()
+            .into_iter()
+            .filter(|(of, _, _)| *of == predicate)
+        {
+            proved = true;
             let error = read(&reader, &bytes).expect_err("the false condition is refused");
             assert!(
                 error.0.starts_with(predicate.label()),
@@ -1044,6 +1059,7 @@ mod reader_predicate_gate {
                 "{predicate:?} is the only check that refuses its vector"
             );
         }
+        assert!(proved, "{predicate:?} has a reader vector");
     }
 
     /// V18's UTF-8 half: an invalid detail is refused, and accepted with the
@@ -1124,54 +1140,133 @@ mod reader_predicate_gate {
         assert_eq!(check(), Ok(()), "V2 is the only check that refuses it");
     }
 
-    /// Where each predicate of Table 70 is proved by a mutation: the test
-    /// that removes its check, or the task that owns the check.
-    const GATE: [(Pred, &str); 21] = [
-        (Pred::V1, "each_reader_predicate_is_proved_by_a_mutation"),
-        (Pred::V2, "basis_refusal_predicate_is_proved_by_a_mutation"),
-        // V3's grammar part (a Commit coordinate). Its blocker and receipt
-        // parts are today's commit-recovery checks, which the receipt
-        // reconstruction also enforces.
-        (Pred::V3, "each_reader_predicate_is_proved_by_a_mutation"),
-        (Pred::V4, "stale_refusal_predicate_is_proved_by_a_mutation"),
-        (
-            Pred::V5,
-            "aperture_membership_predicate_is_proved_by_a_mutation",
-        ),
-        (Pred::V6, "aperture_stop_predicates_are_proved_by_mutations"),
-        (Pred::V7, "aperture_stop_predicates_are_proved_by_mutations"),
-        (
-            Pred::V8,
-            "each_retained_data_predicate_is_proved_by_a_mutation",
-        ),
-        (Pred::V9, "each_reader_predicate_is_proved_by_a_mutation"),
-        (
-            Pred::V10,
-            "each_retained_data_predicate_is_proved_by_a_mutation",
-        ),
-        (Pred::V11, "each_reader_predicate_is_proved_by_a_mutation"),
-        (Pred::V12, "each_reader_predicate_is_proved_by_a_mutation"),
-        (
-            Pred::V13,
-            "each_retained_data_predicate_is_proved_by_a_mutation",
-        ),
-        (
-            Pred::V14,
-            "each_retained_data_predicate_is_proved_by_a_mutation",
-        ),
-        (Pred::V15, "each_reader_predicate_is_proved_by_a_mutation"),
-        (Pred::V16, "each_reader_predicate_is_proved_by_a_mutation"),
-        // No recovery validator of tag 10 exists yet.
-        (Pred::V17, "flyingrobots/echo#1371"),
-        (Pred::V18, "each_reader_predicate_is_proved_by_a_mutation"),
-        (Pred::V19, "each_reader_predicate_is_proved_by_a_mutation"),
-        (Pred::V20, "key_deferral_predicate_is_proved_by_a_mutation"),
-        (Pred::V21, "each_reader_predicate_is_proved_by_a_mutation"),
-    ];
+    /// How a predicate of Table 70 is proved by a mutation.
+    enum Proof {
+        /// Runs the predicate's vectors: each is refused for the predicate,
+        /// and accepted with only its check removed.
+        Run(fn(Pred)),
+        /// The vectors need runtime features this build lacks.
+        #[cfg_attr(
+            feature = "trusted_runtime",
+            allow(dead_code, reason = "every host proof runs with the runtime")
+        )]
+        NeedsFeature(&'static str),
+        /// The task that owns the check.
+        Owner(&'static str),
+    }
+
+    /// A proof that needs the trusted runtime host.
+    #[cfg(feature = "trusted_runtime")]
+    fn host(proof: fn(Pred)) -> Proof {
+        Proof::Run(proof)
+    }
+    #[cfg(not(feature = "trusted_runtime"))]
+    fn host(_proof: fn(Pred)) -> Proof {
+        Proof::NeedsFeature("trusted_runtime")
+    }
+
+    /// Where each predicate of Table 70 is proved, in table order.
+    fn gate() -> [(Pred, Proof); 21] {
+        use crate::echo_operation::{bounded_read_tick_tests, violation_record_tests};
+        #[cfg(feature = "trusted_runtime")]
+        use crate::trusted_runtime_host::tests as host_tests;
+        [
+            (Pred::V1, Proof::Run(prove_reader_predicate)),
+            (
+                Pred::V2,
+                Proof::Run(|_| basis_refusal_predicate_is_proved_by_a_mutation()),
+            ),
+            // The Commit coordinate at the reader; the blocker order,
+            // footprint and receipt agreement at their helpers. The host
+            // test of the outcome validator is in
+            // `executable_operation_pipeline_tests`.
+            (Pred::V3, {
+                #[cfg(feature = "trusted_runtime")]
+                {
+                    host(|predicate| {
+                        prove_reader_predicate(predicate);
+                        host_tests::conflict_blocker_predicate_is_proved_by_a_mutation();
+                    })
+                }
+                // Without the host, only the reader's part runs.
+                #[cfg(not(feature = "trusted_runtime"))]
+                {
+                    Proof::Run(prove_reader_predicate)
+                }
+            }),
+            (
+                Pred::V4,
+                Proof::Run(|_| {
+                    bounded_read_tick_tests::stale_refusal_predicate_is_proved_by_a_mutation();
+                }),
+            ),
+            (
+                Pred::V5,
+                Proof::Run(|_| {
+                    violation_record_tests::aperture_membership_predicate_is_proved_by_a_mutation();
+                }),
+            ),
+            (
+                Pred::V6,
+                Proof::Run(|_| {
+                    violation_record_tests::aperture_stop_predicates_are_proved_by_mutations();
+                }),
+            ),
+            (
+                Pred::V7,
+                Proof::Run(|_| {
+                    violation_record_tests::aperture_stop_predicates_are_proved_by_mutations();
+                }),
+            ),
+            (
+                Pred::V8,
+                Proof::Run(violation_record_tests::prove_retained_data_predicate),
+            ),
+            (Pred::V9, Proof::Run(prove_reader_predicate)),
+            (
+                Pred::V10,
+                Proof::Run(violation_record_tests::prove_retained_data_predicate),
+            ),
+            (Pred::V11, Proof::Run(prove_reader_predicate)),
+            (Pred::V12, Proof::Run(prove_reader_predicate)),
+            (
+                Pred::V13,
+                Proof::Run(violation_record_tests::prove_retained_data_predicate),
+            ),
+            (
+                Pred::V14,
+                Proof::Run(violation_record_tests::prove_retained_data_predicate),
+            ),
+            (Pred::V15, Proof::Run(prove_reader_predicate)),
+            (Pred::V16, Proof::Run(prove_reader_predicate)),
+            // No recovery validator of tag 10 exists yet.
+            (Pred::V17, Proof::Owner("flyingrobots/echo#1371")),
+            (
+                Pred::V18,
+                Proof::Run(|predicate| {
+                    prove_reader_predicate(predicate);
+                    v18_utf8_is_proved_by_a_mutation();
+                }),
+            ),
+            (Pred::V19, Proof::Run(prove_reader_predicate)),
+            (Pred::V20, {
+                #[cfg(feature = "trusted_runtime")]
+                {
+                    host(|_| host_tests::key_deferral_predicate_is_proved_by_a_mutation())
+                }
+                #[cfg(not(feature = "trusted_runtime"))]
+                {
+                    host(|_| {})
+                }
+            }),
+            (Pred::V21, Proof::Run(prove_reader_predicate)),
+        ]
+    }
 
     /// The gate's inventory: every predicate of Table 70 is listed once, in
-    /// table order; every predicate proved here has a check the switch can
-    /// remove in the production sources, and its proving test exists.
+    /// table order; each one proved here has a check the switch can remove
+    /// in the production sources, and its vectors run here, so a predicate
+    /// whose vectors are missing fails this test.
     #[test]
     fn every_predicate_is_gated() {
         let sources = [
@@ -1179,29 +1274,31 @@ mod reader_predicate_gate {
             include_str!("violation_record.rs"),
             include_str!("../trusted_runtime_host.rs"),
         ];
-        let tests = [
-            include_str!("action_record_tests.rs"),
-            include_str!("violation_record_tests.rs"),
-            include_str!("bounded_read_tick_tests.rs"),
-            include_str!("../trusted_runtime_host.rs"),
-        ];
-        assert_eq!(GATE.map(|(predicate, _)| predicate), Pred::ALL);
-        for (predicate, proof) in GATE {
-            if proof.starts_with("flyingrobots/") {
-                continue;
+        let gate = gate();
+        assert_eq!(
+            gate.iter()
+                .map(|(predicate, _)| *predicate)
+                .collect::<Vec<_>>(),
+            Pred::ALL
+        );
+        for (predicate, proof) in gate {
+            match proof {
+                Proof::Owner(owner) => {
+                    assert!(owner.starts_with("flyingrobots/echo#"), "{predicate:?}");
+                }
+                Proof::NeedsFeature(feature) => {
+                    assert_eq!(feature, "trusted_runtime", "{predicate:?}");
+                }
+                Proof::Run(run) => {
+                    let name = format!("{predicate:?}");
+                    let guarded = sources.iter().any(|source| {
+                        source.contains(&format!("enforced(Pred::{name})"))
+                            || source.contains(&format!("ReaderPredicateV1::{name},"))
+                    });
+                    assert!(guarded, "{predicate:?} has a removable check");
+                    run(predicate);
+                }
             }
-            let name = format!("{predicate:?}");
-            let guarded = sources.iter().any(|source| {
-                source.contains(&format!("enforced(Pred::{name})"))
-                    || source.contains(&format!("ReaderPredicateV1::{name},"))
-            });
-            assert!(guarded, "{predicate:?} has a removable check");
-            assert!(
-                tests
-                    .iter()
-                    .any(|test| test.contains(&format!("fn {proof}()"))),
-                "{predicate:?} is proved by {proof}"
-            );
         }
     }
 

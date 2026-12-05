@@ -165,3 +165,83 @@ fn comments_and_strings_are_not_scanned() -> Result<()> {
     assert_eq!(tree.scan()?, Vec::<String>::new());
     Ok(())
 }
+
+const X: &str = "const X: &[u8] = include_bytes!(\"../../../x.bin\");\n";
+
+/// Scans `crates/a/src/lib.rs` holding `prefix` followed by [`X`].
+fn scan_before_x(prefix: &str) -> Result<Vec<String>> {
+    let tree = Tree::new("before-x")?;
+    tree.write("crates/a/src/lib.rs", &format!("{prefix}\n{X}"))?;
+    tree.scan()
+}
+
+#[test]
+fn a_test_only_field_or_variant_does_not_hide_later_items() -> Result<()> {
+    for prefix in [
+        "struct S { #[cfg(test)] a: u8 }",
+        "struct S { #[cfg(test)] a: u8, b: u8 }",
+        "enum E { #[cfg(test)] A, B }",
+        "fn f(x: u8) { match x { #[cfg(test)] 0 => {} _ => {} } }",
+    ] {
+        assert_eq!(scan_before_x(prefix)?, vec!["x.bin".to_owned()], "{prefix}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inner_test_attribute_hides_only_its_own_module() -> Result<()> {
+    assert_eq!(
+        scan_before_x("mod t { #![cfg(test)] const H: &str = include_str!(\"../../../h.txt\"); }")?,
+        vec!["x.bin".to_owned()]
+    );
+    Ok(())
+}
+
+#[test]
+fn bracket_and_brace_macro_calls_are_scanned() -> Result<()> {
+    let tree = Tree::new("delimiters")?;
+    tree.write(
+        "crates/a/src/lib.rs",
+        "const A: &[u8] = include_bytes![\"../../../a.bin\"];\n\
+         const B: &str = include_str! { \"../../../b.txt\" };\n",
+    )?;
+    assert_eq!(tree.scan()?, vec!["a.bin".to_owned(), "b.txt".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn includes_inside_attributes_are_inputs() -> Result<()> {
+    let tree = Tree::new("attributes")?;
+    tree.write(
+        "crates/a/src/lib.rs",
+        "#![doc = include_str!(\"../../../README.md\")]\n\
+         #[cfg_attr(feature = \"x\", doc = include_str!(\"../../../d.md\"))]\npub fn f() {}\n",
+    )?;
+    assert_eq!(
+        tree.scan()?,
+        vec!["README.md".to_owned(), "d.md".to_owned()]
+    );
+    Ok(())
+}
+
+#[test]
+fn c_string_literals_are_lexed() -> Result<()> {
+    assert_eq!(
+        scan_before_x(
+            "const C: &core::ffi::CStr = cr#\"a\"b\"#; const D: &core::ffi::CStr = c\"q\\\"\";"
+        )?,
+        vec!["x.bin".to_owned()]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_custom_target_path_in_the_manifest_is_refused() -> Result<()> {
+    let tree = Tree::new("manifest")?;
+    tree.write("crates/a/src/lib.rs", "")?.write(
+        "crates/a/Cargo.toml",
+        "[package]\nname = \"a\"\n\n[lib]\npath = \"src/other.rs\"\n",
+    )?;
+    assert!(tree.scan().is_err());
+    Ok(())
+}

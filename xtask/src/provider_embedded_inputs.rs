@@ -244,6 +244,18 @@ impl Walk<'_> {
                             index += 3;
                         }
                         Some(Token::Punct('{')) => {
+                            // `#[path]` on an inline module moves its children;
+                            // refuse rather than resolve them from the wrong
+                            // directory (flyingrobots/echo#1444).
+                            if attributes
+                                .iter()
+                                .any(|attribute| path_of(attribute).is_some())
+                            {
+                                bail!(
+                                    "{}: `#[path]` on inline `mod {name}`: its module files cannot be derived",
+                                    file.display()
+                                );
+                            }
                             depth += 1;
                             inline.push((depth, name.clone()));
                             inner_scope = Some(Some(index + 2));

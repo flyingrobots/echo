@@ -388,3 +388,22 @@ fn an_escape_the_scanner_cannot_decode_is_refused_not_misread() -> Result<()> {
     assert!(format!("{error:#}").contains("escape"), "{error:#}");
     Ok(())
 }
+
+#[test]
+fn path_on_an_inline_module_is_refused_not_misresolved() -> Result<()> {
+    // Both candidates exist, so resolving `nested/child.rs` would quietly
+    // miss `alternate/child.rs`, the file rustc compiles.
+    let tree = Tree::new("inline-path")?;
+    tree.write(
+        "crates/a/src/lib.rs",
+        "#[path = \"alternate\"]\nmod nested { mod child; }\n",
+    )?
+    .write("crates/a/src/nested/child.rs", "")?
+    .write("crates/a/src/alternate/child.rs", "")?;
+    let error = tree
+        .scan()
+        .err()
+        .context("`#[path]` on an inline module must be refused")?;
+    assert!(format!("{error:#}").contains("#[path]"), "{error:#}");
+    Ok(())
+}

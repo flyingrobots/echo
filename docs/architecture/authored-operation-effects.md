@@ -16,11 +16,11 @@
 - **Proposed:** 2026-10-15 in
   [flyingrobots/echo#889](https://github.com/flyingrobots/echo/pull/889);
   application context in
-  [flyingrobots/jedit#302](https://github.com/flyingrobots/jedit/pull/302)
-- **Depends on:** [Application operation semantics authored in Edict source](../topics/GeneratedRules.md#application-operation-semantics-authored-in-edict-source)
+  [flyingrobots/jim-editor#302](https://github.com/flyingrobots/jim-editor/pull/302)
+- **Depends on:** [Application operation semantics authored in Ambyte source](../topics/GeneratedRules.md#application-operation-semantics-authored-in-edict-source)
 - **Refines:** [ADR 0023](../adr/0023-admitted-executable-operation-packages.md)
   and [ADR 0025](../adr/0025-scheduler-owned-executable-operation-actions.md)
-  for Actions whose program is evaluated Edict rather than a fixed
+  for Actions whose program is evaluated Ambyte rather than a fixed
   single-node profile
 - **Supersedes in part:** for bridge Actions only, ADR 0023's
   prepared-evaluation outcome: that a successful evaluation exposes one
@@ -38,7 +38,7 @@
   that a successful evaluation return one complete prepared candidate and
   that an evaluation obstruction return a lawpack-qualified coordinate. A
   bridge evaluation returns an `EffectProposal`. Its program is compiled
-  from Edict source and binds no lawpack resource, so its typed obstruction
+  from Ambyte source and binds no lawpack resource, so its typed obstruction
   is qualified by the admitted package and installed-operation identities
   instead. ADR 0025's other requirements,
   including that neither result mutates the parent, still govern. The
@@ -57,9 +57,9 @@ only alongside executable evidence.
 
 **1. Accepted architecture.** These govern from the merge:
 
-- Application operation semantics are authored in application-owned Edict
+- Application operation semantics are authored in application-owned Ambyte
   source; for Jedit's rope law, see
-  [Application operation semantics authored in Edict source](../topics/GeneratedRules.md#application-operation-semantics-authored-in-edict-source).
+  [Application operation semantics authored in Ambyte source](../topics/GeneratedRules.md#application-operation-semantics-authored-in-edict-source).
 - The ownership boundary. The application owns behavior. Echo owns admission,
   generic execution, witnessed reads, validation, derivation of the
   authoritative patch, atomic publication, history, and recovery. Echo learns
@@ -148,7 +148,7 @@ after that.
 
 ## Decision
 
-An admitted executable operation whose program is compiled Edict may produce a
+An admitted executable operation whose program is compiled Ambyte may produce a
 bounded set of graph effects. Evaluation proposes those effects. Echo witnesses
 what the evaluation actually read and what it proposes to write, validates both
 against the admitted contract and the basis, and commits all of the effects in
@@ -192,7 +192,7 @@ Echo learns no application vocabulary. A proposal is nodes, edges, and atoms.
 - Echo main admits two executable programs: anchored single-node alpha-atom
   compare-and-set and create-if-absent. Both write bytes supplied by the
   invocation (`crates/warp-core/src/echo_operation.rs`).
-- `edict_pure` and `edict_read` evaluate compiled Edict values, but no admitted
+- `edict_pure` and `edict_read` evaluate compiled Ambyte values, but no admitted
   path turns their results into writes. `edict_read` reads alpha atoms by
   explicit node key. Under a host-selected typed graph aperture it also reads
   a node's outgoing edges of one type and a guided bounded closure
@@ -224,7 +224,7 @@ Echo learns no application vocabulary. A proposal is nodes, edges, and atoms.
   range. The limits: range claims
   are declared, not witnessed. No graph accessor or edge writer records them
   automatically. A range claim does not cover the source node's presence,
-  which needs its own node dependency. No Edict program gains graph mutation
+  which needs its own node dependency. No Ambyte program gains graph mutation
   authority from it. The automatic witnessed reads, complete effect write
   claims, exact-parent effect validation, and fresh-engine recovery that this
   design requires remain to be built.
@@ -457,7 +457,7 @@ Rules:
   with identical type and atom adds nothing to the patch and counts as a read.
   An existing node with different content is a typed
   `ContentIdentityConflict` obstruction. The same holds for `EnsureEdge`. This
-  is the idempotent create profile that Edict's I-022 requires before
+  is the idempotent create profile that Ambyte's I-022 requires before
   duplicate content-addressed creation can be lawful.
 - **Compare-before-replace.** `ReplaceAtom` and `ReplaceEdge` carry the value
   they expect. A mismatch is a typed `PreconditionMismatch` obstruction, the
@@ -1821,7 +1821,7 @@ is evidence about the program, not about host memory.
 ## Execution traces
 
 These traces follow Jim's flat-text reference `ReplaceRange` (the first
-acceptance target in flyingrobots/jedit#302). The application vocabulary below
+acceptance target in flyingrobots/jim-editor#302). The application vocabulary below
 belongs to Jim's package; Echo sees only nodes, edges, and atoms.
 
 Basis coordinate `c` (Tick `t`):
@@ -2720,13 +2720,13 @@ from the ceilings alone.
 #### Measurement: the revised ReplaceRange against these ceilings (echo#1124)
 
 Dated measurement, not a decision. It answers which of the limits above the
-rope `ReplaceRange` of flyingrobots/jedit#410 exceeds under the v2
+rope `ReplaceRange` of flyingrobots/jim-editor#410 exceeds under the v2
 (shared-read) schedule, and does not choose or raise any ceiling
 (flyingrobots/echo#1123, flyingrobots/echo#1013).
 
 Inputs: jedit `67a85dc4` (`feat/authored-replace-range`, the height-14,
 4,201-byte envelope, flat prefix/suffix candidate), built by the public
-compiler at Amblicit `b9e79c9c` (`main`, with #354 effect cost templates,
+compiler at Ambyte `b9e79c9c` (`main`, with #354 effect cost templates,
 #413 cumulative logical allocation and #414 tighter fold bounds), under
 `edict.core-cost/v2`, against Echo `210bb77e`'s provider package. The
 lawpack was re-pinned only as far as the build needs: the `echo.dpo@2`
@@ -2778,7 +2778,7 @@ reproducing command: `experiments/replace-range-cost/` on branch
 `measure/replace-range-runtime-1124` (Echo `4db7fd00`, based on #1235 at
 `fc3fae38`).
 
-Inputs: jedit `67a85dc4`, re-pinned as above; compiler Amblicit `fcf54590`
+Inputs: jedit `67a85dc4`, re-pinned as above; compiler Ambyte `fcf54590`
 (#416 at `b92a9a7d` plus a hook that writes the provider lowering request);
 the lowerer, provider components and runtime of Echo `fc3fae38`. The compiler
 does not complete the build: its call to the lowerer component stops with
@@ -2994,7 +2994,7 @@ from G4 candidates.
 - It does not implement or imply Continuum transport, comparable-basis
   transport, replica import, or distributed settlement. It defines generic
   authored effects inside one Echo's existing admission, scheduling, WAL, and
-  recovery architecture. That Echo can commit an Edict-authored proposal says
+  recovery architecture. That Echo can commit an Ambyte-authored proposal says
   nothing about whether a remote history can be imported; those are separate
   contracts with their own reviews.
 
@@ -3154,8 +3154,8 @@ provisional detail into an obligation when its test lands.
 
 ## Open questions
 
-- How `edict_read` exposes outgoing edges by type to Edict source, and how a
-  bounded closure read guided by a pure Edict selector is expressed and
+- How `edict_read` exposes outgoing edges by type to Ambyte source, and how a
+  bounded closure read guided by a pure Ambyte selector is expressed and
   budgeted. The metering of a single range read is defined above.
 - Whether proposals larger than the Action-batch operation limit should ever
   be committable. This design says no: such a proposal is still representable

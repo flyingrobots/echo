@@ -163,6 +163,10 @@ fn adapter(site: u64, maximum: u64, address: NodeKey) -> EchoOperationViolationV
     }
 }
 
+/// The member bindings a capability violation is read against.
+const GRANT_DIGEST_UNBOUND: &str = "a violator's grant digest is not the one its invocation names";
+const GRANT_UNRESOLVED: &str = "a violator's grant does not resolve at its position";
+
 fn refusal(result: Result<(), action_record::RecordError>) -> &'static str {
     result.expect_err("the record is refused").0
 }
@@ -185,7 +189,7 @@ fn v8_capability_is_the_first_the_grant_lacks() {
     substituted.invocation_bytes = &fixture.invocation_bytes;
     assert_eq!(
         refusal(validate_bounded_read_violation(&missing, &substituted)),
-        "V8: the grant digest is not the one its invocation names"
+        GRANT_DIGEST_UNBOUND
     );
     // A grant that holds ReadAtoms lacks nothing.
     assert!(refusal(validate_bounded_read_violation(
@@ -206,18 +210,22 @@ fn v8_capability_is_the_first_the_grant_lacks() {
         .starts_with("V8"));
     }
     // A grant recorded at or after the attempt does not resolve (fails
-    // closed), and neither does a digest the log never held.
-    assert!(refusal(validate_bounded_read_violation(
-        &missing,
-        &fixture.member(fixture.lacking, 0)
-    ))
-    .starts_with("V8"));
+    // closed), and neither does a digest the log never held. These are the
+    // member's bindings, which V8 needs to be evaluated at all; they are not
+    // V8 and no predicate switch removes them (flyingrobots/echo#1372).
+    assert_eq!(
+        refusal(validate_bounded_read_violation(
+            &missing,
+            &fixture.member(fixture.lacking, 0)
+        )),
+        GRANT_UNRESOLVED
+    );
     assert_eq!(
         refusal(validate_bounded_read_violation(
             &missing,
             &fixture.member(UNKNOWN, 1)
         )),
-        "V8: the member's grant does not resolve"
+        GRANT_UNRESOLVED
     );
 }
 

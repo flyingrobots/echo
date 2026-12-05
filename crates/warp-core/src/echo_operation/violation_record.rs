@@ -126,15 +126,19 @@ pub(crate) fn validate_bounded_read_violation(
     }
     match violation {
         EchoOperationViolationV1::CapabilityNotGranted { capability } => {
+            // The member's bindings, which V8 needs to be evaluated: they
+            // are not V8, so no predicate switch removes them (#1372).
             if !member.digest_is_the_invocations() {
                 return Err(RecordError(
-                    "V8: the grant digest is not the one its invocation names",
+                    "a violator's grant digest is not the one its invocation names",
                 ));
             }
             let grant = member
                 .grants
                 .resolve(&member.grant_digest)
-                .ok_or(RecordError("V8: the member's grant does not resolve"))?;
+                .ok_or(RecordError(
+                    "a violator's grant does not resolve at its position",
+                ))?;
             if member.readmit().is_none() {
                 return Err(RecordError(READMIT_REFUSED));
             }

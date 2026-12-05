@@ -7,11 +7,14 @@
 
 ### Added (benchmarks)
 
+- `scheduler_workers` (warp-benches) reports the commit cost of one engine
+  tick by worker count, rewrite count and per-rewrite hashing; and
+  `scene_fixtures_profile` (warp-core, feature `application_root_profile`)
+  repeats F5 tier M appends for a sampling profiler (flyingrobots/echo#1420).
+
 - `f5_durability` runs F5 tier M with the host's runtime WAL off, in
   memory and on disk (`ECHO_F5_WAL_DIR`), validates every round and prints
   the warp's record census (flyingrobots/echo#1421).
-
-### Added (benchmarks)
 
 - `tick_allocation_census` (echo-alloc-witness, ignored by default) prints
   allocation calls and bytes for one engine tick of 100 and 10,000 rewrites,

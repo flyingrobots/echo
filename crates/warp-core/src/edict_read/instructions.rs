@@ -289,7 +289,14 @@ mod tests {
                         .collect(),
                 ),
             ),
-            ("obstructionFailures", Value::Array(Vec::new())),
+            (
+                "obstructionFailures",
+                Value::Array({
+                    let mut failures = NODE_ATOM_FAILURES.to_vec();
+                    failures.sort_unstable();
+                    failures.into_iter().map(text).collect()
+                }),
+            ),
         ])
     }
 

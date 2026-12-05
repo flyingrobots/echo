@@ -26,10 +26,14 @@
   returns the writer head, frontier tick after, global tick, commit identity,
   tick receipt digest and member index of the Tick that committed it, and
   `None` for a receipt no scheduler Action batch decided. The coordinate sits
-  beside the receipt: its canonical bytes and digests are unchanged. The
-  fixed-only batch goldens now print it. Witnesses:
-  `committed_outcome_carries_decision_coordinate` and
-  `two_committed_fixed_candidates_have_distinct_member_indexes`.
+  beside the receipt: its canonical bytes and digests are unchanged, but
+  receipt equality now includes it. WAL recovery restores it, and outcome
+  validation refuses a committed coordinate that differs from its Tick's
+  correlation or member position. The fixed-only batch goldens now print it.
+  Witnesses: `committed_outcome_carries_decision_coordinate`,
+  `two_committed_fixed_candidates_have_distinct_member_indexes`,
+  `committed_decision_coordinate_survives_wal_recovery` and
+  `forged_committed_member_index_is_refused`.
 
 - The W9 package (`tests/ambyte-w9-conformance`) has a new part,
   `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem

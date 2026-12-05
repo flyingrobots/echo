@@ -105,3 +105,37 @@ fn two_committed_fixed_candidates_have_distinct_member_indexes() {
     indexes.sort_unstable();
     assert_eq!(indexes, vec![0, 1]);
 }
+
+#[test]
+fn committed_decision_coordinate_survives_wal_recovery() {
+    let (wal_dir, host, _, submissions, _) = commit_fixed_actions(&[(b"before", b"after")]);
+    let coordinate = committed_coordinate(&host, &submissions[0]);
+    drop(host);
+    let (mut recovered, _, _) = fixture_host();
+    recovered
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("a fresh host recovers the committed Action");
+    assert_eq!(
+        committed_coordinate(&recovered, &submissions[0]),
+        coordinate
+    );
+}
+
+#[cfg(feature = "host_test")]
+#[test]
+fn forged_committed_member_index_is_refused() {
+    let (_wal_dir, host, _, submissions, _) = commit_fixed_actions(&[(b"before", b"after")]);
+    let mut forged = host
+        .runtime_wal()
+        .expect("the fixture retains its WAL")
+        .recover_read_only()
+        .expect("the honest WAL recovers");
+    forged
+        .validate_echo_operation_action_outcomes_for_test()
+        .expect("the honest outcomes validate");
+    forged.replace_echo_operation_action_decision_member_index_for_test(submissions[0], 1);
+    assert!(matches!(
+        forged.validate_echo_operation_action_outcomes_for_test(),
+        Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch)
+    ));
+}

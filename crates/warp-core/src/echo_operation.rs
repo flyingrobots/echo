@@ -9075,6 +9075,9 @@ pub(crate) fn rebind_receipt_tick_receipt_digest_for_test(
     tick_receipt_digest: Hash,
 ) {
     receipt.tick_receipt_digest = tick_receipt_digest;
+    if let Some(coordinate) = receipt.decision_coordinate.as_mut() {
+        coordinate.tick_receipt_digest = tick_receipt_digest;
+    }
     receipt.terminal_outcome_digest = terminal_outcome_digest(receipt);
     receipt.receipt_digest = receipt_digest(receipt);
 }

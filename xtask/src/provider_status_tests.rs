@@ -411,3 +411,44 @@ fn non_utf8_paths_are_refused_only_when_they_are_inputs() -> Result<()> {
     fixture.assert_both_refuse(&inside)?;
     Ok(())
 }
+
+#[test]
+fn a_record_with_reordered_keys_is_refused_by_both() -> Result<()> {
+    let fixture = Fixture::new("reordered")?;
+    let record = fs::read_to_string(fixture.root.join(PROMOTION_RECORD_PATH))?;
+    let api = "  \"apiVersion\": \"echo.provider-component-promotion/v1\",\n";
+    let reordered =
+        record
+            .replacen(api, "", 1)
+            .replacen("  \"inputs\"", &format!("{api}  \"inputs\""), 1);
+    assert_ne!(reordered, record);
+    fixture.write(PROMOTION_RECORD_PATH, &reordered)?;
+    let commit = fixture.commit("apiVersion after g4")?;
+    fixture.assert_both_refuse(&commit)?;
+    Ok(())
+}
+
+#[test]
+fn a_source_commit_that_is_not_an_object_id_is_refused_by_both() -> Result<()> {
+    let fixture = Fixture::new("source-id")?;
+    let record = fs::read_to_string(fixture.root.join(PROMOTION_RECORD_PATH))?;
+    let source = fixture.git(&["rev-parse", "HEAD~1"])?;
+    fixture.write(PROMOTION_RECORD_PATH, &record.replace(&source, "main"))?;
+    let commit = fixture.commit("a branch name as the source")?;
+    fixture.assert_both_refuse(&commit)?;
+    Ok(())
+}
+
+#[test]
+fn a_g4_hash_file_with_extra_lines_is_refused() -> Result<()> {
+    let fixture = Fixture::new("hash-extra")?;
+    for build in [1, 2] {
+        fixture.write(
+            &format!("candidates/lowerer-hash{build}.txt"),
+            &format!("{FILLER}  x.wasm\n{}  y.wasm\n", "2".repeat(64)),
+        )?;
+    }
+    let directory = fixture.root.join("candidates");
+    assert!(crate::provider_provenance::check_hash_files(&directory, "lowerer", FILLER).is_err());
+    Ok(())
+}

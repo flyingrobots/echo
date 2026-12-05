@@ -5,6 +5,15 @@
 
 ## Unreleased
 
+### Changed
+
+- An engine tick finds which accepted rewrites blocked each rejected one by
+  looking up a tick-local owner index instead of comparing every rejected
+  footprint with every accepted one. Recorded blockers, receipts, retained
+  provenance and hashes are unchanged. 10,000 rewrites at 50% contention:
+  291 ms to 10 ms per commit. See `docs/studies/lazy-blockers.md` and the
+  `scheduler_conflict_blame` benchmark.
+
 ### Fixed
 
 - `tick_once` rolls back the pass's admission staging and restores the
@@ -81,7 +90,7 @@
   `charge_equal_to_u_is_not_a_violation` (`bounded_read_tick_tests.rs`) pin
   spec F5 at the completed-run check (flyingrobots/echo#1083). A bound one
   below the true charge of 13 gives `ChargeExceedsBound { charge: 13,
-  bound: 12 }`, and a bound equal to the charge commits. The test-only
+bound: 12 }`, and a bound equal to the charge commits. The test-only
   `with_semantic_bound_for_test` reaches a bound that installation never
   admits. Runtime behaviour is unchanged.
 
@@ -303,9 +312,9 @@
   xtask's approved identities and the `echo-wesley-gen` package goldens read
   it (flyingrobots/echo#1337, stage 1 of #1336).
   `cargo xtask provider-components regenerate --candidates <dir>
-  (--write|--check)` is the one command that writes the component bytes, the
+(--write|--check)` is the one command that writes the component bytes, the
   provider package and the record. `cargo xtask provider-components inputs
-  (--write|--check)` generates `inputs.paths`, the components' build inputs,
+(--write|--check)` generates `inputs.paths`, the components' build inputs,
   from their `cargo metadata` closure; a test fails when it is stale. CI
   checks are otherwise unchanged.
 - `cargo xtask provider-components status [--rev R]` and
@@ -601,59 +610,59 @@
   `link`, the charges equal the Ambyte oracle's: 2,247 with one edge, 2,418
   with no edges and 1,621 with a missing source. The step meter still enforces
   the frame's ceilings.
-  - An integer is its type's width (Table 1): a local is sized by the static
-    type its Target IR `ref` carries (`Expr::Local` keeps it as a
-    `StaticType`, which never affects structural equality), a field by its
-    record field's type, an integer literal by its width, integer arithmetic
-    by its width. A constructed record, list, variant or option is the sum
-    of its operands. A call's result is sized by its helper's declared
-    type, a fold's by its state type, an option's `unwrap` or `default` by
-    its item type, and a `match` by what its taken arm produced. Untyped
-    values still count an integer as 8.
-  - A failed `core.integer.add` or `subtract` charges `5 +` its two
-    operands at their width, as the oracle charges a failed arithmetic
-    event.
-  - A `match` selection costs `5 +` its active payload's size (a variant's
-    labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
-    `5 + k + 1` for the `k` items evaluated before the short-circuit.
-  - A statement branch charges its selection (6) and a loop 5 per entered
-    round. After a failed read, independent later atom reads are performed
-    through a read whose access and footprint the frame does not keep, and
-    are charged what they deliver (5 if they fail, making their dependents inactive);
-    independent branches and loops are charged as they run. Independent
-    outgoing-edge and closure reads are performed the same way; only a graph read that would end the
-    frame (a footprint-law or budget refusal) ends that walk. The walk's
-    atom read refuses what the recording typed atom read refuses (a warp no
-    permitted portal reaches, a node, portal or atom type the footprint law
-    does not grant, a node outside the aperture or a schema violation) and
-    stops there.
-    A read that fails inside a branch or loop also charges the loop's
-    remaining rounds, the enclosing blocks' independent rest and the result.
-    The walk's reads are the recording reads, performed on a copy of the
-    read session, so they count toward the footprint law's `max_reads` and
-    the session's read budget as the run's own reads do.
-    After a failed read, a `match` whose scrutinee depends on it selects
-    nothing (0), and one whose taken arm depends on it charges only its
-    selection. A guard that is false, or depends on the failure, blocks the
-    rest of its block and the block's result, as the oracle gates a
-    region's steps on its guards.
-  - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
-    charges it. The terminal reason a failed `require` or `attempt` ends
-    with is not an event, and its payload is not charged.
-  - A call costs its 5 when it starts, so it keeps it when its helper body
-    fails.
-  - An absent `checked*` result has size 0, so its event costs `5 +` its two
-    operands, as the oracle charges arithmetic that delivers nothing.
-  - The charge-only walk runs under the frame's step and allocation
-    ceilings, from zero usage, and shares the evaluation's one scan
-    allowance. A walk that crosses a ceiling refuses the frame as over
-    budget.
-  - The shared-read schedule meters tariff/3 with the same events and gives
-    the copying schedule's charge.
-  - An effect receipt's `{tariff, units}` is final: `units` is the frame's
-    tariff/3 charge, `tariff` the admitted `ambyte-tariff/3`. A charge that
-    overflows `u64` refuses the effect as over budget with units `u64::MAX`.
-    Receipts and golden digests that include `units` change.
+    - An integer is its type's width (Table 1): a local is sized by the static
+      type its Target IR `ref` carries (`Expr::Local` keeps it as a
+      `StaticType`, which never affects structural equality), a field by its
+      record field's type, an integer literal by its width, integer arithmetic
+      by its width. A constructed record, list, variant or option is the sum
+      of its operands. A call's result is sized by its helper's declared
+      type, a fold's by its state type, an option's `unwrap` or `default` by
+      its item type, and a `match` by what its taken arm produced. Untyped
+      values still count an integer as 8.
+    - A failed `core.integer.add` or `subtract` charges `5 +` its two
+      operands at their width, as the oracle charges a failed arithmetic
+      event.
+    - A `match` selection costs `5 +` its active payload's size (a variant's
+      labels are a tag and never count); `Not` costs 7; `All`/`Any` cost
+      `5 + k + 1` for the `k` items evaluated before the short-circuit.
+    - A statement branch charges its selection (6) and a loop 5 per entered
+      round. After a failed read, independent later atom reads are performed
+      through a read whose access and footprint the frame does not keep, and
+      are charged what they deliver (5 if they fail, making their dependents inactive);
+      independent branches and loops are charged as they run. Independent
+      outgoing-edge and closure reads are performed the same way; only a graph read that would end the
+      frame (a footprint-law or budget refusal) ends that walk. The walk's
+      atom read refuses what the recording typed atom read refuses (a warp no
+      permitted portal reaches, a node, portal or atom type the footprint law
+      does not grant, a node outside the aperture or a schema violation) and
+      stops there.
+      A read that fails inside a branch or loop also charges the loop's
+      remaining rounds, the enclosing blocks' independent rest and the result.
+      The walk's reads are the recording reads, performed on a copy of the
+      read session, so they count toward the footprint law's `max_reads` and
+      the session's read budget as the run's own reads do.
+      After a failed read, a `match` whose scrutinee depends on it selects
+      nothing (0), and one whose taken arm depends on it charges only its
+      selection. A guard that is false, or depends on the failure, blocks the
+      rest of its block and the block's result, as the oracle gates a
+      region's steps on its guards.
+    - A guard (`require`) costs `5 + 1` beyond its condition, as the oracle
+      charges it. The terminal reason a failed `require` or `attempt` ends
+      with is not an event, and its payload is not charged.
+    - A call costs its 5 when it starts, so it keeps it when its helper body
+      fails.
+    - An absent `checked*` result has size 0, so its event costs `5 +` its two
+      operands, as the oracle charges arithmetic that delivers nothing.
+    - The charge-only walk runs under the frame's step and allocation
+      ceilings, from zero usage, and shares the evaluation's one scan
+      allowance. A walk that crosses a ceiling refuses the frame as over
+      budget.
+    - The shared-read schedule meters tariff/3 with the same events and gives
+      the copying schedule's charge.
+    - An effect receipt's `{tariff, units}` is final: `units` is the frame's
+      tariff/3 charge, `tariff` the admitted `ambyte-tariff/3`. A charge that
+      overflows `u64` refuses the effect as over budget with units `u64::MAX`.
+      Receipts and golden digests that include `units` change.
 
 - An effect Action whose claimed basis is not the frozen parent is refused
   `RefusedStale` before selection; a refused effect's reservation is a valid

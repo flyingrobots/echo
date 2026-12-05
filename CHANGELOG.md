@@ -76,6 +76,9 @@
   it. The footprint-blockers study moved there from `docs/studies/`.
   `scripts/ensure_spdx.sh` now accepts the blank line Prettier puts after
   Markdown frontmatter.
+  CI's man-pages job also runs `cargo xtask lint-studies`, so a study with
+  invalid frontmatter or a missing data file fails the pull request
+  (flyingrobots/echo#1436).
 
 - Witnesses for the attempt-record writer's failure paths on a filesystem
   WAL (C016 "Required outcomes", flyingrobots/echo#1370), in

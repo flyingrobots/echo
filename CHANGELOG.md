@@ -11,7 +11,7 @@
   looking up a tick-local owner index instead of comparing every rejected
   footprint with every accepted one. Recorded blockers, receipts, retained
   provenance and hashes are unchanged. 10,000 rewrites at 50% contention:
-  291 ms to 10 ms per commit. See `docs/studies/lazy-blockers.md` and the
+  291 ms to 10 ms per commit. See `docs/topics/scheduler/studies/lazy-blockers.md` and the
   `scheduler_conflict_blame` benchmark.
 
 ### Fixed
@@ -37,6 +37,14 @@
   (flyingrobots/echo#1386).
 
 ### Added
+
+- Studies (point-in-time measurements with their commands and raw data) live
+  at `docs/topics/<topic>/studies/<study>.md` with YAML frontmatter that names
+  the commit, machine, toolchain, reproduce commands, data files, owning spec
+  and status. `cargo xtask lint-studies` checks it, and `docs-lint` runs
+  it. The footprint-blockers study moved there from `docs/studies/`.
+  `scripts/ensure_spdx.sh` now accepts the blank line Prettier puts after
+  Markdown frontmatter.
 
 - A committed Action outcome now carries its decision coordinate, as
   obstructed and conflicting outcomes already did

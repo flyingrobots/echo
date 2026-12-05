@@ -34,7 +34,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 
 ## Studies
 
-- [Footprint blockers from an owner index](studies/lazy-blockers.md)
+- [Footprint blockers from an owner index](topics/scheduler/studies/lazy-blockers.md)
 
 ## Living Topics
 

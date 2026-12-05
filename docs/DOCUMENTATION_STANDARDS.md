@@ -40,6 +40,7 @@ does not adopt Colorful's roadmap, goalpost, or topic test-plan machinery.
 | `docs/spec/`                                               | Normative protocols, encodings, and conformance contracts.          |
 | `docs/invariants/`                                         | Compact laws that implementations must preserve.                    |
 | `docs/determinism/`                                        | Determinism policy, hazards, and evidence contracts.                |
+| `docs/topics/<topic>/studies/`                             | Point-in-time studies: reproducible measurements and raw data.      |
 | `docs/adr/`                                                | Closed archive of numbered historical decision records.             |
 | GitHub Issues, Projects, pull requests, and review threads | Live work, plans, priority, blockers, and status.                   |
 | `CHANGELOG.md`                                             | Externally meaningful behavior that shipped.                        |
@@ -132,6 +133,60 @@ when an old stable path must route readers to its current owner.
 Historical reasoning must not masquerade as current behavior. Mark retained
 historical documents clearly and link to the current owner that supersedes or
 refines them.
+
+## Studies
+
+A study is point-in-time evidence: a measurement or experiment, the exact
+commands that reproduce it, and the raw data it produced. It records what was
+true at one commit on one machine; it is not current truth. The specification
+or topic named in its `spec` field owns the behaviour, and a study only
+informs it.
+
+Put a study at `docs/topics/<topic>/studies/<study>.md`, where `<topic>` is a
+lowercase-kebab directory name such as `scheduler`, and put its raw-data files
+beside it. Each study starts with YAML frontmatter:
+
+```yaml
+---
+kind: study
+title: Footprint blockers from an owner index
+date: "2026-12-05"
+commit: 3a5ff0fdefbed5527659858da4b38deaf75c8163
+machine: Apple M5 Pro, macOS
+toolchain: Rust 1.96.0, release profile
+reproduce:
+    - cargo bench -p warp-benches --bench scheduler_conflict_blame
+data:
+    - lazy-blockers/bench-main.txt
+spec: docs/spec/scheduler-warp-core.md
+status: current
+---
+```
+
+This example is abridged from
+[`topics/scheduler/studies/lazy-blockers.md`](topics/scheduler/studies/lazy-blockers.md),
+which also lists `variants`.
+
+| Field           | Required                     | Value                                                                                                                    |
+| --------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `kind`          | yes                          | `study`.                                                                                                                 |
+| `title`         | yes                          | The study's name.                                                                                                        |
+| `date`          | yes                          | Quoted `"YYYY-MM-DD"`: when the measurements were taken.                                                                 |
+| `commit`        | yes                          | Full 40-character SHA of the base commit measured.                                                                       |
+| `machine`       | yes                          | CPU and operating system the measurements ran on.                                                                        |
+| `toolchain`     | yes                          | Exact compiler version and build profile.                                                                                |
+| `reproduce`     | yes                          | Non-empty ordered list of the exact commands, including checkout and setup for each variant.                             |
+| `data`          | yes                          | List of raw-data files, relative to the study's directory, with no `..`. Every file must exist. May be `[]`.             |
+| `spec`          | yes                          | Repository-relative path of the owning specification or topic. Must exist.                                               |
+| `status`        | yes                          | `current`, or `superseded` when a newer study replaces it.                                                               |
+| `superseded_by` | when `status: superseded`    | Repository-relative path of the successor study. Not allowed on a `current` study.                                       |
+| `variants`      | when comparing source states | List of `{name, revision, data}`: each variant's exact revision (or base plus patch) and which `data` files it produced. |
+
+`cargo xtask lint-studies` checks every study against this table, rejects
+unknown fields, and rejects a Markdown file in any other `studies` directory.
+`cargo xtask docs-lint` runs it too. When a newer study replaces an old one,
+set the old one's `status` and `superseded_by` rather than editing its
+results.
 
 ## Evidence and citations
 

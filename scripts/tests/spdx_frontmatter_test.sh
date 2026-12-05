@@ -9,7 +9,7 @@ checker=${1:-scripts/ensure_spdx.sh}
 # baseline. Selectors narrow the added regression, not this preflight. A RED
 # assertion is evidence only after the baseline passes.
 case "${SPDX_CASE:-all}" in
-  all|unclosed|header_first|displaced|prose|thematic|malformed|indented_keys|indented_comments|quoted_keys|spaced_keys|duplicate_headers|explicit_keys|unclosed_license|quoted_type|crlf|delimiterless|empty_id|type_comment|sequence_root|comment_id|flow_root|fenced_task|copyright_attempt|empty_yaml_id|spaced_delimiters|legacy_body|issue_template) ;;
+  all|unclosed|header_first|displaced|prose|thematic|malformed|indented_keys|indented_comments|quoted_keys|spaced_keys|duplicate_headers|explicit_keys|unclosed_license|quoted_type|crlf|delimiterless|empty_id|type_comment|sequence_root|comment_id|flow_root|fenced_task|copyright_attempt|empty_yaml_id|spaced_delimiters|legacy_body|issue_template|prettier_spacing) ;;
   *) echo 'unknown SPDX regression case' >&2; exit 2 ;;
 esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/echo-spdx-test.XXXXXX")
@@ -222,7 +222,10 @@ DOC
 tail -n +4 "$work/indented-comments.md" > "$work/indented-comments.expected"
 if bash "$checker" "$work/indented-comments.md"; then exit 1; else test "$?" = 1; fi
 bash "$checker" --check "$work/indented-comments.md"
-tail -n +6 "$work/indented-comments.md" > "$work/indented-comments.actual"
+# Repair keeps the blank line after the frontmatter ahead of the header, so
+# the original body (from its blank line on) starts at line 7.
+test -z "$(sed -n '4p' "$work/indented-comments.md")"
+tail -n +7 "$work/indented-comments.md" > "$work/indented-comments.actual"
 cmp "$work/indented-comments.expected" "$work/indented-comments.actual"
 fi
 if [[ "${SPDX_CASE:-all}" == all || "${SPDX_CASE:-all}" == quoted_keys ]]; then
@@ -542,4 +545,30 @@ cp "$work/issue-template.original" "$template_repo/.github/ISSUE_TEMPLATE/task.m
   fi
 )
 fi
-printf '%s\n' 'PASS: metadata placement, unclosed repair refusal, displaced license removal, prose preservation, and the issue template exemption'
+if [[ "${SPDX_CASE:-all}" == all || "${SPDX_CASE:-all}" == prettier_spacing ]]; then
+# Prettier always puts one blank line after Markdown frontmatter. The license
+# header that follows it must pass as is, and a repair must produce that layout.
+cat > "$work/prettier-spaced.md" <<'DOC'
+---
+kind: study
+---
+
+<!-- SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0 -->
+<!-- © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots> -->
+
+# Study
+DOC
+cp "$work/prettier-spaced.md" "$work/prettier-spaced.original"
+bash "$checker" --check "$work/prettier-spaced.md"
+bash "$checker" "$work/prettier-spaced.md"
+cmp "$work/prettier-spaced.original" "$work/prettier-spaced.md"
+printf '%s\n' '---' 'kind: study' '---' '' '# Study' > "$work/prettier-missing.md"
+if bash "$checker" "$work/prettier-missing.md"; then
+  echo 'repair must report changed files' >&2
+  exit 1
+else
+  test "$?" = 1
+fi
+cmp "$work/prettier-spaced.original" "$work/prettier-missing.md"
+fi
+printf '%s\n' 'PASS: metadata placement, unclosed repair refusal, displaced license removal, prose preservation, the issue template exemption, and Prettier frontmatter spacing'

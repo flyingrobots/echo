@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+### Added (docs)
+
+- `docs/benchmarks/stack-measurements.md`: the `claude/measure-stack`
+  measurements re-run on main on 2026-12-05, each table labeled with its
+  command, date, commit and host (flyingrobots/echo#1426).
+
 ### Fixed
 
 - `tick_once` rolls back the pass's admission staging and restores the

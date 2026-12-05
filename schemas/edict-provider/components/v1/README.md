@@ -151,35 +151,22 @@ processes reproduce each completed verifier outcome identically. Exact
 component identity is build evidence for its translation or verification
 crossing only; neither host replay nor identity is runtime Echo authority.
 
-After two designated-builder candidates compare exactly, promote either explicit
-candidate through the same structural admission boundary:
-
-```sh
-cargo +1.96.0 xtask provider-lowerer-component promote \
-  --candidate-a /explicit/build-a/lowerer.echo-dpo.component.wasm \
-  --candidate-b /explicit/build-b/lowerer.echo-dpo.component.wasm \
-  --output schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm \
-  --write
-
-cargo +1.96.0 xtask provider-verifier-component promote \
-  --candidate-a /explicit/build-a/verifier.echo-dpo.component.wasm \
-  --candidate-b /explicit/build-b/verifier.echo-dpo.component.wasm \
-  --output schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm \
-  --write
-```
+After two designated-builder candidates compare exactly, promote them only with
+`cargo xtask provider-components regenerate --write` (see "Promotion record and
+build inputs" above). The per-component `promote` commands that G4 runs install
+only the digest `promotion.json` already approves; they never change a pin.
 
 Promotion performs no discovery. It requires two distinct underlying files,
-exact byte equality, the corresponding repository-approved SHA-256 identity
-above, and complete component/world admission. It then synchronizes a
-same-directory temporary file and atomically replaces a regular output; symlink
-and non-regular outputs fail closed. Each one-build `designated-build` command
-refuses its checked repository path, so a refresh must cross the promotion
-boundary. Neither command infers how the two files were produced. G4's two
-separately provisioned designated container jobs and exact source checkouts—or
-equivalent explicit operator evidence—establish independent build provenance.
+exact byte equality, and complete component/world admission. It then
+synchronizes a same-directory temporary file and atomically replaces a regular
+output; symlink and non-regular outputs fail closed. Each one-build
+`designated-build` command refuses its checked repository path, so a refresh
+must cross the promotion boundary. Neither command infers how the two files were
+produced. G4's two separately provisioned designated container jobs and exact
+source checkouts—or equivalent explicit operator evidence—establish independent
+build provenance.
 
-After regenerating the checked package and packaged assets, refresh their exact
-identity goldens in `provider_package.rs` and `provider_package_corpus.rs` and
-the component identities in both provider READMEs. Run
+The package goldens in `provider_package.rs` and `provider_package_corpus.rs`
+read `promotion.json`, so they need no hand refresh. Run
 `cargo test --locked -p echo-wesley-gen` in the guarded Docker worker; generator
 `--check` commands alone do not exercise package corroboration and corpus pins.

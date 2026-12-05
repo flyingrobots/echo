@@ -276,6 +276,16 @@ impl Candidates {
 fn read_candidates(directory: &Path) -> Result<Candidates> {
     let read = |role: ComponentRole| -> Result<Vec<u8>> {
         let [first, second] = [1, 2].map(|build| directory.join(role.candidate_file(build)));
+        if same_file::is_same_file(&first, &second)
+            .with_context(|| format!("failed to compare {} candidate files", role.name()))?
+        {
+            bail!(
+                "{} candidates {} and {} are one underlying file",
+                role.name(),
+                first.display(),
+                second.display()
+            );
+        }
         let audit = |path: &Path| match role {
             ComponentRole::Lowerer => read_component(path),
             ComponentRole::Verifier => read_verifier_component(path),
@@ -367,20 +377,27 @@ fn write_promotion(
 }
 
 fn check_promotion(repository_root: &Path, candidates: &Candidates) -> Result<()> {
-    let record_text = fs::read_to_string(repository_root.join(PROMOTION_RECORD_PATH))
-        .with_context(|| format!("failed to read {PROMOTION_RECORD_PATH}"))?;
-    let record = PromotionRecord::parse(&record_text)?;
     let mut stale = Vec::new();
+    let record = fs::read_to_string(repository_root.join(PROMOTION_RECORD_PATH))
+        .with_context(|| format!("failed to read {PROMOTION_RECORD_PATH}"))
+        .and_then(|text| PromotionRecord::parse(&text));
+    let record = match record {
+        Ok(record) => Some(record),
+        Err(error) => {
+            stale.push(format!("{PROMOTION_RECORD_PATH}: {error:#}"));
+            None
+        }
+    };
     for role in ComponentRole::ALL {
         check_role(
             repository_root,
-            &record,
+            record.as_ref(),
             role,
             candidates.bytes(role),
             &mut stale,
         );
     }
-    check_package(repository_root, &record, &mut stale)?;
+    check_package(repository_root, record.as_ref(), &mut stale);
     if stale.is_empty() {
         Ok(())
     } else {
@@ -390,17 +407,19 @@ fn check_promotion(repository_root: &Path, candidates: &Candidates) -> Result<()
 
 fn check_role(
     repository_root: &Path,
-    record: &PromotionRecord,
+    record: Option<&PromotionRecord>,
     role: ComponentRole,
     candidate: &[u8],
     stale: &mut Vec<String>,
 ) {
     let observed = sha256_hex(candidate);
-    let recorded = [
-        ("", record.component_sha256(role)),
-        ("g4 build1 ", candidate_sha256(record, role, 0)),
-        ("g4 build2 ", candidate_sha256(record, role, 1)),
-    ];
+    let recorded = record.map_or_else(Vec::new, |record| {
+        vec![
+            ("", record.component_sha256(role)),
+            ("g4 build1 ", candidate_sha256(record, role, 0)),
+            ("g4 build2 ", candidate_sha256(record, role, 1)),
+        ]
+    });
     for (label, value) in recorded {
         if value != observed {
             stale.push(format!(
@@ -433,9 +452,9 @@ fn candidate_sha256(record: &PromotionRecord, role: ComponentRole, build: usize)
 
 fn check_package(
     repository_root: &Path,
-    record: &PromotionRecord,
+    record: Option<&PromotionRecord>,
     stale: &mut Vec<String>,
-) -> Result<()> {
+) {
     for (bin, args) in [
         ("echo-edict-provider-package", &["--check"][..]),
         ("echo-edict-provider-assets", &[][..]),
@@ -444,7 +463,16 @@ fn check_package(
             stale.push(format!("{bin}: {error:#}"));
         }
     }
-    let manifest = fs::read(repository_root.join(PACKAGE_MANIFEST_PATH))?;
+    let manifest = match fs::read(repository_root.join(PACKAGE_MANIFEST_PATH)) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            stale.push(format!("{PACKAGE_MANIFEST_PATH}: {error}"));
+            return;
+        }
+    };
+    let Some(record) = record else {
+        return;
+    };
     let raw = sha256_hex(&manifest);
     if raw != record.manifest_raw_sha256 {
         stale.push(format!(
@@ -452,14 +480,20 @@ fn check_package(
             record.manifest_raw_sha256
         ));
     }
-    let package = manifest_package_digest(&manifest)?;
-    if package != record.package_artifact_sha256 {
-        stale.push(format!(
+    match manifest_package_digest(&manifest) {
+        Ok(package) if package == record.package_artifact_sha256 => {}
+        Ok(package) => stale.push(format!(
             "{PROMOTION_RECORD_PATH}: packageArtifactSha256 {} is not {package}",
             record.package_artifact_sha256
-        ));
+        )),
+        Err(error) => stale.push(format!("{PACKAGE_MANIFEST_PATH}: {error:#}")),
     }
-    Ok(())
+}
+
+/// Whether the compiled record parses whole; the compile-time digests are
+/// approvals only when it does.
+pub(crate) fn compiled_record_is_valid() -> bool {
+    PromotionRecord::parse(PROMOTION_RECORD).is_ok()
 }
 
 fn manifest_package_digest(manifest: &[u8]) -> Result<String> {
@@ -555,6 +589,63 @@ mod tests {
     }
 
     #[test]
+    fn a_record_with_intact_digests_but_broken_json_is_refused() {
+        let truncated = PROMOTION_RECORD.trim_end().trim_end_matches('}');
+        assert!(record_sha256_is_present(truncated));
+        assert!(PromotionRecord::parse(truncated).is_err());
+        assert!(compiled_record_is_valid());
+    }
+
+    fn record_sha256_is_present(text: &str) -> bool {
+        text.contains("\"lowererSha256\": \"")
+    }
+
+    #[test]
+    fn check_reports_a_missing_record_and_keeps_checking() -> Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("echo-promotion-missing-{}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        let candidate = include_bytes!(
+            "../../schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm"
+        );
+        let mut stale = Vec::new();
+        check_role(&root, None, ComponentRole::Verifier, candidate, &mut stale);
+        assert_eq!(
+            stale.len(),
+            3,
+            "each missing byte path is reported: {stale:?}"
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn one_file_offered_as_both_builds_is_refused() -> Result<()> {
+        let directory =
+            std::env::temp_dir().join(format!("echo-promotion-alias-{}", std::process::id()));
+        fs::create_dir_all(&directory)?;
+        let bytes = include_bytes!(
+            "../../schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm"
+        );
+        fs::write(directory.join("build1.lowerer.component.wasm"), bytes)?;
+        fs::hard_link(
+            directory.join("build1.lowerer.component.wasm"),
+            directory.join("build2.lowerer.component.wasm"),
+        )?;
+        let error = read_candidates(&directory)
+            .err()
+            .map(|error| format!("{error:#}"));
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|text| text.contains("one underlying file")),
+            "{error:?}"
+        );
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
     fn check_reports_a_tampered_record_digest() -> Result<()> {
         let root =
             std::env::temp_dir().join(format!("echo-promotion-check-{}", std::process::id()));
@@ -569,7 +660,7 @@ mod tests {
         );
         check_role(
             &root,
-            &record,
+            Some(&record),
             ComponentRole::Verifier,
             candidate,
             &mut stale,

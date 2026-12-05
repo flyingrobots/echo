@@ -138,6 +138,22 @@ fn expected_paths() -> Vec<String> {
 }
 
 #[test]
+fn the_promotion_record_is_whole_json_with_the_extracted_digests() {
+    let record: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/edict-provider/components/v1/promotion.json"
+    ))
+    .expect("promotion record is JSON");
+    assert_eq!(
+        record["packageArtifactSha256"].as_str(),
+        Some(EXPECTED_PROVIDER_SHA256)
+    );
+    assert_eq!(
+        record["manifestRawSha256"].as_str(),
+        Some(EXPECTED_MANIFEST_RAW_SHA256)
+    );
+}
+
+#[test]
 fn generation_writes_the_exact_package_and_check_mode_is_read_only() {
     let directory = TestDirectory::new("write-check");
     let generated = run_package(directory.path(), false);

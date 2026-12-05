@@ -804,7 +804,13 @@ fn require_component_identity_for(
 }
 
 fn require_approved_checked_digest(spec: &ProviderComponentSpec) -> Result<&'static str> {
-    spec.approved_sha256.ok_or_else(|| {
+    // The compile-time digests are approvals only when the whole record parses.
+    let approved = if crate::provider_promotion::compiled_record_is_valid() {
+        spec.approved_sha256
+    } else {
+        None
+    };
+    approved.ok_or_else(|| {
         ProviderLowererComponentError::new(
             ProviderLowererComponentErrorKind::CheckedIdentityUnapproved,
             spec.contract_coordinate,

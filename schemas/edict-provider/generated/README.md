@@ -15,7 +15,7 @@ review document. Canonical bytes are copied directly from their validated
 owners; the generator does not pretty-print, append newlines, or re-encode them.
 
 Rebuild the corpus from the exact checked semantic source, generation settings,
-Edict contract pack, and compile-time provider generator source bundle:
+Ambyte contract pack, and compile-time provider generator source bundle:
 
 ```bash
 cargo +1.96.0 run --locked -p echo-wesley-gen \

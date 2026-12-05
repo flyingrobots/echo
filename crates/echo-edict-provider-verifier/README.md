@@ -3,8 +3,8 @@
 
 # Echo Edict Provider Verifier
 
-This crate owns Echo's pure semantic decision for Edict's frozen verifier
-boundary. It compares explicit, digest-bound Edict Core and Target IR artifacts
+This crate owns Echo's pure semantic decision for Ambyte's frozen verifier
+boundary. It compares explicit, digest-bound Ambyte Core and Target IR artifacts
 under the checked Echo provider closure. It performs no discovery or I/O and
 grants no Echo runtime authority.
 
@@ -71,7 +71,7 @@ executable-subject binding; the byte ceiling counts artifact bytes, role and
 domain strings, and diagnostic strings.
 
 This route is included in the checked schema/components. The single current
-contract publication passes unmodified public Amblicit builds for single and paired
+contract publication passes unmodified public Ambyte builds for single and paired
 reads, including this verifier's accepted report and repeatable package/report
 bytes. Native fixtures retain their diagnostic-capture provenance; the separate
 public witness requires no compiler instrumentation. A separate trusted-host
@@ -121,7 +121,7 @@ limit is distinct from `maxOutputBytes`: pure output remains bounded by the
 matching Core budget and consumer execution limits, rather than the anchored
 route's fixed 64 KiB output ceiling.
 
-The `wasm32` guest adapter vendors Edict's exact frozen
+The `wasm32` guest adapter vendors Ambyte's exact frozen
 `edict:target-provider/verifier@1.0.0` WIT world and performs only exhaustive
 transport-to-model conversion. Its reproducibly built 1,271,276-byte checked
 component has SHA-256

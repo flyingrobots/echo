@@ -8,7 +8,7 @@ Rust rule registration is not a supported product authoring surface. The first
 Edict provider-v1 compatibility closure now reaches provider-native scheduling,
 receipts, and WAL recovery. Its semantic implementation remains host-bound.
 Echo now also has the first generic, hook-free executable-operation runtime
-slice. The standalone Hello Echo application emits its package through Edict;
+slice. The standalone Hello Echo application emits its package through Ambyte;
 no Jedit consumer emits one yet. Wesley packaging and the generated
 bounded-read corridor remain incomplete and must not borrow evidence from
 either mutation path.
@@ -137,7 +137,7 @@ artifact generation. Missing, mistyped or extra shape fields refuse.
 
 Byte aliases are bounded leaves for record-graph validation. A record that
 also references itself still refuses as `UnboundedTypeGraph`; an Echo-owned
-alias cannot claim an Edict Core `Bytes` coordinate. Lawpack exports retain
+alias cannot claim an Ambyte Core `Bytes` coordinate. Lawpack exports retain
 exact source alias identities and emit canonical definitions: equal bounds
 use `Bytes<exact=N>`, a zero lower bound uses `Bytes<max=N>`, and other intervals
 use `Bytes<min=N,max=M>`. The empty exact-zero interval is valid.
@@ -255,7 +255,7 @@ bound as its literal `Bytes<...>` form. `count(text, b"\n") + 1` is therefore
 proven for any operand below the width maximum, directly or through a binding.
 
 Partial `core.bytes.slice` and `core.integer.subtract` calls accept runtime
-operands under Edict's proven-range rules. A slice needs `start <= end` and
+operands under Ambyte's proven-range rules. A slice needs `start <= end` and
 `end <= len(bytes)` over that same operand: its actual length, not its declared
 maximum. A subtraction needs `right <= left`. Each order holds for equal terms, a
 zero right side, ordered constants, an input constraint, an earlier conjunct
@@ -265,7 +265,7 @@ prove nothing. Literal slice offsets within the operand's
 guaranteed minimum length still need no fact. The lowerer, the verifier and the
 native helper checker each implement this independently, comparing terms by
 canonical encoding within their work ceilings. Every slice is typed
-`Bytes<max=N>` with the operand's maximum and no minimum, as Edict types it. A
+`Bytes<max=N>` with the operand's maximum and no minimum, as Ambyte types it. A
 Core without a function table that contains either call is judged in full,
 including its declared budget, as addition already was. Runtime evaluation of
 `all` stops at the first false conjunct, so a guarded slice never runs out of
@@ -286,7 +286,7 @@ preconditions below).
 
 ### Branch facts
 
-As in Edict's totality rule, the predicate of an `if` expression is a fact
+As in Ambyte's totality rule, the predicate of an `if` expression is a fact
 inside its `then` arm, in the lowerer, the verifier and warp-core alike. So
 `if index <= 2 then index + 1 else index`,
 `if start <= end then end - start else 0`, and
@@ -307,7 +307,7 @@ holds the cases all three judgments must decide alike.
 ### Function preconditions
 
 A source function may carry Core `preconditions`, the `where` predicates of
-Amblicit's function preconditions (Amblicit `1196396b`, sections "Function
+Ambyte's function preconditions (Ambyte `1196396b`, sections "Function
 Preconditions" and "Core Source Function Shape" of
 `docs/SPEC_edict-language-v1.md`). warp-core, the lowerer and the verifier
 each judge them without trusting the compiler:
@@ -327,7 +327,7 @@ each judge them without trusting the compiler:
   is accepted.
 - **Calls.** Every call to a precondition-bearing function, anywhere in the
   module, must prove each precondition with `args[N]` read for `params[N]`,
-  substituted simultaneously. The facts at a call are those of Amblicit's
+  substituted simultaneously. The facts at a call are those of Ambyte's
   Core-position table: none in an intent's `basis` or in an input constraint
   (beyond its own conjunct prefixes); every input constraint in the intent
   body; a helper's own preconditions in its body; an `if` predicate in its
@@ -347,7 +347,7 @@ only when some function declares preconditions, and it is bounded by its own
 work ceiling of 2^22 units. Preconditions are never evaluated and add no cost.
 The shared corpus
 `crates/echo-edict-provider-lowerer/tests/fixtures/function_precondition_corpus.rs`
-translates every Core-level case of Amblicit's `function_preconditions.rs` and
+translates every Core-level case of Ambyte's `function_preconditions.rs` and
 `function_precondition_forgery.rs`, with Target's verdict, and all three
 judgments must reach each verdict.
 
@@ -374,13 +374,13 @@ refused even under `at <= len(text)`; use the constrained term itself. An
 addition's constant bound is read from `term <= c`, `term < c` (as `c - 1`),
 `term == c` and the reversed forms `c >= term`, `c > term`, `c == term`, so
 `at < 11`, `11 > at` and `at <= 10` all bound `at` by 10 (#1010). A guard over a different term proves
-nothing. Edict's totality rule (`crates/amblicit-syntax/src/target_ir/totality.rs`
+nothing. Ambyte's totality rule (`crates/amblicit-syntax/src/target_ir/totality.rs`
 in `ambyte-lang/ambyte`) uses no other facts here: a `require` stops
 evaluation when it fails, so its predicate does hold at later nodes, but the
 rule does not assume it, and Echo follows the rule. State such a bound as an
 input constraint, inside the same `all`, or as the predicate of an `if` whose
 `then` arm uses it. For constant bounds all three Echo judgments read the
-strict and reversed comparison forms as Edict does (#1010). A program that needs a fact the
+strict and reversed comparison forms as Ambyte does (#1010). A program that needs a fact the
 judgment lacks is refused when its package is prepared.
 
 warp-core judges each node first without these facts or carried ceilings, at
@@ -402,7 +402,7 @@ and verifier
 since flyingrobots/echo#1331)
 judge the same bodies independently with input-constraint facts and `let`
 ceilings, and the three judgments must agree. They differ in one way today:
-the providers let a constraint use the constraints before it, where Edict and
+the providers let a constraint use the constraints before it, where Ambyte and
 Echo check each alone, so a package whose later constraint needs an earlier
 one passes the providers and is refused here (#960). On the graph-effects route
 the providers judge each constraint alone, as the runtime does.
@@ -467,10 +467,10 @@ application mutation authority.
 
 ### Provider-v1 compatibility corridor
 
-The currently implemented Edict mutation corridor is:
+The currently implemented Ambyte mutation corridor is:
 
 ```text
-Edict source
+Ambyte source
 -> reviewed mutation Target IR
 -> generated Rust mutation handler, codecs, footprint, registry, and package metadata
 -> opaque provider package proposal with explicit host binding
@@ -484,7 +484,7 @@ Edict source
 ```
 
 This is provider-v1 callback-shaped compatibility infrastructure, not the
-required authoring path for newly authored executable operations. Edict already
+required authoring path for newly authored executable operations. Ambyte already
 emits a digest-locked provider publication package, codec-bound mutation client,
 borrowed registry, and fail-closed package proposal. Echo admits the exact
 proposal claim under a separate trusted-host policy; `echo-wesley-gen`
@@ -497,7 +497,7 @@ authored meaning.
 
 Wesley's direct rule/bootstrap and bounded-read work remains a separate
 compatibility corridor. Wesley still needs a package emitter and its own
-installed generated-pack witness. The Edict mutation proposal intentionally
+installed generated-pack witness. The Ambyte mutation proposal intentionally
 rejects `Query`; that refusal does not turn a read into a mutation or eliminate
 the observer/optic crossing.
 
@@ -530,10 +530,10 @@ invocation, schema, footprint, application-basis, result, recovery, and target
 profiles; it creates exactly one node and its alpha attachment only when both
 locations are absent. These are generic vertical witnesses, not Jedit
 `ReplaceRange`, a Graft multi-record mutation, a rope intrinsic, or a
-general-purpose virtual machine. The package binds Edict source, canonical
+general-purpose virtual machine. The package binds Ambyte source, canonical
 meaning, Core, Target IR, application-schema, and lawpack identities as opaque
 substitution evidence. The checked provider lowerer obtains those identities
-from a real Edict compiler crossing, and its structurally separate verifier
+from a real Ambyte compiler crossing, and its structurally separate verifier
 reconstructs the semantic relation. Target IR carries target obstruction
 coordinates; source-lawpack failure names reach Echo only through the
 independently checked adapter mapping.
@@ -541,7 +541,7 @@ independently checked adapter mapping.
 The first external compiler-to-runtime singleton witness is:
 
 ```text
-standalone application-owned Edict source
+standalone application-owned Ambyte source
 -> exact Core, lawpack, exports, target adapter, target configuration, and Target IR
 -> compiler-produced ExecutableOperationPackage
 -> structurally separate accepted verification report
@@ -734,12 +734,12 @@ outside the workspace because warp-core's own test targets inherit
 `public_*` effect witnesses run through the same host in the
 `public_effect_host_tests` target.
 
-#### Application operation semantics authored in Edict source
+#### Application operation semantics authored in Ambyte source
 
 **Decision 2026-10-15, accepted, effective when
 [flyingrobots/echo#889](https://github.com/flyingrobots/echo/pull/889) merges to
 `main`; until that merge it is a proposal and ADR 0023 governs unchanged. Tracks
-[flyingrobots/jedit#296](https://github.com/flyingrobots/jim-editor/issues/296).
+[flyingrobots/jim-editor#296](https://github.com/flyingrobots/jim-editor/issues/296).
 Supersedes in part [ADR 0023](../adr/0023-admitted-executable-operation-packages.md):
 every requirement that assumes the rope law is an imported declarative
 resource or lawpack, wherever it appears in ADR 0023 (the rope-law closure,
@@ -756,8 +756,8 @@ first implementation, and keeps the design's detailed specification
 provisional until executable evidence demonstrates it; see
 [What merging accepts](../architecture/authored-operation-effects.md#what-merging-accepts).**
 
-Jedit's persistent-rope `ReplaceRange` law is authored in Jedit-owned Edict
-source and compiled by Edict. It is not imported as a declarative executable
+Jedit's persistent-rope `ReplaceRange` law is authored in Jedit-owned Ambyte
+source and compiled by Ambyte. It is not imported as a declarative executable
 resource through a Jedit lawpack, and it is not delegated to a native or
 nominally generic sequence-splice capability.
 
@@ -779,18 +779,18 @@ Evidence for the change, which ADR 0023 did not have on 2026-07-18:
 - The declarative resource route was never implemented. No crate in this
   repository decodes or evaluates such a resource, so the route that was chosen
   for speed has not delivered a witness.
-- Edict source has since grown on its main branch: proven unsigned subtraction,
+- Ambyte source has since grown on its main branch: proven unsigned subtraction,
   bounded byte length, slice, and concatenation, and first-order source
   functions compiled into authenticated Core. Echo now evaluates those
   functions in its pure and bounded-read evaluators (#753). The source route is
   no longer the empty-handed alternative ADR 0023 rejected.
 - Neither route can produce a committed rope today, for the same reason: no
-  admitted path turns an evaluated Edict operation into graph writes. The
+  admitted path turns an evaluated Ambyte operation into graph writes. The
   admitted programs remain single-node compare-and-set and create-if-absent of
   caller-supplied bytes. That gap is generic, and it gates every route equally.
 - A resource format rich enough to carry rope splitting, joining, balancing,
   and obstruction control would itself be an unreviewed second law language.
-  Authoring in Edict keeps one language for application behavior.
+  Authoring in Ambyte keeps one language for application behavior.
 
 Consequences:
 
@@ -804,7 +804,7 @@ Consequences:
   identity, budget, and authority, and commits all proposed effects atomically
   within the existing WAL and recovery law, or none. This decision does not
   approve an opaque patch authority.
-- Edict language features are added only when complete authored source
+- Ambyte language features are added only when complete authored source
   demonstrates the need. Isolated probes do not justify a feature.
 - A native sequence-splice capability is rejected unless the complete authored
   implementation demonstrates either a fundamental expressiveness gap that no
@@ -813,7 +813,7 @@ Consequences:
   Even then, the logical splice contract must be separated from its
   implementation strategy, and the capability requires its own design review.
 - Rope completion requires two acceptance targets. The first is semantic
-  correctness: an Edict-authored `ReplaceRange`, possibly over an inefficient
+  correctness: an Ambyte-authored `ReplaceRange`, possibly over an inefficient
   representation (flat text is acceptable), commits correct bytes with
   canonical evidence. Its witness creates content, links it, and moves the
   head in one atomic Tick, then recovers that result on a fresh engine. The
@@ -827,13 +827,13 @@ Consequences:
 Generated footprints are compile-time claims. Runtime footprint checking in
 debug builds is a generator-correctness oracle, not the primary production
 authorization mechanism. Release CI must nevertheless execute representative
-generated Wesley and Edict packs with `footprint_enforce_release` so a generator
+generated Wesley and Ambyte packs with `footprint_enforce_release` so a generator
 cannot silently ship false declarations.
 
 The `footprint_enforce_release` qualification lane is not wired into CI.
-No Wesley or Edict package is currently footprint-release-qualified. The
+No Wesley or Ambyte package is currently footprint-release-qualified. The
 digest-locked Edict provider package proves publication identity and
-reproducibility, not runtime installation or footprint qualification. The Edict
+reproducibility, not runtime installation or footprint qualification. The Ambyte
 path now has positive provider-native installation and invocation witnesses,
 but it still needs a deliberately false-footprint negative oracle before it may
 claim release qualification. Wesley still needs both a package emitter and its
@@ -1206,7 +1206,7 @@ explicit steps/read-bytes/write-bytes budget ceiling, and a nonempty
 are at most 65,536 bytes, allocation at most 256 MiB, and the encoded law/schema
 payloads must be nonempty and at most 16 MiB. Zero resource declarations are
 explicit values; steps must be positive. Unknown or missing fields refuse.
-Edict lawpack authoring can carry those byte payloads through `$edictBytes`.
+Ambyte lawpack authoring can carry those byte payloads through `$edictBytes`.
 
 The provider lowerer also refuses a configuration whose `maxAllocatedBytes`
 is below the program's static allocation bound, the worst-case cumulative
@@ -1296,7 +1296,7 @@ A program that reads one atom through `echo.dpo@2.node-atom-read` travels the
 public path and runs on the generic runtime
 (`crates/warp-core/tests/fixtures/edict-effect-step`); the same program under
 `echo.dpo@1`, or under a substituted `echo.dpo@2` profile, is refused at the
-lowerer. From Amblicit `0034605` (flyingrobots/amblicit#311) source can bind an
+lowerer. From Ambyte `0034605` (ambyte-lang/ambyte#311) source can bind an
 effect with an empty failure set without a failure map: a program calling all
 five `echo.dpo@2` mutation intrinsics so is lowered, verified, admitted and run,
 emitting its five intents in source order
@@ -1416,7 +1416,7 @@ there is one decoder and no compatibility path. Opaque program bytes,
 an unbundled Core module, extra bundle fields, and noncanonical nested
 encodings refuse.
 
-Preparation recomputes the Edict canonical SHA-256 identities for Core, Target
+Preparation recomputes the Ambyte canonical SHA-256 identities for Core, Target
 IR and exports and checks them against the package closure and program. The
 Target IR must name the same Core coordinate and SHA-256 Core identity. Only
 the current ordered Target IR schema is accepted. The selected bundle intent
@@ -1534,7 +1534,7 @@ read intrinsic's four failures carry `echo.dpo@1.node-atom-read.input` in the
 catalog, and each exported failure must carry the effect's own declared input
 type, so the fault payload stays nominally tied to that application's input.
 
-The catalog names the read's failures with Edict ABI identifiers, and Echo pins each one, for this intrinsic only, to the versioned tag its runtime records:
+The catalog names the read's failures with Ambyte ABI identifiers, and Echo pins each one, for this intrinsic only, to the versioned tag its runtime records:
 
 | Catalog name            | Runtime tag                        | Authority class  |
 | ----------------------- | ---------------------------------- | ---------------- |
@@ -1543,7 +1543,7 @@ The catalog names the read's failures with Edict ABI identifiers, and Echo pins 
 | `atomTypeMismatch`      | `echo.atom-type-mismatch/v1`       | `integrityFault` |
 | `atomByteBoundExceeded` | `echo.atom-byte-bound-exceeded/v1` | `integrityFault` |
 
-The pairs belong to `(echo.dpo@1.node-atom-read, catalog name)`; there is no global dictionary and no fallback that forwards an unfamiliar string. The provider's semantic source records each pair as the failure's `runtimeTag`, so changing one changes the pinned provider; the catalog entry itself carries only `authorityClass` and `payloadType`. On the authored route an adapter maps its own failure names to these catalog names, Edict keys the lowered read step's arms by them, and the runtime translates each arm to its tag before matching the obstruction it records: a missing, unknown, repeated or tag-spelled name refuses the package. Application aliases stay in the application's adapter. Jim's `missing` maps to `atomMissing`, which Echo records as `echo.atom-missing/v1`; `missing` never appears in Echo's table. The bounded-read route keeps its existing runtime-tag mappings.
+The pairs belong to `(echo.dpo@1.node-atom-read, catalog name)`; there is no global dictionary and no fallback that forwards an unfamiliar string. The provider's semantic source records each pair as the failure's `runtimeTag`, so changing one changes the pinned provider; the catalog entry itself carries only `authorityClass` and `payloadType`. On the authored route an adapter maps its own failure names to these catalog names, Ambyte keys the lowered read step's arms by them, and the runtime translates each arm to its tag before matching the obstruction it records: a missing, unknown, repeated or tag-spelled name refuses the package. Application aliases stay in the application's adapter. Jim's `missing` maps to `atomMissing`, which Echo records as `echo.atom-missing/v1`; `missing` never appears in Echo's table. The bounded-read route keeps its existing runtime-tag mappings.
 
 Declarations cannot redefine the existing node/atom recording primitive's ABI.
 The runtime currently recognizes `echo.dpo@1.node-atom-read` here. Its input
@@ -1615,7 +1615,7 @@ complete typing proof across every pure main/projection path. General intrinsic 
 runtime handlers remain open. Adapter
 correspondence binds declared names and failure arms; it does not prove a
 source-to-Core translation or an independently verified source closure. The
-bounded preamble reader is not a full Edict parser. Multiple lawpacks and
+bounded preamble reader is not a full Ambyte parser. Multiple lawpacks and
 ambiguous adapter profiles refuse explicitly. Complete target schema/profile
 artifacts beyond the supplied profile/catalog, obstruction-taxonomy resources,
 cost/footprint/configuration obligations and the complete lowering relation
@@ -1668,7 +1668,7 @@ The current interpreter recognizes five `echo.dpo@1` mutation-emitter names.
 Each declares the provider effect kind that names what it does, `create` for
 `create-node`, `ensure` for `ensure-node` and `ensure-edge`, and `replace` for
 `replace-atom` and `replace-edge`, and declares that same value as its
-`writeClass`, because Edict's intrinsic ABI has no `write` class. Its named
+`writeClass`, because Ambyte's intrinsic ABI has no `write` class. Its named
 intrinsic failure set must be empty. They require the explicit
 `continuum.profile.graph-effects/v1` Core/Target operation profile; a matching
 read-only profile and adapter cannot authorize them.

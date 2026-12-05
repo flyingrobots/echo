@@ -216,7 +216,7 @@ settlement schemas, authority scope, exact basis, retained-result and
 single-claim budgets, input digest, and reconciliation law. Echo flushes the
 request transaction before it can return a claimable token, and flushes the
 claim transaction before it can return adapter work authority. The compiler,
-provider seam, Edict program, and application receive no filesystem, process,
+provider seam, Ambyte program, and application receive no filesystem, process,
 network, or model authority from those values.
 
 The runtime-owned registry decision is bound to the exact request, basis, and
@@ -247,7 +247,7 @@ facts. Raw WAL builders and commit flushes lack its opaque capability, and the
 coordinator derives LSN and predecessor coordinates from the validated local
 continuation.
 
-The first operation profile independently admits exact compiler-produced Edict
+The first operation profile independently admits exact compiler-produced Ambyte
 Core and Target IR before deriving the generic request. Its capability-rooted
 workspace observer receives only a post-claim work grant and an explicit
 relative-path set. Successful settlement retains complete path/content bytes
@@ -508,7 +508,7 @@ and verification-report bytes emitted by the compiler build plus the exact
 generator-owned manifest, target adapter, and target configuration inputs that
 the build consumed. The runtime witness binds the executable-operation subset
 of that closure; dormant declarative verifier, compatibility, and conformance
-resource references remain Edict fixture identities rather than Echo runtime
+resource references remain Ambyte fixture identities rather than Echo runtime
 inputs. Its report retains the input basis and node key, derived worldline and
 node identities, accepted submission identity, committed Tick identity, and
 typed Receipt identity. The witness proves

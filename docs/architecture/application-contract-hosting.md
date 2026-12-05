@@ -7,7 +7,7 @@ This page explains how applications use Echo without turning Echo into an
 application framework.
 
 Echo is a deterministic witnessed causal substrate. Applications own product
-semantics. Edict admits authored operation semantics and coordinates
+semantics. Ambyte admits authored operation semantics and coordinates
 provider-specific lowering and verification. Wesley compiles supported
 GraphQL and optic contracts. Their generated artifacts can cross into Echo
 only through generic, trusted-host-controlled intent, observation, and package
@@ -199,7 +199,7 @@ ceiling as 64 plus the largest value the operation must replace. Package
 admission refuses an expected-digest path that is empty or that overlaps the
 key or replacement path. The verifier reconstructs these bytes and
 rejects a substituted digest path. Native refusal witnesses use synthetic semantic closures. The generated schema
-and reproducible checked components also admit a real public Edict compiler build;
+and reproducible checked components also admit a real public Ambyte compiler build;
 its exact source, executable package and accepted report are retained under
 `crates/echo-edict-provider-verifier/tests/fixtures/compiler-produced-cas/`.
 `crates/warp-core/tests/edict_projected_cas_tests.rs` exercises those exact package
@@ -245,7 +245,7 @@ with `InvalidArtifact`; it never wraps or saturates. Operands and the result
 use the ordinary execution meter. The compiler and target verifier own static
 totality evidence; the interpreter additionally checks runtime values even when
 the supplied package pin matches. Calls resolve opaque source or lawpack
-coordinates to retained Edict bodies with separate lexical scope. No application coordinate selects a native
+coordinates to retained Ambyte bodies with separate lexical scope. No application coordinate selects a native
 implementation. Unsupported expression forms are rejected during decoding,
 including unselected branches. Conjunctive `all` predicates decode as closed
 recursive trees, including every child before execution. Evaluation visits
@@ -422,7 +422,7 @@ checked arithmetic; the runtime meters each executed iteration, copies and
 validation. Zero iterations still validate and return the initial state. The
 capability is `core.fold/v1`; unknown and duplicate capabilities refuse.
 
-Typed function failures (`core.failure/v1`, Amblicit's typed failures) run in
+Typed function failures (`core.failure/v1`, Ambyte's typed failures) run in
 authored effect programs. A source function may declare a nonempty, strictly
 ascending `failures` set, which must equal what its body produces: each `fail`
 and each call to a function that declares failures. A module declares the
@@ -448,7 +448,7 @@ order, so the first field to fail decides the failure:
 `{ z: fail First, a: fail Second }` obstructs with `First`'s mapped reason, and
 `{ a: fail Second, z: fail First }` with `Second`'s. When every field returns,
 the value is the canonical record, byte-identical to the unordered `record`
-with the same fields and charged the same. As in Amblicit's Core integrity, an
+with the same fields and charged the same. As in Ambyte's Core integrity, an
 ordered record with a duplicate name, no fields, an entry key other than
 `name` and `value`, or no field that can fail refuses. A `fail` field takes its
 type from the declared type of the enclosing helper result or binding,
@@ -456,7 +456,7 @@ including through nested ordered records; elsewhere, such as in a list item or
 a call argument, a bare `fail` field refuses as unsupported. A field that calls
 a failing function is typed by that function's result everywhere.
 The public compiler witnesses `edict-effect-ordered-record-z` and
-`edict-effect-ordered-record-a` are compiled from source by Amblicit and
+`edict-effect-ordered-record-a` are compiled from source by Ambyte and
 obstruct with the first authored field's mapped reason.
 
 The checked provider components include these judgments and were reproduced
@@ -526,7 +526,7 @@ result storage before reserving it. The ordered-read type judgments admit the
 same operations after whole-intent validation, including forward, reversed and
 negated strict bounds on equal-width words (`<`, `>`, and false `>=`/`<=`).
 
-They also implement Amblicit's `Option<T>` (flyingrobots/echo#995) under
+They also implement Ambyte's `Option<T>` (flyingrobots/echo#995) under
 `core.option/v1`: the type, written `Option<T>` or as an `Option` type-table
 entry, and the calls `core.option.some`, `none`, `isSome`, `default` and
 `unwrap`, each with the item `T` as its only type argument. Option is not a
@@ -534,14 +534,14 @@ variant. Each judge requires the operand's item to equal the type argument,
 and admits `unwrap` only on a local that a dominating fact proves present: the
 `isSome(x) == true` predicate of an enclosing `then` arm, its negation on an
 `else` arm, an earlier `all` conjunct or a negated earlier `any` disjunct. The
-compiler's source refinement is not trusted. Amblicit names no Option case
+compiler's source refinement is not trusted. Ambyte names no Option case
 labels, so a `match` on an Option or an Option variant constructor is refused.
 Option values stay inside helpers: an intent's input and output may not contain
 one, because Echo defines no Option wire encoding. At runtime an absent Option
 is `null` and a present one a one-item array; the providers charge it as one
 value cell plus its item.
 
-They also implement Amblicit's checked integer calls and `min`/`max`
+They also implement Ambyte's checked integer calls and `min`/`max`
 (flyingrobots/echo#998): `core.integer.checkedAdd`, `checkedSub`, `checkedMul`,
 `checkedDiv`, `checkedRem`, `min` and `max`. Each call takes exactly one width
 type argument, `U8`, `U32` or `U64`, and two operands of exactly that width, as
@@ -629,7 +629,7 @@ package acceptance; tighter host ceilings can still refuse an evaluation.
 The combined interpreter aperture is 64 levels across surrounding expressions,
 predicates and calls, including nested parameter, binding and return validation.
 Admission checks every source and imported suffix independently of traversal
-order. This is stricter than Edict's separate 128-source-helper compiler limit;
+order. This is stricter than Ambyte's separate 128-source-helper compiler limit;
 that compiler limit does not promise 128-frame Echo execution. Syntax and type
 expansion remain bounded separately from runtime value materialization.
 
@@ -645,8 +645,8 @@ local affected-test routing select the same feature explicitly.
 #### Shared-read cost schedule (`edict.core-cost/v2`)
 
 A pure Core module that requires the capability `core.cost.shared-reads/v1`
-is metered and judged under Amblicit's shared-read schedule,
-`edict.core-cost/v2` (amblicit#324, #336 and #340; Amblicit `26a201e7`). Every module without
+is metered and judged under Ambyte's shared-read schedule,
+`edict.core-cost/v2` (amblicit#324, #336 and #340; Ambyte `26a201e7`). Every module without
 the capability keeps the copying schedule described above, exactly as before.
 
 The schedule is only sound if reads really are cheap, so the runtime runs such
@@ -692,10 +692,10 @@ The lowerer
 and the verifier
 ([`shared_charge.rs`](../../crates/echo-edict-pure/src/core_cost/shared_charge.rs),
 in the shared `echo-edict-pure` judgment since flyingrobots/echo#1331)
-each apply Amblicit's static rules from
+each apply Ambyte's static rules from
 `target_ir/fold_work/shared_reads.rs`, so their minimum budget equals the
 compiler's. Each static rule charges at least what the runtime charges for the
-same node. Where Amblicit's code and its prose differ, the judges follow the
+same node. Where Ambyte's code and its prose differ, the judges follow the
 code: a record shell is charged two cells per field statically, while the
 runtime charges one. The ordinary judgment and audit still run first and alone
 establish typing, totality and depth; the cost pass reads the types they
@@ -728,7 +728,7 @@ outgoing-edge read, the five mutation intrinsics and the guided closure read),
 the four `echo.dpo@2` identity intrinsics, `Option` constructors and readers,
 ordered records, `fail`, byte intrinsics, `attempt`, `require`, the intent's
 input and output, and a shared closure-read selector. Each charge is the one
-Amblicit's `docs/topics/core-cost-schedules/README.md` (Amblicit `2b09e4ab`)
+Ambyte's `docs/topics/core-cost-schedules/README.md` (Ambyte `2b09e4ab`)
 states, with Echo's `/v3` effect cost templates, published in the provider
 package as `generated/resources/resource.target-intrinsics-3.cbor` (the
 catalog the `echo.dpo@2` profile pins) and authored in
@@ -757,7 +757,7 @@ the schema's field type accepts; the lowerer and the verifier refuse any
 other record when they record or check the typing certificate, and so does
 Echo's runtime installation, which runs the same judgment. A bare arm, which
 builds the empty record, stays admitted against any schema, as the compiler
-admits it; refusing it is flyingrobots/amblicit#450.
+admits it; refusing it is ambyte-lang/ambyte#450.
 
 `n` is the number of payload fields. The `(2 + n, ...)` term is the payload
 record's expression step plus its shell, one cell and one keyed cell per
@@ -781,7 +781,7 @@ What is pinned, all with the shared-read capability:
 
 - Exact admission against the public compiler.
   `effect_programs_are_admitted_at_exactly_the_compiler_minimum` (lowerer)
-  admits sixteen packages that Amblicit `2b09e4ab` compiled through the
+  admits sixteen packages that Ambyte `2b09e4ab` compiled through the
   checked provider package at exactly its own shared-read minimum (in runs
   of `xtask --example effect_v2_admission`, which CI does not repeat, the
   compiler refused one unit below and Echo's packaged lowerer and verifier
@@ -817,7 +817,7 @@ Known gaps:
 - The effect frame's ceilings (1,048,576 steps, 16 MiB allocated bytes) are
   code constants in warp-core, not profile data.
 - Under the copying schedule Echo charges each effect-body `let` its binding
-  validations and Amblicit does not. This is unmeasured, and the copying
+  validations and Ambyte does not. This is unmeasured, and the copying
   schedule is frozen.
 - Under the shared schedule the runtime validates neither `let` nor `attempt`
   bindings, so the `let` validations both sides charge are safe but not
@@ -832,7 +832,7 @@ Known gaps:
 The [shared corpus](../../crates/warp-core/tests/fixtures/edict-core-cost-v2/README.md)
 holds Core modules that the pinned compiler produced at their minimum budgets,
 together with their producer. All three judges read the same bytes. For each
-of Amblicit's four adversarial programs that Echo admits, and Echo's own
+of Ambyte's four adversarial programs that Echo admits, and Echo's own
 `integers` program, the lowerer and
 verifier admit the compiler minimum and refuse one step, one allocated byte or
 one output byte less. Echo's own `bytes` program is judged the same way on
@@ -1100,8 +1100,8 @@ oracle. The pure cost oracle adds independently counted per-iteration work to
 the observed zero-bound wrapper cost; it does not claim an independent absolute
 wrapper-cost oracle.
 
-The read-fold witness uses Amblicit `fbb0b93d87eda0e44e678247ca4102599be41a4d`
-(merged in [Amblicit #286](https://github.com/flyingrobots/amblicit/pull/286)),
+The read-fold witness uses Ambyte `fbb0b93d87eda0e44e678247ca4102599be41a4d`
+(merged in [Ambyte #286](https://github.com/ambyte-lang/ambyte/pull/286)),
 which meters nullary effect obstruction annotations separately from pure helper
 calls. This compiler repair is separate from the unchanged upstream schema and
 host-contract pin below. The witnesses establish bounded iteration through the
@@ -1208,10 +1208,10 @@ effectful execution and its settlement evidence remain tracked by
 [issue #684](https://github.com/flyingrobots/echo/issues/684).
 
 The slice exposes no application matcher, executor, or footprint callback. A
-generic provider lowerer now emits the package from exact Edict source, Core,
+generic provider lowerer now emits the package from exact Ambyte source, Core,
 lawpack, exports, adapter, target-configuration, and Target IR artifacts, and a
 structurally separate provider verifier reconstructs that relation with code
-that largely repeats the lowerer's, so a mistake made in both is not caught. Edict's public application-build command assembles those inputs end
+that largely repeats the lowerer's, so a mistake made in both is not caught. Ambyte's public application-build command assembles those inputs end
 to end and invokes the checked Echo lowerer and structurally separate
 verifier. The slice does not implement Jedit `ReplaceRange`, any Graft
 operation, or cross-head atomic filesystem-WAL persistence. Provider v1 remains
@@ -1251,7 +1251,7 @@ prove the Core relation; the structurally separate provider verification supplie
 separate evidence. The checked provider component distribution includes this
 profile, built reproducibly with the pinned component toolchain and corroborated
 by its regenerated manifest. A retained fresh public application build with
-Edict compiler `2405a550e93e1e97fff640caa44bbd0f65ffff3c` exercises the
+Ambyte compiler `2405a550e93e1e97fff640caa44bbd0f65ffff3c` exercises the
 configuration and package schemas through both component calls; its exact
 package/report and reproduction recipe are in the
 [compiler-produced key-bound fixture](../../crates/echo-edict-provider-verifier/tests/fixtures/compiler-produced-key-bound/README.md).
@@ -1358,7 +1358,7 @@ introduce a gap into the retained frame sequence.
 
 ### Provider artifact boundary
 
-Echo's contract-pack admission authenticates one [current upstream publication](../../schemas/edict-provider/contracts/v1/README.md), `arm-payloads-v1` from Amblicit merge `4805882c69b88cd05141b4ba79b987d358b98b50` (PR #453), whose `intrinsics-document` root admits only `/v3` catalogs, which carries the `semanticBound` arm, the adapter's `keyTemplates` and the Target IR intent's `effectBound` and `effectKeys` (flyingrobots/echo#1277), and which admits an effect failure arm's `payload` (flyingrobots/echo#1312). The sole entry point fixes the schema and manifest digests, manifest size and inventories. Historical pairs, among them `effect-bound-v1` (PR #440), `catalog-v3-only-v1` (PR #412), `effect-cost-catalog-v1` (PR #352) and `typed-failures-v1`, are rejection-test evidence, not production choices.
+Echo's contract-pack admission authenticates one [current upstream publication](../../schemas/edict-provider/contracts/v1/README.md), `arm-payloads-v1` from Ambyte merge `4805882c69b88cd05141b4ba79b987d358b98b50` (PR #453), whose `intrinsics-document` root admits only `/v3` catalogs, which carries the `semanticBound` arm, the adapter's `keyTemplates` and the Target IR intent's `effectBound` and `effectKeys` (flyingrobots/echo#1277), and which admits an effect failure arm's `payload` (flyingrobots/echo#1312). The sole entry point fixes the schema and manifest digests, manifest size and inventories. Historical pairs, among them `effect-bound-v1` (PR #440), `catalog-v3-only-v1` (PR #412), `effect-cost-catalog-v1` (PR #352) and `typed-failures-v1`, are rejection-test evidence, not production choices.
 
 The current schema includes the authenticated source closure, bounded fold
 expressions and structured Target IR, with phased-domain collision refusals.
@@ -1374,13 +1374,13 @@ under `edict.source/v1`, or an `edict-source-closure` envelope under
 `edict.source-closure/v1`. Relabelling a kind or supplying both forms refuses.
 The common wire boundary checks every unit digest and UTF-8 under fixed bounds,
 selects the exact Core root and retains the distinct source identity. It does
-not replace Edict's source parsing or import-graph authentication. The generic
+not replace Ambyte's source parsing or import-graph authentication. The generic
 bounded-read decoder applies the same bounded envelope checks and rechecks the
 closure identity under the selected source domain before any reading. Pure
 execution continues to require its independently supplied exact package pin.
 
 Authored effect programs may call helpers from digest-pinned source modules
-(#1009). Amblicit links those helpers into the one Core module, so the lowerer,
+(#1009). Ambyte links those helpers into the one Core module, so the lowerer,
 the verifier and the runtime judge and run them exactly as they do the entry
 module's own helpers. Each of the three judges also reads the retained source:
 one `edict.source/v1` string, or an `edict.source-closure/v1` envelope. In
@@ -1391,7 +1391,7 @@ the selected pinned profile, and a `use lawpack` line the bound lawpack. A
 substituted module, an unpinned module, or a pin to a module the closure does
 not retain refuses. A single source retains no modules, so a pin in it refuses.
 This is a binding check on the retained provenance; it does not reparse helper
-bodies or replace Amblicit's import-graph authentication.
+bodies or replace Ambyte's import-graph authentication.
 
 The current semantic declaration includes the source-module input alternative
 and its schema binding. Generation and raw package admission use the same
@@ -1431,7 +1431,7 @@ ceilings include their artifact bytes, role/domain strings, and diagnostics.
 
 The checked schema and reproducibly promoted components now support this read
 configuration. The ordered-read witness compiles the authored single and
-independent-address paired read/guard programs through unmodified Edict,
+independent-address paired read/guard programs through unmodified Ambyte,
 including both Wasm components and exact accepted verifier reports. Repeated
 builds reproduce the package/report bytes. These programs use the same current
 publication as the default generator; there is no publication selector.
@@ -1488,7 +1488,7 @@ retention, a receipt, or an admitted reading. Integration and release evidence a
 #### Typed outgoing-edge and guided closure reads
 
 The bounded-read route carries two graph-read intrinsics end to end. Authored
-Amblicit source compiles through the unmodified public compiler, the provider
+Ambyte source compiles through the unmodified public compiler, the provider
 lowerer, the structurally separate verifier and the promoted checked
 components, and the generic bounded-read runtime evaluates the exact resulting
 packages. The retained public packages, reports and authored source live in
@@ -1648,7 +1648,7 @@ manifest with the source materials bound into its generation input. This
 defensive identity check returns `ContractPackInputMismatch` on disagreement;
 the public admission API constructs only the single current pinned publication.
 
-Echo also owns the runtime-specific semantics supplied to Edict's generic
+Echo also owns the runtime-specific semantics supplied to Ambyte's generic
 external provider host. That pipeline has a separate source and output boundary:
 
 ```text
@@ -1658,7 +1658,7 @@ Echo GraphQL and checked semantic declarations
      review projection, generated-artifact profile, and provenance
   -> provider-owned lowerer and verifier components
   -> #655 generated provider manifest and digest-locked Echo provider package
-  -> Edict's runtime-neutral provider host
+  -> Ambyte's runtime-neutral provider host
   -> exact requested Target IR, generated-helper, and non-authoritative review
      projections after their own host admission
 ```
@@ -1669,10 +1669,10 @@ Its executable schema and pure validator live in
 `echo_wesley_gen::provider_semantics`. The source fixes one reviewed
 compatibility operation and explicitly records its type family, effect
 signature and execution class, typed failure and obstruction
-schemas, exhaustive obstruction mapping, full Edict optic profile, budget,
+schemas, exhaustive obstruction mapping, full Ambyte optic profile, budget,
 target-owned write-class/native capability, complete manifest resources,
 artifact roles, invocation domains, and CDDL roots. Package records use an
-Echo-owned alias over the exact Edict Core string coordinate rather than
+Echo-owned alias over the exact Ambyte Core string coordinate rather than
 redefining Core string semantics.
 
 The provider source follows three authority rules:
@@ -1700,13 +1700,13 @@ invalid failure identifiers, incomplete artifact closure, and non-empty payload
 mappings that would require generator-authored semantics.
 
 The provider manifest is a #655 package-root output, not a #652 member of its
-own artifact list. Two authority-facts documents preserve Edict's one-source
+own artifact list. Two authority-facts documents preserve Ambyte's one-source
 rule: lawpack facts carry budgets, while target-profile facts carry operation
 profiles and resolved effect write classes. Their canonical byte contract is
-Edict-owned and landed under Edict #157 in Edict PR #159. Generated resource
-declarations carry no output digests. Standard Edict resources and the
+Ambyte-owned and landed under Ambyte #157 in Ambyte PR #159. Generated resource
+declarations carry no output digests. Standard Ambyte resources and the
 self-contained provider CDDL are explicit trusted inputs from the Apache-2.0
-current Amblicit contract pack `arm-payloads-v1` from PR #453 (revision
+current Ambyte contract pack `arm-payloads-v1` from PR #453 (revision
 `4805882c69b88cd05141b4ba79b987d358b98b50`). Echo admits its exact CDDL,
 manifest, contract/domain inventories, resource bytes, digests, and provenance
 before generation without searching a filesystem, registry, or network. Schema
@@ -1727,7 +1727,7 @@ independent raw content identity. Canonical-CBOR routes preserve their Edict dom
 artifact digests while the package member table preserves raw occurrences, so
 neither proposition impersonates the other. Admission requires the caller's
 external provider pin and exact-reproduces packaged Wesley provenance/review.
-That boundary still proves only the distribution occurrence: the Edict-owned
+That boundary still proves only the distribution occurrence: the Ambyte-owned
 schema registry and component host must separately admit roots, bytes,
 attestations, imports, exports, and WIT types before guest execution.
 
@@ -1739,7 +1739,7 @@ corpus. Its check mode inventories the exact tree through retained no-follow
 directory capabilities and reports drift without repair. This distribution
 copy is a release occurrence, not a second semantic authority.
 
-Native readiness is a later, independent crossing pinned to Amblicit revision
+Native readiness is a later, independent crossing pinned to Ambyte revision
 `2269d81f257f7794b44270cf3f7ca330966a0784`. The exact manifest constructs the
 immutable schema registry; all five canonical primaries and 14 generated
 resources validate under their owning roots; every lawpack/target-profile field
@@ -1773,7 +1773,7 @@ The first executable lowerer implements the frozen
 `edict:target-provider/lowerer@1.0.0` world as a pure component over explicit
 request bytes. It recognizes only the checked mutation closure for local Core
 intent `t` (global semantic coordinate `a.b@1.t`) and emits the exact canonical
-Target IR bytes produced by Edict's built-in Echo compatibility wrapper. An
+Target IR bytes produced by Ambyte's built-in Echo compatibility wrapper. An
 effect-free operation is refused as unsupported semantics rather than encoded
 as a synthetic mutation. The same fail-closed rule applies to a rebound Core
 module, changed operation type binding, or authored Core optic that this first
@@ -1930,12 +1930,12 @@ does not install a package, authorize or execute an operation, observe a
 consequence, or mint an Echo receipt.
 
 The package-root projection pins `echo.edict-provider@1` to exact component
-world `edict:target-provider@1.0.0`. Generated provenance is a generic Edict
+world `edict:target-provider@1.0.0`. Generated provenance is a generic Ambyte
 `generationProvenance` package member whose document contract remains owned by
 Wesley #728.
 
 The generation invocation itself is a pure Wesley extension input. It binds
-the exact Echo semantic-source file, admitted Edict CDDL and manifest, and
+the exact Echo semantic-source file, admitted Ambyte CDDL and manifest, and
 versioned generator settings as content-addressed inputs. The first closure has
 no GraphQL Shape authority, so its Wesley Shape and root-operation catalog are
 empty; the Echo semantic operation is not projected into a synthetic GraphQL
@@ -1956,8 +1956,8 @@ self-reference. Wesley content references separately bind exact output bytes.
 Neither digest form installs an artifact or turns generated authority facts
 into runtime Echo authority.
 
-The derived Wesley provenance manifest binds the exact semantic-source, Edict
-CDDL, Edict manifest, settings, and caller-supplied generator component bytes.
+The derived Wesley provenance manifest binds the exact semantic-source, Ambyte
+CDDL, Ambyte manifest, settings, and caller-supplied generator component bytes.
 Its emitted closure is exactly the five canonical primary artifacts plus the
 raw self-contained CDDL. Construction immediately re-verifies all three source
 and six output byte identities. The fourteen resource documents remain
@@ -2132,7 +2132,7 @@ __echo_wesley_generated::IncrementVars
   -> EINT v1 bytes
 ```
 
-The checked Edict helper follows the same EINT envelope law but a different,
+The checked Ambyte helper follows the same EINT envelope law but a different,
 profile-owned value law:
 
 ```text
@@ -2208,7 +2208,7 @@ helpers do not confer installation authority themselves. Those observers
 receive read-only context; they do not receive mutable runtime, scheduler
 control, `TickDelta`, or write authority.
 
-The current Edict `ProviderContractPackageProposalV1` constructor is a different,
+The current Ambyte `ProviderContractPackageProposalV1` constructor is a different,
 mutation-only surface. Its typed `UnsupportedOperationKind` refusal for a
 `Query` applies only to mutation proposal construction. It is not a claim that
 all provider operations are mutations. An authored read must lower into lawful
@@ -2307,7 +2307,7 @@ reserved control-op usage. Host-side generated-payload validation is deferred
 until a RED proves that Echo itself must reject malformed app payloads at the
 host boundary.
 
-For the current Edict mutation path, the generated descriptor and an explicit
+For the current Ambyte mutation path, the generated descriptor and an explicit
 host implementation must agree on every registry identity before Echo will even
 retain an opaque package proposal. A trusted Echo host then independently pins
 the complete occurrence and provider registry before returning an opaque
@@ -2590,7 +2590,7 @@ reading envelopes, product-shaped optic DTOs, registry identity, and retention
 hooks. It should not become the application.
 
 World-touching operations cross a distinct durable external-action boundary.
-An Edict-authored decision produces a typed request value; Echo commits that
+An Ambyte-authored decision produces a typed request value; Echo commits that
 request before an operation-specific adapter can receive work authority. The
 adapter alone holds the external credential or host access. Its result returns
 as a schema-bound settlement candidate, and Echo commits the accepted
@@ -2625,7 +2625,7 @@ provider import, shell, or ambient filesystem capability.
 ### Retained alternatives in the trusted local host
 
 `run-edict-operation --serve --retained-alternatives` starts the parent with one
-retained Edict bootstrap operation and forks two native AuthorOnly strands, `a`
+retained Ambyte bootstrap operation and forks two native AuthorOnly strands, `a`
 and `b`, from that committed basis. `use` changes the selected lane for bounded
 observations and operation submission; `ancestry` returns up to 4,096 native
 commit identities for that lane. It does not change canonicality or settle work.
@@ -2654,7 +2654,7 @@ never used to recreate ancestry. The next writer may differ from the writer of
 the retained parent commit. Recovery corroborates the parent coordinate, commit,
 state root and global tick without requiring those writer identities to match.
 
-Selection remains an application convention expressed by an Edict operation
+Selection remains an application convention expressed by an Ambyte operation
 that records a chosen worldline and native commit. This driver does not perform
 merge, promotion, braid settlement, or cross-worldline atomic validation of a
 selection policy. New information on a strand is a new explicit reading; it does

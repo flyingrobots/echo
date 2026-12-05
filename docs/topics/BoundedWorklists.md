@@ -10,9 +10,9 @@ how many steps a run may take, and how much resource those steps may consume.
 This lets a program discover more work while it runs without making an
 open-ended promise to finish everything it might discover.
 
-You do not need to know Echo, Amblicit, or programming language theory to read
+You do not need to know Echo, Ambyte, or programming language theory to read
 this page. Start with the list and its limits. The later sections connect that
-idea to real Amblicit programs, Echo's Rust interpreter, and the text-editor
+idea to real Ambyte programs, Echo's Rust interpreter, and the text-editor
 problem that motivated this work.
 
 **Related:** [Application contract hosting](../architecture/application-contract-hosting.md)
@@ -113,7 +113,7 @@ A **fold** repeatedly passes state through a step function:
 initial state → step → next state → step → next state → final state
 ```
 
-In Amblicit, the language used to author these computations, the supported form
+In Ambyte, the language used to author these computations, the supported form
 is `fold(initial, step, bound)`. The step is a named function with one state
 parameter and the same declared state type as its result. It receives a value
 and returns the next value. The author does not need a mutable local variable
@@ -155,11 +155,11 @@ policy. A host resource refusal is a separate evaluation failure.
 result, refusing the request, or arranging another explicitly authorized run
 are different application contracts. A fold does not silently choose one.
 
-## 4. The actual Amblicit building blocks
+## 4. The actual Ambyte building blocks
 
 The current list surface provides four operations:
 
-| Amblicit operation        | Meaning                                                | Required boundary                                                  |
+| Ambyte operation        | Meaning                                                | Required boundary                                                  |
 | ------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------ |
 | `listLen(xs)`             | Obtain the current number of entries                   | The value must be a valid list                                     |
 | `listAt(xs, i)`           | Obtain the entry at position `i`                       | Establish `i < listLen(xs)` for these operands                     |
@@ -186,9 +186,9 @@ algorithm and must fit the supported operations.
 
 ### A real function, one line at a time
 
-Here is actual Amblicit from the
+Here is actual Ambyte from the
 [maintained public worklist specimen](../../scripts/consumer-witnesses/list-worklist-sources.ts).
-The TypeScript file contains the Amblicit programs submitted to the compiler.
+The TypeScript file contains the Ambyte programs submitted to the compiler.
 This function is an excerpt, not a standalone application package:
 
 ```edict
@@ -240,7 +240,7 @@ smaller than a complete tree traversal or editor operation.
 enforces the rules around them. Its durable record is an accepted history of
 changes. An editor buffer or graph view is a reading of that history.
 
-**Amblicit is the authoring language and compiler.** The compiler turns the
+**Ambyte is the authoring language and compiler.** The compiler turns the
 program into a structured description that Echo can check and execute. Echo's
 lowerer translates that description for the target. A separate verifier checks
 the relevant program, type, capability, and resource claims independently of
@@ -305,7 +305,7 @@ an error immediately if the preceding operation failed.
 The loop reuses one iteration structure instead of nesting one native call
 inside the previous iteration. Expression nesting and helper-call depth still
 have their own limits. Rust's local `mut` belongs to the interpreter's
-implementation; the authored Amblicit function still receives and returns
+implementation; the authored Ambyte function still receives and returns
 values.
 
 ### The capacity check is also real

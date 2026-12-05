@@ -93,7 +93,7 @@ flowchart TB
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | Jim UI                    | Key interpretation, modes, commands, status text, viewport policy                                          | Tick creation, WAL append, Echo receipt identity                                |
 | Jim contract              | `ReplaceRange`, rope facts, text invariants, inverse law, domain checkpoint meaning                        | Generic scheduler policy, Echo admission claims                                 |
-| Generated contract bridge | Typed Edict-authored operations, exact codecs where declared, operation ids, clients, and package metadata | Handwritten product policy, hidden authority, or Jim-specific runtime admission |
+| Generated contract bridge | Typed Ambyte-authored operations, exact codecs where declared, operation ids, clients, and package metadata | Handwritten product policy, hidden authority, or Jim-specific runtime admission |
 | `TrustedRuntimeApp`       | App-safe proposal and observation capability                                                               | Package installation, ticket fabrication, scheduler stepping, WAL mutation      |
 | `TrustedRuntimeHost`      | Package registration, WAL configuration, support policy, staging, scheduler cadence, recovery              | Jim-specific text semantics                                                     |
 | Scheduler                 | Basis pinning, deterministic eligibility and order, tick opportunity                                       | Meaning of a text replacement                                                   |
@@ -151,7 +151,7 @@ let installed = install_digest_corroborated_provider_contract_package_v1(
 )?;
 ```
 
-Edict's generated helper and explicit host bindings produce an opaque
+Ambyte's generated helper and explicit host bindings produce an opaque
 `ProviderContractPackageProposalV1`. The proposal retains generated registry
 metadata and one host-supplied mutation binding after pure identity preflight.
 `TrustedRuntimeHost` can now compare that occurrence claim and complete registry
@@ -172,7 +172,7 @@ dispatch its installed rule through the shared scheduler, and retain exact
 package-, operation-, Target-IR-, and rule-bound evidence through the receipt
 and WAL. That capability does not mean a Jim operation has been authored,
 generated, admitted, installed, or authorized; this case study must still
-designate an actual Edict-authored Jim operation before claiming Jim execution.
+designate an actual Ambyte-authored Jim operation before claiming Jim execution.
 
 Package installation is host authority. The application-facing handle cannot
 replace the package after it has submitted work.
@@ -755,7 +755,7 @@ The Jim example generalizes into a practical checklist.
 
 ### Generate, Propose, And Install The Bridge
 
-1. Author Jim operation semantics in Edict, keeping mutating DPO semantics
+1. Author Jim operation semantics in Ambyte, keeping mutating DPO semantics
    distinct from bounded read/optic semantics.
 2. Admit the exact source and run the target-specific lowerer and independent
    verifier without rediscovering or inventing meaning.

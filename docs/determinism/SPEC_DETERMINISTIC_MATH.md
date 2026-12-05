@@ -45,7 +45,7 @@ Implementations of `Eq` for floating-point types **must** be reflexive.
 
 ## 3. Canonical Signed Q32.32 (Bunny)
 
-Echo and Edict pin `bunny-num` exactly to **0.6.0** as the normative fixed-point
+Echo and Ambyte pin `bunny-num` exactly to **0.6.0** as the normative fixed-point
 arithmetic foundation. Bunny's [Numeric Constitution](https://github.com/flyingrobots/bunny/blob/9bf43600d08ff8e2a0ab888713948b409e386513/docs/NUMERIC_CONSTITUTION.md)
 defines the arithmetic algorithms and policy choices. Echo exposes the same
 `FixedQ32_32` type at `warp_math::fixed_q32_32::FixedQ32_32` and through
@@ -77,7 +77,7 @@ the negative input gives -1 and -2 respectively. These APIs are compatibility
 boundaries, not alternative definitions of canonical math.
 
 This foundation does not add fixed-point source syntax, compiler lowering, or a
-new executable Edict operation profile. `DFix64` trigonometry still converts
+new executable Ambyte operation profile. `DFix64` trigonometry still converts
 through Echo's deterministic f32 LUT. Float-mode linear algebra and geometry
 extraction are separate boundaries; their migration is not implied here.
 

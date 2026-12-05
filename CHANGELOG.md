@@ -216,8 +216,12 @@
 
 ### Changed
 
+- Maintained docs name the renamed repositories (`flyingrobots/jim-editor`,
+  `ambyte-lang/ambyte`, `flyingrobots/jim-warpspace`) and call the language and
+  compiler Ambyte; format identifiers and recorded evidence keep their old names
+  (#1362).
 - The graph-read witness installs the Ambyte compiler from
-  `ambyte-lang/ambyte` (moved from `flyingrobots/amblicit`, flyingrobots/jim#31),
+  `ambyte-lang/ambyte` (moved from `flyingrobots/amblicit`, flyingrobots/jim-warpspace#31),
   and topic links name the new compiler and editor repositories. Pinned test
   crates and contract descriptors keep the URL their recorded evidence binds.
 

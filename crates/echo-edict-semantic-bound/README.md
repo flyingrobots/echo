@@ -33,4 +33,4 @@ list is in `crates/echo-wesley-gen/src/bin/echo-edict-provider-assets.rs` and
 
 Under ruling C013 (V1), the calculation does not validate the obstruction
 failure list; the compiler's calculation drops its list check
-(flyingrobots/amblicit#387).
+(ambyte-lang/ambyte#387).

@@ -30,6 +30,7 @@ use super::admitted_evaluator::{
 };
 use super::bounded_read::ReadCapability;
 use super::bounded_read_evaluator::{BoundedReadEvaluator, RecordedRead};
+use super::reader_predicate::{enforced, ReaderPredicateV1 as Pred};
 use super::*;
 
 /// The primitives a domain program fires, in the oracle's numbering (C016
@@ -125,15 +126,19 @@ pub(crate) fn validate_bounded_read_violation(
     }
     match violation {
         EchoOperationViolationV1::CapabilityNotGranted { capability } => {
+            // The member's bindings, which V8 needs to be evaluated: they
+            // are not V8, so no predicate switch removes them (#1372).
             if !member.digest_is_the_invocations() {
                 return Err(RecordError(
-                    "V8: the grant digest is not the one its invocation names",
+                    "a violator's grant digest is not the one its invocation names",
                 ));
             }
             let grant = member
                 .grants
                 .resolve(&member.grant_digest)
-                .ok_or(RecordError("V8: the member's grant does not resolve"))?;
+                .ok_or(RecordError(
+                    "a violator's grant does not resolve at its position",
+                ))?;
             if member.readmit().is_none() {
                 return Err(RecordError(READMIT_REFUSED));
             }
@@ -143,7 +148,7 @@ pub(crate) fn validate_bounded_read_violation(
                 .map(|missing| match missing {
                     ReadCapability::ReadAtoms => EchoOperationViolationCapabilityV1::ReadAtoms,
                 });
-            if first_missing != Some(*capability) {
+            if first_missing != Some(*capability) && enforced(Pred::V8) {
                 return Err(RecordError(
                     "V8: the capability is not the first the grant lacks",
                 ));
@@ -165,19 +170,21 @@ pub(crate) fn validate_bounded_read_violation(
                     read.site == *site && read.address == *address && read.maximum == *maximum
                 })
             });
-            if !in_aperture || !is_read_step {
+            if (!in_aperture || !is_read_step) && enforced(Pred::V10) {
                 return Err(RecordError(
                     "V10: an adapter breach is not a read step of the plan in its aperture",
                 ));
             }
         }
         EchoOperationViolationV1::ChargeExceedsBound { bound, .. } => {
-            if *bound != program.semantic_bound() {
+            if *bound != program.semantic_bound() && enforced(Pred::V13) {
                 return Err(RecordError("V13: the bound is not the admitted bound"));
             }
         }
         EchoOperationViolationV1::Unpriced { primitive, .. } => {
-            if !DOMAIN_PRIMITIVES.contains(primitive) || TARIFF_2_PRIMITIVES.contains(primitive) {
+            if (!DOMAIN_PRIMITIVES.contains(primitive) || TARIFF_2_PRIMITIVES.contains(primitive))
+                && enforced(Pred::V14)
+            {
                 return Err(RecordError(
                     "V14: the primitive is not one the plan uses and the tariff leaves unpriced",
                 ));

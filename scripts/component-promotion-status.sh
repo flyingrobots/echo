@@ -122,7 +122,17 @@ record_inputs() {
   record="$(git cat-file blob "$commit:$RECORD_PATH" && printf x)" || fail "$RECORD_PATH is missing at $commit"
   record="${record%x}"
   local canonical
-  canonical="$(jq --indent 2 . <<<"$record" && printf x)" || fail "$RECORD_PATH at $commit is not valid JSON"
+  # Re-render in xtask's field order, so key order counts as in serde.
+  canonical="$(jq --indent 2 '{
+    apiVersion,
+    g4: {
+      runId: .g4.runId,
+      sourceCommit: .g4.sourceCommit,
+      lowererCandidateSha256: .g4.lowererCandidateSha256,
+      verifierCandidateSha256: .g4.verifierCandidateSha256
+    },
+    inputs, lowererSha256, verifierSha256, packageArtifactSha256, manifestRawSha256
+  }' <<<"$record" && printf x)" || fail "$RECORD_PATH at $commit is not valid JSON"
   [[ "${canonical%x}" == "$record" ]] || fail "$RECORD_PATH at $commit is not in its canonical form"
   local duplicates
   duplicates="$(jq -n --stream '[inputs | select(length == 2) | .[0]] | group_by(.) | map(select(length > 1)) | length' <<<"$record")" ||
@@ -137,7 +147,7 @@ record_inputs() {
       and (.g4 | type == "object")
       and (.g4 | keys == ["lowererCandidateSha256","runId","sourceCommit","verifierCandidateSha256"])
       and (.g4.runId | type == "number" and (tostring | test("^[0-9]{1,19}$")))
-      and (.g4.sourceCommit | type == "string")
+      and (.g4.sourceCommit | type == "string" and test("^([0-9a-f]{40}|[0-9a-f]{64})$"))
       and ([.g4.lowererCandidateSha256, .g4.verifierCandidateSha256] | all(type == "array" and length == 2 and all(sha)))
       and ([.inputs, .lowererSha256, .verifierSha256, .packageArtifactSha256, .manifestRawSha256] | all(sha))
     ) | .inputs

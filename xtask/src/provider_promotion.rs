@@ -131,6 +131,14 @@ impl PromotionRecord {
                 bail!("promotion record {field} is not a lowercase SHA-256: {value}");
             }
         }
+        let source = record.g4.source_commit.as_bytes();
+        if !matches!(source.len(), 40 | 64)
+            || !source
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        {
+            bail!("promotion record g4.sourceCommit is not a full lowercase object id");
+        }
         if record.g4.run_id >= MAX_RUN_ID_EXCLUSIVE {
             bail!("promotion record g4.runId has more than 19 digits");
         }

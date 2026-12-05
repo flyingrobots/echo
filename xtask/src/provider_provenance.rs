@@ -28,7 +28,14 @@ pub(crate) fn check_hash_files(directory: &Path, role: &str, sha256: &str) -> Re
         let path = directory.join(format!("{role}-hash{build}.txt"));
         let text = fs::read_to_string(&path)
             .with_context(|| format!("G4 hash file {} is missing", path.display()))?;
-        let attested = text.split_whitespace().next().unwrap_or_default();
+        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+        let (Some(line), None) = (lines.next(), lines.next()) else {
+            bail!(
+                "G4 hash file {} does not hold exactly one line",
+                path.display()
+            );
+        };
+        let attested = line.split_whitespace().next().unwrap_or_default();
         if attested != sha256 {
             bail!(
                 "G4 hash file {} attests {attested:?}, not the {role} candidate {sha256}",

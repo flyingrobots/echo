@@ -70,8 +70,9 @@ prints the projection digest. A stale list is caught by `inputs --check`,
 not by `status`.
 
 Both refuse, alike, anything outside this contract: a record that is not in
-the canonical form `regenerate` writes (two-space JSON, final newline) or
-whose `g4.runId` has more than 19 digits; a list holding a carriage return;
+the canonical form `regenerate` writes (two-space JSON in xtask's field
+order, final newline), whose `g4.runId` has more than 19 digits, or whose
+`g4.sourceCommit` is not a full lowercase object id; a list holding a carriage return;
 a tree path holding byte 0x1e; and an input path that is not UTF-8.
 
 `regenerate --write` records `HEAD`'s projection digest. Before writing, it

@@ -36,8 +36,7 @@
   writer emits (council ruling on flyingrobots/echo#1372). The two grant-binding refusals of a
   capability violation no longer begin with "V8:", and an unpaired code and
   cause or an unknown class 4 cause byte no longer begins with "V1:" or
-  "V11:", since they are bindings or grammar errors,
-  not V8.
+  "V11:". They are bindings or grammar errors, not predicates.
 - `prepare_action_typed_v1` and `TypedPreparationV1`
   (flyingrobots/echo#1372). The writer and recovery share one typed
   preparation, and the public `EchoOperationPreparationV1` is its

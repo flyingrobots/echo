@@ -115,6 +115,27 @@ impl<'a> Scope<'a> {
         self.resolve(coordinate, 0)
     }
 
+    /// The type that `coordinate` names. Let `C` be the Core's `coordinate`.
+    /// Each form of type reference has the outcome below. The three forms
+    /// outside the Core contract (an incomplete `Bytes<…`, `Option<…>`, a
+    /// named `Int` record) are refused here and by `warp-core`'s runtime
+    /// decoder for a node-atom read's binding (`edict_pure::syntax::Parser::ty`,
+    /// `edict_read::instructions::read`), flyingrobots/echo#1101.
+    /// `echo-edict-semantic-bound`'s `bytes_maximum` prices only a named
+    /// `Bytes` record of exactly `kind` and `max`, and refuses every other row.
+    ///
+    /// | Form | Outcome |
+    /// | --- | --- |
+    /// | `Bool`, `U8`, `U16`, `U32`, `U64` | The intrinsic type |
+    /// | `Bytes<exact=N>`, `Bytes<max=N>`, `Bytes<min=A,max=B>` with `A < B`, canonical decimals | Structural `Bytes` |
+    /// | Any other text beginning `Bytes<`, an incomplete `Bytes<…` included | Refused |
+    /// | `List<T,max=N>`, `Record<…>` | Structural, resolved recursively |
+    /// | `Option<…>`, complete or not | Refused |
+    /// | `C.N` | As `N` |
+    /// | `N` holding whitespace or any of `<>,:=`, or empty | Refused, never looked up |
+    /// | `N` a key of `types` of kind `Bytes`, `Bool`, `Nominal`, `Variant`, `List` or `Record` | That record's type |
+    /// | `N` a key of `types` of kind `Int`, or any other kind | Refused |
+    /// | `N` not a key of `types` | Refused |
     fn resolve(&self, coordinate: &str, depth: usize) -> Result<ReadType, ProviderRefusalV1> {
         if depth > 64 {
             return Err(invalid());
@@ -191,6 +212,18 @@ impl<'a> Scope<'a> {
             return Ok(ReadType::Record(fields));
         }
         let key = coordinate.strip_prefix(&prefix).unwrap_or(coordinate);
+        // A named reference never holds whitespace or `<>,:=` (the Core
+        // type-reference grammar's `named-ref`). Such text is a structural
+        // spelling not recognized above, such as an incomplete `Bytes<…` or
+        // any `Option<…`, and is refused rather than looked up, as `warp-core`'s
+        // runtime decoder refuses it (flyingrobots/echo#1101).
+        if key.is_empty()
+            || key
+                .chars()
+                .any(|c| c.is_whitespace() || "<>,:=".contains(c))
+        {
+            return Err(invalid());
+        }
         let value = field(field(self.core, "types")?, key)?;
         match text(value, "kind")? {
             "Bytes" => {
@@ -205,7 +238,6 @@ impl<'a> Scope<'a> {
                 Ok(ReadType::Bytes(min, max))
             }
             "Bool" => Ok(ReadType::Bool),
-            "Int" => self.resolve(text(value, "width")?, depth + 1),
             "Nominal" => {
                 if text(value, "contract")? != key {
                     return Err(invalid());
@@ -703,6 +735,77 @@ mod tests {
         assert!(!scope.ty("B")?.accepts(&a));
         assert!(!scope.ty("U64")?.accepts(&a));
         Ok(())
+    }
+
+    /// A Core whose `types` table holds a `Bytes` record of max 7 under each
+    /// of `names`, plus `Wide`, a named `Int` record whose width is `Bytes<max=7>`.
+    fn out_of_contract_core(names: &[&'static str]) -> Value {
+        let bytes = || {
+            map([
+                ("kind", Value::Text("Bytes".into())),
+                ("max", Value::Integer(7)),
+            ])
+        };
+        let mut types: Vec<(&'static str, Value)> =
+            names.iter().map(|name| (*name, bytes())).collect();
+        types.push((
+            "Wide",
+            map([
+                ("kind", Value::Text("Int".into())),
+                ("width", Value::Text("Bytes<max=7>".into())),
+            ]),
+        ));
+        types.push(("X", bytes()));
+        map([
+            ("coordinate", Value::Text("example@1".into())),
+            ("types", map(types)),
+        ])
+    }
+
+    fn scope_of(core: &Value) -> Scope<'_> {
+        Scope {
+            core,
+            exports: core,
+            inventory: BTreeMap::new(),
+            available: BTreeMap::new(),
+            used: BTreeSet::new(),
+            input: core,
+            remaining_type_work: Cell::new(65_536),
+        }
+    }
+
+    /// flyingrobots/echo#1101, form 1: an incomplete `Bytes<…` is structural
+    /// text, refused like `warp-core`'s `bounded_bytes`; it is never looked
+    /// up in the named table, even when the table defines it.
+    #[test]
+    fn an_incomplete_bytes_spelling_is_refused_even_when_named() {
+        let core = out_of_contract_core(&["Bytes<max=7", "example@1.Bytes<max=7"]);
+        let scope = scope_of(&core);
+        for name in ["Bytes<max=7", "Bytes<", "example@1.Bytes<max=7"] {
+            assert_eq!(scope.ty(name), Err(invalid()), "{name}");
+        }
+    }
+
+    /// flyingrobots/echo#1101, form 2: `Option<…>` is not a bounded-read
+    /// type; it is refused, never looked up in the named table.
+    #[test]
+    fn an_option_spelling_is_refused_even_when_named() {
+        let core = out_of_contract_core(&["Option<X>", "Option<X"]);
+        let scope = scope_of(&core);
+        for name in ["Option<X>", "Option<X", "example@1.Option<X>"] {
+            assert_eq!(scope.ty(name), Err(invalid()), "{name}");
+        }
+    }
+
+    /// flyingrobots/echo#1101, form 3: a named record of `kind: "Int"` is
+    /// refused, as the runtime decoder has no `Int` kind.
+    #[test]
+    fn a_named_int_record_is_refused() {
+        let core = out_of_contract_core(&[]);
+        let scope = scope_of(&core);
+        for name in ["Wide", "example@1.Wide"] {
+            assert_eq!(scope.ty(name), Err(invalid()), "{name}");
+        }
     }
 
     #[test]

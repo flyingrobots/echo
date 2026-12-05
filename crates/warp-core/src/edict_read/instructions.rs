@@ -160,6 +160,20 @@ fn read(
         ),
         _ => return Err(Error::UnsupportedProgram),
     };
+    // The list is the read kind's failure set in strictly ascending bytewise
+    // order (flyingrobots/echo#1129), the rule the lowerer and the verifier
+    // also apply.
+    let mut required = failures.clone();
+    required.sort_unstable();
+    let listed = array(field(value, "obstructionFailures")?)?;
+    if listed.len() != required.len()
+        || listed
+            .iter()
+            .zip(&required)
+            .any(|(listed, required)| !matches!(listed, Value::Text(text) if text == required))
+    {
+        return Err(Error::UnsupportedProgram);
+    }
     let declared = field(value, "obstructionArms")?;
     exact_fields(declared, &failures)?;
     let mut arms = BTreeMap::new();
@@ -185,4 +199,173 @@ fn obstruction(arms: &Value, name: &str) -> Result<String, Error> {
         return Err(Error::UnsupportedProgram);
     }
     Ok(text_field(value, "callee")?.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    //! flyingrobots/echo#1101: the three type-reference forms outside the
+    //! Core contract are refused for a node-atom read's binding, as the
+    //! lowerer (`echo-edict-provider-lowerer`, `relation/types.rs`) refuses them.
+
+    use super::{read, Error, Parser, ReadKind, Value, MAX_PROGRAM_NODES, NODE_ATOM_FAILURES};
+
+    fn map(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+        Value::Map(
+            fields
+                .into_iter()
+                .map(|(key, value)| (Value::Text(key.to_owned()), value))
+                .collect(),
+        )
+    }
+
+    fn text(value: &str) -> Value {
+        Value::Text(value.to_owned())
+    }
+
+    fn bytes_record() -> Value {
+        map([("kind", text("Bytes")), ("max", Value::Integer(7))])
+    }
+
+    /// A `types` table with a `Bytes` record of max 7 under `X` and under each
+    /// of `names`, plus `Wide`, a named `Int` record whose width is `Bytes<max=7>`.
+    fn types(names: &[&'static str]) -> Value {
+        let mut types: Vec<(&'static str, Value)> =
+            names.iter().map(|name| (*name, bytes_record())).collect();
+        types.push((
+            "Wide",
+            map([("kind", text("Int")), ("width", text("Bytes<max=7>"))]),
+        ));
+        types.push(("X", bytes_record()));
+        map(types)
+    }
+
+    /// A node-atom read whose binding has type text `ty`.
+    fn node_atom_read(ty: &str) -> Value {
+        let arm = |callee: &str| {
+            map([
+                ("binder", map([("id", text("e"))])),
+                (
+                    "value",
+                    map([
+                        ("kind", text("call")),
+                        ("callee", text(callee)),
+                        ("args", Value::Array(Vec::new())),
+                        ("typeArgs", Value::Array(Vec::new())),
+                    ]),
+                ),
+            ])
+        };
+        map([
+            ("id", text("read.0")),
+            (
+                "binding",
+                map([
+                    ("id", text("local.1")),
+                    ("alphaName", text("a")),
+                    ("type", text(ty)),
+                ]),
+            ),
+            ("effect", text("read")),
+            (
+                "input",
+                map([
+                    ("kind", text("const")),
+                    (
+                        "value",
+                        map([
+                            ("kind", text("bytes")),
+                            ("value", Value::Bytes(vec![0; 32])),
+                        ]),
+                    ),
+                ]),
+            ),
+            ("targetIntrinsic", text("echo.dpo@1.node-atom-read")),
+            (
+                "obstructionArms",
+                Value::Map(
+                    NODE_ATOM_FAILURES
+                        .iter()
+                        .map(|name| (text(name), arm("fail")))
+                        .collect(),
+                ),
+            ),
+            (
+                "obstructionFailures",
+                Value::Array({
+                    let mut failures = NODE_ATOM_FAILURES.to_vec();
+                    failures.sort_unstable();
+                    failures.into_iter().map(text).collect()
+                }),
+            ),
+        ])
+    }
+
+    fn decode(types: &Value, ty: &str) -> Result<ReadKind, Error> {
+        let mut parser = Parser {
+            types,
+            coordinate: "example@1",
+            remaining: MAX_PROGRAM_NODES,
+            certified: None,
+        };
+        read(&node_atom_read(ty), &mut parser, false).map(|read| read.kind)
+    }
+
+    /// The control: a named `Bytes` record is a node-atom read of its max.
+    #[test]
+    fn a_named_bytes_record_is_a_node_atom_read() {
+        let types = types(&[]);
+        for name in ["X", "example@1.X"] {
+            assert!(
+                matches!(
+                    decode(&types, name),
+                    Ok(ReadKind::NodeAtom { max_bytes: 7 })
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    /// Form 1: an incomplete `Bytes<…` is refused by `bounded_bytes`, never
+    /// looked up in the named table, even when the table defines it.
+    #[test]
+    fn an_incomplete_bytes_spelling_is_refused_even_when_named() {
+        let types = types(&["Bytes<max=7", "example@1.Bytes<max=7"]);
+        for name in ["Bytes<max=7", "Bytes<", "example@1.Bytes<max=7"] {
+            assert!(
+                matches!(decode(&types, name), Err(Error::InvalidArtifact)),
+                "{name}"
+            );
+        }
+    }
+
+    /// Form 2: `Option<…>` is never a node-atom read, even when the table
+    /// defines the spelling as a `Bytes` record.
+    #[test]
+    fn an_option_spelling_is_refused_even_when_named() {
+        let types = types(&["Option<X>", "Option<X"]);
+        // A complete `Option<X>` is an `Option` type, not `Bytes`.
+        assert!(matches!(
+            decode(&types, "Option<X>"),
+            Err(Error::UnsupportedProgram)
+        ));
+        for name in ["Option<X", "example@1.Option<X>"] {
+            assert!(
+                matches!(decode(&types, name), Err(Error::InvalidArtifact)),
+                "{name}"
+            );
+        }
+    }
+
+    /// Form 3: a named record of `kind: "Int"` is refused; the runtime decoder
+    /// has no `Int` kind.
+    #[test]
+    fn a_named_int_record_is_refused() {
+        let types = types(&[]);
+        for name in ["Wide", "example@1.Wide"] {
+            assert!(
+                matches!(decode(&types, name), Err(Error::UnsupportedProgram)),
+                "{name}"
+            );
+        }
+    }
 }

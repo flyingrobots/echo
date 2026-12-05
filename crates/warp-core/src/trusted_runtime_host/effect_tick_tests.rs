@@ -1612,7 +1612,9 @@ fn coordinator_error_restores_host_admission_state() {
         .is_none());
 
     host.inject_echo_operation_action_tick_construction_failure_for_test();
-    let error = host.tick_once().expect_err("the injected failure is an error");
+    let error = host
+        .tick_once()
+        .expect_err("the injected failure is an error");
     assert!(
         matches!(
             &error,
@@ -1643,6 +1645,20 @@ fn coordinator_error_restores_host_admission_state() {
     );
     assert!(host.echo_operation_action_outcome_v1(&submission).is_none());
 
+    // The coordinator quarantines the head on the error; the runtime owner
+    // resolves the fault before the head runs again.
+    let fault = host
+        .runtime()
+        .scheduler_fault_for_head(&head)
+        .expect("the error faults the head")
+        .fault_id;
+    host.runtime
+        .resolve_scheduler_fault(
+            &crate::SchedulerFaultRecoveryAuthority::assume_runtime_owner(),
+            fault,
+            [7; 32],
+        )
+        .expect("the fault resolves");
     host.tick_once().expect("the next Tick runs");
     let result = effect_outcome(&host, &submission);
     assert!(

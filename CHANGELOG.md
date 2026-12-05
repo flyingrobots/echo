@@ -5,6 +5,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- `tick_once` rolls back the pass's admission staging and restores the
+  admitted-Action map when the scheduler coordinator returns an error, as
+  its other error exits do (flyingrobots/echo#1072). Witness:
+  `coordinator_error_restores_host_admission_state`.
+
 ### Added
 
 - Internal tests `charge_above_u_is_a_violation` and

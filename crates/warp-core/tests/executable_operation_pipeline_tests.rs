@@ -4310,6 +4310,30 @@ fn footprint_conflict_recovery_reconstructs_the_rejected_preparation() {
                 ),
                 Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch { .. })
             ));
+            // V3's other blocker rules (C016 "Required outcomes"): a blocker
+            // list that does not strictly increase, a blocker that is not an
+            // earlier member, and a blocker list unequal to the receipt's,
+            // each refused.
+            for blockers in [vec![0, 0], vec![1], vec![0, 2]] {
+                let mut forged = host
+                    .runtime_wal()
+                    .expect("the conflict WAL remains enabled")
+                    .recover_read_only()
+                    .expect("the honest conflict batch recovers again");
+                forged.replace_echo_operation_action_conflict_blockers_for_test(
+                    conflict_submission_id,
+                    blockers.clone(),
+                );
+                assert!(
+                    forged
+                        .validate_echo_operation_parent_states_for_test(
+                            host.runtime(),
+                            host.provenance()
+                        )
+                        .is_err(),
+                    "V3 refuses the blockers {blockers:?}"
+                );
+            }
         }
     }
 

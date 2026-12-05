@@ -19,7 +19,7 @@
   Before, an edit to another xtask module or a re-resolution to another
   source with the same name and version left `status` at a false `current`
   (flyingrobots/echo#1395). `promotion.json` records the new `inputs` digest
-  `b3e0e1c1…2666ce`, conditional on both exact-byte CI jobs passing.
+  `dc59ffd3…f0dc87`, conditional on both exact-byte CI jobs passing.
 
 ### Fixed (CI)
 

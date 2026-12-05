@@ -620,6 +620,11 @@ runtime boundaries. Echo core must not grow application nouns such as
 authored application contracts and generated adapters above the runtime
 boundary.
 
+If you change the provider lowerer or verifier, read
+[Provider component promotion](docs/topics/ProviderComponentPromotion.md):
+their component bytes are committed and must be promoted from two matching
+CI builds.
+
 ## Quick Start For Contributors
 
 ```bash

@@ -827,3 +827,109 @@ fn an_authority_mismatch_beside_a_bounded_read_aborts_the_unit() {
         .validate_action_attempts_for_test(&owner)
         .expect("a fixed invariant cause beside a bounded read is a legal abort");
 }
+
+/// The kinds of peer `n6b_unit` puts beside the fixed refusal.
+#[derive(Clone, Copy, Debug)]
+enum N6bPeer {
+    None,
+    FailingRead,
+    SuccessfulRead,
+}
+
+/// Runs one pass holding a fixed compare-and-set whose precondition fails
+/// and `peer`, and returns the fixed outcome, the pass's step count and the
+/// bases before and after.
+fn n6b_unit(
+    peer: N6bPeer,
+) -> (
+    EchoOperationActionOutcomeV1,
+    usize,
+    warp_core::EchoOperationEvaluationBasisV1,
+    warp_core::EchoOperationEvaluationBasisV1,
+) {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let grant = super::bounded_read_reopen::grant();
+    install_grant(&mut owner, &grant);
+    let read = naming(&read_root_invocation(&owner, head_key), grant.identity());
+    match peer {
+        N6bPeer::None => {}
+        N6bPeer::FailingRead => {
+            submit(&mut owner, head_key, expecting(&read, b"hellp"));
+        }
+        N6bPeer::SuccessfulRead => {
+            submit(&mut owner, head_key, read);
+        }
+    }
+    let refusal = fixed_invocation(&owner, &fixed, head_key, grant.identity(), b"nope");
+    let refusal = submit(&mut owner, head_key, refusal);
+    let before = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .unwrap();
+    let steps = owner.tick_once().expect("the pass runs").len();
+    let after = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .unwrap();
+    let outcome = owner
+        .echo_operation_action_outcome_v1(&refusal)
+        .cloned()
+        .unwrap_or_else(|| panic!("{peer:?}: the fixed refusal is terminal"));
+    owner
+        .runtime_wal()
+        .unwrap()
+        .recover_read_only()
+        .unwrap()
+        .validate_action_attempts_for_test(&owner)
+        .unwrap_or_else(|error| panic!("{peer:?}: the records validate: {error}"));
+    (outcome, steps, before, after)
+}
+
+/// C016 N6-b, the comparison through `tick_once` with real reads: the same
+/// fixed refusal (`PreconditionMismatch`, tag 4) alone, beside a failing
+/// bounded read, and beside a successful zero-effect bounded read. Alone it
+/// keeps its empty commit; beside the failing read nothing commits and it
+/// takes an Attempt coordinate; beside the successful read the read's commit
+/// decides it, with the state root unchanged since the read writes nothing.
+#[test]
+fn the_n6b_comparison_through_the_tick() {
+    let obstruction = |outcome: &EchoOperationActionOutcomeV1| {
+        let EchoOperationActionOutcomeV1::Obstructed(obstruction) = outcome else {
+            panic!("the fixed member is obstructed: {outcome:?}");
+        };
+        assert_eq!(
+            obstruction.kind(),
+            warp_core::EchoOperationObstructionKindV1::PreconditionMismatch
+        );
+        obstruction.clone()
+    };
+
+    let (alone, steps, before, after) = n6b_unit(N6bPeer::None);
+    assert_eq!(steps, 1, "a fixed-only unit keeps its empty commit");
+    assert_ne!(after.commit_id(), before.commit_id());
+    assert_eq!(after.state_root(), before.state_root());
+    let decided = obstruction(&alone)
+        .decision_coordinate()
+        .expect("a Commit coordinate");
+    assert_eq!(decided.commit_id(), after.commit_id());
+
+    let (beside_failure, steps, before, after) = n6b_unit(N6bPeer::FailingRead);
+    assert_eq!(steps, 0, "nothing commits beside a failing read");
+    assert_eq!(after, before);
+    assert!(matches!(
+        obstruction(&beside_failure).coordinate(),
+        Some(warp_core::EchoOperationActionCoordinateV1::Attempt(_))
+    ));
+
+    let (beside_success, steps, before, after) = n6b_unit(N6bPeer::SuccessfulRead);
+    assert_eq!(steps, 1, "the successful read commits");
+    assert_ne!(after.commit_id(), before.commit_id());
+    assert_eq!(
+        after.state_root(),
+        before.state_root(),
+        "the read has no effect"
+    );
+    let decided = obstruction(&beside_success)
+        .decision_coordinate()
+        .expect("the read's commit decides the refusal");
+    assert_eq!(decided.commit_id(), after.commit_id());
+}

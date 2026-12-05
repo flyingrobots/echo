@@ -481,6 +481,30 @@ impl OracleCase {
 fn oracle_case(t: &Translation, invocation: &[u8], basis: u64) -> OracleCase {
     let decoded = decode_canonical_cbor_v1(invocation)
         .unwrap_or_else(|e| panic!("Echo's invocation bytes decode: {e:?}"));
+    // Exactly the C006 ten fields; the canonical decoder already refuses
+    // malformed, non-canonical and trailing bytes.
+    let Cbor::Map(entries) = &decoded else {
+        panic!("the invocation is a map")
+    };
+    let mut keys: Vec<&Cbor> = entries.iter().map(|(k, _)| k).collect();
+    keys.sort_by_key(|k| format!("{k:?}"));
+    let mut want: Vec<Cbor> = [
+        "application_input_bytes",
+        "authority_grant_identity",
+        "delegated_budget",
+        "evaluation_basis",
+        "kind",
+        "operation_coordinate",
+        "package_id",
+        "read_aperture",
+        "schema",
+        "semantic_budget",
+    ]
+    .into_iter()
+    .map(text)
+    .collect();
+    want.sort_by_key(|k| format!("{k:?}"));
+    assert_eq!(keys, want.iter().collect::<Vec<_>>(), "the ten C006 fields");
     let Some(Cbor::Bytes(app)) = field(&decoded, "application_input_bytes") else {
         panic!("the invocation carries application_input_bytes")
     };

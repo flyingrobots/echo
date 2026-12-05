@@ -159,7 +159,7 @@ are different application contracts. A fold does not silently choose one.
 
 The current list surface provides four operations:
 
-| Ambyte operation        | Meaning                                                | Required boundary                                                  |
+| Ambyte operation          | Meaning                                                | Required boundary                                                  |
 | ------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------ |
 | `listLen(xs)`             | Obtain the current number of entries                   | The value must be a valid list                                     |
 | `listAt(xs, i)`           | Obtain the entry at position `i`                       | Establish `i < listLen(xs)` for these operands                     |
@@ -253,7 +253,7 @@ not support the required capability must refuse it explicitly.
 ```mermaid
 sequenceDiagram
     participant A as Application author
-    participant C as Amblicit compiler
+    participant C as Ambyte compiler
     participant L as Echo lowerer
     participant V as Separate verifier
     participant R as Echo runtime

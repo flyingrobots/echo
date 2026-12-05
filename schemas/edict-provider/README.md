@@ -349,7 +349,7 @@ DPO verifier requires this exact current Core shape. A program that reads a type
 failure payload must instead obtain its signature from authenticated lawpack
 exports; this fixture is not evidence for that separate path.
 
-The isolated current Amblicit host gate pins revision
+The isolated current Ambyte host gate pins revision
 `2269d81f257f7794b44270cf3f7ca330966a0784` and consumes that exact checked package.
 It constructs all 32 native schema bindings, validates the five canonical primaries
 and 14 generated resources, proves every owner field names the expected exact

@@ -2575,7 +2575,7 @@ For a `jedit`-style application:
 
 ```text
 jedit owns text/editor domain meaning.
-Edict owns authored operation semantics and lowers supported mutations through
+Ambyte owns authored operation semantics and lowers supported mutations through
 verified Echo Target IR. Authored reads retain lawful read/optic semantics and
 execute through bounded observers; Wesley remains the neutral compiler owner
 for the supported optic and compatibility path. Generated contract code carries

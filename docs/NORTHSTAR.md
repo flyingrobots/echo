@@ -10,7 +10,7 @@ not "make Echo know editors." It is:
 
 ```text
 Applications hold product-facing capabilities.
-Edict preserves authored operation semantics through admitted provider paths.
+Ambyte preserves authored operation semantics through admitted provider paths.
 Wesley compiles supported lawful optic claims.
 Echo registers, admits, obstructs, instruments, and witnesses those claims.
 ```

@@ -63,6 +63,22 @@ impl TempWalDir {
     fn path(&self) -> &Path {
         &self.0
     }
+
+    /// The length of the WAL's only segment file.
+    #[cfg(feature = "host_test")]
+    fn segment_length(&self) -> u64 {
+        let mut files = fs::read_dir(self.0.join("segments"))
+            .expect("the segment directory reads")
+            .map(|entry| {
+                entry
+                    .and_then(|entry| entry.metadata())
+                    .expect("the segment file has metadata")
+                    .len()
+            });
+        let length = files.next().expect("one segment");
+        assert!(files.next().is_none(), "one segment");
+        length
+    }
 }
 
 impl Drop for TempWalDir {
@@ -9215,6 +9231,10 @@ mod bounded_read_observation;
 #[cfg(feature = "host_test")]
 #[path = "executable_operation_pipeline/bounded_read_abort.rs"]
 mod bounded_read_abort;
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_attempt_faults.rs"]
+mod bounded_read_attempt_faults;
 
 #[cfg(feature = "host_test")]
 #[path = "executable_operation_pipeline/bounded_read_low_bound.rs"]

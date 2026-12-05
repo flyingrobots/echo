@@ -71,6 +71,19 @@
   `scripts/ensure_spdx.sh` now accepts the blank line Prettier puts after
   Markdown frontmatter.
 
+- Witnesses for the attempt-record writer's failure paths on a filesystem
+  WAL (C016 "Required outcomes", flyingrobots/echo#1370), in
+  `executable_operation_pipeline/bounded_read_attempt_faults.rs`: a failed
+  attempt append then a retry takes distinct sequences; an attempt whose
+  commit-marker sync failed is unpublished live, its bytes stay on disk,
+  and an immediate reopen in the same process recovers it as terminal
+  (Table 17a row U, column (iii), now traced for an attempt); a storage
+  refusal before either write of a pass holding an attempt and a commit
+  records neither unit. A new test-only tamper, `PeerPreparedPatchDigest`,
+  shows that a record whose member list matches the unit's replay and
+  whose one arm body differs is refused by the replay
+  (`a_record_differing_from_its_replay_in_one_arm_body_is_refused`).
+
 - The W9 package (`tests/ambyte-w9-conformance`) derives the reference
   oracle's arguments, budget and atom-read declarations from the exact C006
   invocation bytes Echo admits, instead of a second encoder of the same case

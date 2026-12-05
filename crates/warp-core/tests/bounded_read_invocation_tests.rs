@@ -247,6 +247,24 @@ fn runtime_host_installing(
     wal: Wal,
     root_alpha: Option<warp_core::AttachmentValue>,
 ) -> (TrustedRuntimeHost, WriterHeadKey) {
+    let worldline_id = WorldlineId::from_bytes(*blake3::hash(b"bounded-read-worldline").as_bytes());
+    let head_key = WriterHeadKey {
+        worldline_id,
+        head_id: make_head_id("bounded-read-writer"),
+    };
+    let owner = runtime_host_installing_on(package, host, wal, root_alpha, &[head_key]);
+    (owner, head_key)
+}
+
+/// As [`runtime_host_installing`], with one worldline and writer head per
+/// key of `heads`, each worldline holding the same root and `root_alpha`.
+fn runtime_host_installing_on(
+    package: Vec<u8>,
+    host: EchoOperationBoundedReadCeilingsV1,
+    wal: Wal,
+    root_alpha: Option<warp_core::AttachmentValue>,
+    heads: &[WriterHeadKey],
+) -> TrustedRuntimeHost {
     let warp_id = make_warp_id("bounded-read-invocation");
     let root_id = make_node_id("bounded-read-invocation-root");
     let mut store = GraphStore::new(warp_id);
@@ -257,27 +275,24 @@ fn runtime_host_installing(
         },
     );
     store.set_node_attachment(root_id, root_alpha);
-    let worldline_id = WorldlineId::from_bytes(*blake3::hash(b"bounded-read-worldline").as_bytes());
-    let head_key = WriterHeadKey {
-        worldline_id,
-        head_id: make_head_id("bounded-read-writer"),
-    };
     let mut runtime = WorldlineRuntime::new();
-    runtime
-        .register_worldline(
-            worldline_id,
-            WorldlineState::from_root_store(store, root_id).expect("one lawful root"),
-        )
-        .expect("the worldline registers");
-    runtime
-        .register_writer_head(WriterHead::with_routing(
-            head_key,
-            PlaybackMode::Play,
-            InboxPolicy::AcceptAll,
-            None,
-            true,
-        ))
-        .expect("the writer registers");
+    for head_key in heads {
+        runtime
+            .register_worldline(
+                head_key.worldline_id,
+                WorldlineState::from_root_store(store.clone(), root_id).expect("one lawful root"),
+            )
+            .expect("the worldline registers");
+        runtime
+            .register_writer_head(WriterHead::with_routing(
+                *head_key,
+                PlaybackMode::Play,
+                InboxPolicy::AcceptAll,
+                None,
+                true,
+            ))
+            .expect("the writer registers");
+    }
     let mut engine_store = GraphStore::default();
     let engine_root = make_node_id("root");
     engine_store.insert_node(
@@ -309,7 +324,7 @@ fn runtime_host_installing(
     owner
         .install_bounded_read_admission_v1(policy_for_grant(grant.identity()), grant)
         .expect("the policy names the grant");
-    (owner, head_key)
+    owner
 }
 
 /// Submits `invocation` as an Action and runs one admission pass. Returns

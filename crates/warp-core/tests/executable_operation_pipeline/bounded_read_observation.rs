@@ -1133,6 +1133,23 @@ fn committed_empty_proposal_advances_the_parent() {
         "the frontier advances"
     );
     assert_eq!(receipt.evaluation_basis().commit_id(), before.commit_id());
+    // The receipt is bound into the new commit: the retained Tick at the
+    // old frontier is that commit, and it holds the Tick receipt.
+    let entry = warp_core::ProvenanceStore::entry(
+        owner.provenance(),
+        head_key.worldline_id,
+        before.worldline_tick(),
+    )
+    .expect("the Tick is retained");
+    assert_eq!(entry.expected.commit_hash, after.commit_id());
+    assert_eq!(
+        entry
+            .tick_receipt
+            .expect("a scheduler Tick retains its receipt")
+            .entries()
+            .len(),
+        1
+    );
     observation_of(&owner, &submission_id, &receipt);
 }
 

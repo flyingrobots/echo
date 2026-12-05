@@ -1588,6 +1588,7 @@ fn failed_candidate_does_not_advance_the_parent() {
         prepared.observation().is_some(),
         "the failure keeps its observation"
     );
+    let expected = prepared.clone();
     let root_before = state.state_root();
     let tick_before = state.current_tick();
 
@@ -1598,6 +1599,19 @@ fn failed_candidate_does_not_advance_the_parent() {
     };
     assert_eq!(members.len(), 1);
     assert_eq!((members[0].0, members[0].1), ([100; 32], [110; 32]));
+    // The member's decision is the terminal `Failed` arm with its observation,
+    // exactly as prepared (C016 Table 66 tag 6).
+    match &members[0].2 {
+        EchoOperationNoCommitDecisionV1::BoundedRead(recorded) => {
+            assert_eq!(recorded.arm(), expected.arm());
+            assert!(matches!(
+                recorded.arm(),
+                EchoOperationBoundedReadArmV1::Failed { .. }
+            ));
+            assert_eq!(recorded.observation(), expected.observation());
+        }
+        other => panic!("the member keeps its Failed arm: {other:?}"),
+    }
     assert_eq!(state.state_root(), root_before, "the state is unchanged");
     assert_eq!(
         state.current_tick(),
@@ -1607,19 +1621,37 @@ fn failed_candidate_does_not_advance_the_parent() {
 }
 
 /// flyingrobots/echo#1065 acceptance 7: the empty-candidate-vector boundary
-/// of the batch function. An empty unit has nothing to settle: it makes no
-/// commit and changes no state.
+/// of the batch function. An empty unit has nothing to settle and changes no
+/// state. Pinned exactly: with the bounded-read flag it is an empty no-commit
+/// settlement (N6-b); without it the batch authority refuses it as
+/// `AttributionIncomplete`, so an empty fixed unit can never commit either.
 #[test]
 fn empty_candidate_vector_makes_no_commit() {
     let mut state = state(atom(document(), b"hello"), None);
     let root_before = state.state_root();
     let tick_before = state.current_tick();
-    let settled = settle_raw(&mut state, Vec::new());
-    assert!(
-        !matches!(settled, Ok(EchoOperationActionBatchSettlementV1::Commit(_))),
-        "an empty unit never commits: {:?}",
-        settled.as_ref().err()
+    assert!(matches!(
+        settle_raw(&mut state, Vec::new()),
+        Ok(EchoOperationActionBatchSettlementV1::NoCommit(members)) if members.is_empty()
+    ));
+    let state_root_before = state.state_root();
+    let fixed = settlement::settle_action_batch_v1(
+        Vec::new(),
+        head(&state),
+        &mut state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+        false,
     );
+    assert!(matches!(
+        fixed,
+        Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+            decided: 0,
+            entries: 0
+        })
+    ));
     assert_eq!(state.state_root(), root_before);
     assert_eq!(state.current_tick(), tick_before);
 }

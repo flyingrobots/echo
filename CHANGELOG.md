@@ -9,8 +9,9 @@
 
 - The seven Acceptance witnesses of flyingrobots/echo#1065, under ruling
   C016 N6-b (units that hold a bounded read): `all_refused_tick_does_not_advance_the_parent`,
-  `failed_candidate_does_not_advance_the_parent` (through `tick_once` and
-  through `settle_action_batch_v1`), `successive_refused_attempts_stay_separately_attributable`,
+  `failed_candidate_does_not_advance_the_parent` (a failed bounded read
+  through `tick_once` and through `settle_action_batch_v1`; the mixed-unit
+  fixed language-class witness is reassigned to flyingrobots/echo#1373), `successive_refused_attempts_stay_separately_attributable`,
   `fresh_intent_on_the_unchanged_parent_is_still_eligible`,
   `committed_empty_proposal_advances_the_parent`,
   `recovered_host_reproduces_the_refusal_without_a_commit` and

@@ -2465,10 +2465,13 @@ impl TrustedRuntimeHost {
         submission_id: Hash,
         is_echo_operation_action: bool,
     ) {
+        // A terminal refusal is decided too (C007 M5): resending its envelope
+        // does not make it pending again.
         if is_echo_operation_action
             && !self
                 .echo_operation_action_outcomes
                 .contains_key(&submission_id)
+            && !self.echo_operation_action_admission_refusal_is_terminal_v1(&submission_id)
         {
             self.pending_echo_operation_actions.insert(submission_id);
         }

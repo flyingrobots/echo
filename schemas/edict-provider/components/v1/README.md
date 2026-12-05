@@ -38,15 +38,22 @@ edited, by `cargo xtask provider-components inputs --write` from the
 `cargo metadata` closure of `echo-edict-provider-lowerer` and
 `echo-edict-provider-verifier` (the wasm target, plus the unfiltered host closure for build scripts and
 proc-macros; normal and build edges): each
-workspace crate's directory, each external package's `Cargo.lock` version and
-checksum, each file a closure crate's build targets compile in from outside
+workspace crate's directory, each external package's `Cargo.lock` version,
+source and checksum (`lock <name> <version> <source> <checksum>`), each file a
+closure crate's build targets compile in from outside
 the listed crate directories (`include!`, `include_bytes!`, `include_str!`,
 `#[path]`, found by walking the module tree from each lib, bin, proc-macro
 and build-script target `cargo metadata` reports, following `#[path]` files and skipping
 `#[cfg(test)]` items with everything they reach), the
 closure of xtask's componentization crates, `rust-toolchain*`,
 `.cargo/config*`, the workspace `Cargo.toml` (release profile), the G4 workflow
-and xtask's component build driver. An xtask test fails when the list is stale
+and every xtask source file (`xtask/Cargo.toml`, `xtask/src/**`), because G4
+runs the whole xtask binary (flyingrobots/echo#1395), with the external
+packages that binary links directly or through other external packages. The
+workspace crates only xtask links (`warp-core`, `warp-cli`) and their closures
+are not inputs: the designated-build path never calls them. Their
+`Cargo.toml` files are, because the features they select unify into the
+external packages compiled into xtask. An xtask test fails when the list is stale
 or misses a closure dependency (`inputs --check` reports the drift).
 
 ### Promotion state

@@ -20,6 +20,15 @@
   fixtures it used to list are no longer inputs, so test-only changes no
   longer make `status` report `pending` (flyingrobots/echo#1393).
 
+- `inputs.paths` lock lines name each package's source
+  (`lock <name> <version> <source> <checksum>`), and the list covers every
+  xtask source file (`xtask/src/**`) and the external packages the xtask
+  binary links, not only the component driver module.
+  Before, an edit to another xtask module or a re-resolution to another
+  source with the same name and version left `status` at a false `current`
+  (flyingrobots/echo#1395). `promotion.json` records the new `inputs` digest
+  `f22c90cd…dc906d`, conditional on both exact-byte CI jobs passing.
+
 ### Fixed (CI)
 
 - `classify-changes` no longer shallow-fetches the base ref, so a pull

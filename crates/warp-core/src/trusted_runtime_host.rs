@@ -946,6 +946,24 @@ impl TrustedRuntimeWalRecovery {
         }
     }
 
+    /// Changes one fixed-evidence identity of one retained obstruction (FE,
+    /// tags 2 and 4): the installed operation id, or else the invocation id
+    /// (C016 Required outcomes; flyingrobots/echo#1372).
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn change_echo_operation_action_fixed_evidence_identity_for_test(
+        &mut self,
+        submission_id: Hash,
+        installed_operation: bool,
+    ) {
+        if let Some((_, _, crate::EchoOperationActionOutcomeV1::Obstructed(obstruction))) = self
+            .echo_operation_action_outcomes
+            .iter_mut()
+            .find(|(candidate, _, _)| *candidate == submission_id)
+        {
+            obstruction.change_evidence_identity_for_test(installed_operation);
+        }
+    }
+
     /// Replaces one rejected preparation identity for adversarial tests.
     #[cfg(any(test, feature = "host_test"))]
     pub fn replace_echo_operation_action_conflict_preparation_for_test(
@@ -959,6 +977,23 @@ impl TrustedRuntimeWalRecovery {
             .find(|(candidate, _, _)| *candidate == submission_id)
         {
             outcome.replace_conflict_preparation_id_for_test(digest);
+        }
+    }
+
+    /// Replaces one retained conflict's invocation identity for adversarial
+    /// recovery tests (V3's binding; flyingrobots/echo#1372).
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn replace_echo_operation_action_conflict_invocation_for_test(
+        &mut self,
+        submission_id: Hash,
+        digest: Hash,
+    ) {
+        if let Some((_, _, outcome)) = self
+            .echo_operation_action_outcomes
+            .iter_mut()
+            .find(|(candidate, _, _)| *candidate == submission_id)
+        {
+            outcome.replace_conflict_invocation_id_for_test(digest);
         }
     }
 
@@ -6907,7 +6942,7 @@ fn validate_recovered_echo_operation_parent_states(
                     })?);
                 }
             }
-            if expected_blockers != conflict.blocked_by {
+            if !conflict_blockers_agree_v1(&expected_blockers, &conflict.blocked_by) {
                 return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
                     detail: "conflicting Action blockers disagree with reconstructed footprints",
                 });
@@ -7485,18 +7520,16 @@ fn validate_recovered_echo_operation_action_outcomes(
                         conflict.invocation_admission_id,
                     )
                     || conflict.evaluation_basis_id != invocation.evaluation_basis.identity()
-                    || !action_preparation_identity_matches_v1(
-                        conflict.private_evaluation_id,
-                        conflict.prepared_patch_digest,
-                        conflict.prepared_result_id,
-                        conflict.preparation_id,
-                    )
-                    || conflict.blocked_by.is_empty()
-                    || conflict
-                        .blocked_by
-                        .windows(2)
-                        .any(|pair| pair[0] >= pair[1])
-                    || conflict.invocation_id != invocation.invocation_id
+                    // V3: the preparation and invocation identities are
+                    // bound to the member's retained invocation.
+                    || (v3_enforced()
+                        && (!action_preparation_identity_matches_v1(
+                            conflict.private_evaluation_id,
+                            conflict.prepared_patch_digest,
+                            conflict.prepared_result_id,
+                            conflict.preparation_id,
+                        ) || conflict.invocation_id != invocation.invocation_id))
+                    || !conflict_blockers_are_ordered_v1(&conflict.blocked_by)
                 {
                     return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                 }
@@ -7731,7 +7764,7 @@ fn validate_recovered_echo_operation_action_outcomes(
                     if tick_entry.disposition
                         != TickReceiptDisposition::Rejected(TickReceiptRejection::FootprintConflict)
                         || tick_entry.rule_id != conflict.installed_operation_id.as_hash()
-                        || blockers != conflict.blocked_by
+                        || !conflict_blockers_agree_v1(blockers, &conflict.blocked_by)
                         || !decision_coordinate_matches
                     {
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
@@ -8059,29 +8092,21 @@ fn validate_recovered_action_attempts(
                 contract,
             } = &member.arm
             else {
-                // Tag 0 causes 1 to 3 (a void attempt, an aperture stop) are
-                // emitted for a bounded read only. Cause 4, a key deferral,
-                // is decided by the unit's replay below (#1289); a fixed
-                // member takes it only in a record that does not abort and
-                // holds an effect, which this structural check names first.
+                // V20: the tag 0 cause fits the member's kind and context.
+                // Whether a key deferral happened is decided by the unit's
+                // replay below (#1289).
                 if let crate::echo_operation::AttemptArmV1::NoArm(cause) = &member.arm {
-                    let key_deferral =
-                        *cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
-                    let is_effect = invocation.kind
-                        == crate::echo_operation::EchoOperationInvocationKind::EdictEffect;
-                    if is_effect && !key_deferral {
-                        // The writer never voids an effect: a host fault
-                        // while evaluating one fails the Tick (#1279 review).
-                        return Err(refuse(
-                            "an effect member records a tag 0 cause other than a key deferral",
-                        ));
-                    }
-                    if !is_bounded_read
-                        && !is_effect
-                        && (!key_deferral || record.aborts() || !unit_holds_effect)
+                    let kind = if is_bounded_read {
+                        NoArmMemberV1::BoundedRead
+                    } else if invocation.kind
+                        == crate::echo_operation::EchoOperationInvocationKind::EdictEffect
                     {
-                        return Err(refuse("a fixed member records a tag 0 cause"));
-                    }
+                        NoArmMemberV1::Effect
+                    } else {
+                        NoArmMemberV1::Fixed
+                    };
+                    no_arm_cause_fits_member_v1(*cause, kind, record.aborts(), unit_holds_effect)
+                        .map_err(refuse)?;
                 }
                 // A member with no arm (tag 0) stays pending, and so does an
                 // evaluated peer of an aborted unit, whose evidence is
@@ -8316,6 +8341,77 @@ fn validate_recovered_action_attempts(
     }
     published.next_sequence = last_sequence.map_or(0, |last| last.saturating_add(1));
     Ok(published)
+}
+
+/// Whether V3 of C016 Table 70 is checked: always, outside a mutation test
+/// (flyingrobots/echo#1372).
+fn v3_enforced() -> bool {
+    crate::echo_operation::reader_predicate::enforced(
+        crate::echo_operation::reader_predicate::ReaderPredicateV1::V3,
+    )
+}
+
+/// V3: a conflict's blocker list is nonempty and strictly increasing.
+fn conflict_blockers_are_ordered_v1(blocked_by: &[u32]) -> bool {
+    !v3_enforced()
+        || (!blocked_by.is_empty() && blocked_by.windows(2).all(|pair| pair[0] < pair[1]))
+}
+
+/// V3: a conflict's recorded blockers equal the expected ones, whether
+/// recomputed from the reconstructed footprints or read from the commit's
+/// receipt.
+fn conflict_blockers_agree_v1(expected: &[u32], recorded: &[u32]) -> bool {
+    !v3_enforced() || expected == recorded
+}
+
+/// The kind of a member with no arm (tag 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoArmMemberV1 {
+    BoundedRead,
+    Effect,
+    Fixed,
+}
+
+/// V20 (C016 Table 70, as amended by the council ruling of 2026-12-05 on
+/// flyingrobots/echo#1372): a member with no arm (tag 0) carries a cause
+/// that fits its kind. Causes 1 to 3 (a void attempt, an aperture stop) are
+/// a bounded read's only; V19 checks cause 3's abort separately. Cause 4, a
+/// key deferral, is an effect's in any record, and a fixed member's only in
+/// a record that does not abort and whose unit holds an effect; never a
+/// bounded read's. Whether the deferral happened is the unit replay's
+/// (#1289).
+fn no_arm_cause_fits_member_v1(
+    cause: u8,
+    member: NoArmMemberV1,
+    aborts: bool,
+    unit_holds_effect: bool,
+) -> Result<(), &'static str> {
+    if !crate::echo_operation::reader_predicate::enforced(
+        crate::echo_operation::reader_predicate::ReaderPredicateV1::V20,
+    ) {
+        return Ok(());
+    }
+    let key_deferral = cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
+    match member {
+        NoArmMemberV1::BoundedRead if key_deferral => {
+            Err("V20: a bounded-read member records a tag 0 key deferral")
+        }
+        // The writer never voids an effect: a host fault while evaluating
+        // one fails the Tick (#1279 review).
+        NoArmMemberV1::Effect if !key_deferral => {
+            Err("V20: an effect member records a tag 0 cause other than a key deferral")
+        }
+        NoArmMemberV1::Fixed if !key_deferral => {
+            Err("V20: a fixed member records a tag 0 cause other than a key deferral")
+        }
+        NoArmMemberV1::Fixed if aborts => {
+            Err("V20: a fixed member records a tag 0 key deferral in an aborting unit")
+        }
+        NoArmMemberV1::Fixed if !unit_holds_effect => {
+            Err("V20: a fixed member records a tag 0 key deferral in a unit without an effect")
+        }
+        NoArmMemberV1::BoundedRead | NoArmMemberV1::Effect | NoArmMemberV1::Fixed => Ok(()),
+    }
 }
 
 /// Whether a fixed arm's evidence (FE) is bound to its member: the
@@ -10649,13 +10745,90 @@ fn wal_tick_decision_from_observation(
     clippy::panic,
     clippy::items_after_test_module
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         CausalTickReceiptRef, GlobalTick, IngressSubmissionGeneration, IngressTarget, WorldlineId,
         WorldlineTick, WriterHeadKey,
     };
     use bytes::Bytes;
+
+    /// The reader-predicate gate for V3's blocker checks at their helpers
+    /// (flyingrobots/echo#1372): an empty list, a list out of order, and a
+    /// list that differs from the expected one are refused, and accepted
+    /// with only V3 removed.
+    #[test]
+    pub(crate) fn conflict_blocker_predicate_is_proved_by_a_mutation() {
+        use crate::echo_operation::reader_predicate::{
+            disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+        };
+        assert!(conflict_blockers_are_ordered_v1(&[0, 2]));
+        assert!(conflict_blockers_agree_v1(&[0, 2], &[0, 2]));
+        let ordered: [&[u32]; 3] = [&[], &[1, 0], &[0, 0]];
+        for blocked_by in ordered {
+            assert!(
+                !conflict_blockers_are_ordered_v1(blocked_by),
+                "{blocked_by:?}"
+            );
+            let _off = disable_reader_predicate_for_test(Pred::V3);
+            assert!(
+                conflict_blockers_are_ordered_v1(blocked_by),
+                "{blocked_by:?}"
+            );
+        }
+        assert!(!conflict_blockers_agree_v1(&[0], &[1]));
+        let _off = disable_reader_predicate_for_test(Pred::V3);
+        assert!(conflict_blockers_agree_v1(&[0], &[1]));
+    }
+
+    /// The reader-predicate gate for V20 at the member-kind check, the
+    /// narrowest boundary where it fails alone (flyingrobots/echo#1372; C016
+    /// N4 rule 6; council ruling on V20, 2026-12-05). Every tag 0 cause
+    /// against every member kind and context: causes 1 to 3 only for a
+    /// bounded read; cause 4 for an effect in any record, for a fixed member
+    /// only in a record that does not abort and whose unit holds an effect,
+    /// and never for a bounded read. Each refusal names its case, and is
+    /// accepted with only V20 removed. At the host, the unit replay of
+    /// flyingrobots/echo#1289 also refuses the cause-4 vectors.
+    #[test]
+    pub(crate) fn key_deferral_predicate_is_proved_by_a_mutation() {
+        use crate::echo_operation::reader_predicate::{
+            disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+        };
+        use NoArmMemberV1::{BoundedRead, Effect, Fixed};
+        let other_cause_fixed =
+            "V20: a fixed member records a tag 0 cause other than a key deferral";
+        let other_cause_effect =
+            "V20: an effect member records a tag 0 cause other than a key deferral";
+        let fixed_abort = "V20: a fixed member records a tag 0 key deferral in an aborting unit";
+        let fixed_no_effect =
+            "V20: a fixed member records a tag 0 key deferral in a unit without an effect";
+        let read_deferral = "V20: a bounded-read member records a tag 0 key deferral";
+        for cause in 1..=4_u8 {
+            for member in [BoundedRead, Effect, Fixed] {
+                for aborts in [false, true] {
+                    for unit_holds_effect in [false, true] {
+                        let expected = match (member, cause) {
+                            (BoundedRead, 1..=3) | (Effect, 4) => Ok(()),
+                            (BoundedRead, _) => Err(read_deferral),
+                            (Effect, _) => Err(other_cause_effect),
+                            (Fixed, 4) if aborts => Err(fixed_abort),
+                            (Fixed, 4) if !unit_holds_effect => Err(fixed_no_effect),
+                            (Fixed, 4) => Ok(()),
+                            (Fixed, _) => Err(other_cause_fixed),
+                        };
+                        let check = || {
+                            no_arm_cause_fits_member_v1(cause, member, aborts, unit_holds_effect)
+                        };
+                        let case = (cause, member, aborts, unit_holds_effect);
+                        assert_eq!(check(), expected, "{case:?}");
+                        let _off = disable_reader_predicate_for_test(Pred::V20);
+                        assert_eq!(check(), Ok(()), "V20 is the only check: {case:?}");
+                    }
+                }
+            }
+        }
+    }
 
     type BorrowedActionOutcomeBatchWriter =
         for<'a> fn(

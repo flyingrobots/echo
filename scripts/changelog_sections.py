@@ -31,7 +31,7 @@ MISSING, EMPTY, NONE, ENTRY, MALFORMED = "missing", "empty", "none", "entry", "m
 # PRs created before this instant keep their CHANGELOG.md edits (transition rule).
 # Set to the merge time (UTC) of the PR that introduced this check, in its final
 # commit before merging.
-EDIT_CUTOFF = "2026-12-06T00:00:00Z"
+EDIT_CUTOFF = "2026-12-05T18:47:11Z"
 RELEASE_BRANCH_PREFIX = "release/"
 
 _HEADING = re.compile(r"^##\s+changelog\s*$", re.IGNORECASE)

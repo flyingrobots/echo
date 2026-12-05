@@ -34,6 +34,9 @@ pub(crate) const PROMOTED_LOWERER_SHA256: Option<&str> =
 pub(crate) const PROMOTED_VERIFIER_SHA256: Option<&str> =
     record_sha256(PROMOTION_RECORD, b"verifierSha256");
 
+/// Run ids are below 2^53, so every jq version holds them exactly.
+const MAX_RUN_ID_EXCLUSIVE: u64 = 1 << 53;
+
 const RECORD_API_VERSION: &str = "echo.provider-component-promotion/v1";
 const PACKAGE_MANIFEST_PATH: &str = "schemas/edict-provider/package/v1/provider-manifest.echo.json";
 
@@ -100,6 +103,9 @@ pub(crate) struct PromotionRecord {
     pub(crate) api_version: String,
     /// The G4 run that produced the bytes.
     pub(crate) g4: G4Run,
+    /// SHA-256 of the input projection the bytes are promoted for
+    /// (see `provider_status`).
+    pub(crate) inputs: String,
     /// SHA-256 of the promoted lowerer component.
     pub(crate) lowerer_sha256: String,
     /// SHA-256 of the promoted verifier component.
@@ -125,11 +131,28 @@ impl PromotionRecord {
                 bail!("promotion record {field} is not a lowercase SHA-256: {value}");
             }
         }
+        let source = record.g4.source_commit.as_bytes();
+        if !matches!(source.len(), 40 | 64)
+            || !source
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        {
+            bail!("promotion record g4.sourceCommit is not a full lowercase object id");
+        }
+        if record.g4.run_id >= MAX_RUN_ID_EXCLUSIVE {
+            bail!("promotion record g4.runId is not below 2^53");
+        }
+        // One canonical encoding, so the shell twin of `status` can enforce
+        // the same record rules (echo#1338).
+        if record.render()? != text {
+            bail!("promotion record is not in its canonical form; rewrite it with `regenerate`");
+        }
         Ok(record)
     }
 
-    fn digest_fields(&self) -> [(&'static str, &str); 8] {
+    fn digest_fields(&self) -> [(&'static str, &str); 9] {
         [
+            ("inputs", &self.inputs),
             ("lowererSha256", &self.lowerer_sha256),
             ("verifierSha256", &self.verifier_sha256),
             ("packageArtifactSha256", &self.package_artifact_sha256),
@@ -330,7 +353,16 @@ pub(crate) fn regenerate(
             let Some(run) = run else {
                 bail!("regenerate --write requires --run-id and --source-commit");
             };
-            write_promotion(repository_root, &candidates, run)?;
+            for role in ComponentRole::ALL {
+                crate::provider_provenance::check_hash_files(
+                    candidates_directory,
+                    role.name(),
+                    &sha256_hex(candidates.bytes(role)),
+                )?;
+            }
+            let inputs =
+                crate::provider_provenance::promoted_inputs(repository_root, &run.source_commit)?;
+            write_promotion(repository_root, &candidates, run, inputs)?;
             check_promotion(repository_root, &candidates)
         }
         RegenerateMode::Check => check_promotion(repository_root, &candidates),
@@ -341,6 +373,7 @@ fn write_promotion(
     repository_root: &Path,
     candidates: &Candidates,
     run: RunIdentity,
+    inputs: String,
 ) -> Result<()> {
     for role in ComponentRole::ALL {
         for path in role.owned_paths() {
@@ -364,6 +397,7 @@ fn write_promotion(
             lowerer_candidate_sha256: [lowerer.clone(), lowerer.clone()],
             verifier_candidate_sha256: [verifier.clone(), verifier.clone()],
         },
+        inputs,
         lowerer_sha256: lowerer,
         verifier_sha256: verifier,
         package_artifact_sha256: manifest_package_digest(&manifest)?,
@@ -398,6 +432,16 @@ fn check_promotion(repository_root: &Path, candidates: &Candidates) -> Result<()
         );
     }
     check_package(repository_root, record.as_ref(), &mut stale);
+    if let Some(record) = record.as_ref() {
+        match crate::provider_status::inputs_digest(repository_root, "HEAD") {
+            Ok(head) if head == record.inputs => {}
+            Ok(head) => stale.push(format!(
+                "{PROMOTION_RECORD_PATH}: inputs {} is not HEAD's input digest {head}",
+                record.inputs
+            )),
+            Err(error) => stale.push(format!("HEAD input digest: {error:#}")),
+        }
+    }
     if stale.is_empty() {
         Ok(())
     } else {

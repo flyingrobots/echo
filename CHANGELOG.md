@@ -282,6 +282,13 @@
   (--write|--check)` generates `inputs.paths`, the components' build inputs,
   from their `cargo metadata` closure; a test fails when it is stale. CI
   checks are otherwise unchanged.
+- `cargo xtask provider-components status [--rev R]` and
+  `scripts/component-promotion-status.sh [R]` print `current` or `pending`:
+  whether `promotion.json`'s new `inputs` digest equals the commit's input
+  projection, read from git trees under its own `inputs.paths`
+  (flyingrobots/echo#1338, stage 2 of #1336). `regenerate --write` records
+  that digest only after the G4 hash files match the candidates and the G4
+  source commit has `HEAD`'s projection.
 
 ### Changed
 

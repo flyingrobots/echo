@@ -2408,3 +2408,104 @@ fn w9_typed_read_conformance() {
         stopped.join("\n")
     );
 }
+
+/// flyingrobots/echo#1114: the oracle reads the exact invocation bytes Echo
+/// admits, so a one-field change to those bytes changes what both runtimes
+/// receive: Echo's invocation identity, and the oracle's arguments, budget or
+/// atom-read declarations.
+#[test]
+fn one_field_change_reaches_both_runtimes() {
+    let stored = Stored::Document(b"alpha".to_vec());
+    let input = Input::new(b"alpha");
+    let t = oracle_translation().unwrap_or_else(|e| panic!("{e}"));
+    let reached = echo_drive(&stored, &input, &memory_wal()).unwrap_or_else(|e| panic!("{e}"));
+    let base = oracle_case(&t, &reached.invocation, 0);
+    assert_eq!(base.budget, input.budget, "the budget Echo admits");
+    assert_eq!(
+        base.invocation.args,
+        oracle_invocation(&t, &input, 0).args,
+        "the arguments Echo admits"
+    );
+    let decoded = decode_canonical_cbor_v1(&reached.invocation).unwrap_or_else(|e| panic!("{e:?}"));
+    let rewrite = |key: &str, f: &dyn Fn(Cbor) -> Cbor| -> Vec<u8> {
+        let Cbor::Map(entries) = decoded.clone() else {
+            panic!("the invocation is a map")
+        };
+        let entries = entries
+            .into_iter()
+            .map(|(k, v)| if k == text(key) { (k, f(v)) } else { (k, v) })
+            .collect();
+        encode_canonical_cbor_v1(&Cbor::Map(entries)).unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let input_field = |name: &'static str, value: Cbor| {
+        move |v: Cbor| {
+            let Cbor::Bytes(bytes) = v else {
+                panic!("application_input_bytes")
+            };
+            let app = decode_canonical_cbor_v1(&bytes).unwrap_or_else(|e| panic!("{e:?}"));
+            let Cbor::Map(entries) = app else {
+                panic!("the application input is a map")
+            };
+            let entries = entries
+                .into_iter()
+                .map(|(k, old)| {
+                    if k == text(name) {
+                        (k, value.clone())
+                    } else {
+                        (k, old)
+                    }
+                })
+                .collect();
+            Cbor::Bytes(
+                encode_canonical_cbor_v1(&Cbor::Map(entries)).unwrap_or_else(|e| panic!("{e:?}")),
+            )
+        }
+    };
+    let ids = ids();
+    let moved = record([
+        ("warpId", Cbor::Bytes(ids.warp.to_vec())),
+        ("nodeId", Cbor::Bytes(ids.outside.to_vec())),
+        ("typeId", Cbor::Bytes(ids.document.to_vec())),
+    ]);
+    let changes = [
+        (
+            "expected",
+            rewrite(
+                "application_input_bytes",
+                &input_field("expected", Cbor::Bytes(b"alphb".to_vec())),
+            ),
+        ),
+        (
+            "address",
+            rewrite("application_input_bytes", &input_field("address", moved)),
+        ),
+        (
+            "semantic_budget",
+            rewrite("semantic_budget", &|_| {
+                record([
+                    ("tariff", text(AMBYTE_TARIFF_2)),
+                    ("units", Cbor::Integer((U + 1).into())),
+                ])
+            }),
+        ),
+    ];
+    for (name, changed) in changes {
+        assert_ne!(
+            invocation_identity(&changed),
+            invocation_identity(&reached.invocation),
+            "{name}: Echo receives a different invocation"
+        );
+        let got = oracle_case(&t, &changed, 0);
+        assert!(
+            got.invocation.args != base.invocation.args || got.budget != base.budget,
+            "{name}: the oracle receives a different invocation"
+        );
+        if name == "address" {
+            assert_ne!(
+                declared_atom_reads(&got.invocation.args),
+                declared_atom_reads(&base.invocation.args),
+                "address: the oracle's atom-read declarations change"
+            );
+        }
+    }
+}

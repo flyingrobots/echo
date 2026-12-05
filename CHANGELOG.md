@@ -7,6 +7,14 @@
 
 ### Added
 
+- Internal tests `charge_above_u_is_a_violation` and
+  `charge_equal_to_u_is_not_a_violation` (`bounded_read_tick_tests.rs`) pin
+  spec F5 at the completed-run check (flyingrobots/echo#1083). A bound one
+  below the true charge of 13 gives `ChargeExceedsBound { charge: 13,
+  bound: 12 }`, and a bound equal to the charge commits. The test-only
+  `with_semantic_bound_for_test` reaches a bound that installation never
+  admits. Runtime behaviour is unchanged.
+
 - Runtime installation in `warp-core` refuses an authored-effect program
   whose `max_allocated_bytes` is below its static allocation bound, with
   `EffectProgramRefusal::AllocationBelowBound { configured, bound }`

@@ -391,6 +391,55 @@ fn missing_atom_read_is_failed_with_its_evidence() {
     }
 }
 
+/// The retained package with its admitted bound `U` replaced by `bound`,
+/// which installation never admits (C008): the internal boundary of F5.
+fn installed_with_bound(bound: u64) -> InstalledEchoOperation {
+    let mut installed = installed();
+    let EchoOperationProgram::BoundedRead(program) = &mut installed.program else {
+        panic!("a bounded read");
+    };
+    *program = Arc::new((**program).clone().with_semantic_bound_for_test(bound));
+    installed
+}
+
+/// The `ambyte-tariff/2` charge of the five-byte `hello` read that holds:
+/// `(5 + 5) + 2 + 1` (spec Section 7.3), not computed by the code under test.
+const HELLO_CHARGE: u64 = 13;
+
+/// Spec F5 (Section 4.3; C005 Table 27 row 1; C007 Table 45): a complete run
+/// whose charge exceeds the admitted `U` is `ChargeExceedsBound` with the
+/// completed charge and `U`, and no observation, reads or proposal.
+#[test]
+fn charge_above_u_is_a_violation() {
+    let installed = installed_with_bound(HELLO_CHARGE - 1);
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Violated(violation) => assert_eq!(
+            violation,
+            bounded_read_evaluator::BoundedReadViolation::ChargeExceedsBound {
+                charge: HELLO_CHARGE,
+                bound: HELLO_CHARGE - 1,
+            }
+        ),
+        other => panic!("expected ChargeExceedsBound, got {other:?}"),
+    }
+}
+
+/// The edge of F5: a charge equal to `U` is no violation; the read commits.
+#[test]
+fn charge_equal_to_u_is_not_a_violation() {
+    let installed = installed_with_bound(HELLO_CHARGE);
+    let state = state(atom(document(), b"hello"), None);
+    let read = hello_read(&installed, &state, basis(&state));
+    match disposition(&installed, &read, &state) {
+        bounded_read_commit::BoundedReadDisposition::Commit { evaluation, .. } => {
+            assert_eq!(evaluation.semantic_charge(), Some(HELLO_CHARGE));
+        }
+        other => panic!("expected a commit at C = U, got {other:?}"),
+    }
+}
+
 /// C014 K3 step 4 (C007, "Aperture codes"): a read outside the accepted
 /// aperture stops before the read, with no observation; it is not committed.
 #[test]

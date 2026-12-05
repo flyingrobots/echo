@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Sequence, Tuple
 
-MISSING, EMPTY, NONE, ENTRY = "missing", "empty", "none", "entry"
+MISSING, EMPTY, NONE, ENTRY, MALFORMED = "missing", "empty", "none", "entry", "malformed"
 
 # PRs created before this instant keep their CHANGELOG.md edits (transition rule).
 # Set to the merge time (UTC) of the PR that introduced this check, in its final
@@ -35,14 +35,15 @@ RELEASE_BRANCH_PREFIX = "release/"
 
 _HEADING = re.compile(r"^##\s+changelog\s*$", re.IGNORECASE)
 _NEXT_HEADING = re.compile(r"^#{1,2}\s")
+_ANY_HEADING = re.compile(r"^ {0,3}#{1,6}\s")
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _NONE = re.compile(r"^none:\s*(.*)$", re.IGNORECASE | re.DOTALL)
 _UNRELEASED = re.compile(r"^## \[?Unreleased\]?[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_RELEASE = re.compile(r"^## ", re.MULTILINE)
 _MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) ")
 _SQUASH_SUBJECT = re.compile(r"\(#(\d+)\)\s*$")
-_LIST_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s")
-_FENCE = re.compile(r"^ {0,3}(```|~~~)")
+_LIST_ITEM = re.compile(r"^((?:[-*+]|\d+[.)])\s+)(.*)$")
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 class Section(NamedTuple):
@@ -55,6 +56,23 @@ class MergedPr(NamedTuple):
     body: Optional[str]  # None when the PR could not be read
 
 
+def _outside_fences(lines: Sequence[str]) -> List[bool]:
+    """Mark each line True when it is outside fenced code (CommonMark fences; fence lines count as inside)."""
+    marks: List[bool] = []
+    fence = ""
+    for line in lines:
+        if not fence:
+            opener = _FENCE_OPEN.match(line)
+            fence = opener.group(1) if opener else ""
+            marks.append(not opener)
+            continue
+        marks.append(False)
+        close = re.match(r"^ {0,3}(" + re.escape(fence[0]) + r"{%d,})\s*$" % len(fence), line)
+        if close:
+            fence = ""
+    return marks
+
+
 def extract(body: str) -> Section:
     """Return the PR body's `## Changelog` section, classified."""
     lines = _COMMENT.sub("", body.replace("\r\n", "\n")).split("\n")
@@ -65,33 +83,21 @@ def extract(body: str) -> Section:
     end = next(
         (i for i in range(start + 1, len(lines)) if outside[i] and _NEXT_HEADING.match(lines[i])), len(lines)
     )
-    text = "\n".join(line.rstrip() for line in lines[start + 1 : end]).strip("\n")
-    text = re.sub(r"\n{3,}", "\n\n", text)
+    body_lines = lines[start + 1 : end]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in body_lines).strip("\n"))
     if not text.strip():
         return Section(EMPTY, "")
+    if "<!--" in text:
+        return Section(MALFORMED, "an unterminated `<!--` comment")
+    if any(outside[start + 1 + i] and _ANY_HEADING.match(line) for i, line in enumerate(body_lines)):
+        return Section(MALFORMED, "a heading inside the section")
     none = _NONE.match(text.strip())
     if none:
         reason = none.group(1).strip()
+        if "\n\n" in reason or any(_LIST_ITEM.match(line) for line in reason.split("\n")):
+            return Section(MALFORMED, "entries after `none:`")
         return Section(NONE, reason) if reason else Section(EMPTY, "")
     return Section(ENTRY, text)
-
-
-def _outside_fences(lines: Sequence[str]) -> List[bool]:
-    """Mark each line True when it is outside a fenced code block (fence lines count as inside)."""
-    marks = []
-    fence = None
-    for line in lines:
-        opener = _FENCE.match(line)
-        if fence is None and opener:
-            fence = opener.group(1)
-            marks.append(False)
-        elif fence is not None:
-            marks.append(False)
-            if line.lstrip().startswith(fence):
-                fence = None
-        else:
-            marks.append(True)
-    return marks
 
 
 def check_message(section: Section) -> Optional[str]:
@@ -100,6 +106,8 @@ def check_message(section: Section) -> Optional[str]:
         return "The PR description is missing a `## Changelog` section (a line reading exactly `## Changelog`)."
     if section.kind == EMPTY:
         return "The `## Changelog` section is empty: describe the change, or write `none: <reason>`."
+    if section.kind == MALFORMED:
+        return f"The `## Changelog` section has {section.text}; `none: <reason>` must be the whole section."
     return None
 
 
@@ -123,40 +131,40 @@ def pr_numbers(subjects: Sequence[str]) -> List[int]:
     return numbers
 
 
-def _blocks(text: str) -> List[str]:
+def _blocks(text: str) -> List[List[str]]:
     """Split on blank lines outside fenced code; a fenced block is never split."""
     lines = text.split("\n")
-    outside = _outside_fences(lines)
     blocks: List[List[str]] = [[]]
-    for line, out in zip(lines, outside):
+    for line, out in zip(lines, _outside_fences(lines)):
         if out and not line.strip():
             blocks.append([])
         else:
             blocks[-1].append(line)
-    return ["\n".join(block) for block in blocks if block]
+    return [block for block in blocks if block]
+
+
+def _indent(lines: Sequence[str]) -> List[str]:
+    return ["  " + line if line else "" for line in lines]
 
 
 def _render_entry(number: int, text: str) -> List[str]:
+    """Render one PR's entry; the `(#N)` reference opens each top-level item, never inside code."""
+    ref = f"(#{number})"
     out: List[str] = []
-    prose_open = False
     for block in _blocks(text):
-        lines = block.split("\n")
-        if _FENCE.match(lines[0]) and out:
+        item = _LIST_ITEM.match(block[0])
+        if item:
+            for line in block:
+                top = _LIST_ITEM.match(line)
+                out.append(f"{top.group(1)}{ref} {top.group(2)}" if top else line)
+        elif out:
             out.append("")
-            out.extend("  " + line if line else "" for line in lines)
-        elif _LIST_ITEM.match(lines[0]):
-            for i, line in enumerate(lines):
-                last = i + 1 == len(lines) or _LIST_ITEM.match(lines[i + 1])
-                out.append(f"{line} (#{number})" if last else line)
-            prose_open = False
-        elif not prose_open:
-            out.append("- " + lines[0])
-            out.extend("  " + line for line in lines[1:])
-            out[-1] += f" (#{number})"
-            prose_open = True
+            out.extend(_indent(block))
+        elif _FENCE_OPEN.match(block[0]):
+            out.extend([f"- {ref}", ""] + _indent(block))
         else:
-            out.append("")
-            out.extend("  " + line if line else "" for line in lines)
+            out.append(f"- {ref} {block[0]}")
+            out.extend(_indent(block[1:]))
     return out
 
 
@@ -165,10 +173,7 @@ def render_release(version: str, date: str, prs: Sequence[MergedPr]) -> Tuple[st
     entries: List[str] = []
     missing: List[int] = []
     for pr in prs:
-        if pr.body is None:
-            missing.append(pr.number)
-            continue
-        section = extract(pr.body)
+        section = extract(pr.body) if pr.body is not None else Section(MISSING, "")
         if section.kind == ENTRY:
             entries.extend(_render_entry(pr.number, section.text))
         elif section.kind != NONE:
@@ -179,7 +184,10 @@ def render_release(version: str, date: str, prs: Sequence[MergedPr]) -> Tuple[st
 
 def insert_release(changelog: str, section: str) -> str:
     """Put the release section under an emptied Unreleased heading, folding legacy Unreleased text in."""
+    if not changelog.endswith("\n"):
+        changelog += "\n"
     release_heading, _, entries = section.partition("\n")
+    entries = entries.strip("\n")
     version = release_heading.split("]")[0] + "]"
     existing = re.search("^" + re.escape(version) + ".*$", changelog, re.MULTILINE)
     if existing is not None:
@@ -188,11 +196,8 @@ def insert_release(changelog: str, section: str) -> str:
             raise ValueError(f"CHANGELOG.md has `{existing.group(0)}`, not `{release_heading}`: pass its --date")
         cut = existing.end() + 1
         following = _NEXT_RELEASE.search(changelog, cut)
-        present = changelog[cut : following.start() if following else len(changelog)]
-        refs = set(re.findall(r"\(#\d+\)", entries))
-        if any(ref in present for ref in refs):
+        if entries and entries in changelog[cut : following.start() if following else len(changelog)]:
             raise ValueError(f"`{release_heading}` already holds these entries; write them once")
-        entries = entries.strip("\n")
         return changelog[:cut] + ("\n" + entries + "\n" if entries else "") + changelog[cut:]
     heading = _UNRELEASED.search(changelog)
     if heading is None:
@@ -201,9 +206,10 @@ def insert_release(changelog: str, section: str) -> str:
     following = _NEXT_RELEASE.search(changelog, body_start)
     body_end = following.start() if following else len(changelog)
     legacy = changelog[body_start:body_end].strip("\n")
-    release = section.rstrip("\n") + "\n\n" + (legacy + "\n\n" if legacy else "")
+    parts = [release_heading] + ([entries] if entries else []) + ([legacy] if legacy else [])
+    release = "\n\n".join(parts) + "\n"
     tail = changelog[body_end:]
-    return changelog[:body_start] + "\n" + (release if tail else release.rstrip("\n") + "\n") + tail
+    return changelog[:body_start] + "\n" + release + ("\n" + tail if tail else "")
 
 
 def _git_subjects(base: str, head: str) -> List[str]:

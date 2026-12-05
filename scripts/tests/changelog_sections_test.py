@@ -64,6 +64,33 @@ class Extract(unittest.TestCase):
             "Added the `--trace` flag:\n\n```sh\n# run it\n\necho-cli --trace\n```",
         )
 
+    def test_longer_fence_is_closed_only_by_an_equal_or_longer_bare_fence(self):
+        body = "## Changelog\n\nText.\n\n````\n```bash\n## Other\n```\n````\n\n## Tests\n"
+        section = cs.extract(body)
+        self.assertEqual(section.text, "Text.\n\n````\n```bash\n## Other\n```\n````")
+
+    def test_fence_with_info_string_does_not_close(self):
+        body = "## Changelog\n\nText.\n\n```\n```bash\n## Other\n```\n"
+        self.assertEqual(cs.extract(body).text, "Text.\n\n```\n```bash\n## Other\n```")
+
+    def test_unterminated_comment_is_malformed(self):
+        section = cs.extract("## Changelog\n\nReal text.\n<!-- unfinished\n")
+        self.assertEqual(section.kind, cs.MALFORMED)
+        self.assertIsNotNone(cs.check_message(section))
+
+    def test_none_followed_by_entries_is_malformed(self):
+        section = cs.extract("## Changelog\n\nnone: x\n- real entry\n")
+        self.assertEqual(section.kind, cs.MALFORMED)
+        self.assertIsNotNone(cs.check_message(section))
+
+    def test_heading_inside_the_section_is_malformed(self):
+        section = cs.extract("## Changelog\n\n### Added\n\n- x\n")
+        self.assertEqual(section.kind, cs.MALFORMED)
+
+    def test_none_reason_may_wrap_lines(self):
+        section = cs.extract("## Changelog\n\nnone: CI only,\nno shipped change.\n")
+        self.assertEqual((section.kind, section.text), (cs.NONE, "CI only,\nno shipped change."))
+
     def test_heading_inside_a_fence_is_not_the_section(self):
         self.assertEqual(cs.extract(fixture("heading-in-fence.md")).kind, cs.MISSING)
 
@@ -116,10 +143,10 @@ class Render(unittest.TestCase):
         self.assertEqual(
             rendered,
             "## [0.2.0] - 2026-12-05\n\n"
-            "- The reader accepts empty ropes. (#7)\n\n"
+            "- (#7) The reader accepts empty ropes.\n\n"
             "  An empty rope now reads back as zero\n  bytes instead of failing.\n"
-            "- Added `echo-cli verify`. (#9)\n"
-            "- Removed the `--legacy` flag;\n  use `--strict` instead.\n  - nested detail (#9)\n",
+            "- (#9) Added `echo-cli verify`.\n"
+            "- (#9) Removed the `--legacy` flag;\n  use `--strict` instead.\n  - nested detail\n",
         )
 
     def test_fenced_block_stays_inside_its_entry(self):
@@ -127,12 +154,22 @@ class Render(unittest.TestCase):
         self.assertEqual(
             rendered,
             "## [0.2.0] - 2026-12-05\n\n"
-            "- Added the `--trace` flag: (#5)\n\n  ```sh\n  # run it\n\n  echo-cli --trace\n  ```\n",
+            "- (#5) Added the `--trace` flag:\n\n  ```sh\n  # run it\n\n  echo-cli --trace\n  ```\n",
         )
 
     def test_unreadable_pr_is_reported_not_fatal(self):
         rendered, missing = cs.render_release("0.2.0", "2026-12-05", [cs.MergedPr(5, None)])
         self.assertEqual((rendered, missing), ("## [0.2.0] - 2026-12-05\n", [5]))
+
+    def test_section_that_is_only_a_fence_keeps_the_fence_closed(self):
+        body = "## Changelog\n\n```\ncode\n```\n"
+        rendered, _ = cs.render_release("0.2.0", "2026-12-05", [cs.MergedPr(7, body)])
+        self.assertEqual(rendered, "## [0.2.0] - 2026-12-05\n\n- (#7)\n\n  ```\n  code\n  ```\n")
+
+    def test_prose_after_a_list_continues_the_last_item(self):
+        body = "## Changelog\n\n- a\n- b\n\nMore about b.\n"
+        rendered, _ = cs.render_release("0.2.0", "2026-12-05", [cs.MergedPr(3, body)])
+        self.assertEqual(rendered, "## [0.2.0] - 2026-12-05\n\n- (#3) a\n- (#3) b\n\n  More about b.\n")
 
     def test_prs_without_a_valid_section_are_reported_not_rendered(self):
         prs = [cs.MergedPr(3, fixture("missing.md")), cs.MergedPr(4, fixture("empty.md"))]
@@ -171,6 +208,15 @@ class Render(unittest.TestCase):
         changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n- new (#9)\n"
         with self.assertRaises(ValueError):
             cs.insert_release(changelog, "## [0.2.0] - 2026-12-05\n\n- new (#9)\n")
+
+    def test_legacy_entry_citing_the_same_pr_does_not_block_the_write(self):
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n- Legacy wording (#9).\n"
+        out = cs.insert_release(changelog, "## [0.2.0] - 2026-12-05\n\n- (#9) new\n")
+        self.assertIn("- (#9) new\n\n- Legacy wording (#9).", out)
+
+    def test_unreleased_heading_at_end_of_file_gets_a_blank_line(self):
+        out = cs.insert_release("# Changelog\n\n## Unreleased", "## [1.0] - 2026-12-05\n\n- (#1) x\n")
+        self.assertEqual(out, "# Changelog\n\n## Unreleased\n\n## [1.0] - 2026-12-05\n\n- (#1) x\n")
 
     def test_changelog_without_unreleased_heading_is_refused(self):
         with self.assertRaises(ValueError):

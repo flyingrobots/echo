@@ -1592,3 +1592,112 @@ fn void_cause_follows_the_limit_reached() {
         2
     );
 }
+
+/// Settles `candidates` on `state` and returns the raw settlement.
+fn settle_raw(
+    state: &mut WorldlineState,
+    candidates: Vec<SchedulerEchoOperationCandidateV1>,
+) -> Result<EchoOperationActionBatchSettlementV1, EchoOperationCommitErrorV1> {
+    let writer_head = head(state);
+    let state_root_before = state.state_root();
+    settlement::settle_action_batch_v1(
+        candidates,
+        writer_head,
+        state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+        true,
+    )
+}
+
+/// flyingrobots/echo#1065 acceptance 2, settlement half: a candidate that
+/// ends `Failed` (a missing atom, with its observation) reaches the one
+/// Action-batch authority, which makes no commit: the state, its root and
+/// the frontier are unchanged, and the member's decision is terminal.
+#[test]
+fn failed_candidate_does_not_advance_the_parent() {
+    let installed = installed();
+    let mut state = state(None, None);
+    let on = basis(&state);
+    let read = hello_read(&installed, &state, on);
+    let preparation = prepare(&installed, &read, &state, on);
+    let EchoOperationPreparationV1::BoundedRead(prepared) = &preparation else {
+        panic!("a bounded-read preparation: {preparation:?}");
+    };
+    assert!(
+        matches!(prepared.arm(), EchoOperationBoundedReadArmV1::Failed { .. }),
+        "the read fails: {prepared:?}"
+    );
+    assert!(
+        prepared.observation().is_some(),
+        "the failure keeps its observation"
+    );
+    let expected = prepared.clone();
+    let root_before = state.state_root();
+    let tick_before = state.current_tick();
+
+    let batch = vec![candidate(0, &state, &read, preparation)];
+    let settled = settle_raw(&mut state, batch).expect("the unit settles");
+    let EchoOperationActionBatchSettlementV1::NoCommit(members) = settled else {
+        panic!("a unit with a bounded read and no committing candidate makes no commit");
+    };
+    assert_eq!(members.len(), 1);
+    assert_eq!((members[0].0, members[0].1), ([100; 32], [110; 32]));
+    // The member's decision is the terminal `Failed` arm with its observation,
+    // exactly as prepared (C016 Table 66 tag 6).
+    match &members[0].2 {
+        EchoOperationNoCommitDecisionV1::BoundedRead(recorded) => {
+            assert_eq!(recorded.arm(), expected.arm());
+            assert!(matches!(
+                recorded.arm(),
+                EchoOperationBoundedReadArmV1::Failed { .. }
+            ));
+            assert_eq!(recorded.observation(), expected.observation());
+        }
+        other => panic!("the member keeps its Failed arm: {other:?}"),
+    }
+    assert_eq!(state.state_root(), root_before, "the state is unchanged");
+    assert_eq!(
+        state.current_tick(),
+        tick_before,
+        "the frontier is unchanged"
+    );
+}
+
+/// flyingrobots/echo#1065 acceptance 7: the empty-candidate-vector boundary
+/// of the batch function. An empty unit has nothing to settle and changes no
+/// state. Pinned exactly: with the bounded-read flag it is an empty no-commit
+/// settlement (N6-b); without it the batch authority refuses it as
+/// `AttributionIncomplete`, so an empty fixed unit can never commit either.
+#[test]
+fn empty_candidate_vector_makes_no_commit() {
+    let mut state = state(atom(document(), b"hello"), None);
+    let root_before = state.state_root();
+    let tick_before = state.current_tick();
+    assert!(matches!(
+        settle_raw(&mut state, Vec::new()),
+        Ok(EchoOperationActionBatchSettlementV1::NoCommit(members)) if members.is_empty()
+    ));
+    let state_root_before = state.state_root();
+    let fixed = settlement::settle_action_batch_v1(
+        Vec::new(),
+        head(&state),
+        &mut state,
+        &mut crate::tick_patch::StateJournal::default(),
+        state_root_before,
+        GlobalTick::from_raw(1),
+        crate::POLICY_ID_NO_POLICY_V0,
+        false,
+    );
+    assert!(matches!(
+        fixed,
+        Err(EchoOperationCommitErrorV1::AttributionIncomplete {
+            decided: 0,
+            entries: 0
+        })
+    ));
+    assert_eq!(state.state_root(), root_before);
+    assert_eq!(state.current_tick(), tick_before);
+}

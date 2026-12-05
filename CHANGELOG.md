@@ -20,6 +20,17 @@
 
 ### Added
 
+- The seven Acceptance witnesses of flyingrobots/echo#1065, under ruling
+  C016 N6-b (units that hold a bounded read): `all_refused_tick_does_not_advance_the_parent`,
+  `failed_candidate_does_not_advance_the_parent` (a failed bounded read
+  through `tick_once` and through `settle_action_batch_v1`; the mixed-unit
+  fixed language-class witness is reassigned to flyingrobots/echo#1373), `successive_refused_attempts_stay_separately_attributable`,
+  `fresh_intent_on_the_unchanged_parent_is_still_eligible`,
+  `committed_empty_proposal_advances_the_parent`,
+  `recovered_host_reproduces_the_refusal_without_a_commit` and
+  `empty_candidate_vector_makes_no_commit`. They pass on the behaviour
+  #1216 and #1217 delivered; runtime behaviour is unchanged.
+
 - Tests for the last two items of flyingrobots/echo#1078 (ruling C009).
   `each_submission_is_checked_against_its_own_heads_worldline`
   (`tests/bounded_read_invocation/operational_admission.rs`) covers boundary

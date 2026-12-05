@@ -39,8 +39,11 @@ edited, by `cargo xtask provider-components inputs --write` from the
 `echo-edict-provider-verifier` (the wasm target, plus the unfiltered host closure for build scripts and
 proc-macros; normal and build edges): each
 workspace crate's directory, each external package's `Cargo.lock` version and
-checksum, each file a closure crate's `src/` or `build.rs` embeds from
-outside its directory (`include_bytes!`, `include_str!`, `#[path]`), the
+checksum, each file a closure crate's build targets compile in from outside
+the listed crate directories (`include!`, `include_bytes!`, `include_str!`,
+`#[path]`, found by walking the module tree from `src/lib.rs`, `src/main.rs`,
+`src/bin/*` and `build.rs`, following `#[path]` files and skipping
+`#[cfg(test)]` items with everything they reach), the
 closure of xtask's componentization crates, `rust-toolchain*`,
 `.cargo/config*`, the workspace `Cargo.toml` (release profile), the G4 workflow
 and xtask's component build driver. An xtask test fails when the list is stale

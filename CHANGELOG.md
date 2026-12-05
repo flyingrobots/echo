@@ -12,6 +12,14 @@
   its other error exits do (flyingrobots/echo#1072). Witness:
   `coordinator_error_restores_host_admission_state`.
 
+- The embedded-input scan behind `inputs.paths` walks each component
+  crate's module tree: it reads plain `include!` (refusing a non-literal one
+  outside `cfg(test)`), scans files reached through `#[path]`, resolves
+  `#[path]` inside inline `mod {}` blocks from that module, ignores comments
+  and string contents, and skips `#[cfg(test)]` items. The 22 test-only
+  fixtures it used to list are no longer inputs, so test-only changes no
+  longer make `status` report `pending` (flyingrobots/echo#1393).
+
 ### Fixed (CI)
 
 - `classify-changes` no longer shallow-fetches the base ref, so a pull

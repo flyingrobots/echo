@@ -6718,6 +6718,20 @@ pub struct EchoOperationObstructionV1 {
 }
 
 impl EchoOperationObstructionV1 {
+    /// Flips one byte of one fixed-evidence identity: the installed
+    /// operation id, or else the invocation id (C016 Required outcomes, a
+    /// recovery vector that changes only one FE identity).
+    #[cfg(any(test, feature = "host_test"))]
+    pub(crate) fn change_evidence_identity_for_test(&mut self, installed_operation: bool) {
+        if installed_operation {
+            self.installed_operation_id.0[0] ^= 1;
+        } else {
+            self.invocation_id.0[0] ^= 1;
+        }
+    }
+}
+
+impl EchoOperationObstructionV1 {
     /// Returns the stable obstruction category.
     #[must_use]
     pub const fn kind(&self) -> EchoOperationObstructionKindV1 {

@@ -946,6 +946,24 @@ impl TrustedRuntimeWalRecovery {
         }
     }
 
+    /// Changes one fixed-evidence identity of one retained obstruction (FE,
+    /// tags 2 and 4): the installed operation id, or else the invocation id
+    /// (C016 Required outcomes; flyingrobots/echo#1372).
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn change_echo_operation_action_fixed_evidence_identity_for_test(
+        &mut self,
+        submission_id: Hash,
+        installed_operation: bool,
+    ) {
+        if let Some((_, _, crate::EchoOperationActionOutcomeV1::Obstructed(obstruction))) = self
+            .echo_operation_action_outcomes
+            .iter_mut()
+            .find(|(candidate, _, _)| *candidate == submission_id)
+        {
+            obstruction.change_evidence_identity_for_test(installed_operation);
+        }
+    }
+
     /// Replaces one rejected preparation identity for adversarial tests.
     #[cfg(any(test, feature = "host_test"))]
     pub fn replace_echo_operation_action_conflict_preparation_for_test(

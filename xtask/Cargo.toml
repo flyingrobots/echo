@@ -29,6 +29,7 @@ warp-cli = { path = "../crates/warp-cli", version = "0.1.0" }
 warp-core = { workspace = true, features = ["native_rule_bootstrap", "trusted_runtime"] }
 wit-component = "=0.251.0"
 wit-parser = "=0.251.0"
+yaml-rust2 = "0.11"
 
 
 [lints]

@@ -190,10 +190,7 @@ fn superseded_without_a_successor_is_reported() {
 #[test]
 fn superseded_with_an_existing_successor_passes() {
     let repo = Repo::new("successor");
-    repo.write(
-        "docs/topics/scheduler/studies/faster.md",
-        "# Successor\n",
-    );
+    repo.write("docs/topics/scheduler/studies/faster.md", "# Successor\n");
     let study = repo.study(&valid().replace(
         "status: current",
         "status: superseded\nsuperseded_by: docs/topics/scheduler/studies/faster.md",
@@ -242,7 +239,7 @@ fn studies_are_found_only_under_topic_study_directories() {
     let repo = Repo::new("find");
     repo.study(&valid());
     repo.write("docs/studies/old.md", "# Old\n");
-    repo.write("docs/topics/Scheduler/studies/camel.md", "# Camel\n");
+    repo.write("docs/topics/BlockerIndex/studies/camel.md", "# Camel\n");
     repo.write("docs/topics/scheduler/studies/fast/notes.md", "# Nested\n");
     let found = find_studies(&repo.root).unwrap();
     assert_eq!(
@@ -253,7 +250,7 @@ fn studies_are_found_only_under_topic_study_directories() {
         found.misplaced,
         vec![
             PathBuf::from("docs/studies/old.md"),
-            PathBuf::from("docs/topics/Scheduler/studies/camel.md"),
+            PathBuf::from("docs/topics/BlockerIndex/studies/camel.md"),
         ]
     );
 }

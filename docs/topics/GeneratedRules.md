@@ -831,7 +831,7 @@ generated Wesley and Ambyte packs with `footprint_enforce_release` so a generato
 cannot silently ship false declarations.
 
 The `footprint_enforce_release` qualification lane is not wired into CI.
-No Wesley or Ambyte package is currently footprint-release-qualified. The
+No Wesley or Edict package is currently footprint-release-qualified. The
 digest-locked Edict provider package proves publication identity and
 reproducibility, not runtime installation or footprint qualification. The Ambyte
 path now has positive provider-native installation and invocation witnesses,

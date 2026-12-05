@@ -172,7 +172,7 @@ dispatch its installed rule through the shared scheduler, and retain exact
 package-, operation-, Target-IR-, and rule-bound evidence through the receipt
 and WAL. That capability does not mean a Jim operation has been authored,
 generated, admitted, installed, or authorized; this case study must still
-designate an actual Ambyte-authored Jim operation before claiming Jim execution.
+designate an actual Edict-authored Jim operation before claiming Jim execution.
 
 Package installation is host authority. The application-facing handle cannot
 replace the package after it has submitted work.

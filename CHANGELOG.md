@@ -5,18 +5,24 @@
 
 ## Unreleased
 
+### Fixed (CI)
+
+- `classify-changes` no longer shallow-fetches the base ref, so a pull
+  request branched from an older `main` keeps its merge base
+  (flyingrobots/echo#1386).
+
 ### Added
 
-- `schemas/edict-provider/components/v1/promotion.json` records every
-  promoted provider-component digest and the G4 run that built the bytes;
-  xtask's approved identities and the `echo-wesley-gen` package goldens read
-  it (flyingrobots/echo#1337, stage 1 of #1336).
-  `cargo xtask provider-components regenerate --candidates <dir>
-  (--write|--check)` is the one command that writes the component bytes, the
-  provider package and the record. `cargo xtask provider-components inputs
-  (--write|--check)` generates `inputs.paths`, the components' build inputs,
-  from their `cargo metadata` closure; a test fails when it is stale. CI
-  checks are otherwise unchanged.
+- Tests for the last two items of flyingrobots/echo#1078 (ruling C009).
+  `each_submission_is_checked_against_its_own_heads_worldline`
+  (`tests/bounded_read_invocation/operational_admission.rs`) covers boundary
+  vector 4 with two worldlines on one host and one grant that authorizes
+  only the first: the same read commits on the first and is
+  `ReadApertureUnauthorized` on the second.
+  `replacement_after_admission_keeps_the_admitted_grant` (an in-crate host
+  test) covers installation case 4. A read admitted under grant A′ keeps
+  A′'s canonical bytes and commits after policy B and grant B replace the
+  pair. Runtime behaviour is unchanged.
 
 - Internal tests `semantic_meter_overflow_is_charge_overflow`
   (`bounded_read_tick_tests.rs`) and
@@ -247,6 +253,17 @@
   (`Recorder::certified_rounds`) and refuses a model whose loop and fold
   bounds are not exactly those, in the judgment's order. An external action and input constraints are
   refused.
+
+- `schemas/edict-provider/components/v1/promotion.json` records every
+  promoted provider-component digest and the G4 run that built the bytes;
+  xtask's approved identities and the `echo-wesley-gen` package goldens read
+  it (flyingrobots/echo#1337, stage 1 of #1336).
+  `cargo xtask provider-components regenerate --candidates <dir>
+  (--write|--check)` is the one command that writes the component bytes, the
+  provider package and the record. `cargo xtask provider-components inputs
+  (--write|--check)` generates `inputs.paths`, the components' build inputs,
+  from their `cargo metadata` closure; a test fails when it is stale. CI
+  checks are otherwise unchanged.
 
 ### Changed
 

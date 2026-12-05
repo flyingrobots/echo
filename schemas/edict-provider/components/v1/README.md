@@ -41,8 +41,8 @@ proc-macros; normal and build edges): each
 workspace crate's directory, each external package's `Cargo.lock` version and
 checksum, each file a closure crate's build targets compile in from outside
 the listed crate directories (`include!`, `include_bytes!`, `include_str!`,
-`#[path]`, found by walking the module tree from `src/lib.rs`, `src/main.rs`,
-`src/bin/*` and `build.rs`, following `#[path]` files and skipping
+`#[path]`, found by walking the module tree from each lib, bin, proc-macro
+and build-script target `cargo metadata` reports, following `#[path]` files and skipping
 `#[cfg(test)]` items with everything they reach), the
 closure of xtask's componentization crates, `rust-toolchain*`,
 `.cargo/config*`, the workspace `Cargo.toml` (release profile), the G4 workflow

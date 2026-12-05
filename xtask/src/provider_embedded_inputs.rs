@@ -17,7 +17,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Repository-relative files outside `crate_dir` that its build targets
-/// (`src/lib.rs`, `src/main.rs`, `src/bin/*`, `build.rs`) compile in.
+/// (as `cargo metadata` resolves them: lib, bin, proc-macro, build script)
+/// compile in.
 ///
 /// # Errors
 ///
@@ -42,67 +43,87 @@ pub(crate) fn embedded_outside(
     Ok(walk.found)
 }
 
-/// The crate's build-target root files.
-///
-/// Only Cargo's default target layout is supported: a manifest that sets a
-/// target `path`, a non-default `build` script or `autobins` is refused
-/// rather than scanned from the wrong root.
+/// The crate's build-target root files, as Cargo resolves them: every
+/// `lib`, `bin`, `proc-macro` and `custom-build` target of the package whose
+/// manifest is `crate_root/Cargo.toml`. Tests, benches and examples never
+/// reach the component bytes.
 fn build_targets(crate_root: &Path) -> Result<Vec<PathBuf>> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        packages: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        manifest_path: PathBuf,
+        targets: Vec<Target>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Target {
+        kind: Vec<String>,
+        src_path: PathBuf,
+    }
     let manifest = crate_root.join("Cargo.toml");
-    if manifest.is_file() {
-        let text = fs::read_to_string(&manifest)
-            .with_context(|| format!("failed to read {}", manifest.display()))?;
-        let mut section = String::new();
-        for raw in text.lines() {
-            // Comments, spaces and key quotes do not change the meaning.
-            let line: String = raw
-                .split('#')
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
-                .collect();
-            if line.starts_with('[') {
-                section = line;
-                continue;
-            }
-            let (key, value) = line.split_once('=').unwrap_or((&line, ""));
-            let key = match section.as_str() {
-                "" => key.to_owned(),
-                _ => format!("{}.{key}", section.trim_matches(['[', ']'])),
-            };
-            let custom = matches!(key.as_str(), "lib.path" | "bin.path" | "package.autobins")
-                || (key == "package.build" && value != "build.rs");
-            if custom {
-                bail!(
-                    "{}: `{}`: only the default target layout is scanned",
-                    manifest.display(),
-                    raw.trim()
-                );
-            }
-        }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = std::process::Command::new(cargo)
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--offline",
+        ])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()
+        .context("failed to start cargo metadata")?;
+    if !output.status.success() {
+        bail!(
+            "cargo metadata for {} failed: {}",
+            manifest.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
-    let mut targets: Vec<PathBuf> = ["src/lib.rs", "src/main.rs", "build.rs"]
-        .iter()
-        .map(|path| crate_root.join(path))
-        .filter(|path| path.is_file())
-        .collect();
-    let bins = crate_root.join("src/bin");
-    if bins.is_dir() {
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(&bins)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|extension| extension == "rs") {
-                entries.push(path);
-            } else if path.join("main.rs").is_file() {
-                entries.push(path.join("main.rs"));
-            }
-        }
-        entries.sort();
-        targets.extend(entries);
-    }
+    let metadata: Metadata =
+        serde_json::from_slice(&output.stdout).context("cargo metadata output is not valid")?;
+    let manifest = fs::canonicalize(&manifest)?;
+    let package = metadata
+        .packages
+        .into_iter()
+        .find(|package| fs::canonicalize(&package.manifest_path).ok().as_ref() == Some(&manifest))
+        .with_context(|| format!("cargo metadata has no package at {}", manifest.display()))?;
+    let canonical_root = manifest.parent().context("manifest has a parent")?;
+    let mut targets: Vec<PathBuf> = package
+        .targets
+        .into_iter()
+        .filter(|target| {
+            target.kind.iter().any(|kind| {
+                matches!(
+                    kind.as_str(),
+                    "lib"
+                        | "rlib"
+                        | "cdylib"
+                        | "dylib"
+                        | "staticlib"
+                        | "bin"
+                        | "proc-macro"
+                        | "custom-build"
+                )
+            })
+        })
+        // Report paths under the caller's root, not the canonical one.
+        .map(|target| -> Result<PathBuf> {
+            let canonical = fs::canonicalize(&target.src_path)
+                .with_context(|| format!("failed to resolve {}", target.src_path.display()))?;
+            Ok(match canonical.strip_prefix(canonical_root) {
+                Ok(relative) => crate_root.join(relative),
+                Err(_) => canonical,
+            })
+        })
+        .collect::<Result<_>>()?;
+    targets.sort();
+    targets.dedup();
     if targets.is_empty() {
-        bail!("{} has no build target", crate_root.display());
+        bail!("{} has no build target", manifest.display());
     }
     Ok(targets)
 }

@@ -4,7 +4,7 @@
 # Echo Edict Provider Components v1
 
 This directory checks the first executable Echo provider components for the
-frozen Edict target-provider worlds. The digest-locked package assembled under
+frozen Ambyte target-provider worlds. The digest-locked package assembled under
 Issue #655 binds these exact components by digest. Checked presence and package
 binding do not claim that Echo has installed, admitted, authorized, or executed
 them.
@@ -57,7 +57,7 @@ exact compiler, explicitly disables compiler wrappers, creates a controlled
 Cargo home beneath the build target, removes ambient Cargo profile/build/target
 overrides, and remaps that dependency source root to `/cargo`. The core module
 is componentized with `wit-component` 0.251.0.
-The source WIT is the exact 7,392-byte Edict contract with SHA-256
+The source WIT is the exact 7,392-byte Ambyte contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
 The checked component is 1,348,648 bytes with SHA-256
@@ -97,7 +97,7 @@ The current component pair implements the bounded read's bound `U` by
 domain (flyingrobots/echo#1052, rulings C008 and C015) and links
 `echo-edict-semantic-bound`; the verifier's judgment also returns the bound it
 recomputed to native callers (flyingrobots/echo#1056, W9 evidence), with no
-change to the component protocol. Since flyingrobots/amblicit#423 and #430
+change to the component protocol. Since ambyte-lang/ambyte#423 and #430
 it charges `len`, `at` and `slice` their byte operand one cell and a
 comparison its shorter operand. The lowerer also links `echo-edict-pure`
 (flyingrobots/echo#1245), and both carry the C022 effect profile (flyingrobots/echo#1258); the lowerer emits and the verifier checks the C020 typing certificate (flyingrobots/echo#1240, #1242), and the effect carriage is read from the

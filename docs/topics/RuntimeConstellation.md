@@ -20,7 +20,7 @@ components carry an explicit exit condition.
 | `warp-wasm` WARP DRIVE scaffold       | No durable owner            | Retire after aperture conformance exists | A synthetic query bridge must not masquerade as the filesystem contract                                                                   |
 | WARP DRIVE                            | WARP DRIVE                  | External consumer                        | POSIX/FUSE presentation and host I/O; consumes a versioned Echo file-aperture contract                                                    |
 | Continuum                             | Continuum                   | External protocol                        | Lawful causal-history exchange; transport arrival is not Echo admission                                                                   |
-| Wesley / Edict                        | Their compiler repositories | External compilers                       | Authored contracts and rules lower into generated Echo packages; application nouns remain outside Echo core                               |
+| Wesley / Ambyte                        | Their compiler repositories | External compilers                       | Authored contracts and rules lower into generated Echo packages; application nouns remain outside Echo core                               |
 | `warp-ttd`                            | `warp-ttd`                  | External observer/tooling                | Time-travel and debugger product concerns consume witnessed history; they are not Echo runtime authority                                  |
 
 ## `warp-core` Extraction Threshold
@@ -46,7 +46,7 @@ Bunny 0.6.0 owns Echo's signed Q32.32 arithmetic and conversion algorithms.
 `DFix64` saturation and motion-payload conversions to Bunny. Raw `i64` golden
 vectors, IEEE conversion bits, and literal payload bytes define the compatibility
 boundary; see the [normative math policy](../determinism/SPEC_DETERMINISTIC_MATH.md).
-This integration does not introduce an executable fixed-point Edict profile.
+This integration does not introduce an executable fixed-point Ambyte profile.
 
 Further geometry extraction must preserve:
 

@@ -58,7 +58,7 @@ little-endian `u64`, and set rows follow key order. Footprints without ranges
 retain the exact V1 digest stream. Range claims also project to retained input
 and output slots under the [tick-patch contract](warp-tick-patch.md#outgoing-edge-range-slots).
 A native Tick witness checks conflict rejection, blockers, range metadata and
-replay. This is not an admitted authored-effect profile. No Edict program
+replay. This is not an admitted authored-effect profile. No Ambyte program
 currently receives graph mutation authority through this addition.
 
 The broad WARP outcome algebra is `Derived | Plural | Conflict |

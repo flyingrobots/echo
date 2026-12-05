@@ -81,7 +81,7 @@ applications.
 State sync is not sufficient for Gate B. The release proof must be witnessed
 causal suffix exchange with deterministic admission and rejection behavior.
 
-Edict and `jedit` compatibility work does not gate Echo 1.0. A particular
+Ambyte and `jedit` compatibility work does not gate Echo 1.0. A particular
 application, authoring language, or generated rule package may prove downstream
 compatibility independently, but it is not part of Echo's binary release bar.
 

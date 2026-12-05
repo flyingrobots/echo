@@ -570,6 +570,38 @@ fn reproducible_guard_interruption_is_void() {
     }
 }
 
+/// C007 Table 46 (`OAP:1953`; `OAP:1175`): an internal step counter that
+/// overflows `u64` is class I. The shared meter reports the overflow as the
+/// step limit, and the evaluator classifies that as void (no observation, no
+/// authoritative charge, the intent left pending), never as the semantic
+/// violation `ChargeOverflow`. No run can count `u64::MAX` steps, so the
+/// counter is driven to its edge directly.
+#[test]
+fn step_counter_overflow_is_void_not_charge_overflow() {
+    let mut meter = crate::edict_pure::evaluate::Meter::new(crate::edict_pure::EvaluationLimits {
+        max_package_bytes: usize::MAX,
+        max_input_bytes: usize::MAX,
+        max_steps: u64::MAX,
+        max_allocated_bytes: u64::MAX,
+        max_output_bytes: u64::MAX,
+    });
+    meter
+        .charge_steps(u64::MAX)
+        .expect("u64::MAX steps fit the open limit");
+    let overflow = meter
+        .charge_steps(1)
+        .expect_err("one more step overflows the counter");
+    assert_eq!(
+        overflow,
+        crate::edict_pure::EvaluationError::StepBudgetExceeded
+    );
+    match super::classify(crate::edict_read::ReadError::Evaluation(overflow)) {
+        Err(InfrastructureFault::OperationalLimit(OperationalLimit::Steps)) => {}
+        Err(other) => panic!("expected the void step limit, got {other:?}"),
+        Ok(_) => panic!("expected the void step limit, got a classified result"),
+    }
+}
+
 /// The standalone evaluator returns the same output bytes and step count for
 /// the same input: both run the one read core.
 #[test]

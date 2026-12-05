@@ -1286,3 +1286,55 @@ fn refusal_without_a_wal_is_requeued_by_installation() {
         Some(EchoOperationActionOutcomeV1::Committed(_))
     ));
 }
+
+/// A durable refusal whose identity differs from its envelope fails WAL
+/// activation, and the host is left as it was: it holds none of the
+/// log's submissions and no WAL.
+#[test]
+fn rejected_refusal_record_leaves_the_host_unchanged() {
+    let wal_dir = super::TempWalDir::new();
+    let submission_id = {
+        let (mut owner, head_key) = reopen(wal_dir.path());
+        let invocation = read_invocation(&owner, head_key, b"alpha");
+        let submission_id = submit_action(&mut owner, head_key, invocation);
+        let ingress_id = owner
+            .runtime()
+            .witnessed_submission(&submission_id)
+            .expect("the read is accepted")
+            .ingress_id;
+        owner
+            .append_admission_refusal_record_for_test(submission_id, ingress_id, [1; 32])
+            .expect("the tampered refusal is written");
+        submission_id
+    };
+    let (mut fresh, _) = bare_host(b"alpha");
+    let error = fresh
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect_err("activation refuses the record");
+    assert!(
+        error
+            .to_string()
+            .contains("identity differs from its envelope"),
+        "{error}"
+    );
+    assert!(fresh
+        .runtime()
+        .witnessed_submission(&submission_id)
+        .is_none());
+    assert!(fresh.runtime_wal().is_none());
+}
+
+/// A refusal is a `SubmissionIntake` transaction but not an acceptance.
+#[test]
+fn acceptance_count_excludes_refusals() {
+    let wal_dir = super::TempWalDir::new();
+    let (mut owner, _) = refusable_read(wal_dir.path());
+    owner.tick_once().expect("the pass runs");
+    assert_eq!(
+        owner
+            .runtime_wal()
+            .expect("the WAL is enabled")
+            .submission_acceptance_count(),
+        1
+    );
+}

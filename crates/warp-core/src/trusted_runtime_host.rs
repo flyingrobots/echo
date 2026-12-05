@@ -610,7 +610,7 @@ fn recover_submission_positions(
 
 /// The terminal obstructions of a reopened host: each durable refusal, bound
 /// to the submission's retained envelope (C016 N2 rule 7, Identity). A
-/// submission that is refused and also decided elsewhere is refused, since
+/// submission that is refused and also decided elsewhere is an error, since
 /// a submission is terminal in one place only (C016 N4 rule 4).
 fn restore_admission_refusals_v1(
     runtime: &WorldlineRuntime,
@@ -1903,17 +1903,27 @@ impl TrustedRuntimeHost {
             .into());
         }
         validate_recovered_tick_decisions(&restored_runtime, &recovery.receipts)?;
-
-        self.engine
-            .restore_recovered_echo_operation_packages(&recovery.installed_echo_operations)?;
         // A submission is terminal in one place only (C016 N4 rule 4): a
         // receipt-bearing outcome, or a validated member of an attempt.
-        self.echo_operation_action_outcomes = recovery
+        let recovered_outcomes: BTreeMap<Hash, EchoOperationActionOutcomeV1> = recovery
             .echo_operation_action_outcomes
             .iter()
             .chain(recovered_attempts.outcomes.iter())
             .map(|(submission_id, _, outcome)| (*submission_id, outcome.clone()))
             .collect();
+        // A durable refusal is terminal (C007 M5): it is restored as refused
+        // and never admitted again. It is validated before the host changes,
+        // so a rejected record leaves the host as it was. Re-evaluation by
+        // code (C016 Table 71) is flyingrobots/echo#1371.
+        let restored_obstructions = restore_admission_refusals_v1(
+            &restored_runtime,
+            &recovered_outcomes,
+            &recovered_refusals,
+        )?;
+
+        self.engine
+            .restore_recovered_echo_operation_packages(&recovery.installed_echo_operations)?;
+        self.echo_operation_action_outcomes = recovered_outcomes;
         self.echo_operation_bounded_read_observations =
             std::cell::RefCell::new(recovered_observations);
         self.next_action_attempt_sequence = recovered_attempts.next_sequence;
@@ -1945,14 +1955,7 @@ impl TrustedRuntimeHost {
             &self.echo_operation_action_outcomes,
         );
         self.admitted_echo_operation_actions.clear();
-        // A durable refusal is terminal (C007 M5): it is restored as refused
-        // and never admitted again. Re-evaluation by code (C016 Table 71) is
-        // flyingrobots/echo#1371.
-        self.echo_operation_action_admission_obstructions = restore_admission_refusals_v1(
-            &self.runtime,
-            &self.echo_operation_action_outcomes,
-            &recovered_refusals,
-        )?;
+        self.echo_operation_action_admission_obstructions = restored_obstructions;
         for submission_id in self.echo_operation_action_admission_obstructions.keys() {
             self.pending_echo_operation_actions.remove(submission_id);
         }
@@ -1994,6 +1997,36 @@ impl TrustedRuntimeHost {
             .as_mut()
             .ok_or(TrustedRuntimeHostError::RuntimeWalUnavailable)?
             .refuse_append_before_storage_for_test(appends_let_through);
+        Ok(())
+    }
+
+    /// Appends one `OperationUnavailable` admission refusal record for
+    /// `submission_id` with the given flag 1 `identity`, so a test can write
+    /// a record whose identity differs from its envelope.
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn append_admission_refusal_record_for_test(
+        &mut self,
+        submission_id: Hash,
+        ingress_id: Hash,
+        identity: Hash,
+    ) -> Result<(), TrustedRuntimeHostError> {
+        let payload = crate::echo_operation::encode_admission_refusal_record(
+            &crate::echo_operation::AdmissionRefusalRecordV1 {
+                submission_id,
+                ingress_id,
+                code: 2,
+                cause: None,
+                aperture_digest: None,
+                detail: String::new(),
+                admission_policy_id: [0; 32],
+                identity_flag: 1,
+                identity,
+            },
+        );
+        self.runtime_wal
+            .as_mut()
+            .ok_or(TrustedRuntimeHostError::RuntimeWalUnavailable)?
+            .record_admission_refusal(&payload)?;
         Ok(())
     }
 
@@ -3947,12 +3980,20 @@ impl TrustedRuntimeWal {
 
     /// Returns the number of committed submission-intake transactions.
     #[must_use]
+    ///
+    /// An admission refusal is a `SubmissionIntake` transaction too, and is
+    /// not counted.
     pub fn submission_acceptance_count(&self) -> usize {
-        self.store
-            .read_commits()
-            .into_iter()
-            .filter(|commit| commit.transaction_kind == WalTransactionKind::SubmissionIntake)
-            .count()
+        self.store.recover_read_only().map_or(0, |report| {
+            report
+                .transactions
+                .iter()
+                .filter(|transaction| {
+                    transaction.commit.transaction_kind == WalTransactionKind::SubmissionIntake
+                        && !is_admission_refusal_transaction(transaction)
+                })
+                .count()
+        })
     }
 
     /// Returns the number of committed scheduler-tick transactions.

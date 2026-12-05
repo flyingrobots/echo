@@ -1240,12 +1240,19 @@ mod reader_predicate_gate {
         )
         .expect_err("code 10 with cause 5 has no class");
         assert_eq!(error.0, "an obstruction code and cause no writer pairs");
-        let _off = disable_reader_predicate_for_test(Pred::V1);
+        let v1_off = disable_reader_predicate_for_test(Pred::V1);
         assert!(read(
             &Reader::Outcome,
             &outer(2, &fixed_body(&[0x0a, 0x05]), &attempt_coordinate(1, 0)),
         )
         .is_err());
+        drop(v1_off);
+        // An unknown class 4 sub-code (a Projection cause with sub-code 9).
+        let unknown = attempt(&[member(0x01, class4(&[0x06, 0x09]))]);
+        let error = AttemptRecordV1::decode(&unknown).expect_err("no cause has sub-code 9");
+        assert_eq!(error.0, "tag 9 class 4 carries an unknown cause byte");
+        let _v11 = disable_reader_predicate_for_test(Pred::V11);
+        assert!(AttemptRecordV1::decode(&unknown).is_err());
     }
 
     /// Where each predicate of Table 70 is proved, in table order.

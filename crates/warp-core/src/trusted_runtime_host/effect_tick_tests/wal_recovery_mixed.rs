@@ -633,6 +633,12 @@ fn read_host(dir: &std::path::Path) -> (TrustedRuntimeHost, WriterHeadKey, Insta
 /// A bounded read of `DOC`'s `document` atom expecting `nope`: the atom
 /// holds `hello`, so the read fails (an Ambyte failure, tag 7).
 fn failing_read(host: &TrustedRuntimeHost, head: WriterHeadKey) -> Vec<u8> {
+    read_expecting(host, head, b"nope")
+}
+
+/// A bounded read of `DOC`'s `document` atom expecting `expected`, on the
+/// head's current basis, naming grant A′.
+fn read_expecting(host: &TrustedRuntimeHost, head: WriterHeadKey, expected: &[u8]) -> Vec<u8> {
     let package = hex::decode(READ_PACKAGE.trim()).expect("fixture hex");
     let input = encode_canonical_cbor_v1(&map(vec![
         (
@@ -643,7 +649,7 @@ fn failing_read(host: &TrustedRuntimeHost, head: WriterHeadKey) -> Vec<u8> {
                 ("warpId", id(ROOT_WARP.0)),
             ]),
         ),
-        ("expected", Value::Bytes(b"nope".to_vec())),
+        ("expected", Value::Bytes(expected.to_vec())),
     ]))
     .unwrap();
     let schema = hash(
@@ -722,6 +728,94 @@ fn naming(bytes: &[u8], identity: Hash) -> Vec<u8> {
         }
     }
     encode_canonical_cbor_v1(&Value::Map(fields)).unwrap()
+}
+
+/// C009 installation witness, case 4 ("Revocation is not provided"): a
+/// read admitted under grant A′ keeps A′ when policy B with grant B
+/// replaces the pair before the read is evaluated. B is A′ without
+/// `ReadAtoms`, so evaluation under B would be the violation
+/// `CapabilityNotGranted(ReadAtoms)`, and re-admission under policy B would
+/// refuse the read's grant identity as `AuthorityGrantMismatch`; under A′
+/// it commits.
+///
+/// A public pass admits and evaluates in one step, and any commit between
+/// the two would make the read's exact basis stale, so the test runs the
+/// host's own admission step alone, then the replacement, then the Tick.
+#[test]
+fn replacement_after_admission_keeps_the_admitted_grant() {
+    let dir = wal_dir();
+    let (mut host, head, _link) = read_host(dir.path());
+    let a = read_grant(head);
+    let read = read_expecting(&host, head, b"hello");
+    let submission = durable(&mut host, head, read);
+    let mut staging = crate::coordinator::TicketedIngressStagingRollback::default();
+    let admitted = host
+        .admit_pending_echo_operation_actions_v1(&mut staging)
+        .expect("the admission step runs");
+    assert_eq!(
+        admitted
+            .get(&submission)
+            .and_then(AdmittedEchoOperationInvocation::bounded_read_grant_bytes),
+        Some(a.to_canonical_bytes()),
+        "the admitted evidence retains grant A′'s canonical bytes"
+    );
+    let basis = host
+        .echo_operation_evaluation_basis_v1(
+            head,
+            EchoOperationApplicationBasisV1::new(
+                hash(
+                    b"echo:operation-profile:v1\0",
+                    b"echo.operation.basis.compiler-produced-bounded-read/v1",
+                ),
+                DOC.0,
+            ),
+        )
+        .expect("basis");
+    let b = crate::EchoBoundedReadGrantV1::new(
+        Vec::new(),
+        vec![crate::EchoBoundedReadAuthorizationV1::WholeWorldline {
+            worldline_id: head.worldline_id,
+        }],
+    )
+    .expect("grant B is valid");
+    assert_ne!(b.identity(), a.identity());
+    host.install_bounded_read_admission_v1(
+        EchoOperationInvocationAdmissionPolicy::new(
+            read_authority(),
+            b.identity(),
+            EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+        ),
+        b,
+    )
+    .expect("policy B names grant B");
+    let unchanged = host
+        .echo_operation_evaluation_basis_v1(
+            head,
+            EchoOperationApplicationBasisV1::new(
+                hash(
+                    b"echo:operation-profile:v1\0",
+                    b"echo.operation.basis.compiler-produced-bounded-read/v1",
+                ),
+                DOC.0,
+            ),
+        )
+        .expect("basis");
+    assert_eq!(
+        unchanged.commit_id(),
+        basis.commit_id(),
+        "nothing committed between admission and evaluation"
+    );
+    host.tick_once().expect("the Tick runs");
+    let outcome = host.echo_operation_action_outcome_v1(&submission);
+    assert!(
+        matches!(outcome, Some(EchoOperationActionOutcomeV1::Committed(_))),
+        "the read evaluates under grant A′ and commits: {outcome:?}"
+    );
+    assert_eq!(
+        host.echo_operation_action_admission_obstruction_v1(&submission),
+        None,
+        "the admitted read is not re-admitted under policy B"
+    );
 }
 
 /// Codex P1 (no-commit attempt): a failed bounded read beside an effect

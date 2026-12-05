@@ -140,6 +140,13 @@ def render_release(version: str, date: str, prs: Sequence[MergedPr]) -> Tuple[st
 
 def insert_release(changelog: str, section: str) -> str:
     """Put the release section under an emptied Unreleased heading, folding legacy Unreleased text in."""
+    release_heading, _, entries = section.partition("\n")
+    existing = re.search("^" + re.escape(release_heading) + "[ \t]*$", changelog, re.MULTILINE)
+    if existing is not None:
+        # A release-prep scaffold already wrote this heading: put the entries first under it.
+        cut = existing.end() + 1
+        entries = entries.strip("\n")
+        return changelog[:cut] + ("\n" + entries + "\n" if entries else "") + changelog[cut:]
     heading = _UNRELEASED.search(changelog)
     if heading is None:
         raise ValueError("CHANGELOG.md has no `## Unreleased` heading")

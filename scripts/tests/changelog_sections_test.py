@@ -127,6 +127,14 @@ class Render(unittest.TestCase):
         out = cs.insert_release(changelog, "## [0.2.0] - 2026-12-05\n\n- new (#9)\n")
         self.assertEqual(out, "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n- new (#9)\n\n## [0.1.0]\n")
 
+    def test_existing_release_heading_receives_entries_above_its_text(self):
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n- scaffolded\n\n## [0.1.0]\n"
+        out = cs.insert_release(changelog, "## [0.2.0] - 2026-12-05\n\n- new (#9)\n")
+        self.assertEqual(
+            out,
+            "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-05\n\n- new (#9)\n\n- scaffolded\n\n## [0.1.0]\n",
+        )
+
     def test_changelog_without_unreleased_heading_is_refused(self):
         with self.assertRaises(ValueError):
             cs.insert_release("# Changelog\n", "## [0.2.0]\n")

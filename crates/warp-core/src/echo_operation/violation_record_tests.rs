@@ -370,3 +370,191 @@ fn violation_charge_is_zero_except_charge_exceeds_bound() {
         assert_eq!(other.charge(), 0, "{other:?}");
     }
 }
+
+/// The reader-predicate gate for the predicates checked against retained
+/// data (flyingrobots/echo#1372; C016 N4 rule 6): each vector violates one
+/// predicate alone, is refused for it, and is accepted with only that check
+/// removed.
+#[test]
+fn each_retained_data_predicate_is_proved_by_a_mutation() {
+    use crate::echo_operation::reader_predicate::{
+        disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+    };
+    let fixture = fixture(b"hello", b"hello");
+    let held = fixture.member(fixture.held, 1);
+    let vectors = [
+        // A grant that holds ReadAtoms lacks nothing.
+        (
+            Pred::V8,
+            EchoOperationViolationV1::CapabilityNotGranted {
+                capability: EchoOperationViolationCapabilityV1::ReadAtoms,
+            },
+        ),
+        // Another site than the plan's read step.
+        (Pred::V10, adapter(2, M, fixture.first)),
+        // A bound below the admitted bound.
+        (
+            Pred::V13,
+            EchoOperationViolationV1::ChargeExceedsBound {
+                charge: U + 1,
+                bound: U - 1,
+            },
+        ),
+        // A primitive the plan uses and the tariff prices.
+        (
+            Pred::V14,
+            EchoOperationViolationV1::Unpriced {
+                primitive: 12,
+                integer_type: 0,
+            },
+        ),
+    ];
+    for (predicate, violation) in vectors {
+        assert!(
+            refusal(validate_bounded_read_violation(&violation, &held))
+                .starts_with(predicate.label()),
+            "{predicate:?} refuses its vector"
+        );
+        let _off = disable_reader_predicate_for_test(predicate);
+        assert_eq!(
+            validate_bounded_read_violation(&violation, &held),
+            Ok(()),
+            "{predicate:?} is the only check that refuses its vector"
+        );
+    }
+}
+
+/// The reader-predicate gate for the aperture stop (tag 8) at
+/// `validate_bounded_read_arm`, the narrowest boundary where V5, V6 and V7
+/// fail alone (flyingrobots/echo#1372; C016 N4 rule 6). At the host, the
+/// unit replay of flyingrobots/echo#1289 also refuses each of these
+/// records. V5's vector, an address inside the aperture, is never the
+/// address the plan's read stops at (that read would not stop), so V6 also
+/// refuses it: with V5 removed the record is still refused, for V6.
+#[test]
+fn aperture_stop_predicates_are_proved_by_mutations() {
+    use crate::echo_operation::reader_predicate::{
+        disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+    };
+    let base = fixture(b"hello", b"hello");
+    let (first, second) = (base.first, base.second);
+    // The aperture holding both nodes, in its canonical order.
+    let both = if first < second {
+        vec![first, second]
+    } else {
+        vec![second, first]
+    };
+    // The fixture's read with `second` as its aperture: it stops before it
+    // reads `first`.
+    let stopped = |aperture: Vec<NodeKey>| {
+        let read = admitted_on(
+            &base.installed,
+            base.basis,
+            input(first, document(), b"hello"),
+            aperture,
+        );
+        read.invocation.to_canonical_bytes().unwrap()
+    };
+    let outside = stopped(vec![second]);
+    let check = |recorded: &EchoOperationBoundedReadArmV1, bytes: &[u8]| {
+        action_record::validate_bounded_read_arm(
+            recorded,
+            &base.installed,
+            bytes,
+            base.basis,
+            &base.state,
+            crate::POLICY_ID_NO_POLICY_V0,
+            RecordedBoundedReadGrantsV1 {
+                grants: &base.grants,
+                attempt_position: 1,
+                worldline: base.basis.writer_head().worldline_id,
+            },
+        )
+    };
+    let Some(EchoOperationPreparationV1::BoundedRead(prepared)) = rederive_bounded_read_v1(
+        &base.installed,
+        &outside,
+        base.basis,
+        &base.state,
+        crate::POLICY_ID_NO_POLICY_V0,
+        RecordedBoundedReadGrantsV1 {
+            grants: &base.grants,
+            attempt_position: 1,
+            worldline: base.basis.writer_head().worldline_id,
+        },
+    ) else {
+        panic!("the read stops at its aperture");
+    };
+    let stop = prepared.arm.clone();
+    assert!(
+        matches!(
+            stop,
+            EchoOperationBoundedReadArmV1::ReadOutsideAperture { .. }
+        ),
+        "{stop:?}"
+    );
+    assert_eq!(check(&stop, &outside), Ok(None), "the recorded stop");
+    let with = |change: &dyn Fn(&mut Hash, &mut NodeKey)| {
+        let mut arm = stop.clone();
+        if let EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+            input_digest,
+            address,
+            ..
+        } = &mut arm
+        {
+            change(input_digest, address);
+        }
+        arm
+    };
+    let unrelated_node = NodeKey {
+        warp_id: first.warp_id,
+        local_id: crate::NodeId([0x0e; 32]),
+    };
+    for (predicate, arm) in [
+        // V7: a changed input digest.
+        (Pred::V7, with(&|digest, _| digest[0] ^= 1)),
+        // V6: an address outside the aperture that is not the plan's read.
+        (Pred::V6, with(&|_, address| *address = unrelated_node)),
+    ] {
+        assert!(
+            refusal(check(&arm, &outside).map(drop)).starts_with(predicate.label()),
+            "{predicate:?} refuses its vector"
+        );
+        let _off = disable_reader_predicate_for_test(predicate);
+        assert_eq!(
+            check(&arm, &outside),
+            Ok(None),
+            "{predicate:?} is the only check that refuses its vector"
+        );
+    }
+    // V5: the stop's address, `first`, inside the aperture of the record's
+    // own invocation (with its digests recomputed, so V7 holds).
+    let inside_bytes = stopped(both.clone());
+    let EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+        evaluation_basis_id,
+        input_digest,
+        ..
+    } = stop
+    else {
+        unreachable!("tag 8");
+    };
+    let inside = EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+        invocation_id: admitted_on(
+            &base.installed,
+            base.basis,
+            input(first, document(), b"hello"),
+            both.clone(),
+        )
+        .invocation_id,
+        evaluation_basis_id,
+        input_digest,
+        aperture_digest: action_record::aperture_digest(&both),
+        address: first,
+    };
+    assert!(refusal(check(&inside, &inside_bytes).map(drop)).starts_with("V5:"));
+    let _off = disable_reader_predicate_for_test(Pred::V5);
+    assert!(
+        refusal(check(&inside, &inside_bytes).map(drop)).starts_with("V6:"),
+        "with V5 removed, V6 refuses an address the plan's read does not stop at"
+    );
+}

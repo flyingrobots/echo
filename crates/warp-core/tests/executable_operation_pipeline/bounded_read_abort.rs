@@ -616,7 +616,11 @@ fn a_fixed_member_records_no_tag_zero_cause() {
             &owner,
             last,
             Tamper::PeerNoArm(cause),
-            "fixed member records a tag 0",
+            if cause == 4 {
+                "V20: a fixed member records a tag 0"
+            } else {
+                "fixed member records a tag 0"
+            },
         );
     }
 }
@@ -717,5 +721,26 @@ fn a_fixed_peers_altered_admission_evidence_is_refused() {
                 "not bound to its member",
             );
         }
+    }
+}
+
+/// The reader-predicate gate's overlap at the host (flyingrobots/echo#1372;
+/// C016 N4 rule 6): V2's and V20's rejection vectors are each refused for
+/// their own predicate, and with that check removed the unit replay of
+/// flyingrobots/echo#1289 still refuses the record. V2 is proved alone at
+/// `validate_fixed_arm` (`basis_refusal_predicate_is_proved_by_a_mutation`
+/// in the crate).
+#[test]
+fn peer_predicates_overlap_the_unit_replay() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    use warp_core::{disable_reader_predicate_for_test, ReaderPredicateV1 as Pred};
+    let (owner, last) = corroborated_peer_abort();
+    for (tamper, predicate) in [
+        (Tamper::PeerBasisChanged, Pred::V2),
+        (Tamper::PeerNoArm(4), Pred::V20),
+    ] {
+        refused_at(&owner, last, tamper, predicate.label());
+        let _off = disable_reader_predicate_for_test(predicate);
+        refused_at(&owner, last, tamper, "differs from the writer's replay");
     }
 }

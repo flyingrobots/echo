@@ -74,6 +74,7 @@ mod effect_settlement_tests;
 #[cfg(test)]
 mod fixed_characterization_tests;
 mod observed;
+pub(crate) mod reader_predicate;
 pub(crate) mod settlement;
 pub(crate) mod violation_record;
 #[cfg(test)]

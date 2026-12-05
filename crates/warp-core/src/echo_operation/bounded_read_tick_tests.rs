@@ -1701,3 +1701,43 @@ fn empty_candidate_vector_makes_no_commit() {
     assert_eq!(state.state_root(), root_before);
     assert_eq!(state.current_tick(), tick_before);
 }
+
+/// The reader-predicate gate for V4 at `validate_bounded_read_arm`, the
+/// narrowest boundary where it fails alone (flyingrobots/echo#1372; C016 N4
+/// rule 6): at the host, the unit replay of flyingrobots/echo#1289 also
+/// refuses a stale refusal whose basis holds. The vector is refused for V4,
+/// and accepted with only that check removed.
+#[test]
+fn stale_refusal_predicate_is_proved_by_a_mutation() {
+    use crate::echo_operation::reader_predicate::{
+        disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
+    };
+    let installed = installed();
+    let state = state(atom(document(), b"hello"), None);
+    let claimed = basis(&state);
+    let read = hello_read(&installed, &state, claimed);
+    let recorded = EchoOperationBoundedReadArmV1::RefusedStale {
+        invocation_id: read.invocation_id,
+        evaluation_basis_id: claimed.identity(),
+    };
+    let grants = BTreeMap::new();
+    let check = || {
+        action_record::validate_bounded_read_arm(
+            &recorded,
+            &installed,
+            &read.canonical_invocation_bytes,
+            claimed,
+            &state,
+            crate::POLICY_ID_NO_POLICY_V0,
+            RecordedBoundedReadGrantsV1 {
+                grants: &grants,
+                attempt_position: 0,
+                worldline: claimed.writer_head().worldline_id,
+            },
+        )
+    };
+    let error = check().expect_err("the basis holds");
+    assert!(error.0.starts_with(Pred::V4.label()), "{error:?}");
+    let _off = disable_reader_predicate_for_test(Pred::V4);
+    assert_eq!(check(), Ok(None), "V4 is the only check that refuses it");
+}

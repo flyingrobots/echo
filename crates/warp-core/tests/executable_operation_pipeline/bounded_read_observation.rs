@@ -896,3 +896,109 @@ fn activation_accepts_an_attempt_terminal_ticket() {
         before
     );
 }
+
+// =============================================================================
+// flyingrobots/echo#1073: a static admission refusal becomes terminal once its
+// record is durable (ruling C007 M5; C016 tag 10).
+// =============================================================================
+
+/// The basis Echo resolves now for a read of `node`.
+fn current_basis(
+    owner: &TrustedRuntimeHost,
+    head_key: WriterHeadKey,
+    node: [u8; 32],
+) -> warp_core::EchoOperationEvaluationBasisV1 {
+    let schema = profile_digest("echo.operation.basis.compiler-produced-bounded-read/v1");
+    owner
+        .echo_operation_evaluation_basis_v1(
+            head_key,
+            EchoOperationApplicationBasisV1::new(schema, node),
+        )
+        .expect("Echo resolves the basis")
+}
+
+/// Installs the bounded-read admission policy and grant only, with no
+/// package, so an invocation naming the retained package is refused
+/// `OperationUnavailable` (tag 10 code 2).
+fn install_admission_only(owner: &mut TrustedRuntimeHost) {
+    let grant = grant();
+    owner
+        .install_bounded_read_admission_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                profile_digest("echo.operation.authority.explicit-read-view/v1"),
+                grant.identity(),
+                EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            grant,
+        )
+        .expect("the policy and grant agree");
+}
+
+/// The baseline RED of #1073: on a filesystem WAL, a read refused
+/// `OperationUnavailable` because its package is not installed stays
+/// refused once its record is durable. Installing the package later does
+/// not revive it: the next pass neither admits nor commits it, and a
+/// reopened host still holds the refusal as terminal.
+#[test]
+fn later_installation_does_not_revive_refusal() {
+    let wal_dir = super::TempWalDir::new();
+    let (submission_id, before) = {
+        let (mut owner, head_key) = bare_host(b"alpha");
+        owner
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the filesystem WAL opens");
+        install_admission_only(&mut owner);
+        let invocation = read_invocation(&owner, head_key, b"alpha");
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: head_key },
+            invocation,
+        )
+        .expect("public invocation decoding accepts the read");
+        let submission_id = owner
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("the read is durably submitted")
+            .submission_id;
+        owner.tick_once().expect("the pass runs");
+        let refused = owner.echo_operation_action_admission_obstruction_v1(&submission_id);
+        assert_eq!(
+            refused,
+            Some(warp_core::EchoOperationInvocationAdmissionErrorKind::OperationUnavailable),
+            "the read is refused at admission"
+        );
+
+        install_package(&mut owner);
+        assert_eq!(owner.tick_once().expect("the next pass runs").len(), 0);
+        assert_eq!(
+            owner.echo_operation_action_admission_obstruction_v1(&submission_id),
+            refused,
+            "a later installation does not revive a durable refusal"
+        );
+        assert!(
+            owner
+                .echo_operation_action_outcome_v1(&submission_id)
+                .is_none(),
+            "the revived read never commits"
+        );
+        (submission_id, current_basis(&owner, head_key, NODE))
+    };
+    let (mut reopened, head_key) = bare_host(b"alpha");
+    reopened
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("a fresh writer host activates against the WAL");
+    assert_eq!(
+        reopened.echo_operation_action_admission_obstruction_v1(&submission_id),
+        Some(warp_core::EchoOperationInvocationAdmissionErrorKind::OperationUnavailable),
+        "the refusal recovers terminal"
+    );
+    reopened
+        .tick_once()
+        .expect("a pass on the reopened host runs");
+    assert!(reopened
+        .echo_operation_action_outcome_v1(&submission_id)
+        .is_none());
+    assert_eq!(
+        current_basis(&reopened, head_key, NODE).commit_id(),
+        before.commit_id()
+    );
+}

@@ -7,7 +7,7 @@
 `edict:target-provider/lowerer@1.0.0` component for the first checked provider
 closure. Its production boundary is pure: callers supply canonical Core, the
 exact target profile, the complete semantic closure, requested output roles,
-and response limits through the frozen Edict WIT request.
+and response limits through the frozen Ambyte WIT request.
 
 The `0.1.0` Rust source crate is enabled and configured for publication, and its
 source archive is self-contained. It packages the four exact admitted provider
@@ -50,7 +50,7 @@ ordering guards. Failure arms currently require zero-argument application
 obstruction constructors; terminal guards require an empty obstruction payload.
 
 The checked schema and component publish this read configuration through the
-single current contract publication. Unmodified Amblicit compiles the authored
+single current contract publication. Unmodified Ambyte compiles the authored
 single and independent-address paired reads through this component and the
 independent verifier. The original native fixtures retain their diagnostic
 capture provenance; the separate public compiler witness proves package/report
@@ -61,7 +61,7 @@ limits are documented in
 Emitting a package grants no observation or execution authority.
 
 The same component now exposes a separate generic executable-operation route.
-When Edict requests `executable-operation-package.echo`, the lowerer consumes
+When Ambyte requests `executable-operation-package.echo`, the lowerer consumes
 exact digest-bound source, Core, lawpack, lawpack-exports, target-adapter,
 target-configuration, and Target IR artifacts. It derives the operation
 coordinate from the authored Core package and intent, validates the complete
@@ -88,7 +88,7 @@ The generated envelope binds profile `echo.dpo.registration/v1`, operation
 names the exact generated artifact as its subject. `echo.span-ir/v1` is the
 semantic Target IR coordinate, while `edict.target-ir.artifact/v1` is the
 artifact output and digest-framing domain. Likewise, `echo.dpo.bundle/v1` is a
-target-bundle profile, not an Edict contract-bundle occurrence.
+target-bundle profile, not an Ambyte contract-bundle occurrence.
 
 Final `edict.bundle.semantic/v1` and `edict.bundle.release/v1` identities are
 supplied only after assembly. Generated `bind_contract_bundle` checks their
@@ -148,7 +148,7 @@ packing, borrowed registry, and non-installing proposal contract. Host-side
 admission of the review envelope remains an independent crossing. The same host
 witness proves that unrelated application coordinates produce compiler-bound
 packages through the generic route without changing the component.
-Real Edict Core may preserve a source-local capability alias; the lowerer binds
+Real Ambyte Core may preserve a source-local capability alias; the lowerer binds
 that alias to the canonical effect only through the exact digest-locked
 lawpack import in the supplied source. Lawpack-owned export and adapter
 references retain their coordinate-framed digests independently from the
@@ -197,7 +197,7 @@ bytes and atomic replacement, while write failure preserves the prior artifact.
 Edict-host invocation evidence lives in the isolated Rust 1.96 witness under
 `tests/edict-provider-host-v1/` so Wasmtime and unpublished Edict host crates do
 not enter Echo's workspace dependency graph. The witness retains its frozen
-Edict Git pins and uses Rust 1.96 for its Echo runtime dependency.
+Ambyte Git pins and uses Rust 1.96 for its Echo runtime dependency.
 
 These bytes implement a provider translation. They do not install a package,
 admit runtime authority, execute an operation, or attest an Echo consequence.

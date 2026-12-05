@@ -3,7 +3,7 @@
 
 # External Actions
 
-External actions are typed boundary crossings governed by Edict decisions,
+External actions are typed boundary crossings governed by Ambyte decisions,
 Echo history, and separately authorized host adapters. They are not callable
 imports, native callbacks, or a second application execution lifecycle.
 
@@ -12,7 +12,7 @@ imports, native callbacks, or a second application execution lifecycle.
 `admit_edict_external_action_request_v1` accepts exact canonical Core, Target
 IR, application input, intent name, and worldline identity. Admission:
 
-1. independently decodes canonical Edict bytes;
+1. independently decodes canonical Ambyte bytes;
 2. recomputes the reviewed Core and Target IR digests;
 3. requires the Echo Target IR domain and digest-locked target profile;
 4. requires the Target IR source-Core binding to match the supplied Core and
@@ -67,7 +67,7 @@ no-follow opens. Both packages were already pinned in the workspace lockfile;
 the adapter does not introduce an ambient path or shell interface.
 
 `ValidatedWorkspacePatchAdapterV1` is the first mutation profile. It consumes
-the exact Edict-emitted `workspace.patch.applyValidated@1` request and one
+the exact Ambyte-emitted `workspace.patch.applyValidated@1` request and one
 runtime-owned writable aperture. The canonical patch input names one relative
 regular file, its expected content identity, and replacement bytes. The
 request basis is the exact singleton basis produced by

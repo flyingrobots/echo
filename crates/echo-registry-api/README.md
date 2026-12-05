@@ -16,7 +16,7 @@ two deliberately separate surfaces:
 
 Neither surface gives this crate application semantics. `warp-wasm` links only
 to the compatibility interface, while provider package preflight consumes the
-separate borrowed Edict vocabulary without importing a GraphQL facade.
+separate borrowed Ambyte vocabulary without importing a GraphQL facade.
 
 `OpDef` preserves authored operation directive metadata as JSON. Echo admission
 tooling can interpret entries such as `wes_footprint`, but this crate only

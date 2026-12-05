@@ -28,22 +28,22 @@ source bytes without filesystem discovery, normalizes set-like declarations,
 and rejects duplicate coordinates or dangling authority, type, failure,
 obstruction, profile, budget, capability, adapter, and schema references with
 stable error kinds. It also checks exhaustive obstruction mappings,
-bounded type closure, Edict Core alias ownership, failure identifiers, exact
+bounded type closure, Ambyte Core alias ownership, failure identifiers, exact
 fact-domain/authority families, capability-owned write classes, explicit
 semantic discharge, and complete lawpack/target-profile/invocation/domain/root
 contracts. Every runtime effect resolves to exactly one native capability or
 direct adapter, and every lawpack adapter has a unique target-profile selector.
-Authority-facts outputs name Edict issue #157 as their canonical contract owner.
+Authority-facts outputs name Ambyte issue #157 as their canonical contract owner.
 The separately declared provider manifest pins the later package root's exact
 ABI and provider coordinate and cannot inventory itself.
 This source is not accepted through the tolerant historical `echo-ir/v1` path.
 
-The Edict-owned schema authority is a separate explicit input. The exact
+The Ambyte-owned schema authority is a separate explicit input. The exact
 Apache-2.0 contract pack checked under
 [`schemas/edict-provider/contracts/v1/`](../../schemas/edict-provider/contracts/v1/README.md)
 is admitted through
 `provider_contract_pack::admit_provider_contract_pack_v1(...)`. Admission
-requires the current Amblicit contract-pack publication `arm-payloads-v1`
+requires the current Ambyte contract-pack publication `arm-payloads-v1`
 from PR #453 (merge commit `4805882c69b88cd05141b4ba79b987d358b98b50`), verifies every
 embedded contract resource and provenance record, and performs no discovery or
 mutable coordinate resolution. This authenticates the schema publication; it
@@ -80,7 +80,7 @@ the exact schema and manifest bound into the generation input. The defensive
 identity check returns `ContractPackInputMismatch` on disagreement; the public
 admission API constructs only the single current pinned publication.
 Every canonical value is validated against its generated owning root; the
-Edict-owned lawpack, target-profile, authority-facts, export, intrinsic, and
+Ambyte-owned lawpack, target-profile, authority-facts, export, intrinsic, and
 operation-profile values are also checked independently against the admitted
 contract pack. Manifest edges use Edict domain-framed digests, while Wesley
 content references bind exact emitted bytes. Direct adapters and
@@ -136,7 +136,7 @@ exact-byte identities. Digest admission requires exact deterministic manifest
 JSON, one shared semantic-source/generator reference proven against the packaged
 Wesley provenance and review, the exact sorted 25-file inventory, and an
 external caller pin. The resulting proof authenticates package occurrence only.
-Edict schema-registry construction and component contract preflight remain
+Ambyte schema-registry construction and component contract preflight remain
 separate required crossings before guest execution. `provider_package` can then
 consume that `DigestAdmittedProviderPackageV1` with an independently
 Echo-admitted `AdmittedProviderContractPackageV1`. Exact
@@ -200,7 +200,7 @@ verifier resource trees to the ordinary package-carrier operation. Without
 `--write` it synchronizes both. `--check-package-list` composes with the same
 invocation, so no accepted flag is silently skipped.
 
-The isolated `tests/edict-provider-host-v1` gate pins Amblicit revision
+The isolated `tests/edict-provider-host-v1` gate pins Ambyte revision
 `2269d81f257f7794b44270cf3f7ca330966a0784` and consumes the exact checked
 package. It constructs the native 32-binding schema registry, validates all 19
 canonical package members under their owning roots, binds every lawpack and
@@ -339,7 +339,7 @@ cargo +1.96.0 run --locked -p echo-wesley-gen \
   replace semantic recomputation of the coordinate-and-kind law or complete-set
   collision checking. Carrying the id in canonical package content does not
   register, install, authorize, or execute an operation.
-- The checked Edict helper implements the profile-owned `le-binary-v1` codec
+- The checked Ambyte helper implements the profile-owned `le-binary-v1` codec
   with distinct bounded `Id`, `Input`, and `Output` types, fail-closed decoding,
   and canonical EINT v1 packing. Its EINT `vars` bytes remain opaque and
   codec-owned. After exact bundle binding it exposes a borrowed provider-generic

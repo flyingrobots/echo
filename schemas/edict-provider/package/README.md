@@ -33,7 +33,7 @@ The publisher fails before filesystem access unless every packaged
 `generated/` member is byte-identical to the current checked provider corpus
 introduced by #652. The checked
 package proves a reproducible distribution occurrence. It does not by itself
-prove Edict schema admission, component-host readiness, Echo installation,
+prove Ambyte schema admission, component-host readiness, Echo installation,
 runtime authority, invocation, execution, commitment, observation, or receipt.
 
 The separate isolated Edict host gate retains the revision pinned in

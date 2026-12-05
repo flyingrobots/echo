@@ -3,7 +3,7 @@
 
 # Echo Edict Provider Semantic Source
 
-This directory contains Echo-authored semantic input for the external Edict
+This directory contains Echo-authored semantic input for the external Ambyte
 provider pipeline. It does not contain generated lawpacks, target profiles,
 authority facts, provider manifests, schemas, or review projections.
 
@@ -26,7 +26,7 @@ each semantic fact. In the first compatibility closure:
 - the Echo semantic declaration owns the package-local records and Core aliases,
   semantic effect, domain obstruction and source mapping, budget, operation,
   generated package-member inventory, and outer invocation/schema inventory;
-- Edict owns Core string semantics; `a.b@1.Id` only selects the exact
+- Ambyte owns Core string semantics; `a.b@1.Id` only selects the exact
   `String<max=16,canonical=raw-utf8>` Core coordinate;
 - Echo target metadata owns the operation profile and optic template, the
   low-level `rejected` failure taxonomy, write-class resolution, native
@@ -56,11 +56,11 @@ normalizes declared sets, rejects duplicate coordinates and keys, resolves every
 typed reference, checks effect/profile/capability and explicit semantic-discharge
 joins, requires exhaustive
 failure-to-obstruction mappings, and requires every generated artifact and
-invocation input/output to have its exact Edict contract, domain, format, and
+invocation input/output to have its exact Ambyte contract, domain, format, and
 root rule. Every runtime effect must have exactly one native or direct-adapter
 implementation, and each lawpack adapter must select a unique target profile.
-The validator also rejects recursive type graphs, Echo claims over Edict Core
-coordinates, byte-counted string aliases, invalid Edict failure identifiers,
+The validator also rejects recursive type graphs, Echo claims over Ambyte Core
+coordinates, byte-counted string aliases, invalid Ambyte failure identifiers,
 duplicate profile aliases, wrong fact domains or authority kinds, conflicting
 inner Target IR domains, wrong package ABI/provider identity, self-referential
 provider inventories, incomplete authority-fact projections, and incomplete
@@ -91,7 +91,7 @@ evidence only.
 
 ## Generated Outputs
 
-Issue #652 now compiles the primary closure into the declared Edict lawpack,
+Issue #652 now compiles the primary closure into the declared Ambyte lawpack,
 target profile, two source-partitioned authority-facts documents,
 generated-artifact profile, fourteen manifest subresources, and self-contained
 CDDL schema. Issue #985 adds the effect target profile `echo.dpo@2`
@@ -99,7 +99,7 @@ CDDL schema. Issue #985 adds the effect target profile `echo.dpo@2`
 catalog `echo.dpo.intrinsics/v3` and its current `echo.span-ir/v3` declaration as
 two further subresources; `echo.dpo@1` and its subresources are unchanged. Every
 canonical output passes its owning generated root, and every
-Edict-owned output also passes the independently admitted upstream root. The
+Ambyte-owned output also passes the independently admitted upstream root. The
 Wesley-owned `generationProvenance` document binds exact source, settings,
 generator, and six primary output byte identities and immediately verifies all
 of them. Its emitted set contains the five canonical primary artifacts plus the
@@ -125,7 +125,7 @@ digests are forbidden.
 versioned settings input for that invocation. The first closure selects no
 GraphQL Shape source: `a.b@1.t` remains an Echo semantic operation and is not
 invented as a GraphQL root field. The canonical Wesley generation input binds
-the exact semantic-source bytes, admitted Edict CDDL and manifest bytes, and
+the exact semantic-source bytes, admitted Ambyte CDDL and manifest bytes, and
 settings bytes. Its primary projection-role set excludes provenance and review
 because those are derived envelopes over the primary outputs and cannot include
 their own digests.
@@ -152,12 +152,12 @@ are not collapsed merely because two operations share one semantic effect.
 Read-class operations must use a revelation/projection optic and generate
 observer metadata rather than mutation metadata.
 
-The two authority-facts outputs use Edict's `edict.authority-facts/v1` domain
+The two authority-facts outputs use Ambyte's `edict.authority-facts/v1` domain
 and bind their contract owner to
-[Edict #157](https://github.com/flyingrobots/edict/issues/157). Echo does not
-define a second authority-facts wire schema. That Edict-owned canonical
+[Ambyte #157](https://github.com/ambyte-lang/ambyte/issues/157). Echo does not
+define a second authority-facts wire schema. That Ambyte-owned canonical
 CBOR/CDDL contract and its compiler-consumer bridge landed in
-[Edict PR #159](https://github.com/flyingrobots/edict/pull/159).
+[Ambyte PR #159](https://github.com/ambyte-lang/ambyte/pull/159).
 
 The generated target-profile lowerer and verifier resources are declarative
 contract documents. They are not executable component bytes. Issue #655 binds
@@ -165,9 +165,9 @@ the exact lowerer and verifier components, including their frozen WIT world
 attestations, when it assembles the provider manifest.
 
 The first checked executable lowerer now lives under
-[`components/v1/`](components/v1/README.md). It consumes only the frozen Edict
+[`components/v1/`](components/v1/README.md). It consumes only the frozen Ambyte
 WIT request, accepts the exact generated mutation closure, and has exact Target
-IR byte parity with Edict's built-in Echo wrapper. Unsupported reads and other
+IR byte parity with Ambyte's built-in Echo wrapper. Unsupported reads and other
 semantics produce typed refusals instead of invented artifacts. The checked
 verifier lives beside it and independently checks the exact Core-to-Target-IR
 relation under the generated target profile and semantic closure. Through the
@@ -210,11 +210,11 @@ reconstructs that exact compiler relation (its reconstruction largely repeats
 the lowerer's code; see the verifier README). The package remains uninstalled and unevaluated;
 it confers no Echo runtime authority or consequence.
 
-External Edict contract inputs come from the checked
+External Ambyte contract inputs come from the checked
 [`contracts/v1/`](contracts/v1/README.md) publication introduced in
-[Edict PR #162](https://github.com/flyingrobots/edict/pull/162) and extended
+[Ambyte PR #162](https://github.com/ambyte-lang/ambyte/pull/162) and extended
 with generic pure binding contracts in
-[Edict PR #201](https://github.com/flyingrobots/edict/pull/201). Echo passes the
+[Ambyte PR #201](https://github.com/ambyte-lang/ambyte/pull/201). Echo passes the
 CDDL and manifest bytes explicitly to
 `provider_contract_pack::admit_provider_contract_pack_v1(...)`, which verifies
 the pinned publication identity, exact inventories, resource bytes, digests,
@@ -331,7 +331,7 @@ canonical-CBOR artifacts use their Edict domain-framed identities in the
 manifest, while CDDL, Wesley JSON evidence, and components use raw exact-byte
 identities. Pure digest admission also rebinds the generated routes to the
 packaged provenance/review and requires an external expected provider
-reference. This is package-occurrence evidence, not Edict component or schema
+reference. This is package-occurrence evidence, not Ambyte component or schema
 compatibility proof and not Echo runtime installation or authority.
 
 The exact 25-file distribution is checked under
@@ -349,7 +349,7 @@ DPO verifier requires this exact current Core shape. A program that reads a type
 failure payload must instead obtain its signature from authenticated lawpack
 exports; this fixture is not evidence for that separate path.
 
-The isolated current Amblicit host gate pins revision
+The isolated current Ambyte host gate pins revision
 `2269d81f257f7794b44270cf3f7ca330966a0784` and consumes that exact checked package.
 It constructs all 32 native schema bindings, validates the five canonical primaries
 and 14 generated resources, proves every owner field names the expected exact

@@ -308,7 +308,7 @@ fn refused(
 /// read is site 1 with maximum `M`; the record's own grant lacks the
 /// capability, so no breach of it is a step the plan takes). V13: a bound
 /// that is not the admitted bound. V14: a primitive the plan fires and the
-/// tariff prices.
+/// tariff prices. And a violation that changes only its invocation H32.
 #[test]
 fn violation_rejection_vectors() {
     use warp_core::ActionAttemptTamperForTest as Tamper;
@@ -338,6 +338,8 @@ fn violation_rejection_vectors() {
             "V13",
         ),
         (Tamper::ViolationUnpriced(12), "V14"),
+        // The invocation-H32 vector for tag 9 (C016 "Required outcomes").
+        (Tamper::InvocationId, "not bound to its invocation"),
     ] {
         refused(&owner, tamper, expected);
     }

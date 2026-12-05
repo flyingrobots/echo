@@ -899,6 +899,77 @@ fn activation_accepts_an_attempt_terminal_ticket() {
     );
 }
 
+/// Copies the WAL directory `from` into the fresh directory `to`, file by
+/// file: a snapshot of the log as it stood.
+#[cfg(feature = "host_test")]
+fn copy_wal(from: &std::path::Path, to: &std::path::Path) {
+    for entry in std::fs::read_dir(from).expect("the WAL directory lists") {
+        let entry = entry.expect("a WAL entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a file type").is_dir() {
+            std::fs::create_dir_all(&target).expect("the subdirectory is creatable");
+            copy_wal(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("the WAL file copies");
+        }
+    }
+}
+
+/// C016 N4 rule 2, an orphan ticket: a runtime that holds a ticket with no
+/// custody in the log is refused at activation. The read is durably
+/// accepted, the log is snapshotted, and the read then fails in an attempt
+/// record that only the original log holds. Over the snapshot, the ticket
+/// has no receipt correlation, no attempt member and no envelope in its
+/// head's inbox, so activation refuses with `TicketedIngress`. The same
+/// runtime activates over the original log (the control).
+#[cfg(feature = "host_test")]
+#[test]
+fn activation_refuses_an_orphan_ticket() {
+    let wal_dir = super::TempWalDir::new();
+    let snapshot = super::TempWalDir::new();
+    let (mut owner, head_key) = bare_host(b"alpha");
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    install_package(&mut owner);
+    let envelope = echo_operation_action_envelope_v1(
+        IngressTarget::ExactHead { key: head_key },
+        read_invocation_of(&owner, head_key, GONE, b"alpha"),
+    )
+    .expect("public invocation decoding accepts the read");
+    let read = owner
+        .app()
+        .submit_intent_with_runtime_wal_ack(envelope)
+        .expect("the read is durably submitted")
+        .submission_id;
+    copy_wal(wal_dir.path(), snapshot.path());
+    assert!(owner.tick_once().expect("the pass runs").is_empty());
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&read),
+        Some(EchoOperationActionOutcomeV1::BoundedRead(_))
+    ));
+    assert_eq!(owner.runtime().ticketed_runtime_ingress_count(), 1);
+
+    drop(owner.detach_runtime_wal_for_test());
+    let refusal = owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(snapshot.path()))
+        .expect_err("a ticket with no custody is refused");
+    assert!(
+        matches!(
+            refusal,
+            warp_core::TrustedRuntimeHostError::Wal(
+                warp_core::TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
+                    gap: warp_core::RuntimeWalActivationGap::TicketedIngress,
+                }
+            )
+        ),
+        "{refusal:?}"
+    );
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the ticket's attempt record is its custody");
+}
+
 // =============================================================================
 // flyingrobots/echo#1073: a static admission refusal becomes terminal once its
 // record is durable (ruling C007 M5; C016 tag 10).

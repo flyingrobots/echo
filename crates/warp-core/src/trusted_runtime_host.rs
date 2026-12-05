@@ -8950,7 +8950,7 @@ fn recover_echo_operation_action_positions(
 #[cfg(any(test, feature = "host_test"))]
 #[derive(Clone, Copy, Debug)]
 pub enum ActionAttemptTamperForTest {
-    /// Replaces the first terminal arm's invocation identity.
+    /// Replaces the first terminal arm's invocation identity (tags 5 to 9).
     InvocationId,
     /// Flips one byte of a re-derived observation (tags 6 and 7).
     Observation,
@@ -9540,6 +9540,10 @@ impl TrustedRuntimeWalRecovery {
                         bytes[0] ^= 1;
                         *invocation_id = crate::EchoOperationInvocationIdV1::from_recorded(bytes);
                     }
+                    (
+                        ActionAttemptTamperForTest::InvocationId,
+                        TerminalArmV1::Violation { invocation_id, .. },
+                    ) => invocation_id[0] ^= 1,
                     (
                         ActionAttemptTamperForTest::Observation,
                         TerminalArmV1::BoundedRead(

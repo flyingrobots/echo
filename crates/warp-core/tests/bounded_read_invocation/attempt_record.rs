@@ -467,3 +467,24 @@ fn a_wrong_parent_after_a_commit_is_refused() {
         "parent is not the frontier at its position",
     );
 }
+
+/// C016 "Required outcomes", an invocation-H32 vector for tag 5: a stale
+/// refusal whose record changes only its invocation identity is refused.
+#[test]
+fn a_stale_refusal_with_another_invocation_is_refused() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = hello_host();
+    let stale_invocation = reading_type(&owner, head_key, make_type_id("not-document").0);
+    submit(&mut owner, head_key, |owner| {
+        read_root_invocation(owner, head_key)
+    });
+    assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
+    let stale = submit(&mut owner, head_key, |_| stale_invocation);
+    tick_without_commit(&mut owner, head_key, &stale);
+    refused(
+        &owner,
+        0,
+        Tamper::InvocationId,
+        "not bound to its invocation",
+    );
+}

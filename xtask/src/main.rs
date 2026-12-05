@@ -22,6 +22,7 @@ use std::process::Command;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+mod provider_embedded_inputs;
 mod provider_inputs;
 mod provider_lowerer_component;
 mod provider_promotion;

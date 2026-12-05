@@ -5,7 +5,8 @@
 //! `schemas/edict-provider/components/v1/inputs.paths` is generated from
 //! `cargo metadata`, never written by hand. It lists:
 //! - `path` lines: repository globs whose change can change the component
-//!   bytes (every workspace crate in the lowerer and verifier closure, the
+//!   bytes (every workspace crate in the lowerer and verifier closure, each
+//!   file those crates embed from outside their directories, the
 //!   toolchain and cargo configuration, the workspace manifest that holds the
 //!   release profile, and xtask's component build driver);
 //! - `lock` lines: each external package in that closure, and in the closure
@@ -292,7 +293,46 @@ pub(crate) fn generate_inputs(repository_root: &Path) -> Result<String> {
     let driver = cargo_metadata(repository_root, None)?;
     let lock = std::fs::read_to_string(repository_root.join("Cargo.lock"))
         .context("failed to read Cargo.lock")?;
-    render_inputs(&components, &driver, &lock)
+    let rendered = render_inputs(&components, &driver, &lock)?;
+    add_embedded_paths(repository_root, &rendered)
+}
+
+/// Adds every file a closure crate embeds from outside its own directory.
+fn add_embedded_paths(repository_root: &Path, rendered: &str) -> Result<String> {
+    let mut paths = BTreeSet::new();
+    for line in rendered.lines() {
+        let Some(directory) = line
+            .strip_prefix("path ")
+            .and_then(|path| path.strip_suffix("/**"))
+        else {
+            continue;
+        };
+        for embedded in crate::provider_embedded_inputs::embedded_outside(
+            repository_root,
+            Path::new(directory),
+        )? {
+            paths.insert(format!("path {embedded}"));
+        }
+    }
+    let mut lines: Vec<&str> = rendered.lines().filter(|line| !line.is_empty()).collect();
+    let header_end = lines
+        .iter()
+        .take_while(|line| line.starts_with('#'))
+        .count();
+    let mut body: BTreeSet<String> = lines
+        .split_off(header_end)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    body.extend(paths);
+    let (path_lines, lock_lines): (Vec<String>, Vec<String>) =
+        body.into_iter().partition(|line| line.starts_with("path "));
+    let mut text = HEADER.to_owned();
+    for line in path_lines.into_iter().chain(lock_lines) {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -443,6 +483,20 @@ checksum = "c4"
         assert_eq!(
             inputs_drift(&expected, &committed),
             vec!["missing: path crates/pure/**".to_owned()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_embedded_from_outside_a_crate_is_an_input() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .context("xtask has a parent")?;
+        let text = generate_inputs(root)?;
+        let line = "path schemas/edict-provider/package/v1/generated/resources/resource.target-intrinsics-3.cbor";
+        assert!(
+            text.lines().any(|candidate| candidate == line),
+            "missing {line}"
         );
         Ok(())
     }

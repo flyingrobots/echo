@@ -100,6 +100,9 @@ pub(crate) struct PromotionRecord {
     pub(crate) api_version: String,
     /// The G4 run that produced the bytes.
     pub(crate) g4: G4Run,
+    /// SHA-256 of the input projection the bytes are promoted for
+    /// (see `provider_status`).
+    pub(crate) inputs: String,
     /// SHA-256 of the promoted lowerer component.
     pub(crate) lowerer_sha256: String,
     /// SHA-256 of the promoted verifier component.
@@ -128,8 +131,9 @@ impl PromotionRecord {
         Ok(record)
     }
 
-    fn digest_fields(&self) -> [(&'static str, &str); 8] {
+    fn digest_fields(&self) -> [(&'static str, &str); 9] {
         [
+            ("inputs", &self.inputs),
             ("lowererSha256", &self.lowerer_sha256),
             ("verifierSha256", &self.verifier_sha256),
             ("packageArtifactSha256", &self.package_artifact_sha256),
@@ -364,6 +368,7 @@ fn write_promotion(
             lowerer_candidate_sha256: [lowerer.clone(), lowerer.clone()],
             verifier_candidate_sha256: [verifier.clone(), verifier.clone()],
         },
+        inputs: crate::provider_status::inputs_digest(repository_root, "HEAD")?,
         lowerer_sha256: lowerer,
         verifier_sha256: verifier,
         package_artifact_sha256: manifest_package_digest(&manifest)?,

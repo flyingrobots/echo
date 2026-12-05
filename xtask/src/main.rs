@@ -26,6 +26,7 @@ mod provider_embedded_inputs;
 mod provider_inputs;
 mod provider_lowerer_component;
 mod provider_promotion;
+mod provider_status;
 mod run_edict_operation;
 mod runtime_counter_diagnostic;
 

@@ -855,3 +855,46 @@ fn ordered_read_verifier_never_accepts_structured_declarations_or_control_entrie
         "a control entry was accepted under the flat ordered contract"
     );
 }
+
+/// One edit of an `obstructionFailures` list.
+type ListEdit = fn(&mut Vec<Value>);
+
+/// The `obstructionFailures` rule (flyingrobots/echo#1129): the list is the
+/// read kind's failure set in strictly ascending bytewise order. The rebound
+/// control is accepted, so each rejection is caused by the list alone.
+#[test]
+fn obstruction_failures_must_be_the_sorted_failure_set() {
+    fn change(request: &mut verifier::VerificationRequestV1, edit: fn(&mut Vec<Value>)) {
+        changed_target(request, |intent| {
+            mutate(intent, "steps", |steps| {
+                let Value::Array(steps) = steps else {
+                    panic!("steps")
+                };
+                mutate(&mut steps[0], "obstructionFailures", |failures| {
+                    let Value::Array(failures) = failures else {
+                        panic!("obstructionFailures")
+                    };
+                    edit(failures);
+                });
+            });
+        });
+    }
+    let mut control = request(fixture());
+    change(&mut control, |_| {});
+    assert!(accepted(control), "the compiler's sorted list is accepted");
+    let edits: [(&str, ListEdit); 4] = [
+        ("reversed", |failures| failures.reverse()),
+        ("duplicated", |failures| failures[1] = failures[0].clone()),
+        ("shortened", |failures| {
+            failures.pop();
+        }),
+        ("extended", |failures| {
+            failures.push(Value::Text("echo.unknown/v1".to_owned()));
+        }),
+    ];
+    for (name, edit) in edits {
+        let mut case = request(fixture());
+        change(&mut case, edit);
+        assert!(!accepted(case), "{name} list was accepted");
+    }
+}

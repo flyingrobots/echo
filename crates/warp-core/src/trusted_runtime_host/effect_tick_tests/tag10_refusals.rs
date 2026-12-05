@@ -48,6 +48,9 @@ fn without_semantic_budget(bytes: &[u8]) -> Vec<u8> {
 /// the Action is refused `expected` and terminal, and that the WAL holds one
 /// tag 10 record for it with `(code, cause)` and flag 1; then a fresh host on the
 /// same WAL holds the same terminal refusal and a pass leaves it refused.
+/// Opening the fresh host runs recovery's re-evaluation of that record
+/// (flyingrobots/echo#1371), so each caller also witnesses that the record
+/// the writer wrote is accepted on recovery.
 fn assert_written_and_terminal(
     dir: &std::path::Path,
     mut host: TrustedRuntimeHost,
@@ -90,7 +93,8 @@ fn assert_written_and_terminal(
         (code, cause, 1)
     );
     drop(host);
-    let (mut fresh, _) = bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir)));
+    let (mut fresh, _) = try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir)))
+        .expect("recovery accepts the record the writer wrote");
     assert_eq!(
         fresh.echo_operation_action_admission_obstruction_v1(&submission),
         Some(expected)
@@ -175,9 +179,10 @@ fn a_missing_effect_host_policy_refusal_is_written_and_terminal() {
 /// flyingrobots/echo#1371: recovery re-evaluates codes 16, 17 and 3 cause
 /// 3 (C016 Table 71). A submission the writer would refuse as code 16 is
 /// durably accepted and never admitted; a hand-written record of
-/// `(code, cause)` for it is appended. Returns whether a fresh host
-/// reopens the WAL.
-fn reopens_with_record(name: &str, (code, cause): (u8, Option<u8>)) -> bool {
+/// `(code, cause)` for it is appended. Returns `None` when a fresh host
+/// reopens the WAL, and the detail of the recovery mismatch otherwise; any
+/// other startup error fails the test.
+fn reopen_with_record(name: &str, (code, cause): (u8, Option<u8>)) -> Option<&'static str> {
     let dir = wal_dir(name);
     let submission = {
         let (mut host, head) = bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path())));
@@ -223,11 +228,18 @@ fn reopens_with_record(name: &str, (code, cause): (u8, Option<u8>)) -> bool {
     match try_bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir.path()))) {
         Ok((fresh, _)) => {
             assert!(fresh.echo_operation_action_admission_refusal_is_terminal_v1(&submission));
-            true
+            None
         }
-        Err(_) => false,
+        Err(TrustedRuntimeHostError::Wal(
+            TrustedRuntimeWalError::EchoOperationExecutionMismatch { detail },
+        )) => Some(detail),
+        Err(other) => panic!("reopen fails for another reason: {other:?}"),
     }
 }
+
+/// The detail recovery gives a record whose code is not the one the
+/// writer's checks derive.
+const DIFFERS: &str = "the recorded code or cause differs from the one recovery derives";
 
 /// The code the writer emits for the submission is accepted on reopen; a
 /// record the retained installation, declaration and input contradict
@@ -235,8 +247,17 @@ fn reopens_with_record(name: &str, (code, cause): (u8, Option<u8>)) -> bool {
 /// flyingrobots/echo#1389).
 #[test]
 fn recovery_re_evaluates_the_effect_codes() {
-    assert!(reopens_with_record("tag10-reeval-16", (16, None)));
-    assert!(!reopens_with_record("tag10-reeval-17", (17, None)));
-    assert!(!reopens_with_record("tag10-reeval-3-3", (3, Some(3))));
-    assert!(!reopens_with_record("tag10-reeval-2", (2, None)));
+    assert_eq!(reopen_with_record("tag10-reeval-16", (16, None)), None);
+    assert_eq!(
+        reopen_with_record("tag10-reeval-17", (17, None)),
+        Some(DIFFERS)
+    );
+    assert_eq!(
+        reopen_with_record("tag10-reeval-3-3", (3, Some(3))),
+        Some(DIFFERS)
+    );
+    assert_eq!(
+        reopen_with_record("tag10-reeval-2", (2, None)),
+        Some(DIFFERS)
+    );
 }

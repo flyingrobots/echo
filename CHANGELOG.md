@@ -52,7 +52,9 @@
   `#[path]` inside inline `mod {}` blocks from that module, ignores comments
   and string contents, and skips `#[cfg(test)]` items (but not `test` nested
   in `any(..)`). It rescans a file reached under a second module base and
-  resolves `mod` in an `include!`d file beside that file, as rustc does. The 22 test-only
+  resolves `mod` in an `include!`d file beside that file, as rustc does. It refuses an
+  include literal holding an escape it does not decode, rather than record
+  the wrong path. The 22 test-only
   fixtures it used to list are no longer inputs, so test-only changes no
   longer make `status` report `pending` (flyingrobots/echo#1393).
   `promotion.json` records the new `inputs` digest

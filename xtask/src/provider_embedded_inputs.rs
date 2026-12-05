@@ -302,6 +302,12 @@ impl Walk<'_> {
         }
         match (tokens.get(index + 3), tokens.get(index + 4)) {
             (Some(Token::Str(literal)), Some(Token::Punct(')' | ']' | '}' | ','))) => {
+                if literal.contains(UNDECODED) {
+                    bail!(
+                        "{}: `{word}!` literal has an escape the scan does not decode",
+                        file.display()
+                    );
+                }
                 let target = normalize(&directory.join(literal));
                 if word == "include" {
                     // Included source is compiled into this module, but rustc
@@ -583,6 +589,9 @@ fn lex(source: &str) -> Result<Vec<Token>> {
     Ok(tokens)
 }
 
+/// Stands in for an escape [`quoted`] does not decode.
+const UNDECODED: char = '\0';
+
 /// A `"..."` body starting after the opening quote, unescaped, and the index
 /// after the closing quote.
 fn quoted(chars: &[char], mut index: usize) -> Result<(String, usize)> {
@@ -594,7 +603,11 @@ fn quoted(chars: &[char], mut index: usize) -> Result<(String, usize)> {
                 match chars.get(index + 1) {
                     Some('n') => literal.push('\n'),
                     Some('t') => literal.push('\t'),
-                    Some(other) => literal.push(*other),
+                    Some(other @ ('\\' | '"' | '\'')) => literal.push(*other),
+                    // An escape not decoded here (`\x..`, `\u{..}`, `\r`,
+                    // `\0`, a line continuation) marks the literal with NUL,
+                    // which no path holds, so an include of it is refused.
+                    Some(_) => literal.push(UNDECODED),
                     None => bail!("unterminated string literal"),
                 }
                 index += 2;

@@ -375,3 +375,16 @@ fn a_module_declared_in_an_included_file_resolves_beside_that_file() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn an_escape_the_scanner_cannot_decode_is_refused_not_misread() -> Result<()> {
+    // `\x2e` decoded as `x2e` would record a path that is not the input.
+    let tree = Tree::new("escape")?;
+    tree.write(
+        "crates/a/src/lib.rs",
+        "const A: &[u8] = include_bytes!(\"\\x2e./../../a.bin\");\n",
+    )?;
+    let error = tree.scan().err().context("a hex escape must be refused")?;
+    assert!(format!("{error:#}").contains("escape"), "{error:#}");
+    Ok(())
+}

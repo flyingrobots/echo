@@ -20,16 +20,6 @@
 
 - `docs/architecture/one-admission-path.md` (B9) records how W9 constructs
   its low-`U` negative: the owner chose option 3 of flyingrobots/echo#1085,
-- Internal tests `charge_above_u_is_a_violation` and
-  `charge_equal_to_u_is_not_a_violation` (`bounded_read_tick_tests.rs`) pin
-  spec F5 at the completed-run check (flyingrobots/echo#1083). A bound one
-  below the true charge of 13 gives `ChargeExceedsBound { charge: 13,
-  bound: 12 }`, and a bound equal to the charge commits. The test-only
-  `with_semantic_bound_for_test` reaches a bound that installation never
-  admits. Runtime behaviour is unchanged.
-
-- `docs/architecture/one-admission-path.md` (B9) records how W9 constructs
-  its low-`U` negative: the owner chose option 3 of flyingrobots/echo#1085,
   a labelled mutation run kept apart from the ordinary conformance run,
   which still rejects unequal independently computed bounds. The section
   says what the mutation run proves and what it does not.

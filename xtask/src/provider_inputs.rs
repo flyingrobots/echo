@@ -502,6 +502,58 @@ checksum = "c4"
     }
 
     #[test]
+    fn a_build_driver_only_edit_is_an_input() -> Result<()> {
+        // The designated build runs the whole xtask binary, so an edit to any
+        // of its modules, not only the component driver, must change the
+        // projection digest (echo#1395).
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .context("xtask has a parent")?;
+        let text = generate_inputs(root)?;
+        let globs: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("path "))
+            .collect();
+        for module in [
+            "xtask/src/main.rs",
+            "xtask/src/provider_inputs.rs",
+            "xtask/src/run_edict_operation/session.rs",
+            "xtask/Cargo.toml",
+        ] {
+            assert!(
+                globs
+                    .iter()
+                    .any(|glob| crate::provider_status::glob_matches(
+                        glob.as_bytes(),
+                        module.as_bytes()
+                    )),
+                "{module} is not an input"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_re_resolution_to_another_source_changes_the_lock_line() -> Result<()> {
+        // Same name, version and checksum, another source: the projection
+        // copies lock lines verbatim, so the line itself must differ.
+        let metadata = fixture(false)?;
+        let mut other = fixture(false)?;
+        let mirror = "registry+https://mirror.example/index";
+        for package in &mut other.packages {
+            if package.name == "minicbor" {
+                package.source = Some(mirror.to_owned());
+            }
+        }
+        let lock = LOCK.to_owned()
+            + "\n[[package]]\nname = \"minicbor\"\nversion = \"0.25.1\"\nsource = \"registry+https://mirror.example/index\"\nchecksum = \"aa\"\n";
+        let before = render_inputs(&metadata, &metadata, &lock)?;
+        let after = render_inputs(&other, &other, &lock)?;
+        assert_ne!(before, after, "a source change left the list unchanged");
+        Ok(())
+    }
+
+    #[test]
     fn the_committed_list_is_current() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()

@@ -472,3 +472,28 @@ fn a_list_that_is_not_utf8_is_refused_by_both() -> Result<()> {
     fixture.assert_both_refuse(&commit)?;
     Ok(())
 }
+
+/// The repository's committed input list.
+fn committed_list() -> Result<String> {
+    Ok(fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(INPUTS_PATH),
+    )?)
+}
+
+#[test]
+fn a_build_driver_only_edit_under_the_committed_list_is_pending() -> Result<()> {
+    // echo#1395: G4 builds with the whole xtask binary, so editing xtask's
+    // entry point must not leave `status` at a false `current`.
+    let fixture = Fixture::new("driver")?;
+    fixture.write(INPUTS_PATH, &committed_list()?)?;
+    fixture.write("xtask/src/main.rs", "fn main() {}\n")?;
+    fixture.commit("adopt the committed list")?;
+    fixture.promote()?;
+    fixture.write("xtask/src/main.rs", "fn main() { let _ = 1; }\n")?;
+    let commit = fixture.commit("edit the build driver")?;
+    assert_eq!(fixture.status(&commit)?, PromotionState::Pending);
+    assert_eq!(fixture.script(&[&commit])?.1, Some(3));
+    Ok(())
+}

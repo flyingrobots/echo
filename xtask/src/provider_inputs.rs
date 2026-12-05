@@ -381,7 +381,11 @@ mod tests {
                 {{"id":"wc","name":"wit-component","version":"0.251.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/r/wc/Cargo.toml"}},
                 {{"id":"wp","name":"wit-parser","version":"0.251.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/r/wp/Cargo.toml"}},
                 {{"id":"we","name":"wasm-encoder","version":"0.251.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/r/we/Cargo.toml"}},
-                {{"id":"wa","name":"wasmparser","version":"0.251.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/r/wa/Cargo.toml"}}
+                {{"id":"wa","name":"wasmparser","version":"0.251.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/r/wa/Cargo.toml"}},
+                {{"id":"xtask","name":"xtask","version":"0.1.0","source":null,"manifest_path":"/w/xtask/Cargo.toml"}},
+                {{"id":"clap","name":"clap","version":"4.0.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/r/clap/Cargo.toml"}},
+                {{"id":"core","name":"warp-core","version":"0.1.0","source":null,"manifest_path":"/w/crates/core/Cargo.toml"}},
+                {{"id":"rayon","name":"rayon","version":"1.0.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/r/rayon/Cargo.toml"}}
               ],
               "resolve": {{"nodes": [
                 {{"id":"lowerer","deps":{lowerer_deps}}},
@@ -393,7 +397,11 @@ mod tests {
                 {{"id":"wc","deps":[{{"pkg":"we","dep_kinds":[{{"kind":null}}]}}]}},
                 {{"id":"wp","deps":[]}},
                 {{"id":"we","deps":[]}},
-                {{"id":"wa","deps":[]}}
+                {{"id":"wa","deps":[]}},
+                {{"id":"xtask","deps":[{{"pkg":"clap","dep_kinds":[{{"kind":null}}]}},{{"pkg":"core","dep_kinds":[{{"kind":null}}]}},{{"pkg":"wc","dep_kinds":[{{"kind":null}}]}}]}},
+                {{"id":"clap","deps":[]}},
+                {{"id":"core","deps":[{{"pkg":"rayon","dep_kinds":[{{"kind":null}}]}}]}},
+                {{"id":"rayon","deps":[]}}
               ]}}
             }}"#
         );
@@ -436,6 +444,12 @@ name = "wasmparser"
 version = "0.251.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4"
+
+[[package]]
+name = "clap"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5"
 "#;
 
     #[test]
@@ -578,6 +592,27 @@ checksum = "c4"
         let before = render_inputs(&metadata, &metadata, &lock)?;
         let after = render_inputs(&other, &other, &lock)?;
         assert_ne!(before, after, "a source change left the list unchanged");
+        Ok(())
+    }
+
+    #[test]
+    fn the_xtask_binary_external_closure_is_an_input() -> Result<()> {
+        // The designated build runs the whole xtask binary, so its external
+        // dependencies (clap parses the command) are inputs. Local crates that
+        // only xtask links (warp-core) and their closure are not: the
+        // designated-build path never calls them (echo#1395 ruling P3).
+        let metadata = fixture(false)?;
+        let text = render_inputs(&metadata, &metadata, LOCK)?;
+        assert!(
+            text.lines().any(|line| line
+                == "lock clap 4.0.0 registry+https://github.com/rust-lang/crates.io-index c5"),
+            "clap is not an input"
+        );
+        assert!(
+            !text.contains("rayon"),
+            "warp-core's closure is not an input"
+        );
+        assert!(!text.contains("crates/core"), "warp-core is not an input");
         Ok(())
     }
 

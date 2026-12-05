@@ -497,3 +497,22 @@ fn a_build_driver_only_edit_under_the_committed_list_is_pending() -> Result<()> 
     assert_eq!(fixture.script(&[&commit])?.1, Some(3));
     Ok(())
 }
+
+#[test]
+fn a_lock_source_change_with_the_same_checksum_is_pending() -> Result<()> {
+    // echo#1395: a re-resolution to another source keeps name, version and
+    // checksum; only the source field of the lock line differs.
+    let fixture = Fixture::new("lock-source")?;
+    let list = LIST.replace(
+        "lock serde 1.0.0 aaaa",
+        "lock serde 1.0.0 registry+https://a.example/index aaaa",
+    );
+    fixture.write(INPUTS_PATH, &list)?;
+    fixture.commit("name the source")?;
+    fixture.promote()?;
+    fixture.write(INPUTS_PATH, &list.replace("a.example", "b.example"))?;
+    let commit = fixture.commit("re-resolve serde from another source")?;
+    assert_eq!(fixture.status(&commit)?, PromotionState::Pending);
+    assert_eq!(fixture.script(&[&commit])?.1, Some(3));
+    Ok(())
+}

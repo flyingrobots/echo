@@ -11,6 +11,16 @@
   admitted-Action map when the scheduler coordinator returns an error, as
   its other error exits do (flyingrobots/echo#1072). Witness:
   `coordinator_error_restores_host_admission_state`.
+- Echo's lowerer and `warp-core`'s runtime decoder now refuse alike the
+  three type references outside the Core contract that they used to resolve
+  differently (flyingrobots/echo#1101): an incomplete `Bytes<…`, `Option<…>`
+  and a named `Int` record. Neither decoder looks up text holding whitespace
+  or any of `<>,:=` in the `types` table: this holds for every type the
+  runtime's `Parser::ty` parses and for the lowerer's bounded-read and
+  source-function resolvers. The bounded-read lowerer no longer resolves
+  `kind: "Int"`. The lowerer's `Scope::resolve` documents each form's
+  outcome. Witnesses: one test per form in each decoder
+  (`relation::types::tests`, `edict_read::instructions::tests`).
 
 ### Fixed (CI)
 

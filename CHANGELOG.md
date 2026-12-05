@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+### Added (benchmarks)
+
+- `f5_durability` runs F5 tier M with the host's runtime WAL off, in
+  memory and on disk (`ECHO_F5_WAL_DIR`), validates every round and prints
+  the warp's record census (flyingrobots/echo#1421).
+
 ### Fixed
 
 - `tick_once` rolls back the pass's admission staging and restores the

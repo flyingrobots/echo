@@ -18,6 +18,7 @@ use echo_edict_canonical::{
 #[cfg(test)]
 extern crate self as echo_edict_provider_lowerer;
 mod artifact_binding;
+pub mod collections_slot;
 #[cfg(target_arch = "wasm32")]
 mod component;
 pub mod effect_contract;

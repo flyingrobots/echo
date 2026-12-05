@@ -3,13 +3,13 @@
 
 # Current upstream provider contract pack
 
-This is the exact schema/manifest pair from Amblicit
-[PR #453](https://github.com/flyingrobots/amblicit/pull/453) on
+This is the exact schema/manifest pair from Ambyte
+[PR #453](https://github.com/ambyte-lang/ambyte/pull/453) on
 `design/ambyte-language` (merge commit `4805882c69b88cd05141b4ba79b987d358b98b50`), published upstream as
-`arm-payloads-v1` (Amblicit #452). It is `effect-bound-v1` (`11dcb097`,
+`arm-payloads-v1` (Ambyte #452). It is `effect-bound-v1` (`11dcb097`,
 PR #440, now a rejection fixture) with one addition: the Core and Target IR
 `obstruction-arm` admits an optional `payload: { + tstr => core-expr }`, the
-obstruction payload an effect's failure arm builds (Amblicit #448). The
+obstruction payload an effect's failure arm builds (Ambyte #448). The
 provider lowerer, verifier and `warp-core` lower, price and run it
 (flyingrobots/echo#1312).
 
@@ -48,7 +48,7 @@ PR #401): the optional `? semanticBound: semantic-bound` member of
 `target-ir-intent-common` and the `semantic-bound` rule (Echo rulings C008,
 C012 and C015).
 
-Relative to `typed-failures-v1` (Amblicit `0734b499`, PR #317, now a
+Relative to `typed-failures-v1` (Ambyte `0734b499`, PR #317, now a
 rejection fixture), the `/v3` lineage changed one root: `intrinsics-document`
 admits `edict.target-profile.intrinsics/v3` catalogs (amblicit#341). A
 `/v3` catalog is the `/v2` shape plus a required `effectCostRule`
@@ -59,7 +59,7 @@ nesting depth of 10, the same limit the compiler's decoder enforces; Echo's
 catalog nests to level 6. `echo.dpo@2` pins a `/v3` catalog; Echo publishes no
 `/v2` catalog.
 
-The typed-failures publication, relative to `function-preconditions-v1` (Amblicit `1196396b`, PR #318, also a
+The typed-failures publication, relative to `function-preconditions-v1` (Ambyte `1196396b`, PR #318, also a
 rejection fixture), added intrinsic catalog v2 and typed
 failures. Catalog v2 (`intrinsics-document`) requires API
 `edict.target-profile.intrinsics/v2`, a complete monomorphic contract
@@ -74,7 +74,7 @@ runtime do not yet accept them.
 Relative to `bounded-state-fold-v1`, the preconditions publication added only the optional
 `preconditions` list of a Core source function, a nonempty list of
 `precondition-predicate` (`true`, `false`, `not`, `all`, `any` and comparisons).
-That pair, from Amblicit `2269d81f` (PR #285), is now a rejection fixture.
+That pair, from Ambyte `2269d81f` (PR #285), is now a rejection fixture.
 Relative to the source-module pair before it, the fold publication added the fold
 expression to Core and the shared Target expression schema. It also includes
 the upstream structured Target IR family (`structuredTargetIrArtifact`,
@@ -92,5 +92,5 @@ structured control execution, admission, or authored-rope completion. The consum
 witness uses this same current pair and accepts explicit candidate components;
 it has no historical-publication selector flags.
 
-Amblicit is the renamed Edict compiler repository and crate family. Published
-Edict wire-domain identifiers remain the exact protocol identifiers in this pair.
+Ambyte is the current name of the compiler formerly called Edict and Amblicit. Published
+`edict.*` wire-domain identifiers remain the exact protocol identifiers in this pair.

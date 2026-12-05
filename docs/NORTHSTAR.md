@@ -10,13 +10,13 @@ not "make Echo know editors." It is:
 
 ```text
 Applications hold product-facing capabilities.
-Edict preserves authored operation semantics through admitted provider paths.
+Ambyte preserves authored operation semantics through admitted provider paths.
 Wesley compiles supported lawful optic claims.
 Echo registers, admits, obstructs, instruments, and witnesses those claims.
 ```
 
 Echo must stay runtime-shaped. Product nouns belong above Echo. Compiler
-authority belongs to the compiler responsible for each crossing: Edict owns
+authority belongs to the compiler responsible for each crossing: Ambyte owns
 admitted operation semantics and provider contracts, while Wesley owns its
 optic and compatibility compiler artifacts. Echo owns Echo-specific meanings,
 runtime admission, installation, execution, and evidence. Protocol publication
@@ -49,8 +49,8 @@ runtime boundary.
 
 | Object                                  | Owner                          | Echo posture                                                                                      |
 | :-------------------------------------- | :----------------------------- | :------------------------------------------------------------------------------------------------ |
-| Edict semantic source                   | Application through Edict      | Echo accepts only admitted, explicitly supplied compiler input                                    |
-| Provider Target IR                      | Echo provider through Edict    | Generated and independently verified evidence, not installed runtime law                          |
+| Ambyte semantic source                   | Application through Ambyte      | Echo accepts only admitted, explicitly supplied compiler input                                    |
+| Provider Target IR                      | Echo provider through Ambyte    | Generated and independently verified evidence, not installed runtime law                          |
 | Provider publication package/descriptor | Compiler-emitted               | Trusted host verifies publication claims and binds runtime material; it carries no Echo authority |
 | `InstalledContractPackage`              | Trusted host, then Echo        | Echo verifies it at installation; application code receives no install authority                  |
 | `OpticArtifact`                         | Wesley                         | Echo verifies and stores it                                                                       |
@@ -74,7 +74,7 @@ requirements.
 ## Platform flow
 
 Two compiler lanes meet Echo at explicit, independent crossings. For mutating
-provider operations, Edict admits exact authored semantics, the Echo provider
+provider operations, Ambyte admits exact authored semantics, the Echo provider
 lowers and independently verifies Echo Target IR, and the compiler publishes
 a digest-locked package and descriptor. That publication is not installation:
 a trusted host must still verify the package, bind an implementation, and ask

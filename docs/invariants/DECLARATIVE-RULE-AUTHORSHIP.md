@@ -10,10 +10,10 @@
 Echo's deterministic execution path admits user-authored operation law only as
 compiler-produced declarative semantics and verified Echo-targeted artifacts
 from an approved contract path. Current approved authoring systems include
-Edict and Wesley. Native executable rewrite code is a trusted/bootstrap-only
+Ambyte and Wesley. Native executable rewrite code is a trusted/bootstrap-only
 engine implementation surface, not a public user extension boundary.
 
-For Echo, that declarative boundary includes Edict-authored semantic operations,
+For Echo, that declarative boundary includes Ambyte-authored semantic operations,
 lawpacks, target profiles, and schemas as well as supported Wesley-authored
 GraphQL and optic contracts. Mutating operations may lower into Echo Span/DPO
 IR; effect-free operations must retain lawful read semantics and may execute
@@ -35,7 +35,7 @@ digest-bound packaging, and explicit Echo admission. It MUST NOT enter the
 deterministic path as handwritten native callbacks, function pointers, or ad
 hoc executable host code.
 
-Edict-authored operations and supported Wesley-authored GraphQL/optic contracts
+Ambyte-authored operations and supported Wesley-authored GraphQL/optic contracts
 are current declarative sources. Their generated artifacts may describe
 semantic operations, reads, declared footprints, and cross-boundary types that
 Echo exposes to hosts, `warp-ttd`, or other engines. Compiler or package identity
@@ -143,7 +143,7 @@ user authoring boundary until it is declarative, inspectable, deterministically
 lowerable, independently verifiable where required, and explicitly admitted.
 
 That does not require one compiler to own the entire application. It requires
-approved compiler paths such as Edict and Wesley to preserve their authored
+approved compiler paths such as Ambyte and Wesley to preserve their authored
 semantic obligations through generated Echo artifacts so Echo can keep runtime
 internals handwritten without exposing arbitrary native author code on the
 deterministic path.
@@ -152,7 +152,7 @@ deterministic path.
 
 - Echo may keep native `RewriteRule` internals for bootstrap and tests.
 - Echo MUST move user-facing operation authorship through approved declarative
-  Edict or Wesley compiler paths instead of stabilizing native rule callbacks
+  Ambyte or Wesley compiler paths instead of stabilizing native rule callbacks
   as product API.
 - Determinism audit gates should scrutinize rule-authoring and host-boundary
   files more strictly than ordinary support code.

@@ -61,7 +61,7 @@ evidence posture.
 
 ## External Actions
 
-- Edict may construct a typed request value; it receives no authority to
+- Ambyte may construct a typed request value; it receives no authority to
   perform the operation.
 - Echo commits `REQUESTED` before it can expose claimable work.
 - Runtime-owner adapter registration attenuates operation and scope policy into
@@ -83,7 +83,7 @@ evidence posture.
 - Replay consumes the admitted settlement bytes and never invokes the adapter.
 - `OutcomeUnknown` is a first-class terminal observation, not an alias for
   failure.
-- The bounded workspace-observation profile independently admits exact Edict
+- The bounded workspace-observation profile independently admits exact Ambyte
   Core and Echo-profile Target IR, binds target profile plus portable operation
   into the runtime operation identity, then exposes only an explicit
   relative-path set through one capability-rooted, no-follow adapter. Compiler

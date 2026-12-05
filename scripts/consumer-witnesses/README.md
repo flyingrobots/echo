@@ -3,7 +3,7 @@
 
 # Public compiler witnesses
 
-`list-worklist-publication.ts` sends authored Amblicit source through the public
+`list-worklist-publication.ts` sends authored Ambyte source through the public
 compiler CLI and the selected checked provider components. Its companion
 `list-worklist-sources.ts` contains the programs. It does not construct Core or
 Target IR. The Rust example `source_functions_public_runtime` consumes the exact
@@ -24,7 +24,7 @@ The SHA-256-selected input manifest has schema `echo.list-worklist-inputs/v1`:
 
 | Field | Meaning |
 | --- | --- |
-| `revision` | Full reviewed Amblicit source commit |
+| `revision` | Full reviewed Ambyte source commit |
 | `compiler` | Absolute executable `path` and `sha256` |
 | `compilerSource` | Complete verified compiler source inventory |
 | `pureSeed`, `readSeed` | Selected public application/lawpack authoring inputs |

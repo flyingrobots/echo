@@ -1,0 +1,453 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0 -->
+<!-- © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots> -->
+
+# Provider component promotion
+
+If you change the provider lowerer or verifier, or any other build input of
+their components, your change needs a **promotion**: two independent builds
+of the components in the designated builder must agree byte for byte, and
+then one command writes those bytes and every digest that depends on them
+into your working tree, for you to commit. This holds even when the bytes
+come out unchanged, because the promotion record names the exact inputs it
+was promoted for. The documented route for the two builds is the det-gates G4
+job; the component contract also admits equivalent operator evidence from two
+independent designated builds, which this page does not cover. This page is for a contributor who has never done one. It
+explains what is promoted and why, then gives the procedure and the failures
+you are likely to meet.
+
+**Depends on:** the component contract in
+[Echo Edict Provider Components v1](../../schemas/edict-provider/components/v1/README.md),
+which owns the exact builder, the input projection format and the promotion
+record's field contract. This page owns the contributor workflow.
+
+## What a promoted component is
+
+Echo ships two WebAssembly components that implement Ambyte's target-provider
+worlds:
+
+- `lowerer.echo-dpo.component.wasm`, built from `echo-edict-provider-lowerer`;
+- `verifier.echo-dpo.component.wasm`, built from `echo-edict-provider-verifier`.
+
+Both live in `schemas/edict-provider/components/v1/` and are committed as
+bytes, not built on demand. The provider package
+(`schemas/edict-provider/package/v1/`) names each component by SHA-256, and the
+package digest and the manifest digest follow from those bytes.
+
+The bytes are committed for two reasons:
+
+- **Determinism.** A component's identity is its SHA-256. Rust and LLVM do not
+  promise byte-identical code across hosts, so only bytes built in the
+  designated `linux/amd64` builder image, twice, independently, and compared
+  exactly count as the component. A local build is a structural witness, not
+  the artifact.
+- **Downstream pins.** The Ambyte compiler adopts Echo's provider package from
+  an Echo merge commit (see ruling C010 in
+  [one admission path decisions](../architecture/one-admission-path-decisions.md)),
+  and Jim's CI checks out a pinned Echo commit and builds through that
+  package. A component whose bytes changed without a promotion would break
+  every digest they pin.
+
+`promotion.json` is the single record of the promoted digests. xtask reads it
+at compile time to know which component identity is approved, and the
+`echo-wesley-gen` package goldens read it at test time, so no digest is
+hand-copied into code.
+
+## Which changes need a promotion
+
+A change needs a promotion when it touches a build input of the components.
+The inputs are listed in
+[`inputs.paths`](../../schemas/edict-provider/components/v1/inputs.paths), a
+generated file of `path <glob>` and `lock <name> <version> <checksum>` lines.
+It covers the lowerer, verifier, `echo-edict-pure`,
+`echo-edict-semantic-bound` and `echo-edict-canonical` crates (every file in
+them, `README.md` included), the files they embed from elsewhere, their
+`Cargo.lock` closure, `rust-toolchain*`, `.cargo/config*`, the workspace
+`Cargo.toml`, `.github/workflows/det-gates.yml` and xtask's component build
+driver.
+
+Ask the repository directly instead of reading the list:
+
+```sh
+cargo xtask provider-components status
+```
+
+It reads committed git objects only, not your working tree. It prints
+`current` and exits 0 when the committed `promotion.json` was promoted for
+exactly the committed inputs at `HEAD`, prints `pending` and exits 3 otherwise,
+and fails with exit 1 when the record or the list is missing or malformed. It
+says nothing about whether the component bytes themselves are right; that is
+G4's and `regenerate --check`'s job. On
+current `main`:
+
+```text
+current
+```
+
+To check another commit, pass `--rev`. For example, a commit that only appends
+a line to `crates/echo-edict-provider-lowerer/README.md` reads `pending`,
+because that README is an input. `scripts/component-promotion-status.sh [REV]`
+gives the same answer with `git`, `jq`, Bash and `sha256sum` or `shasum`, and its `--digest REV`
+form prints the input digest of `REV`:
+
+```sh
+scripts/component-promotion-status.sh --digest HEAD
+```
+
+```text
+aaa2a36b2749f6f6f9996deeac05207869defc0baf6190c3f17df8974fa7257f
+```
+
+That value is what `promotion.json` records as `inputs` (see
+[the promotion record](#the-promotion-record-and-its-inputs-digest)).
+
+If you added a dependency or an embedded file, the list itself may be stale.
+`status` does not detect that; this does:
+
+```sh
+cargo xtask provider-components inputs --check
+```
+
+```text
+provider components: inputs current (schemas/edict-provider/components/v1/inputs.paths)
+```
+
+On a stale list it fails and names the drift; run
+`cargo xtask provider-components inputs --write` and commit the result. Never
+edit `inputs.paths` by hand.
+
+## The det-gates G4 job
+
+G4 is the reproducible-build gate in
+[`det-gates.yml`](../../.github/workflows/det-gates.yml). The workflow runs on
+every pull request and every push to `main`, but its `classify-changes` job
+schedules G4 only when the changed paths (the pull request diff, or
+`HEAD~1..HEAD` on a push) include a path that `det-policy.yaml` classes as
+needing G4. That covers the provider crates and `schemas/edict-provider/**`,
+but not every input: `.cargo/config*`, for example, is an input that falls
+through to the noncritical class when changed on its own, so `status` reads
+`pending` and G4 does not run. A pending projection alone never schedules G4.
+
+| Job                                            | What it does                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `G4 build candidate 1`, `G4 build candidate 2` | Each job checks out the exact head commit in a fresh container of the pinned `docker.io/library/rust@sha256:3914…` image and runs `cargo xtask provider-lowerer-component designated-build` and `provider-verifier-component designated-build`. It uploads `build<N>.{lowerer,verifier}.component.wasm` and `{lowerer,verifier}-hash<N>.txt`.                               |
+| `G4 independent build comparison`              | Downloads both candidates and, in one script that stops at the first failure, compares the `warp-wasm` builds, then the lowerer candidates (`diff` of the hash files, then `cmp`) and its `promote` command and checked-in bytes, then the same for the verifier. It then uploads everything as the `build-repro-artifacts` artifact, whether or not the comparison passed. |
+
+The comparison job's `promote` step installs only the digest that
+`promotion.json` already approves; it never changes a pin. So on a pull
+request whose change altered the component bytes but has not been promoted
+yet, the two candidates agree with each other but not with the approved
+digest, and the job fails with `candidate-digest-mismatch` (see
+[Common failures](#common-failures)). That failure is expected: the
+`build-repro-artifacts` artifact of that very run holds the bytes you promote.
+Because the script stops at the first failure, a lowerer mismatch means the
+verifier comparison did not run in that job; `regenerate` compares both
+components again. If your change left the bytes identical, the job passes
+while `status` still reads `pending`; promote from that run all the same.
+
+To find the run and download its artifact:
+
+```sh
+BRANCH="${BRANCH:?set BRANCH to your pull request branch}"
+gh run list --repo flyingrobots/echo --workflow det-gates.yml --branch "$BRANCH" --limit 5
+```
+
+```sh
+RUN_ID="${RUN_ID:?set RUN_ID to the det-gates run id}"
+gh run download "$RUN_ID" --repo flyingrobots/echo --name build-repro-artifacts --dir g4-candidates
+```
+
+The directory then holds `build1.lowerer.component.wasm`,
+`build2.lowerer.component.wasm`, the two verifier candidates and the four hash
+files, which is what `regenerate` reads.
+
+## What `regenerate` rewrites
+
+```sh
+cargo xtask provider-components regenerate --candidates <dir> --write \
+  --run-id <det-gates run id> --source-commit <commit>
+cargo xtask provider-components regenerate --candidates <dir> --check
+```
+
+(Synopsis; the procedure below gives copyable forms.)
+
+Both modes first audit all four candidates and require the two builds of each
+component to be byte-identical and to be two distinct files.
+
+`--write` then:
+
+1. checks that both G4 hash files of each component name the candidate's
+   SHA-256;
+2. checks that `--source-commit` has the same input digest as `HEAD`.
+   Neither check authenticates the run id or the commit against the download:
+   both are your assertion, recorded as given (det-gates does not yet record
+   the built commit in its artifacts; see flyingrobots/echo#1339). Check them
+   yourself, as the procedure below does;
+3. writes the component bytes to `schemas/edict-provider/components/v1/` and
+   to their `echo-wesley-gen` asset carriers;
+4. regenerates the provider package and its manifest
+   (`schemas/edict-provider/package/v1/provider-manifest.echo.json`) through
+   `echo-edict-provider-package`, and resynchronizes the asset carriers;
+5. rewrites `promotion.json`;
+6. runs the `--check` pass over everything it wrote.
+
+`--check` writes nothing. It reports every stale output in one pass: the
+component bytes, the package and manifest, each digest in `promotion.json`,
+and an `inputs` value that is not `HEAD`'s.
+
+Neither mode regenerates the C010 witness or any golden that records
+behaviour rather than a digest.
+
+## The promotion record and its `inputs` digest
+
+`regenerate --write` is the only writer of
+[`promotion.json`](../../schemas/edict-provider/components/v1/promotion.json).
+On current `main` it reads:
+
+```json
+{
+    "apiVersion": "echo.provider-component-promotion/v1",
+    "g4": {
+        "runId": 47412999629,
+        "sourceCommit": "03a0c7441f485a126c1c4cdc60ce97f30dde1a77",
+        "lowererCandidateSha256": ["4559a84f…", "4559a84f…"],
+        "verifierCandidateSha256": ["6be2887f…", "6be2887f…"]
+    },
+    "inputs": "aaa2a36b2749f6f6f9996deeac05207869defc0baf6190c3f17df8974fa7257f",
+    "lowererSha256": "4559a84f…",
+    "verifierSha256": "6be2887f…",
+    "packageArtifactSha256": "ba3937dc…",
+    "manifestRawSha256": "a3872fde…"
+}
+```
+
+(Abridged: digests are shortened to eight characters and the arrays are
+folded onto one line. Never edit the file by hand: `status` refuses any form other than the one
+`regenerate` writes, and xtask then approves no component identity.)
+
+- `g4` names the run that built the bytes, the commit it built, and both
+  candidates' digests.
+- `lowererSha256`, `verifierSha256`, `packageArtifactSha256` and
+  `manifestRawSha256` are the promoted identities.
+- `inputs` is the SHA-256 of the input projection: every tracked file matching
+  an `inputs.paths` glob, as `<mode> <oid>\t<path>`, plus the `lock` lines,
+  sorted, under a version line. The
+  [component contract](../../schemas/edict-provider/components/v1/README.md#promotion-state)
+  defines the exact bytes.
+
+Because the projection is read from git objects, `inputs` answers one
+question for any commit: were these bytes promoted for exactly this commit's
+inputs? That is what `status` prints. A later change to any input, including
+a comment or a README, makes the answer `pending` until the next promotion,
+even when the component bytes would not change.
+
+## The C010 witness is never regenerated
+
+The C010 witness is the compiler-produced bounded-read package in
+[`crates/warp-core/tests/fixtures/ambyte-node-atom-read/`](../../crates/warp-core/tests/fixtures/ambyte-node-atom-read/MANIFEST.json),
+retained under ruling C010 of
+[one admission path decisions](../architecture/one-admission-path-decisions.md).
+Its manifest pins the Ambyte compiler commit and the Echo commits that
+produced it, with the package's byte length and digests, and records separate
+standalone evaluation evidence. The public compiler witness
+(`scripts/verify-edict-provider-host-v1.sh witness`) compiles the bounded read
+with the pinned compiler through the current provider and requires the
+resulting package to equal the retained fixture byte for byte. It proves that
+the provider still generates exactly the package the compiler commit `E`
+produced under C010.
+
+A promotion changes component digests, not that package, so `regenerate`
+never touches the witness. If the witness fails after your change, your
+provider now generates different package bytes for that program. Fix the
+change, or treat the re-derivation as its own reviewed work under C010's
+rules; never refresh the fixture to make a promotion pass.
+
+## Why only one promotion can land at a time
+
+Every promotion writes the same paths: the components, their asset
+carriers, the package, the manifest and `promotion.json`. Two promotions in
+flight usually conflict there, and `promotion.json` changes in every
+promotion. More importantly, each promotion is valid only for the inputs it
+was built from. When another promotion merges first and changes inputs, the
+projection of your intended merge result is no longer the one your record
+names, and your bytes were not built from it. G4 on your pull request keeps
+building your branch head until your branch includes that change.
+
+So land promotions one at a time, as a coordination rule: nothing enforces it.
+When another promotion that changed inputs merges before yours, merge `main`
+into your branch, push, and promote again from the new G4 run.
+
+```mermaid
+flowchart TD
+  A[Change a build input] --> B{"provider-components status"}
+  B -- current --> Z[No promotion needed]
+  B -- pending --> C[Push; det-gates G4 builds two candidates]
+  C --> D{"Candidates byte-identical?"}
+  D -- no --> E[Fix the nondeterminism; push again]
+  E --> C
+  D -- yes --> F["Download build-repro-artifacts;<br/>regenerate --write"]
+  F --> G[Commit and push the promotion]
+  G --> H{"G4 equals checked-in bytes,<br/>status current?"}
+  H -- yes --> I[Merge]
+  H -- "no: an input changed<br/>or main moved" --> C
+```
+
+The diagram shows the loop in the procedure below; it omits the ordinary
+review and CI gates every pull request also passes.
+
+## Promote your change
+
+### Prerequisites
+
+- Your source change is committed and pushed on a pull request branch.
+- `gh` is authenticated for `flyingrobots/echo`.
+- No other promotion is in flight (see
+  [the previous section](#why-only-one-promotion-can-land-at-a-time)).
+
+### Procedure
+
+1. Confirm the list of inputs is current and that a promotion is pending:
+
+    ```sh
+    cargo xtask provider-components inputs --check
+    cargo xtask provider-components status
+    ```
+
+    `status` prints `pending`. If it prints `current`, the committed record
+    already names your committed inputs and no promotion is needed.
+
+2. Make every other change to an input now, including any README text in the
+   provider crates. An input change after the G4 run makes the promotion
+   `pending` again, and `regenerate --write` refuses it. The crate READMEs
+   can therefore quote only an already-promoted digest, never the one this
+   promotion produces (see [Common failures](#common-failures)).
+
+3. Push, and wait for the `det-gates` run on your head commit. Find it and
+   check that its head commit is exactly your `git rev-parse HEAD`, with a
+   clean tree:
+
+    ```sh
+    BRANCH="${BRANCH:?set BRANCH to your pull request branch}"
+    gh run list --repo flyingrobots/echo --workflow det-gates.yml --branch "$BRANCH" --limit 5
+    ```
+
+    The two `G4 build candidate` jobs must pass. `G4 independent build comparison`
+    fails with `candidate-digest-mismatch` if the bytes changed; that is
+    expected. If G4 did not run, see
+    [the det-gates G4 job](#the-det-gates-g4-job).
+
+4. Download the candidates:
+
+    ```sh
+    RUN_ID="${RUN_ID:?set RUN_ID to the det-gates run id}"
+    gh run download "$RUN_ID" --repo flyingrobots/echo --name build-repro-artifacts --dir g4-candidates
+    ```
+
+5. Promote them. `--source-commit` must be the full commit the run built:
+
+    ```sh
+    RUN_ID="${RUN_ID:?set RUN_ID to the det-gates run id}"
+    SOURCE_COMMIT="${SOURCE_COMMIT:?set SOURCE_COMMIT to the full commit G4 built}"
+    cargo xtask provider-components regenerate --candidates g4-candidates --write \
+      --run-id "$RUN_ID" --source-commit "$SOURCE_COMMIT"
+    ```
+
+6. Update the descriptive digests and the source commit in
+   [the component contract README](../../schemas/edict-provider/components/v1/README.md),
+   which is not an input, and add a `CHANGELOG.md` entry.
+
+7. Commit only the promoted files and those docs, then push. Do not commit
+   `g4-candidates/`.
+
+### Verify the promotion
+
+Before you commit, check the written files against the candidates:
+
+```sh
+cargo xtask provider-components regenerate --candidates g4-candidates --check
+```
+
+It exits 0 and prints nothing. After you commit, check the committed record:
+
+```sh
+cargo xtask provider-components status
+```
+
+It prints `current`. (Before the commit it still reads `pending`, because it
+reads the old `HEAD`.) Then run the
+package goldens, which read `promotion.json`:
+
+```sh
+cargo test --locked -p echo-wesley-gen
+```
+
+The component contract asks for this run in the guarded Docker worker; the
+generator `--check` commands alone do not exercise the package corpus pins.
+
+After the push, `G4 independent build comparison` passes on the new head:
+its two candidates equal the checked-in bytes.
+
+## Common failures
+
+**`candidate-digest-mismatch` in `G4 independent build comparison`.** The
+two candidates agree with each other, but not with the digest the compiled
+`promotion.json` approves. Before promotion this is the expected signal that
+your change needs one; follow [the procedure](#promote-your-change). After
+promotion it says only that this head builds different bytes from the ones
+you promoted. Compare the head G4 built with the `g4.sourceCommit` you
+recorded, find the change between them, and promote again from the newest
+run.
+
+**`status` prints `pending` after you promoted, or `regenerate --check`
+reports `inputs … is not HEAD's input digest`.** An input changed after the
+promoted run: a later commit, a merge from `main`, or a README edit in a
+provider crate. If the component bytes are unchanged, a fresh G4 run builds
+the same bytes; promote again from it so `inputs` names the new head.
+
+**`regenerate --write` refuses with `G4 built <commit>, whose inputs (…) are
+not HEAD's (…)`.** `--source-commit` names a commit with different inputs
+from your `HEAD`. Promote from a run that built your current inputs.
+
+**The G4 candidates differ (`Lowerer reproducibility failure: Hashes differ!`
+or `candidates differ: build1 … build2 …`).** The build is not deterministic.
+Do not promote either candidate. Look for nondeterminism your change added, for
+example hash-map iteration order in generated code, timestamps, or absolute
+paths that escaped `--remap-path-prefix`, fix it and push again.
+
+**A README quotes the component digest, and the README is an input.** The
+crate READMEs `crates/echo-edict-provider-lowerer/README.md` and
+`crates/echo-edict-provider-verifier/README.md` match the `inputs.paths`
+globs, and both quote a component SHA-256. Writing the digest you just
+promoted into either one changes the inputs after G4, so `status` reads
+`pending` again and the next `regenerate --write` refuses the run. Put the
+new digests in `schemas/edict-provider/components/v1/README.md`, which is not
+an input. Bring the crate READMEs up to date only inside the next
+component-changing pull request, before its G4 run, as
+[flyingrobots/echo#1414](https://github.com/flyingrobots/echo/issues/1414)
+does for the digests they quote now.
+
+## Planned: the promotion waiting room
+
+> **Planned, not yet available.** Nothing in this section exists on `main`
+> yet. Until it lands, promote by hand as described above, one promotion at a
+> time.
+
+[flyingrobots/echo#1336](https://github.com/flyingrobots/echo/issues/1336)
+plans to promote on merge instead of in each pull request. Source pull
+requests that change the lowerer or verifier would land on a
+`promotion-queue` branch without a promotion, and one queue-to-`main` pull
+request would carry a single G4 promotion for the batch, so `main` stays
+promoted at every commit. Its CI stage,
+[flyingrobots/echo#1339](https://github.com/flyingrobots/echo/issues/1339),
+would let a pull request whose `status` is `pending` pass G4's determinism
+check and a promotion rehearsal instead of the committed-bytes comparison.
+Follow those issues for the current state.
+
+## Related
+
+- [Echo Edict Provider Components v1](../../schemas/edict-provider/components/v1/README.md):
+  the component contract, the builder, the projection format and the record's
+  field contract.
+- [`det-gates.yml`](../../.github/workflows/det-gates.yml) and
+  `det-policy.yaml`: the G4 jobs and what triggers them.
+- [One admission path decisions](../architecture/one-admission-path-decisions.md):
+  ruling C010 and the compiler's adoption of Echo's package.

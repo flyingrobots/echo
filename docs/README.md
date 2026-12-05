@@ -38,6 +38,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 - [Bounded worklists, from first principles](topics/BoundedWorklists.md)
 - [Runtime authority](topics/RuntimeAuthority.md)
 - [Generated rules](topics/GeneratedRules.md)
+- [Provider component promotion](topics/ProviderComponentPromotion.md)
 - [WARP optics](topics/WarpOptics.md)
 - [Strands and braids](topics/StrandsAndBraids.md)
 - [Obstructions](topics/Obstructions.md)

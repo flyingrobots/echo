@@ -913,7 +913,7 @@ fn push_violation(
         EchoOperationViolationV1::FixedInvariant(obstruction) => {
             let code = obstruction_kind_code(obstruction.kind);
             let byte = invariant_cause_byte(code, obstruction.cause)
-                .ok_or(RecordError("V11: tag 9 class 4 carries an invariant cause"))?;
+                .ok_or(RecordError("a fixed invariant violation has no cause byte"))?;
             out.extend_from_slice(&[4, byte]);
             if byte == 6 {
                 out.push(obstruction.cause.projection);
@@ -987,16 +987,23 @@ fn read_violation(reader: &mut Reader<'_>) -> Result<EchoOperationViolationV1, R
             // V11: an invariant cause, and never the language-class P3.
             let (code, cause) = match invariant_cause_of_byte(byte, projection) {
                 Some(found) => found,
-                // With V11 switched off (a mutation test only), the
-                // language-class `Projection` sub-code 3 is read as given.
-                None if byte == 6 && !enforced(Pred::V11) => (
-                    13,
-                    ObstructionCauseV1 {
-                        cause: 18,
-                        projection,
-                    },
-                ),
-                None => return Err(RecordError("V11: tag 9 class 4 carries an invariant cause")),
+                // V11: the language-class `Projection` sub-code 3 is not an
+                // invariant cause. With V11 switched off (a mutation test
+                // only), it is read as given.
+                None if byte == 6 && projection == 3 => {
+                    if enforced(Pred::V11) {
+                        return Err(RecordError("V11: tag 9 class 4 carries an invariant cause"));
+                    }
+                    (
+                        13,
+                        ObstructionCauseV1 {
+                            cause: 18,
+                            projection,
+                        },
+                    )
+                }
+                // A byte or sub-code no cause has: grammar, not V11.
+                None => return Err(RecordError("tag 9 class 4 carries an unknown cause byte")),
             };
             let kind = obstruction_kind_from_code(code)
                 .map_err(|_| RecordError("unknown obstruction code"))?;
@@ -1143,9 +1150,8 @@ fn read_terminal_arm(
     match tag {
         2 | 4 => {
             let (code, cause) = read_fixed_cause(reader)?;
-            let class = fixed_cause_class(code, cause).ok_or(RecordError(
-                "V1: an obstruction code and cause no writer pairs",
-            ))?;
+            let class = fixed_cause_class(code, cause)
+                .ok_or(RecordError("an obstruction code and cause no writer pairs"))?;
             // V1: tag 4 holds the language class; tag 2 holds host refusals,
             // and invariant causes only under a Commit coordinate.
             let legal = match (tag, class) {
@@ -2837,6 +2843,8 @@ pub(crate) fn validate_fixed_arm(
             }
             Ok(())
         }
+        // V1 switched off (a mutation test only).
+        _ if !enforced(Pred::V1) => Ok(()),
         _ => Err(RecordError(
             "V1: an obstruction's cause is not of its tag's class",
         )),

@@ -1165,13 +1165,102 @@ mod reader_predicate_gate {
         Proof::NeedsFeature("trusted_runtime")
     }
 
+    /// V1 at `validate_fixed_arm`, recovery's class check of a fixed arm:
+    /// an obstruction of the invariant class (code 12) recorded as a fixed
+    /// arm is refused for V1, and accepted with only that check removed.
+    #[test]
+    fn fixed_arm_class_predicate_is_proved_by_a_mutation() {
+        use crate::echo_operation::fixed_characterization_tests as fixture;
+        let installed = fixture::compare_and_set_installation();
+        let target = fixture::node("v1-target");
+        let state = fixture::state_with(&[target]);
+        let invocation = fixture::compare_and_set_invocation(
+            &installed,
+            &state,
+            target,
+            b"before",
+            b"after",
+            fixture::package_budget(),
+        );
+        let bytes = invocation.to_canonical_bytes().expect("encodes");
+        let admitted = admit_invocation_v1(
+            Some(&installed),
+            fixture::policy(&installed),
+            &bytes,
+            invocation.evaluation_basis,
+            &state,
+            EchoOperationEvaluationAuthorityV1::new(),
+            None,
+        )
+        .expect("the fixture admits");
+        let recorded = EchoOperationObstructionV1 {
+            kind: obstruction_kind_from_code(12).expect("code 12 is a kind"),
+            cause: ObstructionCauseV1::NONE,
+            package_id: admitted.invocation.package_id,
+            installed_operation_id: admitted.installed_operation_id,
+            invocation_admission: Box::new(EchoOperationObstructionAdmissionEvidenceV1 {
+                policy_id: admitted.admission_policy_id,
+                maximum_budget: admitted.admission_policy.maximum_delegated_budget,
+                admission_id: admitted.admission_id,
+            }),
+            invocation_id: admitted.invocation_id,
+            evaluation_basis_id: invocation.evaluation_basis.identity(),
+            decision_coordinate: None,
+        };
+        let grants = std::collections::BTreeMap::new();
+        let check = || {
+            validate_fixed_arm(
+                &recorded,
+                &installed,
+                &bytes,
+                invocation.evaluation_basis,
+                &state,
+                crate::POLICY_ID_NO_POLICY_V0,
+                RecordedBoundedReadGrantsV1 {
+                    grants: &grants,
+                    attempt_position: 0,
+                    worldline: invocation.evaluation_basis.writer_head().worldline_id,
+                },
+                false,
+            )
+        };
+        let error = check().expect_err("an invariant cause is not a fixed arm's class");
+        assert!(error.0.starts_with(Pred::V1.label()), "{error:?}");
+        let _off = disable_reader_predicate_for_test(Pred::V1);
+        assert_eq!(check(), Ok(()), "V1 is the only check that refuses it");
+    }
+
+    /// Unknown and unpaired cause bytes are grammar errors, not V1 or V11:
+    /// no predicate switch accepts them.
+    #[test]
+    fn unpaired_causes_are_grammar_errors() {
+        let error = read(
+            &Reader::Outcome,
+            &outer(2, &fixed_body(&[0x0a, 0x05]), &attempt_coordinate(1, 0)),
+        )
+        .expect_err("code 10 with cause 5 has no class");
+        assert_eq!(error.0, "an obstruction code and cause no writer pairs");
+        let _off = disable_reader_predicate_for_test(Pred::V1);
+        assert!(read(
+            &Reader::Outcome,
+            &outer(2, &fixed_body(&[0x0a, 0x05]), &attempt_coordinate(1, 0)),
+        )
+        .is_err());
+    }
+
     /// Where each predicate of Table 70 is proved, in table order.
     fn gate() -> [(Pred, Proof); 21] {
         use crate::echo_operation::{bounded_read_tick_tests, violation_record_tests};
         #[cfg(feature = "trusted_runtime")]
         use crate::trusted_runtime_host::tests as host_tests;
         [
-            (Pred::V1, Proof::Run(prove_reader_predicate)),
+            (
+                Pred::V1,
+                Proof::Run(|predicate| {
+                    prove_reader_predicate(predicate);
+                    fixed_arm_class_predicate_is_proved_by_a_mutation();
+                }),
+            ),
             (
                 Pred::V2,
                 Proof::Run(|_| basis_refusal_predicate_is_proved_by_a_mutation()),

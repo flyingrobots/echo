@@ -4316,7 +4316,8 @@ fn footprint_conflict_recovery_reconstructs_the_rejected_preparation() {
             // validator: the blocker order, the receipt's blockers and the
             // identity bindings. Each vector is refused there, and accepted
             // with only V3 removed: an empty blocker list, a list out of
-            // order, and a changed preparation identity. Parent-state
+            // order, a changed preparation identity and a changed invocation
+            // identity. Parent-state
             // validation re-derives the conflict (the unit replay of
             // flyingrobots/echo#1289 and the preparation re-derivation), so
             // it still refuses each one with V3 removed; that overlap is
@@ -4341,7 +4342,17 @@ fn footprint_conflict_recovery_reconstructs_the_rejected_preparation() {
                 conflict_submission_id,
                 digest("forged-conflict-preparation"),
             );
-            for vector in [blockers(Vec::new()), blockers(vec![0, 0]), preparation] {
+            let mut invocation = honest();
+            invocation.replace_echo_operation_action_conflict_invocation_for_test(
+                conflict_submission_id,
+                digest("forged-conflict-invocation"),
+            );
+            for vector in [
+                blockers(Vec::new()),
+                blockers(vec![0, 0]),
+                preparation,
+                invocation,
+            ] {
                 use warp_core::{disable_reader_predicate_for_test, ReaderPredicateV1 as Pred};
                 assert!(
                     matches!(

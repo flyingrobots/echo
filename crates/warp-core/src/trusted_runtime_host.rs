@@ -980,6 +980,23 @@ impl TrustedRuntimeWalRecovery {
         }
     }
 
+    /// Replaces one retained conflict's invocation identity for adversarial
+    /// recovery tests (V3's binding; flyingrobots/echo#1372).
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn replace_echo_operation_action_conflict_invocation_for_test(
+        &mut self,
+        submission_id: Hash,
+        digest: Hash,
+    ) {
+        if let Some((_, _, outcome)) = self
+            .echo_operation_action_outcomes
+            .iter_mut()
+            .find(|(candidate, _, _)| *candidate == submission_id)
+        {
+            outcome.replace_conflict_invocation_id_for_test(digest);
+        }
+    }
+
     /// Replaces one retained conflict's blockers for adversarial recovery tests.
     #[cfg(any(test, feature = "host_test"))]
     pub fn replace_echo_operation_action_conflict_blockers_for_test(

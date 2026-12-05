@@ -6990,6 +6990,13 @@ impl EchoOperationActionOutcomeV1 {
     }
 
     #[cfg(any(test, feature = "host_test"))]
+    pub(crate) fn replace_conflict_invocation_id_for_test(&mut self, digest: Hash) {
+        if let Self::RejectedFootprintConflict(conflict) = self {
+            conflict.invocation_id = EchoOperationInvocationIdV1(digest);
+        }
+    }
+
+    #[cfg(any(test, feature = "host_test"))]
     pub(crate) fn replace_conflict_blockers_for_test(&mut self, replacement: Vec<u32>) {
         if let Self::RejectedFootprintConflict(conflict) = self {
             conflict.blocked_by = replacement;

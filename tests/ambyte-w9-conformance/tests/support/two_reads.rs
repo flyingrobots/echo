@@ -103,27 +103,6 @@ fn two_translation() -> Result<Translation, Stop> {
     at(Step::OraclePackage, translate(&bytes, pin))
 }
 
-fn two_oracle_invocation(t: &Translation, input: &TwoInput) -> Invocation {
-    let args = t
-        .parameters
-        .iter()
-        .map(|p| {
-            let value = match p.path.last().map(String::as_str) {
-                Some("first") => OValue::Address(address()),
-                Some("second") => OValue::Address(second_address()),
-                Some("firstExpected") => OValue::Bytes(input.first_expected.clone()),
-                Some("secondExpected") => OValue::Bytes(input.second_expected.clone()),
-                other => panic!("the package projects an unknown input field {other:?}"),
-            };
-            (p.name.clone(), value)
-        })
-        .collect();
-    Invocation {
-        args,
-        basis: BasisId(0),
-    }
-}
-
 fn two_oracle_basis(stored: &Pair) -> MemoryBasis {
     let ids = ids();
     let mut atoms = Vec::new();
@@ -491,7 +470,11 @@ fn two_case(
     let t = two_translation()?;
     let ctx = oracle_admit(&t)?;
     assert_eq!(ctx.static_bound(), U2, "U_oracle");
-    let inv = two_oracle_invocation(&t, input);
+    // Echo first: the oracle reads the exact invocation bytes Echo admitted.
+    let reached = two_drive(stored, input)?;
+    let case = oracle_case(&t, &reached.invocation, 0);
+    case.declarations();
+    let inv = case.invocation;
     let obs = two_oracle_observe(&t, &ctx, stored, &inv);
     assert!(want(obs.outcome()), "oracle outcome {:?}", obs.outcome());
     assert!(
@@ -504,7 +487,6 @@ fn two_case(
         two_oracle_tick(&t, &ctx, &inv, stored)?.decisions.get(&0),
         decision,
     )?;
-    let reached = two_drive(stored, input)?;
     let echo = echo_observation(&reached)?;
     require_settled(&reached, decision, &echo)?;
     compare(
@@ -512,7 +494,7 @@ fn two_case(
         &echo,
         specified,
         t.claimed_bound.target_ir.units,
-        input.budget,
+        case.budget,
     );
     Ok(())
 }

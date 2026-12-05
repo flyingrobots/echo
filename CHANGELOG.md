@@ -5,6 +5,21 @@
 
 ## Unreleased
 
+### Added (benchmarks)
+
+- `scheduler_workers` (warp-benches) reports the commit cost of one engine
+  tick by worker count, rewrite count and per-rewrite hashing; and
+  `scene_fixtures_profile` (warp-core, feature `application_root_profile`)
+  repeats F5 tier M appends for a sampling profiler (flyingrobots/echo#1420).
+
+- `f5_durability` runs F5 tier M with the host's runtime WAL off, in
+  memory and on disk (`ECHO_F5_WAL_DIR`), validates every round and prints
+  the warp's record census (flyingrobots/echo#1421).
+
+- `tick_allocation_census` (echo-alloc-witness, ignored by default) prints
+  allocation calls and bytes for one engine tick of 100 and 10,000 rewrites,
+  fresh and in steady state (flyingrobots/echo#1422).
+
 ### Documentation
 
 - New contributor guide,
@@ -20,7 +35,7 @@
   looking up a tick-local owner index instead of comparing every rejected
   footprint with every accepted one. Recorded blockers, receipts, retained
   provenance and hashes are unchanged. 10,000 rewrites at 50% contention:
-  291 ms to 10 ms per commit. See `docs/studies/lazy-blockers.md` and the
+  291 ms to 10 ms per commit. See `docs/topics/scheduler/studies/lazy-blockers.md` and the
   `scheduler_conflict_blame` benchmark.
 
 ### Fixed
@@ -78,6 +93,40 @@
 
 ### Added
 
+- Studies (point-in-time measurements with their commands and raw data) live
+  at `docs/topics/<topic>/studies/<study>.md` with YAML frontmatter that names
+  the commit, machine, toolchain, reproduce commands, data files, owning spec
+  and status. `cargo xtask lint-studies` checks it, and `docs-lint` runs
+  it. The footprint-blockers study moved there from `docs/studies/`.
+  `scripts/ensure_spdx.sh` now accepts the blank line Prettier puts after
+  Markdown frontmatter.
+
+- Witnesses for the attempt-record writer's failure paths on a filesystem
+  WAL (C016 "Required outcomes", flyingrobots/echo#1370), in
+  `executable_operation_pipeline/bounded_read_attempt_faults.rs`: a failed
+  attempt append then a retry takes distinct sequences; an attempt whose
+  commit-marker sync failed is unpublished live, its bytes stay on disk,
+  and an immediate reopen in the same process recovers it as terminal
+  (Table 17a row U, column (iii), now traced for an attempt); a storage
+  refusal before either write of a pass holding an attempt and a commit
+  records neither unit. A new test-only tamper, `PeerPreparedPatchDigest`,
+  shows that a record whose member list matches the unit's replay and
+  whose one arm body differs is refused by the replay
+  (`a_record_differing_from_its_replay_in_one_arm_body_is_refused`).
+
+- The W9 package (`tests/ambyte-w9-conformance`) derives the reference
+  oracle's arguments, budget and atom-read declarations from the exact C006
+  invocation bytes Echo admits, instead of a second encoder of the same case
+  (flyingrobots/echo#1114). The reader, `oracle_case`, lives in the
+  conformance package, so the oracle does not depend on Echo. Witness:
+  `reader::one_field_change_reaches_both_runtimes`: each one-field change
+  (the expected bytes, the address, `semantic_budget` or `read_aperture`) is
+  submitted through Echo's public ingress as a new submission, and the oracle
+  receives the changed arguments, budget or declarations. The oracle's
+  declaration function reads arguments only, so the harness requires it to
+  equal the admitted `read_aperture`. The test runs apart from the parts in
+  `scripts/verify-ambyte-w9-conformance.sh`, by exact name.
+
 - WAL recovery re-evaluates every durable tag 10 admission refusal by code
   (C016 Table 71 and Table 72; flyingrobots/echo#1371). A reconstructable
   code must be the first failing check that the writer's own admission
@@ -113,6 +162,7 @@
   refused.
 
 - C003 witness 4 through the public tick: after a bounded read commits, a read naming the old parent is `RefusedStale` with no observation, and a `FixedOperation` built on that old parent with corroborated origin evidence and untouched dependencies stays eligible and commits (`intent_on_old_parent_is_stale_after_read_commit`, flyingrobots/echo#1047). The `admitted_but_not_executable_is_o3_not_o2` witness is struck: Table 39 cause O3 described an interim state that ended when preparation began executing the bounded-read kind.
+
 - A committed Action outcome now carries its decision coordinate, as
   obstructed and conflicting outcomes already did
   (flyingrobots/echo#1084; C003 I3). `EchoOperationReceiptV1::decision_coordinate`

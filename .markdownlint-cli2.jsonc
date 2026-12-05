@@ -1,6 +1,8 @@
 {
     "config": {
         "MD013": false,
+        // A study's frontmatter `title` is metadata; its body keeps its own H1.
+        "MD025": { "front_matter_title": "" },
     },
     "ignores": ["node_modules/**", "packages/**/node_modules/**", "target/**"],
 }

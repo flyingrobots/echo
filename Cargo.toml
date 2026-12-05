@@ -16,6 +16,7 @@ members = [
     "crates/echo-wasm-abi",
     "crates/echo-registry-api",
     "crates/echo-edict-canonical",
+    "crates/echo-collections-slot",
     "crates/echo-edict-pure",
     "crates/echo-edict-semantic-bound",
     "crates/echo-edict-provider-lowerer",

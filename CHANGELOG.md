@@ -53,6 +53,9 @@
   and string contents, and skips `#[cfg(test)]` items. The 22 test-only
   fixtures it used to list are no longer inputs, so test-only changes no
   longer make `status` report `pending` (flyingrobots/echo#1393).
+  `promotion.json` records the new `inputs` digest
+  `20e755d49c3faf09aa98e79ed08fbd46d41cff8db6c9d9a3dbef35126089e491` from
+  det-gates run 47550394781; the component bytes are unchanged.
 
 - `inputs.paths` lock lines name each package's source
   (`lock <name> <version> <source> <checksum>`), and the list covers every

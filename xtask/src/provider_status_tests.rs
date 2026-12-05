@@ -367,14 +367,14 @@ fn a_record_not_in_canonical_form_is_refused_by_both() -> Result<()> {
 }
 
 #[test]
-fn a_run_id_beyond_nineteen_digits_is_refused_by_both() -> Result<()> {
+fn a_run_id_of_two_to_the_fifty_three_is_refused_by_both() -> Result<()> {
     let fixture = Fixture::new("runid")?;
     let record = fs::read_to_string(fixture.root.join(PROMOTION_RECORD_PATH))?;
     fixture.write(
         PROMOTION_RECORD_PATH,
-        &record.replace("\"runId\": 1,", "\"runId\": 18446744073709551615,"),
+        &record.replace("\"runId\": 1,", "\"runId\": 9007199254740992,"),
     )?;
-    let commit = fixture.commit("a twenty-digit run id")?;
+    let commit = fixture.commit("a run id jq cannot hold exactly")?;
     fixture.assert_both_refuse(&commit)?;
     Ok(())
 }
@@ -450,5 +450,25 @@ fn a_g4_hash_file_with_extra_lines_is_refused() -> Result<()> {
     }
     let directory = fixture.root.join("candidates");
     assert!(crate::provider_provenance::check_hash_files(&directory, "lowerer", FILLER).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_list_holding_a_nul_is_refused_by_both() -> Result<()> {
+    let fixture = Fixture::new("nul")?;
+    fixture.write(INPUTS_PATH, &LIST.replace("aaaa", "aa\0aa"))?;
+    let commit = fixture.commit("NUL in the list")?;
+    fixture.assert_both_refuse(&commit)?;
+    Ok(())
+}
+
+#[test]
+fn a_list_that_is_not_utf8_is_refused_by_both() -> Result<()> {
+    let fixture = Fixture::new("list-utf8")?;
+    let mut bytes = LIST.as_bytes().to_vec();
+    bytes.extend_from_slice(b"lock foo\xff 1.0.0 aaaa\n");
+    fs::write(fixture.root.join(INPUTS_PATH), bytes)?;
+    let commit = fixture.commit("non-UTF-8 list")?;
+    fixture.assert_both_refuse(&commit)?;
     Ok(())
 }

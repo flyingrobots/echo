@@ -315,3 +315,63 @@ fn build_targets_come_from_cargo_not_from_the_manifest_text() -> Result<()> {
     assert_eq!(tree.scan()?, vec!["g.bin".to_owned()]);
     Ok(())
 }
+
+#[test]
+fn a_file_reached_twice_resolves_children_from_each_base() -> Result<()> {
+    // rustc compiles `shared.rs` twice: as `shared` (children under
+    // `src/shared/`) and as `alias` (children beside it, under `src/`).
+    let tree = Tree::new("twice")?;
+    tree.write(
+        "crates/a/src/lib.rs",
+        "mod shared;\n#[path = \"shared.rs\"]\nmod alias;\n",
+    )?
+    .write("crates/a/src/shared.rs", "mod child;\n")?
+    .write(
+        "crates/a/src/shared/child.rs",
+        "const A: &[u8] = include_bytes!(\"../../../../a.bin\");\n",
+    )?
+    .write(
+        "crates/a/src/child.rs",
+        "const B: &[u8] = include_bytes!(\"../../../b.bin\");\n",
+    )?;
+    assert_eq!(tree.scan()?, vec!["a.bin".to_owned(), "b.bin".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn test_inside_any_does_not_make_a_module_test_only() -> Result<()> {
+    assert_eq!(
+        scan_before_x(
+            "#[cfg(all(any(unix, test, windows), feature = \"x\"))]\n\
+             const H: &str = include_str!(\"../../../h.txt\");"
+        )?,
+        vec!["h.txt".to_owned(), "x.bin".to_owned()]
+    );
+    // A direct `all(test, ..)` stays test-only.
+    assert_eq!(
+        scan_before_x(
+            "#[cfg(all(feature = \"x\", test))]\n\
+             const H: &str = include_str!(\"../../../h.txt\");"
+        )?,
+        vec!["x.bin".to_owned()]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_declared_in_an_included_file_resolves_beside_that_file() -> Result<()> {
+    // rustc resolves `mod child;` in an `include!`d file from the included
+    // file's directory, whatever module invokes `include!`.
+    let tree = Tree::new("included-mod")?;
+    tree.write(
+        "crates/a/src/lib.rs",
+        "mod foo { include!(\"../../../shared/x.rs\"); }\n",
+    )?
+    .write("shared/x.rs", "mod child;\n")?
+    .write("shared/child.rs", "pub fn c() {}\n")?;
+    assert_eq!(
+        tree.scan()?,
+        vec!["shared/child.rs".to_owned(), "shared/x.rs".to_owned()]
+    );
+    Ok(())
+}

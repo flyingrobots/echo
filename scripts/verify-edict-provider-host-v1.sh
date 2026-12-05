@@ -166,7 +166,10 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # Moved to the merge of flyingrobots/amblicit#455 (flyingrobots/echo#1326,
   # #1334), whose shared-read meter no longer charges a branch arm's block
   # result, so its ReplaceRange bound equals Echo's.
-  readonly AMBLICIT_REVISION=1f46a521459f57058fe0083c6b7e59d019e5035d
+  # Moved to the merge of ambyte-lang/ambyte#501 (flyingrobots/echo#1456),
+  # which adds the collections-slot optic lowering; every existing witness
+  # still passes at this revision.
+  readonly AMBLICIT_REVISION=7703c6c44a408a0b97db9461bc118a04ce5eba89
   # The predecessor provider: Echo's provider one generation behind this one,
   # main's at the merge of flyingrobots/echo#1316, whose package carries the
   # effect-bound-v1 contract schema and so refuses arm-payloads-v1 output.

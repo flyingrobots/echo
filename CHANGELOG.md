@@ -25,6 +25,12 @@
 
 ### Fixed
 
+- Echo's lowerer and runtime read decoder now apply the verifier's rule to a
+  read step's `obstructionFailures` list: it must be the read kind's failure
+  set in strictly ascending bytewise order. The lowerer accepted any
+  permutation and the decoder ignored the list (flyingrobots/echo#1129).
+  Witness: `obstruction_failures_must_be_the_sorted_failure_set` at all three
+  boundaries.
 - `tick_once` rolls back the pass's admission staging and restores the
   admitted-Action map when the scheduler coordinator returns an error, as
   its other error exits do (flyingrobots/echo#1072). Witness:
@@ -70,6 +76,28 @@
   whose one arm body differs is refused by the replay
   (`a_record_differing_from_its_replay_in_one_arm_body_is_refused`).
 
+- The W9 package (`tests/ambyte-w9-conformance`) derives the reference
+  oracle's arguments, budget and atom-read declarations from the exact C006
+  invocation bytes Echo admits, instead of a second encoder of the same case
+  (flyingrobots/echo#1114). The reader, `oracle_case`, lives in the
+  conformance package, so the oracle does not depend on Echo. Witness:
+  `reader::one_field_change_reaches_both_runtimes`: each one-field change
+  (the expected bytes, the address, `semantic_budget` or `read_aperture`) is
+  submitted through Echo's public ingress as a new submission, and the oracle
+  receives the changed arguments, budget or declarations. The oracle's
+  declaration function reads arguments only, so the harness requires it to
+  equal the admitted `read_aperture`. The test runs apart from the parts in
+  `scripts/verify-ambyte-w9-conformance.sh`, by exact name.
+
+- WAL recovery re-evaluates every durable tag 10 admission refusal by code
+  (C016 Table 71 and Table 72; flyingrobots/echo#1371). A reconstructable
+  code must be the first failing check that the writer's own admission
+  functions give on the retained invocation and the installation at the
+  record's log position. An attested code (7, 8, 9 cause 2, 15) requires
+  every reconstructable check before it to pass. Otherwise activation
+  refuses the log and leaves the host as it was. Witnesses:
+  `admission_refusal_recovery_tests`,
+  `recovery_re_evaluates_the_effect_codes`.
 - The reader-predicate mutation gate of ruling C016 N4 rule 6
   (flyingrobots/echo#1372). Each predicate of Table 70 that a reader or
   recovery enforces can be switched off in tests, one at a time. For each

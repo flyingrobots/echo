@@ -42,10 +42,20 @@ top_log="$(mktemp)"
 trap 'rm -f "$parts_log" "$top_log"' EXIT
 
 cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
-  --skip "$TEST" --skip "$TWO_TEST" --nocapture --test-threads=1 2>&1 | tee "$parts_log"
+  --skip "$TEST" --skip "$TWO_TEST" --skip reader:: --nocapture --test-threads=1 2>&1 | tee "$parts_log"
 passed="$(sed -n 's/^test result: ok\. \([0-9]*\) passed; 0 failed.*/\1/p' "$parts_log")"
 if [[ "${passed:-0}" -ne "$listed" ]]; then
   echo "expected $listed W9 part tests to pass, $passed did" >&2
+  exit 1
+fi
+
+# The harness's own tests (flyingrobots/echo#1114: the oracle reads the
+# invocation bytes Echo admits).
+cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
+  --exact reader::one_field_change_reaches_both_runtimes 2>&1 | tee "$top_log"
+if ! grep -qx 'running 1 test' "$top_log" ||
+  ! grep -Eq '^test reader::one_field_change_reaches_both_runtimes \.\.\. ok$' "$top_log"; then
+  echo "expected the reader test to run and pass" >&2
   exit 1
 fi
 

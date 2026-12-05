@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+### Fixed (CI)
+
+- `classify-changes` no longer shallow-fetches the base ref, so a pull
+  request branched from an older `main` keeps its merge base
+  (flyingrobots/echo#1386).
+
 ### Added
 
 - Internal tests `charge_above_u_is_a_violation` and

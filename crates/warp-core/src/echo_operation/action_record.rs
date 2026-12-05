@@ -1936,6 +1936,13 @@ pub(crate) fn admission_refusal_identity_matches_v1(
     }
 }
 
+/// The flag 1 identity of `invocation_bytes` (C016 N2 rule 7), for tests
+/// that write a record by hand.
+#[cfg(test)]
+pub(crate) fn invocation_identity_for_test(invocation_bytes: &[u8]) -> Hash {
+    domain_hash(INVOCATION_ID_DOMAIN, invocation_bytes)
+}
+
 /// The longest prefix of `detail` that is at most 1024 bytes and ends on a
 /// character boundary (C016 N2 rule 7).
 pub(crate) fn truncated_detail(detail: &str) -> &str {

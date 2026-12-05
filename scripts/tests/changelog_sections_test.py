@@ -57,6 +57,28 @@ class Extract(unittest.TestCase):
         )
 
 
+CUTOFF = "2026-12-06T00:00:00Z"
+
+
+class ChangelogEdits(unittest.TestCase):
+    def test_pr_touching_changelog_fails_and_points_to_the_section(self):
+        message = cs.edit_message(["src/lib.rs", "CHANGELOG.md"], "feat/x", "2026-12-07T10:00:00Z", CUTOFF)
+        self.assertIsNotNone(message)
+        self.assertIn("## Changelog", message)
+
+    def test_release_branch_pr_may_touch_changelog(self):
+        self.assertIsNone(cs.edit_message(["CHANGELOG.md"], "release/0.2.0", "2026-12-07T10:00:00Z", CUTOFF))
+
+    def test_pr_without_changelog_edit_passes(self):
+        self.assertIsNone(cs.edit_message(["src/lib.rs"], "feat/x", "2026-12-07T10:00:00Z", CUTOFF))
+
+    def test_pr_opened_before_cutoff_keeps_its_changelog_edit(self):
+        self.assertIsNone(cs.edit_message(["CHANGELOG.md"], "feat/x", "2026-12-05T10:00:00Z", CUTOFF))
+
+    def test_nested_changelog_files_are_not_the_root_changelog(self):
+        self.assertIsNone(cs.edit_message(["crates/a/CHANGELOG.md"], "feat/x", "2026-12-07T10:00:00Z", CUTOFF))
+
+
 class PullRequestNumbers(unittest.TestCase):
     def test_merge_and_squash_subjects_name_their_pr(self):
         subjects = [

@@ -616,7 +616,11 @@ fn a_fixed_member_records_no_tag_zero_cause() {
             &owner,
             last,
             Tamper::PeerNoArm(cause),
-            "fixed member records a tag 0",
+            if cause == 4 {
+                "V20: a fixed member records a tag 0"
+            } else {
+                "fixed member records a tag 0"
+            },
         );
     }
 }
@@ -717,5 +721,74 @@ fn a_fixed_peers_altered_admission_evidence_is_refused() {
                 "not bound to its member",
             );
         }
+    }
+}
+
+/// The reader-predicate gate's overlap at the host (flyingrobots/echo#1372;
+/// C016 N4 rule 6): V2's and V20's rejection vectors are each refused for
+/// their own predicate, and with that check removed the unit replay of
+/// flyingrobots/echo#1289 still refuses the record. V2 is proved alone at
+/// `validate_fixed_arm` (`basis_refusal_predicate_is_proved_by_a_mutation`
+/// in the crate).
+#[test]
+fn peer_predicates_overlap_the_unit_replay() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    use warp_core::{disable_reader_predicate_for_test, ReaderPredicateV1 as Pred};
+    let (owner, last) = corroborated_peer_abort();
+    for (tamper, predicate) in [
+        (Tamper::PeerBasisChanged, Pred::V2),
+        (Tamper::PeerNoArm(4), Pred::V20),
+    ] {
+        refused_at(&owner, last, tamper, predicate.label());
+        let _off = disable_reader_predicate_for_test(predicate);
+        refused_at(&owner, last, tamper, "differs from the writer's replay");
+    }
+}
+
+/// C016 Required outcomes (flyingrobots/echo#1372): a recovery vector that
+/// changes only one FE identity of a recorded language-class result (tag
+/// 4), the invocation id or the installed operation id, is refused. The
+/// unit holds a read that commits and a fixed compare-and-set whose
+/// precondition fails, so the fixed result is tag 4 under the commit's
+/// coordinate; the untampered log recovers.
+#[test]
+fn a_changed_fixed_evidence_identity_is_refused() {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let identity = super::bounded_read_reopen::grant().identity();
+    let read = read_root_invocation(&owner, head_key);
+    let precondition_fails = fixed_invocation(&owner, &fixed, head_key, identity, b"nope");
+    submit(&mut owner, head_key, read);
+    let failed = submit(&mut owner, head_key, precondition_fails);
+    owner.tick_once().expect("the pass runs");
+    let Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) =
+        owner.echo_operation_action_outcome_v1(&failed)
+    else {
+        panic!("a language-class result");
+    };
+    assert_eq!(
+        obstruction.kind(),
+        warp_core::EchoOperationObstructionKindV1::PreconditionMismatch
+    );
+    let wal = owner.runtime_wal().unwrap();
+    wal.recover_read_only()
+        .unwrap()
+        .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
+        .expect("the untampered log recovers");
+    for installed_operation in [false, true] {
+        let mut tampered = wal.recover_read_only().unwrap();
+        tampered.change_echo_operation_action_fixed_evidence_identity_for_test(
+            failed,
+            installed_operation,
+        );
+        let error = tampered
+            .validate_echo_operation_parent_states_for_test(owner.runtime(), owner.provenance())
+            .expect_err("a changed FE identity is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("obstruction evidence disagrees with reconstructed evaluation"),
+            "the FE binding refuses it (installed operation: {installed_operation}): {error}"
+        );
     }
 }

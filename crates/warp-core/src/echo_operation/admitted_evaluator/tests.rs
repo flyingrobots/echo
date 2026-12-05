@@ -674,3 +674,140 @@ fn production_entry_point_is_the_witnessed_instantiation() {
     .collect();
     assert_eq!(normalized, expected);
 }
+
+/// An evaluation step that stops with one fixed cause, as the evaluator
+/// would report it (C007 Tables 38 and 39).
+struct CauseCall(super::FixedOperationCause);
+
+impl super::EvaluationCall for CauseCall {
+    fn call(
+        &mut self,
+        _: &dyn super::AdmittedEvaluator,
+        _: &AdmittedEchoOperationInvocation,
+        _: &super::FrozenParent<'_>,
+    ) -> Result<super::EvaluationVerdict, super::InfrastructureFault> {
+        Ok(self.0.verdict())
+    }
+}
+
+/// C016 Required outcomes (flyingrobots/echo#1372): `prepare_action_typed_v1`
+/// returns the same typed cause to the writer, on its admitted invocation,
+/// and to recovery, which re-admits the member from the retained invocation
+/// bytes and the admission evidence its record keeps. For every fixed cause,
+/// and for a prepared compare-and-set; the writer's public result is the
+/// projection of that typed cause (rule 5a: its kind and cause byte).
+#[test]
+fn prepare_action_typed_v1_gives_writer_and_recovery_the_same_fixed_cause() {
+    use super::super::{
+        action_record::ObstructionCauseV1, prepare_action_typed_v1, project_typed_preparation_v1,
+        readmit_recorded_action_v1, RecordedBoundedReadGrantsV1, TypedCauseV1,
+    };
+    use super::{FixedOperationCause as C, ProjectionCause as P};
+    let installed = compare_and_set_installation();
+    let present = node("present");
+    let state = state_with(&[present]);
+    let invocation = compare_and_set_invocation(
+        &installed,
+        &state,
+        present,
+        b"before",
+        b"after",
+        package_budget(),
+    );
+    let bytes = invocation.to_canonical_bytes().expect("invocation encodes");
+    let authority = EchoOperationEvaluationAuthorityV1::new();
+    let writer = admit_invocation_v1(
+        Some(&installed),
+        super::super::fixed_characterization_tests::policy(&installed),
+        &bytes,
+        invocation.evaluation_basis,
+        &state,
+        authority,
+        None,
+    )
+    .expect("fixture invocation admits");
+    let grants = std::collections::BTreeMap::new();
+    let recovery = readmit_recorded_action_v1(
+        &installed,
+        &bytes,
+        writer.admission_policy.maximum_delegated_budget,
+        writer.admission_policy_id,
+        writer.admission_id,
+        RecordedBoundedReadGrantsV1 {
+            grants: &grants,
+            attempt_position: 0,
+            worldline: invocation.evaluation_basis.writer_head().worldline_id,
+        },
+    )
+    .expect("recovery re-admits the member from its evidence");
+    let typed = |admitted: &AdmittedEchoOperationInvocation,
+                 step: &mut dyn super::EvaluationCall| {
+        prepare_action_typed_v1(
+            Some(&installed),
+            admitted,
+            invocation.evaluation_basis,
+            &state,
+            crate::POLICY_ID_NO_POLICY_V0,
+            &admitted.evaluation_authority,
+            false,
+            step,
+        )
+    };
+
+    // A prepared compare-and-set.
+    let written = typed(&writer, &mut super::ProductionCall);
+    assert!(matches!(written.cause(), TypedCauseV1::FixedPrepared(_)));
+    assert_eq!(
+        written.cause(),
+        typed(&recovery, &mut super::ProductionCall).cause()
+    );
+
+    for cause in [
+        C::ProgramInvocationKindMismatch,
+        C::MissingAnchor,
+        C::ReplacementTooLarge,
+        C::ObservationChanged,
+        C::ObservationUnavailable,
+        C::BudgetExhausted,
+        C::InvocationWarpMissing,
+        C::ObservedWarpMissing,
+        C::AncestorWarpMissing,
+        C::MalformedDescent,
+        C::FootprintMismatch,
+        C::NodeMissing,
+        C::NodeTypeMismatch,
+        C::AttachmentMissing,
+        C::AttachmentNotAtom,
+        C::AttachmentTypeMismatch,
+        C::PreconditionMismatch,
+        C::Projection(P::InputNotCanonical),
+        C::Projection(P::BoundUnrepresentable),
+        C::Projection(P::OutputRefused),
+        C::Projection(P::ExpressionFailed),
+        C::Projection(P::ResultNotCanonical),
+        C::Projection(P::LengthUnrepresentable),
+        C::Projection(P::ResultExceedsBound),
+        C::Projection(P::ResultInvalid),
+    ] {
+        let written = typed(&writer, &mut CauseCall(cause));
+        let recovered = typed(&recovery, &mut CauseCall(cause));
+        assert_eq!(
+            written.cause(),
+            TypedCauseV1::FixedCause(cause),
+            "{cause:?}"
+        );
+        assert_eq!(written.cause(), recovered.cause(), "{cause:?}");
+        // The public result is the typed cause's projection.
+        let recorded = match project_typed_preparation_v1(Some(&installed), writer.clone(), written)
+        {
+            EchoOperationPreparationV1::Obstructed(obstruction) => obstruction,
+            EchoOperationPreparationV1::Violated(violator) => violator.obstruction,
+            other => panic!("{cause:?} projects to a refusal, got {other:?}"),
+        };
+        assert_eq!(
+            (recorded.kind, recorded.cause),
+            (cause.kind(), ObstructionCauseV1::of(cause)),
+            "{cause:?}"
+        );
+    }
+}

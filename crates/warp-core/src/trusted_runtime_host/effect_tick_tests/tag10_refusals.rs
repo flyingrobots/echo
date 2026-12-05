@@ -45,7 +45,8 @@ fn without_semantic_budget(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Submits `bytes` with a durable acknowledgement, runs one pass, and checks
-/// the Action is refused `expected` and terminal; then a fresh host on the
+/// the Action is refused `expected` and terminal, and that the WAL holds one
+/// tag 10 record for it with `(code, cause)` and flag 1; then a fresh host on the
 /// same WAL holds the same terminal refusal and a pass leaves it refused.
 fn assert_written_and_terminal(
     dir: &std::path::Path,
@@ -53,6 +54,7 @@ fn assert_written_and_terminal(
     head: WriterHeadKey,
     bytes: Vec<u8>,
     expected: Kind,
+    (code, cause): (u8, Option<u8>),
 ) {
     let envelope =
         echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes).unwrap();
@@ -69,6 +71,23 @@ fn assert_written_and_terminal(
     assert!(
         host.echo_operation_action_admission_refusal_is_terminal_v1(&submission),
         "the refusal is written and terminal"
+    );
+    let durable = host
+        .runtime_wal
+        .as_ref()
+        .expect("a WAL host")
+        .recover_read_only()
+        .expect("the WAL reads back")
+        .admission_refusals;
+    let records: Vec<_> = durable
+        .iter()
+        .map(|refusal| &refusal.record)
+        .filter(|record| record.submission_id == submission)
+        .collect();
+    assert_eq!(records.len(), 1, "one durable tag 10 record");
+    assert_eq!(
+        (records[0].code, records[0].cause, records[0].identity_flag),
+        (code, cause, 1)
     );
     drop(host);
     let (mut fresh, _) = bare_host(Some(TrustedRuntimeWalConfig::filesystem(dir)));
@@ -100,6 +119,7 @@ fn a_missing_effect_profile_refusal_is_written_and_terminal() {
         head,
         invocation,
         Kind::EffectProfileMetadataMissing,
+        (16, None),
     );
 }
 
@@ -127,6 +147,7 @@ fn an_unavailable_effect_keys_refusal_is_written_and_terminal() {
         head,
         invocation,
         Kind::EffectKeysUnavailable,
+        (17, None),
     );
 }
 
@@ -147,5 +168,6 @@ fn a_missing_effect_host_policy_refusal_is_written_and_terminal() {
         head,
         invocation,
         Kind::ExecutionUnavailable,
+        (3, Some(3)),
     );
 }

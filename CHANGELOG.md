@@ -20,6 +20,15 @@
 
 ### Added
 
+- The W9 package (`tests/ambyte-w9-conformance`) derives the reference
+  oracle's arguments, budget and atom-read declarations from the exact C006
+  invocation bytes Echo admits, instead of a second encoder of the same case
+  (flyingrobots/echo#1114). The reader, `oracle_case`, lives in the
+  conformance package, so the oracle does not depend on Echo. Witness:
+  `reader::one_field_change_reaches_both_runtimes` (a one-field change to the
+  expected bytes, the address or `semantic_budget` changes both Echo's
+  invocation identity and what the oracle receives), run by
+  `scripts/verify-ambyte-w9-conformance.sh` apart from the parts.
 - The W9 package (`tests/ambyte-w9-conformance`) has a new part,
   `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem
   WAL, an invocation with budget `B = U - 1` is refused at admission as

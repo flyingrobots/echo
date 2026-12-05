@@ -16,7 +16,9 @@
 //! `w9_typed_read_conformance` passes only when no part stops.
 //!
 //! Inputs are formed once: the package bytes (both runtimes), one [`Input`]
-//! per case (Echo's invocation bytes and the oracle's arguments) and one
+//! per case (Echo's invocation bytes; wherever both runtimes run, the
+//! oracle's arguments, budget and atom-read declarations are read back from
+//! those exact bytes by [`oracle_case`], flyingrobots/echo#1114) and one
 //! [`Stored`] state (Echo's graph and the oracle's basis). No oracle plan is
 //! written by hand: the oracle's own package translator produces it.
 //!
@@ -439,6 +441,70 @@ fn oracle_invocation(t: &Translation, input: &Input, basis: u64) -> Invocation {
     Invocation {
         args,
         basis: BasisId(basis),
+    }
+}
+
+/// What the oracle receives for one case, read from the exact invocation
+/// bytes Echo admits (flyingrobots/echo#1114).
+struct OracleCase {
+    /// The arguments, by the translation's own parameter paths, and `basis`.
+    invocation: Invocation,
+    /// `B`: `semantic_budget.units`.
+    budget: u64,
+}
+
+/// The oracle's reader of Echo's C006 ten-field bounded-read invocation. It
+/// lives in the conformance package, so the oracle never depends on Echo.
+/// Each translation parameter is the `application_input_bytes` field its
+/// path names: a `{warpId, nodeId, typeId}` record is a typed address, a byte
+/// string is bytes. The atom-read declarations follow from the decoded
+/// addresses ([`declared_atom_reads`]).
+fn oracle_case(t: &Translation, invocation: &[u8], basis: u64) -> OracleCase {
+    let decoded = decode_canonical_cbor_v1(invocation)
+        .unwrap_or_else(|e| panic!("Echo's invocation bytes decode: {e:?}"));
+    let Some(Cbor::Bytes(app)) = field(&decoded, "application_input_bytes") else {
+        panic!("the invocation carries application_input_bytes")
+    };
+    let app = decode_canonical_cbor_v1(&app)
+        .unwrap_or_else(|e| panic!("the application input decodes: {e:?}"));
+    let id = |value: &Cbor, key: &str| -> [u8; 32] {
+        match field(value, key) {
+            Some(Cbor::Bytes(bytes)) => bytes
+                .try_into()
+                .unwrap_or_else(|b: Vec<u8>| panic!("{key} is {} bytes", b.len())),
+            other => panic!("{key} is {other:?}"),
+        }
+    };
+    let args = t
+        .parameters
+        .iter()
+        .map(|p| {
+            let name = p.path.last().map_or("", String::as_str);
+            let value = match field(&app, name) {
+                Some(Cbor::Bytes(bytes)) => OValue::Bytes(bytes),
+                Some(address @ Cbor::Map(_)) => OValue::Address(TypedAddress {
+                    warp: OWarp(id(&address, "warpId")),
+                    node: ONode(id(&address, "nodeId")),
+                    ty: AtomTypeId(id(&address, "typeId")),
+                }),
+                other => panic!("the package projects input field {name:?}, found {other:?}"),
+            };
+            (p.name.clone(), value)
+        })
+        .collect();
+    let units = field(&decoded, "semantic_budget")
+        .and_then(|budget| field(&budget, "units"))
+        .and_then(|units| match units {
+            Cbor::Integer(n) => u64::try_from(n).ok(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the invocation carries semantic_budget.units"));
+    OracleCase {
+        invocation: Invocation {
+            args,
+            basis: BasisId(basis),
+        },
+        budget: units,
     }
 }
 
@@ -1140,7 +1206,10 @@ fn value_or_failure(
     let t = oracle_translation()?;
     let ctx = oracle_admit(&t)?;
     assert_eq!(ctx.static_bound(), U, "U_oracle");
-    let inv = oracle_invocation(&t, input, 0);
+    // Echo first: the oracle reads the exact invocation bytes Echo admitted.
+    let reached = echo_drive(stored, input, &memory_wal())?;
+    let case = oracle_case(&t, &reached.invocation, 0);
+    let inv = case.invocation;
     let obs = oracle_observe(&t, &ctx, stored, &inv);
     assert_eq!(obs.outcome(), outcome, "oracle outcome");
     assert!(
@@ -1155,7 +1224,6 @@ fn value_or_failure(
             .get(&0),
         decision,
     )?;
-    let reached = echo_drive(stored, input, &memory_wal())?;
     let echo = echo_observation(&reached)?;
     require_settled(&reached, decision, &echo)?;
     compare(
@@ -1163,7 +1231,7 @@ fn value_or_failure(
         &echo,
         specified,
         t.claimed_bound.target_ir.units,
-        input.budget,
+        case.budget,
     );
     Ok(())
 }
@@ -1274,7 +1342,8 @@ fn capability_violation() -> Part {
         Tariff::ambyte_v2(),
         admitted.static_bound(),
     );
-    let inv = oracle_invocation(&t, &input, 0);
+    let reached = echo_drive(&stored, &input, &memory_wal())?;
+    let inv = oracle_case(&t, &reached.invocation, 0).invocation;
     let obs = oracle_observe(&t, &ctx, &stored, &inv);
     assert_eq!(
         (
@@ -1297,7 +1366,6 @@ fn capability_violation() -> Part {
             .get(&0),
         &Decision::RefusedViolation,
     )?;
-    let reached = echo_drive(&stored, &input, &memory_wal())?;
     // A violation has no observation (C007 Table 45; specification 4.3): the
     // outcome is the terminal violation of #1087, the oracle's structured
     // fields (capability, charge 0), no reads, no proposal. Digests are not
@@ -1556,8 +1624,11 @@ fn stale_basis_refused() -> Part {
     let input = Input::new(b"alpha");
     let t = oracle_translation()?;
     let ctx = oracle_admit(&t)?;
-    let stale = oracle_invocation(&t, &input, 1);
-    let fresh = oracle_invocation(&t, &input, 0);
+    // Echo's committed read first: the oracle reads its exact invocation
+    // bytes, on the old basis (1) and on the current one (0).
+    let mut reached = echo_drive(&stored, &input, &memory_wal())?;
+    let stale = oracle_case(&t, &reached.invocation, 1).invocation;
+    let fresh = oracle_case(&t, &reached.invocation, 0).invocation;
     let (report, evaluated) = oracle_tick_recorded(
         &t,
         &ctx,
@@ -1576,7 +1647,6 @@ fn stale_basis_refused() -> Part {
     // any commit moves the parent (the same world as the one `echo_drive`
     // builds its first read on).
     let old_basis = echo_basis_identity(&echo_host(&stored, &memory_wal()));
-    let mut reached = echo_drive(&stored, &input, &memory_wal())?;
     require_committed_read(&reached)?;
     assert_ne!(
         echo_basis_identity(&reached.echo),
@@ -2413,7 +2483,6 @@ fn w9_typed_read_conformance() {
 /// admits, so a one-field change to those bytes changes what both runtimes
 /// receive: Echo's invocation identity, and the oracle's arguments, budget or
 /// atom-read declarations.
-#[test]
 fn one_field_change_reaches_both_runtimes() {
     let stored = Stored::Document(b"alpha".to_vec());
     let input = Input::new(b"alpha");
@@ -2507,5 +2576,13 @@ fn one_field_change_reaches_both_runtimes() {
                 "address: the oracle's atom-read declarations change"
             );
         }
+    }
+}
+
+/// Tests of the conformance harness itself, run apart from the W9 parts.
+mod reader {
+    #[test]
+    fn one_field_change_reaches_both_runtimes() {
+        super::one_field_change_reaches_both_runtimes();
     }
 }

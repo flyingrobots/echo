@@ -30,7 +30,6 @@
 ### Added
 
 - C003 witness 4 through the public tick: after a bounded read commits, a read naming the old parent is `RefusedStale` with no observation, and a `FixedOperation` built on that old parent with corroborated origin evidence and untouched dependencies stays eligible and commits (`intent_on_old_parent_is_stale_after_read_commit`, flyingrobots/echo#1047). The `admitted_but_not_executable_is_o3_not_o2` witness is struck: Table 39 cause O3 described an interim state that ended when preparation began executing the bounded-read kind.
-||||||| 3a5ff0fd
 - Tag 10 encodes the three effect admission refusals that recovery can
   prove from retained data (flyingrobots/echo#1389): code 16
   `EffectProfileMetadataMissing`, code 17 `EffectKeysUnavailable` (no cause

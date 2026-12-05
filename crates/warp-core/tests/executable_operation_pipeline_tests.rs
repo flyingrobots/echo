@@ -9219,3 +9219,6 @@ mod bounded_read_abort;
 #[cfg(feature = "host_test")]
 #[path = "executable_operation_pipeline/bounded_read_low_bound.rs"]
 mod bounded_read_low_bound;
+
+#[path = "executable_operation_pipeline/committed_decision_coordinate.rs"]
+mod committed_decision_coordinate;

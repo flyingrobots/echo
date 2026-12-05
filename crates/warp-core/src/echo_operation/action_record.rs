@@ -1490,7 +1490,7 @@ pub(crate) fn decode_outcome_record(
     let tag = reader.u8()?;
     let (outcome, committed_member_index) = match tag {
         1 => {
-            let receipt =
+            let mut receipt =
                 EchoOperationReceiptV1::from_action_batch_canonical_bytes(reader.bytes_u64()?)
                     .map_err(|_| RecordError("Action receipt bytes are invalid"))?;
             let EchoOperationActionCoordinateV1::Commit(coordinate) = read_coordinate(&mut reader)?
@@ -1507,6 +1507,7 @@ pub(crate) fn decode_outcome_record(
                     "a committed outcome's coordinate differs from its receipt",
                 ));
             }
+            receipt.decision_coordinate = Some(coordinate);
             (
                 EchoOperationActionOutcomeV1::Committed(Box::new(receipt)),
                 Some(coordinate.member_index),

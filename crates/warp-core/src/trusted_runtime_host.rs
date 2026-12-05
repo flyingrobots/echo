@@ -1013,7 +1013,7 @@ impl TrustedRuntimeWalRecovery {
         }
     }
 
-    /// Replaces one noncommitted Action outcome's deciding member index for
+    /// Replaces one Action outcome's deciding member index for
     /// adversarial recovery tests.
     #[cfg(any(test, feature = "host_test"))]
     pub fn replace_echo_operation_action_decision_member_index_for_test(
@@ -7690,6 +7690,13 @@ fn validate_recovered_echo_operation_action_outcomes(
                         || tick_entry.rule_id != receipt.installed_operation_id().as_hash()
                         || receipt.state_root_after() != entry.expected.state_root
                         || receipt.committed_patch_digest() != Some(entry.expected.patch_digest)
+                        || !receipt.decision_coordinate().is_some_and(|coordinate| {
+                            action_decision_coordinate_matches_correlation_v1(
+                                coordinate,
+                                correlation,
+                                index,
+                            )
+                        })
                     {
                         return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
                     }

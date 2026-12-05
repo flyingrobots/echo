@@ -20,6 +20,16 @@
 
 ### Added
 
+- Tag 10 encodes the three effect admission refusals that recovery can
+  prove from retained data (flyingrobots/echo#1389): code 16
+  `EffectProfileMetadataMissing`, code 17 `EffectKeysUnavailable` (no cause
+  byte), and code 3 cause 3 for `ExecutionUnavailable` with no effect host
+  policy, each with flag 1. On a WAL host they are now written and terminal
+  instead of quarantined. A `MalformedInvocation` raised after decoding
+  stays quarantined. Recovery re-evaluation by code remains
+  flyingrobots/echo#1371. Witnesses: `pinned_effect_refusal_vectors_decode`
+  and the three tests in `effect_tick_tests/tag10_refusals.rs`.
+
 - The W9 package (`tests/ambyte-w9-conformance`) has a new part,
   `b_below_u_refusal_is_terminal` (flyingrobots/echo#1141). On a filesystem
   WAL, an invocation with budget `B = U - 1` is refused at admission as

@@ -70,6 +70,31 @@
   whose one arm body differs is refused by the replay
   (`a_record_differing_from_its_replay_in_one_arm_body_is_refused`).
 
+- The reader-predicate mutation gate of ruling C016 N4 rule 6
+  (flyingrobots/echo#1372). Each predicate of Table 70 that a reader or
+  recovery enforces can be switched off in tests, one at a time. For each
+  one, a test shows its rejection vector refused for that predicate and
+  accepted with only that check removed. V17 waits for flyingrobots/echo#1371.
+  The gate's inventory test runs every predicate's vectors.
+  Recovery diagnostics change. An aperture stop outside an abort is now
+  refused as "V19: ..." (it was "V21: a member's arm is illegal for its
+  unit"). Every tag 0 member-kind refusal is now "V20: ..." with its
+  own reason (it was "a fixed member records a tag 0 cause" or "an effect
+  member records a tag 0 cause other than a key deferral"). Recovery's
+  structural check now also refuses a bounded read's key deferral, which only
+  the unit replay refused before. Table 70's V20 row is amended to what the
+  writer emits (council ruling on flyingrobots/echo#1372). The two grant-binding refusals of a
+  capability violation no longer begin with "V8:", and an unpaired code and
+  cause, an unknown class 4 cause byte, or a tag 10 cause outside the range
+  of a code other than 14 no longer begins with "V1:", "V11:" or "V16:". They are bindings or grammar errors, not predicates.
+- `prepare_action_typed_v1` and `TypedPreparationV1`
+  (flyingrobots/echo#1372). The writer and recovery share one typed
+  preparation, and the public `EchoOperationPreparationV1` is its
+  projection. Witnesses show that the writer and recovery get the same
+  typed cause for every fixed cause and for each bounded-read disposition.
+  A recovery vector that changes only one fixed-evidence identity is
+  refused.
+
 - C003 witness 4 through the public tick: after a bounded read commits, a read naming the old parent is `RefusedStale` with no observation, and a `FixedOperation` built on that old parent with corroborated origin evidence and untouched dependencies stays eligible and commits (`intent_on_old_parent_is_stale_after_read_commit`, flyingrobots/echo#1047). The `admitted_but_not_executable_is_o3_not_o2` witness is struck: Table 39 cause O3 described an interim state that ended when preparation began executing the bounded-read kind.
 
 - A committed Action outcome now carries its decision coordinate, as

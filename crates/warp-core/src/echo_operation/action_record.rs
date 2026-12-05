@@ -1675,8 +1675,8 @@ pub(crate) struct AdmissionRefusalRecordV1 {
 /// The cause byte a tag 10 code carries (C016 Table 72; code 14's reason).
 const fn admission_cause_range(code: u8) -> Option<(u8, u8)> {
     match code {
-        3 | 10 => Some((1, 2)),
-        6 | 9 => Some((1, 3)),
+        10 => Some((1, 2)),
+        3 | 6 | 9 => Some((1, 3)),
         // V16: an operational reason of C016 N7.
         14 => Some((1, 6)),
         _ => None,
@@ -1697,7 +1697,7 @@ pub(crate) fn decode_admission_refusal_record(
         return Err(RecordError("an admission refusal record holds tag 10"));
     }
     let code = reader.u8()?;
-    if !(1..=15).contains(&code) {
+    if !(1..=17).contains(&code) {
         return Err(RecordError("unknown admission error code"));
     }
     let cause = match admission_cause_range(code) {
@@ -1734,7 +1734,7 @@ pub(crate) fn decode_admission_refusal_record(
     let admission_policy_id = reader.h32()?;
     let identity_flag = reader.u8()?;
     // V15: flag 2 (the raw-envelope digest) if and only if code 1.
-    if !matches!((code, identity_flag), (1, 2) | (2..=15, 1)) && enforced(Pred::V15) {
+    if !matches!((code, identity_flag), (1, 2) | (2..=17, 1)) && enforced(Pred::V15) {
         return Err(RecordError(
             "V15: identity flag 2 exactly for MalformedInvocation",
         ));
@@ -1786,13 +1786,13 @@ const RAW_ENVELOPE_DOMAIN: &[u8] = b"echo:action-raw-envelope:v1\0";
 
 /// The tag 10 code of an admission error kind, in declaration order (C016
 /// N2 rule 7), with its code-specific fields: code 14's reason and code
-/// 15's aperture digest. `None` for a kind tag 10 does not encode.
+/// 15's aperture digest. Every kind has a code.
 fn admission_refusal_code_v1(
     kind: EchoOperationInvocationAdmissionErrorKind,
-) -> Option<(u8, Option<u8>, Option<Hash>)> {
+) -> (u8, Option<u8>, Option<Hash>) {
     use EchoOperationInvocationAdmissionErrorKind as Kind;
     use EchoOperationOperationalRequirementReasonV1 as Reason;
-    Some(match kind {
+    match kind {
         Kind::MalformedInvocation => (1, None, None),
         Kind::OperationUnavailable => (2, None, None),
         Kind::ExecutionUnavailable => (3, None, None),
@@ -1818,8 +1818,9 @@ fn admission_refusal_code_v1(
             (14, Some(reason), None)
         }
         Kind::ReadApertureUnauthorized { aperture_digest } => (15, None, Some(aperture_digest)),
-        Kind::EffectProfileMetadataMissing | Kind::EffectKeysUnavailable => return None,
-    })
+        Kind::EffectProfileMetadataMissing => (16, None, None),
+        Kind::EffectKeysUnavailable => (17, None, None),
+    }
 }
 
 /// The admission error kind a tag 10 record names: the inverse of
@@ -1857,13 +1858,15 @@ pub(crate) fn admission_refusal_kind_v1(
         15 => Kind::ReadApertureUnauthorized {
             aperture_digest: record.aperture_digest?,
         },
+        16 => Kind::EffectProfileMetadataMissing,
+        17 => Kind::EffectKeysUnavailable,
         _ => return None,
     })
 }
 
 /// The tag 10 record of one static admission refusal (C016 N2 rule 7), or
-/// `None` when the refusal has no tag 10 encoding: a kind with no code, a
-/// code Table 72 gives causes raised where no cause is assigned, or a
+/// `None` when the refusal has no tag 10 encoding: a code Table 72 gives
+/// causes raised where no cause is assigned, or a
 /// `MalformedInvocation` raised after the invocation decoded. Such a refusal
 /// is not written and stays pending.
 ///
@@ -1878,7 +1881,7 @@ pub(crate) fn admission_refusal_record_v1(
     invocation_bytes: &[u8],
     retained_envelope_bytes: &[u8],
 ) -> Option<AdmissionRefusalRecordV1> {
-    let (code, reason, aperture_digest) = admission_refusal_code_v1(error.kind())?;
+    let (code, reason, aperture_digest) = admission_refusal_code_v1(error.kind());
     // Code 1 has one cause, inner bytes that do not decode (C016 Table 71):
     // a `MalformedInvocation` raised after decoding has no tag 10 encoding.
     if code == 1 && decode_invocation_route_v1(invocation_bytes).is_ok() {

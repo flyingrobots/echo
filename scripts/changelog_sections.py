@@ -7,7 +7,8 @@ Usage:
   changelog_sections.py check
       Read the PR body from $PR_BODY, the changed paths (one per line) from
       $CHANGED_FILES, the head branch from $HEAD_REF and the PR creation time
-      from $PR_CREATED_AT; exit 1 when the `## Changelog` section is missing or
+      from $PR_CREATED_AT, and the head and base repositories from $HEAD_REPO and
+      $BASE_REPO; exit 1 when the `## Changelog` section is missing or
       empty, or when the PR edits CHANGELOG.md.
   changelog_sections.py release FROM TO VERSION [--date YYYY-MM-DD] [--write]
       List the PRs merged on the first-parent line FROM..TO, extract their
@@ -118,9 +119,16 @@ def check_message(section: Section) -> Optional[str]:
     return None
 
 
-def edit_message(changed: Sequence[str], head_ref: str, created_at: str, cutoff: str = EDIT_CUTOFF) -> Optional[str]:
-    """Return why a PR may not edit CHANGELOG.md, or None when the edit is allowed or absent."""
-    if "CHANGELOG.md" not in changed or head_ref.startswith(RELEASE_BRANCH_PREFIX) or ("" < created_at < cutoff):
+def edit_message(
+    changed: Sequence[str], head_ref: str, created_at: str, cutoff: str = EDIT_CUTOFF, same_repo: bool = False
+) -> Optional[str]:
+    """Return why a PR may not edit CHANGELOG.md, or None when the edit is allowed or absent.
+
+    A release branch is exempt only when it lives in the base repository (not a fork),
+    where only collaborators with push access can create it.
+    """
+    release = same_repo and head_ref.startswith(RELEASE_BRANCH_PREFIX)
+    if "CHANGELOG.md" not in changed or release or ("" < created_at < cutoff):
         return None
     return (
         "This PR edits CHANGELOG.md. Describe the change in the PR description's `## Changelog` "
@@ -263,7 +271,12 @@ def main(argv: List[str]) -> int:
             m
             for m in (
                 check_message(extract(env("PR_BODY", ""))),
-                edit_message(changed, env("HEAD_REF", ""), env("PR_CREATED_AT", "")),
+                edit_message(
+                    changed,
+                    env("HEAD_REF", ""),
+                    env("PR_CREATED_AT", ""),
+                    same_repo=env("HEAD_REPO", "") != "" and env("HEAD_REPO") == env("BASE_REPO"),
+                ),
             )
             if m
         ]

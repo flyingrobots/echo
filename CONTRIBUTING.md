@@ -106,7 +106,7 @@ branch runs
 `python3 scripts/changelog_sections.py release <previous-tag> <release-commit> <version> --write`,
 which lists the PRs merged on `main`'s first-parent line between the two refs,
 extracts their `## Changelog` sections and writes the new release section. Only
-`release/*` branches may edit `CHANGELOG.md`.
+`release/*` branches in this repository (not in a fork) may edit `CHANGELOG.md`.
 
 Transition: pull requests opened before this rule merged (`EDIT_CUTOFF` in
 `scripts/changelog_sections.py`) keep their existing

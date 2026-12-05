@@ -109,7 +109,14 @@ class ChangelogEdits(unittest.TestCase):
         self.assertIn("## Changelog", message)
 
     def test_release_branch_pr_may_touch_changelog(self):
-        self.assertIsNone(cs.edit_message(["CHANGELOG.md"], "release/0.2.0", "2026-12-07T10:00:00Z", CUTOFF))
+        self.assertIsNone(
+            cs.edit_message(["CHANGELOG.md"], "release/0.2.0", "2026-12-07T10:00:00Z", CUTOFF, same_repo=True)
+        )
+
+    def test_release_branch_from_a_fork_may_not_touch_changelog(self):
+        self.assertIsNotNone(
+            cs.edit_message(["CHANGELOG.md"], "release/0.2.0", "2026-12-07T10:00:00Z", CUTOFF, same_repo=False)
+        )
 
     def test_pr_without_changelog_edit_passes(self):
         self.assertIsNone(cs.edit_message(["src/lib.rs"], "feat/x", "2026-12-07T10:00:00Z", CUTOFF))

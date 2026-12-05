@@ -1268,6 +1268,18 @@ mod reader_predicate_gate {
         assert_eq!(check(), Ok(()), "V1 is the only check that refuses it");
     }
 
+    /// A cause outside its code's range is V16 only for code 14 (an
+    /// operational reason); for codes 3, 6, 9 and 10 it is a grammar error,
+    /// which no predicate switch accepts.
+    #[test]
+    fn only_code_14_causes_are_v16() {
+        let bytes = tag10(&[0x03, 0x07], b"", 0x01);
+        let error = decode_admission_refusal_record(&bytes).expect_err("cause 7 of code 3");
+        assert_eq!(error.0, "an admission cause outside its code's range");
+        let _off = disable_reader_predicate_for_test(Pred::V16);
+        assert!(decode_admission_refusal_record(&bytes).is_err());
+    }
+
     /// Unknown and unpaired cause bytes are grammar errors, not V1 or V11:
     /// no predicate switch accepts them.
     #[test]

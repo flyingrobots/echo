@@ -1703,10 +1703,17 @@ pub(crate) fn decode_admission_refusal_record(
     let cause = match admission_cause_range(code) {
         Some((low, high)) => {
             let cause = reader.u8()?;
-            if !(low..=high).contains(&cause) && (code != 14 || enforced(Pred::V16)) {
-                return Err(RecordError(
-                    "V16: an admission cause outside its code's range",
-                ));
+            if !(low..=high).contains(&cause) {
+                // V16 is code 14's reason; any other code's range is
+                // grammar.
+                if code != 14 {
+                    return Err(RecordError("an admission cause outside its code's range"));
+                }
+                if enforced(Pred::V16) {
+                    return Err(RecordError(
+                        "V16: an admission cause outside its code's range",
+                    ));
+                }
             }
             Some(cause)
         }

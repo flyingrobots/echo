@@ -313,7 +313,7 @@ pub enum OutcomeStatus {
     /// Admitted with a target-typed receipt, which still needs target verification.
     Admitted(TypedValue),
     /// Refused.
-    Refused(Failure),
+    Refused(Box<Failure>),
 }
 
 /// `{operation, basis, status, workUsed}`.
@@ -342,17 +342,17 @@ pub enum ArtifactKind {
     Outcome,
 }
 
-/// One decoded body.
+/// One decoded body; boxed because the records differ widely in size.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Body {
     /// A description.
-    Description(Description),
+    Description(Box<Description>),
     /// A reading.
-    Reading(Reading),
+    Reading(Box<Reading>),
     /// A candidate.
-    Candidate(Candidate),
+    Candidate(Box<Candidate>),
     /// An outcome.
-    Outcome(Outcome),
+    Outcome(Box<Outcome>),
 }
 
 /// The closed v1 failure table: code, then its only category.

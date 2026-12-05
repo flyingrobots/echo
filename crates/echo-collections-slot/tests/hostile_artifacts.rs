@@ -8,6 +8,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "test code fails loudly"
 )]
 
@@ -36,8 +37,7 @@ fn field<'a>(value: &'a mut CanonicalValueV1, key: &str) -> &'a mut CanonicalVal
     entries
         .iter_mut()
         .find(|(k, _)| *k == text(key))
-        .map(|(_, v)| v)
-        .unwrap_or_else(|| panic!("missing field {key}"))
+        .map_or_else(|| panic!("missing field {key}"), |(_, v)| v)
 }
 
 fn items(value: &mut CanonicalValueV1) -> &mut Vec<CanonicalValueV1> {

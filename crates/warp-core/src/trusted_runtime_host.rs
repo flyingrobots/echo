@@ -8068,11 +8068,9 @@ fn validate_recovered_action_attempts(
                 contract,
             } = &member.arm
             else {
-                // Tag 0 causes 1 to 3 (a void attempt, an aperture stop) are
-                // emitted for a bounded read only. Cause 4, a key deferral,
-                // is decided by the unit's replay below (#1289); a fixed
-                // member takes it only in a record that does not abort and
-                // holds an effect, which this structural check names first.
+                // V20: the tag 0 cause fits the member's kind and context.
+                // Whether a key deferral happened is decided by the unit's
+                // replay below (#1289).
                 if let crate::echo_operation::AttemptArmV1::NoArm(cause) = &member.arm {
                     let kind = if is_bounded_read {
                         NoArmMemberV1::BoundedRead
@@ -8350,41 +8348,48 @@ enum NoArmMemberV1 {
     Fixed,
 }
 
-/// Whether a member with no arm (tag 0) may carry `cause` for its kind.
-/// Causes 1 to 3 (a void attempt, an aperture stop) are emitted for a
-/// bounded read only. Cause 4, a key deferral, is decided by the unit's
-/// replay (#1289); a fixed member takes it only in a record that does not
-/// abort and holds an effect (V20, as amended by #1258).
+/// V20 (C016 Table 70, as amended by the council ruling of 2026-12-05 on
+/// flyingrobots/echo#1372): a member with no arm (tag 0) carries a cause
+/// that fits its kind. Causes 1 to 3 (a void attempt, an aperture stop) are
+/// a bounded read's only; V19 checks cause 3's abort separately. Cause 4, a
+/// key deferral, is an effect's in any record, and a fixed member's only in
+/// a record that does not abort and whose unit holds an effect; never a
+/// bounded read's. Whether the deferral happened is the unit replay's
+/// (#1289).
 fn no_arm_cause_fits_member_v1(
     cause: u8,
     member: NoArmMemberV1,
     aborts: bool,
     unit_holds_effect: bool,
 ) -> Result<(), &'static str> {
-    let key_deferral = cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
-    if member == NoArmMemberV1::Effect && !key_deferral {
-        // The writer never voids an effect: a host fault while evaluating
-        // one fails the Tick (#1279 review).
-        return Err("an effect member records a tag 0 cause other than a key deferral");
-    }
-    if member != NoArmMemberV1::Fixed {
-        return Ok(());
-    }
-    if !key_deferral {
-        return Err("a fixed member records a tag 0 cause");
-    }
     if !crate::echo_operation::reader_predicate::enforced(
         crate::echo_operation::reader_predicate::ReaderPredicateV1::V20,
     ) {
         return Ok(());
     }
-    if aborts {
-        return Err("V20: a fixed member records a tag 0 key deferral in an aborting unit");
+    let key_deferral = cause == crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
+    match member {
+        NoArmMemberV1::BoundedRead if key_deferral => {
+            Err("V20: a bounded-read member records a tag 0 key deferral")
+        }
+        NoArmMemberV1::BoundedRead => Ok(()),
+        // The writer never voids an effect: a host fault while evaluating
+        // one fails the Tick (#1279 review).
+        NoArmMemberV1::Effect if !key_deferral => {
+            Err("V20: an effect member records a tag 0 cause other than a key deferral")
+        }
+        NoArmMemberV1::Effect => Ok(()),
+        NoArmMemberV1::Fixed if !key_deferral => {
+            Err("V20: a fixed member records a tag 0 cause other than a key deferral")
+        }
+        NoArmMemberV1::Fixed if aborts => {
+            Err("V20: a fixed member records a tag 0 key deferral in an aborting unit")
+        }
+        NoArmMemberV1::Fixed if !unit_holds_effect => {
+            Err("V20: a fixed member records a tag 0 key deferral in a unit without an effect")
+        }
+        NoArmMemberV1::Fixed => Ok(()),
     }
-    if !unit_holds_effect {
-        return Err("V20: a fixed member records a tag 0 key deferral in a unit without an effect");
-    }
-    Ok(())
 }
 
 /// Whether a fixed arm's evidence (FE) is bound to its member: the
@@ -10756,44 +10761,50 @@ pub(crate) mod tests {
 
     /// The reader-predicate gate for V20 at the member-kind check, the
     /// narrowest boundary where it fails alone (flyingrobots/echo#1372; C016
-    /// N4 rule 6): at the host, the unit replay of flyingrobots/echo#1289
-    /// also refuses a fixed member's key deferral. A fixed member's key
-    /// deferral in an aborting unit, and in a unit without an effect, is
-    /// refused for V20, and accepted with only that check removed.
+    /// N4 rule 6; council ruling on V20, 2026-12-05). Every tag 0 cause
+    /// against every member kind and context: causes 1 to 3 only for a
+    /// bounded read; cause 4 for an effect in any record, for a fixed member
+    /// only in a record that does not abort and whose unit holds an effect,
+    /// and never for a bounded read. Each refusal names its case, and is
+    /// accepted with only V20 removed. At the host, the unit replay of
+    /// flyingrobots/echo#1289 also refuses the cause-4 vectors.
     #[test]
     pub(crate) fn key_deferral_predicate_is_proved_by_a_mutation() {
         use crate::echo_operation::reader_predicate::{
             disable_reader_predicate_for_test, ReaderPredicateV1 as Pred,
         };
-        let deferral = crate::echo_operation::action_record::NO_ARM_KEY_DEFERRAL;
-        assert_eq!(
-            no_arm_cause_fits_member_v1(deferral, NoArmMemberV1::Fixed, false, true),
-            Ok(()),
-            "a fixed member deferred beside an effect, in a unit that commits"
-        );
-        for (aborts, unit_holds_effect, refusal) in [
-            (
-                true,
-                true,
-                "V20: a fixed member records a tag 0 key deferral in an aborting unit",
-            ),
-            (
-                false,
-                false,
-                "V20: a fixed member records a tag 0 key deferral in a unit without an effect",
-            ),
-        ] {
-            let check = || {
-                no_arm_cause_fits_member_v1(
-                    deferral,
-                    NoArmMemberV1::Fixed,
-                    aborts,
-                    unit_holds_effect,
-                )
-            };
-            assert_eq!(check(), Err(refusal), "each V20 case names its own reason");
-            let _off = disable_reader_predicate_for_test(Pred::V20);
-            assert_eq!(check(), Ok(()), "V20 is the only check that refuses it");
+        use NoArmMemberV1::{BoundedRead, Effect, Fixed};
+        let other_cause_fixed =
+            "V20: a fixed member records a tag 0 cause other than a key deferral";
+        let other_cause_effect =
+            "V20: an effect member records a tag 0 cause other than a key deferral";
+        let fixed_abort = "V20: a fixed member records a tag 0 key deferral in an aborting unit";
+        let fixed_no_effect =
+            "V20: a fixed member records a tag 0 key deferral in a unit without an effect";
+        let read_deferral = "V20: a bounded-read member records a tag 0 key deferral";
+        for cause in 1..=4_u8 {
+            for member in [BoundedRead, Effect, Fixed] {
+                for aborts in [false, true] {
+                    for unit_holds_effect in [false, true] {
+                        let expected = match (member, cause) {
+                            (BoundedRead, 1..=3) | (Effect, 4) => Ok(()),
+                            (BoundedRead, _) => Err(read_deferral),
+                            (Effect, _) => Err(other_cause_effect),
+                            (Fixed, 4) if aborts => Err(fixed_abort),
+                            (Fixed, 4) if !unit_holds_effect => Err(fixed_no_effect),
+                            (Fixed, 4) => Ok(()),
+                            (Fixed, _) => Err(other_cause_fixed),
+                        };
+                        let check = || {
+                            no_arm_cause_fits_member_v1(cause, member, aborts, unit_holds_effect)
+                        };
+                        let case = (cause, member, aborts, unit_holds_effect);
+                        assert_eq!(check(), expected, "{case:?}");
+                        let _off = disable_reader_predicate_for_test(Pred::V20);
+                        assert_eq!(check(), Ok(()), "V20 is the only check: {case:?}");
+                    }
+                }
+            }
         }
     }
 

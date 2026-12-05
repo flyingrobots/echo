@@ -57,7 +57,9 @@ pub enum ReaderPredicateV1 {
     V18,
     /// Tag 0 cause 3: only in an abort record.
     V19,
-    /// Tag 0 cause 4: only for a member kind that holds D3 keys.
+    /// Tag 0: the cause fits the member's kind. Causes 1 to 3 for a bounded
+    /// read only; cause 4 for an effect, or for a fixed member in a record
+    /// that does not abort and whose unit holds an effect.
     V20,
     /// Every attested arm: the abort legality matrix (Table 67).
     V21,

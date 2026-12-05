@@ -604,9 +604,10 @@ fn a_corroborated_fixed_peer_is_not_recorded_as_basis_changed() {
     refused_at(&owner, last, Tamper::PeerBasisChanged, "V2");
 }
 
-/// Every tag 0 cause against the member kinds the writer emits it for: causes
-/// 1 and 2 (a void attempt) and cause 3 (an aperture stop) only for a bounded
-/// read, cause 4 for neither (V20). A fixed member records none of them.
+/// Every tag 0 cause against a fixed member in an abort (V20): causes 1 and 2
+/// (a void attempt) and cause 3 (an aperture stop) are a bounded read's
+/// only, and a fixed member's key deferral (cause 4) never appears in an
+/// aborting record.
 #[test]
 fn a_fixed_member_records_no_tag_zero_cause() {
     use warp_core::ActionAttemptTamperForTest as Tamper;
@@ -616,11 +617,7 @@ fn a_fixed_member_records_no_tag_zero_cause() {
             &owner,
             last,
             Tamper::PeerNoArm(cause),
-            if cause == 4 {
-                "V20: a fixed member records a tag 0"
-            } else {
-                "fixed member records a tag 0"
-            },
+            "V20: a fixed member records a tag 0",
         );
     }
 }

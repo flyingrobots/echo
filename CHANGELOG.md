@@ -18,8 +18,6 @@
   from their `cargo metadata` closure; a test fails when it is stale. CI
   checks are otherwise unchanged.
 
-||||||| 83a7aaf8
-
 - `docs/architecture/one-admission-path.md` (B9) records how W9 constructs
   its low-`U` negative: the owner chose option 3 of flyingrobots/echo#1085,
   a labelled mutation run kept apart from the ordinary conformance run,

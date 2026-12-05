@@ -166,7 +166,7 @@ fn lock_checksums(lock: &str) -> BTreeMap<(String, String), String> {
     checksums
 }
 
-/// Renders the input list from the component (wasm target) and driver (host) metadata.
+/// Renders the input list from the wasm-target metadata and the unfiltered host metadata.
 ///
 /// # Errors
 ///
@@ -181,17 +181,22 @@ pub(crate) fn render_inputs(
     let checksums = lock_checksums(lock);
     let mut paths: BTreeSet<String> = FIXED_PATHS.iter().map(|path| (*path).to_owned()).collect();
     let mut locks = BTreeSet::new();
-    let workspace_root = Path::new(&components.workspace_root);
-    for id in components.closure(&COMPONENT_PACKAGES)? {
-        let package = components.package(id)?;
-        if package.source.is_none() {
-            let directory = Path::new(&package.manifest_path)
-                .parent()
-                .and_then(|directory| directory.strip_prefix(workspace_root).ok())
-                .with_context(|| format!("{} is outside the workspace", package.name))?;
-            paths.insert(format!("{}/**", directory.display()));
-        } else {
-            locks.insert(lock_line(package, &checksums)?);
+    // The wasm32 closure is what the components link; the unfiltered host
+    // closure adds the target-specific dependencies of the build scripts and
+    // proc-macros that run on the G4 host.
+    for metadata in [components, driver] {
+        let workspace_root = Path::new(&metadata.workspace_root);
+        for id in metadata.closure(&COMPONENT_PACKAGES)? {
+            let package = metadata.package(id)?;
+            if package.source.is_none() {
+                let directory = Path::new(&package.manifest_path)
+                    .parent()
+                    .and_then(|directory| directory.strip_prefix(workspace_root).ok())
+                    .with_context(|| format!("{} is outside the workspace", package.name))?;
+                paths.insert(format!("{}/**", directory.display()));
+            } else {
+                locks.insert(lock_line(package, &checksums)?);
+            }
         }
     }
     for id in driver_closure(driver)? {
@@ -418,6 +423,15 @@ checksum = "c4"
             error.as_deref(),
             Some("Cargo.lock has no checksum for minicbor 0.25.1")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_host_only_dependency_of_the_components_is_an_input() -> Result<()> {
+        // The build scripts and proc-macros run on the G4 host, whose
+        // target-specific dependencies the wasm32 filter drops.
+        let text = render_inputs(&fixture(false)?, &fixture(true)?, LOCK)?;
+        assert!(text.lines().any(|line| line == "path crates/added/**"));
         Ok(())
     }
 

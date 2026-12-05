@@ -4622,6 +4622,9 @@ pub(crate) enum ExecutionCause {
     KindNotImplemented = 1,
     /// An Action without a node anchor has no execution path.
     NoAnchor = 2,
+    /// A profiled effect's installed admission policy has no effect host
+    /// policy (C023 rule 3).
+    NoEffectHostPolicy = 3,
 }
 
 /// The delegated-budget check of admission (C016 Table 72, code 9): the
@@ -5133,7 +5136,7 @@ fn effect_tick_execution_v1(
         EchoOperationInvocationKind::BoundedRead => Ok(()),
         #[cfg(feature = "trusted_runtime")]
         EchoOperationInvocationKind::EdictEffect if profiled && !has_effect_host_policy => {
-            Err("the installed effect's admission policy has no effect host policy (C023 rule 3)")
+            Err(NO_EFFECT_HOST_POLICY_DETAIL)
         }
         #[cfg(feature = "trusted_runtime")]
         EchoOperationInvocationKind::EdictEffect if profiled => Ok(()),
@@ -5146,11 +5149,20 @@ fn effect_tick_execution_v1(
 /// cause: an Action with no anchor and no other execution path.
 const NO_ANCHOR_EXECUTION_DETAIL: &str = "authored-effect Action execution is not implemented";
 
-/// The typed cause of an `effect_tick_execution_v1` refusal: an Action with
-/// no anchor and no other execution path is cause 2. The C023 effect host
-/// policy refusal has no Table 72 cause and carries none.
+/// The detail of the C023 rule 3 refusal: a profiled effect whose installed
+/// admission policy has no effect host policy (Table 72, code 3 cause 3).
+const NO_EFFECT_HOST_POLICY_DETAIL: &str =
+    "the installed effect's admission policy has no effect host policy (C023 rule 3)";
+
+/// The typed cause of an `effect_tick_execution_v1` refusal (Table 72,
+/// code 3): an Action with no anchor and no other execution path is cause
+/// 2, and a profiled effect with no effect host policy is cause 3.
 fn execution_cause_v1(detail: &str) -> Option<ExecutionCause> {
-    (detail == NO_ANCHOR_EXECUTION_DETAIL).then_some(ExecutionCause::NoAnchor)
+    match detail {
+        NO_ANCHOR_EXECUTION_DETAIL => Some(ExecutionCause::NoAnchor),
+        NO_EFFECT_HOST_POLICY_DETAIL => Some(ExecutionCause::NoEffectHostPolicy),
+        _ => None,
+    }
 }
 
 /// Step A, then for a bounded read the grant skip, the C005 checks and the
@@ -6984,7 +6996,12 @@ impl EchoOperationActionOutcomeV1 {
     #[cfg(any(test, feature = "host_test"))]
     pub(crate) fn replace_decision_member_index_for_test(&mut self, replacement: u32) {
         match self {
-            Self::Committed(_) | Self::BoundedRead(_) | Self::Violated(_) => {}
+            Self::BoundedRead(_) | Self::Violated(_) => {}
+            Self::Committed(receipt) => {
+                if let Some(coordinate) = receipt.decision_coordinate.as_mut() {
+                    coordinate.member_index = replacement;
+                }
+            }
             Self::Effect(result) => {
                 if let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) =
                     result.coordinate.as_mut()
@@ -7673,9 +7690,21 @@ pub struct EchoOperationReceiptV1 {
     terminal_posture: EchoOperationTerminalPostureV1,
     terminal_outcome_digest: Hash,
     receipt_digest: Hash,
+    /// The scheduler Tick coordinate which committed this receipt's Action
+    /// (C003 I3). Held beside the receipt, outside its canonical bytes and
+    /// digests; `None` outside the scheduler's Action batch.
+    decision_coordinate: Option<EchoOperationActionDecisionCoordinateV1>,
 }
 
 impl EchoOperationReceiptV1 {
+    /// Returns the scheduler Tick coordinate which committed this Action,
+    /// with its member index in that Tick. `None` for a receipt that no
+    /// scheduler Action batch decided.
+    #[must_use]
+    pub const fn decision_coordinate(&self) -> Option<EchoOperationActionDecisionCoordinateV1> {
+        self.decision_coordinate
+    }
+
     /// Returns the terminal disposition.
     #[must_use]
     pub const fn terminal_posture(&self) -> EchoOperationTerminalPostureV1 {
@@ -8245,6 +8274,7 @@ impl EchoOperationReceiptV1 {
             terminal_posture,
             terminal_outcome_digest: take_hash(&mut fields, "terminal_outcome_digest")?,
             receipt_digest: take_hash(&mut fields, "receipt_digest")?,
+            decision_coordinate: None,
         };
         if receipt.evaluation_basis.identity() != receipt.evaluation_basis_id {
             return Err(invalid_structure(
@@ -9041,6 +9071,7 @@ fn build_receipt(
         terminal_posture: terminal.posture,
         terminal_outcome_digest: [0; 32],
         receipt_digest: [0; 32],
+        decision_coordinate: None,
     };
     receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
     receipt.receipt_digest = receipt_digest(&receipt);
@@ -9056,6 +9087,9 @@ pub(crate) fn rebind_receipt_tick_receipt_digest_for_test(
     tick_receipt_digest: Hash,
 ) {
     receipt.tick_receipt_digest = tick_receipt_digest;
+    if let Some(coordinate) = receipt.decision_coordinate.as_mut() {
+        coordinate.tick_receipt_digest = tick_receipt_digest;
+    }
     receipt.terminal_outcome_digest = terminal_outcome_digest(receipt);
     receipt.receipt_digest = receipt_digest(receipt);
 }
@@ -11413,6 +11447,7 @@ mod tests {
             terminal_posture: EchoOperationTerminalPostureV1::Committed,
             terminal_outcome_digest: [0; 32],
             receipt_digest: [0; 32],
+            decision_coordinate: None,
         };
         receipt.terminal_outcome_digest = terminal_outcome_digest(&receipt);
         receipt.receipt_digest = receipt_digest(&receipt);

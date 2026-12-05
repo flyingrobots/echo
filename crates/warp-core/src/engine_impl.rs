@@ -53,6 +53,9 @@ use crate::worldline_state::WorldlineState;
 use crate::ContractInverseHandler;
 
 #[cfg(test)]
+#[path = "engine_impl/blocker_index_tests.rs"]
+mod blocker_index_tests;
+#[cfg(test)]
 #[path = "engine_impl/overlap_slot_tests.rs"]
 mod overlap_slot_tests;
 #[cfg(test)]
@@ -2349,6 +2352,8 @@ impl Engine {
         let mut blocked_by: Vec<Vec<u32>> = Vec::with_capacity(drained.len());
         let mut reserved: Vec<PendingRewrite> = Vec::new();
         let mut reserved_entry_indices: Vec<u32> = Vec::new();
+        // Built on the first rejection, so an uncontended tick pays nothing.
+        let mut owners: Option<BlockerIndex> = None;
 
         for (entry_idx, mut rewrite) in drained.into_iter().enumerate() {
             let entry_idx_u32 = u32::try_from(entry_idx).map_err(|_| {
@@ -2356,16 +2361,19 @@ impl Engine {
             })?;
             let accepted = self.scheduler.reserve(tx, &mut rewrite);
             let blockers = if accepted {
+                if let Some(owners) = owners.as_mut() {
+                    owners.insert(entry_idx_u32, &rewrite.footprint);
+                }
                 Vec::new()
             } else {
-                // O(n) scan over reserved rewrites. Acceptable for typical tick sizes;
-                // consider spatial indexing if tick candidate counts grow large.
-                let mut blockers: Vec<u32> = Vec::new();
-                for (k, prior) in reserved.iter().enumerate() {
-                    if footprints_conflict(&rewrite.footprint, &prior.footprint) {
-                        blockers.push(reserved_entry_indices[k]);
+                let owners = owners.get_or_insert_with(|| {
+                    let mut index = BlockerIndex::default();
+                    for (prior, prior_idx) in reserved.iter().zip(&reserved_entry_indices) {
+                        index.insert(*prior_idx, &prior.footprint);
                     }
-                }
+                    index
+                });
+                let blockers = owners.blockers(&rewrite.footprint);
                 if blockers.is_empty() {
                     // `reserve()` currently returns `false` exclusively on footprint
                     // conflicts (see scheduler reserve rustdoc). If additional rejection
@@ -3348,6 +3356,125 @@ fn attach_footprint_guards(
             .collect::<Result<Vec<_>, EngineError>>()?;
     }
     Ok(())
+}
+
+/// The accepted rewrites of one tick, indexed by the keys they claim.
+///
+/// [`Self::blockers`] returns exactly the accepted entries `prior` for which
+/// `footprints_conflict(candidate, prior)` holds, in ascending order, by
+/// looking up the candidate's keys instead of comparing it with every accepted
+/// footprint. Each arm mirrors one arm of `footprints_conflict` (and of
+/// `RadixScheduler::has_conflict`); a change to one must change the others.
+/// The differential test in `engine_impl/blocker_index_tests.rs` checks this
+/// index against the pairwise scan.
+#[derive(Default)]
+struct BlockerIndex {
+    nodes_written: BTreeMap<crate::ident::NodeKey, Vec<u32>>,
+    nodes_read: BTreeMap<crate::ident::NodeKey, Vec<u32>>,
+    edges_written: BTreeMap<crate::ident::EdgeKey, Vec<u32>>,
+    edges_read: BTreeMap<crate::ident::EdgeKey, Vec<u32>>,
+    ranges_written: BTreeMap<crate::footprint::OutgoingEdgeRange, Vec<u32>>,
+    ranges_read: BTreeMap<crate::footprint::OutgoingEdgeRange, Vec<u32>>,
+    attachments_written: BTreeMap<crate::attachment::AttachmentKey, Vec<u32>>,
+    attachments_read: BTreeMap<crate::attachment::AttachmentKey, Vec<u32>>,
+    /// Boundary ports, `b_in` and `b_out` together: any shared port conflicts.
+    ports: BTreeMap<crate::footprint::WarpScopedPortKey, Vec<u32>>,
+}
+
+impl BlockerIndex {
+    /// Records accepted entry `entry` as an owner of every key it claims.
+    fn insert(&mut self, entry: u32, footprint: &crate::footprint::Footprint) {
+        fn own<K: Ord + Copy>(map: &mut BTreeMap<K, Vec<u32>>, key: &K, entry: u32) {
+            let owners = map.entry(*key).or_default();
+            // `b_in` and `b_out` may name one port; record the entry once.
+            if owners.last() != Some(&entry) {
+                owners.push(entry);
+            }
+        }
+        for key in footprint.n_write.iter() {
+            own(&mut self.nodes_written, key, entry);
+        }
+        for key in footprint.n_read.iter() {
+            own(&mut self.nodes_read, key, entry);
+        }
+        for key in footprint.e_write.iter() {
+            own(&mut self.edges_written, key, entry);
+        }
+        for key in footprint.e_read.iter() {
+            own(&mut self.edges_read, key, entry);
+        }
+        for key in footprint.r_write.iter() {
+            own(&mut self.ranges_written, key, entry);
+        }
+        for key in footprint.r_read.iter() {
+            own(&mut self.ranges_read, key, entry);
+        }
+        for key in footprint.a_write.iter() {
+            own(&mut self.attachments_written, key, entry);
+        }
+        for key in footprint.a_read.iter() {
+            own(&mut self.attachments_read, key, entry);
+        }
+        for key in footprint.b_in.keys().chain(footprint.b_out.keys()) {
+            own(&mut self.ports, key, entry);
+        }
+    }
+
+    /// The indexed entries whose footprints conflict with `footprint`,
+    /// ascending and without repeats.
+    fn blockers(&self, footprint: &crate::footprint::Footprint) -> Vec<u32> {
+        fn hits<'a, K: Ord + 'a>(
+            out: &mut Vec<u32>,
+            keys: impl Iterator<Item = &'a K>,
+            maps: &[&BTreeMap<K, Vec<u32>>],
+        ) {
+            for key in keys {
+                for map in maps {
+                    if let Some(owners) = map.get(key) {
+                        out.extend_from_slice(owners);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        // A write conflicts with a prior write or read; a read with a prior write.
+        hits(
+            &mut out,
+            footprint.n_write.iter(),
+            &[&self.nodes_written, &self.nodes_read],
+        );
+        hits(&mut out, footprint.n_read.iter(), &[&self.nodes_written]);
+        hits(
+            &mut out,
+            footprint.e_write.iter(),
+            &[&self.edges_written, &self.edges_read],
+        );
+        hits(&mut out, footprint.e_read.iter(), &[&self.edges_written]);
+        hits(
+            &mut out,
+            footprint.r_write.iter(),
+            &[&self.ranges_written, &self.ranges_read],
+        );
+        hits(&mut out, footprint.r_read.iter(), &[&self.ranges_written]);
+        hits(
+            &mut out,
+            footprint.a_write.iter(),
+            &[&self.attachments_written, &self.attachments_read],
+        );
+        hits(
+            &mut out,
+            footprint.a_read.iter(),
+            &[&self.attachments_written],
+        );
+        hits(
+            &mut out,
+            footprint.b_in.keys().chain(footprint.b_out.keys()),
+            &[&self.ports],
+        );
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 pub(crate) fn footprints_conflict(

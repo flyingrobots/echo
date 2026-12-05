@@ -16,6 +16,7 @@
 //! are never taken from Echo's output.
 
 use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as Value};
+#[cfg(feature = "host_test")]
 use warp_core::causal_wal::{FilesystemWalFaultPlan, FilesystemWalFaultTarget};
 use warp_core::{
     echo_operation_action_envelope_v1, make_head_id, make_node_id, make_type_id,
@@ -1064,6 +1065,7 @@ fn assert_recovers_terminal(dir: &std::path::Path, submission_id: &[u8; 32]) {
 /// record is durable. The live host never publishes the refusal, and the
 /// reopened host finds the read pending and admits it again against the
 /// installation then current, so it commits.
+#[cfg(feature = "host_test")]
 #[test]
 fn refusal_interrupted_before_durable_is_admitted_again() {
     let wal_dir = super::TempWalDir::new();
@@ -1102,6 +1104,7 @@ fn refusal_interrupted_before_durable_is_admitted_again() {
 /// does not publish it, because its sync failed and the store cannot show
 /// it durable. The live host keeps the read pending; the reopened host
 /// reads the refusal as terminal.
+#[cfg(feature = "host_test")]
 #[test]
 fn durable_unpublished_refusal_recovers_terminal() {
     let wal_dir = super::TempWalDir::new();
@@ -1143,6 +1146,7 @@ fn published_refusal_recovers_terminal() {
 /// C007 Table 46, fourth witness: the write reaches durable storage and
 /// then reports an error. The live host publishes the refusal only once
 /// the store shows it durable, and it recovers terminal.
+#[cfg(feature = "host_test")]
 #[test]
 fn refusal_write_reporting_an_error_publishes_once_durable() {
     let wal_dir = super::TempWalDir::new();
@@ -1290,6 +1294,7 @@ fn refusal_without_a_wal_is_requeued_by_installation() {
 /// A durable refusal whose identity differs from its envelope fails WAL
 /// activation, and the host is left as it was: it holds none of the
 /// log's submissions and no WAL.
+#[cfg(feature = "host_test")]
 #[test]
 fn rejected_refusal_record_leaves_the_host_unchanged() {
     let wal_dir = super::TempWalDir::new();

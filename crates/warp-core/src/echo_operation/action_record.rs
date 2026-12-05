@@ -16,6 +16,7 @@
 //! V20 and the abort-legality rule V21 over one attempt record's members).
 //! Predicates that need retained data are checked at recovery.
 
+use super::reader_predicate::{enforced, ReaderPredicateV1 as Pred};
 use super::*;
 use crate::causal_wal::{recover_contract_evidence_v1, retain_contract_evidence_v1};
 use crate::{InstalledInvocationEvidence, WorldlineTick};
@@ -912,7 +913,7 @@ fn push_violation(
         EchoOperationViolationV1::FixedInvariant(obstruction) => {
             let code = obstruction_kind_code(obstruction.kind);
             let byte = invariant_cause_byte(code, obstruction.cause)
-                .ok_or(RecordError("V11: tag 9 class 4 carries an invariant cause"))?;
+                .ok_or(RecordError("a fixed invariant violation has no cause byte"))?;
             out.extend_from_slice(&[4, byte]);
             if byte == 6 {
                 out.push(obstruction.cause.projection);
@@ -958,7 +959,7 @@ fn read_violation(reader: &mut Reader<'_>) -> Result<EchoOperationViolationV1, R
             let breach_hash = reader.h32()?;
             // V9: the breach is raised only when the delivery exceeds the
             // declared maximum.
-            if delivered <= maximum {
+            if delivered <= maximum && enforced(Pred::V9) {
                 return Err(RecordError(
                     "V9: an adapter breach delivers more than its maximum",
                 ));
@@ -984,8 +985,26 @@ fn read_violation(reader: &mut Reader<'_>) -> Result<EchoOperationViolationV1, R
             let byte = reader.u8()?;
             let projection = if byte == 6 { reader.u8()? } else { 0 };
             // V11: an invariant cause, and never the language-class P3.
-            let (code, cause) = invariant_cause_of_byte(byte, projection)
-                .ok_or(RecordError("V11: tag 9 class 4 carries an invariant cause"))?;
+            let (code, cause) = match invariant_cause_of_byte(byte, projection) {
+                Some(found) => found,
+                // V11: the language-class `Projection` sub-code 3 is not an
+                // invariant cause. With V11 switched off (a mutation test
+                // only), it is read as given.
+                None if byte == 6 && projection == 3 => {
+                    if enforced(Pred::V11) {
+                        return Err(RecordError("V11: tag 9 class 4 carries an invariant cause"));
+                    }
+                    (
+                        13,
+                        ObstructionCauseV1 {
+                            cause: 18,
+                            projection,
+                        },
+                    )
+                }
+                // A byte or sub-code no cause has: grammar, not V11.
+                None => return Err(RecordError("tag 9 class 4 carries an unknown cause byte")),
+            };
             let kind = obstruction_kind_from_code(code)
                 .map_err(|_| RecordError("unknown obstruction code"))?;
             EchoOperationViolationV1::FixedInvariant(Box::new(
@@ -997,7 +1016,7 @@ fn read_violation(reader: &mut Reader<'_>) -> Result<EchoOperationViolationV1, R
                 let charge = reader.u64()?;
                 let bound = reader.u64()?;
                 // V12: F5 is raised only when the charge exceeds the bound.
-                if charge <= bound {
+                if charge <= bound && enforced(Pred::V12) {
                     return Err(RecordError(
                         "V12: ChargeExceedsBound has charge above bound",
                     ));
@@ -1131,9 +1150,8 @@ fn read_terminal_arm(
     match tag {
         2 | 4 => {
             let (code, cause) = read_fixed_cause(reader)?;
-            let class = fixed_cause_class(code, cause).ok_or(RecordError(
-                "V1: an obstruction code and cause no writer pairs",
-            ))?;
+            let class = fixed_cause_class(code, cause)
+                .ok_or(RecordError("an obstruction code and cause no writer pairs"))?;
             // V1: tag 4 holds the language class; tag 2 holds host refusals,
             // and invariant causes only under a Commit coordinate.
             let legal = match (tag, class) {
@@ -1141,7 +1159,7 @@ fn read_terminal_arm(
                 (2, Class::Invariant) => site == Site::Commit,
                 _ => false,
             };
-            if !legal {
+            if !legal && enforced(Pred::V1) {
                 return Err(RecordError(
                     "V1: an obstruction's cause is not of its tag's class",
                 ));
@@ -1521,11 +1539,25 @@ pub(crate) fn decode_outcome_record(
                 .map(|_| reader.u32())
                 .collect::<Result<Vec<_>, _>>()?;
             // V3 (grammar part): a conflict is decided only in a commit.
-            let EchoOperationActionCoordinateV1::Commit(coordinate) = read_coordinate(&mut reader)?
-            else {
-                return Err(RecordError(
-                    "V3: a footprint conflict has a Commit coordinate",
-                ));
+            let coordinate = match read_coordinate(&mut reader)? {
+                EchoOperationActionCoordinateV1::Commit(coordinate) => coordinate,
+                _ if enforced(Pred::V3) => {
+                    return Err(RecordError(
+                        "V3: a footprint conflict has a Commit coordinate",
+                    ))
+                }
+                // V3 switched off (a mutation test only): the conflict is
+                // read with its Attempt coordinate carried into a Commit one.
+                EchoOperationActionCoordinateV1::Attempt(attempt) => {
+                    EchoOperationActionDecisionCoordinateV1 {
+                        writer_head: attempt.writer_head,
+                        worldline_tick_after: attempt.parent_frontier_tick,
+                        commit_global_tick: crate::GlobalTick::from_raw(0),
+                        commit_id: attempt.parent_commit_id,
+                        tick_receipt_digest: [0; 32],
+                        member_index: attempt.member_index,
+                    }
+                }
             };
             (
                 EchoOperationActionOutcomeV1::RejectedFootprintConflict(Box::new(
@@ -1673,9 +1705,16 @@ pub(crate) fn decode_admission_refusal_record(
         Some((low, high)) => {
             let cause = reader.u8()?;
             if !(low..=high).contains(&cause) {
-                return Err(RecordError(
-                    "V16: an admission cause outside its code's range",
-                ));
+                // V16 is code 14's reason; any other code's range is
+                // grammar.
+                if code != 14 {
+                    return Err(RecordError("an admission cause outside its code's range"));
+                }
+                if enforced(Pred::V16) {
+                    return Err(RecordError(
+                        "V16: an admission cause outside its code's range",
+                    ));
+                }
             }
             Some(cause)
         }
@@ -1688,15 +1727,22 @@ pub(crate) fn decode_admission_refusal_record(
     };
     // V18: valid UTF-8 of at most 1024 bytes.
     let detail_len = usize::from(reader.u16()?);
-    if detail_len > DETAIL_LIMIT {
+    if detail_len > DETAIL_LIMIT && enforced(Pred::V18) {
         return Err(RecordError("V18: an admission detail exceeds 1024 bytes"));
     }
-    let detail = String::from_utf8(reader.take(detail_len)?.to_vec())
-        .map_err(|_| RecordError("V18: an admission detail is not UTF-8"))?;
+    let detail_bytes = reader.take(detail_len)?.to_vec();
+    let detail = match String::from_utf8(detail_bytes) {
+        Ok(detail) => detail,
+        Err(_) if enforced(Pred::V18) => {
+            return Err(RecordError("V18: an admission detail is not UTF-8"))
+        }
+        // V18 switched off (a mutation test only).
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    };
     let admission_policy_id = reader.h32()?;
     let identity_flag = reader.u8()?;
     // V15: flag 2 (the raw-envelope digest) if and only if code 1.
-    if !matches!((code, identity_flag), (1, 2) | (2..=17, 1)) {
+    if !matches!((code, identity_flag), (1, 2) | (2..=17, 1)) && enforced(Pred::V15) {
         return Err(RecordError(
             "V15: identity flag 2 exactly for MalformedInvocation",
         ));
@@ -2200,7 +2246,12 @@ impl AttemptRecordV1 {
             let legal = match &member.arm {
                 AttemptArmV1::NoArm(cause) => {
                     // V19: an aperture stop under an abort.
-                    *cause != NO_ARM_APERTURE_STOP_ABORTED || aborts
+                    if *cause == NO_ARM_APERTURE_STOP_ABORTED && !aborts && enforced(Pred::V19) {
+                        return Err(RecordError(
+                            "V19: an aperture stop's no-arm cause outside an abort",
+                        ));
+                    }
+                    true
                 }
                 AttemptArmV1::Pending(_) => aborts,
                 AttemptArmV1::Terminal { arm, .. } => match arm {
@@ -2224,7 +2275,7 @@ impl AttemptRecordV1 {
                     TerminalArmV1::Effect(result) => !aborts || result.arm.is_kept_under_abort(),
                 },
             };
-            if !legal {
+            if !legal && enforced(Pred::V21) {
                 return Err(RecordError("V21: a member's arm is illegal for its unit"));
             }
         }
@@ -2588,6 +2639,20 @@ pub(crate) fn action_basis_validity_v1(
     }
 }
 
+/// V5: an aperture stop's address is not in the retained aperture
+/// (C016 Table 70). Recovery checks every aperture stop through this.
+pub(crate) fn aperture_stop_address_outside_v1(
+    aperture: &[NodeKey],
+    address: &NodeKey,
+) -> Result<(), RecordError> {
+    if aperture.contains(address) && enforced(Pred::V5) {
+        return Err(RecordError(
+            "V5: an aperture stop's address is inside the aperture",
+        ));
+    }
+    Ok(())
+}
+
 /// Validates a recorded bounded-read arm of an attempt at its parent and
 /// returns the observation of an evaluated arm.
 ///
@@ -2627,8 +2692,9 @@ pub(crate) fn validate_bounded_read_arm(
             // V4.
             // A bounded read never takes the dependency-scoped path, so no
             // origin evidence can make its stale basis hold.
-            if action_basis_validity_v1(installed, &invocation, deciding_basis, state, false)
-                .is_ok()
+            if enforced(Pred::V4)
+                && action_basis_validity_v1(installed, &invocation, deciding_basis, state, false)
+                    .is_ok()
             {
                 return Err(RecordError(
                     "V4: a stale refusal's basis holds at its parent",
@@ -2637,34 +2703,56 @@ pub(crate) fn validate_bounded_read_arm(
             Ok(None)
         }
         EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+            invocation_id: recorded_invocation,
+            evaluation_basis_id: recorded_basis,
             input_digest,
             aperture_digest: recorded_aperture,
             address,
-            ..
         } => {
             let aperture = invocation
                 .read_aperture()
                 .map_or(&[][..], |aperture| aperture.entries());
             // V7.
-            if *input_digest
-                != operation_input_digest(invocation.application_input_bytes().unwrap_or_default())
-                || *recorded_aperture != self::aperture_digest(aperture)
+            if enforced(Pred::V7)
+                && (*input_digest
+                    != operation_input_digest(
+                        invocation.application_input_bytes().unwrap_or_default(),
+                    )
+                    || *recorded_aperture != self::aperture_digest(aperture))
             {
                 return Err(RecordError(
                     "V7: an aperture stop's digests do not recompute",
                 ));
             }
-            // V5.
-            if aperture.contains(address) {
-                return Err(RecordError(
-                    "V5: an aperture stop's address is inside the aperture",
-                ));
-            }
-            // V6.
-            match rederive()? {
-                EchoOperationPreparationV1::BoundedRead(prepared) if prepared.arm == *recorded => {
-                    Ok(None)
+            aperture_stop_address_outside_v1(aperture, address)?;
+            // V6: the address is the one the plan's read takes, as the
+            // writer's own preparation re-derives it at the parent. Only the
+            // address is compared here: the digests are V7's, and the
+            // identities are the arm's binding to its member, each checked
+            // on its own so that each predicate is proved alone (#1372).
+            let rederived = match rederive()? {
+                EchoOperationPreparationV1::BoundedRead(prepared) => match prepared.arm {
+                    EchoOperationBoundedReadArmV1::ReadOutsideAperture {
+                        invocation_id,
+                        evaluation_basis_id,
+                        address,
+                        ..
+                    } => Some((invocation_id, evaluation_basis_id, address)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match rederived {
+                Some((invocation_id, evaluation_basis_id, _))
+                    if invocation_id != *recorded_invocation
+                        || evaluation_basis_id != *recorded_basis =>
+                {
+                    Err(RecordError(
+                        "an aperture stop's identities differ from its re-derivation",
+                    ))
                 }
+                Some((_, _, rederived_address)) if rederived_address == *address => Ok(None),
+                _ if !enforced(Pred::V6) => Ok(None),
                 _ => Err(RecordError(
                     "V6: an aperture stop's address is not the plan's next read",
                 )),
@@ -2717,18 +2805,29 @@ pub(crate) fn validate_fixed_arm(
     let code = obstruction_kind_code(recorded.kind);
     match fixed_cause_class(code, recorded.cause) {
         Some(admitted_evaluator::OutcomeClass::Language) => {
+            // The writer's own typed preparation at the parent: the
+            // recorded code and cause must be the typed cause it gives, and
+            // the evidence its projection (flyingrobots/echo#1372).
             let authority = admitted.evaluation_authority.clone();
-            match prepare_operation_v1(
+            let typed = prepare_action_typed_v1(
                 Some(installed),
-                admitted,
+                &admitted,
                 deciding_basis,
                 state,
                 policy_id,
                 &authority,
                 origin_corroborated,
-            ) {
+                &mut admitted_evaluator::ProductionCall,
+            );
+            let same_cause = matches!(
+                typed,
+                TypedPreparationV1::FixedCause(cause)
+                    if cause.kind() == recorded.kind
+                        && ObstructionCauseV1::of(cause) == recorded.cause
+            );
+            match project_typed_preparation_v1(Some(installed), admitted, typed) {
                 EchoOperationPreparationV1::Obstructed(rederived)
-                    if rederived.has_same_predecision_evidence(recorded) =>
+                    if same_cause && rederived.has_same_predecision_evidence(recorded) =>
                 {
                     Ok(())
                 }
@@ -2739,6 +2838,7 @@ pub(crate) fn validate_fixed_arm(
         }
         Some(admitted_evaluator::OutcomeClass::Host) => {
             if recorded.kind == EchoOperationObstructionKindV1::BasisChanged
+                && enforced(Pred::V2)
                 && action_basis_validity_v1(
                     installed,
                     &admitted.invocation,
@@ -2754,6 +2854,8 @@ pub(crate) fn validate_fixed_arm(
             }
             Ok(())
         }
+        // V1 switched off (a mutation test only).
+        _ if !enforced(Pred::V1) => Ok(()),
         _ => Err(RecordError(
             "V1: an obstruction's cause is not of its tag's class",
         )),

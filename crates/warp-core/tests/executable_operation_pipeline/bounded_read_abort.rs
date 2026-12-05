@@ -721,3 +721,86 @@ fn a_fixed_peers_altered_admission_evidence_is_refused() {
         }
     }
 }
+
+/// C016 N6-b, through `tick_once` (#1065 Acceptance item 2, reassigned to
+/// flyingrobots/echo#1373): a unit holding a bounded read and a fixed
+/// operation whose precondition fails. The read fails on its comparison and
+/// the fixed result is language class (tag 4), so nothing commits: the
+/// parent and frontier are unchanged, and the fixed member is terminal under
+/// an Attempt coordinate with its fixed evidence and no Ambyte observation.
+#[test]
+fn a_fixed_language_result_beside_a_bounded_read_records_an_attempt() {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let grant = super::bounded_read_reopen::grant();
+    install_grant(&mut owner, &grant);
+    let read = naming(&read_root_invocation(&owner, head_key), grant.identity());
+    let read = submit(&mut owner, head_key, expecting(&read, b"hellp"));
+    let precondition_fails = fixed_invocation(&owner, &fixed, head_key, grant.identity(), b"nope");
+    let fixed_submission = submit(&mut owner, head_key, precondition_fails.clone());
+    let before = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .expect("the basis before the pass");
+
+    assert!(
+        owner.tick_once().expect("the pass runs").is_empty(),
+        "nothing commits"
+    );
+
+    let after = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .expect("the basis after the pass");
+    assert_eq!(after, before, "the parent and frontier are unchanged");
+    assert!(
+        matches!(
+            owner.echo_operation_action_outcome_v1(&read),
+            Some(EchoOperationActionOutcomeV1::BoundedRead(_))
+        ),
+        "the read is terminal: {:?}",
+        owner.echo_operation_action_outcome_v1(&read)
+    );
+    let Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) =
+        owner.echo_operation_action_outcome_v1(&fixed_submission)
+    else {
+        panic!(
+            "the fixed member is obstructed: {:?}",
+            owner.echo_operation_action_outcome_v1(&fixed_submission)
+        );
+    };
+    let Some(warp_core::EchoOperationActionCoordinateV1::Attempt(coordinate)) =
+        obstruction.coordinate()
+    else {
+        panic!("an Attempt coordinate: {obstruction:?}");
+    };
+    assert_eq!(coordinate.parent_commit_id(), before.commit_id());
+    assert_eq!(coordinate.parent_frontier_tick(), before.worldline_tick());
+    assert!(
+        obstruction.decision_coordinate().is_none(),
+        "no commit decided it"
+    );
+    // The fixed evidence: the installed package, operation and invocation.
+    assert_eq!(obstruction.package_id(), fixed.package_id());
+    assert_eq!(
+        obstruction.installed_operation_id(),
+        fixed.installed_operation_id()
+    );
+    let invocation = warp_core::EchoOperationInvocation::from_canonical_bytes(&precondition_fails)
+        .expect("the fixed invocation decodes");
+    assert_eq!(
+        obstruction.invocation_id(),
+        invocation.identity().expect("the invocation has an identity")
+    );
+    assert!(
+        owner
+            .echo_operation_bounded_read_observation_v1(&fixed_submission)
+            .is_none(),
+        "a fixed member has no Ambyte observation"
+    );
+    let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    let mut arms = recovered.action_attempt_member_arms_for_test(0);
+    arms.sort();
+    assert_eq!(arms, ["4", "6"], "one attempt: the fixed tag 4, the read tag 6");
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("recovery attests the attempt record");
+}

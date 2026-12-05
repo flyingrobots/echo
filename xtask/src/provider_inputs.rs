@@ -216,6 +216,14 @@ pub(crate) fn render_inputs(
             locks.insert(lock_line(package, &checksums)?);
         }
     }
+    for manifest in xtask_workspace_manifests(driver)? {
+        let covered = manifest
+            .strip_suffix("Cargo.toml")
+            .is_some_and(|directory| paths.contains(&format!("{directory}**")));
+        if !covered {
+            paths.insert(manifest);
+        }
+    }
     let mut text = HEADER.to_owned();
     for path in paths {
         text.push_str("path ");
@@ -266,6 +274,26 @@ fn xtask_external_closure(driver: &Metadata) -> Result<BTreeSet<&str>> {
     }
     seen.remove(xtask.id.as_str());
     Ok(seen)
+}
+
+/// Manifests of the workspace crates the xtask binary links.
+///
+/// Their code stays out (ruling P3), but their manifests select features that
+/// Cargo unifies into the external packages compiled into xtask.
+fn xtask_workspace_manifests(driver: &Metadata) -> Result<BTreeSet<String>> {
+    let workspace_root = Path::new(&driver.workspace_root);
+    let mut manifests = BTreeSet::new();
+    for id in driver.closure(&["xtask"])? {
+        let package = driver.package(id)?;
+        if package.source.is_some() || package.name == "xtask" {
+            continue;
+        }
+        let manifest = Path::new(&package.manifest_path)
+            .strip_prefix(workspace_root)
+            .with_context(|| format!("{} is outside the workspace", package.name))?;
+        manifests.insert(manifest.display().to_string());
+    }
+    Ok(manifests)
 }
 
 /// The closure of xtask's componentization crates, without the rest of xtask.
@@ -655,7 +683,17 @@ checksum = "c5"
             !text.contains("rayon"),
             "warp-core's closure is not an input"
         );
-        assert!(!text.contains("crates/core"), "warp-core is not an input");
+        assert!(
+            !text.contains("crates/core/**"),
+            "warp-core's sources are not an input"
+        );
+        // Its manifest is: its features unify into the shared external
+        // dependencies compiled into xtask.
+        assert!(
+            text.lines()
+                .any(|line| line == "path crates/core/Cargo.toml"),
+            "warp-core's manifest is not an input"
+        );
         Ok(())
     }
 

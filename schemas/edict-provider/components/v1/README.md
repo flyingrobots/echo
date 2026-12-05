@@ -47,7 +47,9 @@ and every xtask source file (`xtask/Cargo.toml`, `xtask/src/**`), because G4
 runs the whole xtask binary (flyingrobots/echo#1395), with the external
 packages that binary links directly or through other external packages. The
 workspace crates only xtask links (`warp-core`, `warp-cli`) and their closures
-are not inputs: the designated-build path never calls them. An xtask test fails when the list is stale
+are not inputs: the designated-build path never calls them. Their
+`Cargo.toml` files are, because the features they select unify into the
+external packages compiled into xtask. An xtask test fails when the list is stale
 or misses a closure dependency (`inputs --check` reports the drift).
 
 ### Promotion state

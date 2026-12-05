@@ -2059,9 +2059,6 @@ fn u_agreement() -> Part {
     Ok(())
 }
 
-/// The `U` Echo records for the installed package, through the public
-/// admission and installation path. Installation accepts only
-/// `ambyte-tariff/2`; `main` exposes no accessor for the recorded tariff.
 /// The refusal `B = U - 1` must carry: `SemanticBudgetExceeded`, C016 tag 10
 /// code 13.
 const BUDGET_REFUSAL: EchoOperationInvocationAdmissionErrorKind =
@@ -2166,6 +2163,9 @@ fn require_terminal_refusal(echo: &Echo, submission: &[u8; 32], step: Step) -> P
     }
 }
 
+/// The `U` Echo records for the installed package, through the public
+/// admission and installation path. Installation accepts only
+/// `ambyte-tariff/2`; `main` exposes no accessor for the recorded tariff.
 fn echo_installed_bound() -> Result<u64, Stop> {
     let mut echo = echo_host(&Stored::Absent, &memory_wal());
     let bytes = package();

@@ -160,6 +160,20 @@ fn read(
         ),
         _ => return Err(Error::UnsupportedProgram),
     };
+    // The list is the read kind's failure set in strictly ascending bytewise
+    // order (flyingrobots/echo#1129), the rule the lowerer and the verifier
+    // also apply.
+    let mut required = failures.clone();
+    required.sort_unstable();
+    let listed = array(field(value, "obstructionFailures")?)?;
+    if listed.len() != required.len()
+        || listed
+            .iter()
+            .zip(&required)
+            .any(|(listed, required)| !matches!(listed, Value::Text(text) if text == required))
+    {
+        return Err(Error::UnsupportedProgram);
+    }
     let declared = field(value, "obstructionArms")?;
     exact_fields(declared, &failures)?;
     let mut arms = BTreeMap::new();

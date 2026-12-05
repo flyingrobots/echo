@@ -458,10 +458,15 @@ pub fn package(build: &Build) -> (Vec<u8>, [u8; 32]) {
         ),
         (
             "obstructionFailures",
+            // The compiler's form: the failure set in bytewise order
+            // (flyingrobots/echo#1129).
             Value::Array(
                 declared
                     .iter()
-                    .map(|failure| text(failure.runtime_tag()))
+                    .map(|failure| failure.runtime_tag())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .map(text)
                     .collect(),
             ),
         ),

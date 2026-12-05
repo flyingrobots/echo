@@ -798,3 +798,52 @@ fn bounded_read_profile_refuses_coherently_repinned_structured_declarations() {
         );
     }
 }
+
+/// One edit of an `obstructionFailures` list.
+type ListEdit = fn(&mut Vec<Value>);
+
+/// The `obstructionFailures` rule (flyingrobots/echo#1129): the list is the
+/// read kind's failure set in strictly ascending bytewise order. Each case is
+/// repinned coherently and the repinned control evaluates, so each refusal is
+/// caused by the list alone.
+#[test]
+fn obstruction_failures_must_be_the_sorted_failure_set() {
+    fn change(raw: &[u8], edit: fn(&mut Vec<Value>)) -> (Vec<u8>, [u8; 32]) {
+        repinned_target(raw, |target| {
+            let Value::Map(intents) = field_mut(target, "intents") else {
+                panic!("intents")
+            };
+            let Value::Array(steps) = field_mut(&mut intents[0].1, "steps") else {
+                panic!("steps")
+            };
+            let Value::Array(failures) = field_mut(&mut steps[0], "obstructionFailures") else {
+                panic!("obstructionFailures")
+            };
+            edit(failures);
+        })
+    }
+    let (frontier, keys) = frontier();
+    let aperture = [keys[0]];
+    let view = ReadView::new(&frontier, ReadBasis::at(&frontier), &aperture).unwrap();
+    let (raw, _) = package(false);
+    let input = single_input(keys[0], b"alpha");
+    let (control, control_pin) = change(&raw, |_| {});
+    assert!(evaluate(&control, control_pin, &input, &view, limits()).is_ok());
+    let edits: [(&str, ListEdit); 4] = [
+        ("reversed", |failures| failures.reverse()),
+        ("duplicated", |failures| failures[1] = failures[0].clone()),
+        ("shortened", |failures| {
+            failures.pop();
+        }),
+        ("extended", |failures| {
+            failures.push(Value::Text("echo.unknown/v1".to_owned()));
+        }),
+    ];
+    for (name, edit) in edits {
+        let (changed, pin) = change(&raw, edit);
+        assert!(
+            evaluate(&changed, pin, &input, &view, limits()).is_err(),
+            "{name} list was evaluated"
+        );
+    }
+}

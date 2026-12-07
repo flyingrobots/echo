@@ -32,6 +32,17 @@ See the repository root `README.md` for the full overview.
 - Intended to power future browser-based visualizers and inspectors built on
   top of the same core engine as native tools.
 
+## Trusted-host edit demo (`trusted-edit-host`)
+
+An off-by-default feature, not an app-safe package. It builds a trusted host
+that owns the runtime and calls `tick_once`, holds one text atom on one
+worldline, and commits changes as Echo's fixed anchored-atom compare-and-set
+operation with the in-memory WAL (state lives only as long as the host).
+`witness_committing_tick(before, after)` commits one change on
+wasm32-unknown-unknown and returns a JSON receipt summary;
+`scripts/tests/warp_wasm_trusted_edit_test.sh` builds the package for node and
+runs it, which is the committing-tick witness for flyingrobots/echo#959.
+
 ## Package boundary
 
 Echo owns the WASM package build ritual for downstream consumers. Build the

@@ -59,6 +59,47 @@ pub mod experimental_warp_drive_g2b {
     pub const HEAD_QUERY_VARS: &[u8] = b"{\"projection\":\"g2b-head\",\"version\":1}";
 }
 
+/// Trusted-host text edit demo. Off by default; see the module docs.
+#[cfg(feature = "trusted-edit-host")]
+pub mod trusted_edit_host;
+
+/// Commits `before` -> `after` through one scheduler tick and returns the
+/// receipt summary and the atom Echo then holds. This witnesses a committing
+/// tick on wasm32.
+///
+/// # Errors
+///
+/// Returns the failing host step as a JS string.
+#[cfg(feature = "trusted-edit-host")]
+#[wasm_bindgen]
+pub fn witness_committing_tick(before: &str, after: &str) -> Result<JsValue, JsValue> {
+    let (receipt, atom) = trusted_edit_host::commit_one_edit(before.as_bytes(), after.as_bytes())
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    let object = js_sys::Object::new();
+    let set = |key: &str, value: JsValue| {
+        // Setting a property on a fresh plain object cannot fail.
+        let _ = js_sys::Reflect::set(&object, &JsValue::from_str(key), &value);
+    };
+    set("posture", JsValue::from_str(&receipt.posture));
+    set("commitId", JsValue::from_str(&receipt.commit_id));
+    set(
+        "stateRootBefore",
+        JsValue::from_str(&receipt.state_root_before),
+    );
+    set(
+        "stateRootAfter",
+        JsValue::from_str(&receipt.state_root_after),
+    );
+    set(
+        "worldlineTickAfter",
+        JsValue::from_f64(f64::from(
+            u32::try_from(receipt.worldline_tick_after).unwrap_or(u32::MAX),
+        )),
+    );
+    set("atom", JsValue::from_str(&String::from_utf8_lossy(&atom)));
+    Ok(object.into())
+}
+
 // ---------------------------------------------------------------------------
 // Kernel storage (module-scoped, single-threaded WASM)
 // ---------------------------------------------------------------------------

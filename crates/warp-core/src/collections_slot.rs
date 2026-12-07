@@ -29,6 +29,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod binding;
+pub mod graph;
+
+#[cfg(test)]
+#[path = "collections_slot/graph_tests.rs"]
+mod graph_tests;
 
 #[cfg(test)]
 #[path = "collections_slot/tests.rs"]
@@ -640,9 +645,7 @@ impl<S: SlotState> SlotStore<S> {
                 }
                 let observation = self
                     .current(&overlay, place)
-                    .map_or(SlotObservation::Absent, |value| {
-                        SlotObservation::Present(value.clone())
-                    });
+                    .map_or(SlotObservation::Absent, SlotObservation::Present);
                 reads.push((place.clone(), observation));
                 continue;
             }

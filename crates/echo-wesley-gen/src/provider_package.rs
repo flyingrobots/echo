@@ -54,7 +54,11 @@ const EXPECTED_MEMBER_COUNT: usize = 28;
 const EXPECTED_FILE_COUNT: usize = 29;
 const COLLECTIONS_OFFER_ROLE_V1: &str = "capability-offer.echo-collections";
 const COLLECTIONS_OFFER_COORDINATE_V1: &str = "echo.collections-offer@1";
-const COLLECTIONS_OFFER_PATH_V1: &str = "generated/resources/resource.collections-offer.json";
+/// Package path of Echo's collections-slot capability offer. The package layer adds
+/// it; it is not a member of the generated provider artifact corpus.
+pub const ECHO_PROVIDER_COLLECTIONS_OFFER_PATH_V1: &str =
+    "generated/resources/resource.collections-offer.json";
+const COLLECTIONS_OFFER_PATH_V1: &str = ECHO_PROVIDER_COLLECTIONS_OFFER_PATH_V1;
 const MAX_COMPONENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;

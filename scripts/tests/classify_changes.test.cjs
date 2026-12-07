@@ -89,7 +89,7 @@ test('the determinism workflow consumes every emitted gate flag', () => {
   const workflow = readFileSync(join(repoRoot, '.github/workflows/det-gates.yml'), 'utf8');
 
   for (const gate of ['g1', 'g2', 'g3', 'g4']) {
-    assert.match(workflow, new RegExp(`run_${gate}: \\$\\{\\{ steps\\.classify\\.outputs\\.run_${gate} \\}\\}`));
+    assert.match(workflow, new RegExp(`run_${gate}: \\$\\{\\{ (steps\\.pending\\.outputs\\.run_${gate} \\|\\| )?steps\\.classify\\.outputs\\.run_${gate} \\}\\}`));
     assert.match(workflow, new RegExp(`needs\\.classify-changes\\.outputs\\.run_${gate}`));
     assert.match(workflow, new RegExp(`RUN_${gate.toUpperCase()}: \\$\\{\\{ needs\\.classify-changes\\.outputs\\.run_${gate} \\}\\}`));
   }

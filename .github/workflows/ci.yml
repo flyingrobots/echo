@@ -52,6 +52,8 @@ jobs:
               run: |
                   bash scripts/tests/route_pr_test.sh
                   bash scripts/tests/route_pr_apply_test.sh
+            - name: provider component promotion mode regression
+              run: bash scripts/tests/component_promotion_mode_test.sh
             - name: determinism policy gate regression
               run: node --test scripts/tests/classify_changes.test.cjs
             - name: WASM ABI and optic boundary regression
@@ -270,7 +272,29 @@ jobs:
               with:
                   components: clippy
                   targets: wasm32-unknown-unknown
+            - name: promotion state and mode
+              id: mode
+              env:
+                  BASE_REF: ${{ github.base_ref || github.ref_name }}
+                  GIT_CONFIG_COUNT: 1
+                  GIT_CONFIG_KEY_0: safe.directory
+                  GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+              run: |
+                  # Checked on the merge ref this job runs on, so the state is
+                  # the one the merge will produce (echo#1339). A pending
+                  # commit passes only on promotion-queue; anywhere else this
+                  # step fails with the retarget message.
+                  status=0
+                  state="$(cargo xtask provider-components status)" || status=$?
+                  case "$status" in
+                    0 | 3) ;;
+                    *) echo "provider-components status failed with exit $status"; exit 1 ;;
+                  esac
+                  mode="$(scripts/component-promotion-mode.sh "$BASE_REF" "$state")"
+                  echo "promotion state $state on base $BASE_REF: mode $mode"
+                  echo "mode=$mode" >> "$GITHUB_OUTPUT"
             - name: build, audit, and check exact component bytes
+              if: steps.mode.outputs.mode == 'committed'
               env:
                   GIT_CONFIG_COUNT: 1
                   GIT_CONFIG_KEY_0: safe.directory
@@ -279,6 +303,21 @@ jobs:
                   cargo xtask provider-lowerer-component check \
                     --target-dir target/provider-lowerer-component \
                     --output schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm
+            # Pending on promotion-queue: build in the designated builder and
+            # audit the bytes, without comparing them to the committed ones.
+            # The Pending promotion rehearsal job in det-gates tests them.
+            - name: build and audit lowerer component bytes (pending promotion)
+              if: steps.mode.outputs.mode == 'rehearse'
+              env:
+                  GIT_CONFIG_COUNT: 1
+                  GIT_CONFIG_KEY_0: safe.directory
+                  GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+              run: |
+                  cargo xtask provider-lowerer-component designated-build \
+                    --target-dir target/provider-lowerer-pending \
+                    --output target/lowerer.echo-dpo.pending.component.wasm
+                  cargo xtask provider-lowerer-component audit \
+                    --input target/lowerer.echo-dpo.pending.component.wasm
             - name: clippy (wasm32 Edict provider adapter)
               run: cargo +1.90.0 clippy -p echo-edict-provider-lowerer --target wasm32-unknown-unknown --lib -- -D warnings -D missing_docs
 
@@ -302,7 +341,29 @@ jobs:
               with:
                   components: clippy
                   targets: wasm32-unknown-unknown
+            - name: promotion state and mode
+              id: mode
+              env:
+                  BASE_REF: ${{ github.base_ref || github.ref_name }}
+                  GIT_CONFIG_COUNT: 1
+                  GIT_CONFIG_KEY_0: safe.directory
+                  GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+              run: |
+                  # Checked on the merge ref this job runs on, so the state is
+                  # the one the merge will produce (echo#1339). A pending
+                  # commit passes only on promotion-queue; anywhere else this
+                  # step fails with the retarget message.
+                  status=0
+                  state="$(cargo xtask provider-components status)" || status=$?
+                  case "$status" in
+                    0 | 3) ;;
+                    *) echo "provider-components status failed with exit $status"; exit 1 ;;
+                  esac
+                  mode="$(scripts/component-promotion-mode.sh "$BASE_REF" "$state")"
+                  echo "promotion state $state on base $BASE_REF: mode $mode"
+                  echo "mode=$mode" >> "$GITHUB_OUTPUT"
             - name: build, audit, and check exact verifier component bytes
+              if: steps.mode.outputs.mode == 'committed'
               env:
                   GIT_CONFIG_COUNT: 1
                   GIT_CONFIG_KEY_0: safe.directory
@@ -311,6 +372,21 @@ jobs:
                   cargo xtask provider-verifier-component check \
                     --target-dir target/provider-verifier-component \
                     --output schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm
+            # Pending on promotion-queue: build in the designated builder and
+            # audit the bytes, without comparing them to the committed ones.
+            # The Pending promotion rehearsal job in det-gates tests them.
+            - name: build and audit verifier component bytes (pending promotion)
+              if: steps.mode.outputs.mode == 'rehearse'
+              env:
+                  GIT_CONFIG_COUNT: 1
+                  GIT_CONFIG_KEY_0: safe.directory
+                  GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+              run: |
+                  cargo xtask provider-verifier-component designated-build \
+                    --target-dir target/provider-verifier-pending \
+                    --output target/verifier.echo-dpo.pending.component.wasm
+                  cargo xtask provider-verifier-component audit \
+                    --input target/verifier.echo-dpo.pending.component.wasm
             - name: clippy (wasm32 Edict provider verifier)
               run: cargo +1.90.0 clippy -p echo-edict-provider-verifier --target wasm32-unknown-unknown --lib -- -D warnings -D missing_docs
 

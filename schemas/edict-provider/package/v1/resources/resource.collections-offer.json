@@ -1,0 +1,12 @@
+{
+  "apiVersion": "ambyte.collections.artifact/v1",
+  "semantics": {
+    "id": "ambyte.collections/v1",
+    "digest": "sha256:c73dd8eb5ce053453ed1b3ca9d32762450945819292f2acbd567e908c1a08816"
+  },
+  "features": ["slot"],
+  "targetProfile": {
+    "id": "echo.dpo@2",
+    "digest": "sha256:4e60b1297d4d5e38bb9029d225a7074c9e0a7932792cb8644276cdf7ceeb173c"
+  }
+}

@@ -751,6 +751,7 @@ dependencies = [
  "cddl-cat",
  "ciborium",
  "clap",
+ "echo-collections-slot",
  "echo-edict-canonical",
  "echo-registry-api",
  "echo-wasm-abi",

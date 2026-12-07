@@ -40,4 +40,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # advisory (default) only reports; an activation task sets the repository
+          # variable PROMOTION_ROUTING to enforce once the RFC's gates pass.
+          ROUTING_MODE: ${{ vars.PROMOTION_ROUTING || 'advisory' }}
         run: scripts/route-pr-apply.sh "$REPO" "$PR_NUMBER"

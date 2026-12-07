@@ -326,15 +326,19 @@ waiting room of flyingrobots/echo#1336). The default branch stays `main`.
   out or runs pull request code: `scripts/route-pr-apply.sh` runs from the
   default branch's checkout, lists the files through the API, and fetches the
   head as git objects only, to read its promotion state. If the base is wrong
-  it runs `gh pr edit --base` and comments why, in both directions. The file
-  listing is relative to the current base, so for a pull request on the queue
-  it also reads the diff against `main` (capped at 300 files, which counts as
-  incomplete); otherwise a branch cut from the queue would flip between the
-  bases on every event. It checks the head and the base name again just
-  before retargeting; a base branch that moves in that window is not
-  rechecked. A retarget made with `GITHUB_TOKEN` does not start another run, so
-  the next event is the next push or edit; with the base right, a run does
-  nothing.
+  it runs `gh pr edit --base` and comments why, in both directions. It
+  classifies the delta the pull request shows against its own base, never the
+  `current` or `pending` state of the branch head, so a queue that already holds
+  pending changes does not make an unrelated pull request input-affecting; a
+  coherent mixed pull request (source with its tests and docs) goes to the
+  queue as a unit. It checks the head and the base name again just before
+  retargeting. A retarget made with `GITHUB_TOKEN` does not start another run,
+  so the next event is the next push or edit.
+- **Off by default.** `ROUTING_MODE` comes from the repository variable
+  `PROMOTION_ROUTING`; unset means `advisory`, which only writes what it
+  would do to the job summary and never retargets or comments. Setting it to
+  `enforce` is an activation task, after the activation gates of the accepted
+  waiting-room RFC pass. Until then no pull request is routed to the queue.
 - Never retargeted: the queue-to-`main` promotion pull request (head
   `promotion-queue`), a same-repository `back-merge/*` or `promote/*` branch into the queue,
   and a pull request that promotes by hand (its head `status` is `current`)

@@ -30,14 +30,14 @@ note() {
 
 # Succeeds when the pull request is the promotion or a back-merge, which are
 # never retargeted: head promotion-queue (queue to main), or a same-repository
-# back-merge/* branch into the queue.
+# back-merge/* or promote/* branch into the queue.
 is_exempt() {
   local base="$1" head_ref="$2" head_repo="$3" repo="$4"
   [[ "$head_repo" == "$repo" ]] || return 1
   if [[ "$base" == "$MAIN_BRANCH" && "$head_ref" == "$QUEUE_BRANCH" ]]; then
     return 0
   fi
-  [[ "$base" == "$QUEUE_BRANCH" && "$head_ref" == back-merge/* ]]
+  [[ "$base" == "$QUEUE_BRANCH" && ( "$head_ref" == back-merge/* || "$head_ref" == promote/* ) ]]
 }
 
 # Prints the head's promotion state, `current` or `pending`; anything the

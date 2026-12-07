@@ -136,6 +136,10 @@ run
 scenario backmerge promotion-queue back-merge/main-1 flyingrobots/echo "$docs"
 run
 [[ -z "$(calls)" ]] || fail "back-merge PR: unexpected calls: $(calls)"
+scenario promote promotion-queue promote/6d8216dc135e flyingrobots/echo \
+  '[{"filename":"schemas/edict-provider/components/v1/promotion.json"}]'
+run
+[[ -z "$(calls)" ]] || fail "promote/* PR into the queue: unexpected calls: $(calls)"
 # A fork cannot borrow the exemption by naming its branch.
 scenario fork main promotion-queue someone/echo "$lowerer"
 run

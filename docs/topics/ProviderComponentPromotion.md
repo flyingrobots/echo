@@ -330,7 +330,7 @@ waiting room of flyingrobots/echo#1336). The default branch stays `main`.
   the head and the base again just before retargeting. Retargeting fires
   `edited` again; the second run finds the base right and does nothing.
 - Never retargeted: the queue-to-`main` promotion pull request (head
-  `promotion-queue`), a same-repository `back-merge/*` branch into the queue,
+  `promotion-queue`), a same-repository `back-merge/*` or `promote/*` branch into the queue,
   and a pull request that promotes by hand (its head `status` is `current`)
   and so keeps `main`.
 - The router does nothing until the `promotion-queue` branch exists.

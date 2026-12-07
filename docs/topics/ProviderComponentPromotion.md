@@ -316,6 +316,66 @@ flowchart TD
 The diagram shows the loop in the procedure below; it omits the ordinary
 review and CI gates every pull request also passes.
 
+## Automatic routing
+
+Pull requests are routed by the files they change, so a contributor does not
+choose the base branch (flyingrobots/echo#1343, for the `promotion-queue`
+waiting room of flyingrobots/echo#1336). The default branch stays `main`.
+
+- `scripts/route-pr.sh INPUTS_FILE [HEAD_CARGO_LOCK] < paths` is the
+  classifier. It prints `promotion-queue` when any changed path matches a
+  `path` glob of [`inputs.paths`](../../schemas/edict-provider/components/v1/inputs.paths)
+  (or is that list), and `main` otherwise. Both sides of a rename count. A
+  `Cargo.lock` change counts only when a `lock` entry of the closure is
+  missing or different in the head lock (name, version, source and checksum);
+  an unrelated bump goes to `main`. With no head lock to read, or when the
+  file listing may be incomplete (a short listing, 3000 files, a control
+  character in a path), it routes to the queue. It is pure; the glob syntax is
+  the status script's.
+- `.github/workflows/route-pr.yml` runs on `pull_request_target` (opened,
+  reopened, synchronize, edited) with `pull-requests: write`. It never checks
+  out or runs pull request code: `scripts/route-pr-apply.sh` runs from the
+  default branch's checkout, lists the files through the API, and fetches the
+  head as git objects only, to read its promotion state. If the base is wrong
+  it runs `gh pr edit --base` and comments why, in both directions. It
+  classifies the delta the pull request shows against its own base, never the
+  `current` or `pending` state of the branch head, so a queue that already holds
+  pending changes does not make an unrelated pull request input-affecting; a
+  coherent mixed pull request (source with its tests and docs) goes to the
+  queue as a unit. It checks the head and the base name again just before
+  retargeting. A retarget made with `GITHUB_TOKEN` does not start another run,
+  so the next event is the next push or edit.
+- **Off by default.** `ROUTING_MODE` comes from the repository variable
+  `PROMOTION_ROUTING`; unset means `advisory`, which only writes what it
+  would do to the job summary and never retargets or comments. Setting it to
+  `enforce` is an activation task, after the activation gates of the accepted
+  waiting-room RFC pass. Until then no pull request is routed to the queue.
+- Never retargeted: the queue-to-`main` promotion pull request (head
+  `promotion-queue`), a same-repository `back-merge/*` or `promote/*` branch into the queue,
+  and a pull request that promotes by hand (its head `status` is `current`)
+  and so keeps `main`.
+- The hand-promotion exemption reads the head's own list and record, so it is
+  advisory like the rest of the router: only the component checks on the merge
+  ref stop a pending commit from merging into `main`.
+- Known limits, for the activation task to settle before it sets `enforce`:
+  a branch cut from the queue whose own delta is docs only classifies as
+  `main`, and enforce mode would retarget it to a base that its queue ancestry
+  cannot merge into (the component checks refuse it there); any same-repository
+  `promote/*` or `back-merge/*` branch name is exempt, which bounds trust to
+  people with push access; and advisory mode gives a job-summary line, not a
+  stable diagnostic code on the pull request.
+- The router does nothing until the `promotion-queue` branch exists.
+  `pull_request_target` runs the workflow file of the pull request's base
+  branch, so the queue must carry `route-pr.yml` too: create it from a `main`
+  that has the file.
+- The router's answer is advice. A pending commit on `main` is still refused
+  by the component checks on the merge ref, so a wrong base cannot merge.
+
+Tests: `scripts/tests/route_pr_test.sh` (the classifier fixtures, and that
+every `path` line of the real list routes to the queue) and
+`scripts/tests/route_pr_apply_test.sh` (the retarget decisions against stub
+`gh` and `git` commands).
+
 ## Promote your change
 
 ### Prerequisites

@@ -955,11 +955,18 @@ fn the_n6b_comparison_through_the_tick() {
 
 /// C016 "Required outcomes", the complement of
 /// `a_corroborated_fixed_peer_is_not_recorded_as_basis_changed`: a fixed
-/// peer whose origin is corroborated but whose application basis changed at
-/// the deciding parent. A commit rewrites the `document` atom the peer's
-/// application basis names, so `action_basis_validity_v1` reports
-/// `BasisChanged`: beside a violator the peer is a terminal host refusal
-/// (tag 2 code 2), and recovery accepts it.
+/// peer whose application basis changed at the deciding parent. A commit
+/// rewrites the `document` atom the peer's application basis names, so
+/// `action_basis_validity_v1` reports `BasisChanged`: beside a violator the
+/// peer is a terminal host refusal (tag 2 code 2), and recovery accepts it.
+///
+/// The peer's origin is not corroborated here, and cannot be: a fixed
+/// operation's application basis is a function of its target node's alpha
+/// attachment, and origin corroboration requires that slot untouched between
+/// the origin and the parent. A changed basis therefore always defeats
+/// corroboration, so this is the only way a fixed peer reaches
+/// `BasisChanged`. The corroborated side is
+/// `a_corroborated_fixed_peer_is_not_recorded_as_basis_changed`.
 #[test]
 fn a_fixed_peer_whose_basis_changed_is_recorded_as_basis_changed() {
     let (mut owner, head_key) = runtime_host();

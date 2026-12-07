@@ -480,7 +480,14 @@ fn a_stale_refusal_with_another_invocation_is_refused() {
     });
     assert_eq!(owner.tick_once().expect("the pass runs").len(), 1);
     let stale = submit(&mut owner, head_key, |_| stale_invocation);
-    tick_without_commit(&mut owner, head_key, &stale);
+    let result = tick_without_commit(&mut owner, head_key, &stale);
+    assert!(
+        matches!(
+            result.arm(),
+            warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
+        ),
+        "the stale read is RefusedStale (tag 5), not Failed: {result:?}"
+    );
     refused(
         &owner,
         0,

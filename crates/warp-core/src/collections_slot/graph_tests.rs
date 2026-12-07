@@ -352,26 +352,40 @@ fn chain(owners: usize) -> SlotPlace {
 }
 
 #[test]
-fn an_owner_chain_past_the_bound_is_refused_not_dropped_over_both_stores() {
+fn an_owner_chain_at_the_bound_is_admitted_and_one_past_it_is_refused() {
     let at_bound = chain(MAX_OWNER_DEPTH);
     let past_bound = chain(MAX_OWNER_DEPTH + 1);
     let mut memory = SlotStore::new();
     let mut graph = graph_store();
     for place in [&at_bound, &past_bound] {
-        // The kernel judges depth before authority, claims or state.
-        let request = vec![SlotRequest::Add(place.clone(), b"v".to_vec())];
+        // Authority over the deep collection, and honest claims: only depth
+        // can refuse. The owners are absent, so a depth-64 add is refused
+        // `ownerMissing`; a get on the absent place reads under its owner.
+        let request = vec![SlotRequest::Get(place.clone())];
         let mut candidate = honest(&memory, 0, request, 1);
-        candidate.claims.clear();
+        candidate.authority.insert(place.collection.clone());
         let a = memory.admit(&candidate);
         let b = graph.admit(&candidate);
         assert_eq!(a, b);
         if place == &past_bound {
             assert!(matches!(a, SlotOutcome::Refused(r) if r.failure == SlotFailure::ModelBound));
+        } else {
+            // At the bound the depth check passes: the refusal, if any, is a
+            // later check's (the owner chain is absent).
+            assert!(!matches!(&a, SlotOutcome::Refused(r) if r.failure == SlotFailure::ModelBound));
         }
     }
-    assert_eq!(memory.snapshot(), graph.snapshot());
-    assert_eq!(graph.state().value(&past_bound), None);
-    assert_eq!(graph.snapshot(), memory.snapshot());
+    // Store a cell at the bound directly and read it back through the graph:
+    // the decoder accepts exactly the depth the kernel admits.
+    let mut state = GraphState::new(make_warp_id("collections-slot-bound"));
+    state.commit(&SlotCommit {
+        snapshot: 1,
+        values: vec![(at_bound.clone(), Some(b"v".to_vec()))],
+        slots: vec![at_bound.clone()],
+        ranges: Vec::new(),
+        children: Vec::new(),
+    });
+    assert_eq!(state.value(&at_bound), Some(b"v".to_vec()));
 }
 
 #[test]

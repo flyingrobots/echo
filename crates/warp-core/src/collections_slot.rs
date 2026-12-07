@@ -12,8 +12,7 @@
 //!
 //! Refusal precedence, first failure wins. Before any of it, a place whose
 //! owner chain is deeper than [`MAX_OWNER_DEPTH`] refuses `modelBound`, so
-//! no check recurses over a hostile chain (echo#1677 review ruling, codex
-//! re-review queued):
+//! no check recurses over a hostile chain:
 //! 1. `duplicateMutation`: two exclusive requests on one place.
 //! 2. `unavailable`: a required subject lies outside the authority.
 //! 3. `incomplete`: a required claim is missing or partial.
@@ -218,7 +217,8 @@ pub enum SlotFailure {
     NotFound,
     /// `remove` of a place that still owns slots.
     NotEmpty,
-    /// The snapshot counter cannot advance past its bound.
+    /// A model bound holds: the snapshot counter cannot advance past its
+    /// bound, or a place's owner chain is deeper than [`MAX_OWNER_DEPTH`].
     ModelBound,
 }
 

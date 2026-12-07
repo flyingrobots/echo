@@ -1,27 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 #
-# Routes a pull request to `promotion-queue` or `main` by the files it changes
-# (echo#1343, design on echo#1336). The result is advisory: the component
-# checks refuse a pending commit on `main` on the merge ref (echo#1339).
-#
-# pull_request_target runs with write access, so this job never checks out or
-# runs pull request code. It reads the classifier and the input list from the
-# repository's default branch, lists the changed files through the API, and
-# fetches the pull request head as objects only, to read its promotion state.
+# Bare probe for echo#1685: no checkout, no permissions, one echo step. The
+# original router is preserved in the PR body of the probe PR. Constructs are
+# restored one at a time, each in its own PR.
 name: route-pr
 
 on:
   pull_request_target:
     types: [opened, reopened, synchronize, edited]
 
-permissions:
-  contents: read
-  pull-requests: write
-
-concurrency:
-  group: route-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
   route:
@@ -29,18 +18,5 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Checkout the trusted classifier from the default branch
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-          submodules: false
-      - name: Route by changed files
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          # advisory (default) only reports; an activation task sets the repository
-          # variable PROMOTION_ROUTING to enforce once the RFC's gates pass.
-          ROUTING_MODE: ${{ vars.PROMOTION_ROUTING || 'advisory' }}
-        run: scripts/route-pr-apply.sh "$REPO" "$PR_NUMBER"
+      - name: Probe
+        run: echo "route-pr bare probe"

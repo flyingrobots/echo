@@ -874,7 +874,7 @@ pub fn assemble_provider_package_v1(
         role: COLLECTIONS_OFFER_ROLE_V1.to_owned(),
         artifact_kind: ProviderManifestArtifactKindV1::CapabilityOffer,
         resource: manifest_ref(COLLECTIONS_OFFER_COORDINATE_V1, &raw_sha256(&offer_bytes)),
-        source: generated_source.clone(),
+        source: generated_source,
     });
 
     components.sort_by(|left, right| left.role.as_bytes().cmp(right.role.as_bytes()));

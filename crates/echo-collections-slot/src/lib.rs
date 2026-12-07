@@ -82,8 +82,10 @@ impl SlotArtifact {
     ///
     /// # Errors
     ///
-    /// Refuses an outcome the decoder would refuse: a failure whose category
-    /// is not its code's, or a value that does not encode.
+    /// Refuses a failure that is not a pair of the v1 failure table, and a
+    /// value that does not encode. It does not re-run the decoder's other
+    /// checks, so callers that publish the bytes decode them first. The
+    /// artifact declares no features.
     pub fn encode_outcome(
         semantics_digest: [u8; 32],
         outcome: &Outcome,

@@ -8,8 +8,8 @@
 )]
 
 use echo_collections_slot::{
-    Body, Failure, FailureCategory, OutcomeStatus, SlotArtifact, Subject, TypedValue,
-    SLOT_FAILURE_TABLE,
+    Body, Failure, FailureCategory, OutcomeStatus, Place, SlotArtifact, Subject, SupportKey,
+    SupportKind, SupportSubject, TypedValue, SLOT_FAILURE_TABLE,
 };
 
 const VECTORS: &str = include_str!("fixtures/slot-artifact-vectors.txt");
@@ -89,4 +89,55 @@ fn a_failure_whose_category_disagrees_with_its_code_is_not_encoded() {
         subject: Subject::Operation,
     }));
     assert!(SlotArtifact::encode_outcome(*artifact.semantics_digest(), &outcome).is_err());
+}
+
+#[test]
+fn every_subject_kind_round_trips_in_a_refusal() {
+    let artifact = golden();
+    let base = outcome_of(&artifact);
+    let collection = match &base.status {
+        OutcomeStatus::Refused(f) => match &f.subject {
+            Subject::Collection(c) => Some(c.clone()),
+            _ => None,
+        },
+        OutcomeStatus::Admitted(_) => None,
+    }
+    .expect("the golden outcome refuses on a collection");
+    let place = Place {
+        collection: collection.clone(),
+        key: base.basis.evidence.clone(),
+    };
+    let subjects = [
+        Subject::Operation,
+        Subject::Place(place.clone()),
+        Subject::Collection(collection.clone()),
+        Subject::Support(SupportKey {
+            kind: SupportKind::Slot,
+            subject: SupportSubject::Place(place.clone()),
+        }),
+        Subject::Support(SupportKey {
+            kind: SupportKind::Owner,
+            subject: SupportSubject::Place(place.clone()),
+        }),
+        Subject::Support(SupportKey {
+            kind: SupportKind::Children,
+            subject: SupportSubject::Place(place),
+        }),
+        Subject::Support(SupportKey {
+            kind: SupportKind::Range,
+            subject: SupportSubject::Collection(collection),
+        }),
+    ];
+    for subject in subjects {
+        let mut outcome = base.clone();
+        outcome.status = OutcomeStatus::Refused(Box::new(Failure {
+            category: FailureCategory::Conflict,
+            code: "conflict",
+            subject,
+        }));
+        let bytes =
+            SlotArtifact::encode_outcome(*artifact.semantics_digest(), &outcome).expect("encodes");
+        let back = SlotArtifact::decode(&bytes, bytes.len()).expect("decodes");
+        assert_eq!(outcome_of(&back), outcome);
+    }
 }

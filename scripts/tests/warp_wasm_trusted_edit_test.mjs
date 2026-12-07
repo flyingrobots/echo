@@ -14,7 +14,7 @@ const wasm = require(
 );
 
 test('a committing tick runs on wasm32 and replaces the atom', () => {
-  const report = JSON.parse(wasm.witness_committing_tick('before', 'after'));
+  const report = wasm.witness_committing_tick('before', 'after');
   assert.equal(report.posture, 'committed');
   assert.equal(report.atom, 'after');
   assert.equal(report.worldlineTickAfter, 1);

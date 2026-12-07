@@ -7,9 +7,22 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { CURRENT_WASM_ABI_EXPORTS } from './wasm_abi_exports.mjs';
+import { CURRENT_WASM_ABI_EXPORTS, TRUSTED_EDIT_HOST_EXPORTS } from './wasm_abi_exports.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+// Exports behind the off-by-default `trusted-edit-host` feature belong to a
+// trusted-host demo build, not the published ABI. They are inventoried
+// separately so a gated export can neither slip into the ABI list nor go
+// unlisted.
+function gatedExports(source) {
+  return Array.from(
+    source.matchAll(
+      /#\[cfg\(feature = "trusted-edit-host"\)\]\s*\n#\[wasm_bindgen\]\s*\npub fn ([a-z0-9_]+)\s*\(/g,
+    ),
+    (match) => match[1],
+  );
+}
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), 'utf8');
@@ -17,10 +30,13 @@ function read(relativePath) {
 
 test('callable wasm-bindgen exports match the ABI 12 contract', () => {
   const source = read('crates/warp-wasm/src/lib.rs');
+  const gated = new Set(gatedExports(source));
   const sourceExports = Array.from(
     source.matchAll(/#\[wasm_bindgen\]\s*\npub fn ([a-z0-9_]+)\s*\(/g),
     (match) => match[1],
-  ).sort();
+  )
+    .filter((name) => !gated.has(name))
+    .sort();
   assert.deepEqual(sourceExports, [...CURRENT_WASM_ABI_EXPORTS].sort());
 
   const spec = read('docs/spec/SPEC-0009-wasm-abi.md');
@@ -33,6 +49,14 @@ test('callable wasm-bindgen exports match the ABI 12 contract', () => {
     (match) => match[1],
   );
   assert.deepEqual(specExports.sort(), [...CURRENT_WASM_ABI_EXPORTS].sort());
+});
+
+test('trusted-edit-host exports are gated, inventoried and outside the ABI list', () => {
+  const source = read('crates/warp-wasm/src/lib.rs');
+  assert.deepEqual(gatedExports(source).sort(), [...TRUSTED_EDIT_HOST_EXPORTS].sort());
+  for (const name of TRUSTED_EDIT_HOST_EXPORTS) {
+    assert.ok(!CURRENT_WASM_ABI_EXPORTS.includes(name), `${name} must not join the ABI list`);
+  }
 });
 
 test('current public doctrine makes bounded optics the product read boundary', () => {

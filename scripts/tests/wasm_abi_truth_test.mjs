@@ -16,6 +16,22 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 // separately so a gated export can neither slip into the ABI list nor go
 // unlisted.
 function gatedExports(source) {
+  const gatedModule = source.match(
+    /#\[cfg\(feature = "trusted-edit-host"\)\]\s*\nmod trusted_edit_exports \{/,
+  );
+  assert.ok(gatedModule || !source.includes('mod trusted_edit_exports'), 'export module must be gated');
+  const inModule = gatedModule
+    ? Array.from(
+        source
+          .slice(gatedModule.index, source.indexOf('\n}\n', gatedModule.index))
+          .matchAll(/#\[wasm_bindgen\]\s*\n(?:\s*#\[[^\]]*\]\s*\n)*\s*pub fn ([a-z0-9_]+)\s*\(/g),
+        (match) => match[1],
+      )
+    : [];
+  return [...inModule, ...topLevelGated(source)];
+}
+
+function topLevelGated(source) {
   return Array.from(
     source.matchAll(
       /#\[cfg\(feature = "trusted-edit-host"\)\]\s*\n#\[wasm_bindgen\]\s*\npub fn ([a-z0-9_]+)\s*\(/g,

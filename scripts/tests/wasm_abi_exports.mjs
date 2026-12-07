@@ -22,4 +22,11 @@ export const CURRENT_WASM_ABI_EXPORTS = Object.freeze([
 
 // Exports of the off-by-default `trusted-edit-host` demo build. Not part of
 // the published ABI; the published package is built with `engine` only.
-export const TRUSTED_EDIT_HOST_EXPORTS = ['witness_committing_tick'];
+export const TRUSTED_EDIT_HOST_EXPORTS = [
+  'witness_committing_tick',
+  'edit_open',
+  'edit_close',
+  'edit_propose',
+  'edit_read',
+  'edit_history',
+];

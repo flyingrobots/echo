@@ -77,3 +77,33 @@ test('reads are bounded and bad ranges are refused as data', () => {
     wasm.edit_close(h);
   }
 });
+
+test('offsets that are not whole in-range numbers are refused, never coerced', () => {
+  const h = wasm.edit_open('abcdef');
+  try {
+    const basis = wasm.edit_read(h, 0, 16).view.basis;
+    for (const bad of [1.5, -1, Number.NaN, 2 ** 32, Infinity]) {
+      const refused = wasm.edit_propose(h, basis, bad, 2, 'x');
+      assert.equal(refused.ok, false, `start ${bad}`);
+      assert.equal(refused.refusal.kind, 'bad_range', `start ${bad}`);
+      assert.equal(wasm.edit_propose(h, basis, 0, bad, 'x').refusal.kind, 'bad_range');
+      assert.equal(wasm.edit_read(h, bad, 1).refusal.kind, 'bad_range');
+    }
+    assert.equal(wasm.edit_read(h, 0, 16).view.text, 'abcdef');
+    assert.equal(wasm.edit_history(h).length, 0);
+  } finally {
+    wasm.edit_close(h);
+  }
+});
+
+test('the stale refusal names the obstruction Echo returned', () => {
+  const h = wasm.edit_open('abc');
+  try {
+    const stale = wasm.edit_read(h, 0, 16).view.basis;
+    wasm.edit_propose(h, stale, 0, 0, 'x');
+    const refused = wasm.edit_propose(h, stale, 0, 0, 'y');
+    assert.match(refused.refusal.message, /PreconditionMismatch/);
+  } finally {
+    wasm.edit_close(h);
+  }
+});

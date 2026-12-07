@@ -163,6 +163,16 @@ mod trusted_edit_exports {
         object.into()
     }
 
+    /// A whole number within `0..=u32::MAX`, or `None`. JS numbers are never
+    /// truncated or wrapped into an offset.
+    fn offset(value: f64) -> Option<usize> {
+        let in_range = value.is_finite()
+            && value.fract() == 0.0
+            && (0.0..=f64::from(u32::MAX)).contains(&value);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        in_range.then_some(value as usize)
+    }
+
     fn with_session<T>(handle: u32, f: impl FnOnce(&mut EditSession) -> T) -> Result<T, JsValue> {
         SESSIONS.with(|sessions| {
             let mut sessions = sessions.borrow_mut();
@@ -208,17 +218,20 @@ mod trusted_edit_exports {
     ///
     /// # Errors
     ///
-    /// Throws only for a bad handle or non-integer offsets.
+    /// Throws only for a bad handle. Offsets that are not whole numbers in `0..=4294967295` are refused as `bad_range`.
     #[wasm_bindgen]
     pub fn edit_propose(
         handle: u32,
         basis: &str,
-        start: u32,
-        end: u32,
+        start: f64,
+        end: f64,
         replacement: &str,
     ) -> Result<JsValue, JsValue> {
         with_session(handle, |session| {
-            match session.propose(basis, start as usize, end as usize, replacement) {
+            let (Some(start), Some(end)) = (offset(start), offset(end)) else {
+                return outcome(false, "refusal", refusal_object(&Refusal::BadOffset));
+            };
+            match session.propose(basis, start, end, replacement) {
                 Ok(done) => outcome(true, "committed", committed_object(&done)),
                 Err(refusal) => outcome(false, "refusal", refusal_object(&refusal)),
             }
@@ -234,9 +247,12 @@ mod trusted_edit_exports {
     /// Throws only for a bad handle.
     #[wasm_bindgen]
     #[allow(clippy::cast_precision_loss)]
-    pub fn edit_read(handle: u32, offset: u32, limit: u32) -> Result<JsValue, JsValue> {
+    pub fn edit_read(handle: u32, from: f64, limit: f64) -> Result<JsValue, JsValue> {
         with_session(handle, |session| {
-            match session.read(offset as usize, limit as usize) {
+            let (Some(from), Some(limit)) = (offset(from), offset(limit)) else {
+                return outcome(false, "refusal", refusal_object(&Refusal::BadOffset));
+            };
+            match session.read(from, limit) {
                 Ok(view) => {
                     let object = Object::new();
                     set(&object, "basis", view.basis.as_str());

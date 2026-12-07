@@ -414,6 +414,8 @@ pub enum Refusal {
         /// The text length in bytes.
         len: usize,
     },
+    /// An offset or limit was not a whole number within `0..=u32::MAX`.
+    BadOffset,
     /// The edit would make the text larger than [`MAX_TEXT_BYTES`].
     TooLarge {
         /// The resulting length in bytes.
@@ -429,7 +431,7 @@ impl Refusal {
         match self {
             Self::UnknownBasis => "unknown_basis",
             Self::StaleBasis(_) => "stale_basis",
-            Self::BadRange { .. } => "bad_range",
+            Self::BadRange { .. } | Self::BadOffset => "bad_range",
             Self::TooLarge { .. } => "too_large",
             Self::Echo(_) => "echo",
         }
@@ -439,6 +441,9 @@ impl Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::BadOffset => {
+                f.write_str("an offset or limit is not a whole number within 0..=4294967295")
+            }
             Self::UnknownBasis => f.write_str("the basis names no text this session has held"),
             Self::StaleBasis(detail) => write!(f, "stale basis refused by Echo: {detail}"),
             Self::BadRange { start, end, len } => {
@@ -596,20 +601,13 @@ impl EditSession {
         next.extend_from_slice(&base[end..]);
 
         let stale = basis_of(&self.held()) != basis;
-        let refuse = |detail: String| {
-            if stale {
-                Refusal::StaleBasis(detail)
-            } else {
-                Refusal::Echo(detail)
-            }
-        };
         let submission = self
             .host
             .submit(&base, &next)
-            .map_err(|error| refuse(error.to_string()))?;
+            .map_err(|error| Refusal::Echo(error.to_string()))?;
         self.host
             .tick()
-            .map_err(|error| refuse(error.to_string()))?;
+            .map_err(|error| Refusal::Echo(error.to_string()))?;
         match self.host.outcome(&submission) {
             Outcome::Committed(receipt) => {
                 let held = self.held();
@@ -628,8 +626,15 @@ impl EditSession {
                 self.history.push(committed.clone());
                 Ok(committed)
             }
-            Outcome::Obstructed(kind) => Err(refuse(format!("obstructed: {kind}"))),
-            Outcome::Unresolved(state) => Err(Refusal::Echo(format!("unresolved: {state}"))),
+            // Echo's own compare reports a basis that is not the current
+            // text as a precondition mismatch.
+            Outcome::Obstructed(kind) if stale && kind == "PreconditionMismatch" => {
+                Err(Refusal::StaleBasis(format!("obstructed: {kind}")))
+            }
+            Outcome::Obstructed(kind) => Err(Refusal::Echo(format!("obstructed: {kind}"))),
+            Outcome::Unresolved(state) => Err(Refusal::Echo(format!(
+                "unresolved after the tick ({state}); the submission may still be queued"
+            ))),
         }
     }
 

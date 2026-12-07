@@ -61,6 +61,12 @@ page holds no text authority, it proposes and Echo commits through `tick_once`):
 - `edit_history(handle) -> [committed, ...]`, oldest first: the receipts the
   session observed Echo commit.
 
+Offsets and limits must be whole numbers in `0..=4294967295`; anything else is
+refused as `bad_range`, never coerced. `stale_basis` is reported only when
+Echo returns its precondition-mismatch obstruction. A basis is the digest of
+the text, not digest plus worldline tick, so a proposal built on a text that
+the document has since returned to is accepted (a content compare-and-set).
+
 State is in memory (in-memory WAL) and lasts until `edit_close` or page unload;
 there is no durability or crash recovery.
 

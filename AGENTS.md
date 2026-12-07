@@ -110,6 +110,7 @@ specification or topic stays the authority; a study informs it and never
 overrides it. Record a durable decision in the named current document
 that owns its concept, and state supersession, refinement, dependency, and
 related-decision edges explicitly. Do not allocate a new numbered ADR.
+The only exception is ADR 0027, authorized by the owner on 2026-12-07.
 
 The user-requested Echo study-feedback `ROADMAP.md` and linked `tasks/` cards
 are a scoped exception to the checked-in-plan restriction. They project the

@@ -102,6 +102,8 @@ Do not allocate a number merely to prove that a decision happened. The numbered
 ADR sequence in `docs/adr/` is a closed historical archive. Existing ADRs remain
 valuable evidence and may be linked, refined, or superseded, but new durable
 decisions use semantic names in their owning current-documentation area.
+The single exception is [ADR 0027](adr/0027-promotion-waiting-room.md), which the
+owner authorized on 2026-12-07 (D13) and which allocates no further number.
 
 ### Relationship contract
 

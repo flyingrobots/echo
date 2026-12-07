@@ -121,10 +121,6 @@ const ASSETS: [AssetSpec; 43] = [
         "schemas/edict-provider/package/v1/generated/primary/target-profile.echo-dpo.cbor",
         "schemas/edict-provider/generated/v1/primary/target-profile.echo-dpo.cbor",
     ),
-    AssetSpec::new(
-        "edict-provider/package/v1/generated/resources/resource.collections-offer.json",
-        "schemas/edict-provider/package/v1/generated/resources/resource.collections-offer.json",
-    ),
     AssetSpec::corroborated(
         "edict-provider/package/v1/generated/resources/resource.conformance-corpus.cbor",
         "schemas/edict-provider/package/v1/generated/resources/resource.conformance-corpus.cbor",
@@ -208,6 +204,10 @@ const ASSETS: [AssetSpec; 43] = [
     AssetSpec::new(
         "edict-provider/package/v1/provider-manifest.echo.json",
         "schemas/edict-provider/package/v1/provider-manifest.echo.json",
+    ),
+    AssetSpec::new(
+        "edict-provider/package/v1/resources/resource.collections-offer.json",
+        "schemas/edict-provider/package/v1/resources/resource.collections-offer.json",
     ),
     AssetSpec::new("repository/Cargo.lock.source", "Cargo.lock"),
     AssetSpec::new("repository/Cargo.toml.source", "Cargo.toml"),

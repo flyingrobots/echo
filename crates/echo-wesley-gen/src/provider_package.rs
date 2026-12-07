@@ -55,9 +55,10 @@ const EXPECTED_FILE_COUNT: usize = 29;
 const COLLECTIONS_OFFER_ROLE_V1: &str = "capability-offer.echo-collections";
 const COLLECTIONS_OFFER_COORDINATE_V1: &str = "echo.collections-offer@1";
 /// Package path of Echo's collections-slot capability offer. The package layer adds
-/// it; it is not a member of the generated provider artifact corpus.
+/// it; it is not a member of the generated provider artifact corpus, so it sits
+/// outside `generated/`, whose snapshot trees are exact corpus copies.
 pub const ECHO_PROVIDER_COLLECTIONS_OFFER_PATH_V1: &str =
-    "generated/resources/resource.collections-offer.json";
+    "resources/resource.collections-offer.json";
 const COLLECTIONS_OFFER_PATH_V1: &str = ECHO_PROVIDER_COLLECTIONS_OFFER_PATH_V1;
 const MAX_COMPONENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -77,7 +78,6 @@ const EXPECTED_PACKAGE_PATHS: [&str; EXPECTED_FILE_COUNT] = [
     "generated/primary/schema.echo-provider-artifacts.cddl",
     "generated/primary/target-profile.echo-dpo-2.cbor",
     "generated/primary/target-profile.echo-dpo.cbor",
-    "generated/resources/resource.collections-offer.json",
     "generated/resources/resource.conformance-corpus.cbor",
     "generated/resources/resource.lawpack-compatibility.cbor",
     "generated/resources/resource.lawpack-exports.cbor",
@@ -95,6 +95,7 @@ const EXPECTED_PACKAGE_PATHS: [&str; EXPECTED_FILE_COUNT] = [
     "generated/resources/resource.target-operation-profiles.cbor",
     "generated/resources/resource.target-verifier-contract.cbor",
     ECHO_PROVIDER_MANIFEST_PATH_V1,
+    "resources/resource.collections-offer.json",
 ];
 
 /// Stable failures returned by provider-package assembly and admission.

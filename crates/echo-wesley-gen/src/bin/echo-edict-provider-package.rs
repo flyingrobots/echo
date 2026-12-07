@@ -15,7 +15,6 @@ use echo_wesley_gen::provider_corpus_fs::{read_actual_corpus, write_corpus};
 use echo_wesley_gen::provider_generation::build_provider_generation_input_v1;
 use echo_wesley_gen::provider_package::{
     assemble_provider_package_v1, ProviderPackageComponentMaterialV1, ProviderPackageV1,
-    ECHO_PROVIDER_COLLECTIONS_OFFER_PATH_V1,
 };
 use echo_wesley_gen::provider_provenance::generate_provider_generation_provenance_v1;
 use echo_wesley_gen::provider_review::generate_provider_generation_review_v1;
@@ -102,10 +101,7 @@ fn verify_checked_generated_members(package: &ProviderPackageV1) -> Result<()> {
     let packaged = package
         .files()
         .iter()
-        .filter(|file| {
-            file.relative_path().starts_with("generated/")
-                && file.relative_path() != ECHO_PROVIDER_COLLECTIONS_OFFER_PATH_V1
-        })
+        .filter(|file| file.relative_path().starts_with("generated/"))
         .collect::<Vec<_>>();
 
     if packaged.len() != checked.files().len() {

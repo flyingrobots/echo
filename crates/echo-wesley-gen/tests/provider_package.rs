@@ -66,7 +66,7 @@ const VERIFIER: &[u8] = include_bytes!(
 /// Ambyte `fixtures/lang/collections-slot/echo-collections-offer.json` at 7703c6c4.
 const AMBYTE_OFFER_FIXTURE: &[u8] =
     include_bytes!("../../echo-collections-slot/tests/fixtures/echo-collections-offer.json");
-const OFFER_PATH: &str = "generated/resources/resource.collections-offer.json";
+const OFFER_PATH: &str = "resources/resource.collections-offer.json";
 const SEMANTIC_DIGEST: &str =
     "sha256:d3b9170373dc30369b1c7d3435f8c3d2183de063dc9e3b18d4b1f41eeac334c9";
 const RELEASE_DIGEST: &str =

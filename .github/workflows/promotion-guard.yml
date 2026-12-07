@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+#
+# Guard for the queue-to-main promotion pull request (echo#1341, design on
+# echo#1336). For a pull request from `promotion-queue` into `main` it refuses
+# any commit that is not a listed pull request merge, a back-merge of `main`,
+# or a promotion that touches only the regenerated set. Every other pull
+# request passes without running anything.
+#
+# The guard script comes from `main`, not from the pull request head.
+name: promotion-guard
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Promotion guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Is this the promotion pull request?
+        id: scope
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "$HEAD_REPO" = "${{ github.repository }}" ] && [ "$HEAD_REF" = "promotion-queue" ]; then
+            echo "promotion=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "promotion=false" >> "$GITHUB_OUTPUT"
+            echo "Not the promotion pull request; nothing to guard." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Checkout the trusted guard from main
+        if: steps.scope.outputs.promotion == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: trusted
+          persist-credentials: false
+          submodules: false
+      - name: Checkout the queue with its history
+        if: steps.scope.outputs.promotion == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: queue
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+      - name: Refuse commits outside the listed merges and the regenerated set
+        if: steps.scope.outputs.promotion == 'true'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          printf '%s' "$PR_BODY" > pr-body.md
+          cd queue
+          git fetch --quiet origin "$BASE_REF"
+          ../trusted/scripts/promotion-guard.sh "origin/$BASE_REF" HEAD ../pr-body.md

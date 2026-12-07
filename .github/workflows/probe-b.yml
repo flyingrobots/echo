@@ -1,0 +1,16 @@
+name: probe-b
+on:
+  push:
+    branches: [ci/route-pr-startup-1685]
+permissions:
+  contents: read
+jobs:
+  j:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: env expr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # comment inside env
+          ROUTING_MODE: ${{ vars.PROMOTION_ROUTING || 'advisory' }}
+        run: echo b

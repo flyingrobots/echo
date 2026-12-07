@@ -63,6 +63,10 @@ const LOWERER: &[u8] = include_bytes!(
 const VERIFIER: &[u8] = include_bytes!(
     "../assets/v1/edict-provider/package/v1/components/verifier.echo-dpo.component.wasm"
 );
+/// Ambyte `fixtures/lang/collections-slot/echo-collections-offer.json` at 7703c6c4.
+const AMBYTE_OFFER_FIXTURE: &[u8] =
+    include_bytes!("../../echo-collections-slot/tests/fixtures/echo-collections-offer.json");
+const OFFER_PATH: &str = "generated/resources/resource.collections-offer.json";
 const SEMANTIC_DIGEST: &str =
     "sha256:d3b9170373dc30369b1c7d3435f8c3d2183de063dc9e3b18d4b1f41eeac334c9";
 const RELEASE_DIGEST: &str =
@@ -308,9 +312,9 @@ fn checked_materials_assemble_one_digest_locked_provider_package() {
         package.provider_reference().digest,
         format!("sha256:{PACKAGE_ARTIFACT_SHA256}")
     );
-    assert_eq!(package.members().len(), 27);
-    assert_eq!(package.files().len(), 28);
-    assert_eq!(package.manifest().artifacts.len(), 11);
+    assert_eq!(package.members().len(), 28);
+    assert_eq!(package.files().len(), 29);
+    assert_eq!(package.manifest().artifacts.len(), 12);
     assert_eq!(package.manifest().schema_bindings.len(), 34);
     assert_eq!(
         package
@@ -322,6 +326,7 @@ fn checked_materials_assemble_one_digest_locked_provider_package() {
         vec![
             "authority-facts.echo-dpo",
             "authority-facts.echo-lawpack",
+            "capability-offer.echo-collections",
             "generated-artifact-profile.echo-dpo-registration",
             "lawpack.echo-dpo",
             "lowerer.echo-dpo",
@@ -1047,4 +1052,74 @@ fn manifest_contract_source_and_schema_mutations_fail_before_root_comparison() {
     let error = admit_provider_package_v1(files, package.provider_reference())
         .expect_err("digest textual aliases must not be normalized");
     assert_eq!(error.kind(), ProviderPackageErrorKind::DigestInvalid);
+}
+
+#[test]
+fn the_package_publishes_echos_collections_offer_byte_exact_and_digest_locked() {
+    let package = assemble(false);
+    let member = package
+        .files()
+        .iter()
+        .find(|file| file.relative_path() == OFFER_PATH)
+        .expect("the offer is a package member");
+    assert_eq!(member.bytes(), AMBYTE_OFFER_FIXTURE);
+
+    let artifact = package
+        .manifest()
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.role == "capability-offer.echo-collections")
+        .expect("the offer is a manifest artifact");
+    assert_eq!(
+        artifact.artifact_kind,
+        ProviderManifestArtifactKindV1::CapabilityOffer
+    );
+    assert_eq!(artifact.resource.coordinate, "echo.collections-offer@1");
+    assert_eq!(
+        artifact.resource.digest,
+        compute_generation_artifact_digest_v1(AMBYTE_OFFER_FIXTURE)
+    );
+}
+
+#[test]
+fn a_drifted_offer_is_refused_even_when_the_manifest_and_root_are_rebuilt() {
+    let package = assemble(false);
+    let mut drifted = AMBYTE_OFFER_FIXTURE.to_vec();
+    let at = drifted
+        .iter()
+        .position(|byte| *byte == b'1')
+        .expect("the offer names a version");
+    drifted[at] = b'2';
+    let mut files = package.files().to_vec();
+    let index = files
+        .iter()
+        .position(|file| file.relative_path() == OFFER_PATH)
+        .expect("offer member exists");
+    files[index] = ProviderPackageFileV1::new(OFFER_PATH, &drifted).expect("path is valid");
+
+    let error = admit_provider_package_v1(files, package.provider_reference())
+        .expect_err("a drifted offer must not admit");
+    assert!(matches!(
+        error.kind(),
+        ProviderPackageErrorKind::ArtifactDigestMismatch
+            | ProviderPackageErrorKind::CapabilityOfferDrift
+    ));
+
+    let digest_matching = replace_manifest(&package, |manifest| {
+        let artifact = manifest
+            .artifacts
+            .iter_mut()
+            .find(|artifact| artifact.role == "capability-offer.echo-collections")
+            .expect("offer artifact exists");
+        artifact.resource.digest = compute_generation_artifact_digest_v1(&drifted);
+    });
+    let mut files = digest_matching;
+    let index = files
+        .iter()
+        .position(|file| file.relative_path() == OFFER_PATH)
+        .expect("offer member exists");
+    files[index] = ProviderPackageFileV1::new(OFFER_PATH, &drifted).expect("path is valid");
+    let error = admit_provider_package_v1(files, package.provider_reference())
+        .expect_err("a self-consistent drifted offer must still not admit");
+    assert_eq!(error.kind(), ProviderPackageErrorKind::CapabilityOfferDrift);
 }

@@ -166,6 +166,12 @@ git -C "$repo" merge -q --no-ff -m "Merge pull request #17 from someone/forged" 
 run_guard "$repo" $'- #17\n'
 expect_refusal "a forged pull request subject" "already on main"
 
+# The generation evidence that `regenerate --write` rewrites is allowed.
+repo="$(new_repo evidence)"
+promote "$repo" "schemas/edict-provider/package/v1/generated/evidence/review.provider-generation.json"
+run_guard "$repo" ''
+expect_ok "generation evidence in a promotion"
+
 # The regenerated set is exact: a wasm elsewhere under schemas is refused.
 repo="$(new_repo looseglob)"
 promote "$repo" "schemas/edict-provider/elsewhere/evil.echo-dpo.component.wasm"

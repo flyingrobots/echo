@@ -528,7 +528,7 @@ rule, which with no bypass would stop anyone creating the branch.
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`promote-queue.yml`](../../.github/workflows/promote-queue.yml) | `workflow_dispatch` only. Builds the components twice, independently, on the queue head with the same steps as G4, compares the builds, and uploads the `promotion-candidates` artifact with the run id and the commit built. It commits nothing. A failed run opens or updates the one `component-promotion-failure` issue. |
 | [`promotion-guard.yml`](../../.github/workflows/promotion-guard.yml) | The `Promotion guard` job. On a pull request from `promotion-queue` into `main` it runs `scripts/promotion-guard.sh`; every other pull request passes untouched. |
-| `scripts/promotion-guard.sh`                           | Refuses any commit on the queue that is not a `Merge pull request #N` merge listed in the pull request body, a back-merge of `main`, or a commit that touches only the regenerated set (component bytes, the provider manifest, `promotion.json`, the contract README). A squash or direct commit fails. The job is **not yet a required check on `main`**: that is a `main` ruleset change for the owner, so until it is made the guard reports but does not block. It catches accidents (a squash, a direct commit, a stray path), not a forged merge subject by someone with push access: it checks paths and parents, not that the listed pull request exists or that component bytes are right (the committed-bytes checks do that). |
+| `scripts/promotion-guard.sh`                           | Refuses any commit on the queue that is not a `Merge pull request #N` merge listed in the pull request body, a back-merge of `main`, or a commit that touches only the regenerated set (component bytes, the provider manifest, the generation evidence, `promotion.json`, the contract README). A squash or direct commit fails. The job is **not yet a required check on `main`**: that is a `main` ruleset change for the owner, so until it is made the guard reports but does not block. It catches accidents (a squash, a direct commit, a stray path), not a forged merge subject by someone with push access: it checks paths and parents, not that the listed pull request exists or that component bytes are right (the committed-bytes checks do that). |
 
 ### Procedure
 
@@ -557,7 +557,7 @@ rule, which with no bypass would stop anyone creating the branch.
       --run-id "$RUN_ID" --source-commit "$SOURCE_COMMIT"
     ```
 
-    Commit the regenerated files only (not `g4-candidates/`), push, and open a
+    Commit the regenerated files (and, by hand, the contract README's descriptive digests; not `g4-candidates/`), push, and open a
     pull request into `promotion-queue`. The router never retargets a
     `promote/*` branch. It is a queue pull request like any other: its commit
     is `current`, so it passes today's committed-bytes checks.
@@ -573,10 +573,13 @@ rule, which with no bypass would stop anyone creating the branch.
 
     The `Promotion guard` job refuses a body that omits a merged pull request.
 
-4. Review three things: the promotion delta (`regenerate --check` passes on
-   the merge ref, and the guard allows nothing outside the regenerated set and
-   the listed merges); the resolution of any merge of `main` into the queue;
-   and the gate results, Baker Street on the delta and the safety review.
+4. Review three things: the promotion delta (read the diff of the `promote/*`
+   pull request and run `regenerate --check` on the merge ref; the guard
+   checks the paths of the commits on the queue's first-parent path and the
+   parents of each merge, but it does not inspect the contents of a listed
+   merge, so the diff review is yours); the resolution of any merge of `main`
+   into the queue; and the gate results, Baker Street on the delta and the
+   safety review.
 
 5. Merge with a **merge commit**. The merge ref's CI is the check of the tree
    that lands: the build-and-check jobs rebuild the components and compare them

@@ -40,6 +40,10 @@ in_regenerated_set() {
     "$assets"/package/v1/components/lowerer.echo-dpo.component.wasm) return 0 ;;
     "$assets"/package/v1/components/verifier.echo-dpo.component.wasm) return 0 ;;
     "$assets"/package/v1/provider-manifest.echo.json) return 0 ;;
+    schemas/edict-provider/package/v1/generated/evidence/provenance.provider-generation.json) return 0 ;;
+    schemas/edict-provider/package/v1/generated/evidence/review.provider-generation.json) return 0 ;;
+    "$assets"/package/v1/generated/evidence/provenance.provider-generation.json) return 0 ;;
+    "$assets"/package/v1/generated/evidence/review.provider-generation.json) return 0 ;;
     *) return 1 ;;
   esac
 }

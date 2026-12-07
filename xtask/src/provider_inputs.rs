@@ -391,21 +391,28 @@ pub(crate) fn generate_inputs(repository_root: &Path) -> Result<String> {
 
 /// Adds every file a closure crate embeds from outside its own directory.
 fn add_embedded_paths(repository_root: &Path, rendered: &str) -> Result<String> {
+    let directories: Vec<&str> = rendered
+        .lines()
+        .filter_map(|line| {
+            // Fixed globs such as `xtask/src/**` are not closure crates.
+            line.strip_prefix("path ")
+                .filter(|path| !FIXED_PATHS.contains(path))
+                .and_then(|path| path.strip_suffix("/**"))
+        })
+        .collect();
     let mut paths = BTreeSet::new();
-    for line in rendered.lines() {
-        // Fixed globs such as `xtask/src/**` are not closure crates.
-        let Some(directory) = line
-            .strip_prefix("path ")
-            .filter(|path| !FIXED_PATHS.contains(path))
-            .and_then(|path| path.strip_suffix("/**"))
-        else {
-            continue;
-        };
+    for directory in &directories {
         for embedded in crate::provider_embedded_inputs::embedded_outside(
             repository_root,
             Path::new(directory),
         )? {
-            paths.insert(format!("path {embedded}"));
+            // A file inside another listed crate is already covered.
+            let covered = directories
+                .iter()
+                .any(|other| Path::new(&embedded).starts_with(other));
+            if !covered {
+                paths.insert(format!("path {embedded}"));
+            }
         }
     }
     let mut lines: Vec<&str> = rendered.lines().filter(|line| !line.is_empty()).collect();
@@ -601,15 +608,44 @@ checksum = "c5"
     }
 
     #[test]
-    fn a_file_embedded_from_outside_a_crate_is_an_input() -> Result<()> {
+    fn a_test_only_fixture_is_not_an_input() -> Result<()> {
+        // `cost_templates` is a `#[cfg(test)]` module of the lowerer, so the
+        // catalog it embeds never reaches the component bytes (echo#1393).
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .context("xtask has a parent")?;
         let text = generate_inputs(root)?;
         let line = "path schemas/edict-provider/package/v1/generated/resources/resource.target-intrinsics-3.cbor";
         assert!(
-            text.lines().any(|candidate| candidate == line),
-            "missing {line}"
+            !text.lines().any(|candidate| candidate == line),
+            "test-only {line} is listed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_embedded_file_inside_a_listed_crate_is_not_listed_again() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("echo-covered-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("crates/a/src"))?;
+        std::fs::create_dir_all(root.join("crates/b/src"))?;
+        std::fs::write(root.join("crates/b/src/lib.rs"), "")?;
+        for name in ["a", "b"] {
+            std::fs::write(
+                root.join(format!("crates/{name}/Cargo.toml")),
+                format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"),
+            )?;
+        }
+        std::fs::write(
+            root.join("crates/a/src/lib.rs"),
+            "const B: &[u8] = include_bytes!(\"../../b/x.bin\");\n\
+             const S: &[u8] = include_bytes!(\"../../../schemas/s.bin\");\n",
+        )?;
+        let rendered = format!("{HEADER}path crates/a/**\npath crates/b/**\n");
+        let text = add_embedded_paths(&root, &rendered);
+        std::fs::remove_dir_all(&root)?;
+        assert_eq!(
+            text?,
+            format!("{HEADER}path crates/a/**\npath crates/b/**\npath schemas/s.bin\n")
         );
         Ok(())
     }

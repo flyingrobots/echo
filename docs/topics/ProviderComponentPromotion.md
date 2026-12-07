@@ -418,6 +418,18 @@ its two candidates equal the checked-in bytes.
 
 ## Promote the queue
 
+> **Activation is gated.** The owner accepted the revised waiting-room RFC
+> (`RFC-echo-promotion-waiting-room-editors-edition.md`) and its ADR
+> (`ADR-echo-promotion-waiting-room.md`; flyingrobots/echo#1336) as the
+> normative design. This section's pieces are only part of it: the queue must
+> not accept routed pull requests, and the router stays advisory, until the
+> RFC's activation gates (section 13) and acceptance witnesses (section 14)
+> pass and an activation task says so. The batch protocol, the exclusive
+> publication claim, exact-candidate integration, reconciliation, the
+> external-publication gate and the triggers are separate tasks beyond
+> flyingrobots/echo#1341. Follow the RFC and ADR for them; this page links
+> them when they are in the repository.
+
 > **Status.** The `promotion-queue` branch, its ruleset, the `promote-queue`
 > run and the guard are the stage-4 pieces of
 > [flyingrobots/echo#1336](https://github.com/flyingrobots/echo/issues/1336)

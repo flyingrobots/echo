@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+### Added (docs)
+
+- `docs/topics/scheduler/studies/stack-measurements.md`: the
+  `claude/measure-stack` measurements re-run on main on 2026-12-05, each table labeled with its
+  command, date, commit and host (flyingrobots/echo#1426).
+
 ### Added (benchmarks)
 
 - `scheduler_workers` (warp-benches) reports the commit cost of one engine
@@ -24,8 +30,8 @@
 
 - New contributor guide,
   [Provider component promotion](docs/topics/ProviderComponentPromotion.md):
-  which changes need a promotion, the det-gates G4 builds, `cargo xtask
-  provider-components regenerate`, the `promotion.json` `inputs` digest, and
+  which changes need a promotion, the det-gates G4 builds,
+  `cargo xtask provider-components regenerate`, the `promotion.json` `inputs` digest, and
   common failures. Linked from `CONTRIBUTING.md` and `README.md`
   (flyingrobots/echo#1419).
 

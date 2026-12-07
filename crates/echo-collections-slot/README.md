@@ -33,14 +33,30 @@ refuse as `UnsupportedFeature`.
 
 Decoding grants no authority. A decoded reading does not make its
 observation current. A decoded candidate, or an `admitted` outcome, is not
-admission evidence. Echo still has to verify the support evidence and the
-basis against its own state. That happens later in the chain:
+admission evidence.
 
-- flyingrobots/echo#1125 judges the artifacts against a target;
-- flyingrobots/echo#1126 executes them;
-- flyingrobots/echo#948 publishes the capability offer.
+## Judgment for Echo
 
-No component or runtime code calls this crate yet, so adding it changes no
-component bytes.
+`judgment::judge_slot_artifact` judges one artifact for Echo (echo#1125). It
+checks, in order:
+
+1. The package requirement header.
+2. The artifact, through the codec.
+3. The artifact's semantic digest and features against the requirement.
+4. The requirement against the capability offer (ruling W5).
+5. Every root occurrence against the offered target profile.
+6. The declared limits against Echo's per-operation ceilings,
+   `ECHO_SLOT_CEILINGS`.
+
+`SlotOffer::echo()` is Echo's offer: `slot` on `echo.dpo@2`, bound to the
+`ambyte.collections@1` lawpack digest. Its `review_json()` equals Ambyte's
+`fixtures/lang/collections-slot/echo-collections-offer.json` byte for byte.
+The verifier and the lowerer both call this judgment through their own
+`collections_slot` modules, so they reach the same verdict on the same bytes.
+
+Support evidence values need runtime state, so admission verifies them
+(flyingrobots/echo#1126). The judgment does not. Exposing the judgment
+through the component exports is publication, which belongs to
+flyingrobots/echo#948.
 
 Run the tests with `cargo test -p echo-collections-slot`.

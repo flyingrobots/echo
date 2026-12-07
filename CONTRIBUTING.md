@@ -83,6 +83,8 @@ prioritize:
   [Provider component promotion](docs/topics/ProviderComponentPromotion.md).
   Promoting the `promotion-queue` branch to `main` follows the owner's merge
   policy; read the "Promote the queue" section of that page first.
+  A pull request whose components are not yet promoted passes CI only on the
+  `promotion-queue` base; on `main` it is refused with a retarget message.
 
 ## Submitting Changes
 

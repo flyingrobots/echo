@@ -132,3 +132,26 @@ test('a proposal on a text the document returned to is stale (A, B, A)', () => {
     wasm.edit_close(h);
   }
 });
+
+test('the session still edits after a refusal, and malformed bases are unknown', () => {
+  const h = wasm.edit_open('abc');
+  try {
+    const stale = wasm.edit_read(h, 0, 16).view.basis;
+    assert.equal(wasm.edit_propose(h, stale, 0, 0, 'x').ok, true);
+    assert.equal(wasm.edit_propose(h, stale, 0, 0, 'y').refusal.kind, 'stale_basis');
+    const head = wasm.edit_read(h, 0, 16).view.basis;
+    assert.equal(wasm.edit_propose(h, head, 0, 0, 'z').ok, true);
+    assert.equal(wasm.edit_read(h, 0, 16).view.text, 'zxabc');
+    const { digest } = head;
+    for (const worldlineTick of [1.5, -1, 2 ** 53, Number.NaN, '1']) {
+      const refused = wasm.edit_propose(h, { digest, worldlineTick }, 0, 0, 'q');
+      assert.equal(refused.refusal.kind, 'unknown_basis', `tick ${worldlineTick}`);
+    }
+    assert.equal(
+      wasm.edit_propose(h, { digest: 7, worldlineTick: 0 }, 0, 0, 'q').refusal.kind,
+      'unknown_basis',
+    );
+  } finally {
+    wasm.edit_close(h);
+  }
+});

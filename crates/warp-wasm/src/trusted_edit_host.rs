@@ -403,7 +403,8 @@ const RETAINED_VERSIONS: usize = 64;
 pub enum Refusal {
     /// The basis names no text this session has held (or it was dropped).
     UnknownBasis,
-    /// The basis is an earlier text; Echo's compare refused the edit.
+    /// The basis is not the current head: Echo's compare refused changed
+    /// text, or the host saw the same text at an earlier worldline tick.
     StaleBasis(String),
     /// The range is reversed, past the end, or splits a character.
     BadRange {
@@ -445,7 +446,7 @@ impl std::fmt::Display for Refusal {
                 f.write_str("an offset or limit is not a whole number within 0..=4294967295")
             }
             Self::UnknownBasis => f.write_str("the basis names no text this session has held"),
-            Self::StaleBasis(detail) => write!(f, "stale basis refused by Echo: {detail}"),
+            Self::StaleBasis(detail) => write!(f, "stale basis refused: {detail}"),
             Self::BadRange { start, end, len } => {
                 write!(
                     f,
@@ -533,16 +534,30 @@ impl EditSession {
             host,
             history: Vec::new(),
         };
-        let basis = session.current_basis(&held);
+        let basis = session.current_basis(&held)?;
         session.versions.push((basis, held));
         Ok(session)
     }
 
-    fn current_basis(&self, held: &[u8]) -> Basis {
-        Basis {
+    fn current_basis(&self, held: &[u8]) -> Result<Basis, EditHostError> {
+        Ok(Basis {
             digest: basis_of(held),
-            worldline_tick: self.host.position().map_or(0, |(tick, _)| tick),
+            worldline_tick: self.host.position()?.0,
+        })
+    }
+
+    /// Keeps the head Echo holds now, so the next read's basis is accepted.
+    /// A tick advances the worldline even when it settles a refusal.
+    fn remember_head(&mut self) -> Result<(), EditHostError> {
+        let held = self.held();
+        let basis = self.current_basis(&held)?;
+        if !self.versions.iter().any(|(known, _)| *known == basis) {
+            if self.versions.len() == RETAINED_VERSIONS {
+                self.versions.remove(0);
+            }
+            self.versions.push((basis, held));
         }
+        Ok(())
     }
 
     fn held(&self) -> Vec<u8> {
@@ -572,7 +587,9 @@ impl EditSession {
             end -= 1;
         }
         Ok(View {
-            basis: self.current_basis(&held),
+            basis: self
+                .current_basis(&held)
+                .map_err(|error| Refusal::Echo(error.to_string()))?,
             text: text[offset..end].to_owned(),
             offset,
             truncated: end < total_len,
@@ -621,7 +638,9 @@ impl EditSession {
         next.extend_from_slice(replacement.as_bytes());
         next.extend_from_slice(&base[end..]);
 
-        let current = self.current_basis(&self.held());
+        let current = self
+            .current_basis(&self.held())
+            .map_err(|error| Refusal::Echo(error.to_string()))?;
         let stale = current != *basis;
         if stale && current.digest == basis.digest {
             // The same text, held at an earlier tick: the document changed
@@ -639,21 +658,21 @@ impl EditSession {
         self.host
             .tick()
             .map_err(|error| Refusal::Echo(error.to_string()))?;
+        self.remember_head()
+            .map_err(|error| Refusal::Echo(error.to_string()))?;
         match self.host.outcome(&submission) {
             Outcome::Committed(receipt) => {
                 let held = self.held();
                 let committed = Committed {
                     receipt,
                     basis_before: basis.clone(),
-                    basis_after: self.current_basis(&held),
+                    basis_after: self
+                        .current_basis(&held)
+                        .map_err(|error| Refusal::Echo(error.to_string()))?,
                     start,
                     end,
                     inserted: replacement.len(),
                 };
-                if self.versions.len() == RETAINED_VERSIONS {
-                    self.versions.remove(0);
-                }
-                self.versions.push((committed.basis_after.clone(), held));
                 self.history.push(committed.clone());
                 Ok(committed)
             }
@@ -815,5 +834,18 @@ mod session_tests {
         assert_eq!(s.history().len(), 2);
         // The current observed head still commits.
         s.propose(&second_a, 0, 1, "Z").expect("current head");
+    }
+
+    #[test]
+    fn the_session_still_edits_after_echo_refuses_a_stale_proposal() {
+        let mut s = session("abc");
+        let stale = s.read(0, 16).expect("read").basis;
+        s.propose(&stale, 0, 0, "x").expect("first");
+        s.propose(&stale, 0, 0, "y").expect_err("stale");
+        // A refusal may itself advance the worldline; the head read next
+        // must still be a basis the session accepts.
+        let head = s.read(0, 16).expect("read").basis;
+        s.propose(&head, 0, 0, "z").expect("edit after a refusal");
+        assert_eq!(s.read(0, 16).expect("read").text, "zxabc");
     }
 }

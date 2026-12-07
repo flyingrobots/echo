@@ -12,6 +12,12 @@ The compiler has its own codec. This crate shares no code with it, so the two
 implementations check each other through Ambyte's golden vectors
 (`tests/fixtures/slot-artifact-vectors.txt`, copied byte-exactly).
 
+`SlotArtifact::encode_outcome(semantics_digest, &outcome)` is the one encoder:
+it writes an outcome artifact (admitted or refused) as canonical bytes that
+decode back to an equal outcome, and refuses a failure that is not a pair of
+the v1 failure table (`SLOT_FAILURE_TABLE`). Re-encoding Ambyte's golden
+outcome reproduces its bytes (echo#1676).
+
 `SlotArtifact::decode(bytes, max_bytes)` checks these in order:
 
 1. The byte limit, before anything is decoded.

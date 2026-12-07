@@ -29,9 +29,10 @@ fn golden() -> SlotArtifact {
 
 fn outcome_of(artifact: &SlotArtifact) -> echo_collections_slot::Outcome {
     match artifact.body() {
-        Body::Outcome(o) => (**o).clone(),
-        _ => panic!("not an outcome"),
+        Body::Outcome(o) => Some((**o).clone()),
+        _ => None,
     }
+    .expect("an outcome body")
 }
 
 #[test]

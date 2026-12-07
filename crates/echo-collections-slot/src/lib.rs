@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 mod decode;
+mod encode;
 mod error;
 pub mod judgment;
 mod model;
@@ -25,6 +26,7 @@ mod validate;
 use echo_edict_canonical::{decode_canonical_cbor_v1, digest_canonical_value_bytes_v1};
 
 pub use error::{SlotArtifactError, SlotArtifactErrorKind};
+pub use model::FAILURE_CODES as SLOT_FAILURE_TABLE;
 pub use model::{
     ArtifactKind, Basis, Body, Candidate, Collection, Description, Failure, FailureCategory,
     Feature, Limits, Operation, Outcome, OutcomeStatus, OwnerComponent, Permit, Place, Reading,
@@ -74,6 +76,19 @@ impl SlotArtifact {
             body,
             digest,
         })
+    }
+
+    /// Encode an outcome as canonical artifact bytes under `semantics_digest`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an outcome the decoder would refuse: a failure whose category
+    /// is not its code's, or a value that does not encode.
+    pub fn encode_outcome(
+        semantics_digest: [u8; 32],
+        outcome: &Outcome,
+    ) -> Result<Vec<u8>, SlotArtifactError> {
+        encode::outcome_artifact(semantics_digest, outcome)
     }
 
     /// The `ambyte.collections/v1` semantic resource digest the artifact binds.

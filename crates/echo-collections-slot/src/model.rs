@@ -356,7 +356,7 @@ pub enum Body {
 }
 
 /// The closed v1 failure table: code, then its only category.
-pub(crate) const FAILURE_CODES: [(&str, FailureCategory); 26] = [
+pub const FAILURE_CODES: [(&str, FailureCategory); 26] = [
     ("capacity", FailureCategory::Domain),
     ("duplicateMutation", FailureCategory::Domain),
     ("notEmpty", FailureCategory::Domain),

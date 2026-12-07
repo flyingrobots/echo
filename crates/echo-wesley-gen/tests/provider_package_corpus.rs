@@ -15,7 +15,7 @@ mod promotion_record;
 const EXPECTED_PROVIDER_SHA256: &str = promotion_record::PACKAGE_ARTIFACT_SHA256;
 const EXPECTED_MANIFEST_RAW_SHA256: &str = promotion_record::MANIFEST_RAW_SHA256;
 
-const PACKAGE_PATHS: [&str; 28] = [
+const PACKAGE_PATHS: [&str; 29] = [
     "components/lowerer.echo-dpo.component.wasm",
     "components/verifier.echo-dpo.component.wasm",
     "generated/evidence/provenance.provider-generation.json",
@@ -44,6 +44,7 @@ const PACKAGE_PATHS: [&str; 28] = [
     "generated/resources/resource.target-operation-profiles.cbor",
     "generated/resources/resource.target-verifier-contract.cbor",
     "provider-manifest.echo.json",
+    "resources/resource.collections-offer.json",
 ];
 
 static NEXT_TEMP_DIRECTORY: AtomicU64 = AtomicU64::new(0);

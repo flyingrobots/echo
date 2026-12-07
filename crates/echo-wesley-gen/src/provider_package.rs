@@ -48,10 +48,18 @@ const PROVIDER_MANIFEST_ROLE_V1: &str = "provider-manifest.echo";
 const PROVIDER_MANIFEST_COORDINATE_V1: &str = "echo.edict-provider-manifest@1";
 const SEMANTIC_SOURCE_COORDINATE_V1: &str = "echo.semantic-schema@1";
 const GENERATOR_COORDINATE_V1: &str = "echo-wesley-gen.provider-artifact-generator@1";
-const EXPECTED_ARTIFACT_COUNT: usize = 11;
+const EXPECTED_ARTIFACT_COUNT: usize = 12;
 const EXPECTED_SCHEMA_BINDING_COUNT: usize = 34;
-const EXPECTED_MEMBER_COUNT: usize = 27;
-const EXPECTED_FILE_COUNT: usize = 28;
+const EXPECTED_MEMBER_COUNT: usize = 28;
+const EXPECTED_FILE_COUNT: usize = 29;
+const COLLECTIONS_OFFER_ROLE_V1: &str = "capability-offer.echo-collections";
+const COLLECTIONS_OFFER_COORDINATE_V1: &str = "echo.collections-offer@1";
+/// Package path of Echo's collections-slot capability offer. The package layer adds
+/// it; it is not a member of the generated provider artifact corpus, so it sits
+/// outside `generated/`, whose snapshot trees are exact corpus copies.
+pub const ECHO_PROVIDER_COLLECTIONS_OFFER_PATH_V1: &str =
+    "resources/resource.collections-offer.json";
+const COLLECTIONS_OFFER_PATH_V1: &str = ECHO_PROVIDER_COLLECTIONS_OFFER_PATH_V1;
 const MAX_COMPONENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
@@ -87,6 +95,7 @@ const EXPECTED_PACKAGE_PATHS: [&str; EXPECTED_FILE_COUNT] = [
     "generated/resources/resource.target-operation-profiles.cbor",
     "generated/resources/resource.target-verifier-contract.cbor",
     ECHO_PROVIDER_MANIFEST_PATH_V1,
+    "resources/resource.collections-offer.json",
 ];
 
 /// Stable failures returned by provider-package assembly and admission.
@@ -132,6 +141,8 @@ pub enum ProviderPackageErrorKind {
     GenerationProvenanceMismatch,
     /// Packaged Wesley review disagreed with the canonical provenance projection.
     GenerationReviewMismatch,
+    /// The packaged capability offer differs from Echo's current offer.
+    CapabilityOfferDrift,
     /// The manifest schema-domain closure differed from the exact source contract.
     SchemaBindingMismatch,
     /// A digest review string was not strict lowercase SHA-256.
@@ -172,6 +183,7 @@ impl ProviderPackageErrorKind {
             Self::PackageIdentityFailed => "package-identity-failed",
             Self::ProviderIdentityMismatch => "provider-identity-mismatch",
             Self::ManifestSerializationFailed => "manifest-serialization-failed",
+            Self::CapabilityOfferDrift => "capability-offer-drift",
         }
     }
 }
@@ -273,6 +285,8 @@ pub enum ProviderManifestArtifactKindV1 {
     GenerationProvenance,
     /// Self-contained generated CDDL schema.
     ArtifactSchema,
+    /// Exact-byte capability offer the target publishes for compilers to judge against.
+    CapabilityOffer,
     /// Target-provider lowerer component.
     Lowerer,
     /// Target-provider verifier component.
@@ -290,6 +304,7 @@ impl ProviderManifestArtifactKindV1 {
             Self::GeneratedArtifactProfile => "generatedArtifactProfile",
             Self::GenerationProvenance => "generationProvenance",
             Self::ArtifactSchema => "artifactSchema",
+            Self::CapabilityOffer => "capabilityOffer",
             Self::Lowerer => "lowerer",
             Self::Verifier => "verifier",
         }
@@ -854,6 +869,14 @@ pub fn assemble_provider_package_v1(
         )?);
     }
 
+    let offer_bytes = collections_offer_bytes();
+    artifacts.push(ProviderManifestArtifactV1 {
+        role: COLLECTIONS_OFFER_ROLE_V1.to_owned(),
+        artifact_kind: ProviderManifestArtifactKindV1::CapabilityOffer,
+        resource: manifest_ref(COLLECTIONS_OFFER_COORDINATE_V1, &raw_sha256(&offer_bytes)),
+        source: generated_source,
+    });
+
     components.sort_by(|left, right| left.role.as_bytes().cmp(right.role.as_bytes()));
     if let Some(pair) = components
         .windows(2)
@@ -922,6 +945,10 @@ pub fn assemble_provider_package_v1(
         })
         .collect::<Result<Vec<_>, _>>()?;
     members.extend(component_members);
+    members.push(ProviderPackageMemberV1::new(ProviderPackageFileV1::new(
+        COLLECTIONS_OFFER_PATH_V1,
+        &offer_bytes,
+    )?));
     members.sort_by(|left, right| {
         left.relative_path()
             .as_bytes()
@@ -1279,6 +1306,15 @@ fn validate_manifest_contract(
                 actual_digest,
             ));
         }
+        if spec.artifact_kind == ProviderManifestArtifactKindV1::CapabilityOffer
+            && file.bytes() != collections_offer_bytes().as_slice()
+        {
+            return Err(ProviderPackageError::new(
+                ProviderPackageErrorKind::CapabilityOfferDrift,
+                spec.role,
+                actual_digest,
+            ));
+        }
     }
     validate_generated_source_closure(&manifest.artifacts)?;
     validate_generation_evidence(manifest, files)?;
@@ -1446,6 +1482,7 @@ fn expected_emitted_references(
                     spec.artifact_kind,
                     ProviderManifestArtifactKindV1::GenerationProvenance
                         | ProviderManifestArtifactKindV1::ReviewArtifact
+                        | ProviderManifestArtifactKindV1::CapabilityOffer
                 )
         })
         .map(|spec| {
@@ -1820,6 +1857,14 @@ fn manifest_ref(coordinate: &str, digest: &str) -> ProviderManifestResourceRefV1
     }
 }
 
+/// Echo's collections-slot capability offer, byte-exact to Ambyte's
+/// `fixtures/lang/collections-slot/echo-collections-offer.json`.
+fn collections_offer_bytes() -> Vec<u8> {
+    echo_collections_slot::judgment::SlotOffer::echo()
+        .review_json()
+        .into_bytes()
+}
+
 fn raw_sha256(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }
@@ -1891,6 +1936,14 @@ fn artifact_specs() -> [ArtifactSpec; EXPECTED_ARTIFACT_COUNT] {
             coordinate: "echo.dpo-lawpack-authority-facts@1",
             path: "generated/primary/authority-facts.echo-lawpack.cbor",
             digest_domain: Some("edict.authority-facts/v1"),
+            component: false,
+        },
+        ArtifactSpec {
+            role: COLLECTIONS_OFFER_ROLE_V1,
+            artifact_kind: ProviderManifestArtifactKindV1::CapabilityOffer,
+            coordinate: COLLECTIONS_OFFER_COORDINATE_V1,
+            path: COLLECTIONS_OFFER_PATH_V1,
+            digest_domain: None,
             component: false,
         },
         ArtifactSpec {

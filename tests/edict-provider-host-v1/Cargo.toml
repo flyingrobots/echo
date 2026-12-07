@@ -13,9 +13,9 @@ publish = false
 resolver = "2"
 
 [dependencies]
-amblicit-provider-host-wasmtime = { git = "https://github.com/flyingrobots/amblicit", rev = "2269d81f257f7794b44270cf3f7ca330966a0784" }
-amblicit-provider-schema = { git = "https://github.com/flyingrobots/amblicit", rev = "2269d81f257f7794b44270cf3f7ca330966a0784" }
-amblicit-syntax = { git = "https://github.com/flyingrobots/amblicit", rev = "2269d81f257f7794b44270cf3f7ca330966a0784" }
+amblicit-provider-host-wasmtime = { git = "https://github.com/ambyte-lang/ambyte", rev = "d5f0243864837a69e7ceadd79ad6a1de9e418aec" }
+amblicit-provider-schema = { git = "https://github.com/ambyte-lang/ambyte", rev = "d5f0243864837a69e7ceadd79ad6a1de9e418aec" }
+amblicit-syntax = { git = "https://github.com/ambyte-lang/ambyte", rev = "d5f0243864837a69e7ceadd79ad6a1de9e418aec" }
 echo-registry-api = { path = "../../crates/echo-registry-api" }
 echo-wasm-abi = { path = "../../crates/echo-wasm-abi" }
 warp-core = { path = "../../crates/warp-core" }

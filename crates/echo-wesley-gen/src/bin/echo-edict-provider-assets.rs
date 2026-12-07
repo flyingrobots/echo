@@ -49,7 +49,7 @@ impl AssetSpec {
     }
 }
 
-const ASSETS: [AssetSpec; 42] = [
+const ASSETS: [AssetSpec; 43] = [
     AssetSpec::new(
         "edict-provider/contracts/v1/edict-provider-contracts.cddl",
         "schemas/edict-provider/contracts/v1/edict-provider-contracts.cddl",
@@ -204,6 +204,10 @@ const ASSETS: [AssetSpec; 42] = [
     AssetSpec::new(
         "edict-provider/package/v1/provider-manifest.echo.json",
         "schemas/edict-provider/package/v1/provider-manifest.echo.json",
+    ),
+    AssetSpec::new(
+        "edict-provider/package/v1/resources/resource.collections-offer.json",
+        "schemas/edict-provider/package/v1/resources/resource.collections-offer.json",
     ),
     AssetSpec::new("repository/Cargo.lock.source", "Cargo.lock"),
     AssetSpec::new("repository/Cargo.toml.source", "Cargo.toml"),

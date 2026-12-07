@@ -213,6 +213,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-collections-slot"
+version = "0.1.0"
+dependencies = [
+ "echo-edict-canonical",
+]
+
+[[package]]
 name = "echo-edict-canonical"
 version = "0.1.0"
 dependencies = [
@@ -578,6 +585,7 @@ dependencies = [
  "bytes",
  "cap-fs-ext",
  "cap-std",
+ "echo-collections-slot",
  "echo-edict-canonical",
  "echo-edict-pure",
  "echo-edict-semantic-bound",

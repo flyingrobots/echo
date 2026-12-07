@@ -49,7 +49,7 @@ impl AssetSpec {
     }
 }
 
-const ASSETS: [AssetSpec; 42] = [
+const ASSETS: [AssetSpec; 43] = [
     AssetSpec::new(
         "edict-provider/contracts/v1/edict-provider-contracts.cddl",
         "schemas/edict-provider/contracts/v1/edict-provider-contracts.cddl",
@@ -120,6 +120,10 @@ const ASSETS: [AssetSpec; 42] = [
         "edict-provider/package/v1/generated/primary/target-profile.echo-dpo.cbor",
         "schemas/edict-provider/package/v1/generated/primary/target-profile.echo-dpo.cbor",
         "schemas/edict-provider/generated/v1/primary/target-profile.echo-dpo.cbor",
+    ),
+    AssetSpec::new(
+        "edict-provider/package/v1/generated/resources/resource.collections-offer.json",
+        "schemas/edict-provider/package/v1/generated/resources/resource.collections-offer.json",
     ),
     AssetSpec::corroborated(
         "edict-provider/package/v1/generated/resources/resource.conformance-corpus.cbor",

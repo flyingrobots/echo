@@ -113,6 +113,16 @@ fn build_targets(crate_root: &Path) -> Result<Vec<PathBuf>> {
         })
         // Report paths under the caller's root, not the canonical one.
         .map(|target| -> Result<PathBuf> {
+            // rustc resolves includes beside the path it is given, not the
+            // symlink's referent, so the scan's base would differ.
+            if fs::symlink_metadata(&target.src_path)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            {
+                bail!(
+                    "build target {} is a symlink: its include base cannot be derived",
+                    target.src_path.display()
+                );
+            }
             let canonical = fs::canonicalize(&target.src_path)
                 .with_context(|| format!("failed to resolve {}", target.src_path.display()))?;
             Ok(match canonical.strip_prefix(canonical_root) {
@@ -184,9 +194,27 @@ impl Walk<'_> {
         // Where inner attributes may stand: the file start, or just inside an
         // inline module's brace (its index).
         let mut inner_scope: Option<Option<usize>> = Some(None);
+        // Closing indices of the macro calls and `macro_rules!` bodies
+        // around `index`: a macro consumes `#[cfg(test)]` as plain tokens,
+        // so it hides nothing there.
+        let mut macros: Vec<usize> = Vec::new();
         while index < tokens.len() {
+            while macros.last().is_some_and(|close| *close < index) {
+                macros.pop();
+            }
+            let in_macro = !macros.is_empty();
             if let Some((attribute, next)) = attribute(tokens, index, true) {
-                if is_cfg_test(attribute) {
+                if matches!(inner_scope, Some(Some(_)))
+                    && (path_of(attribute).is_some() || is_conditional_path(attribute))
+                {
+                    // `#![path]` moves the inline module's children, like
+                    // the outer form (flyingrobots/echo#1444).
+                    bail!(
+                        "{}: `#[path]` inside an inline module: its module files cannot be derived",
+                        file.display()
+                    );
+                }
+                if is_cfg_test(attribute) && !in_macro {
                     match inner_scope {
                         // `#![cfg(test)]` at the file start: the file is test-only.
                         Some(None) => return Ok(()),
@@ -209,7 +237,7 @@ impl Walk<'_> {
                 attributes.push(attribute);
                 index = next;
             }
-            if attributes.iter().any(|attribute| is_cfg_test(attribute)) {
+            if !in_macro && attributes.iter().any(|attribute| is_cfg_test(attribute)) {
                 index = skip_item(tokens, index);
                 continue;
             }
@@ -269,6 +297,19 @@ impl Walk<'_> {
                     if let Some(next) = self.include(file, directory, tokens, index)? {
                         index = next;
                         continue;
+                    }
+                }
+                Token::Ident(word) if tokens.get(index + 1) == Some(&Token::Punct('!')) => {
+                    // `name!(..)`, or `macro_rules! name {..}`.
+                    let open = if word == "macro_rules" {
+                        index + 3
+                    } else {
+                        index + 2
+                    };
+                    if matches!(tokens.get(open), Some(Token::Punct('(' | '[' | '{'))) {
+                        if let Some(close) = matching(tokens, open) {
+                            macros.push(close);
+                        }
                     }
                 }
                 Token::Punct('{') => depth += 1,
@@ -491,7 +532,7 @@ fn skip_visibility(tokens: &[Token], index: usize) -> usize {
 }
 
 /// Keywords that start an item, whose generics may hold commas.
-const ITEM_KEYWORDS: [&str; 15] = [
+const ITEM_KEYWORDS: [&str; 14] = [
     "async",
     "const",
     "enum",
@@ -500,7 +541,6 @@ const ITEM_KEYWORDS: [&str; 15] = [
     "impl",
     "macro_rules",
     "mod",
-    "pub",
     "static",
     "struct",
     "trait",
@@ -512,7 +552,9 @@ const ITEM_KEYWORDS: [&str; 15] = [
 /// The index after the item starting at `index`: its first `;` or braced
 /// body at bracket depth zero. A field, variant or match arm also ends at a
 /// `,` or the enclosing closing bracket.
-fn skip_item(tokens: &[Token], mut index: usize) -> usize {
+fn skip_item(tokens: &[Token], index: usize) -> usize {
+    // `pub a: u8,` is a field, not an item: decide after the visibility.
+    let mut index = skip_visibility(tokens, index);
     let item = matches!(tokens.get(index), Some(Token::Ident(word)) if ITEM_KEYWORDS.contains(&word.as_str()));
     while let Some(token) = tokens.get(index) {
         match token {

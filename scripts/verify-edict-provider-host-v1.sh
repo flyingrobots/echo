@@ -173,7 +173,11 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # exercises the rule that differs between the two providers, and no compiler
   # change in this range (including #478's `fail`-arm effect-bound shape)
   # alters it.
-  readonly AMBLICIT_REVISION=7703c6c44a408a0b97db9461bc118a04ce5eba89
+  # Moved to the merge of ambyte-lang/ambyte#503 (flyingrobots/echo#1650),
+  # which accepts the `capabilityOffer` provider-manifest artifact kind that
+  # flyingrobots/echo#1454 publishes; no existing witness uses the kind, and
+  # every one is expected to pass unchanged at this revision.
+  readonly AMBLICIT_REVISION=d5f0243864837a69e7ceadd79ad6a1de9e418aec
   # The predecessor provider: Echo's provider one generation behind this one,
   # main's at the merge of flyingrobots/echo#1316, whose package carries the
   # effect-bound-v1 contract schema and so refuses arm-payloads-v1 output.

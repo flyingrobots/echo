@@ -40,7 +40,11 @@ edited, by `cargo xtask provider-components inputs --write` from the
 proc-macros; normal and build edges): each
 workspace crate's directory, each external package's `Cargo.lock` version,
 source and checksum (`lock <name> <version> <source> <checksum>`), each file a closure crate's `src/` or `build.rs` embeds from
-outside its directory (`include_bytes!`, `include_str!`, `#[path]`), the
+outside its directory (`include_bytes!`, `include_str!`, `#[path]`; the scan
+refuses a form whose file it cannot derive, such as a non-literal include
+outside `cfg(test)`, `#[path]` on or inside an inline module, a symlinked
+build target or an escape it does not decode, and a `#[cfg(test)]` inside a
+macro call hides nothing), the
 closure of xtask's componentization crates, `rust-toolchain*`,
 `.cargo/config*`, the workspace `Cargo.toml` (release profile), the G4 workflow
 and every xtask source file (`xtask/Cargo.toml`, `xtask/src/**`), because G4

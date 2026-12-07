@@ -408,10 +408,17 @@ jobs:
     needs:
       - classify-changes
       - build-repro
-    if: needs.classify-changes.outputs.run_g4 == 'true' && needs.build-repro.result == 'success'
+    # Always reports when G4 is due, and fails unless the G4 comparison succeeded:
+    # a skipped, cancelled or stale predecessor must not satisfy this gate.
+    if: always() && needs.classify-changes.result == 'success' && needs.classify-changes.outputs.run_g4 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Require the G4 comparison to have succeeded
+        env:
+          REPRO_RESULT: ${{ needs.build-repro.result }}
+        run: |
+          [ "$REPRO_RESULT" = "success" ] || { echo "G4 independent build comparison: $REPRO_RESULT"; exit 1; }
       - name: Checkout exact candidate source
         uses: actions/checkout@v4
         with:

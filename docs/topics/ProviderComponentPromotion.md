@@ -357,6 +357,13 @@ waiting room of flyingrobots/echo#1336). The default branch stays `main`.
 - The hand-promotion exemption reads the head's own list and record, so it is
   advisory like the rest of the router: only the component checks on the merge
   ref stop a pending commit from merging into `main`.
+- Known limits, for the activation task to settle before it sets `enforce`:
+  a branch cut from the queue whose own delta is docs only classifies as
+  `main`, and enforce mode would retarget it to a base that its queue ancestry
+  cannot merge into (the component checks refuse it there); any same-repository
+  `promote/*` or `back-merge/*` branch name is exempt, which bounds trust to
+  people with push access; and advisory mode gives a job-summary line, not a
+  stable diagnostic code on the pull request.
 - The router does nothing until the `promotion-queue` branch exists.
   `pull_request_target` runs the workflow file of the pull request's base
   branch, so the queue must carry `route-pr.yml` too: create it from a `main`

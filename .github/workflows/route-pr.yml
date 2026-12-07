@@ -1,7 +1,5 @@
 name: route-pr
-on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited]
+on: pull_request_target
 jobs:
   route:
     name: Route pull request

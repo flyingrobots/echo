@@ -159,10 +159,11 @@ jobs:
             # as a function that lost its #[test] attribute, fails here.
             - name: cargo clippy (workspace, all targets)
               run: cargo clippy --workspace --exclude warp-core --exclude warp-wasm --all-targets -- -D warnings
-            - name: cargo clippy (warp-wasm, all targets, default and engine)
+            - name: cargo clippy (warp-wasm, all targets, default, engine and trusted-edit-host)
               run: |
                   cargo clippy -p warp-wasm --all-targets -- -D warnings
                   cargo clippy -p warp-wasm --features engine --all-targets -- -D warnings
+                  cargo clippy -p warp-wasm --features trusted-edit-host --all-targets -- -D warnings -D missing_docs
             - name: cargo clippy (warp-core, all targets, default features)
               run: cargo clippy -p warp-core --all-targets -- -D warnings
             - name: cargo clippy (warp-core, all targets, det_fixed)
@@ -658,6 +659,9 @@ jobs:
             - name: cargo test (warp-wasm engine kernel)
               if: matrix.part == 'default'
               run: cargo test -p warp-wasm --features engine
+            - name: cargo test (warp-wasm trusted-edit-host)
+              if: matrix.part == 'default'
+              run: cargo test -p warp-wasm --features trusted-edit-host
             - name: cargo test --doc (warp-core)
               if: matrix.part == 'default'
               run: cargo test -p warp-core --doc

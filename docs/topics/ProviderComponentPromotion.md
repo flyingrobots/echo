@@ -140,19 +140,19 @@ through to the noncritical class when changed on its own, so `status` reads
 | Job                                            | What it does                                                                                                                                                                                                                                                                                                                                                                |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `G4 build candidate 1`, `G4 build candidate 2` | Each job checks out the exact head commit in a fresh container of the pinned `docker.io/library/rust@sha256:3914…` image and runs `cargo xtask provider-lowerer-component designated-build` and `provider-verifier-component designated-build`. It uploads `build<N>.{lowerer,verifier}.component.wasm` and `{lowerer,verifier}-hash<N>.txt`.                               |
-| `G4 independent build comparison`              | Downloads both candidates and, in one script that stops at the first failure, compares the `warp-wasm` builds, then the lowerer candidates (`diff` of the hash files, then `cmp`) and its `promote` command and checked-in bytes, then the same for the verifier. It then uploads everything as the `build-repro-artifacts` artifact, whether or not the comparison passed. |
+| `G4 independent build comparison` | Downloads both candidates and compares the `warp-wasm` builds, the lowerer candidates and the verifier candidates (hash files by `diff`, bytes by `cmp`). On a `current` commit it then runs `cargo xtask provider-components regenerate --candidates . --check`, which audits all four candidates and checks the committed bytes, both manifests and the record. On a `pending` commit it skips that check (see [the base branch decides](#the-base-branch-decides)). It uploads everything as the `build-repro-artifacts` artifact, whether or not a step failed. |
+| `Pending promotion rehearsal` | Runs only for a `pending` commit on a pull request into `promotion-queue`. It regenerates the promotion from the G4 artifacts in its own workspace (nothing is committed), then runs the component, package and resource tests and the C010 witness against those bytes. For a `current` commit it passes without running anything. |
 
-The comparison job's `promote` step installs only the digest that
-`promotion.json` already approves; it never changes a pin. So on a pull
+The committed-bytes check installs nothing: it only compares. So on a pull
 request whose change altered the component bytes but has not been promoted
-yet, the two candidates agree with each other but not with the approved
-digest, and the job fails with `candidate-digest-mismatch` (see
-[Common failures](#common-failures)). That failure is expected: the
-`build-repro-artifacts` artifact of that very run holds the bytes you promote.
-Because the script stops at the first failure, a lowerer mismatch means the
-verifier comparison did not run in that job; `regenerate` compares both
-components again. If your change left the bytes identical, the job passes
-while `status` still reads `pending`; promote from that run all the same.
+yet, the commit is `pending` and the check does not run on the queue; on
+`main` the pull request is refused (see
+[the base branch decides](#the-base-branch-decides)). A `current` commit whose
+head builds bytes other than the promoted ones fails the check, which lists
+every stale output (see [Common failures](#common-failures)). The
+`build-repro-artifacts` artifact of the run holds the bytes you promote
+whichever way the run ended. If your change left the bytes identical, the
+commit still reads `pending` until you promote from a run.
 
 To find the run and download its artifact:
 
@@ -341,8 +341,8 @@ review and CI gates every pull request also passes.
     ```
 
     The two `G4 build candidate` jobs must pass. `G4 independent build comparison`
-    fails with `candidate-digest-mismatch` if the bytes changed; that is
-    expected. If G4 did not run, see
+    compares only the two builds on a `pending` commit and passes if they
+    agree. If G4 did not run, see
     [the det-gates G4 job](#the-det-gates-g4-job).
 
     Then read the commit the run built, and check that it is exactly your
@@ -418,12 +418,10 @@ its two candidates equal the checked-in bytes.
 
 ## Common failures
 
-**`candidate-digest-mismatch` in `G4 independent build comparison`.** The
-two candidates agree with each other, but not with the digest the compiled
-`promotion.json` approves. Before promotion this is the expected signal that
-your change needs one; follow [the procedure](#promote-your-change). After
-promotion it says only that this head builds different bytes from the ones
-you promoted. Compare the head G4 built with the `g4.sourceCommit` you
+**`Check the exact committed bytes` fails in `G4 independent build comparison`.**
+The commit is `current`, but the two candidates differ from the committed
+bytes, manifests or record, and the step lists each stale output. It says
+that this head builds different bytes from the ones you promoted. Compare the head G4 built with the `g4.sourceCommit` you
 recorded, find the change between them, and promote again from the newest
 run.
 
@@ -443,6 +441,14 @@ Do not promote either candidate. Look for nondeterminism your change added, for
 example hash-map iteration order in generated code, timestamps, or absolute
 paths that escaped `--remap-path-prefix`, fix it and push again.
 
+**`component sources changed without promotion: retarget to promotion-queue, or promote in this PR`.**
+The commit is `pending` and the pull request's base is not `promotion-queue`.
+The jobs `Build and check Edict provider lowerer`, `Build and check Edict
+provider verifier` and `G4 independent build comparison` print this. Retarget
+the pull request to `promotion-queue`, or promote in the pull request by
+hand as [the procedure](#promote-your-change) describes. See
+[the base branch decides](#the-base-branch-decides).
+
 **A README quotes the component digest, and the README is an input.** The
 crate READMEs `crates/echo-edict-provider-lowerer/README.md` and
 `crates/echo-edict-provider-verifier/README.md` match the `inputs.paths`
@@ -455,22 +461,38 @@ component-changing pull request, before its G4 run, as
 [flyingrobots/echo#1414](https://github.com/flyingrobots/echo/issues/1414)
 does for the digests they quote now.
 
-## Planned: the promotion waiting room
-
-> **Planned, not yet available.** Nothing in this section exists on `main`
-> yet. Until it lands, promote by hand as described above, one promotion at a
-> time.
+## The base branch decides
 
 [flyingrobots/echo#1336](https://github.com/flyingrobots/echo/issues/1336)
-plans to promote on merge instead of in each pull request. Source pull
-requests that change the lowerer or verifier would land on a
-`promotion-queue` branch without a promotion, and one queue-to-`main` pull
-request would carry a single G4 promotion for the batch, so `main` stays
-promoted at every commit. Its CI stage,
-[flyingrobots/echo#1339](https://github.com/flyingrobots/echo/issues/1339),
-would let a pull request whose `status` is `pending` pass G4's determinism
-check and a promotion rehearsal instead of the committed-bytes comparison.
-Follow those issues for the current state.
+plans a `promotion-queue` waiting room: source pull requests that change the
+lowerer or verifier land on a `promotion-queue` branch without a promotion,
+and one queue-to-`main` pull request carries a single G4 promotion for the
+batch, so every validated `main` tip is promoted. This section is the CI
+switch for it ([flyingrobots/echo#1339](https://github.com/flyingrobots/echo/issues/1339)).
+The branch itself, its ruleset, the promote run and the merge policy are
+not on `main` yet (flyingrobots/echo#1341); until they are, promote by hand
+as described above, one promotion at a time.
+
+The jobs switch on the pull request's base branch and the state of the
+commit they check. `scripts/component-promotion-mode.sh BASE STATE` holds the
+decision, and `scripts/tests/component_promotion_mode_test.sh` pins it.
+
+| State of the checked commit | Base `promotion-queue` | Any other base, including `main` |
+| --------------------------- | ---------------------- | -------------------------------- |
+| `current`                   | Today's checks: build and compare to the committed bytes | Today's checks |
+| `pending`                   | G4 compares the two builds; `Build and check Edict provider lowerer` and `verifier` build and audit only; `Pending promotion rehearsal` regenerates and tests | Refused with the retarget message |
+
+The required check names do not change. `Build and check Edict provider
+lowerer` and `verifier` decide on the merge ref the job runs on, so they see
+the state a merge would produce. G4 and the rehearsal decide on the pull
+request head they build. A pull request that promotes by hand has a `current`
+head and keeps the checks it has today, on any base.
+
+> **Merge policy: reserved.** When the queue merges to `main`, and how
+> external publications (Ambyte commits, compiler pins) gate that merge, is
+> an owner decision that has not been made. It is not written here, and no
+> check enforces a cadence or an external-dependency rule. The policy goes in
+> this section when it is decided.
 
 ## Related
 

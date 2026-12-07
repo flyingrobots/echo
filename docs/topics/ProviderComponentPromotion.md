@@ -326,14 +326,26 @@ waiting room of flyingrobots/echo#1336). The default branch stays `main`.
   out or runs pull request code: `scripts/route-pr-apply.sh` runs from the
   default branch's checkout, lists the files through the API, and fetches the
   head as git objects only, to read its promotion state. If the base is wrong
-  it runs `gh pr edit --base` and comments why, in both directions. It checks
-  the head and the base again just before retargeting. Retargeting fires
-  `edited` again; the second run finds the base right and does nothing.
+  it runs `gh pr edit --base` and comments why, in both directions. The file
+  listing is relative to the current base, so for a pull request on the queue
+  it also reads the diff against `main` (capped at 300 files, which counts as
+  incomplete); otherwise a branch cut from the queue would flip between the
+  bases on every event. It checks the head and the base name again just
+  before retargeting; a base branch that moves in that window is not
+  rechecked. A retarget made with `GITHUB_TOKEN` does not start another run, so
+  the next event is the next push or edit; with the base right, a run does
+  nothing.
 - Never retargeted: the queue-to-`main` promotion pull request (head
   `promotion-queue`), a same-repository `back-merge/*` or `promote/*` branch into the queue,
   and a pull request that promotes by hand (its head `status` is `current`)
   and so keeps `main`.
+- The hand-promotion exemption reads the head's own list and record, so it is
+  advisory like the rest of the router: only the component checks on the merge
+  ref stop a pending commit from merging into `main`.
 - The router does nothing until the `promotion-queue` branch exists.
+  `pull_request_target` runs the workflow file of the pull request's base
+  branch, so the queue must carry `route-pr.yml` too: create it from a `main`
+  that has the file.
 - The router's answer is advice. A pending commit on `main` is still refused
   by the component checks on the merge ref, so a wrong base cannot merge.
 

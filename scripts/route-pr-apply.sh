@@ -85,8 +85,25 @@ main() {
   fi
 
   local files paths incomplete=0 lock_args=()
-  files="$(gh api --paginate "repos/${repo}/pulls/${pr}/files" |
-    jq -s 'add // []')" || incomplete=1
+  local raw
+  raw="$(gh api --paginate "repos/${repo}/pulls/${pr}/files")" || incomplete=1
+  files="$(jq -s 'add // []' <<<"$raw")" || incomplete=1
+  # The listing is relative to the current base. A branch cut from the queue
+  # lists the queue's pending inputs against main, and nothing against the
+  # queue; so on the queue also read the diff against main, or the pull request
+  # would flip between the bases on every event. The compare API caps its file
+  # list at 300, which counts as incomplete.
+  if ((incomplete == 0)) && [[ "$base" != "$MAIN_BRANCH" ]]; then
+    local against_main
+    against_main="$(gh api "repos/${repo}/compare/${MAIN_BRANCH}...${head_sha}" --jq '.files')" || incomplete=1
+    if ((incomplete == 0)); then
+      if (($(jq 'length' <<<"$against_main") >= 300)); then
+        incomplete=1
+      else
+        files="$(jq -s 'add' <<<"${files}${against_main}")" || incomplete=1
+      fi
+    fi
+  fi
   # Both sides of a rename count. A path with a control character, a short
   # listing or a very large pull request means the list may be incomplete.
   if ((incomplete == 0)); then

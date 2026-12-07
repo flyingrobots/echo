@@ -52,6 +52,7 @@ case "$1" in
     args="$*"
     case "$args" in
       *branches/promotion-queue*) [[ -e "$FIX/queue-exists" ]] ;;
+      *compare/main...*) cat "$FIX/compare.json" ;;
       *pulls/*/files*) cat "$FIX/files.json" ;;
       *contents/Cargo.lock*) cat "$FIX/Cargo.lock" ;;
       *--jq*)
@@ -86,6 +87,7 @@ scenario() {
   cp "$FIX/pr.json" "$FIX/pr-again.json"
   printf '%s\n' "$files" >"$FIX/files.json"
   printf 'pending\n' >"$FIX/status"
+  printf '[]\n' >"$FIX/compare.json"
   printf '%s\n' "$sha" >"$FIX/fetched"
   touch "$FIX/queue-exists"
 }
@@ -117,6 +119,18 @@ run
 scenario back promotion-queue feat/x flyingrobots/echo "$docs"
 run
 [[ "$(calls)" == *"--base main"* ]] || fail "docs on queue: no retarget to main: $(calls)"
+
+# A branch cut from the queue lists the queue's inputs only against main: the
+# PR stays on the queue instead of flipping back.
+scenario cut promotion-queue feat/x flyingrobots/echo "$docs"
+printf '%s\n' "$lowerer" >"$FIX/compare.json"
+run
+[[ -z "$(calls)" ]] || fail "queue-cut docs PR flipped: $(calls)"
+# More than 300 files against main is incomplete: the queue.
+scenario big promotion-queue feat/x flyingrobots/echo "$docs"
+jq -n '[range(0;300) | {filename: "docs/f\(.)"}]' >"$FIX/compare.json"
+run
+[[ -z "$(calls)" ]] || fail "capped compare: unexpected calls: $(calls)"
 
 # A component PR already on the queue stays.
 scenario queued promotion-queue feat/x flyingrobots/echo "$lowerer"

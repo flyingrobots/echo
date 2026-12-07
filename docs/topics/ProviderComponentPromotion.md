@@ -20,6 +20,15 @@ you are likely to meet.
 which owns the exact builder, the input projection format and the promotion
 record's field contract. This page owns the contributor workflow.
 
+> **Note:** The owner accepted a redesign on 2026-12-07 that separates source
+> integration from publication through a protected `promotion-queue` and
+> batched promotions. See the
+> [promotion waiting room RFC](../architecture/promotion-waiting-room-rfc.md)
+> and its [decision record](../architecture/promotion-waiting-room-decision.md).
+> It is not implemented. Until its activation gates and acceptance witnesses
+> pass, the per-PR workflow on this page stays in force and every step below
+> applies unchanged.
+
 ## What a promoted component is
 
 Echo ships two WebAssembly components that implement Ambyte's target-provider

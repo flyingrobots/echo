@@ -12,22 +12,19 @@
 //!   each to a slot node records membership for exactly the present places;
 //! - one `meta` node whose attachment is the committed snapshot.
 //!
-//! A cell that does not decode is treated as absent and never panics.
-//! Owner chains deeper than [`MAX_OWNER_DEPTH`] do not decode, so a hostile
-//! chain cannot recurse without bound on the read path.
+//! The kernel refuses owner chains deeper than [`MAX_OWNER_DEPTH`] before
+//! anything is stored, so the stored cells always decode. A cell that still
+//! does not decode is treated as absent and never panics.
 
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
 
-use super::{SlotCollection, SlotCommit, SlotPlace, SlotState, SupportKey};
+use super::{SlotCollection, SlotCommit, SlotPlace, SlotState, SupportKey, MAX_OWNER_DEPTH};
 use crate::{
     make_edge_id, make_node_id, make_type_id, AtomPayload, AttachmentValue, EdgeRecord, GraphStore,
     NodeId, NodeRecord, WarpId,
 };
-
-/// The deepest owner chain a stored cell may decode to.
-pub const MAX_OWNER_DEPTH: usize = 64;
 
 fn put(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);

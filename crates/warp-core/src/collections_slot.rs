@@ -10,7 +10,10 @@
 //! against committed state, buffers every effect privately, and applies them
 //! only when every check passes. A refusal changes nothing but history.
 //!
-//! Refusal precedence, first failure wins:
+//! Refusal precedence, first failure wins. Before any of it, a place whose
+//! owner chain is deeper than [`MAX_OWNER_DEPTH`] refuses `modelBound`, so
+//! no check recurses over a hostile chain (echo#1677 review ruling, codex
+//! re-review queued):
 //! 1. `duplicateMutation`: two exclusive requests on one place.
 //! 2. `unavailable`: a required subject lies outside the authority.
 //! 3. `incomplete`: a required claim is missing or partial.
@@ -28,6 +31,10 @@
 //! keeps the state in an Echo graph (echo#1677).
 
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The deepest owner chain the kernel admits. A deeper place refuses
+/// `modelBound` before any other check, in every state implementation.
+pub const MAX_OWNER_DEPTH: usize = 64;
 
 pub mod binding;
 pub mod graph;
@@ -67,6 +74,18 @@ impl SlotCollection {
     #[must_use]
     pub fn owner(&self) -> Option<&SlotPlace> {
         self.owner.as_deref()
+    }
+
+    /// The number of owners above this collection, counted without recursion.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        let mut depth = 0;
+        let mut owner = self.owner();
+        while let Some(place) = owner {
+            depth += 1;
+            owner = place.collection.owner();
+        }
+        depth
     }
 }
 
@@ -526,6 +545,16 @@ impl<S: SlotState> SlotStore<S> {
         ),
         Refusal,
     > {
+        if let Some(request) = candidate
+            .requests
+            .iter()
+            .find(|request| request.place().collection.depth() > MAX_OWNER_DEPTH)
+        {
+            return Err((
+                SlotFailure::ModelBound,
+                SlotSubject::Place(request.place().clone()),
+            ));
+        }
         let mut exclusive = BTreeSet::new();
         for request in &candidate.requests {
             if !matches!(request, SlotRequest::Get(_)) && !exclusive.insert(request.place()) {

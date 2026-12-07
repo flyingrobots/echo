@@ -71,60 +71,219 @@ fn add(place: SlotPlace, text: &str) -> SlotRequest {
     SlotRequest::Add(place, text.as_bytes().to_vec())
 }
 
-/// Steps: (basis behind the current snapshot, requests). Claims are honest at
-/// the current state, so a stale basis exercises conflicts, not mismatches.
-fn script() -> Vec<(u64, Vec<SlotRequest>)> {
+/// A step's basis that means the store's snapshot when the step runs.
+const CURRENT: u64 = u64::MAX;
+
+/// How a step bends an honest candidate.
+#[derive(Clone, Copy)]
+enum Bend {
+    Honest,
+    /// No authority at all: refuses `unavailable`.
+    NoAuthority,
+    /// Every claim partial: refuses `incomplete`.
+    Partial,
+    /// A basis past the snapshot: refuses `basisMismatch`.
+    FutureBasis,
+    /// A claim that contradicts state: refuses `basisMismatch`.
+    WrongClaim,
+}
+
+/// Steps: (basis, bend, requests). Claims are honest at the current state, so
+/// a stale basis exercises conflicts, not mismatches.
+fn script() -> Vec<(u64, Bend, Vec<SlotRequest>)> {
+    use Bend::{FutureBasis, Honest, NoAuthority, Partial, WrongClaim};
     vec![
-        (0, vec![add(doc("a"), "doc")]),
-        (1, vec![add(line("a", "x"), "hello")]),
-        (2, vec![SlotRequest::Get(line("a", "x"))]),
+        (0, Honest, vec![add(doc("a"), "doc")]),
+        (1, Honest, vec![add(line("a", "x"), "hello")]),
+        (2, Honest, vec![SlotRequest::Get(line("a", "x"))]),
         (
             2,
+            Honest,
             vec![SlotRequest::Replace(line("a", "x"), b"world".to_vec())],
         ),
         (
             3,
+            Honest,
             vec![SlotRequest::Replace(line("a", "x"), b"world".to_vec())],
         ),
-        (3, vec![add(line("a", "y"), "stale basis")]),
-        (3, vec![add(doc("a"), "again")]),
-        (3, vec![add(line("b", "z"), "no owner")]),
-        (3, vec![SlotRequest::Remove(doc("a"))]),
-        (3, vec![add(doc("a"), "dup"), add(doc("a"), "dup")]),
-        (3, vec![SlotRequest::Remove(line("a", "x"))]),
-        (4, vec![SlotRequest::Remove(doc("a"))]),
-        (5, vec![add(doc("b"), "second")]),
+        (3, Honest, vec![add(line("a", "y"), "stale basis")]),
+        (3, Honest, vec![add(doc("a"), "again")]),
+        (3, Honest, vec![add(line("b", "z"), "no owner")]),
+        (3, Honest, vec![SlotRequest::Remove(doc("a"))]),
+        (3, Honest, vec![add(doc("a"), "dup"), add(doc("a"), "dup")]),
+        (3, NoAuthority, vec![SlotRequest::Get(doc("a"))]),
+        (3, Partial, vec![SlotRequest::Get(doc("a"))]),
+        (3, FutureBasis, vec![SlotRequest::Get(doc("a"))]),
+        (3, WrongClaim, vec![SlotRequest::Get(doc("a"))]),
+        (3, Honest, vec![SlotRequest::Remove(line("a", "x"))]),
+        (4, Honest, vec![SlotRequest::Remove(doc("a"))]),
+        // Re-adding a tombstoned place, and a stale reader of its absence.
+        (5, Honest, vec![add(doc("a"), "reborn")]),
+        (5, Honest, vec![SlotRequest::Get(doc("a"))]),
+        (6, Honest, vec![add(doc("b"), "second")]),
         (
-            6,
+            7,
+            Honest,
             vec![add(line("b", "q"), "child"), SlotRequest::Get(doc("b"))],
         ),
-        (6, vec![SlotRequest::Replace(line("b", "gone"), Vec::new())]),
+        (7, Honest, vec![SlotRequest::Remove(doc("b"))]),
+        (
+            CURRENT,
+            Honest,
+            vec![SlotRequest::Replace(line("a", "gone"), Vec::new())],
+        ),
     ]
+}
+
+fn bend<S: SlotState>(
+    store: &SlotStore<S>,
+    basis: u64,
+    how: Bend,
+    requests: Vec<SlotRequest>,
+    id: u8,
+) -> SlotCandidate {
+    let basis = if basis == CURRENT {
+        store.snapshot()
+    } else {
+        basis
+    };
+    let mut candidate = honest(store, basis, requests, id);
+    match how {
+        Bend::Honest => {}
+        Bend::NoAuthority => candidate.authority.clear(),
+        Bend::Partial => {
+            for (_, claim) in &mut candidate.claims {
+                *claim = SlotClaim::Partial;
+            }
+        }
+        Bend::FutureBasis => candidate.basis = store.snapshot() + 5,
+        Bend::WrongClaim => {
+            for (_, claim) in &mut candidate.claims {
+                *claim = SlotClaim::Present(b"never stored".to_vec());
+            }
+        }
+    }
+    candidate
+}
+
+/// Every key the script can touch: versions, members and children must agree.
+fn assert_states_agree(memory: &SlotStore, graph: &SlotStore<GraphState>, step: usize) {
+    let places = [
+        doc("a"),
+        doc("b"),
+        line("a", "x"),
+        line("a", "y"),
+        line("b", "q"),
+        line("b", "z"),
+        line("a", "gone"),
+    ];
+    for place in &places {
+        for key in [
+            SupportKey::Slot(place.clone()),
+            SupportKey::Owner(place.clone()),
+            SupportKey::Children(place.clone()),
+        ] {
+            assert_eq!(
+                memory.state().version(&key),
+                graph.state().version(&key),
+                "step {step} version of {key:?}"
+            );
+        }
+        assert_eq!(
+            memory.state().value(place),
+            graph.state().value(place),
+            "step {step} value of {place:?}"
+        );
+        assert_eq!(
+            memory.state().children(place),
+            graph.state().children(place),
+            "step {step} children of {place:?}"
+        );
+    }
+    for collection in [
+        root_collection("docs"),
+        SlotCollection::owned(doc("a"), b"lines".to_vec()),
+        SlotCollection::owned(doc("b"), b"lines".to_vec()),
+    ] {
+        let key = SupportKey::Range(collection.clone());
+        assert_eq!(
+            memory.state().version(&key),
+            graph.state().version(&key),
+            "step {step} range version"
+        );
+        assert_eq!(
+            memory.state().members(&collection),
+            graph.state().members(&collection),
+            "step {step} members"
+        );
+    }
 }
 
 #[test]
 fn the_graph_store_matches_the_memory_store_on_a_scripted_run() {
     let mut memory = SlotStore::new();
     let mut graph = graph_store();
-    for (index, (basis, requests)) in script().into_iter().enumerate() {
+    for (index, (basis, how, requests)) in script().into_iter().enumerate() {
         let id = u8::try_from(index).unwrap() + 1;
         // Claims come from each store itself; equal state gives equal claims.
-        let from_memory = honest(&memory, basis, requests.clone(), id);
-        let from_graph = honest(&graph, basis, requests, id);
+        let from_memory = bend(&memory, basis, how, requests.clone(), id);
+        let from_graph = bend(&graph, basis, how, requests, id);
         assert_eq!(from_memory.claims, from_graph.claims, "step {index} claims");
+        let hash_before = graph.state().graph().canonical_state_hash();
         let a = memory.admit(&from_memory);
         let b = graph.admit(&from_graph);
         assert_eq!(a, b, "step {index} outcome");
+        if matches!(b, SlotOutcome::Refused(_)) {
+            assert_eq!(
+                graph.state().graph().canonical_state_hash(),
+                hash_before,
+                "step {index} refusal changed the graph"
+            );
+        }
         assert_eq!(memory.snapshot(), graph.snapshot(), "step {index} snapshot");
+        assert_states_agree(&memory, &graph, index);
     }
     assert_eq!(memory.history(), graph.history());
-    let refused = memory
+    let codes: BTreeSet<_> = graph
         .history()
         .iter()
-        .filter(|outcome| matches!(outcome, SlotOutcome::Refused(_)))
-        .count();
-    assert!(memory.snapshot() >= 4, "the script commits several changes");
-    assert!(refused >= 4, "the script refuses several candidates");
+        .filter_map(|outcome| match outcome {
+            SlotOutcome::Refused(refusal) => Some(refusal.failure.code()),
+            SlotOutcome::Admitted(_) => None,
+        })
+        .collect();
+    for code in [
+        "alreadyPresent",
+        "basisMismatch",
+        "conflict",
+        "duplicateMutation",
+        "incomplete",
+        "notEmpty",
+        "notFound",
+        "ownerMissing",
+        "unavailable",
+    ] {
+        assert!(codes.contains(code), "the script never refuses {code}");
+    }
+}
+
+#[test]
+fn a_change_at_the_last_snapshot_refuses_model_bound_over_both_stores() {
+    fn run<S: SlotState>(mut store: SlotStore<S>) -> SlotOutcome {
+        store.state.commit(&SlotCommit {
+            snapshot: u64::MAX,
+            values: Vec::new(),
+            slots: Vec::new(),
+            ranges: Vec::new(),
+            children: Vec::new(),
+        });
+        let candidate = honest(&store, u64::MAX, vec![add(doc("a"), "doc")], 1);
+        store.admit(&candidate)
+    }
+    let memory = run(SlotStore::new());
+    let graph = run(graph_store());
+    assert_eq!(memory, graph);
+    assert!(matches!(memory, SlotOutcome::Refused(r) if r.failure == SlotFailure::ModelBound));
 }
 
 #[test]
@@ -183,13 +342,43 @@ fn a_removed_place_keeps_its_version_so_an_absence_claim_conflicts() {
     );
 }
 
-#[test]
-fn an_owner_chain_past_the_depth_bound_does_not_decode() {
+/// A place whose owner chain is `owners` deep.
+fn chain(owners: usize) -> SlotPlace {
     let mut place = doc("root");
-    for _ in 0..=graph::MAX_OWNER_DEPTH + 1 {
+    for _ in 0..owners {
         place = SlotPlace::new(SlotCollection::owned(place, b"c".to_vec()), b"k".to_vec());
     }
+    place
+}
+
+#[test]
+fn an_owner_chain_past_the_bound_is_refused_not_dropped_over_both_stores() {
+    let at_bound = chain(MAX_OWNER_DEPTH);
+    let past_bound = chain(MAX_OWNER_DEPTH + 1);
+    let mut memory = SlotStore::new();
+    let mut graph = graph_store();
+    for place in [&at_bound, &past_bound] {
+        // The kernel judges depth before authority, claims or state.
+        let request = vec![SlotRequest::Add(place.clone(), b"v".to_vec())];
+        let mut candidate = honest(&memory, 0, request, 1);
+        candidate.claims.clear();
+        let a = memory.admit(&candidate);
+        let b = graph.admit(&candidate);
+        assert_eq!(a, b);
+        if place == &past_bound {
+            assert!(matches!(a, SlotOutcome::Refused(r) if r.failure == SlotFailure::ModelBound));
+        }
+    }
+    assert_eq!(memory.snapshot(), graph.snapshot());
+    assert_eq!(graph.state().value(&past_bound), None);
+    assert_eq!(graph.snapshot(), memory.snapshot());
+}
+
+#[test]
+fn a_stored_cell_that_does_not_decode_reads_as_absent() {
+    let place = chain(MAX_OWNER_DEPTH + 2);
     let mut state = GraphState::new(make_warp_id("collections-slot-depth"));
+    // Below the kernel: a commit the kernel would have refused.
     state.commit(&SlotCommit {
         snapshot: 1,
         values: vec![(place.clone(), Some(b"v".to_vec()))],
@@ -197,8 +386,6 @@ fn an_owner_chain_past_the_depth_bound_does_not_decode() {
         ranges: Vec::new(),
         children: Vec::new(),
     });
-    // The cell is stored but refuses to decode: the read is absent, not a
-    // recursion over a hostile chain.
     assert_eq!(state.value(&place), None);
     assert_eq!(state.snapshot(), 1);
 }

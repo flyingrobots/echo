@@ -1,0 +1,16 @@
+name: pt-5
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+permissions:
+  contents: read
+
+jobs:
+  j:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: env
+        env:
+          ROUTING_MODE: ${{ vars.PROMOTION_ROUTING || 'advisory' }}
+        run: echo env
+      - run: echo pt-5

@@ -1,0 +1,12 @@
+name: pt-1
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+
+
+jobs:
+  j:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo bare
+      - run: echo pt-1

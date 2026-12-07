@@ -107,7 +107,7 @@ mod trusted_edit_exports {
     use js_sys::{Array, Object, Reflect};
     use wasm_bindgen::prelude::*;
 
-    use crate::trusted_edit_host::{Committed, EditSession, Receipt, Refusal};
+    use crate::trusted_edit_host::{Basis, Committed, EditSession, Receipt, Refusal};
 
     thread_local! {
         static SESSIONS: RefCell<Vec<Option<EditSession>>> = const { RefCell::new(Vec::new()) };
@@ -141,12 +141,38 @@ mod trusted_edit_exports {
     fn committed_object(done: &Committed) -> Object {
         let object = Object::new();
         set(&object, "receipt", receipt_object(&done.receipt));
-        set(&object, "basisBefore", done.basis_before.as_str());
-        set(&object, "basisAfter", done.basis_after.as_str());
+        set(&object, "basisBefore", basis_object(&done.basis_before));
+        set(&object, "basisAfter", basis_object(&done.basis_after));
         set(&object, "start", done.start as f64);
         set(&object, "end", done.end as f64);
         set(&object, "inserted", done.inserted as f64);
         object
+    }
+
+    fn basis_object(basis: &Basis) -> Object {
+        let object = Object::new();
+        set(&object, "digest", basis.digest.as_str());
+        #[allow(clippy::cast_precision_loss)]
+        set(&object, "worldlineTick", basis.worldline_tick as f64);
+        object
+    }
+
+    /// Reads `{digest, worldlineTick}`; anything else is no known basis.
+    fn parse_basis(value: &JsValue) -> Option<Basis> {
+        let digest = Reflect::get(value, &JsValue::from_str("digest"))
+            .ok()?
+            .as_string()?;
+        let tick = Reflect::get(value, &JsValue::from_str("worldlineTick"))
+            .ok()?
+            .as_f64()?;
+        let in_range = tick.is_finite()
+            && tick.fract() == 0.0
+            && (0.0..=9_007_199_254_740_991.0).contains(&tick);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        in_range.then_some(Basis {
+            digest,
+            worldline_tick: tick as u64,
+        })
     }
 
     fn refusal_object(refusal: &Refusal) -> Object {
@@ -222,7 +248,7 @@ mod trusted_edit_exports {
     #[wasm_bindgen]
     pub fn edit_propose(
         handle: u32,
-        basis: &str,
+        basis: &JsValue,
         start: f64,
         end: f64,
         replacement: &str,
@@ -231,7 +257,10 @@ mod trusted_edit_exports {
             let (Some(start), Some(end)) = (offset(start), offset(end)) else {
                 return outcome(false, "refusal", refusal_object(&Refusal::BadOffset));
             };
-            match session.propose(basis, start, end, replacement) {
+            let Some(basis) = parse_basis(basis) else {
+                return outcome(false, "refusal", refusal_object(&Refusal::UnknownBasis));
+            };
+            match session.propose(&basis, start, end, replacement) {
                 Ok(done) => outcome(true, "committed", committed_object(&done)),
                 Err(refusal) => outcome(false, "refusal", refusal_object(&refusal)),
             }
@@ -255,7 +284,7 @@ mod trusted_edit_exports {
             match session.read(from, limit) {
                 Ok(view) => {
                     let object = Object::new();
-                    set(&object, "basis", view.basis.as_str());
+                    set(&object, "basis", basis_object(&view.basis));
                     set(&object, "text", view.text.as_str());
                     set(&object, "offset", view.offset as f64);
                     set(&object, "truncated", view.truncated);

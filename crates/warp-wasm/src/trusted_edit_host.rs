@@ -462,15 +462,26 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// The observed head an edit is proposed against: the text's digest and the
+/// worldline tick at which Echo held it. The tick is what separates a text the
+/// document has returned to (A, B, A) from the one the proposer saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Basis {
+    /// Hex digest of the whole text.
+    pub digest: String,
+    /// Echo's worldline tick when it held that text.
+    pub worldline_tick: u64,
+}
+
 /// A committed edit: Echo's receipt and the text identities around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committed {
     /// Echo's receipt facts for the commit.
     pub receipt: Receipt,
-    /// Hex digest of the text before the edit.
-    pub basis_before: String,
-    /// Hex digest of the text Echo holds after the edit (the new basis).
-    pub basis_after: String,
+    /// The basis the edit was proposed against.
+    pub basis_before: Basis,
+    /// The basis after the edit: the head to propose against next.
+    pub basis_after: Basis,
     /// Edit range start in bytes of the earlier text.
     pub start: usize,
     /// Edit range end in bytes of the earlier text.
@@ -482,8 +493,8 @@ pub struct Committed {
 /// What a bounded read returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
-    /// Hex digest of the whole text Echo holds: the basis for the next edit.
-    pub basis: String,
+    /// The observed head Echo holds: the basis for the next edit.
+    pub basis: Basis,
     /// The requested window, ending on a character boundary.
     pub text: String,
     /// Window start in bytes.
@@ -500,7 +511,7 @@ pub struct View {
 pub struct EditSession {
     host: EditHost,
     /// Recently held texts by basis, so a stale proposal reaches Echo.
-    versions: Vec<(String, Vec<u8>)>,
+    versions: Vec<(Basis, Vec<u8>)>,
     history: Vec<Committed>,
 }
 
@@ -517,11 +528,21 @@ impl EditSession {
     pub fn open(text: &str) -> Result<Self, EditHostError> {
         let host = EditHost::open(text.as_bytes())?;
         let held = host.atom().unwrap_or_default();
-        Ok(Self {
-            versions: vec![(basis_of(&held), held)],
+        let mut session = Self {
+            versions: Vec::new(),
             host,
             history: Vec::new(),
-        })
+        };
+        let basis = session.current_basis(&held);
+        session.versions.push((basis, held));
+        Ok(session)
+    }
+
+    fn current_basis(&self, held: &[u8]) -> Basis {
+        Basis {
+            digest: basis_of(held),
+            worldline_tick: self.host.position().map_or(0, |(tick, _)| tick),
+        }
     }
 
     fn held(&self) -> Vec<u8> {
@@ -551,7 +572,7 @@ impl EditSession {
             end -= 1;
         }
         Ok(View {
-            basis: basis_of(&held),
+            basis: self.current_basis(&held),
             text: text[offset..end].to_owned(),
             offset,
             truncated: end < total_len,
@@ -568,7 +589,7 @@ impl EditSession {
     /// A [`Refusal`]; the text is unchanged.
     pub fn propose(
         &mut self,
-        basis: &str,
+        basis: &Basis,
         start: usize,
         end: usize,
         replacement: &str,
@@ -600,7 +621,17 @@ impl EditSession {
         next.extend_from_slice(replacement.as_bytes());
         next.extend_from_slice(&base[end..]);
 
-        let stale = basis_of(&self.held()) != basis;
+        let current = self.current_basis(&self.held());
+        let stale = current != *basis;
+        if stale && current.digest == basis.digest {
+            // The same text, held at an earlier tick: the document changed
+            // and came back. Echo's operation compares content only, so the
+            // host refuses on the observed tick.
+            return Err(Refusal::StaleBasis(format!(
+                "the document moved from worldline tick {} to {} since this basis",
+                basis.worldline_tick, current.worldline_tick
+            )));
+        }
         let submission = self
             .host
             .submit(&base, &next)
@@ -613,8 +644,8 @@ impl EditSession {
                 let held = self.held();
                 let committed = Committed {
                     receipt,
-                    basis_before: basis.to_owned(),
-                    basis_after: basis_of(&held),
+                    basis_before: basis.clone(),
+                    basis_after: self.current_basis(&held),
                     start,
                     end,
                     inserted: replacement.len(),
@@ -706,7 +737,15 @@ mod session_tests {
         let mut s = session("héllo");
         let basis = s.read(0, 16).expect("read").basis;
         assert!(matches!(
-            s.propose(&"0".repeat(64), 0, 0, "x"),
+            s.propose(
+                &Basis {
+                    digest: "0".repeat(64),
+                    worldline_tick: 0
+                },
+                0,
+                0,
+                "x"
+            ),
             Err(Refusal::UnknownBasis)
         ));
         assert!(matches!(
@@ -756,5 +795,25 @@ mod session_tests {
         assert_eq!(history[1].receipt.worldline_tick_after, 2);
         assert_eq!(history[0].basis_after, history[1].basis_before);
         assert_eq!(s.read(0, 8).expect("read").text, "cba");
+    }
+
+    #[test]
+    fn a_proposal_on_a_text_the_document_returned_to_is_stale() {
+        // A, then B, then A again: the digest matches but the state moved.
+        let mut s = session("A");
+        let first_a = s.read(0, 8).expect("read").basis;
+        assert_eq!(first_a.worldline_tick, 0);
+        s.propose(&first_a, 0, 1, "B").expect("to B");
+        let b = s.read(0, 8).expect("read").basis;
+        s.propose(&b, 0, 1, "A").expect("back to A");
+        let second_a = s.read(0, 8).expect("read").basis;
+        assert_eq!(second_a.digest, first_a.digest);
+        assert_eq!(second_a.worldline_tick, 2);
+        let refusal = s.propose(&first_a, 0, 1, "Z").expect_err("ABA");
+        assert!(matches!(refusal, Refusal::StaleBasis(_)), "{refusal:?}");
+        assert_eq!(s.read(0, 8).expect("read").text, "A");
+        assert_eq!(s.history().len(), 2);
+        // The current observed head still commits.
+        s.propose(&second_a, 0, 1, "Z").expect("current head");
     }
 }

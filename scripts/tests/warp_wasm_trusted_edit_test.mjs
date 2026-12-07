@@ -30,17 +30,18 @@ test('open, propose, read: Echo commits a range edit and the page reads it back'
     const first = wasm.edit_read(h, 0, 4096);
     assert.equal(first.ok, true);
     assert.equal(first.view.text, SOURCE);
-    assert.match(first.view.basis, /^[0-9a-f]{64}$/);
+    assert.match(first.view.basis.digest, /^[0-9a-f]{64}$/);
+    assert.equal(first.view.basis.worldlineTick, 0);
 
     const done = wasm.edit_propose(h, first.view.basis, 3, 7, 'start');
     assert.equal(done.ok, true);
     assert.equal(done.committed.receipt.posture, 'committed');
     assert.equal(done.committed.receipt.worldlineTickAfter, 1);
-    assert.equal(done.committed.basisBefore, first.view.basis);
+    assert.deepEqual(done.committed.basisBefore, first.view.basis);
 
     const after = wasm.edit_read(h, 0, 4096);
     assert.equal(after.view.text, SOURCE.replace('main', 'start'));
-    assert.equal(after.view.basis, done.committed.basisAfter);
+    assert.deepEqual(after.view.basis, done.committed.basisAfter);
     assert.equal(wasm.edit_history(h).length, 1);
   } finally {
     wasm.edit_close(h);
@@ -71,7 +72,11 @@ test('reads are bounded and bad ranges are refused as data', () => {
     assert.equal(window.view.totalLen, 7);
     const basis = window.view.basis;
     assert.equal(wasm.edit_propose(h, basis, 2, 3, 'x').refusal.kind, 'bad_range');
-    assert.equal(wasm.edit_propose(h, '0'.repeat(64), 0, 0, 'x').refusal.kind, 'unknown_basis');
+    assert.equal(
+      wasm.edit_propose(h, { digest: '0'.repeat(64), worldlineTick: 0 }, 0, 0, 'x').refusal.kind,
+      'unknown_basis',
+    );
+    assert.equal(wasm.edit_propose(h, 'not a basis', 0, 0, 'x').refusal.kind, 'unknown_basis');
     assert.throws(() => wasm.edit_read(999, 0, 1));
   } finally {
     wasm.edit_close(h);
@@ -103,6 +108,26 @@ test('the stale refusal names the obstruction Echo returned', () => {
     wasm.edit_propose(h, stale, 0, 0, 'x');
     const refused = wasm.edit_propose(h, stale, 0, 0, 'y');
     assert.match(refused.refusal.message, /PreconditionMismatch/);
+  } finally {
+    wasm.edit_close(h);
+  }
+});
+
+test('a proposal on a text the document returned to is stale (A, B, A)', () => {
+  const h = wasm.edit_open('A');
+  try {
+    const firstA = wasm.edit_read(h, 0, 8).view.basis;
+    assert.equal(wasm.edit_propose(h, firstA, 0, 1, 'B').ok, true);
+    const b = wasm.edit_read(h, 0, 8).view.basis;
+    assert.equal(wasm.edit_propose(h, b, 0, 1, 'A').ok, true);
+    const secondA = wasm.edit_read(h, 0, 8).view.basis;
+    assert.equal(secondA.digest, firstA.digest);
+    assert.equal(secondA.worldlineTick, 2);
+    const refused = wasm.edit_propose(h, firstA, 0, 1, 'Z');
+    assert.equal(refused.ok, false);
+    assert.equal(refused.refusal.kind, 'stale_basis');
+    assert.equal(wasm.edit_read(h, 0, 8).view.text, 'A');
+    assert.equal(wasm.edit_propose(h, secondA, 0, 1, 'Z').ok, true);
   } finally {
     wasm.edit_close(h);
   }

@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+name: PR Changelog
+
+on:
+    pull_request:
+        types: [opened, edited, reopened, synchronize]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: pr-changelog-${{ github.event.pull_request.number }}
+    cancel-in-progress: true
+
+jobs:
+    pr-changelog:
+        name: PR Changelog
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - name: Test the changelog section tooling
+              run: python3 scripts/tests/changelog_sections_test.py
+            - name: Check the PR's ## Changelog section and CHANGELOG.md edits
+              env:
+                  PR_BODY: ${{ github.event.pull_request.body }}
+                  HEAD_REF: ${{ github.head_ref }}
+                  PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+                  HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+                  BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+              run: |
+                  CHANGED_FILES="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+                  export CHANGED_FILES
+                  python3 scripts/changelog_sections.py check

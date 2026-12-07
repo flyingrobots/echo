@@ -24,6 +24,7 @@ sha2 = "0.10"
 echo-wasm-abi = { workspace = true }
 echo-runtime-schema = { workspace = true }
 echo-registry-api = { workspace = true }
+echo-collections-slot = { workspace = true }
 echo-edict-canonical = { workspace = true }
 echo-edict-pure = { workspace = true }
 echo-edict-semantic-bound = { workspace = true }
@@ -95,6 +96,16 @@ required-features = ["native_rule_bootstrap", "trusted_runtime"]
 
 [[bench]]
 name = "game_scenes"
+harness = false
+required-features = ["native_rule_bootstrap", "trusted_runtime"]
+
+[[bench]]
+name = "scene_fixtures_profile"
+harness = false
+required-features = ["native_rule_bootstrap", "trusted_runtime", "application_root_profile"]
+
+[[bench]]
+name = "f5_durability"
 harness = false
 required-features = ["native_rule_bootstrap", "trusted_runtime"]
 

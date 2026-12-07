@@ -60,6 +60,7 @@ pub mod causal_wal;
 mod causal_wal_tests;
 mod clock;
 mod cmd;
+pub mod collections_slot;
 mod constants;
 mod contract_host;
 mod contract_inverse;

@@ -61,3 +61,6 @@ std-env crates/warp-core/src/trusted_runtime_host/effect_tick_tests/wal_recovery
 std-fs crates/warp-core/src/trusted_runtime_host/effect_tick_tests/wal_recovery.rs effect WAL recovery fixture I/O (segment tear and byte-forgery) only.
 std-fs crates/echo-edict-provider-verifier/src/executable_operation/shared_bound_tests.rs retained-corpus fixture reads in a cfg(test) module only; sorted before use.
 std-fs crates/echo-edict-provider-lowerer/src/executable_operation/shared_bound_tests.rs retained-corpus fixture reads in a cfg(test) module only; sorted before use.
+std-env crates/warp-core/benches/scene_fixtures_profile.rs benchmark profiler driver reads its round count from the environment; it is not linked into the runtime and decides no history.
+std-env crates/warp-core/benches/f5_durability.rs benchmark driver reads its WAL directory from the environment; it is not linked into the runtime and decides no history.
+std-fs crates/warp-core/benches/f5_durability.rs benchmark driver creates, sizes and removes its own per-round WAL directories; it is not linked into the runtime.

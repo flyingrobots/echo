@@ -30,7 +30,7 @@ set -euo pipefail
 #   ./scripts/ban-globals.sh
 #
 # Optional env:
-#   BAN_GLOBALS_PATHS="crates/warp-core crates/warp-math crates/warp-wasm crates/echo-wasm-abi crates/echo-edict-canonical crates/echo-edict-pure crates/echo-edict-semantic-bound crates/echo-edict-provider-lowerer crates/echo-edict-provider-verifier"
+#   BAN_GLOBALS_PATHS="crates/warp-core crates/warp-math crates/warp-wasm crates/echo-wasm-abi crates/echo-edict-canonical crates/echo-collections-slot crates/echo-edict-pure crates/echo-edict-semantic-bound crates/echo-edict-provider-lowerer crates/echo-edict-provider-verifier"
 #   BAN_GLOBALS_ALLOWLIST=".ban-globals-allowlist"
 #   DETERMINISM_FORCE_NO_RG=1   use the perl/find backend even when rg exists
 #
@@ -41,7 +41,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 source scripts/lib/determinism-scan.sh
 
-PATHS_DEFAULT="crates/warp-core crates/warp-math crates/warp-wasm crates/echo-wasm-abi crates/echo-edict-canonical crates/echo-edict-pure crates/echo-edict-semantic-bound crates/echo-edict-provider-lowerer crates/echo-edict-provider-verifier"
+PATHS_DEFAULT="crates/warp-core crates/warp-math crates/warp-wasm crates/echo-wasm-abi crates/echo-edict-canonical crates/echo-collections-slot crates/echo-edict-pure crates/echo-edict-semantic-bound crates/echo-edict-provider-lowerer crates/echo-edict-provider-verifier"
 PATHS="${BAN_GLOBALS_PATHS:-$PATHS_DEFAULT}"
 
 ALLOWLIST="${BAN_GLOBALS_ALLOWLIST:-.ban-globals-allowlist}"

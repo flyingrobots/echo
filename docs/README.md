@@ -25,6 +25,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 - [One admission path into the tick](architecture/one-admission-path.md) and its [owner decisions](architecture/one-admission-path-decisions.md) (accepted design, not implemented except installation of the bounded-read program kind)
 - [Participant history as a braid](architecture/participant-history-as-a-braid.md) (accepted design, not implemented)
 - [Continuum transport](architecture/continuum-transport.md)
+- [Promotion waiting room RFC](architecture/promotion-waiting-room-rfc.md) and [decision record](architecture/promotion-waiting-room-decision.md) (accepted design, not implemented; the per-PR promotion workflow stays in force)
 - [Echo optics adapter notes](architecture/echo-optics-adapter-notes.md)
 - [Echo × Keep physical content boundary](architecture/echo-keep-physical-content-boundary.md)
 
@@ -34,7 +35,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 
 ## Studies
 
-- [Footprint blockers from an owner index](studies/lazy-blockers.md)
+- [Footprint blockers from an owner index](topics/scheduler/studies/lazy-blockers.md)
 
 ## Living Topics
 
@@ -93,6 +94,7 @@ relationships.
 - [Deterministic math hazards](determinism/DETERMINISTIC_MATH.md)
 - [DIND harness](determinism/dind-harness.md)
 - [Scheduler performance](benchmarks/scheduler-performance-warp-core.md)
+- [Stack measurements on main](topics/scheduler/studies/stack-measurements.md)
 - [Benchmark scene fixtures](topics/BenchmarkSceneFixtures.md)
 - [Experimental application root](topics/ApplicationRoot.md)
 

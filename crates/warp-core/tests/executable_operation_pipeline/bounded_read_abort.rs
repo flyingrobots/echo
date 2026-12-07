@@ -30,7 +30,7 @@ use warp_core::{
 
 /// A lawful grant with no capability, over the whole worldline: a read under
 /// it needs `ReadAtoms` and lacks it (C009 Table 61, grant B).
-fn grant_without_capability() -> EchoBoundedReadGrantV1 {
+pub(super) fn grant_without_capability() -> EchoBoundedReadGrantV1 {
     EchoBoundedReadGrantV1::new(
         vec![],
         vec![EchoBoundedReadAuthorizationV1::WholeWorldline {
@@ -40,7 +40,7 @@ fn grant_without_capability() -> EchoBoundedReadGrantV1 {
     .expect("a grant with no capability is lawful")
 }
 
-fn install_grant(owner: &mut TrustedRuntimeHost, grant: &EchoBoundedReadGrantV1) {
+pub(super) fn install_grant(owner: &mut TrustedRuntimeHost, grant: &EchoBoundedReadGrantV1) {
     owner
         .install_bounded_read_admission_v1(
             EchoOperationInvocationAdmissionPolicy::new(
@@ -122,7 +122,10 @@ fn aborting_unit(
     )
 }
 
-fn violation_of(owner: &TrustedRuntimeHost, submission: &[u8; 32]) -> EchoOperationViolationV1 {
+pub(super) fn violation_of(
+    owner: &TrustedRuntimeHost,
+    submission: &[u8; 32],
+) -> EchoOperationViolationV1 {
     let Some(EchoOperationActionOutcomeV1::Violated(result)) =
         owner.echo_operation_action_outcome_v1(submission)
     else {
@@ -358,7 +361,7 @@ fn violation_rejection_vectors() {
 }
 
 /// `invocation` with its input's `expected` bytes replaced by `expected`.
-fn expecting(invocation: &[u8], expected: &[u8]) -> Vec<u8> {
+pub(super) fn expecting(invocation: &[u8], expected: &[u8]) -> Vec<u8> {
     use echo_edict_canonical::{
         decode_canonical_cbor_v1 as decode, encode_canonical_cbor_v1 as encode,
         CanonicalValueV1 as Value,
@@ -1016,6 +1019,24 @@ fn a_fixed_peer_whose_basis_changed_is_recorded_as_basis_changed() {
     recovered
         .validate_action_attempts_for_test(&owner)
         .expect("a BasisChanged peer whose basis changed is valid (V2)");
+}
+
+/// C016 "Required outcomes", a reconciliation failure: the abort record's
+/// member list matches the writer's replay of its unit, and only one arm
+/// body differs, the would-commit peer's (129/1) prepared patch digest.
+/// Every member check holds, so the unit's replay alone refuses it.
+#[test]
+fn a_record_differing_from_its_replay_in_one_arm_body_is_refused() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = runtime_host();
+    aborting_unit(&mut owner, head_key);
+    owner.tick_once().expect("the pass runs");
+    refused_at(
+        &owner,
+        0,
+        Tamper::PeerPreparedPatchDigest,
+        "differs from the writer's replay of its unit",
+    );
 }
 
 /// The reader-predicate gate's overlap at the host (flyingrobots/echo#1372;

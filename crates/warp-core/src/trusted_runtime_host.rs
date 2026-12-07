@@ -9174,6 +9174,10 @@ pub enum ActionAttemptTamperForTest {
     /// Reduces the record to its first fixed peer made a class-4 fixed
     /// violator: an abort whose unit holds no bounded read (N6-b).
     FixedOnlyAbort,
+    /// Flips one byte of the first pending would-commit peer's (129/1)
+    /// prepared patch digest. The member list and every other field keep
+    /// their values, so only the unit's replay can refuse the record.
+    PeerPreparedPatchDigest,
 }
 
 /// The violation a violation tamper puts in place of the recorded one.
@@ -9342,6 +9346,26 @@ impl TrustedRuntimeWalRecovery {
             _ => {}
         }
         let record = &mut self.action_attempts[index].record;
+        if matches!(tamper, ActionAttemptTamperForTest::PeerPreparedPatchDigest) {
+            use crate::echo_operation::action_record::PendingArmV1;
+            if let Some(AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit {
+                prepared_patch_digest,
+                ..
+            })) = record
+                .members
+                .iter_mut()
+                .map(|member| &mut member.arm)
+                .find(|arm| {
+                    matches!(
+                        arm,
+                        AttemptArmV1::Pending(PendingArmV1::AbortedWouldCommit { .. })
+                    )
+                })
+            {
+                prepared_patch_digest[0] ^= 1;
+            }
+            return;
+        }
         let alteration = match tamper {
             ActionAttemptTamperForTest::AlterPeerAdmission { invariant, budget } => {
                 Some((invariant, Some(budget)))

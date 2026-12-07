@@ -30,6 +30,8 @@ mod provider_provenance;
 mod provider_status;
 mod run_edict_operation;
 mod runtime_counter_diagnostic;
+mod study_frontmatter;
+mod study_yaml;
 
 #[derive(Parser)]
 #[command(
@@ -74,7 +76,9 @@ enum Commands {
     LintDeadRefs(LintDeadRefsArgs),
     /// Auto-fix common markdown lint violations (SPDX headers, prettier, markdownlint).
     MarkdownFix(MarkdownFixArgs),
-    /// Run all docs linters: markdown-fix (auto-fix) then lint-dead-refs (check).
+    /// Check the frontmatter of every study under `docs/topics/*/studies/`.
+    LintStudies(study_frontmatter::LintStudiesArgs),
+    /// Run all docs linters: markdown-fix (auto-fix), then lint-dead-refs and lint-studies (checks).
     DocsLint(DocsLintArgs),
     /// Run a narrow local test slice with explicit Cargo target selection.
     TestSlice(TestSliceArgs),
@@ -546,6 +550,7 @@ fn main() -> Result<()> {
         Commands::ManPages(args) => run_man_pages(args),
         Commands::LintDeadRefs(args) => run_lint_dead_refs(args),
         Commands::MarkdownFix(args) => run_markdown_fix(&args),
+        Commands::LintStudies(args) => study_frontmatter::run_lint_studies(&args),
         Commands::DocsLint(args) => run_docs_lint(args),
         Commands::TestSlice(args) => run_test_slice(args),
     }
@@ -6263,7 +6268,14 @@ fn run_docs_lint(args: DocsLintArgs) -> Result<()> {
         files: Vec::new(),
         all: args.all,
     };
-    run_lint_dead_refs(refs_args)
+    run_lint_dead_refs(refs_args)?;
+
+    println!();
+
+    // Phase 3: check study frontmatter
+    study_frontmatter::run_lint_studies(&study_frontmatter::LintStudiesArgs {
+        root: PathBuf::from("."),
+    })
 }
 
 fn run_man_pages(args: ManPagesArgs) -> Result<()> {

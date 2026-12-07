@@ -2778,6 +2778,7 @@ mod tests {
         assert!(ci.contains("options: --platform linux/amd64"));
         assert!(ci.contains(concat!(
             "- name: build, audit, and check exact component bytes\n",
+            "              if: steps.mode.outputs.mode == 'committed'\n",
             "              env:\n",
             "                  GIT_CONFIG_COUNT: 1\n",
             "                  GIT_CONFIG_KEY_0: safe.directory\n",
@@ -2811,14 +2812,13 @@ mod tests {
         assert!(determinism.contains("build-repro-candidate-${{ matrix.candidate }}"));
         assert!(determinism.matches("overwrite: true").count() >= 2);
         assert!(determinism.contains("cargo xtask provider-lowerer-component designated-build"));
-        assert!(determinism.contains("cargo xtask provider-lowerer-component promote"));
-        assert!(determinism.contains("--write"));
-        assert!(determinism.contains(
-            "cmp build1.lowerer.component.wasm schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm"
-        ));
-        assert!(determinism.contains(
-            "cmp build2.lowerer.component.wasm schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm"
-        ));
+        assert!(determinism
+            .contains("cargo xtask provider-components regenerate --candidates . --check"));
+        assert!(!determinism.contains("provider-lowerer-component promote"));
+        assert!(!determinism.contains("provider-verifier-component promote"));
+        assert!(
+            determinism.contains("cmp build1.lowerer.component.wasm build2.lowerer.component.wasm")
+        );
         assert!(determinism.contains("cargo xtask provider-verifier-component designated-build"));
         assert!(determinism.contains("--target-dir target/provider-verifier-repro"));
         assert!(determinism.contains("--output target/verifier.echo-dpo.component.wasm"));
@@ -2833,19 +2833,6 @@ mod tests {
         assert!(determinism.contains("diff verifier-hash1.txt verifier-hash2.txt"));
         assert!(determinism
             .contains("cmp build1.verifier.component.wasm build2.verifier.component.wasm"));
-        assert!(determinism.contains("cargo xtask provider-verifier-component promote"));
-        assert!(determinism.contains("--candidate-a build1.verifier.component.wasm"));
-        assert!(determinism.contains("--candidate-b build2.verifier.component.wasm"));
-        assert!(determinism.contains("--output target/verifier.echo-dpo.promoted.component.wasm"));
-        assert!(determinism.contains(
-            "cmp build1.verifier.component.wasm target/verifier.echo-dpo.promoted.component.wasm"
-        ));
-        assert!(determinism.contains(
-            "cmp build1.verifier.component.wasm schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm"
-        ));
-        assert!(determinism.contains(
-            "cmp build2.verifier.component.wasm schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm"
-        ));
         assert!(determinism.contains(concat!(
             "            verifier-hash1.txt\n",
             "            verifier-hash2.txt\n",

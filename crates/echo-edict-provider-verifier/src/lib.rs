@@ -13,6 +13,7 @@
 // shipped in a promoted component (echo#972).
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
+pub mod collections_slot;
 #[cfg(target_arch = "wasm32")]
 mod component;
 pub mod effect_contract;

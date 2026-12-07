@@ -834,6 +834,11 @@ jobs:
               run: |
                   set -euo pipefail
                   bash scripts/tests/warp_wasm_package_exports_test.sh
+            - name: wasm32 trusted-host committing tick
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  bash scripts/tests/warp_wasm_trusted_edit_test.sh
 
     man-pages:
         name: Man Pages Freshness

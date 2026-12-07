@@ -341,6 +341,10 @@ fn verify_judging(
             "the verifier accepts only target-provider protocol 1.0.0",
         ));
     }
+    if collections_slot::is_requested(&request) {
+        let profile = validate_target_profile(&request.target_profile)?;
+        return collections_slot::judge_request(&request, profile);
+    }
     if executable_operation::is_requested(&request) {
         return executable_operation::verify(&request, recomputed);
     }

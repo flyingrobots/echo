@@ -275,6 +275,18 @@ fn a_partial_observation_refuses_incomplete() {
 }
 
 #[test]
+fn incompleteness_is_refused_before_an_extra_claim() {
+    let mut store = seeded();
+    let mut candidate = honest(&store, vec![SlotRequest::Get(line("a", "x"))], 3);
+    candidate.claims[0].1 = SlotClaim::Partial;
+    let extra = SupportKey::Slot(doc("unrequested"));
+    let claim = store.observe(&extra);
+    candidate.claims.push((extra, claim));
+    let (failure, _) = refusal(&store.admit(&candidate));
+    assert_eq!(failure, SlotFailure::Incomplete);
+}
+
+#[test]
 fn a_missing_claim_refuses_incomplete() {
     let mut store = seeded();
     let mut candidate = honest(&store, vec![SlotRequest::Get(line("a", "x"))], 3);

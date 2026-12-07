@@ -44,8 +44,8 @@ echo-dry-tests = { version = "0.1.0", path = "crates/echo-dry-tests" }
 echo-file-aperture = { version = "0.1.0", path = "crates/echo-file-aperture" }
 echo-runtime-schema = { version = "0.1.0", path = "crates/echo-runtime-schema", default-features = false }
 echo-registry-api = { version = "0.1.0", path = "crates/echo-registry-api" }
-echo-collections-slot = { version = "0.1.0", path = "crates/echo-collections-slot" }
 echo-edict-canonical = { version = "0.1.0", path = "crates/echo-edict-canonical" }
+echo-collections-slot = { version = "0.1.0", path = "crates/echo-collections-slot" }
 echo-edict-pure = { version = "0.1.0", path = "crates/echo-edict-pure" }
 echo-edict-semantic-bound = { version = "0.1.0", path = "crates/echo-edict-semantic-bound" }
 echo-scene-codec = { version = "0.1.0", path = "crates/echo-scene-codec" }

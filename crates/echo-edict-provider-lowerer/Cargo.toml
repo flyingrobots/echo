@@ -16,6 +16,8 @@ categories = ["compilers", "wasm", "development-tools"]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# Slot collections judgment shared with the other provider crate (echo#1125).
+echo-collections-slot = { version = "0.1.0", path = "../echo-collections-slot" }
 blake3 = "1.0"
 echo-edict-canonical = { workspace = true }
 echo-edict-semantic-bound = { workspace = true }

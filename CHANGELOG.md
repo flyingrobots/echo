@@ -5,7 +5,22 @@
 
 ## Unreleased
 
+### Added (docs)
+
+- `docs/topics/scheduler/studies/stack-measurements.md`: the
+  `claude/measure-stack` measurements re-run on main on 2026-12-05, each table labeled with its
+  command, date, commit and host (flyingrobots/echo#1426).
+
 ### Added (benchmarks)
+
+- `scheduler_workers` (warp-benches) reports the commit cost of one engine
+  tick by worker count, rewrite count and per-rewrite hashing; and
+  `scene_fixtures_profile` (warp-core, feature `application_root_profile`)
+  repeats F5 tier M appends for a sampling profiler (flyingrobots/echo#1420).
+
+- `f5_durability` runs F5 tier M with the host's runtime WAL off, in
+  memory and on disk (`ECHO_F5_WAL_DIR`), validates every round and prints
+  the warp's record census (flyingrobots/echo#1421).
 
 - `tick_allocation_census` (echo-alloc-witness, ignored by default) prints
   allocation calls and bytes for one engine tick of 100 and 10,000 rewrites,
@@ -15,8 +30,8 @@
 
 - New contributor guide,
   [Provider component promotion](docs/topics/ProviderComponentPromotion.md):
-  which changes need a promotion, the det-gates G4 builds, `cargo xtask
-  provider-components regenerate`, the `promotion.json` `inputs` digest, and
+  which changes need a promotion, the det-gates G4 builds,
+  `cargo xtask provider-components regenerate`, the `promotion.json` `inputs` digest, and
   common failures. Linked from `CONTRIBUTING.md` and `README.md`
   (flyingrobots/echo#1419).
 

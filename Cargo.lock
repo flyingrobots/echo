@@ -641,6 +641,7 @@ name = "echo-edict-provider-lowerer"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "echo-collections-slot",
  "echo-edict-canonical",
  "echo-edict-pure",
  "echo-edict-semantic-bound",
@@ -655,6 +656,7 @@ name = "echo-edict-provider-verifier"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "echo-collections-slot",
  "echo-edict-canonical",
  "echo-edict-provider-lowerer",
  "echo-edict-pure",

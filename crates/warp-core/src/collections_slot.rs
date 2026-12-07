@@ -463,14 +463,20 @@ impl SlotStore {
     }
 
     /// The claims, one per required key, none extra and none partial.
+    ///
+    /// A missing or partial required claim refuses `incomplete` before an
+    /// extra or duplicate claim refuses `basisMismatch` (#1126's order).
     fn claims<'a>(
         candidate: &'a SlotCandidate,
         required: &BTreeSet<SupportKey>,
     ) -> Result<BTreeMap<&'a SupportKey, &'a SlotClaim>, Refusal> {
         let mut claims = BTreeMap::new();
+        let mut malformed = false;
         for (key, claim) in &candidate.claims {
-            if !required.contains(key) || claims.insert(key, claim).is_some() {
-                return Err((SlotFailure::BasisMismatch, SlotSubject::Operation));
+            if !required.contains(key) || claims.contains_key(key) {
+                malformed = true;
+            } else {
+                claims.insert(key, claim);
             }
         }
         if let Some(key) = required
@@ -478,6 +484,9 @@ impl SlotStore {
             .find(|key| !matches!(claims.get(key), Some(claim) if **claim != SlotClaim::Partial))
         {
             return Err((SlotFailure::Incomplete, SlotSubject::Support(key.clone())));
+        }
+        if malformed {
+            return Err((SlotFailure::BasisMismatch, SlotSubject::Operation));
         }
         Ok(claims)
     }

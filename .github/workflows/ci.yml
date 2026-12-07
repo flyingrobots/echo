@@ -48,6 +48,10 @@ jobs:
               run: bash tests/docs/test_documentation_model.sh
             - name: generated rule truth regression
               run: bash tests/docs/test_generated_rule_truth.sh
+            - name: pull request router regression
+              run: |
+                  bash scripts/tests/route_pr_test.sh
+                  bash scripts/tests/route_pr_apply_test.sh
             - name: determinism policy gate regression
               run: node --test scripts/tests/classify_changes.test.cjs
             - name: WASM ABI and optic boundary regression

@@ -305,6 +305,43 @@ flowchart TD
 The diagram shows the loop in the procedure below; it omits the ordinary
 review and CI gates every pull request also passes.
 
+## Automatic routing
+
+Pull requests are routed by the files they change, so a contributor does not
+choose the base branch (flyingrobots/echo#1343, for the `promotion-queue`
+waiting room of flyingrobots/echo#1336). The default branch stays `main`.
+
+- `scripts/route-pr.sh INPUTS_FILE [HEAD_CARGO_LOCK] < paths` is the
+  classifier. It prints `promotion-queue` when any changed path matches a
+  `path` glob of [`inputs.paths`](../../schemas/edict-provider/components/v1/inputs.paths)
+  (or is that list), and `main` otherwise. Both sides of a rename count. A
+  `Cargo.lock` change counts only when a `lock` entry of the closure is
+  missing or different in the head lock (name, version, source and checksum);
+  an unrelated bump goes to `main`. With no head lock to read, or when the
+  file listing may be incomplete (a short listing, 3000 files, a control
+  character in a path), it routes to the queue. It is pure; the glob syntax is
+  the status script's.
+- `.github/workflows/route-pr.yml` runs on `pull_request_target` (opened,
+  reopened, synchronize, edited) with `pull-requests: write`. It never checks
+  out or runs pull request code: `scripts/route-pr-apply.sh` runs from the
+  default branch's checkout, lists the files through the API, and fetches the
+  head as git objects only, to read its promotion state. If the base is wrong
+  it runs `gh pr edit --base` and comments why, in both directions. It checks
+  the head and the base again just before retargeting. Retargeting fires
+  `edited` again; the second run finds the base right and does nothing.
+- Never retargeted: the queue-to-`main` promotion pull request (head
+  `promotion-queue`), a same-repository `back-merge/*` branch into the queue,
+  and a pull request that promotes by hand (its head `status` is `current`)
+  and so keeps `main`.
+- The router does nothing until the `promotion-queue` branch exists.
+- The router's answer is advice. A pending commit on `main` is still refused
+  by the component checks on the merge ref, so a wrong base cannot merge.
+
+Tests: `scripts/tests/route_pr_test.sh` (the classifier fixtures, and that
+every `path` line of the real list routes to the queue) and
+`scripts/tests/route_pr_apply_test.sh` (the retarget decisions against stub
+`gh` and `git` commands).
+
 ## Promote your change
 
 ### Prerequisites

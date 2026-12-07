@@ -47,6 +47,13 @@ impl Drop for Tree {
     }
 }
 
+/// Asserts that `tree`'s scan fails with a diagnostic containing `refusal`.
+fn assert_refused(tree: &Tree, refusal: &str) -> Result<()> {
+    let error = tree.scan().err().context("the scan must refuse")?;
+    assert!(format!("{error:#}").contains(refusal), "{error:#}");
+    Ok(())
+}
+
 #[test]
 fn finds_includes_outside_the_crate_and_ignores_inside_ones() -> Result<()> {
     let tree = Tree::new("basic")?;
@@ -83,13 +90,13 @@ fn a_non_literal_include_outside_tests_is_refused() -> Result<()> {
         "crates/a/src/lib.rs",
         "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));\n",
     )?;
-    assert!(tree.scan().is_err());
+    assert_refused(&tree, "without a string literal")?;
     let tree = Tree::new("bad-bytes")?;
     tree.write(
         "crates/a/src/lib.rs",
         "const A: &[u8] = include_bytes!(concat!(\"x\"));\n",
     )?;
-    assert!(tree.scan().is_err());
+    assert_refused(&tree, "without a string literal")?;
     Ok(())
 }
 
@@ -268,7 +275,7 @@ fn a_conditional_path_attribute_is_refused() -> Result<()> {
     )?
     .write("crates/a/src/m.rs", "")?
     .write("crates/a/src/real.rs", "")?;
-    assert!(tree.scan().is_err());
+    assert_refused(&tree, "`cfg_attr(.., path = ..)`")?;
     Ok(())
 }
 
@@ -384,9 +391,7 @@ fn an_escape_the_scanner_cannot_decode_is_refused_not_misread() -> Result<()> {
         "crates/a/src/lib.rs",
         "const A: &[u8] = include_bytes!(\"\\x2e./../../a.bin\");\n",
     )?;
-    let error = tree.scan().err().context("a hex escape must be refused")?;
-    assert!(format!("{error:#}").contains("escape"), "{error:#}");
-    Ok(())
+    assert_refused(&tree, "literal has an escape the scan does not decode")
 }
 
 #[test]
@@ -405,5 +410,70 @@ fn path_on_an_inline_module_is_refused_not_misresolved() -> Result<()> {
         .err()
         .context("`#[path]` on an inline module must be refused")?;
     assert!(format!("{error:#}").contains("#[path]"), "{error:#}");
+    Ok(())
+}
+
+#[test]
+fn an_inner_path_on_an_inline_module_is_refused_not_misresolved() -> Result<()> {
+    // rustc applies `#![path]` to the inline module and compiles
+    // `alternate/child.rs`; `nested/child.rs` would be the wrong file.
+    let tree = Tree::new("inner-path")?;
+    tree.write(
+        "crates/a/src/lib.rs",
+        "mod nested { #![path = \"alternate\"] mod child; }\n",
+    )?
+    .write("crates/a/src/nested/child.rs", "")?
+    .write("crates/a/src/alternate/child.rs", "")?;
+    let error = tree
+        .scan()
+        .err()
+        .context("`#![path]` in an inline module must be refused")?;
+    assert!(format!("{error:#}").contains("#[path]"), "{error:#}");
+    Ok(())
+}
+
+#[test]
+fn a_live_field_after_a_test_only_pub_field_is_an_input() -> Result<()> {
+    // Only field `a` leaves the build; `b`'s array length still embeds b.bin.
+    assert_eq!(
+        scan_before_x(
+            "struct S { #[cfg(test)] pub a: u8, \
+             pub b: [u8; include_bytes!(\"../../../b.bin\").len()] }"
+        )?,
+        vec!["b.bin".to_owned(), "x.bin".to_owned()]
+    );
+    Ok(())
+}
+
+#[test]
+fn cfg_test_inside_a_macro_call_does_not_hide_an_include() -> Result<()> {
+    // The macro consumes `#[cfg(test)]` as tokens; the include is still
+    // compiled into a non-test build.
+    assert_eq!(
+        scan_before_x(
+            "macro_rules! pass { (#[cfg(test)] $e:expr) => { $e }; }\n\
+             const P: &[u8] = pass!(#[cfg(test)] include_bytes!(\"../../../p.bin\"));"
+        )?,
+        vec!["p.bin".to_owned(), "x.bin".to_owned()]
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_build_target_is_refused() -> Result<()> {
+    // rustc resolves includes beside the symlink, not its referent.
+    let tree = Tree::new("linked-target")?;
+    tree.write("crates/a/real/deep/lib.rs", "")?;
+    fs::create_dir_all(tree.root.join("crates/a/src"))?;
+    std::os::unix::fs::symlink(
+        tree.root.join("crates/a/real/deep/lib.rs"),
+        tree.root.join("crates/a/src/lib.rs"),
+    )?;
+    let error = tree
+        .scan()
+        .err()
+        .context("a symlinked build target must be refused")?;
+    assert!(format!("{error:#}").contains("is a symlink"), "{error:#}");
     Ok(())
 }

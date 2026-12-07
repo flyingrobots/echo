@@ -394,8 +394,10 @@ pub fn commit_one_edit(before: &[u8], after: &[u8]) -> Result<(Receipt, Vec<u8>)
     }
 }
 
-/// How many past texts a session keeps so a stale-basis edit can still be
-/// sent to Echo, which refuses it.
+/// How many bases (a text digest at a worldline tick) a session keeps, so a
+/// stale proposal is recognised as stale. A refusal advances the worldline, so
+/// it adds a basis too; once more than this many have passed, the oldest are
+/// dropped and a proposal on one gets `unknown_basis` instead of `stale_basis`.
 const RETAINED_VERSIONS: usize = 64;
 
 /// Why a proposed edit or read was not carried out. The text is unchanged.
@@ -658,17 +660,21 @@ impl EditSession {
         self.host
             .tick()
             .map_err(|error| Refusal::Echo(error.to_string()))?;
-        self.remember_head()
-            .map_err(|error| Refusal::Echo(error.to_string()))?;
-        match self.host.outcome(&submission) {
+        let outcome = self.host.outcome(&submission);
+        let head = self.remember_head();
+        let committed_but = |error: &EditHostError| {
+            Refusal::Echo(format!(
+                "the edit committed but the new head could not be read: {error}"
+            ))
+        };
+        match outcome {
             Outcome::Committed(receipt) => {
+                head.as_ref().map_err(committed_but)?;
                 let held = self.held();
                 let committed = Committed {
                     receipt,
                     basis_before: basis.clone(),
-                    basis_after: self
-                        .current_basis(&held)
-                        .map_err(|error| Refusal::Echo(error.to_string()))?,
+                    basis_after: self.current_basis(&held).map_err(|e| committed_but(&e))?,
                     start,
                     end,
                     inserted: replacement.len(),
@@ -676,6 +682,11 @@ impl EditSession {
                 self.history.push(committed.clone());
                 Ok(committed)
             }
+            _ if head.is_err() => Err(Refusal::Echo(
+                head.err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_default(),
+            )),
             // Echo's own compare reports a basis that is not the current
             // text as a precondition mismatch.
             Outcome::Obstructed(kind) if stale && kind == "PreconditionMismatch" => {
@@ -834,6 +845,25 @@ mod session_tests {
         assert_eq!(s.history().len(), 2);
         // The current observed head still commits.
         s.propose(&second_a, 0, 1, "Z").expect("current head");
+    }
+
+    #[test]
+    fn refusals_advance_the_worldline_and_the_oldest_bases_are_dropped() {
+        let mut s = session("abc");
+        let first = s.read(0, 16).expect("read").basis;
+        let second = s.propose(&first, 0, 0, "x").expect("commit").basis_after;
+        for _ in 0..RETAINED_VERSIONS {
+            s.propose(&first, 0, 0, "y").expect_err("stale");
+        }
+        // The original basis aged out: still a refusal, but no longer
+        // recognised as stale. The current head keeps working.
+        assert!(matches!(
+            s.propose(&first, 0, 0, "y"),
+            Err(Refusal::UnknownBasis)
+        ));
+        let head = s.read(0, 16).expect("read").basis;
+        assert_ne!(head, second);
+        s.propose(&head, 0, 0, "z").expect("head");
     }
 
     #[test]

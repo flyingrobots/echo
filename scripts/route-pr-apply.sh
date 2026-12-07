@@ -107,7 +107,7 @@ main() {
   # Both sides of a rename count. A path with a control character, a short
   # listing or a very large pull request means the list may be incomplete.
   if ((incomplete == 0)); then
-    paths="$(jq -r '.[] | .filename, (.previous_filename // empty)' <<<"$files")"
+    paths="$(jq -r '.[] | .filename, (.previous_filename // empty)' <<<"$files")" || incomplete=1
     if jq -e 'any(.[]; (.filename + (.previous_filename // "")) | test("[\u0001-\u001f]"))' \
       <<<"$files" >/dev/null; then
       incomplete=1

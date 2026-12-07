@@ -88,6 +88,174 @@ pub fn witness_committing_tick(before: &str, after: &str) -> Result<String, JsVa
     ))
 }
 
+#[cfg(feature = "trusted-edit-host")]
+mod trusted_edit_exports {
+    use std::cell::RefCell;
+
+    use js_sys::{Array, Object, Reflect};
+    use wasm_bindgen::prelude::*;
+
+    use crate::trusted_edit_host::{Committed, EditSession, Receipt, Refusal};
+
+    thread_local! {
+        static SESSIONS: RefCell<Vec<Option<EditSession>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
+        // Setting a property on a fresh plain object cannot fail.
+        let _ = Reflect::set(object, &JsValue::from_str(key), &value.into());
+    }
+
+    fn receipt_object(receipt: &Receipt) -> Object {
+        let object = Object::new();
+        set(&object, "posture", receipt.posture.as_str());
+        set(&object, "commitId", receipt.commit_id.as_str());
+        set(
+            &object,
+            "stateRootBefore",
+            receipt.state_root_before.as_str(),
+        );
+        set(&object, "stateRootAfter", receipt.state_root_after.as_str());
+        #[allow(clippy::cast_precision_loss)]
+        set(
+            &object,
+            "worldlineTickAfter",
+            receipt.worldline_tick_after as f64,
+        );
+        object
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn committed_object(done: &Committed) -> Object {
+        let object = Object::new();
+        set(&object, "receipt", receipt_object(&done.receipt));
+        set(&object, "basisBefore", done.basis_before.as_str());
+        set(&object, "basisAfter", done.basis_after.as_str());
+        set(&object, "start", done.start as f64);
+        set(&object, "end", done.end as f64);
+        set(&object, "inserted", done.inserted as f64);
+        object
+    }
+
+    fn refusal_object(refusal: &Refusal) -> Object {
+        let object = Object::new();
+        set(&object, "kind", refusal.kind());
+        set(&object, "message", refusal.to_string());
+        object
+    }
+
+    fn outcome(ok: bool, key: &str, value: Object) -> JsValue {
+        let object = Object::new();
+        set(&object, "ok", ok);
+        set(&object, key, value);
+        object.into()
+    }
+
+    fn with_session<T>(handle: u32, f: impl FnOnce(&mut EditSession) -> T) -> Result<T, JsValue> {
+        SESSIONS.with(|sessions| {
+            let mut sessions = sessions.borrow_mut();
+            sessions
+                .get_mut(handle as usize)
+                .and_then(Option::as_mut)
+                .map(f)
+                .ok_or_else(|| JsValue::from_str("unknown or closed handle"))
+        })
+    }
+
+    /// Opens a trusted-host editing session over `text` and returns its
+    /// handle. State lives in memory until [`edit_close`] or page unload.
+    ///
+    /// # Errors
+    ///
+    /// Returns a string for oversized text or a failed Echo step.
+    #[wasm_bindgen]
+    pub fn edit_open(text: &str) -> Result<u32, JsValue> {
+        let session =
+            EditSession::open(text).map_err(|error| JsValue::from_str(&error.to_string()))?;
+        SESSIONS.with(|sessions| {
+            let mut sessions = sessions.borrow_mut();
+            sessions.push(Some(session));
+            u32::try_from(sessions.len() - 1).map_err(|_| JsValue::from_str("too many sessions"))
+        })
+    }
+
+    /// Closes a session and drops its state. Closing twice is harmless.
+    #[wasm_bindgen]
+    pub fn edit_close(handle: u32) {
+        SESSIONS.with(|sessions| {
+            if let Some(slot) = sessions.borrow_mut().get_mut(handle as usize) {
+                *slot = None;
+            }
+        });
+    }
+
+    /// Proposes replacing bytes `start..end` of the text named by `basis`
+    /// with `replacement`. Resolves to `{ok: true, committed}` with Echo's
+    /// receipt and the new basis, or `{ok: false, refusal: {kind, message}}`.
+    /// The text is unchanged on refusal.
+    ///
+    /// # Errors
+    ///
+    /// Throws only for a bad handle or non-integer offsets.
+    #[wasm_bindgen]
+    pub fn edit_propose(
+        handle: u32,
+        basis: &str,
+        start: u32,
+        end: u32,
+        replacement: &str,
+    ) -> Result<JsValue, JsValue> {
+        with_session(handle, |session| {
+            match session.propose(basis, start as usize, end as usize, replacement) {
+                Ok(done) => outcome(true, "committed", committed_object(&done)),
+                Err(refusal) => outcome(false, "refusal", refusal_object(&refusal)),
+            }
+        })
+    }
+
+    /// Reads up to `limit` bytes of the text Echo holds, from byte `offset`.
+    /// Returns `{ok: true, view: {basis, text, offset, truncated, totalLen}}`
+    /// or `{ok: false, refusal}`.
+    ///
+    /// # Errors
+    ///
+    /// Throws only for a bad handle.
+    #[wasm_bindgen]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn edit_read(handle: u32, offset: u32, limit: u32) -> Result<JsValue, JsValue> {
+        with_session(handle, |session| {
+            match session.read(offset as usize, limit as usize) {
+                Ok(view) => {
+                    let object = Object::new();
+                    set(&object, "basis", view.basis.as_str());
+                    set(&object, "text", view.text.as_str());
+                    set(&object, "offset", view.offset as f64);
+                    set(&object, "truncated", view.truncated);
+                    set(&object, "totalLen", view.total_len as f64);
+                    outcome(true, "view", object)
+                }
+                Err(refusal) => outcome(false, "refusal", refusal_object(&refusal)),
+            }
+        })
+    }
+
+    /// Lists the receipts of every committed edit, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Throws only for a bad handle.
+    #[wasm_bindgen]
+    pub fn edit_history(handle: u32) -> Result<Array, JsValue> {
+        with_session(handle, |session| {
+            session
+                .history()
+                .iter()
+                .map(|done| JsValue::from(committed_object(done)))
+                .collect::<Array>()
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Kernel storage (module-scoped, single-threaded WASM)
 // ---------------------------------------------------------------------------

@@ -43,6 +43,27 @@ wasm32-unknown-unknown and returns a JSON receipt summary;
 `scripts/tests/warp_wasm_trusted_edit_test.sh` builds the package for node and
 runs it, which is the committing-tick witness for flyingrobots/echo#959.
 
+JS API (all offsets are UTF-8 byte offsets; texts are at most 256 KiB; the
+page holds no text authority, it proposes and Echo commits through `tick_once`):
+
+- `edit_open(text) -> handle` and `edit_close(handle)`.
+- `edit_read(handle, offset, limit) -> {ok: true, view: {basis, text, offset,
+  truncated, totalLen}} | {ok: false, refusal}`. `basis` is the hex digest of
+  the whole text Echo holds. The window ends on a character boundary.
+- `edit_propose(handle, basis, start, end, replacement) -> {ok: true,
+  committed: {receipt, basisBefore, basisAfter, start, end, inserted}} |
+  {ok: false, refusal: {kind, message}}`. `receipt` is `{posture, commitId,
+  stateRootBefore, stateRootAfter, worldlineTickAfter}`. The edit is the fixed
+  anchored-atom compare-and-set Jim's native host commits (whole text is one
+  atom), not the Ambyte provider path. A stale `basis` is refused by Echo's
+  compare (`kind: "stale_basis"`); other kinds are `unknown_basis`,
+  `bad_range`, `too_large`, `echo`. The text is unchanged on refusal.
+- `edit_history(handle) -> [committed, ...]`, oldest first: the receipts the
+  session observed Echo commit.
+
+State is in memory (in-memory WAL) and lasts until `edit_close` or page unload;
+there is no durability or crash recovery.
+
 ## Package boundary
 
 Echo owns the WASM package build ritual for downstream consumers. Build the

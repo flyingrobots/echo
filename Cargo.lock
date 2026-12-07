@@ -1875,6 +1875,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "echo-cas",
+ "echo-collections-slot",
  "echo-dry-tests",
  "echo-edict-canonical",
  "echo-edict-pure",

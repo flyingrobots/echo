@@ -28,6 +28,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod binding;
+
 #[cfg(test)]
 #[path = "collections_slot/tests.rs"]
 mod tests;

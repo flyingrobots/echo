@@ -434,15 +434,18 @@ pull request carries the queue to `main` with a merge commit, never a squash,
 so each pull request's history and evidence remain.
 
 The branch is protected by the ruleset `promotion-queue` (id 28783412). It
-copies the `main` ruleset (pull request required, thread resolution, signed
-commits, no deletion, no force-push, the same required check names) and has
-**no bypass actors**, so nobody, administrators included, skips a check.
+copies the `main` ruleset (pull request required with thread resolution,
+signed commits, no deletion, no force-push, the same required check names) and
+has **no bypass actors**, so nobody, administrators included, skips a check.
+Two deliberate differences from `main`: the queue allows only merge commits,
+so a source pull request is never squashed into it, and it has no `creation`
+rule, which with no bypass would stop anyone creating the branch.
 
 | Piece                                                  | What it is                                                                                                                                                                                                                                                                       |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`promote-queue.yml`](../../.github/workflows/promote-queue.yml) | `workflow_dispatch` only. Builds the components twice, independently, on the queue head with the same steps as G4, compares the builds, and uploads the `promotion-candidates` artifact with the run id and the commit built. It commits nothing. A failed run opens or updates the one `component-promotion-failure` issue. |
 | [`promotion-guard.yml`](../../.github/workflows/promotion-guard.yml) | The `Promotion guard` job. On a pull request from `promotion-queue` into `main` it runs `scripts/promotion-guard.sh`; every other pull request passes untouched. |
-| `scripts/promotion-guard.sh`                           | Refuses any commit on the queue that is not a `Merge pull request #N` merge listed in the pull request body, a back-merge of `main`, or a commit that touches only the regenerated set (component bytes, the provider manifest, `promotion.json`, the contract README). A squash or direct commit fails. |
+| `scripts/promotion-guard.sh`                           | Refuses any commit on the queue that is not a `Merge pull request #N` merge listed in the pull request body, a back-merge of `main`, or a commit that touches only the regenerated set (component bytes, the provider manifest, `promotion.json`, the contract README). A squash or direct commit fails. The job is **not yet a required check on `main`**: that is a `main` ruleset change for the owner, so until it is made the guard reports but does not block. |
 
 ### Procedure
 
@@ -458,7 +461,8 @@ commits, no deletion, no force-push, the same required check names) and has
     issue, fix the cause through a normal pull request into the queue, and
     dispatch again.
 
-2. On a branch off the queue head the run built, download the candidates and
+2. On a branch off the queue head the run built (if the queue has moved
+   since, dispatch again), download the candidates and
    promote, with the run id and commit from the run summary:
 
     ```sh
@@ -491,11 +495,14 @@ commits, no deletion, no force-push, the same required check names) and has
    the listed merges); the resolution of any merge of `main` into the queue;
    and the gate results, Baker Street on the delta and the safety review.
 
-5. Merge with a **merge commit**. Merge `main` into the queue only when GitHub
-   reports a conflict, or when the merge ref's `regenerate --check` or the
-   C010 witness fails because `main` changed an input; then dispatch the run
-   again from the new queue head. The promotion pull request's merge-ref CI
-   also runs the C010 witness against the tree that lands.
+5. Merge with a **merge commit**. The merge ref's CI is the check of the tree
+   that lands: the build-and-check jobs rebuild the components and compare them
+   with the committed bytes, and the C010 witness runs on it. If `main` moved
+   an input and one of those fails, or GitHub reports a conflict, merge `main`
+   into the queue through a pull request from a `back-merge/<sha12>` branch
+   into `promotion-queue` (the router never retargets it), then dispatch the
+   run again from the new queue head. Do not merge `main` into the queue
+   otherwise.
 
 The jobs of the promotion pull request see a `current` commit, so they run
 today's committed-bytes checks. A `main` tip that merges the queue is

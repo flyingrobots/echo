@@ -155,7 +155,7 @@ jobs:
       - resolve
       - build-candidate
       - compare
-    if: always() && (needs.build-candidate.result == 'failure' || needs.compare.result == 'failure')
+    if: always() && (needs.resolve.result == 'failure' || needs.build-candidate.result == 'failure' || needs.compare.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -171,7 +171,7 @@ jobs:
           gh label create component-promotion-failure --repo "${{ github.repository }}" \
             --description "A promote-queue run failed" --color B60205 2>/dev/null || true
           {
-            echo "The promote-queue run failed on the queue head ${HEAD_SHA}."
+            echo "The promote-queue run failed on the queue head ${HEAD_SHA:-(not resolved)}."
             echo
             echo "Run: ${RUN_URL}"
             echo

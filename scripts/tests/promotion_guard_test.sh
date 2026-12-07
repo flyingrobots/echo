@@ -61,6 +61,7 @@ promote() {
   echo promoted >"$dir/$components/promotion.json"
   echo promoted >"$dir/$package/provider-manifest.echo.json"
   if [[ -n "$extra" ]]; then
+    mkdir -p "$(dirname "$dir/$extra")"
     echo sneaked >"$dir/$extra"
   fi
   git -C "$dir" add -A
@@ -137,6 +138,39 @@ git -C "$repo" merge -q --no-ff -m "Merge branch 'main' into promotion-queue" ma
 promote "$repo"
 run_guard "$repo" $'- #15\n'
 expect_ok "a back-merge of main"
+
+# An octopus merge is refused, whatever its subject.
+repo="$(new_repo octopus)"
+git -C "$repo" checkout -q -b oct-a promotion-queue
+echo a >"$repo/src/a.rs"
+git -C "$repo" add -A
+git -C "$repo" commit -q -m a
+git -C "$repo" checkout -q -b oct-b promotion-queue
+echo b >"$repo/src/b.rs"
+git -C "$repo" add -A
+git -C "$repo" commit -q -m b
+git -C "$repo" checkout -q promotion-queue
+git -C "$repo" merge -q --no-ff -m "Merge pull request #16 from someone/oct" oct-a oct-b
+run_guard "$repo" $'- #16\n'
+expect_refusal "an octopus merge" "exactly two parents"
+
+# A pull request merge whose second parent is already on main is not a pull
+# request merge (a forged subject over a back-merge).
+repo="$(new_repo forged)"
+git -C "$repo" checkout -q main
+echo main-change >"$repo/docs.md"
+git -C "$repo" add -A
+git -C "$repo" commit -q -m "main moved"
+git -C "$repo" checkout -q promotion-queue
+git -C "$repo" merge -q --no-ff -m "Merge pull request #17 from someone/forged" main
+run_guard "$repo" $'- #17\n'
+expect_refusal "a forged pull request subject" "already on main"
+
+# The regenerated set is exact: a wasm elsewhere under schemas is refused.
+repo="$(new_repo looseglob)"
+promote "$repo" "schemas/edict-provider/elsewhere/evil.echo-dpo.component.wasm"
+run_guard "$repo" ''
+expect_refusal "a loose glob match" "evil.echo-dpo.component.wasm"
 
 # An empty queue has nothing to promote.
 repo="$(new_repo empty)"

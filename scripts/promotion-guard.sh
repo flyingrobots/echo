@@ -11,8 +11,9 @@
 #   PR_BODY_FILE the pull request body; when given, it must mention `#N` for
 #                every pull request merged into the queue.
 # Checks each commit on the first-parent path BASE..HEAD:
-#   - a merge commit is `Merge pull request #N from ...` (N must be listed), or
-#     a back-merge whose second parent is already reachable from BASE;
+#   - a merge commit has exactly two parents and is `Merge pull request #N from
+#     ...` (N must be listed) over a second parent not yet on BASE, or a
+#     back-merge whose second parent is already reachable from BASE;
 #   - any other commit may touch only the regenerated set: component bytes, the
 #     provider manifest, `promotion.json` and the component contract README.
 # A squash-merged or direct commit therefore fails unless it is a promotion.
@@ -27,13 +28,18 @@ usage() {
 # Succeeds when the path is one `regenerate --write` writes (or the contract
 # README that the promotion procedure updates by hand).
 in_regenerated_set() {
+  local assets="crates/echo-wesley-gen/assets/v1/edict-provider"
   case "$1" in
     schemas/edict-provider/components/v1/promotion.json) return 0 ;;
     schemas/edict-provider/components/v1/README.md) return 0 ;;
-    schemas/edict-provider/*.echo-dpo.component.wasm) return 0 ;;
-    crates/echo-wesley-gen/assets/v1/edict-provider/*.echo-dpo.component.wasm) return 0 ;;
-    schemas/edict-provider/*/provider-manifest.echo.json) return 0 ;;
-    crates/echo-wesley-gen/assets/v1/edict-provider/*/provider-manifest.echo.json) return 0 ;;
+    schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm) return 0 ;;
+    schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm) return 0 ;;
+    schemas/edict-provider/package/v1/components/lowerer.echo-dpo.component.wasm) return 0 ;;
+    schemas/edict-provider/package/v1/components/verifier.echo-dpo.component.wasm) return 0 ;;
+    schemas/edict-provider/package/v1/provider-manifest.echo.json) return 0 ;;
+    "$assets"/package/v1/components/lowerer.echo-dpo.component.wasm) return 0 ;;
+    "$assets"/package/v1/components/verifier.echo-dpo.component.wasm) return 0 ;;
+    "$assets"/package/v1/provider-manifest.echo.json) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -54,11 +60,19 @@ main() {
     # shellcheck disable=SC2086 # split the parent list on purpose
     set -- $parents
     if [[ $# -ge 3 ]]; then
+      if [[ $# -ne 3 ]]; then
+        problems+="  ${commit:0:12} is a merge without exactly two parents: ${subject}"$'\n'
+        continue
+      fi
       second="$3"
-      if [[ "$subject" =~ ^Merge\ pull\ request\ \#([0-9]+)\ from\  ]]; then
+      if git merge-base --is-ancestor "$second" "$base"; then
+        # Everything it brings is already on the base: a back-merge. A pull
+        # request subject over it is forged.
+        if [[ "$subject" =~ ^Merge\ pull\ request\ \# ]]; then
+          problems+="  ${commit:0:12} has a pull request subject but its second parent is already on ${base}: ${subject}"$'\n'
+        fi
+      elif [[ "$subject" =~ ^Merge\ pull\ request\ \#([0-9]+)\ from\  ]]; then
         merged+="${BASH_REMATCH[1]} "
-      elif git merge-base --is-ancestor "$second" "$base"; then
-        :
       else
         problems+="  ${commit:0:12} is not a pull request merge or a back-merge of ${base}: ${subject}"$'\n'
       fi

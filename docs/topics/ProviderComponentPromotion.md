@@ -416,6 +416,92 @@ generator `--check` commands alone do not exercise the package corpus pins.
 After the push, `G4 independent build comparison` passes on the new head:
 its two candidates equal the checked-in bytes.
 
+## Promote the queue
+
+> **Status.** The `promotion-queue` branch, its ruleset, the `promote-queue`
+> run and the guard are the stage-4 pieces of
+> [flyingrobots/echo#1336](https://github.com/flyingrobots/echo/issues/1336)
+> (flyingrobots/echo#1341). **When to run this procedure is the owner's merge
+> policy, which is not decided and not written here.** Nothing in CI starts it
+> or enforces a cadence, and no rule here makes it wait for an external
+> publication such as an Ambyte commit or a compiler pin. Until that policy is
+> recorded in this section, do not promote the queue on your own initiative.
+
+The queue is the branch `promotion-queue`. Source pull requests that change
+component inputs land there without a promotion, one reviewed merge commit
+each. One promotion later turns the whole batch into promoted bytes, and one
+pull request carries the queue to `main` with a merge commit, never a squash,
+so each pull request's history and evidence remain.
+
+The branch is protected by the ruleset `promotion-queue` (id 28783412). It
+copies the `main` ruleset (pull request required, thread resolution, signed
+commits, no deletion, no force-push, the same required check names) and has
+**no bypass actors**, so nobody, administrators included, skips a check.
+
+| Piece                                                  | What it is                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`promote-queue.yml`](../../.github/workflows/promote-queue.yml) | `workflow_dispatch` only. Builds the components twice, independently, on the queue head with the same steps as G4, compares the builds, and uploads the `promotion-candidates` artifact with the run id and the commit built. It commits nothing. A failed run opens or updates the one `component-promotion-failure` issue. |
+| [`promotion-guard.yml`](../../.github/workflows/promotion-guard.yml) | The `Promotion guard` job. On a pull request from `promotion-queue` into `main` it runs `scripts/promotion-guard.sh`; every other pull request passes untouched. |
+| `scripts/promotion-guard.sh`                           | Refuses any commit on the queue that is not a `Merge pull request #N` merge listed in the pull request body, a back-merge of `main`, or a commit that touches only the regenerated set (component bytes, the provider manifest, `promotion.json`, the contract README). A squash or direct commit fails. |
+
+### Procedure
+
+1. Dispatch the run on the queue head, and note its run id:
+
+    ```sh
+    gh workflow run promote-queue.yml --repo flyingrobots/echo
+    gh run list --repo flyingrobots/echo --workflow promote-queue.yml --limit 3
+    ```
+
+    The run summary gives the exact commands of step 2. If a build
+    comparison fails, nothing is promoted: read the `component-promotion-failure`
+    issue, fix the cause through a normal pull request into the queue, and
+    dispatch again.
+
+2. On a branch off the queue head the run built, download the candidates and
+   promote, with the run id and commit from the run summary:
+
+    ```sh
+    RUN_ID="${RUN_ID:?set RUN_ID to the promote-queue run id}"
+    SOURCE_COMMIT="${SOURCE_COMMIT:?set SOURCE_COMMIT to the queue head the run built}"
+    git switch -c "promote/${SOURCE_COMMIT:0:12}" "$SOURCE_COMMIT"
+    gh run download "$RUN_ID" --repo flyingrobots/echo --name promotion-candidates --dir g4-candidates
+    cargo xtask provider-components regenerate --candidates g4-candidates --write \
+      --run-id "$RUN_ID" --source-commit "$SOURCE_COMMIT"
+    ```
+
+    Commit the regenerated files only (not `g4-candidates/`), push, and open a
+    pull request into `promotion-queue`. The router never retargets a
+    `promote/*` branch. It is a queue pull request like any other: its commit
+    is `current`, so it passes today's committed-bytes checks.
+
+3. When that pull request is merged into the queue, open the promotion pull
+   request, from `promotion-queue` into `main`, with the list of merged pull
+   requests in its body:
+
+    ```sh
+    git fetch origin main promotion-queue
+    git log --first-parent --merges --format='- %s' origin/main..origin/promotion-queue
+    ```
+
+    The `Promotion guard` job refuses a body that omits a merged pull request.
+
+4. Review three things: the promotion delta (`regenerate --check` passes on
+   the merge ref, and the guard allows nothing outside the regenerated set and
+   the listed merges); the resolution of any merge of `main` into the queue;
+   and the gate results, Baker Street on the delta and the safety review.
+
+5. Merge with a **merge commit**. Merge `main` into the queue only when GitHub
+   reports a conflict, or when the merge ref's `regenerate --check` or the
+   C010 witness fails because `main` changed an input; then dispatch the run
+   again from the new queue head. The promotion pull request's merge-ref CI
+   also runs the C010 witness against the tree that lands.
+
+The jobs of the promotion pull request see a `current` commit, so they run
+today's committed-bytes checks. A `main` tip that merges the queue is
+promoted. A merge commit also makes the queue's older commits reachable from
+`main`: pin only validated `main` tips, never an arbitrary ancestor.
+
 ## Common failures
 
 **`candidate-digest-mismatch` in `G4 independent build comparison`.** The

@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+#
+# "Promote queue" run (echo#1341, design on echo#1336): builds the provider
+# components twice, independently, on the head of `promotion-queue`, compares
+# the builds, and uploads the candidates for `cargo xtask provider-components
+# regenerate --write`. It commits nothing. Dispatch it by hand when the owner's
+# merge policy says the queue is ready (docs/topics/ProviderComponentPromotion.md).
+#
+# The candidate build steps are the same as det-gates' G4, and
+# scripts/tests/promote_queue_workflow_test.sh keeps them so.
+name: promote-queue
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-queue
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve the queue head
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+    steps:
+      - name: Read the head of promotion-queue
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(gh api "repos/${{ github.repository }}/git/ref/heads/promotion-queue" --jq .object.sha)"
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Promoting the queue head $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  build-candidate:
+    name: Queue build candidate ${{ matrix.candidate }}
+    needs: resolve
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/rust@sha256:3914072ca0c3b8aad871db9169a651ccfce30cf58303e5d6f2db16d1d8a7e58f
+      options: --platform linux/amd64
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [1, 2]
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+      - name: Install runtime and outer build-driver toolchain
+        uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Install authenticated provider target
+        run: rustup target add wasm32-unknown-unknown --toolchain 1.90.0
+      - name: Build isolated candidate
+        env:
+          CANDIDATE: ${{ matrix.candidate }}
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: safe.directory
+          GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+        run: |
+          repo_root="$(pwd -P)"
+          export RUSTFLAGS="--remap-path-prefix=${repo_root}=/workspace"
+          cargo build --release --target wasm32-unknown-unknown -p warp-wasm --features engine
+          sha256sum target/wasm32-unknown-unknown/release/warp_wasm.wasm > "hash${CANDIDATE}.txt"
+          cp target/wasm32-unknown-unknown/release/warp_wasm.wasm "build${CANDIDATE}.wasm"
+          cargo xtask provider-lowerer-component designated-build \
+            --target-dir target/provider-lowerer-repro \
+            --output target/lowerer.echo-dpo.component.wasm
+          sha256sum target/lowerer.echo-dpo.component.wasm > "lowerer-hash${CANDIDATE}.txt"
+          cp target/lowerer.echo-dpo.component.wasm "build${CANDIDATE}.lowerer.component.wasm"
+          cargo xtask provider-verifier-component designated-build \
+            --target-dir target/provider-verifier-repro \
+            --output target/verifier.echo-dpo.component.wasm
+          sha256sum target/verifier.echo-dpo.component.wasm > "verifier-hash${CANDIDATE}.txt"
+          cp target/verifier.echo-dpo.component.wasm "build${CANDIDATE}.verifier.component.wasm"
+      - name: Upload isolated candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: queue-candidate-${{ matrix.candidate }}
+          overwrite: true
+          path: |
+            hash${{ matrix.candidate }}.txt
+            build${{ matrix.candidate }}.wasm
+            lowerer-hash${{ matrix.candidate }}.txt
+            build${{ matrix.candidate }}.lowerer.component.wasm
+            verifier-hash${{ matrix.candidate }}.txt
+            build${{ matrix.candidate }}.verifier.component.wasm
+
+  compare:
+    name: Queue independent build comparison
+    needs:
+      - resolve
+      - build-candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Download candidate 1
+        uses: actions/download-artifact@v4
+        with:
+          name: queue-candidate-1
+          path: candidates
+      - name: Download candidate 2
+        uses: actions/download-artifact@v4
+        with:
+          name: queue-candidate-2
+          path: candidates
+      - name: Compare the independent builds
+        working-directory: candidates
+        run: |
+          diff hash1.txt hash2.txt || (echo "Reproducibility failure: Hashes differ!" && exit 1)
+          diff lowerer-hash1.txt lowerer-hash2.txt || (echo "Lowerer reproducibility failure: Hashes differ!" && exit 1)
+          diff verifier-hash1.txt verifier-hash2.txt || (echo "Verifier reproducibility failure: Hashes differ!" && exit 1)
+          cmp build1.wasm build2.wasm
+          cmp build1.lowerer.component.wasm build2.lowerer.component.wasm
+          cmp build1.verifier.component.wasm build2.verifier.component.wasm
+      - name: Record the run and the commit built
+        env:
+          SOURCE_COMMIT: ${{ needs.resolve.outputs.sha }}
+        run: |
+          {
+            echo "run_id=${{ github.run_id }}"
+            echo "source_commit=$SOURCE_COMMIT"
+          } > candidates/promotion-run.txt
+          {
+            echo "Both builds are byte-identical. Promote from this run:"
+            echo
+            echo '```sh'
+            echo "gh run download ${{ github.run_id }} --repo ${{ github.repository }} --name promotion-candidates --dir g4-candidates"
+            echo "cargo xtask provider-components regenerate --candidates g4-candidates --write \\"
+            echo "  --run-id ${{ github.run_id }} --source-commit $SOURCE_COMMIT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the promotion candidates
+        uses: actions/upload-artifact@v4
+        with:
+          name: promotion-candidates
+          overwrite: true
+          path: candidates/*
+
+  report-failure:
+    name: Record a failed promotion run
+    needs:
+      - resolve
+      - build-candidate
+      - compare
+    if: always() && (needs.build-candidate.result == 'failure' || needs.compare.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the one component-promotion-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create component-promotion-failure --repo "${{ github.repository }}" \
+            --description "A promote-queue run failed" --color B60205 2>/dev/null || true
+          {
+            echo "The promote-queue run failed on the queue head ${HEAD_SHA}."
+            echo
+            echo "Run: ${RUN_URL}"
+            echo
+            echo "Nothing was committed. The candidates are in the run's artifacts when the builds finished. Fix the cause on the queue, then dispatch the run again."
+          } > failure.md
+          number="$(gh issue list --repo "${{ github.repository }}" --label component-promotion-failure --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "${{ github.repository }}" --body-file failure.md
+          else
+            gh issue create --repo "${{ github.repository }}" --label component-promotion-failure \
+              --title "Component promotion failure" --body-file failure.md
+          fi

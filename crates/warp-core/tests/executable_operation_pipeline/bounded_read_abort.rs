@@ -62,6 +62,18 @@ pub(super) fn fixed_invocation(
     identity: [u8; 32],
     expected: &[u8],
 ) -> Vec<u8> {
+    fixed_invocation_writing(owner, fixed, head_key, identity, expected, b"world")
+}
+
+/// `fixed_invocation` writing `replacement` instead of `world`.
+fn fixed_invocation_writing(
+    owner: &TrustedRuntimeHost,
+    fixed: &warp_core::InstalledEchoOperation,
+    head_key: WriterHeadKey,
+    identity: [u8; 32],
+    expected: &[u8],
+    replacement: &[u8],
+) -> Vec<u8> {
     // The application basis is the stored value, `hello`: the precondition
     // is what differs.
     let basis = owner
@@ -82,7 +94,7 @@ pub(super) fn fixed_invocation(
         EchoOperationBudgetV1::new(16, 4_096, 4_096),
         root(),
         warp_core::echo_operation_atom_value_digest_v1(document(), expected),
-        b"world".to_vec(),
+        replacement.to_vec(),
     )
     .to_canonical_bytes()
     .expect("the fixed invocation encodes")
@@ -311,7 +323,7 @@ fn refused(
 /// read is site 1 with maximum `M`; the record's own grant lacks the
 /// capability, so no breach of it is a step the plan takes). V13: a bound
 /// that is not the admitted bound. V14: a primitive the plan fires and the
-/// tariff prices.
+/// tariff prices. And a violation that changes only its invocation H32.
 #[test]
 fn violation_rejection_vectors() {
     use warp_core::ActionAttemptTamperForTest as Tamper;
@@ -341,6 +353,8 @@ fn violation_rejection_vectors() {
             "V13",
         ),
         (Tamper::ViolationUnpriced(12), "V14"),
+        // The invocation-H32 vector for tag 9 (C016 "Required outcomes").
+        (Tamper::InvocationId, "not bound to its invocation"),
     ] {
         refused(&owner, tamper, expected);
     }
@@ -722,6 +736,289 @@ fn a_fixed_peers_altered_admission_evidence_is_refused() {
             );
         }
     }
+}
+
+/// C016 N6-b, through `tick_once` (#1065 Acceptance item 2, reassigned to
+/// flyingrobots/echo#1373): a unit holding a bounded read and a fixed
+/// operation whose precondition fails. The read fails on its comparison and
+/// the fixed result is language class (tag 4), so nothing commits: the
+/// parent and frontier are unchanged, and the fixed member is terminal under
+/// an Attempt coordinate with its fixed evidence and no Ambyte observation.
+#[test]
+fn a_fixed_language_result_beside_a_bounded_read_records_an_attempt() {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let grant = super::bounded_read_reopen::grant();
+    install_grant(&mut owner, &grant);
+    let read = naming(&read_root_invocation(&owner, head_key), grant.identity());
+    let read = submit(&mut owner, head_key, expecting(&read, b"hellp"));
+    let precondition_fails = fixed_invocation(&owner, &fixed, head_key, grant.identity(), b"nope");
+    let fixed_submission = submit(&mut owner, head_key, precondition_fails.clone());
+    let before = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .expect("the basis before the pass");
+
+    assert!(
+        owner.tick_once().expect("the pass runs").is_empty(),
+        "nothing commits"
+    );
+
+    let after = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .expect("the basis after the pass");
+    assert_eq!(after, before, "the parent and frontier are unchanged");
+    assert!(
+        matches!(
+            owner.echo_operation_action_outcome_v1(&read),
+            Some(EchoOperationActionOutcomeV1::BoundedRead(_))
+        ),
+        "the read is terminal: {:?}",
+        owner.echo_operation_action_outcome_v1(&read)
+    );
+    let Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) =
+        owner.echo_operation_action_outcome_v1(&fixed_submission)
+    else {
+        panic!(
+            "the fixed member is obstructed: {:?}",
+            owner.echo_operation_action_outcome_v1(&fixed_submission)
+        );
+    };
+    let Some(warp_core::EchoOperationActionCoordinateV1::Attempt(coordinate)) =
+        obstruction.coordinate()
+    else {
+        panic!("an Attempt coordinate: {obstruction:?}");
+    };
+    assert_eq!(coordinate.parent_commit_id(), before.commit_id());
+    assert_eq!(coordinate.parent_frontier_tick(), before.worldline_tick());
+    assert!(
+        obstruction.decision_coordinate().is_none(),
+        "no commit decided it"
+    );
+    // The fixed evidence: the installed package, operation and invocation.
+    assert_eq!(obstruction.package_id(), fixed.package_id());
+    assert_eq!(
+        obstruction.installed_operation_id(),
+        fixed.installed_operation_id()
+    );
+    let invocation = warp_core::EchoOperationInvocation::from_canonical_bytes(&precondition_fails)
+        .expect("the fixed invocation decodes");
+    assert_eq!(
+        obstruction.invocation_id(),
+        invocation
+            .identity()
+            .expect("the invocation has an identity")
+    );
+    assert!(
+        owner
+            .echo_operation_bounded_read_observation_v1(&fixed_submission)
+            .is_none(),
+        "a fixed member has no Ambyte observation"
+    );
+    let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    let mut arms = recovered.action_attempt_member_arms_for_test(0);
+    arms.sort();
+    assert_eq!(
+        arms,
+        ["4", "6"],
+        "one attempt: the fixed tag 4, the read tag 6"
+    );
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("recovery attests the attempt record");
+}
+
+/// C016 "Required outcomes": a recovery vector for tag 9 class 4 code 7
+/// (`EvaluationAuthorityMismatch`) in a unit that holds a bounded read. The
+/// record makes the language-class fixed peer of a real abort a class-4
+/// fixed violator, its evidence and ticket its own. Recovery accepts the
+/// abort: two violators, the would-commit peer pending (129/1), no commit.
+/// `a_fixed_peers_altered_admission_evidence_is_refused` is its refusal
+/// control.
+#[test]
+fn an_authority_mismatch_beside_a_bounded_read_aborts_the_unit() {
+    use warp_core::ActionAttemptTamperForTest as Tamper;
+    let (mut owner, head_key) = runtime_host();
+    aborting_unit(&mut owner, head_key);
+    owner.tick_once().expect("the pass runs");
+    let mut recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    recovered.tamper_action_attempt_for_test(0, Tamper::PeerAuthorityMismatch);
+    let mut arms = recovered.action_attempt_member_arms_for_test(0);
+    arms.sort();
+    assert_eq!(arms, ["129/1", "9", "9"]);
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("a fixed invariant cause beside a bounded read is a legal abort");
+}
+
+/// The kinds of peer `n6b_unit` puts beside the fixed refusal.
+#[derive(Clone, Copy, Debug)]
+enum N6bPeer {
+    None,
+    FailingRead,
+    SuccessfulRead,
+}
+
+/// Runs one pass holding a fixed compare-and-set whose precondition fails
+/// and `peer`, and returns the fixed outcome, the pass's step count and the
+/// bases before and after.
+fn n6b_unit(
+    peer: N6bPeer,
+) -> (
+    EchoOperationActionOutcomeV1,
+    usize,
+    warp_core::EchoOperationEvaluationBasisV1,
+    warp_core::EchoOperationEvaluationBasisV1,
+) {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let grant = super::bounded_read_reopen::grant();
+    install_grant(&mut owner, &grant);
+    let read = naming(&read_root_invocation(&owner, head_key), grant.identity());
+    match peer {
+        N6bPeer::None => {}
+        N6bPeer::FailingRead => {
+            submit(&mut owner, head_key, expecting(&read, b"hellp"));
+        }
+        N6bPeer::SuccessfulRead => {
+            submit(&mut owner, head_key, read);
+        }
+    }
+    let refusal = fixed_invocation(&owner, &fixed, head_key, grant.identity(), b"nope");
+    let refusal = submit(&mut owner, head_key, refusal);
+    let before = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .unwrap();
+    let steps = owner.tick_once().expect("the pass runs").len();
+    let after = owner
+        .echo_operation_evaluation_basis_v1(head_key, application_basis())
+        .unwrap();
+    let outcome = owner
+        .echo_operation_action_outcome_v1(&refusal)
+        .cloned()
+        .unwrap_or_else(|| panic!("{peer:?}: the fixed refusal is terminal"));
+    owner
+        .runtime_wal()
+        .unwrap()
+        .recover_read_only()
+        .unwrap()
+        .validate_action_attempts_for_test(&owner)
+        .unwrap_or_else(|error| panic!("{peer:?}: the records validate: {error}"));
+    (outcome, steps, before, after)
+}
+
+/// C016 N6-b, the comparison through `tick_once` with real reads: the same
+/// fixed refusal (`PreconditionMismatch`, tag 4) alone, beside a failing
+/// bounded read, and beside a successful zero-effect bounded read. Alone it
+/// keeps its empty commit; beside the failing read nothing commits and it
+/// takes an Attempt coordinate; beside the successful read the read's commit
+/// decides it, with the state root unchanged since the read writes nothing.
+#[test]
+fn the_n6b_comparison_through_the_tick() {
+    let obstruction = |outcome: &EchoOperationActionOutcomeV1| {
+        let EchoOperationActionOutcomeV1::Obstructed(obstruction) = outcome else {
+            panic!("the fixed member is obstructed: {outcome:?}");
+        };
+        assert_eq!(
+            obstruction.kind(),
+            warp_core::EchoOperationObstructionKindV1::PreconditionMismatch
+        );
+        obstruction.clone()
+    };
+
+    let (alone, steps, before, after) = n6b_unit(N6bPeer::None);
+    assert_eq!(steps, 1, "a fixed-only unit keeps its empty commit");
+    assert_ne!(after.commit_id(), before.commit_id());
+    assert_eq!(after.state_root(), before.state_root());
+    let decided = obstruction(&alone)
+        .decision_coordinate()
+        .expect("a Commit coordinate");
+    assert_eq!(decided.commit_id(), after.commit_id());
+
+    let (beside_failure, steps, before, after) = n6b_unit(N6bPeer::FailingRead);
+    assert_eq!(steps, 0, "nothing commits beside a failing read");
+    assert_eq!(after, before);
+    assert!(matches!(
+        obstruction(&beside_failure).coordinate(),
+        Some(warp_core::EchoOperationActionCoordinateV1::Attempt(_))
+    ));
+
+    let (beside_success, steps, before, after) = n6b_unit(N6bPeer::SuccessfulRead);
+    assert_eq!(steps, 1, "the successful read commits");
+    assert_ne!(after.commit_id(), before.commit_id());
+    assert_eq!(
+        after.state_root(),
+        before.state_root(),
+        "the read has no effect"
+    );
+    let decided = obstruction(&beside_success)
+        .decision_coordinate()
+        .expect("the read's commit decides the refusal");
+    assert_eq!(decided.commit_id(), after.commit_id());
+}
+
+/// C016 "Required outcomes", the complement of
+/// `a_corroborated_fixed_peer_is_not_recorded_as_basis_changed`: a fixed
+/// peer whose application basis changed at the deciding parent. A commit
+/// rewrites the `document` atom the peer's application basis names, so
+/// `action_basis_validity_v1` reports `BasisChanged`: beside a violator the
+/// peer is a terminal host refusal (tag 2 code 2), and recovery accepts it.
+///
+/// The peer's origin is not corroborated here, and cannot be: a fixed
+/// operation's application basis is a function of its target node's alpha
+/// attachment, and origin corroboration requires that slot untouched between
+/// the origin and the parent. A changed basis therefore always defeats
+/// corroboration, so this is the only way a fixed peer reaches
+/// `BasisChanged`. The corroborated side is
+/// `a_corroborated_fixed_peer_is_not_recorded_as_basis_changed`.
+#[test]
+fn a_fixed_peer_whose_basis_changed_is_recorded_as_basis_changed() {
+    let (mut owner, head_key) = runtime_host();
+    let fixed = install_fixed_on_root(&mut owner);
+    let without = grant_without_capability();
+    // The peer is built on the origin basis, `hello`.
+    let peer_invocation = fixed_invocation(&owner, &fixed, head_key, without.identity(), b"hello");
+    // A commit that changes the peer's application basis: `hello` to
+    // `other`.
+    let rewrite = fixed_invocation_writing(
+        &owner,
+        &fixed,
+        head_key,
+        without.identity(),
+        b"hello",
+        b"other",
+    );
+    install_grant(&mut owner, &without);
+    let rewrite = submit(&mut owner, head_key, rewrite);
+    assert_eq!(owner.tick_once().expect("the rewrite pass runs").len(), 1);
+    assert!(matches!(
+        owner.echo_operation_action_outcome_v1(&rewrite),
+        Some(EchoOperationActionOutcomeV1::Committed(_))
+    ));
+
+    let violator = naming(&read_root_invocation(&owner, head_key), without.identity());
+    submit(&mut owner, head_key, violator);
+    let peer = submit(&mut owner, head_key, peer_invocation);
+    assert!(owner.tick_once().expect("the abort pass runs").is_empty());
+    let Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) =
+        owner.echo_operation_action_outcome_v1(&peer)
+    else {
+        panic!(
+            "the peer is a terminal refusal: {:?}",
+            owner.echo_operation_action_outcome_v1(&peer)
+        );
+    };
+    assert_eq!(
+        obstruction.kind(),
+        warp_core::EchoOperationObstructionKindV1::BasisChanged
+    );
+    let recovered = owner.runtime_wal().unwrap().recover_read_only().unwrap();
+    let last = recovered.action_attempt_count_for_test() - 1;
+    let mut arms = recovered.action_attempt_member_arms_for_test(last);
+    arms.sort();
+    assert_eq!(arms, ["2", "9"]);
+    recovered
+        .validate_action_attempts_for_test(&owner)
+        .expect("a BasisChanged peer whose basis changed is valid (V2)");
 }
 
 /// C016 "Required outcomes", a reconciliation failure: the abort record's

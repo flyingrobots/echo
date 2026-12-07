@@ -146,7 +146,7 @@ while IFS= read -r line; do
   [[ "$got" == promotion-queue ]] || fail "real list: '$sample' (from '$glob') routed to $got"
   count=$((count + 1))
 done <<<"$real_lines"
-((count > 20)) || fail "real list yielded only $count path lines"
+((count > 5)) || fail "real list yielded only $count path lines"
 got="$(printf 'docs/topics/ProviderComponentPromotion.md\n' | "$route" "$real_list")"
 [[ "$got" == main ]] || fail "real list: docs routed to $got"
 

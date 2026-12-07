@@ -23,8 +23,9 @@
 //!    on the owner place, never `absent` (ruling W1).
 //!
 //! Binding decoded artifacts and driving admission through the tick and WAL
-//! is echo#1449. This module holds the semantics, over an in-memory committed
-//! state.
+//! is echo#1449. This module holds the semantics over a committed-state port
+//! ([`SlotState`]): [`MemoryState`] is the reference, and [`graph::GraphState`]
+//! keeps the state in an Echo graph (echo#1677).
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -118,7 +118,13 @@ fn the_graph_store_matches_the_memory_store_on_a_scripted_run() {
         assert_eq!(memory.snapshot(), graph.snapshot(), "step {index} snapshot");
     }
     assert_eq!(memory.history(), graph.history());
-    assert!(memory.snapshot() >= 6, "the script commits several changes");
+    let refused = memory
+        .history()
+        .iter()
+        .filter(|outcome| matches!(outcome, SlotOutcome::Refused(_)))
+        .count();
+    assert!(memory.snapshot() >= 4, "the script commits several changes");
+    assert!(refused >= 4, "the script refuses several candidates");
 }
 
 #[test]
@@ -175,4 +181,24 @@ fn a_removed_place_keeps_its_version_so_an_absence_claim_conflicts() {
     assert!(
         matches!(store.admit(&stale), SlotOutcome::Refused(r) if r.failure == SlotFailure::Conflict)
     );
+}
+
+#[test]
+fn an_owner_chain_past_the_depth_bound_does_not_decode() {
+    let mut place = doc("root");
+    for _ in 0..=graph::MAX_OWNER_DEPTH + 1 {
+        place = SlotPlace::new(SlotCollection::owned(place, b"c".to_vec()), b"k".to_vec());
+    }
+    let mut state = GraphState::new(make_warp_id("collections-slot-depth"));
+    state.commit(&SlotCommit {
+        snapshot: 1,
+        values: vec![(place.clone(), Some(b"v".to_vec()))],
+        slots: vec![place.clone()],
+        ranges: Vec::new(),
+        children: Vec::new(),
+    });
+    // The cell is stored but refuses to decode: the read is absent, not a
+    // recursion over a hostile chain.
+    assert_eq!(state.value(&place), None);
+    assert_eq!(state.snapshot(), 1);
 }

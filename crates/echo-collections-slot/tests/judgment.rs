@@ -116,6 +116,23 @@ fn the_offer_renders_byte_exactly_as_ambytes_fixture() {
 }
 
 #[test]
+fn the_review_rendering_escapes_the_target_profile_id_as_a_json_string() {
+    let offer = SlotOffer::new(
+        [0; 32],
+        vec![Feature::Slot],
+        ResourceRef {
+            id: "target\"variant\\x\n\u{1}".to_owned(),
+            digest: [0; 32],
+        },
+    );
+    let rendered = offer.review_json();
+    assert!(
+        rendered.contains("\"id\": \"target\\\"variant\\\\x\\n\\u0001\""),
+        "the id is JSON-escaped: {rendered}"
+    );
+}
+
+#[test]
 fn an_echo_targeted_candidate_is_considered() {
     let bytes = echo_artifact("candidate", |_| {});
     assert_eq!(

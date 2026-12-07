@@ -138,7 +138,7 @@ impl SlotOffer {
         format!(
             "{{\n  \"apiVersion\": \"{COLLECTIONS_ARTIFACT_API_VERSION}\",\n  \"semantics\": {{\n    \"id\": \"{COLLECTIONS_SEMANTICS_ID}\",\n    \"digest\": \"sha256:{}\"\n  }},\n  \"features\": [{features}],\n  \"targetProfile\": {{\n    \"id\": \"{}\",\n    \"digest\": \"sha256:{}\"\n  }}\n}}\n",
             hex(&self.semantics_digest),
-            self.target_profile.id,
+            json_escaped(&self.target_profile.id),
             hex(&self.target_profile.digest),
         )
     }
@@ -150,6 +150,27 @@ const fn feature_name(feature: Feature) -> &'static str {
         Feature::Slot => "slot",
         Feature::Traversal => "traversal",
     }
+}
+
+/// `text` as the inside of a JSON string: quotes, backslashes and control
+/// characters escaped, everything else unchanged.
+fn json_escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                use core::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn hex(bytes: &[u8]) -> String {

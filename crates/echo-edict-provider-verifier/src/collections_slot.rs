@@ -84,6 +84,15 @@ pub(crate) fn judge_request(
             "a slot judgment produces no outputs",
         ));
     }
+    if request.semantic_inputs.len() != 2 {
+        return Err(invalid(
+            "semantic-inputs",
+            "input-count",
+            "a slot judgment carries exactly the package and the requirement header",
+        ));
+    }
+    crate::validate_binding(&request.core).map_err(|()| bad_bind("core"))?;
+    crate::validate_binding(&request.target_ir).map_err(|()| bad_bind("target-ir"))?;
     let package = single_input(request, PACKAGE_LABEL, PACKAGE_DOMAIN)?;
     let header = single_input(request, REQUIREMENT_LABEL, REQUIREMENT_DOMAIN)?;
     let requirement = requirement_header(header)?;
@@ -236,5 +245,13 @@ fn refuse_judgment(error: JudgmentError) -> ProviderRefusalV1 {
         "collections-slot",
         &format!("echo.verifier.collections-slot.{code}"),
         message,
+    )
+}
+
+fn bad_bind(subject: &str) -> ProviderRefusalV1 {
+    invalid(
+        subject,
+        "request-binding",
+        "the request's Core and Target IR must be canonically digest-bound",
     )
 }

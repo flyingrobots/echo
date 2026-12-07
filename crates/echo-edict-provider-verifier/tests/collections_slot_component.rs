@@ -324,3 +324,20 @@ fn a_request_for_another_target_profile_is_refused() {
         ProviderRefusalKind::UnsupportedTargetProfile
     );
 }
+
+#[test]
+fn extra_inputs_or_an_unbound_core_are_refused() {
+    let mut extra = request(honest(), slot_requirement());
+    let again = extra.semantic_inputs[0].clone();
+    extra.semantic_inputs.push(again);
+    assert_eq!(
+        refused(extra).1,
+        "echo.verifier.collections-slot.input-count"
+    );
+    let mut unbound = request(honest(), slot_requirement());
+    unbound.core.reference.digest.bytes = vec![0; 32];
+    assert_eq!(
+        refused(unbound).1,
+        "echo.verifier.collections-slot.request-binding"
+    );
+}

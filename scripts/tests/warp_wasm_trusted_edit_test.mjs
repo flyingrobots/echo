@@ -155,3 +155,17 @@ test('the session still edits after a refusal, and malformed bases are unknown',
     wasm.edit_close(h);
   }
 });
+
+test("another caller's refused proposal does not change the head", () => {
+  const h = wasm.edit_open('abc');
+  try {
+    const first = wasm.edit_read(h, 0, 16).view.basis;
+    assert.equal(wasm.edit_propose(h, first, 0, 0, 'x').ok, true);
+    const head = wasm.edit_read(h, 0, 16).view.basis;
+    assert.equal(wasm.edit_propose(h, first, 0, 0, 'y').refusal.kind, 'stale_basis');
+    assert.deepEqual(wasm.edit_read(h, 0, 16).view.basis, head);
+    assert.equal(wasm.edit_propose(h, head, 0, 0, 'z').ok, true);
+  } finally {
+    wasm.edit_close(h);
+  }
+});

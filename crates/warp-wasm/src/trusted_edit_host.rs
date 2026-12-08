@@ -394,10 +394,10 @@ pub fn commit_one_edit(before: &[u8], after: &[u8]) -> Result<(Receipt, Vec<u8>)
     }
 }
 
-/// How many bases (a text digest at a worldline tick) a session keeps, so a
-/// stale proposal is recognised as stale. A refusal advances the worldline, so
-/// it adds a basis too; once more than this many have passed, the oldest are
-/// dropped and a proposal on one gets `unknown_basis` instead of `stale_basis`.
+/// How many bases (a text digest at the commit tick that produced it) a
+/// session keeps, so a stale proposal is recognised as stale. Only commits add
+/// one; once more than this many have passed, the oldest are dropped and a
+/// proposal on one gets `unknown_basis` instead of `stale_basis`.
 const RETAINED_VERSIONS: usize = 64;
 
 /// Why a proposed edit or read was not carried out. The text is unchanged.
@@ -466,13 +466,15 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// The observed head an edit is proposed against: the text's digest and the
-/// worldline tick at which Echo held it. The tick is what separates a text the
-/// document has returned to (A, B, A) from the one the proposer saw.
+/// worldline tick of the commit that produced it (0 for the opening text). The
+/// tick separates a text the document returned to (A, B, A) from the one the
+/// proposer saw. A refused proposal moves Echo's worldline but not the head,
+/// so it does not change anyone's basis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Basis {
     /// Hex digest of the whole text.
     pub digest: String,
-    /// Echo's worldline tick when it held that text.
+    /// The worldline tick of the commit that produced that text.
     pub worldline_tick: u64,
 }
 
@@ -516,6 +518,8 @@ pub struct EditSession {
     /// Recently held texts by basis, so a stale proposal reaches Echo.
     versions: Vec<(Basis, Vec<u8>)>,
     history: Vec<Committed>,
+    /// Worldline tick of the commit that produced the held text.
+    head_tick: u64,
 }
 
 fn basis_of(bytes: &[u8]) -> String {
@@ -535,31 +539,18 @@ impl EditSession {
             versions: Vec::new(),
             host,
             history: Vec::new(),
+            head_tick: 0,
         };
-        let basis = session.current_basis(&held)?;
+        let basis = session.current_basis(&held);
         session.versions.push((basis, held));
         Ok(session)
     }
 
-    fn current_basis(&self, held: &[u8]) -> Result<Basis, EditHostError> {
-        Ok(Basis {
+    fn current_basis(&self, held: &[u8]) -> Basis {
+        Basis {
             digest: basis_of(held),
-            worldline_tick: self.host.position()?.0,
-        })
-    }
-
-    /// Keeps the head Echo holds now, so the next read's basis is accepted.
-    /// A tick advances the worldline even when it settles a refusal.
-    fn remember_head(&mut self) -> Result<(), EditHostError> {
-        let held = self.held();
-        let basis = self.current_basis(&held)?;
-        if !self.versions.iter().any(|(known, _)| *known == basis) {
-            if self.versions.len() == RETAINED_VERSIONS {
-                self.versions.remove(0);
-            }
-            self.versions.push((basis, held));
+            worldline_tick: self.head_tick,
         }
-        Ok(())
     }
 
     fn held(&self) -> Vec<u8> {
@@ -589,9 +580,7 @@ impl EditSession {
             end -= 1;
         }
         Ok(View {
-            basis: self
-                .current_basis(&held)
-                .map_err(|error| Refusal::Echo(error.to_string()))?,
+            basis: self.current_basis(&held),
             text: text[offset..end].to_owned(),
             offset,
             truncated: end < total_len,
@@ -640,9 +629,7 @@ impl EditSession {
         next.extend_from_slice(replacement.as_bytes());
         next.extend_from_slice(&base[end..]);
 
-        let current = self
-            .current_basis(&self.held())
-            .map_err(|error| Refusal::Echo(error.to_string()))?;
+        let current = self.current_basis(&self.held());
         let stale = current != *basis;
         if stale && current.digest == basis.digest {
             // The same text, held at an earlier tick: the document changed
@@ -660,33 +647,25 @@ impl EditSession {
         self.host
             .tick()
             .map_err(|error| Refusal::Echo(error.to_string()))?;
-        let outcome = self.host.outcome(&submission);
-        let head = self.remember_head();
-        let committed_but = |error: &EditHostError| {
-            Refusal::Echo(format!(
-                "the edit committed but the new head could not be read: {error}"
-            ))
-        };
-        match outcome {
+        match self.host.outcome(&submission) {
             Outcome::Committed(receipt) => {
-                head.as_ref().map_err(committed_but)?;
+                self.head_tick = receipt.worldline_tick_after;
                 let held = self.held();
                 let committed = Committed {
+                    basis_after: self.current_basis(&held),
                     receipt,
                     basis_before: basis.clone(),
-                    basis_after: self.current_basis(&held).map_err(|e| committed_but(&e))?,
                     start,
                     end,
                     inserted: replacement.len(),
                 };
+                if self.versions.len() == RETAINED_VERSIONS {
+                    self.versions.remove(0);
+                }
+                self.versions.push((committed.basis_after.clone(), held));
                 self.history.push(committed.clone());
                 Ok(committed)
             }
-            _ if head.is_err() => Err(Refusal::Echo(
-                head.err()
-                    .map(|error| error.to_string())
-                    .unwrap_or_default(),
-            )),
             // Echo's own compare reports a basis that is not the current
             // text as a precondition mismatch.
             Outcome::Obstructed(kind) if stale && kind == "PreconditionMismatch" => {
@@ -848,22 +827,26 @@ mod session_tests {
     }
 
     #[test]
-    fn refusals_advance_the_worldline_and_the_oldest_bases_are_dropped() {
+    fn refusals_do_not_use_up_retained_bases_but_commits_do() {
         let mut s = session("abc");
         let first = s.read(0, 16).expect("read").basis;
-        let second = s.propose(&first, 0, 0, "x").expect("commit").basis_after;
+        s.propose(&first, 0, 0, "x").expect("commit");
         for _ in 0..RETAINED_VERSIONS {
-            s.propose(&first, 0, 0, "y").expect_err("stale");
+            assert!(matches!(
+                s.propose(&first, 0, 0, "y"),
+                Err(Refusal::StaleBasis(_))
+            ));
         }
-        // The original basis aged out: still a refusal, but no longer
-        // recognised as stale. The current head keeps working.
+        // Many commits push the opening basis out: still refused, but no
+        // longer recognised as stale.
+        for _ in 0..RETAINED_VERSIONS {
+            let head = s.read(0, 16).expect("read").basis;
+            s.propose(&head, 0, 0, "z").expect("commit");
+        }
         assert!(matches!(
             s.propose(&first, 0, 0, "y"),
             Err(Refusal::UnknownBasis)
         ));
-        let head = s.read(0, 16).expect("read").basis;
-        assert_ne!(head, second);
-        s.propose(&head, 0, 0, "z").expect("head");
     }
 
     #[test]
@@ -877,5 +860,18 @@ mod session_tests {
         let head = s.read(0, 16).expect("read").basis;
         s.propose(&head, 0, 0, "z").expect("edit after a refusal");
         assert_eq!(s.read(0, 16).expect("read").text, "zxabc");
+    }
+
+    #[test]
+    fn the_head_stays_valid_after_someone_elses_refusal() {
+        let mut s = session("abc");
+        let first = s.read(0, 16).expect("read").basis;
+        s.propose(&first, 0, 0, "x").expect("commit");
+        let head = s.read(0, 16).expect("read").basis;
+        // Another caller's stale proposal is refused; the text did not move.
+        s.propose(&first, 0, 0, "y").expect_err("stale");
+        assert_eq!(s.read(0, 16).expect("read").basis, head);
+        s.propose(&head, 0, 0, "z")
+            .expect("the unchanged head still commits");
     }
 }

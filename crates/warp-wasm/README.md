@@ -61,13 +61,15 @@ page holds no text authority, it proposes and Echo commits through `tick_once`):
 
 Offsets and limits must be whole numbers in `0..=4294967295`; anything else is
 refused as `bad_range`, never coerced. A basis is the observed head
-`{digest, worldlineTick}`: the hex digest of the text and the worldline tick at
-which Echo held it. `stale_basis` is reported when the text differs and Echo
-returns its precondition-mismatch obstruction, or when the digest matches but
-the tick does not (the document changed and came back, A, B, A). Echo's
-operation compares content only, so the second check is made by the host from
-the observed tick before anything is submitted. A basis the session never held
-(or no longer retains: the last 64) is `unknown_basis`.
+`{digest, worldlineTick}`: the hex digest of the text and the worldline tick of
+the commit that produced it (0 for the opening text). A refused proposal moves
+Echo's worldline but not the head, so it never changes anyone's basis.
+`stale_basis` is reported when the text differs and Echo returns its
+precondition-mismatch obstruction, or when the digest matches but the commit
+tick does not (the document changed and came back, A, B, A). Echo's operation
+compares content only, so the second check is made by the host before anything
+is submitted. A basis the session never held, or no longer retains (the last 64
+commits), is `unknown_basis`.
 
 State is in memory (in-memory WAL) and lasts until `edit_close` or page unload;
 there is no durability or crash recovery.

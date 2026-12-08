@@ -74,6 +74,27 @@ commits), is `unknown_basis`.
 State is in memory (in-memory WAL) and lasts until `edit_close` or page unload;
 there is no durability or crash recovery.
 
+### Browser build artifact (CI)
+
+The `browser-wasm` workflow builds this feature for the browser and publishes
+it as the `warp-wasm-browser` workflow artifact: `warp_wasm_bg.wasm`,
+`warp_wasm.js` (`wasm-bindgen --target web` glue), the two `.d.ts` files and a
+`manifest.json` (Echo commit, promotion status, toolchain, wasm-bindgen
+version, sha256 of each file, workflow run id). The build
+
+- pins the toolchain through `rust-toolchain.toml` and wasm-bindgen CLI to the
+  exact version in `Cargo.lock`;
+- rewrites the workspace, cargo home and rustup roots with
+  `--remap-path-prefix`;
+- runs `scripts/scan-wasm-host-paths.sh`, which fails on `/home/`, `/Users/`,
+  `/runner/`, `/runneradmin/`, `/root/` or `C:\` in the `.wasm` and `.js`;
+- is built twice in separate jobs, and the bytes must match.
+
+`scripts/build-warp-wasm-browser.sh OUT_DIR` runs the same build locally. A
+local build is a structural witness only; downstream consumers vendor the
+bytes of a CI run and cite its run id and digests. This is a trusted-host demo
+artifact, not an app-safe package (echo#516), and no GitHub release ships it.
+
 ## Package boundary
 
 Echo owns the WASM package build ritual for downstream consumers. Build the

@@ -7,7 +7,7 @@
 # then scans the result and fails on any leak.
 #
 # Usage: scripts/build-warp-wasm-browser.sh OUT_DIR
-# Requires: node, the pinned Rust toolchain (rust-toolchain.toml) with the
+# Requires: the pinned Rust toolchain (rust-toolchain.toml) with the
 # wasm32-unknown-unknown target, and wasm-bindgen CLI at exactly the version
 # locked in Cargo.lock.
 # Output: OUT_DIR/warp_wasm_bg.wasm, warp_wasm.js, warp_wasm.d.ts,
@@ -47,23 +47,10 @@ cd "$REPO_ROOT"
 cargo build --release --locked --target wasm32-unknown-unknown \
   -p warp-wasm --features trusted-edit-host
 mkdir -p "$OUT_DIR"
-module="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}/wasm32-unknown-unknown/release/warp_wasm.wasm"
-# wasm-bindgen 0.2.106 orders its `__wbindgen_cast_*` imports differently from
-# run to run on identical input, so rerun it (bounded) until they come out in
-# the canonical ascending order. The cargo output itself is deterministic.
-canonical=0
-for attempt in $(seq 1 40); do
-  wasm-bindgen --target web --out-dir "$OUT_DIR" --out-name warp_wasm "$module"
-  if node "${SCRIPT_DIR}/wasm-import-order.mjs" "${OUT_DIR}/warp_wasm_bg.wasm"; then
-    echo "canonical wasm-bindgen import order on attempt ${attempt}"
-    canonical=1
-    break
-  fi
-done
-if [ "$canonical" -ne 1 ]; then
-  echo "error: wasm-bindgen never produced the canonical import order in 40 attempts" >&2
-  exit 1
-fi
+# One run. wasm-bindgen 0.2.106 emitted its `__wbindgen_cast_*` imports in a
+# different order from run to run; 0.2.107 does not, and Cargo.lock pins it.
+wasm-bindgen --target web --out-dir "$OUT_DIR" --out-name warp_wasm \
+  "${CARGO_TARGET_DIR:-${REPO_ROOT}/target}/wasm32-unknown-unknown/release/warp_wasm.wasm"
 
 "${SCRIPT_DIR}/scan-wasm-host-paths.sh" "${OUT_DIR}/warp_wasm_bg.wasm" "${OUT_DIR}/warp_wasm.js" \
   "${OUT_DIR}/warp_wasm.d.ts" "${OUT_DIR}/warp_wasm_bg.wasm.d.ts"

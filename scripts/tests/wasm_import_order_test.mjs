@@ -29,24 +29,29 @@ function moduleWithImports(names) {
     ]);
 }
 
-function run(file) {
-    return spawnSync('node', [script, file], { encoding: 'utf8' }).status;
+function run(...files) {
+    return spawnSync('node', [script, ...files], { encoding: 'utf8' }).status;
 }
 
-test('cast imports in ascending order pass', () => {
-    const file = join(scratch, 'sorted.wasm');
-    writeFileSync(file, moduleWithImports(['__wbg_a', '__wbindgen_cast_1', '__wbindgen_cast_2']));
-    assert.equal(run(file), 0);
+test('identical import sequences pass', () => {
+    const a = join(scratch, 'a.wasm');
+    const b = join(scratch, 'b.wasm');
+    writeFileSync(a, moduleWithImports(['__wbindgen_cast_1', '__wbindgen_cast_2']));
+    writeFileSync(b, moduleWithImports(['__wbindgen_cast_1', '__wbindgen_cast_2']));
+    assert.equal(run(a, b), 0);
 });
 
-test('cast imports out of order fail, whatever surrounds them', () => {
-    const file = join(scratch, 'unsorted.wasm');
-    writeFileSync(file, moduleWithImports(['__wbindgen_cast_2', '__wbg_z', '__wbindgen_cast_1']));
-    assert.equal(run(file), 1);
+test('the same imports in a different order differ, as wasm-bindgen 0.2.106 produced', () => {
+    const a = join(scratch, 'a.wasm');
+    const b = join(scratch, 'swapped.wasm');
+    writeFileSync(a, moduleWithImports(['__wbindgen_cast_1', '__wbindgen_cast_2']));
+    writeFileSync(b, moduleWithImports(['__wbindgen_cast_2', '__wbindgen_cast_1']));
+    assert.equal(run(a, b), 1);
 });
 
 test('an unreadable module is a usage error, not a pass', () => {
+    const a = join(scratch, 'a.wasm');
     const file = join(scratch, 'garbage.wasm');
     writeFileSync(file, 'not wasm');
-    assert.equal(run(file), 2);
+    assert.equal(run(a, file), 2);
 });

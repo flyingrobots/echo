@@ -89,9 +89,9 @@ ref, toolchain, wasm-bindgen version, sha256 of each file, workflow run id). The
 - runs `scripts/scan-wasm-host-paths.sh`, which fails on `/home/`, `/Users/`,
   `/runner/`, `/runneradmin/`, `/root/`, `/tmp/`, `/opt/`, `/__w/`, `/private/var/`
   or a drive-letter path (`C:\`) in the `.wasm`, `.js` and `.d.ts` files;
-- reruns `wasm-bindgen` until its `__wbindgen_cast_*` imports come out in
-  ascending order, because wasm-bindgen 0.2.106 orders them differently from
-  run to run on identical input (`scripts/wasm-import-order.mjs`);
+- runs `wasm-bindgen` once; the lock pins 0.2.107, because 0.2.106 emitted
+  its `__wbindgen_cast_*` imports in a different order from run to run on
+  identical input;
 - is built twice in separate jobs, and the bytes must match.
 
 `scripts/build-warp-wasm-browser.sh OUT_DIR` runs the same build locally. A

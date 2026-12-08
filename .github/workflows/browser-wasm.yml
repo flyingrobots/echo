@@ -86,7 +86,13 @@ jobs:
       - name: Compare the independent builds
         run: |
           for f in warp_wasm_bg.wasm warp_wasm.js warp_wasm.d.ts warp_wasm_bg.wasm.d.ts; do
-            cmp "candidate1/$f" "candidate2/$f" || { echo "Reproducibility failure: $f differs"; exit 1; }
+            cmp "candidate1/$f" "candidate2/$f" || {
+              echo "Reproducibility failure: $f differs"
+              if [ "$f" = warp_wasm_bg.wasm ]; then
+                node scripts/wasm-import-order.mjs candidate1/warp_wasm_bg.wasm candidate2/warp_wasm_bg.wasm || true
+              fi
+              exit 1
+            }
           done
       - name: Scan the compared bytes
         run: |

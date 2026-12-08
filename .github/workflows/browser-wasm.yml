@@ -89,8 +89,9 @@ jobs:
             cmp "candidate1/$f" "candidate2/$f" || { echo "Reproducibility failure: $f differs"; exit 1; }
           done
       - name: Scan the compared bytes
-        run: scripts/scan-wasm-host-paths.sh candidate1/warp_wasm_bg.wasm candidate1/warp_wasm.js \
-          candidate1/warp_wasm.d.ts candidate1/warp_wasm_bg.wasm.d.ts
+        run: |
+          scripts/scan-wasm-host-paths.sh candidate1/warp_wasm_bg.wasm candidate1/warp_wasm.js \
+            candidate1/warp_wasm.d.ts candidate1/warp_wasm_bg.wasm.d.ts
       - name: Write the manifest
         env:
           ECHO_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}

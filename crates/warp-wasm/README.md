@@ -43,6 +43,37 @@ wasm32-unknown-unknown and returns a JSON receipt summary;
 `scripts/tests/warp_wasm_trusted_edit_test.sh` builds the package for node and
 runs it, which is the committing-tick witness for flyingrobots/echo#959.
 
+JS API (all offsets are UTF-8 byte offsets; texts are at most 256 KiB; the
+page holds no text authority, it proposes and Echo commits through `tick_once`):
+
+- `edit_open(text) -> handle` and `edit_close(handle)`.
+- `edit_read(handle, offset, limit) -> {ok: true, view: {basis, text, offset,
+  truncated, totalLen}} | {ok: false, refusal}`. `basis` is `{digest, worldlineTick}`, the observed head. The window ends on a character boundary.
+- `edit_propose(handle, basis, start, end, replacement) -> {ok: true,
+  committed: {receipt, basisBefore, basisAfter, start, end, inserted}} |
+  {ok: false, refusal: {kind, message}}`. `receipt` is `{posture, commitId,
+  stateRootBefore, stateRootAfter, worldlineTickAfter}`. The edit is the fixed
+  anchored-atom compare-and-set Jim's native host commits (whole text is one
+  atom), not the Ambyte provider path. A stale `basis` is refused (`kind: "stale_basis"`, see below); other kinds are `unknown_basis`,
+  `bad_range`, `too_large`, `echo`. The text is unchanged on refusal.
+- `edit_history(handle) -> [committed, ...]`, oldest first: the receipts the
+  session observed Echo commit.
+
+Offsets and limits must be whole numbers in `0..=4294967295`; anything else is
+refused as `bad_range`, never coerced. A basis is the observed head
+`{digest, worldlineTick}`: the hex digest of the text and the worldline tick of
+the commit that produced it (0 for the opening text). A refused proposal moves
+Echo's worldline but not the head, so it never changes anyone's basis.
+`stale_basis` is reported when the text differs and Echo returns its
+precondition-mismatch obstruction, or when the digest matches but the commit
+tick does not (the document changed and came back, A, B, A). Echo's operation
+compares content only, so the second check is made by the host before anything
+is submitted. A basis the session never held, or no longer retains (the last 64
+commits), is `unknown_basis`.
+
+State is in memory (in-memory WAL) and lasts until `edit_close` or page unload;
+there is no durability or crash recovery.
+
 ## Package boundary
 
 Echo owns the WASM package build ritual for downstream consumers. Build the

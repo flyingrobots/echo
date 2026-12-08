@@ -394,6 +394,305 @@ pub fn commit_one_edit(before: &[u8], after: &[u8]) -> Result<(Receipt, Vec<u8>)
     }
 }
 
+/// How many bases (a text digest at the commit tick that produced it) a
+/// session keeps, so a stale proposal is recognised as stale. Only commits add
+/// one; once more than this many have passed, the oldest are dropped and a
+/// proposal on one gets `unknown_basis` instead of `stale_basis`.
+const RETAINED_VERSIONS: usize = 64;
+
+/// Why a proposed edit or read was not carried out. The text is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The basis names no text this session has held (or it was dropped).
+    UnknownBasis,
+    /// The basis is not the current head: Echo's compare refused changed
+    /// text, or the host saw the same text at an earlier worldline tick.
+    StaleBasis(String),
+    /// The range is reversed, past the end, or splits a character.
+    BadRange {
+        /// Range start in bytes.
+        start: usize,
+        /// Range end in bytes.
+        end: usize,
+        /// The text length in bytes.
+        len: usize,
+    },
+    /// An offset or limit was not a whole number within `0..=u32::MAX`.
+    BadOffset,
+    /// The edit would make the text larger than [`MAX_TEXT_BYTES`].
+    TooLarge {
+        /// The resulting length in bytes.
+        len: usize,
+    },
+    /// Echo failed a step for a reason other than a stale basis.
+    Echo(String),
+}
+
+impl Refusal {
+    /// A stable machine-readable kind.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::UnknownBasis => "unknown_basis",
+            Self::StaleBasis(_) => "stale_basis",
+            Self::BadRange { .. } | Self::BadOffset => "bad_range",
+            Self::TooLarge { .. } => "too_large",
+            Self::Echo(_) => "echo",
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadOffset => {
+                f.write_str("an offset or limit is not a whole number within 0..=4294967295")
+            }
+            Self::UnknownBasis => f.write_str("the basis names no text this session has held"),
+            Self::StaleBasis(detail) => write!(f, "stale basis refused: {detail}"),
+            Self::BadRange { start, end, len } => {
+                write!(
+                    f,
+                    "range {start}..{end} is invalid for a text of {len} bytes"
+                )
+            }
+            Self::TooLarge { len } => {
+                write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES} bytes")
+            }
+            Self::Echo(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// The observed head an edit is proposed against: the text's digest and the
+/// worldline tick of the commit that produced it (0 for the opening text). The
+/// tick separates a text the document returned to (A, B, A) from the one the
+/// proposer saw. A refused proposal moves Echo's worldline but not the head,
+/// so it does not change anyone's basis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Basis {
+    /// Hex digest of the whole text.
+    pub digest: String,
+    /// The worldline tick of the commit that produced that text.
+    pub worldline_tick: u64,
+}
+
+/// A committed edit: Echo's receipt and the text identities around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Committed {
+    /// Echo's receipt facts for the commit.
+    pub receipt: Receipt,
+    /// The basis the edit was proposed against.
+    pub basis_before: Basis,
+    /// The basis after the edit: the head to propose against next.
+    pub basis_after: Basis,
+    /// Edit range start in bytes of the earlier text.
+    pub start: usize,
+    /// Edit range end in bytes of the earlier text.
+    pub end: usize,
+    /// Length of the inserted bytes.
+    pub inserted: usize,
+}
+
+/// What a bounded read returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct View {
+    /// The observed head Echo holds: the basis for the next edit.
+    pub basis: Basis,
+    /// The requested window, ending on a character boundary.
+    pub text: String,
+    /// Window start in bytes.
+    pub offset: usize,
+    /// Whether the window ends before the end of the text.
+    pub truncated: bool,
+    /// The whole text's length in bytes.
+    pub total_len: usize,
+}
+
+/// A text held by Echo, edited by proposals. The session holds no text
+/// authority: every view is read from the atom Echo holds, and every change
+/// is committed by Echo's compare-and-set through `tick_once`.
+pub struct EditSession {
+    host: EditHost,
+    /// Recently held texts by basis, so a stale proposal reaches Echo.
+    versions: Vec<(Basis, Vec<u8>)>,
+    history: Vec<Committed>,
+    /// Worldline tick of the commit that produced the held text.
+    head_tick: u64,
+}
+
+fn basis_of(bytes: &[u8]) -> String {
+    hex(&echo_operation_atom_value_digest_v1(atom_type(), bytes))
+}
+
+impl EditSession {
+    /// Opens a session over `text`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host error for oversized text or a failed Echo step.
+    pub fn open(text: &str) -> Result<Self, EditHostError> {
+        let host = EditHost::open(text.as_bytes())?;
+        let held = host.atom().unwrap_or_default();
+        let mut session = Self {
+            versions: Vec::new(),
+            host,
+            history: Vec::new(),
+            head_tick: 0,
+        };
+        let basis = session.current_basis(&held);
+        session.versions.push((basis, held));
+        Ok(session)
+    }
+
+    fn current_basis(&self, held: &[u8]) -> Basis {
+        Basis {
+            digest: basis_of(held),
+            worldline_tick: self.head_tick,
+        }
+    }
+
+    fn held(&self) -> Vec<u8> {
+        self.host.atom().unwrap_or_default()
+    }
+
+    /// Reads up to `limit` bytes of the text Echo holds from `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadRange`] when `offset` is past the end or inside a
+    /// character.
+    pub fn read(&self, offset: usize, limit: usize) -> Result<View, Refusal> {
+        let held = self.held();
+        let text = String::from_utf8_lossy(&held);
+        let total_len = held.len();
+        let bad = Refusal::BadRange {
+            start: offset,
+            end: offset.saturating_add(limit),
+            len: total_len,
+        };
+        if offset > total_len || !text.is_char_boundary(offset) {
+            return Err(bad);
+        }
+        let mut end = offset.saturating_add(limit).min(total_len);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Ok(View {
+            basis: self.current_basis(&held),
+            text: text[offset..end].to_owned(),
+            offset,
+            truncated: end < total_len,
+            total_len,
+        })
+    }
+
+    /// Proposes replacing bytes `start..end` of the text named by `basis`
+    /// with `replacement`. Echo compares the basis text against what it holds
+    /// and commits through one scheduler tick, or refuses.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`]; the text is unchanged.
+    pub fn propose(
+        &mut self,
+        basis: &Basis,
+        start: usize,
+        end: usize,
+        replacement: &str,
+    ) -> Result<Committed, Refusal> {
+        let base = self
+            .versions
+            .iter()
+            .find(|(known, _)| known == basis)
+            .map(|(_, bytes)| bytes.clone())
+            .ok_or(Refusal::UnknownBasis)?;
+        let text = String::from_utf8_lossy(&base).into_owned();
+        if start > end
+            || end > base.len()
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+        {
+            return Err(Refusal::BadRange {
+                start,
+                end,
+                len: base.len(),
+            });
+        }
+        let resulting = base.len() - (end - start) + replacement.len();
+        if resulting > MAX_TEXT_BYTES {
+            return Err(Refusal::TooLarge { len: resulting });
+        }
+        let mut next = Vec::with_capacity(resulting);
+        next.extend_from_slice(&base[..start]);
+        next.extend_from_slice(replacement.as_bytes());
+        next.extend_from_slice(&base[end..]);
+
+        let current = self.current_basis(&self.held());
+        let stale = current != *basis;
+        if stale && current.digest == basis.digest {
+            // The same text, held at an earlier tick: the document changed
+            // and came back. Echo's operation compares content only, so the
+            // host refuses on the observed tick.
+            return Err(Refusal::StaleBasis(format!(
+                "the document moved from worldline tick {} to {} since this basis",
+                basis.worldline_tick, current.worldline_tick
+            )));
+        }
+        let submission = self
+            .host
+            .submit(&base, &next)
+            .map_err(|error| Refusal::Echo(error.to_string()))?;
+        self.host
+            .tick()
+            .map_err(|error| Refusal::Echo(error.to_string()))?;
+        match self.host.outcome(&submission) {
+            Outcome::Committed(receipt) => {
+                self.head_tick = receipt.worldline_tick_after;
+                let held = self.held();
+                let committed = Committed {
+                    basis_after: self.current_basis(&held),
+                    receipt,
+                    basis_before: basis.clone(),
+                    start,
+                    end,
+                    inserted: replacement.len(),
+                };
+                if self.versions.len() == RETAINED_VERSIONS {
+                    self.versions.remove(0);
+                }
+                self.versions.push((committed.basis_after.clone(), held));
+                self.history.push(committed.clone());
+                Ok(committed)
+            }
+            // Echo's own compare reports a basis that is not the current
+            // text as a precondition mismatch.
+            Outcome::Obstructed(kind) if stale && kind == "PreconditionMismatch" => {
+                Err(Refusal::StaleBasis(format!("obstructed: {kind}")))
+            }
+            Outcome::Obstructed(kind) => Err(Refusal::Echo(format!("obstructed: {kind}"))),
+            Outcome::Unresolved(state) => Err(Refusal::Echo(format!(
+                "unresolved after the tick ({state}); the submission may still be queued"
+            ))),
+        }
+    }
+
+    /// The receipts of every edit this session committed, oldest first.
+    pub fn history(&self) -> &[Committed] {
+        &self.history
+    }
+
+    /// Echo's worldline tick and committed history length, for cross-checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host error for a missing worldline or history.
+    pub fn position(&self) -> Result<(u64, u64), EditHostError> {
+        self.host.position()
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
@@ -406,5 +705,173 @@ mod tests {
         assert_eq!(atom, b"after");
         assert_ne!(receipt.state_root_before, receipt.state_root_after);
         assert_eq!(receipt.worldline_tick_after, 1);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod session_tests {
+    use super::*;
+
+    fn session(text: &str) -> EditSession {
+        EditSession::open(text).expect("open")
+    }
+
+    #[test]
+    fn an_edit_commits_and_reads_back_with_a_new_basis() {
+        let mut s = session("fn main() {}\n");
+        let basis = s.read(0, 1024).expect("read").basis;
+        let done = s.propose(&basis, 3, 7, "start").expect("commit");
+        assert_eq!(done.receipt.posture, "committed");
+        assert_ne!(done.basis_after, basis);
+        let view = s.read(0, 1024).expect("read");
+        assert_eq!(view.text, "fn start() {}\n");
+        assert_eq!(view.basis, done.basis_after);
+        assert!(!view.truncated);
+    }
+
+    #[test]
+    fn a_stale_basis_is_refused_by_echo_and_the_text_is_unchanged() {
+        let mut s = session("abc");
+        let stale = s.read(0, 16).expect("read").basis;
+        s.propose(&stale, 0, 0, "x").expect("first");
+        let refusal = s.propose(&stale, 0, 0, "y").expect_err("stale");
+        assert!(matches!(refusal, Refusal::StaleBasis(_)), "{refusal:?}");
+        assert_eq!(s.read(0, 16).expect("read").text, "xabc");
+        assert_eq!(s.history().len(), 1);
+    }
+
+    #[test]
+    fn an_unknown_basis_a_bad_range_and_an_oversized_edit_are_refused() {
+        let mut s = session("héllo");
+        let basis = s.read(0, 16).expect("read").basis;
+        assert!(matches!(
+            s.propose(
+                &Basis {
+                    digest: "0".repeat(64),
+                    worldline_tick: 0
+                },
+                0,
+                0,
+                "x"
+            ),
+            Err(Refusal::UnknownBasis)
+        ));
+        assert!(matches!(
+            s.propose(&basis, 3, 2, "x"),
+            Err(Refusal::BadRange { .. })
+        ));
+        assert!(matches!(
+            s.propose(&basis, 0, 99, "x"),
+            Err(Refusal::BadRange { .. })
+        ));
+        // Byte 2 is inside the two-byte "é".
+        assert!(matches!(
+            s.propose(&basis, 2, 3, "x"),
+            Err(Refusal::BadRange { .. })
+        ));
+        let big = "z".repeat(MAX_TEXT_BYTES + 1);
+        assert!(matches!(
+            s.propose(&basis, 0, 0, &big),
+            Err(Refusal::TooLarge { .. })
+        ));
+        assert_eq!(s.read(0, 16).expect("read").text, "héllo");
+        assert!(s.history().is_empty());
+    }
+
+    #[test]
+    fn a_bounded_read_truncates_on_a_character_boundary() {
+        let s = session("aé€z");
+        let view = s.read(0, 2).expect("read");
+        assert_eq!(view.text, "a");
+        assert!(view.truncated);
+        assert_eq!(view.total_len, 7);
+        let tail = s.read(1, 64).expect("read");
+        assert_eq!(tail.text, "é€z");
+        assert!(matches!(s.read(2, 4), Err(Refusal::BadRange { .. })));
+    }
+
+    #[test]
+    fn history_lists_every_committed_receipt_in_order() {
+        let mut s = session("a");
+        for ch in ["b", "c"] {
+            let basis = s.read(0, 8).expect("read").basis;
+            s.propose(&basis, 0, 0, ch).expect("commit");
+        }
+        let history = s.history();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].receipt.worldline_tick_after, 1);
+        assert_eq!(history[1].receipt.worldline_tick_after, 2);
+        assert_eq!(history[0].basis_after, history[1].basis_before);
+        assert_eq!(s.read(0, 8).expect("read").text, "cba");
+    }
+
+    #[test]
+    fn a_proposal_on_a_text_the_document_returned_to_is_stale() {
+        // A, then B, then A again: the digest matches but the state moved.
+        let mut s = session("A");
+        let first_a = s.read(0, 8).expect("read").basis;
+        assert_eq!(first_a.worldline_tick, 0);
+        s.propose(&first_a, 0, 1, "B").expect("to B");
+        let b = s.read(0, 8).expect("read").basis;
+        s.propose(&b, 0, 1, "A").expect("back to A");
+        let second_a = s.read(0, 8).expect("read").basis;
+        assert_eq!(second_a.digest, first_a.digest);
+        assert_eq!(second_a.worldline_tick, 2);
+        let refusal = s.propose(&first_a, 0, 1, "Z").expect_err("ABA");
+        assert!(matches!(refusal, Refusal::StaleBasis(_)), "{refusal:?}");
+        assert_eq!(s.read(0, 8).expect("read").text, "A");
+        assert_eq!(s.history().len(), 2);
+        // The current observed head still commits.
+        s.propose(&second_a, 0, 1, "Z").expect("current head");
+    }
+
+    #[test]
+    fn refusals_do_not_use_up_retained_bases_but_commits_do() {
+        let mut s = session("abc");
+        let first = s.read(0, 16).expect("read").basis;
+        s.propose(&first, 0, 0, "x").expect("commit");
+        for _ in 0..RETAINED_VERSIONS {
+            assert!(matches!(
+                s.propose(&first, 0, 0, "y"),
+                Err(Refusal::StaleBasis(_))
+            ));
+        }
+        // Many commits push the opening basis out: still refused, but no
+        // longer recognised as stale.
+        for _ in 0..RETAINED_VERSIONS {
+            let head = s.read(0, 16).expect("read").basis;
+            s.propose(&head, 0, 0, "z").expect("commit");
+        }
+        assert!(matches!(
+            s.propose(&first, 0, 0, "y"),
+            Err(Refusal::UnknownBasis)
+        ));
+    }
+
+    #[test]
+    fn the_session_still_edits_after_echo_refuses_a_stale_proposal() {
+        let mut s = session("abc");
+        let stale = s.read(0, 16).expect("read").basis;
+        s.propose(&stale, 0, 0, "x").expect("first");
+        s.propose(&stale, 0, 0, "y").expect_err("stale");
+        // A refusal may itself advance the worldline; the head read next
+        // must still be a basis the session accepts.
+        let head = s.read(0, 16).expect("read").basis;
+        s.propose(&head, 0, 0, "z").expect("edit after a refusal");
+        assert_eq!(s.read(0, 16).expect("read").text, "zxabc");
+    }
+
+    #[test]
+    fn the_head_stays_valid_after_someone_elses_refusal() {
+        let mut s = session("abc");
+        let first = s.read(0, 16).expect("read").basis;
+        s.propose(&first, 0, 0, "x").expect("commit");
+        let head = s.read(0, 16).expect("read").basis;
+        // Another caller's stale proposal is refused; the text did not move.
+        s.propose(&first, 0, 0, "y").expect_err("stale");
+        assert_eq!(s.read(0, 16).expect("read").basis, head);
+        s.propose(&head, 0, 0, "z")
+            .expect("the unchanged head still commits");
     }
 }

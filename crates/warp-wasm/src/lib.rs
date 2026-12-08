@@ -100,6 +100,219 @@ pub fn witness_committing_tick(before: &str, after: &str) -> Result<JsValue, JsV
     Ok(object.into())
 }
 
+#[cfg(feature = "trusted-edit-host")]
+mod trusted_edit_exports {
+    use std::cell::RefCell;
+
+    use js_sys::{Array, Object, Reflect};
+    use wasm_bindgen::prelude::*;
+
+    use crate::trusted_edit_host::{Basis, Committed, EditSession, Receipt, Refusal};
+
+    thread_local! {
+        static SESSIONS: RefCell<Vec<Option<EditSession>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
+        // Setting a property on a fresh plain object cannot fail.
+        let _ = Reflect::set(object, &JsValue::from_str(key), &value.into());
+    }
+
+    fn receipt_object(receipt: &Receipt) -> Object {
+        let object = Object::new();
+        set(&object, "posture", receipt.posture.as_str());
+        set(&object, "commitId", receipt.commit_id.as_str());
+        set(
+            &object,
+            "stateRootBefore",
+            receipt.state_root_before.as_str(),
+        );
+        set(&object, "stateRootAfter", receipt.state_root_after.as_str());
+        #[allow(clippy::cast_precision_loss)]
+        set(
+            &object,
+            "worldlineTickAfter",
+            receipt.worldline_tick_after as f64,
+        );
+        object
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn committed_object(done: &Committed) -> Object {
+        let object = Object::new();
+        set(&object, "receipt", receipt_object(&done.receipt));
+        set(&object, "basisBefore", basis_object(&done.basis_before));
+        set(&object, "basisAfter", basis_object(&done.basis_after));
+        set(&object, "start", done.start as f64);
+        set(&object, "end", done.end as f64);
+        set(&object, "inserted", done.inserted as f64);
+        object
+    }
+
+    fn basis_object(basis: &Basis) -> Object {
+        let object = Object::new();
+        set(&object, "digest", basis.digest.as_str());
+        #[allow(clippy::cast_precision_loss)]
+        set(&object, "worldlineTick", basis.worldline_tick as f64);
+        object
+    }
+
+    /// Reads `{digest, worldlineTick}`; anything else is no known basis.
+    fn parse_basis(value: &JsValue) -> Option<Basis> {
+        let digest = Reflect::get(value, &JsValue::from_str("digest"))
+            .ok()?
+            .as_string()?;
+        let tick = Reflect::get(value, &JsValue::from_str("worldlineTick"))
+            .ok()?
+            .as_f64()?;
+        let in_range = tick.is_finite()
+            && tick.fract() == 0.0
+            && (0.0..=9_007_199_254_740_991.0).contains(&tick);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        in_range.then_some(Basis {
+            digest,
+            worldline_tick: tick as u64,
+        })
+    }
+
+    fn refusal_object(refusal: &Refusal) -> Object {
+        let object = Object::new();
+        set(&object, "kind", refusal.kind());
+        set(&object, "message", refusal.to_string());
+        object
+    }
+
+    fn outcome(ok: bool, key: &str, value: Object) -> JsValue {
+        let object = Object::new();
+        set(&object, "ok", ok);
+        set(&object, key, value);
+        object.into()
+    }
+
+    /// A whole number within `0..=u32::MAX`, or `None`. JS numbers are never
+    /// truncated or wrapped into an offset.
+    fn offset(value: f64) -> Option<usize> {
+        let in_range = value.is_finite()
+            && value.fract() == 0.0
+            && (0.0..=f64::from(u32::MAX)).contains(&value);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        in_range.then_some(value as usize)
+    }
+
+    fn with_session<T>(handle: u32, f: impl FnOnce(&mut EditSession) -> T) -> Result<T, JsValue> {
+        SESSIONS.with(|sessions| {
+            let mut sessions = sessions.borrow_mut();
+            sessions
+                .get_mut(handle as usize)
+                .and_then(Option::as_mut)
+                .map(f)
+                .ok_or_else(|| JsValue::from_str("unknown or closed handle"))
+        })
+    }
+
+    /// Opens a trusted-host editing session over `text` and returns its
+    /// handle. State lives in memory until [`edit_close`] or page unload.
+    ///
+    /// # Errors
+    ///
+    /// Returns a string for oversized text or a failed Echo step.
+    #[wasm_bindgen]
+    pub fn edit_open(text: &str) -> Result<u32, JsValue> {
+        let session =
+            EditSession::open(text).map_err(|error| JsValue::from_str(&error.to_string()))?;
+        SESSIONS.with(|sessions| {
+            let mut sessions = sessions.borrow_mut();
+            sessions.push(Some(session));
+            u32::try_from(sessions.len() - 1).map_err(|_| JsValue::from_str("too many sessions"))
+        })
+    }
+
+    /// Closes a session and drops its state. Closing twice is harmless.
+    #[wasm_bindgen]
+    pub fn edit_close(handle: u32) {
+        SESSIONS.with(|sessions| {
+            if let Some(slot) = sessions.borrow_mut().get_mut(handle as usize) {
+                *slot = None;
+            }
+        });
+    }
+
+    /// Proposes replacing bytes `start..end` of the text named by `basis`
+    /// with `replacement`. Resolves to `{ok: true, committed}` with Echo's
+    /// receipt and the new basis, or `{ok: false, refusal: {kind, message}}`.
+    /// The text is unchanged on refusal.
+    ///
+    /// # Errors
+    ///
+    /// Throws only for a bad handle. Offsets that are not whole numbers in `0..=4294967295` are refused as `bad_range`.
+    #[wasm_bindgen]
+    pub fn edit_propose(
+        handle: u32,
+        basis: &JsValue,
+        start: f64,
+        end: f64,
+        replacement: &str,
+    ) -> Result<JsValue, JsValue> {
+        with_session(handle, |session| {
+            let (Some(start), Some(end)) = (offset(start), offset(end)) else {
+                return outcome(false, "refusal", refusal_object(&Refusal::BadOffset));
+            };
+            let Some(basis) = parse_basis(basis) else {
+                return outcome(false, "refusal", refusal_object(&Refusal::UnknownBasis));
+            };
+            match session.propose(&basis, start, end, replacement) {
+                Ok(done) => outcome(true, "committed", committed_object(&done)),
+                Err(refusal) => outcome(false, "refusal", refusal_object(&refusal)),
+            }
+        })
+    }
+
+    /// Reads up to `limit` bytes of the text Echo holds, from byte `offset`.
+    /// Returns `{ok: true, view: {basis, text, offset, truncated, totalLen}}`
+    /// or `{ok: false, refusal}`.
+    ///
+    /// # Errors
+    ///
+    /// Throws only for a bad handle.
+    #[wasm_bindgen]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn edit_read(handle: u32, from: f64, limit: f64) -> Result<JsValue, JsValue> {
+        with_session(handle, |session| {
+            let (Some(from), Some(limit)) = (offset(from), offset(limit)) else {
+                return outcome(false, "refusal", refusal_object(&Refusal::BadOffset));
+            };
+            match session.read(from, limit) {
+                Ok(view) => {
+                    let object = Object::new();
+                    set(&object, "basis", basis_object(&view.basis));
+                    set(&object, "text", view.text.as_str());
+                    set(&object, "offset", view.offset as f64);
+                    set(&object, "truncated", view.truncated);
+                    set(&object, "totalLen", view.total_len as f64);
+                    outcome(true, "view", object)
+                }
+                Err(refusal) => outcome(false, "refusal", refusal_object(&refusal)),
+            }
+        })
+    }
+
+    /// Lists the receipts of every committed edit, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Throws only for a bad handle.
+    #[wasm_bindgen]
+    pub fn edit_history(handle: u32) -> Result<Array, JsValue> {
+        with_session(handle, |session| {
+            session
+                .history()
+                .iter()
+                .map(|done| JsValue::from(committed_object(done)))
+                .collect::<Array>()
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Kernel storage (module-scoped, single-threaded WASM)
 // ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@
 - **Source RFC date:** 2026-12-07 (UTC-date label retained from the submitted RFC)
 - **Describes:** `flyingrobots/echo` at the source RFC's reported `main` revision `6d8216dc`
 - **Tracking issue:** [flyingrobots/echo#1336](https://github.com/flyingrobots/echo/issues/1336)
-- **Companion:** [decision record](promotion-waiting-room-decision.md)
+- **Companion:** [decision record, ADR 0027](../adr/0027-promotion-waiting-room.md)
 
 The keywords MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY express normative requirements. Existing Echo correctness, safety, review, and determinism gates remain in force unless explicitly strengthened here. The decision record accepts this revision, not the original draft, which it supersedes.
 

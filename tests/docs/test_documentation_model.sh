@@ -36,6 +36,7 @@ readonly archived_records=(
   "0024-anchored-node-creation-from-absence.md"
   "0025-scheduler-owned-executable-operation-actions.md"
   "0026-durable-external-action-settlement.md"
+  "0027-promotion-waiting-room.md"
 )
 
 failures=0

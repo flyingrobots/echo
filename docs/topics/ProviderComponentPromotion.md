@@ -24,7 +24,7 @@ record's field contract. This page owns the contributor workflow.
 > integration from publication through a protected `promotion-queue` and
 > batched promotions. See the
 > [promotion waiting room RFC](../architecture/promotion-waiting-room-rfc.md)
-> and its [decision record](../architecture/promotion-waiting-room-decision.md).
+> and its [decision record, ADR 0027](../adr/0027-promotion-waiting-room.md).
 > It is not implemented. Until its activation gates and acceptance witnesses
 > pass, the per-PR workflow on this page stays in force and every step below
 > applies unchanged.

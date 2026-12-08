@@ -364,9 +364,11 @@ waiting room of flyingrobots/echo#1336). The default branch stays `main`.
   `promote/*` or `back-merge/*` branch name is exempt, which bounds trust to
   people with push access; and advisory mode gives a job-summary line, not a
   stable diagnostic code on the pull request.
-- The router does nothing until the `promotion-queue` branch exists. A pull
-  request into the queue runs the queue's own `route-pr.yml`, so the queue must
-  carry the file too: create it from a `main` that has it.
+- The router does nothing until the `promotion-queue` branch exists. GitHub
+  runs a `pull_request` workflow from the pull request's merge commit, so the
+  workflow comes from the pull request itself, not from the base branch: a
+  pull request can add or change `route-pr.yml`, and the queue needs no copy of
+  it to be routed to.
 - The router's answer is advice. A pending commit on `main` is still refused
   by the component checks on the merge ref, so a wrong base cannot merge.
 

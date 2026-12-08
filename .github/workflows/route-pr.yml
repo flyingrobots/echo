@@ -1,16 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 #
-# Bare probe for echo#1685: no checkout, no permissions, one echo step. The
-# original router is preserved in the PR body of the probe PR. Constructs are
-# restored one at a time, each in its own PR.
+# Advises which branch a pull request belongs on, `promotion-queue` or `main`,
+# by the files it changes (echo#1343, design on echo#1336). Advisory only: it
+# records its verdict in the job summary and never comments, labels or
+# retargets. The component checks refuse a pending commit on `main` on the
+# merge ref (echo#1339).
+#
+# Trust boundary (echo#1685): the former `pull_request_target` trigger ended in
+# `startup_failure` on every run, so this runs on `pull_request`. Under that
+# trigger the workflow and the scripts it runs come from the pull request's own
+# branch, so its verdict is untrusted advice. Enforcement must later be a
+# ruleset-required workflow pinned to `main`, as a refusing check (echo#1675,
+# echo#1659). The token is read-only and the checkout keeps no credentials.
 name: route-pr
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, edited]
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   route:
@@ -18,5 +28,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Probe
-        run: echo "route-pr bare probe"
+      - name: Check out the merge ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Route by changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: scripts/route-pr-apply.sh "$REPO" "$PR_NUMBER"

@@ -29,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: scripts/tests/scan_wasm_host_paths_test.sh
+      - run: node --test scripts/tests/wasm_import_order_test.mjs
 
   build:
     name: build (candidate ${{ matrix.candidate }})

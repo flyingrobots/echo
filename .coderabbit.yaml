@@ -1,3 +1,4 @@
+# CodeRabbit auto-review is paused until W2 ships (owner, 2026-12-08). A cleanup review pass follows.
 # SPDX-License-Identifier: Apache-2.0
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 # CodeRabbit configuration — https://docs.coderabbit.ai/reference/configuration
@@ -43,7 +44,7 @@ reviews:
         correctness and usability, not for performance micro-optimizations.
 
   auto_review:
-    enabled: true
+    enabled: false
     drafts: false
     ignore_title_keywords:
       - "WIP"

@@ -2,21 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 #
-# Routes one pull request to `promotion-queue` or `main` (echo#1343), using
-# the classifier scripts/route-pr.sh from the checkout this runs in. Run only
-# by .github/workflows/route-pr.yml, from the default branch's checkout.
+# Classifies one pull request as belonging on `promotion-queue` or `main`
+# (echo#1343) and reports the verdict. Advisory only: it never retargets,
+# comments or labels, and only appends to the job summary.
+#
+# Run only by .github/workflows/route-pr.yml, on `pull_request`. Trust boundary
+# (echo#1685): the workflow and this script come from the pull request's own
+# branch, so the verdict is untrusted advice. Enforcement must later be a
+# ruleset-required workflow pinned to `main` that refuses (echo#1675, #1659).
 #
 # Usage: route-pr-apply.sh OWNER/REPO PR_NUMBER
-# Requires: gh (authenticated through GH_TOKEN), git, jq.
+# Requires: gh (authenticated through GH_TOKEN, read-only), git, jq.
 # Effects: reads the pull request and its files through the API and fetches
-#          the head as git objects; when the base is wrong and the head and
-#          base are unchanged, runs `gh pr edit --base` and posts one comment.
-#          Never checks out or runs pull request code.
-# Environment: ROUTING_MODE = enforce | advisory (default). Advisory only
-#   prints the decision; it never retargets, so nothing reaches the queue until
-#   an activation task sets enforce (RFC echo promotion waiting room, 13).
-# Exit: 0 routed, left alone, or a retarget that failed (a warning; the
-#       component checks still refuse a pending commit on main); 2 usage.
+#          the head as git objects; appends the verdict to GITHUB_STEP_SUMMARY.
+# Exit: 0 classified or left alone; 2 usage.
 
 readonly QUEUE_BRANCH="promotion-queue"
 readonly MAIN_BRANCH="main"
@@ -136,34 +135,9 @@ main() {
     note "base $base is right; nothing to do"
     return 0
   fi
-  if [[ "${ROUTING_MODE:-advisory}" != "enforce" ]]; then
-    note "advisory: this pull request would be routed to ${target}, not ${base}; routing is not enforced"
-    printf 'route-pr advisory: would retarget #%s from %s to %s (routing mode is not enforce)\n' \
-      "$pr" "$base" "$target" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
-    return 0
-  fi
-
-  # Check the head and the base again, so a stale listing never retargets.
-  local again
-  again="$(gh api "repos/${repo}/pulls/${pr}" --jq '[.head.sha, .base.ref] | join(" ")')" || return 0
-  if [[ "$again" != "${head_sha} ${base}" ]]; then
-    note "the head or the base moved while routing; the next event routes again"
-    return 0
-  fi
-
-  if ! gh pr edit "$pr" --repo "$repo" --base "$target"; then
-    printf '::warning::could not retarget #%s to %s; the component checks still refuse a pending commit on %s\n' \
-      "$pr" "$target" "$MAIN_BRANCH"
-    return 0
-  fi
-  local body
-  body="$(mktemp)"
-  if [[ "$target" == "$QUEUE_BRANCH" ]]; then
-    printf '%s\n' "Retargeted to \`${QUEUE_BRANCH}\`: this pull request changes provider component inputs (listed in \`schemas/edict-provider/components/v1/inputs.paths\`), so it lands in the promotion waiting room, not in \`${MAIN_BRANCH}\`. To promote by hand instead, promote in this pull request and retarget it to \`${MAIN_BRANCH}\`." >"$body"
-  else
-    printf '%s\n' "Retargeted to \`${MAIN_BRANCH}\`: this pull request no longer changes provider component inputs." >"$body"
-  fi
-  gh pr comment "$pr" --repo "$repo" --body-file "$body" || :
+  note "advisory: this pull request would be routed to ${target}, not ${base}; routing is not enforced"
+  printf 'route-pr advisory: would retarget #%s from %s to %s (advisory, untrusted: the workflow comes from the pull request branch)\n' \
+    "$pr" "$base" "$target" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
 main "$@"

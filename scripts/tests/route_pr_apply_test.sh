@@ -3,7 +3,8 @@
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 #
 # Tests scripts/route-pr-apply.sh against stub `gh` and `git` commands
-# (echo#1343): which calls it makes for each kind of pull request.
+# (echo#1343, echo#1685): what verdict it writes to the job summary for each
+# kind of pull request, and that it never mutates the pull request.
 
 set -euo pipefail
 
@@ -45,7 +46,7 @@ cat >"$tmp/bin/gh" <<'EOF'
 # Stub gh: answers from $FIX, logs mutations to $FIX/calls.
 case "$1" in
   pr)
-    printf '%s\n' "$*" >>"$FIX/calls"
+    printf '%s\n' "$*" >>"$FIX/mutations"
     ;;
   api)
     shift
@@ -76,7 +77,8 @@ scenario() {
   local name="$1" base="$2" head_ref="$3" head_repo="$4" files="$5"
   export FIX="$tmp/fix-$name"
   mkdir -p "$FIX"
-  : >"$FIX/calls"
+  : >"$FIX/mutations"
+  : >"$FIX/summary"
   local count
   count="$(jq 'length' <<<"$files")"
   jq -n --arg base "$base" --arg ref "$head_ref" --arg repo "$head_repo" --arg sha "$sha" \
@@ -92,12 +94,14 @@ scenario() {
 
 run() {
   local name="${FIX##*fix-}"
-  (cd "$work" && PATH="$tmp/bin:$PATH" ROUTING_MODE="${MODE:-enforce}" scripts/route-pr-apply.sh flyingrobots/echo 7) >"$FIX/out" 2>&1 ||
+  (cd "$work" && PATH="$tmp/bin:$PATH" ROUTING_MODE="${MODE:-enforce}" GITHUB_STEP_SUMMARY="$FIX/summary" scripts/route-pr-apply.sh flyingrobots/echo 7) >"$FIX/out" 2>&1 ||
     fail "$FIX: exited $?: $(cat "$FIX/out")"
+  [[ ! -s "$FIX/mutations" ]] || fail "$FIX: mutated the pull request: $(cat "$FIX/mutations")"
   [[ -z "${ROUTE_TEST_DEBUG:-}" ]] || sed "s|^|  [$name] |" "$FIX/out" >&2
 }
 
-calls() { cat "$FIX/calls"; }
+# The advisory verdict, as written to the job summary.
+calls() { cat "$FIX/summary"; }
 
 lowerer='[{"filename":"crates/echo-edict-provider-lowerer/src/lib.rs"}]'
 docs='[{"filename":"docs/topics/Foo.md"}]'
@@ -105,8 +109,7 @@ docs='[{"filename":"docs/topics/Foo.md"}]'
 # A component source PR into main moves to the queue and says why.
 scenario source main feat/x flyingrobots/echo "$lowerer"
 run
-[[ "$(calls)" == *"pr edit 7 --repo flyingrobots/echo --base promotion-queue"* ]] || fail "source: no retarget: $(calls)"
-[[ "$(calls)" == *"pr comment 7"* ]] || fail "source: no comment"
+[[ "$(calls)" == *"from main to promotion-queue"* ]] || fail "source: no retarget: $(calls)"
 
 # A docs-only PR into main stays.
 scenario docs main feat/x flyingrobots/echo "$docs"
@@ -116,7 +119,7 @@ run
 # A docs-only PR into the queue moves back to main.
 scenario back promotion-queue feat/x flyingrobots/echo "$docs"
 run
-[[ "$(calls)" == *"--base main"* ]] || fail "docs on queue: no retarget to main: $(calls)"
+[[ "$(calls)" == *"to main"* ]] || fail "docs on queue: no retarget to main: $(calls)"
 
 # A component PR already on the queue stays.
 scenario queued promotion-queue feat/x flyingrobots/echo "$lowerer"
@@ -127,7 +130,7 @@ run
 scenario rename main feat/x flyingrobots/echo \
   '[{"filename":"docs/moved.rs","previous_filename":"crates/echo-edict-provider-lowerer/src/old.rs"}]'
 run
-[[ "$(calls)" == *"--base promotion-queue"* ]] || fail "rename: old path not counted: $(calls)"
+[[ "$(calls)" == *"to promotion-queue"* ]] || fail "rename: old path not counted: $(calls)"
 
 # The promotion (queue to main) and a back-merge are never retargeted.
 scenario promotion main promotion-queue flyingrobots/echo "$lowerer"
@@ -143,7 +146,7 @@ run
 # A fork cannot borrow the exemption by naming its branch.
 scenario fork main promotion-queue someone/echo "$lowerer"
 run
-[[ "$(calls)" == *"--base promotion-queue"* ]] || fail "fork: exemption borrowed: $(calls)"
+[[ "$(calls)" == *"to promotion-queue"* ]] || fail "fork: exemption borrowed: $(calls)"
 
 # A hand-promoted PR (status current) keeps main.
 scenario hand main feat/x flyingrobots/echo "$lowerer"
@@ -153,7 +156,7 @@ run
 # ... unless the fetched head is not the one listed.
 printf '2222222222222222222222222222222222222222\n' >"$FIX/fetched"
 run
-[[ "$(calls)" == *"--base promotion-queue"* ]] || fail "stale fetch: kept main: $(calls)"
+[[ "$(calls)" == *"to promotion-queue"* ]] || fail "stale fetch: kept main: $(calls)"
 
 # No queue branch: nothing to route to.
 scenario noqueue main feat/x flyingrobots/echo "$lowerer"
@@ -166,31 +169,33 @@ scenario short main feat/x flyingrobots/echo "$docs"
 jq '.changed_files = 400' "$FIX/pr.json" >"$FIX/pr.tmp" && cp "$FIX/pr.tmp" "$FIX/pr.json"
 cp "$FIX/pr.json" "$FIX/pr-again.json"
 run
-[[ "$(calls)" == *"--base promotion-queue"* ]] || fail "short listing: not routed to the queue: $(calls)"
-
-# The head moved while routing: no retarget.
-scenario moved main feat/x flyingrobots/echo "$lowerer"
-jq '.head.sha = "3333333333333333333333333333333333333333"' "$FIX/pr.json" >"$FIX/pr-again.json"
-run
-[[ -z "$(calls)" ]] || fail "moved head: unexpected calls: $(calls)"
+[[ "$(calls)" == *"to promotion-queue"* ]] || fail "short listing: not routed to the queue: $(calls)"
 
 # A PR into another branch is left alone.
 scenario other release/1 feat/x flyingrobots/echo "$lowerer"
 run
 [[ -z "$(calls)" ]] || fail "other base: unexpected calls: $(calls)"
 
-# Advisory mode (the default) never retargets and never comments, whatever it
-# would decide: nothing reaches the queue before activation.
-scenario advisory main feat/x flyingrobots/echo "$lowerer"
-MODE=advisory run
-[[ -z "$(calls)" ]] || fail "advisory mode retargeted: $(calls)"
-[[ "$(cat "$FIX/out")" == *"advisory"* ]] || fail "advisory mode did not say what it would do"
-scenario advisory2 promotion-queue feat/x flyingrobots/echo "$docs"
-MODE=advisory run
-[[ -z "$(calls)" ]] || fail "advisory mode retargeted off the queue: $(calls)"
-# An unset mode is advisory.
+# Enforce mode no longer exists: whatever ROUTING_MODE says, the router writes
+# a verdict and never retargets or comments (the run() check above). An unset
+# mode behaves the same.
 scenario unset main feat/x flyingrobots/echo "$lowerer"
-(cd "$work" && env -u ROUTING_MODE PATH="$tmp/bin:$PATH" scripts/route-pr-apply.sh flyingrobots/echo 7) >"$FIX/out" 2>&1
-[[ -z "$(calls)" ]] || fail "default mode retargeted: $(calls)"
+(cd "$work" && env -u ROUTING_MODE GITHUB_STEP_SUMMARY="$FIX/summary" PATH="$tmp/bin:$PATH" scripts/route-pr-apply.sh flyingrobots/echo 7) >"$FIX/out" 2>&1
+[[ ! -s "$FIX/mutations" ]] || fail "default mode mutated: $(cat "$FIX/mutations")"
+[[ "$(calls)" == *"to promotion-queue"* ]] || fail "default mode wrote no verdict"
+[[ "$(cat "$FIX/out")" == *"advisory"* ]] || fail "default mode did not say it is advisory"
+
+# The workflow runs on pull_request with read-only contents, no write scope, no
+# pull_request_target, and pinned actions (echo#1685).
+wf="$repo_root/.github/workflows/route-pr.yml"
+grep -qE '^  pull_request:' "$wf" || fail "workflow is not on pull_request"
+! grep -qE '^[[:space:]]*pull_request_target' "$wf" || fail "workflow uses pull_request_target"
+grep -qE '^permissions:$' "$wf" || fail "workflow has no permissions block"
+grep -qE '^  contents: read$' "$wf" || fail "workflow lacks contents: read"
+! grep -qE 'write|pull-requests' "$wf" || fail "workflow requests a write scope"
+! grep -qE 'uses: .*@v[0-9]' "$wf" || fail "workflow has an unpinned action"
+grep -qE 'uses: actions/checkout@[0-9a-f]{40}' "$wf" || fail "checkout is not pinned to a full SHA"
+grep -qE 'persist-credentials: false' "$wf" || fail "checkout persists credentials"
+! grep -qE 'PROMOTION_ROUTING|ROUTING_MODE' "$wf" || fail "workflow reads a routing variable"
 
 echo "ok: route-pr-apply"

@@ -7,7 +7,7 @@
 # exactly what built the bytes.
 #
 # Usage: ECHO_COMMIT=... TOOLCHAIN=... WASM_BINDGEN=... RUN_ID=... \
-#          PROMOTION_STATUS=... scripts/write-warp-wasm-browser-manifest.sh DIR
+#          PROMOTION_STATUS=... TRIGGER_EVENT=... TRIGGER_REF=... scripts/write-warp-wasm-browser-manifest.sh DIR
 # Requires: jq, and sha256sum or shasum.
 set -euo pipefail
 
@@ -16,7 +16,7 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 dir="$1"
-: "${ECHO_COMMIT:?}" "${TOOLCHAIN:?}" "${WASM_BINDGEN:?}" "${RUN_ID:?}" "${PROMOTION_STATUS:?}"
+: "${ECHO_COMMIT:?}" "${TOOLCHAIN:?}" "${WASM_BINDGEN:?}" "${RUN_ID:?}" "${PROMOTION_STATUS:?}" "${TRIGGER_EVENT:?}" "${TRIGGER_REF:?}"
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -34,11 +34,15 @@ done
 
 jq -n --argjson files "$files" \
   --arg commit "$ECHO_COMMIT" --arg toolchain "$TOOLCHAIN" \
-  --arg bindgen "$WASM_BINDGEN" --arg run "$RUN_ID" --arg promotion "$PROMOTION_STATUS" '{
+  --arg bindgen "$WASM_BINDGEN" --arg run "$RUN_ID" --arg promotion "$PROMOTION_STATUS" \
+  --arg event "$TRIGGER_EVENT" --arg ref "$TRIGGER_REF" '{
     schema: "echo.warp-wasm-browser-build/v1",
     echoRepository: "https://github.com/flyingrobots/echo",
     echoCommit: $commit,
     componentPromotionStatus: $promotion,
+    trust: "trusted-host-demo; not an app-safe package (echo#516)",
+    triggerEvent: $event,
+    triggerRef: $ref,
     feature: "trusted-edit-host",
     target: "web",
     rustToolchain: $toolchain,

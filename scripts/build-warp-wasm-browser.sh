@@ -50,4 +50,5 @@ mkdir -p "$OUT_DIR"
 wasm-bindgen --target web --out-dir "$OUT_DIR" --out-name warp_wasm \
   "${CARGO_TARGET_DIR:-${REPO_ROOT}/target}/wasm32-unknown-unknown/release/warp_wasm.wasm"
 
-"${SCRIPT_DIR}/scan-wasm-host-paths.sh" "${OUT_DIR}/warp_wasm_bg.wasm" "${OUT_DIR}/warp_wasm.js"
+"${SCRIPT_DIR}/scan-wasm-host-paths.sh" "${OUT_DIR}/warp_wasm_bg.wasm" "${OUT_DIR}/warp_wasm.js" \
+  "${OUT_DIR}/warp_wasm.d.ts" "${OUT_DIR}/warp_wasm_bg.wasm.d.ts"

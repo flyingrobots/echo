@@ -13,10 +13,12 @@ SCAN="${REPO_ROOT}/scripts/scan-wasm-host-paths.sh"
 tmp="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}/scan-wasm-host-paths-test"
 mkdir -p "$tmp"
 
-printf 'clean /workspace/crates/warp-wasm/src/lib.rs /cargo/registry/src/x' >"$tmp/clean.bin"
+printf 'clean /workspace/crates/warp-wasm/src/lib.rs /cargo/registry/src/x https://example.org/a serde-1.0.228/src/private/de.rs Original error:\\n' >"$tmp/clean.bin"
 "$SCAN" "$tmp/clean.bin" >/dev/null
 
-for leak in '/home/dev/.cargo/x.rs' '/Users/dev/git/echo/x.rs' '/runner/work/echo/x.rs' 'C:\Users\dev\x.rs'; do
+for leak in '/home/dev/.cargo/x.rs' '/Users/dev/git/echo/x.rs' '/runner/work/echo/x.rs' 'C:\Users\dev\x.rs' \
+  'd:\a\echo\x.rs' '/root/.cargo/x.rs' '/runneradmin/x.rs' '/tmp/build/x.rs' '/__w/echo/x.rs' \
+  '/private/var/x.rs' 'pre /private/tmp/x' '/opt/build/x.rs'; do
   printf 'pre\0%s\0post' "$leak" >"$tmp/leak.bin"
   if "$SCAN" "$tmp/leak.bin" >/dev/null 2>&1; then
     echo "FAIL: scanner accepted a file containing '$leak'" >&2

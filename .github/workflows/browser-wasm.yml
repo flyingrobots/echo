@@ -17,7 +17,9 @@ permissions:
 
 concurrency:
   group: browser-wasm-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  # A main push's run produces the artifact consumers cite; only superseded
+  # pull request runs may be cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scanner-test:
@@ -86,11 +88,14 @@ jobs:
             cmp "candidate1/$f" "candidate2/$f" || { echo "Reproducibility failure: $f differs"; exit 1; }
           done
       - name: Scan the compared bytes
-        run: scripts/scan-wasm-host-paths.sh candidate1/warp_wasm_bg.wasm candidate1/warp_wasm.js
+        run: scripts/scan-wasm-host-paths.sh candidate1/warp_wasm_bg.wasm candidate1/warp_wasm.js \
+          candidate1/warp_wasm.d.ts candidate1/warp_wasm_bg.wasm.d.ts
       - name: Write the manifest
         env:
           ECHO_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_ID: ${{ github.run_id }}
+          TRIGGER_EVENT: ${{ github.event_name }}
+          TRIGGER_REF: ${{ github.ref }}
         run: |
           status=0
           state="$(scripts/component-promotion-status.sh "$ECHO_COMMIT")" || status=$?
@@ -106,7 +111,8 @@ jobs:
       - name: Publish the artifact
         uses: actions/upload-artifact@v4
         with:
-          name: warp-wasm-browser
+          name: warp-wasm-browser-trusted-host-demo
           path: candidate1
-          retention-days: 90
+          # Pull request builds are previews; main builds are the citable ones.
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
           if-no-files-found: error

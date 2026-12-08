@@ -41,7 +41,14 @@ fi
 cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
 rustup_home="${RUSTUP_HOME:-${HOME}/.rustup}"
 # Rewrite every host root a compiler diagnostic or panic location could embed.
-export RUSTFLAGS="--remap-path-prefix=${REPO_ROOT}=/workspace --remap-path-prefix=${cargo_home}=/cargo --remap-path-prefix=${rustup_home}=/rustup"
+# CARGO_ENCODED_RUSTFLAGS separates flags with the unit separator, so a root
+# containing a space stays one argument (RUSTFLAGS would split it).
+unset RUSTFLAGS
+export CARGO_ENCODED_RUSTFLAGS
+CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s' \
+  "--remap-path-prefix=${REPO_ROOT}=/workspace" \
+  "--remap-path-prefix=${cargo_home}=/cargo" \
+  "--remap-path-prefix=${rustup_home}=/rustup")"
 
 cd "$REPO_ROOT"
 cargo build --release --locked --target wasm32-unknown-unknown \

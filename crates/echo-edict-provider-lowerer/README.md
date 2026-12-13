@@ -333,3 +333,15 @@ ordered `echo.span-ir/v2` Target IR, so effect steps can pass the judgment
 under it. The configuration's catalog must be the one the selected
 profile pins, and the judgment keys its intrinsic tables on the operation below
 either namespace.
+
+## Collections slot judgment (echo#1455)
+
+A request that carries an auxiliary semantic input labelled `collections-slot-package` or `collections-slot-requirement` is a slot judgment, run by the one shared `echo_collections_slot::judgment::judge_slot_artifact` (echo#1125) with Echo's offer and ceilings. The request needs the `echo.dpo@2` target profile, exactly one package (domain `ambyte.collections.artifact/v1`) and exactly one requirement header (domain `echo.collections-slot-requirement/v1`, a canonical map of `apiVersion`, `semanticsId`, `semanticsDigest` and `features`), each digest-bound, and no requested outputs. Core is not read. Acceptance is a success with no outputs and no diagnostics. A refusal carries the first failed judgment as `echo.provider.collections-slot.<code>`:
+
+| Judgment | Refusal kind | Code suffix |
+| --- | --- | --- |
+| malformed package or requirement, a semantic digest or feature that disagrees with the requirement | `InvalidSemanticArtifact` | `artifact`, `requirement`, `artifact-semantics-mismatch`, `undeclared-feature`, `overdeclared-feature` |
+| semantics or feature Echo does not offer, a limit over Echo's ceiling | `UnsupportedSemantics` | `semantics-mismatch`, `unsupported-feature`, `budget-exceeded` |
+| a root that targets another profile | `UnsupportedTargetProfile` | `target-profile-mismatch` |
+
+A wrong input count, domain or digest binding is `InvalidSemanticArtifact` (`input-count`, `input-domain`, `input-binding`, `requirement-shape`); another target profile is `UnsupportedTargetProfile` (`profile-required`); a requested output is `UnsupportedOutputRole` (`no-outputs`). The verifier and the lowerer reach the same verdict on the same bytes. Tests: `tests/collections_slot_component.rs`.

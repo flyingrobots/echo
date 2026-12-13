@@ -55,8 +55,9 @@ The verifier and the lowerer both call this judgment through their own
 `collections_slot` modules, so they reach the same verdict on the same bytes.
 
 Support evidence values need runtime state, so admission verifies them
-(flyingrobots/echo#1126). The judgment does not. Exposing the judgment
-through the component exports is publication, which belongs to
+(flyingrobots/echo#1126). The judgment does not. Both components run it at their
+request boundary on a slot judgment request (flyingrobots/echo#1455; see their
+READMEs). Publishing the capability in the provider package belongs to
 flyingrobots/echo#948.
 
 Run the tests with `cargo test -p echo-collections-slot`.

@@ -415,11 +415,20 @@ fn computed_digest_edges_and_authority_partition_are_exact() {
         map_keys(map_field(target_facts, "effectWriteClasses")),
         ["target.replace"]
     );
-    assert!(map_keys(map_field(target_facts, "budgets")).is_empty());
+    assert_eq!(
+        map_keys(map_field(target_facts, "budgets")),
+        [] as [&str; 0]
+    );
 
     let lawpack_facts = output(&generated, "authority-facts.echo-lawpack").canonical_value();
-    assert!(map_keys(map_field(lawpack_facts, "operationProfiles")).is_empty());
-    assert!(map_keys(map_field(lawpack_facts, "effectWriteClasses")).is_empty());
+    assert_eq!(
+        map_keys(map_field(lawpack_facts, "operationProfiles")),
+        [] as [&str; 0]
+    );
+    assert_eq!(
+        map_keys(map_field(lawpack_facts, "effectWriteClasses")),
+        [] as [&str; 0]
+    );
     assert_eq!(map_keys(map_field(lawpack_facts, "budgets")), ["p.tiny"]);
     let budget = map_field(map_field(lawpack_facts, "budgets"), "p.tiny");
     assert_eq!(integer_value(map_field(budget, "maxSteps")), 8);

@@ -76,7 +76,7 @@ fn run_suite(manifest_path: PathBuf) -> Result<()> {
                 schema_hash_hex: SCHEMA_HASH.to_string(),
                 hash_domain: HASH_DOMAIN.to_string(),
                 hash_alg: HASH_ALG.to_string(),
-                hashes_hex: hashes.clone(),
+                hashes_hex: hashes,
             };
             let mut f_out = std::fs::File::create(&golden_path)?;
             serde_json::to_writer_pretty(&mut f_out, &golden)?;

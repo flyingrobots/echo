@@ -263,7 +263,7 @@ fn blob_hash_from_hex(input: &str) -> Option<BlobHash> {
         return None;
     }
     let mut bytes = [0_u8; 32];
-    for (index, chunk) in input.as_bytes().chunks_exact(2).enumerate() {
+    for (index, chunk) in input.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = hex_nibble(chunk[0])?;
         let low = hex_nibble(chunk[1])?;
         bytes[index] = (high << 4) | low;

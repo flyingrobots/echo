@@ -8191,8 +8191,10 @@ fn a_read_image_with_a_conflicting_second_observation_of_a_graph_node_is_refused
     forged.extend_from_slice(&conflicting);
     forged.extend_from_slice(&bytes[first + 192..]);
     let words: Vec<u64> = forged
-        .chunks_exact(8)
-        .map(|word| u64::from_ne_bytes(word.try_into().expect("eight bytes")))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|word| u64::from_ne_bytes(*word))
         .collect();
     assert_eq!(
         EffectReadSetView::parse(bytemuck::cast_slice(&words)).map(|view| view.rows().len()),
@@ -8361,8 +8363,10 @@ fn node_row<'v>(
 /// Image bytes copied into an eight-byte-aligned buffer, for forged variants.
 fn aligned_words(bytes: &[u8]) -> Vec<u64> {
     bytes
-        .chunks_exact(8)
-        .map(|word| u64::from_ne_bytes(word.try_into().expect("eight bytes")))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|word| u64::from_ne_bytes(*word))
         .collect()
 }
 
@@ -9155,7 +9159,7 @@ mod standalone_bound {
                     ..Variant::default()
                 },
                 Variant {
-                    top_level: Some(value.clone()),
+                    top_level: Some(value),
                     graph: true,
                     ..Variant::default()
                 },

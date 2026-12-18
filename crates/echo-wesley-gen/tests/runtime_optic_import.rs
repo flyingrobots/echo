@@ -160,7 +160,7 @@ fn registers_imported_wesley_artifact_and_returns_opaque_handle() {
         .expect("registered handle should resolve internally");
 
     assert_eq!(handle.kind, OPTIC_ARTIFACT_HANDLE_KIND);
-    assert!(!handle.id.is_empty());
+    assert_ne!(handle.id, "");
     assert_eq!(registered.handle, handle);
     assert_eq!(registered.artifact_hash, imported.artifact.artifact_hash);
     assert_eq!(
@@ -201,7 +201,7 @@ fn imported_requirements_bytes_are_deterministic() {
 fn imported_requirements_bytes_are_not_empty() {
     let wesley_artifact = compile_fixture_artifact();
 
-    assert!(!wesley_artifact.requirements_artifact.bytes.is_empty());
+    assert_ne!(wesley_artifact.requirements_artifact.bytes, [] as [u8; 0]);
 }
 
 #[test]

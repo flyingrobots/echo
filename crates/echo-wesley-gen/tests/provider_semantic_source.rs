@@ -209,7 +209,7 @@ fn checked_echo_provider_semantic_source_validates() {
         "echo.dpo.operation-mode.replace-only/v1"
     );
     assert_eq!(profile.optic_contract, "replace-point");
-    assert!(source.direct_adapters.is_empty());
+    assert_eq!(source.direct_adapters, []);
     assert_eq!(source.budgets[0].max_steps, 8);
     assert_eq!(source.budgets[0].max_allocated_bytes, 1024);
     assert_eq!(source.budgets[0].max_output_bytes, 256);

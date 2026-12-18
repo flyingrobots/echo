@@ -78,7 +78,7 @@ pub fn conformance(backend: &mut impl PhysicalContentBackend) -> TestResult {
                 backend.content_view().reconstruct(target, &mut limited),
                 Err(ContentError::ResourceLimit)
             ));
-            assert!(limited.visible().is_empty());
+            assert_eq!(limited.visible(), []);
         }
     }
     let target = ContentTarget {

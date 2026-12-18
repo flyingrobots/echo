@@ -120,8 +120,8 @@ fn decode_motion_payload_v0(bytes: &Bytes) -> Option<([f32; 3], [f32; 3])> {
         return None;
     }
     let mut floats = [0f32; 6];
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
-        floats[index] = f32::from_le_bytes(chunk.try_into().ok()?);
+    for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        floats[index] = f32::from_le_bytes(*chunk);
     }
     let position = [floats[0], floats[1], floats[2]];
     let velocity = [floats[3], floats[4], floats[5]];
@@ -133,8 +133,8 @@ fn decode_motion_payload_v2(bytes: &Bytes) -> Option<([f32; 3], [f32; 3])> {
         return None;
     }
     let mut floats = [0f32; 6];
-    for (index, chunk) in bytes.chunks_exact(8).enumerate() {
-        let raw = i64::from_le_bytes(chunk.try_into().ok()?);
+    for (index, chunk) in bytes.as_chunks::<8>().0.iter().enumerate() {
+        let raw = i64::from_le_bytes(*chunk);
         floats[index] = crate::math::fixed_q32_32::to_f32(raw);
     }
     let position = [floats[0], floats[1], floats[2]];
@@ -147,8 +147,8 @@ fn decode_motion_payload_q32_32_v2(bytes: &Bytes) -> Option<([i64; 3], [i64; 3])
         return None;
     }
     let mut raw = [0_i64; 6];
-    for (index, chunk) in bytes.chunks_exact(8).enumerate() {
-        raw[index] = i64::from_le_bytes(chunk.try_into().ok()?);
+    for (index, chunk) in bytes.as_chunks::<8>().0.iter().enumerate() {
+        raw[index] = i64::from_le_bytes(*chunk);
     }
     let position = [raw[0], raw[1], raw[2]];
     let velocity = [raw[3], raw[4], raw[5]];

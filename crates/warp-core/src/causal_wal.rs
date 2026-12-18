@@ -8548,8 +8548,7 @@ fn truncate_filesystem_segments(
 fn rewrite_scratch_path(segment: &Path) -> PathBuf {
     let mut name = segment
         .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
+        .map_or_default(std::ffi::OsStr::to_os_string);
     name.push(".");
     name.push(WAL_SEGMENT_REWRITE_SUFFIX);
     segment.with_file_name(name)

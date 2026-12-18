@@ -4774,7 +4774,7 @@ fn parse_hash_hex(hex: &str) -> Option<Hash> {
         return None;
     }
     let mut out = [0; 32];
-    for (index, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+    for (index, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = hex_nibble(chunk[0])?;
         let low = hex_nibble(chunk[1])?;
         out[index] = (high << 4) | low;

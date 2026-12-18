@@ -3984,9 +3984,7 @@ fn repo_relative_file_exists(path: &str) -> bool {
         return true;
     }
 
-    find_repo_root()
-        .ok()
-        .is_some_and(|root| root.join(path).is_file())
+    find_repo_root().is_ok_and(|root| root.join(path).is_file())
 }
 
 fn collect_pr_preflight_changed_files(base: &str) -> Result<Vec<String>> {
@@ -4463,10 +4461,9 @@ fn parse_code_rabbit_checkbox_line(line: &str) -> Option<DoghouseCodeRabbitCheck
         (false, rest)
     } else if let Some(rest) = trimmed.strip_prefix("- [x]") {
         (true, rest)
-    } else if let Some(rest) = trimmed.strip_prefix("- [X]") {
-        (true, rest)
     } else {
-        return None;
+        let rest = trimmed.strip_prefix("- [X]")?;
+        (true, rest)
     };
 
     if !rest.starts_with(char::is_whitespace) {
@@ -5811,22 +5808,18 @@ fn load_matching_scenarios(
     let all_scenarios: Vec<Scenario> =
         serde_json::from_str(&content).context("failed to parse MANIFEST.json")?;
 
-    let include_tags: Vec<&str> = tags
-        .map(|t| {
-            t.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let exclude_tag_list: Vec<&str> = exclude_tags
-        .map(|t| {
-            t.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let include_tags: Vec<&str> = tags.map_or_default(|t| {
+        t.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    let exclude_tag_list: Vec<&str> = exclude_tags.map_or_default(|t| {
+        t.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
 
     let filtered: Vec<Scenario> = all_scenarios
         .into_iter()
@@ -7706,7 +7699,7 @@ mod tests {
             "snapshot should build",
         );
 
-        assert!(snapshot.blockers.is_empty());
+        assert_eq!(snapshot.blockers, [] as [String; 0]);
     }
 
     #[test]

@@ -2286,11 +2286,7 @@ impl Engine {
             );
         }
 
-        let parents: Vec<Hash> = self
-            .last_snapshot
-            .as_ref()
-            .map(|s| vec![s.hash])
-            .unwrap_or_default();
+        let parents: Vec<Hash> = self.last_snapshot.as_ref().map_or_default(|s| vec![s.hash]);
         // `decision_digest` is reserved for Aion tie-breaks; in the spike we use the tick receipt digest
         // to commit to accepted/rejected decisions in a deterministic way.
         let decision_digest: Hash = receipt.digest();
@@ -2579,11 +2575,7 @@ impl Engine {
         // with empty diagnostic digests. This makes it explicit that no rewrites
         // were applied while keeping the structure stable for callers/tools.
         let state_root = compute_state_root(&self.state, &self.current_root);
-        let parents: Vec<Hash> = self
-            .last_snapshot
-            .as_ref()
-            .map(|s| vec![s.hash])
-            .unwrap_or_default();
+        let parents: Vec<Hash> = self.last_snapshot.as_ref().map_or_default(|s| vec![s.hash]);
         // Canonical empty digests match commit() behaviour when no rewrites are pending.
         let zero_digest: Hash = crate::constants::digest_len0_u64();
         let empty_digest: Hash = zero_digest;
@@ -2623,8 +2615,7 @@ impl Engine {
         let parents: Vec<Hash> = state
             .last_snapshot
             .as_ref()
-            .map(|s| vec![s.hash])
-            .unwrap_or_default();
+            .map_or_default(|s| vec![s.hash]);
         let zero_digest: Hash = crate::constants::digest_len0_u64();
         let patch_digest = WarpTickPatchV1::new(
             self.policy_id,

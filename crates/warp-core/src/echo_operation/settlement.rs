@@ -507,8 +507,7 @@ fn commit_scheduler_action_batch_to_state_v1(
     let parents = state
         .last_snapshot
         .as_ref()
-        .map(|snapshot| vec![snapshot.hash])
-        .unwrap_or_default();
+        .map_or_default(|snapshot| vec![snapshot.hash]);
     let commit_id = crate::snapshot::compute_commit_hash_for_receipt(
         &state_root_after,
         &parents,
@@ -662,8 +661,7 @@ fn commit_prepared_to_state(
     let parents = state
         .last_snapshot
         .as_ref()
-        .map(|snapshot| vec![snapshot.hash])
-        .unwrap_or_default();
+        .map_or_default(|snapshot| vec![snapshot.hash]);
     let patch_digest = prepared.patch.digest();
     let commit_id = crate::snapshot::compute_commit_hash_for_receipt(
         &state_root_after,

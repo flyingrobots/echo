@@ -285,7 +285,7 @@ fn row_17_and_18_read_maximum_out_of_range_is_invalid() {
             for embedded in [None, Some(supported(RETAINED_U))] {
                 let mut request = base();
                 with_read_maximum(&mut request, max);
-                set_bound(&mut request, embedded.clone());
+                set_bound(&mut request, embedded);
                 let refusal = refused(request);
                 assert_eq!(refusal.kind, K::InvalidSemanticArtifact, "row {row}");
                 assert_eq!(

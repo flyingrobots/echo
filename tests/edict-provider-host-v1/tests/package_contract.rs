@@ -1038,7 +1038,7 @@ fn complete_package_conformance_execution() -> PackageConformanceExecution {
     let lowering_response = lowering_outcome
         .response()
         .expect("the packaged lowerer emits Target IR");
-    assert!(lowering_response.diagnostics.is_empty());
+    assert_eq!(lowering_response.diagnostics, []);
     let [target_ir_output] = lowering_response.outputs.as_slice() else {
         panic!("the packaged lowerer must emit exactly one Target IR output");
     };
@@ -1110,7 +1110,7 @@ fn complete_package_conformance_execution() -> PackageConformanceExecution {
     let verification_response = verification_outcome
         .response()
         .expect("the packaged verifier emits a verifier report");
-    assert!(verification_response.diagnostics.is_empty());
+    assert_eq!(verification_response.diagnostics, []);
     let [verifier_report] = verification_response.outputs.as_slice() else {
         panic!("the packaged verifier must emit exactly one verifier report");
     };

@@ -968,7 +968,6 @@ fn ensure_child_root(
                     }
                 }
             }
-            Ok(())
         }
         PortalInit::RequireExisting => {
             let Some(store) = state.store(&child_warp) else {
@@ -980,9 +979,9 @@ fn ensure_child_root(
                     local_id: child_root,
                 }));
             }
-            Ok(())
         }
     }
+    Ok(())
 }
 
 fn apply_set_attachment(
@@ -1000,7 +999,6 @@ fn apply_set_attachment(
                 return Err(TickPatchError::MissingNode(node));
             }
             store.set_node_attachment(node.local_id, value.cloned());
-            Ok(())
         }
         AttachmentOwner::Edge(edge) => {
             let Some(store) = state.store_mut(&edge.warp_id) else {
@@ -1010,9 +1008,9 @@ fn apply_set_attachment(
                 return Err(TickPatchError::MissingEdge(edge));
             }
             store.set_edge_attachment(edge.local_id, value.cloned());
-            Ok(())
         }
     }
+    Ok(())
 }
 
 /// Errors produced while applying a tick patch.

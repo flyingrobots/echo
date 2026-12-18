@@ -271,7 +271,7 @@ fn variant_maximum_payload_bounds_participate_in_the_whole_operation_budget() {
             (
                 "body",
                 map([
-                    ("locals", array(vec![input.clone(), binding.clone()])),
+                    ("locals", array(vec![input, binding.clone()])),
                     (
                         "nodes",
                         array(vec![map([
@@ -683,7 +683,7 @@ fn match_populated_frame_accounting_whole_intent_budgets() {
             assert!(validate(&candidate, &exports, false, 0).is_err());
             minimum[index] = low;
         }
-        let mut exact = core.clone();
+        let mut exact = core;
         frame_budget(&mut exact, "maxSteps", minimum[0]);
         frame_budget(&mut exact, "maxAllocatedBytes", minimum[1]);
         assert!(validate(&exact, &exports, false, 0).is_ok());

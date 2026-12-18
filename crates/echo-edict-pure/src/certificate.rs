@@ -714,10 +714,9 @@ impl Recorder {
 
     /// The nodes opened directly inside the innermost open node, in order.
     pub(crate) fn children(&self) -> Vec<Mark> {
-        self.open
-            .last()
-            .map(|open| open.children.iter().map(|&node| Mark(node)).collect())
-            .unwrap_or_default()
+        self.open.last().map_or_else(Vec::new, |open| {
+            open.children.iter().map(|&node| Mark(node)).collect()
+        })
     }
 
     /// Records the proven unsigned ceiling of the node at `node`, and the

@@ -448,11 +448,7 @@ fn a_failed_commit_reports_its_scheduler_summary() {
         Ok(ApplyResult::Applied)
     ));
     assert!(engine.commit_with_receipt(tx).is_err());
-    let seen = summaries
-        .0
-        .lock()
-        .map(|seen| seen.clone())
-        .unwrap_or_default();
+    let seen = summaries.0.lock().map_or_default(|seen| seen.clone());
     assert_eq!(
         seen,
         vec![(tx, 1, 0)],

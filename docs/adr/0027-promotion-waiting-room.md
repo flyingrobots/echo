@@ -1,14 +1,14 @@
 <!-- SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0 -->
 <!-- © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots> -->
 
-# Decision record: Separate Echo provider source integration from publication
+# ADR 0027: Separate Echo provider source integration from publication
 
-This record was submitted as an ADR. Echo closed its numbered ADR archive after record 0026, so it keeps a semantic name and lives with the architecture it governs. The [documentation standards](../DOCUMENTATION_STANDARDS.md) set that rule.
+This record was submitted as an ADR. It first landed as the semantically named `docs/architecture/promotion-waiting-room-decision.md` (flyingrobots/echo#1656) because Echo had closed its numbered ADR archive after record 0026. On 2026-12-07 the owner ruled that it continues the archive as ADR 0027 and keeps its existing provenance (owner rulings 2026-12-07, D13). This is a single explicit exception: the archive stays closed to any other new number, and the [documentation standards](../DOCUMENTATION_STANDARDS.md) otherwise still apply. The text below is unchanged apart from this note, the heading and relative links. File history is preserved through the rename.
 
 - **Status:** Accepted (owner, 2026-12-07); operationally effective only after the section 13 activation gates and section 14 witnesses pass
 - **Date:** 2026-12-07
 - **Tracking:** [flyingrobots/echo#1336](https://github.com/flyingrobots/echo/issues/1336)
-- **Accepted specification:** [RFC: Echo promotion waiting room, Editor's Edition](promotion-waiting-room-rfc.md), which supersedes the original draft
+- **Accepted specification:** [RFC: Echo promotion waiting room, Editor's Edition](../architecture/promotion-waiting-room-rfc.md), which supersedes the original draft
 
 ## Context
 

@@ -3,7 +3,7 @@
   "providerAbi": "edict:target-provider@1.0.0",
   "provider": {
     "coordinate": "echo.edict-provider@1",
-    "digest": "sha256:8184c061d5ccf3f5d8b7a38397be8edeae106a404386fb7cc5d86f579ef64b81"
+    "digest": "sha256:42ae7448f9c0f30ab84cbf3e1c2a18858ea4ee306d5ba17b2efe586affe7f514"
   },
   "artifacts": [
     {
@@ -21,7 +21,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -40,7 +40,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -59,7 +59,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -78,7 +78,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -97,7 +97,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -121,7 +121,7 @@
       "artifactKind": "generationProvenance",
       "resource": {
         "coordinate": "echo.edict-provider-generation-provenance@1",
-        "digest": "sha256:4e1d5dfeb3d8d87439008b3d1041a5c16bf075ab044dd20a77630baafd9a8d2f"
+        "digest": "sha256:11c44a3a3cb2b68e44b08f7f1358307edc94028360e8857f7192f5fb1ca4f5d9"
       },
       "source": {
         "kind": "generated",
@@ -131,7 +131,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -140,7 +140,7 @@
       "artifactKind": "reviewArtifact",
       "resource": {
         "coordinate": "echo.edict-provider-generation-review@1",
-        "digest": "sha256:05a8ad0d96fb1fb492e28a041c2d088ccaae4617b916992f1b50841a8b9242ca"
+        "digest": "sha256:5074df936d675d56aa6ab41a2eeb6c3616212993f73269befde347add50d75ee"
       },
       "source": {
         "kind": "generated",
@@ -150,7 +150,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -169,7 +169,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -188,7 +188,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },
@@ -207,7 +207,7 @@
         },
         "generator": {
           "coordinate": "echo-wesley-gen.provider-artifact-generator@1",
-          "digest": "sha256:1ce5ba185e87d1d590f57869fbae6bfe465dda8be5d266ebc62bd9d458541772"
+          "digest": "sha256:889de38f268bac98901905b0c1a1903604e526054e2412537978908bc674f421"
         }
       }
     },

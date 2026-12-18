@@ -8,7 +8,9 @@ adopted concept-owned documentation. They remain useful historical evidence,
 but their numbers are locators only: sequence does not express dependency,
 supersession, refinement, importance, or current authority.
 
-The archive closed after record 0026 on 2026-08-09. New durable decisions update
+The archive closed after record 0026 on 2026-08-09, with one exception: the owner
+ruled on 2026-12-07 that the promotion waiting-room decision continues the
+archive as record 0027 and keeps its provenance. New durable decisions update
 the semantically named topic, architecture document, specification, invariant,
 or colocated rationale that owns the concept. The
 [documentation standards](../DOCUMENTATION_STANDARDS.md) define that current
@@ -16,7 +18,8 @@ contract.
 
 ## Archive contract
 
-- Do not allocate another numbered record.
+- Do not allocate another numbered record. Record 0027 is the only exception,
+  authorized by the owner on 2026-12-07.
 - Preserve accepted historical text; add a clear status or relationship note
   when current documentation supersedes or refines it.
 - Record supersession in both the historical record and its new semantic owner.
@@ -57,6 +60,7 @@ without rewriting its original reasoning.
 | [0024](0024-anchored-node-creation-from-absence.md)              | Accepted             | Anchored-node creation as a separate executable program        |
 | [0025](0025-scheduler-owned-executable-operation-actions.md)     | Partially superseded | Scheduler-owned executable-operation Actions                   |
 | [0026](0026-durable-external-action-settlement.md)               | Accepted             | Request-before-effect and settlement-before-resumption         |
+| [0027](0027-promotion-waiting-room.md)                           | Accepted             | Separate provider source integration from publication          |
 
 ADR 0006 predates this index contract and did not declare a status. Its
 superseded tombstone preserves that fact without silently ratifying the old

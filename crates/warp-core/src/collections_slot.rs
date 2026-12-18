@@ -10,7 +10,9 @@
 //! against committed state, buffers every effect privately, and applies them
 //! only when every check passes. A refusal changes nothing but history.
 //!
-//! Refusal precedence, first failure wins:
+//! Refusal precedence, first failure wins. Before any of it, a place whose
+//! owner chain is deeper than [`MAX_OWNER_DEPTH`] refuses `modelBound`, so
+//! no check recurses over a hostile chain:
 //! 1. `duplicateMutation`: two exclusive requests on one place.
 //! 2. `unavailable`: a required subject lies outside the authority.
 //! 3. `incomplete`: a required claim is missing or partial.
@@ -23,12 +25,22 @@
 //!    on the owner place, never `absent` (ruling W1).
 //!
 //! Binding decoded artifacts and driving admission through the tick and WAL
-//! is echo#1449. This module holds the semantics, over an in-memory committed
-//! state.
+//! is echo#1449. This module holds the semantics over a committed-state port
+//! ([`SlotState`]): [`MemoryState`] is the reference, and [`graph::GraphState`]
+//! keeps the state in an Echo graph (echo#1677).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The deepest owner chain the kernel admits. A deeper place refuses
+/// `modelBound` before any other check, in every state implementation.
+pub const MAX_OWNER_DEPTH: usize = 64;
+
 pub mod binding;
+pub mod graph;
+
+#[cfg(test)]
+#[path = "collections_slot/graph_tests.rs"]
+mod graph_tests;
 
 #[cfg(test)]
 #[path = "collections_slot/tests.rs"]
@@ -61,6 +73,18 @@ impl SlotCollection {
     #[must_use]
     pub fn owner(&self) -> Option<&SlotPlace> {
         self.owner.as_deref()
+    }
+
+    /// The number of owners above this collection, counted without recursion.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        let mut depth = 0;
+        let mut owner = self.owner();
+        while let Some(place) = owner {
+            depth += 1;
+            owner = place.collection.owner();
+        }
+        depth
     }
 }
 
@@ -193,7 +217,8 @@ pub enum SlotFailure {
     NotFound,
     /// `remove` of a place that still owns slots.
     NotEmpty,
-    /// The snapshot counter cannot advance past its bound.
+    /// A model bound holds: the snapshot counter cannot advance past its
+    /// bound, or a place's owner chain is deeper than [`MAX_OWNER_DEPTH`].
     ModelBound,
 }
 
@@ -316,17 +341,112 @@ impl SupportKey {
     }
 }
 
-/// Committed slot state: values, the snapshot each fact last changed at,
-/// and the history of attempts.
+/// One admitted candidate's changes to committed state, applied together.
 ///
-/// A fact never changed has version zero, so every basis sees it.
+/// Every fact in `slots`, `ranges` and `children` changes at `snapshot`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlotCommit {
+    /// The snapshot this commit creates.
+    pub snapshot: u64,
+    /// Each changed place and its new value; `None` removes it.
+    pub values: Vec<(SlotPlace, Option<Vec<u8>>)>,
+    /// Places whose slot fact changed.
+    pub slots: Vec<SlotPlace>,
+    /// Collections whose key range changed.
+    pub ranges: Vec<SlotCollection>,
+    /// Owners whose children changed.
+    pub children: Vec<SlotPlace>,
+}
+
+/// The committed-state port of the slot kernel (echo#1677).
+///
+/// The kernel reads and commits only through this port, so the same
+/// admission runs over [`MemoryState`] and over Echo graph state.
+pub trait SlotState {
+    /// The current committed snapshot.
+    fn snapshot(&self) -> u64;
+    /// The value at `place`, if present.
+    fn value(&self, place: &SlotPlace) -> Option<Vec<u8>>;
+    /// The snapshot at which `key` last changed; zero if it never did.
+    fn version(&self, key: &SupportKey) -> u64;
+    /// The present places of `collection`.
+    fn members(&self, collection: &SlotCollection) -> Vec<SlotPlace>;
+    /// The present places whose owner is `owner`.
+    fn children(&self, owner: &SlotPlace) -> Vec<SlotPlace>;
+    /// Apply one commit.
+    fn commit(&mut self, commit: &SlotCommit);
+}
+
+/// The in-memory reference state: values and the snapshot each fact last
+/// changed at. A fact never changed has version zero, so every basis sees it.
 #[derive(Clone, Debug, Default)]
-pub struct SlotStore {
+pub struct MemoryState {
     snapshot: u64,
     values: BTreeMap<SlotPlace, Vec<u8>>,
     slot_changed: BTreeMap<SlotPlace, u64>,
     range_changed: BTreeMap<SlotCollection, u64>,
     children_changed: BTreeMap<SlotPlace, u64>,
+}
+
+impl SlotState for MemoryState {
+    fn snapshot(&self) -> u64 {
+        self.snapshot
+    }
+
+    fn value(&self, place: &SlotPlace) -> Option<Vec<u8>> {
+        self.values.get(place).cloned()
+    }
+
+    fn version(&self, key: &SupportKey) -> u64 {
+        let version = match key {
+            SupportKey::Slot(place) | SupportKey::Owner(place) => self.slot_changed.get(place),
+            SupportKey::Range(collection) => self.range_changed.get(collection),
+            SupportKey::Children(owner) => self.children_changed.get(owner),
+        };
+        version.copied().unwrap_or(0)
+    }
+
+    fn members(&self, collection: &SlotCollection) -> Vec<SlotPlace> {
+        self.values
+            .keys()
+            .filter(|place| &place.collection == collection)
+            .cloned()
+            .collect()
+    }
+
+    fn children(&self, owner: &SlotPlace) -> Vec<SlotPlace> {
+        self.values
+            .keys()
+            .filter(|place| place.collection.owner() == Some(owner))
+            .cloned()
+            .collect()
+    }
+
+    fn commit(&mut self, commit: &SlotCommit) {
+        self.snapshot = commit.snapshot;
+        for place in &commit.slots {
+            self.slot_changed.insert(place.clone(), commit.snapshot);
+        }
+        for collection in &commit.ranges {
+            self.range_changed
+                .insert(collection.clone(), commit.snapshot);
+        }
+        for owner in &commit.children {
+            self.children_changed.insert(owner.clone(), commit.snapshot);
+        }
+        for (place, value) in &commit.values {
+            match value {
+                Some(value) => self.values.insert(place.clone(), value.clone()),
+                None => self.values.remove(place),
+            };
+        }
+    }
+}
+
+/// The slot kernel over committed state `S`, with the history of attempts.
+#[derive(Clone, Debug, Default)]
+pub struct SlotStore<S = MemoryState> {
+    state: S,
     history: Vec<SlotOutcome>,
 }
 
@@ -336,17 +456,34 @@ type Refusal = (SlotFailure, SlotSubject);
 /// A candidate's private buffer: `None` marks a buffered removal.
 type Overlay = BTreeMap<SlotPlace, Option<Vec<u8>>>;
 
-impl SlotStore {
-    /// An empty store at snapshot zero.
+impl SlotStore<MemoryState> {
+    /// An empty in-memory store at snapshot zero.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
+}
+
+impl<S: SlotState> SlotStore<S> {
+    /// A store over `state`, with empty history.
+    #[must_use]
+    pub const fn with_state(state: S) -> Self {
+        Self {
+            state,
+            history: Vec::new(),
+        }
+    }
+
+    /// The committed state.
+    #[must_use]
+    pub const fn state(&self) -> &S {
+        &self.state
+    }
 
     /// The current committed snapshot.
     #[must_use]
-    pub const fn snapshot(&self) -> u64 {
-        self.snapshot
+    pub fn snapshot(&self) -> u64 {
+        self.state.snapshot()
     }
 
     /// Every outcome, in admission order.
@@ -360,30 +497,21 @@ impl SlotStore {
     pub fn observe(&self, key: &SupportKey) -> SlotClaim {
         match key {
             SupportKey::Slot(place) | SupportKey::Owner(place) => self
-                .values
-                .get(place)
-                .map_or(SlotClaim::Absent, |value| SlotClaim::Present(value.clone())),
-            SupportKey::Range(collection) => SlotClaim::Members(count(
-                self.values
-                    .keys()
-                    .filter(|place| &place.collection == collection),
-            )),
-            SupportKey::Children(owner) => SlotClaim::Members(count(
-                self.values
-                    .keys()
-                    .filter(|place| place.collection.owner() == Some(owner)),
-            )),
+                .state
+                .value(place)
+                .map_or(SlotClaim::Absent, SlotClaim::Present),
+            SupportKey::Range(collection) => {
+                SlotClaim::Members(count(self.state.members(collection).iter()))
+            }
+            SupportKey::Children(owner) => {
+                SlotClaim::Members(count(self.state.children(owner).iter()))
+            }
         }
     }
 
     /// The snapshot at which `key` last changed.
     fn version(&self, key: &SupportKey) -> u64 {
-        let version = match key {
-            SupportKey::Slot(place) | SupportKey::Owner(place) => self.slot_changed.get(place),
-            SupportKey::Range(collection) => self.range_changed.get(collection),
-            SupportKey::Children(owner) => self.children_changed.get(owner),
-        };
-        version.copied().unwrap_or(0)
+        self.state.version(key)
     }
 
     /// Admit or refuse `candidate`, recording the outcome in history.
@@ -395,7 +523,7 @@ impl SlotStore {
             Err((failure, subject)) => SlotOutcome::Refused(SlotRefusal {
                 candidate: candidate.id,
                 basis: candidate.basis,
-                current_snapshot: self.snapshot,
+                current_snapshot: self.state.snapshot(),
                 failure,
                 subject,
             }),
@@ -417,6 +545,16 @@ impl SlotStore {
         ),
         Refusal,
     > {
+        if let Some(request) = candidate
+            .requests
+            .iter()
+            .find(|request| request.place().collection.depth() > MAX_OWNER_DEPTH)
+        {
+            return Err((
+                SlotFailure::ModelBound,
+                SlotSubject::Place(request.place().clone()),
+            ));
+        }
         let mut exclusive = BTreeSet::new();
         for request in &candidate.requests {
             if !matches!(request, SlotRequest::Get(_)) && !exclusive.insert(request.place()) {
@@ -434,7 +572,7 @@ impl SlotStore {
             return Err((SlotFailure::Unavailable, SlotSubject::Support(key.clone())));
         }
         let claims = Self::claims(candidate, &required)?;
-        if candidate.basis > self.snapshot {
+        if candidate.basis > self.state.snapshot() {
             return Err((SlotFailure::BasisMismatch, SlotSubject::Operation));
         }
         // A fact unchanged since the basis must read exactly as claimed: the
@@ -456,7 +594,7 @@ impl SlotStore {
             return Err((SlotFailure::Conflict, SlotSubject::Support(key.clone())));
         }
         let judged = self.execute(&candidate.requests)?;
-        if !judged.2.is_empty() && self.snapshot == u64::MAX {
+        if !judged.2.is_empty() && self.state.snapshot() == u64::MAX {
             return Err((SlotFailure::ModelBound, SlotSubject::Operation));
         }
         Ok(judged)
@@ -492,19 +630,19 @@ impl SlotStore {
     }
 
     /// The value of `place` with the candidate's buffered effects applied.
-    fn current<'a>(&'a self, overlay: &'a Overlay, place: &SlotPlace) -> Option<&'a Vec<u8>> {
+    fn current(&self, overlay: &Overlay, place: &SlotPlace) -> Option<Vec<u8>> {
         match overlay.get(place) {
-            Some(buffered) => buffered.as_ref(),
-            None => self.values.get(place),
+            Some(buffered) => buffered.clone(),
+            None => self.state.value(place),
         }
     }
 
     fn has_children(&self, overlay: &Overlay, owner: &SlotPlace) -> bool {
-        let owned = |place: &&SlotPlace| place.collection.owner() == Some(owner);
-        self.values
-            .keys()
-            .chain(overlay.keys())
-            .filter(owned)
+        let owned = |place: &SlotPlace| place.collection.owner() == Some(owner);
+        self.state
+            .children(owner)
+            .iter()
+            .chain(overlay.keys().filter(|place| owned(place)))
             .any(|place| self.current(overlay, place).is_some())
     }
 
@@ -537,9 +675,7 @@ impl SlotStore {
                 }
                 let observation = self
                     .current(&overlay, place)
-                    .map_or(SlotObservation::Absent, |value| {
-                        SlotObservation::Present(value.clone())
-                    });
+                    .map_or(SlotObservation::Absent, SlotObservation::Present);
                 reads.push((place.clone(), observation));
                 continue;
             }
@@ -547,6 +683,7 @@ impl SlotStore {
                 return refuse(SlotFailure::OwnerMissing);
             }
             let present = self.current(&overlay, place);
+            let present = present.as_ref();
             let (effect, buffered) = match (request, present) {
                 (SlotRequest::Add(..), Some(_)) => return refuse(SlotFailure::AlreadyPresent),
                 (SlotRequest::Add(_, value), None) => (SlotEffect::Inserted, Some(value.clone())),
@@ -585,39 +722,42 @@ impl SlotStore {
     ) -> SlotReceipt {
         if !overlay.is_empty() {
             // `judge` refused a change at `u64::MAX`, so this cannot wrap.
-            self.snapshot = self.snapshot.saturating_add(1);
-            let version = self.snapshot;
+            let snapshot = self.state.snapshot().saturating_add(1);
+            let mut commit = SlotCommit {
+                snapshot,
+                values: overlay.into_iter().collect(),
+                slots: Vec::new(),
+                ranges: Vec::new(),
+                children: Vec::new(),
+            };
             for (place, effect) in &effects {
                 if *effect == SlotEffect::Unchanged {
                     continue;
                 }
-                self.slot_changed.insert(place.clone(), version);
+                commit.slots.push(place.clone());
                 if matches!(effect, SlotEffect::Inserted | SlotEffect::Removed) {
-                    self.range_changed.insert(place.collection.clone(), version);
+                    commit.ranges.push(place.collection.clone());
                     if let Some(owner) = place.collection.owner() {
-                        self.children_changed.insert(owner.clone(), version);
+                        commit.children.push(owner.clone());
                     }
                 }
             }
-            for (place, buffered) in overlay {
-                match buffered {
-                    Some(value) => self.values.insert(place, value),
-                    None => self.values.remove(&place),
-                };
-            }
+            self.state.commit(&commit);
         }
         SlotReceipt {
             candidate: candidate.id,
             basis: candidate.basis,
-            snapshot: self.snapshot,
+            snapshot: self.state.snapshot(),
             reads,
             effects,
         }
     }
+}
 
+impl SlotStore<MemoryState> {
     #[cfg(test)]
     fn set_snapshot_for_test(&mut self, snapshot: u64) {
-        self.snapshot = snapshot;
+        self.state.snapshot = snapshot;
     }
 
     #[cfg(test)]
@@ -632,11 +772,11 @@ impl SlotStore {
         BTreeMap<SlotPlace, u64>,
     ) {
         (
-            self.snapshot,
-            self.values.clone(),
-            self.slot_changed.clone(),
-            self.range_changed.clone(),
-            self.children_changed.clone(),
+            self.state.snapshot,
+            self.state.values.clone(),
+            self.state.slot_changed.clone(),
+            self.state.range_changed.clone(),
+            self.state.children_changed.clone(),
         )
     }
 }

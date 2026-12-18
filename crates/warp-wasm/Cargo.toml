@@ -22,6 +22,9 @@ console-panic = ["console_error_panic_hook", "web-sys"]
 # Enable the warp-core engine kernel implementation.
 # Apps compile with this feature to get a real Engine behind the WASM exports.
 engine = ["dep:warp-core", "warp-core/native_rule_bootstrap"]
+# Trusted-host demo: commit text edits through Echo's scheduler with the
+# in-memory WAL. Not an app-safe package; it owns the runtime and ticks it.
+trusted-edit-host = ["dep:warp-core", "warp-core/trusted_runtime"]
 # Temporary downstream gate scaffold for WARP DRIVE G2b. Not enabled by default.
 experimental-warp-drive-g2b = ["engine"]
 

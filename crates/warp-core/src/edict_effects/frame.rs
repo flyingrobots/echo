@@ -314,6 +314,9 @@ impl<'a> EffectEvaluationFrame<'a> {
         }
         let aperture = super::NodeAperture::Typed(aperture);
         aperture.validate()?;
+        // Accept the host's validated scope for every caller for now.
+        // TODO: Once principal permissions exist, check the caller's visibility
+        // of nodes, traversed edges and payloads at this basis before exposure.
         if program.compiled_program().len() > self.limits.max_package_bytes {
             return Err(EvaluationError::PackageTooLarge.into());
         }

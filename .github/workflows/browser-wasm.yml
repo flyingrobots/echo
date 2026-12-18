@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+name: browser-wasm
+
+# A reproducible, path-clean browser build of warp-wasm (trusted-edit-host),
+# built twice in separate jobs, compared byte for byte, scanned for absolute
+# host paths, and published as a workflow artifact with a manifest.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-wasm-${{ github.head_ref || github.ref }}
+  # A main push's run produces the artifact consumers cite; only superseded
+  # pull request runs may be cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scanner-test:
+    name: scanner-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/tests/scan_wasm_host_paths_test.sh
+      - run: node --test scripts/tests/wasm_import_order_test.mjs
+
+  build:
+    name: build (candidate ${{ matrix.candidate }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install the pinned wasm-bindgen CLI
+        run: |
+          version="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' Cargo.lock)"
+          cargo install wasm-bindgen-cli --version "$version" --locked --root "$RUNNER_TEMP/bindgen"
+          echo "$RUNNER_TEMP/bindgen/bin" >> "$GITHUB_PATH"
+      - name: Build and scan the browser package
+        run: scripts/build-warp-wasm-browser.sh "$RUNNER_TEMP/out"
+      - name: Collect the candidate
+        run: |
+          mkdir -p candidate
+          cp "$RUNNER_TEMP"/out/warp_wasm_bg.wasm "$RUNNER_TEMP"/out/warp_wasm.js \
+             "$RUNNER_TEMP"/out/warp_wasm.d.ts "$RUNNER_TEMP"/out/warp_wasm_bg.wasm.d.ts candidate/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-wasm-candidate-${{ matrix.candidate }}
+          path: candidate
+          if-no-files-found: error
+
+  compare-and-publish:
+    name: compare-and-publish
+    needs: [scanner-test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-wasm-candidate-1
+          path: candidate1
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-wasm-candidate-2
+          path: candidate2
+      - name: Compare the independent builds
+        run: |
+          for f in warp_wasm_bg.wasm warp_wasm.js warp_wasm.d.ts warp_wasm_bg.wasm.d.ts; do
+            cmp "candidate1/$f" "candidate2/$f" || {
+              echo "Reproducibility failure: $f differs"
+              if [ "$f" = warp_wasm_bg.wasm ]; then
+                node scripts/wasm-import-order.mjs candidate1/warp_wasm_bg.wasm candidate2/warp_wasm_bg.wasm || true
+              fi
+              exit 1
+            }
+          done
+      - name: Scan the compared bytes
+        run: |
+          scripts/scan-wasm-host-paths.sh candidate1/warp_wasm_bg.wasm candidate1/warp_wasm.js \
+            candidate1/warp_wasm.d.ts candidate1/warp_wasm_bg.wasm.d.ts
+      - name: Write the manifest
+        env:
+          ECHO_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          TRIGGER_EVENT: ${{ github.event_name }}
+          TRIGGER_REF: ${{ github.ref }}
+        run: |
+          status=0
+          state="$(scripts/component-promotion-status.sh "$ECHO_COMMIT")" || status=$?
+          case "$status" in
+            0 | 3) ;;
+            *) echo "component-promotion-status failed with exit $status"; exit 1 ;;
+          esac
+          export PROMOTION_STATUS="$state"
+          export TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          export WASM_BINDGEN="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' Cargo.lock)"
+          scripts/write-warp-wasm-browser-manifest.sh candidate1
+          cat candidate1/manifest.json
+      - name: Publish the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: warp-wasm-browser-trusted-host-demo
+          path: candidate1
+          # Pull request builds are previews; main builds are the citable ones.
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
+          if-no-files-found: error

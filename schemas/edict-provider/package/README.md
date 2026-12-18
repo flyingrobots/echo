@@ -31,14 +31,14 @@ The manifest file has a separate raw content identity.
 Regenerate the package only from the repository root:
 
 ```bash
-cargo +1.96.0 run --locked -p echo-wesley-gen \
+cargo +1.100.1 run --locked -p echo-wesley-gen \
   --bin echo-edict-provider-package --
 ```
 
 Check the exact tree without repairing or rewriting it:
 
 ```bash
-cargo +1.96.0 run --locked -p echo-wesley-gen \
+cargo +1.100.1 run --locked -p echo-wesley-gen \
   --bin echo-edict-provider-package -- --check
 ```
 

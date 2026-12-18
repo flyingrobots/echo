@@ -22,7 +22,7 @@ and allocation minimums to be equal. It writes:
 and requires the same bytes. Regenerate the corpus only with the producer:
 
 ```sh
-cargo +1.96.0 run --release --locked \
+cargo +1.100.1 run --release --locked \
   --manifest-path tests/edict-core-cost-v2-corpus/Cargo.toml \
   -- crates/warp-core/tests/fixtures/edict-core-cost-v2
 ```

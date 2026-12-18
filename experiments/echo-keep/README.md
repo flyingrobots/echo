@@ -3,7 +3,7 @@
 
 # Experimental Echo–Keep content backend
 
-This separate Rust 1.96 workspace pins Keep at `e316d71abd0813be6c84eb5c96bc2258a5f328f2`. It does not enter Echo’s default workspace or change `echo-cas`’s Rust 1.90 dependency graph.
+This separate Rust 1.100.1 workspace pins Keep at `e316d71abd0813be6c84eb5c96bc2258a5f328f2`. It does not enter Echo’s default workspace or change `echo-cas`’s dependency graph.
 
 `IdentityBinding::from_source` computes raw BLAKE3 for Echo and the version-1 Keep domain, bytes, and exact-length hash from one bounded stream. The binding keeps Keep coordinates private and has no persisted encoding. `verify_source` rechecks both identities and length. Neither method proves presence, retention, publication, or durability.
 
@@ -18,11 +18,11 @@ The feature suite reuses the exact MemoryTier/DiskTier conformance helper. Adapt
 Run these checks inside the admitted, bounded Docker worker:
 
 ```sh
-cargo +1.96.0 test --manifest-path experiments/echo-keep/Cargo.toml --locked
-cargo +1.96.0 test --manifest-path experiments/echo-keep/Cargo.toml --locked --features reference-adapter
-cargo +1.96.0 clippy --manifest-path experiments/echo-keep/Cargo.toml --locked --all-targets --all-features -- -D warnings
-cargo +1.96.0 fmt --manifest-path experiments/echo-keep/Cargo.toml -- --check
-cargo +1.90.0 check --locked -p echo-cas
+cargo +1.100.1 test --manifest-path experiments/echo-keep/Cargo.toml --locked
+cargo +1.100.1 test --manifest-path experiments/echo-keep/Cargo.toml --locked --features reference-adapter
+cargo +1.100.1 clippy --manifest-path experiments/echo-keep/Cargo.toml --locked --all-targets --all-features -- -D warnings
+cargo +1.100.1 fmt --manifest-path experiments/echo-keep/Cargo.toml -- --check
+cargo +1.100.1 check --locked -p echo-cas
 ```
 
 [The canonical boundary](../../docs/architecture/echo-keep-physical-content-boundary.md) owns the contract. [Issue #759](https://github.com/flyingrobots/echo/issues/759) owns the identity slice; [issue #761](https://github.com/flyingrobots/echo/issues/761) owns the optional reference adapter.

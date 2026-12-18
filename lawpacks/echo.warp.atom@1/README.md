@@ -13,7 +13,7 @@ Echo's lowerer and verifier require `graphReads` in `echo-operation-configuratio
 - **Exports coordinate**: `echo.warp.atom.exports/v1`
 - **Target adapter**: `echo.warp.atom.echo-adapter/v1` (`echo.dpo@2`, `echo.span-ir/v3`)
 - **Pinned manifest SHA-256** (`pinned/manifest.sha256`):
-  `sha256:15c4bd80a78a9218158dda795a02b8009278290702dad96c2d402087e3134b8c`
+  `sha256:d4a01dfde41b406d08cc8da6d3bf88a8fdf7050651fc37ebe3637ae293005145`
 
 ## Read-Only Surface
 

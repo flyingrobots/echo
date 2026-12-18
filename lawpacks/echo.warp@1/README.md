@@ -11,7 +11,7 @@
 - **Exports coordinate**: `echo.warp.exports/v1`
 - **Target adapter**: `echo.warp.echo-adapter/v1` (`echo.dpo@2`, `echo.span-ir/v3`)
 - **Pinned manifest SHA-256** (`pinned/manifest.sha256`):
-  `sha256:9a862369d0cf976df536a5771030c9bc3ac8f914aeef11da1858a42689b3496a`
+  `sha256:ee9ac24b0389113a764e5eeba5b14ea0b798cad01c4410ff015113bfebfa3430`
 
 ## Read-Only Surface
 

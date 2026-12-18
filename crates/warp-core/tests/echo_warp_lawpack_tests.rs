@@ -40,11 +40,11 @@ const READ_ATOM_ONLY_PACKAGE_HEX: &str = include_str!(
 );
 
 const PINNED_MANIFEST_SHA256: &str =
-    "sha256:9a862369d0cf976df536a5771030c9bc3ac8f914aeef11da1858a42689b3496a";
+    "sha256:ee9ac24b0389113a764e5eeba5b14ea0b798cad01c4410ff015113bfebfa3430";
 const PINNED_MANIFEST_RAW_SHA256: &str =
-    "sha256:a4059d1503238374ff71d47d23c016d8c8a1ff263da9bd2a30f0cbc374374afb";
+    "sha256:66f215ee72dcd4933ea014280d8c1b00c61ff29962762f4666f7cd4df5325339";
 const PINNED_ATOM_MANIFEST_SHA256: &str =
-    "sha256:15c4bd80a78a9218158dda795a02b8009278290702dad96c2d402087e3134b8c";
+    "sha256:d4a01dfde41b406d08cc8da6d3bf88a8fdf7050651fc37ebe3637ae293005145";
 
 const INSPECT_OPERATION: &str = "echo.warp.witness.inspect@1.inspect";
 const CLOSURE_OPERATION: &str = "echo.warp.witness.closure@1.readClosure";
@@ -646,41 +646,43 @@ fn out_of_footprint_node_or_edge_read_is_rejected() {
 
 #[test]
 fn lawpack_digest_mismatch_between_ambyte_module_and_runtime_is_rejected() {
-    let (bytes, _identity) = decode_package(INSPECT_PACKAGE_HEX);
-    let mut pkg = decode(&bytes).expect("decode package");
-    let Value::Map(ref mut entries) = pkg else {
-        panic!("package must be a map");
-    };
-    let closure_entry = entries
-        .iter_mut()
-        .find(|(k, _)| k == &text("semantic_closure"))
-        .expect("semantic_closure");
-    let Value::Map(ref mut closure_fields) = closure_entry.1 else {
-        panic!("semantic_closure must be a map");
-    };
-    for (k, v) in closure_fields.iter_mut() {
-        if k == &text("application_schema_identity") {
-            *v = bytes_val(&[0xff; 32]);
-        }
-    }
-    let tampered_bytes = encode(&pkg).expect("encode tampered package");
-    let tampered_identity = domain_hash(b"echo:operation-package:v1\0", &tampered_bytes);
-
+    let (mut bytes, identity) = decode_package(INSPECT_PACKAGE_HEX);
     let root = NodeId([0x70; 32]);
     let mut store = GraphStore::new(WARP);
     store.insert_node(root, NodeRecord { ty: NODE_TYPE });
     let (host, _) = host_for_store(store, root);
-    let policy = EchoOperationAdmissionPolicy::exact(
-        tampered_identity,
-        INSPECT_OPERATION,
-        authority(),
-        budget(),
-    );
-    let result = host.admit_echo_operation_package(&policy, tampered_bytes);
-    assert!(
-        result.is_err(),
-        "lawpack/schema digest mismatch must be rejected at admission"
-    );
+    let policy =
+        |id| EchoOperationAdmissionPolicy::exact(id, INSPECT_OPERATION, authority(), budget());
+    host.admit_echo_operation_package(&policy(identity), bytes.clone())
+        .expect("unchanged manifest agrees with the module import");
+
+    // Change only the embedded manifest's verifier ruleset digest. Its canonical
+    // encoding stays the same size. Core, exports and target IR stay byte-identical.
+    let manifest = decode(PINNED_MANIFEST_CBOR).expect("manifest");
+    let digest = map_get(&manifest, "verifier")
+        .and_then(|v| map_get(v, "ruleset"))
+        .and_then(|r| map_get(r, "digest"))
+        .expect("ruleset digest");
+    let encoded = encode(digest).expect("encode ruleset digest");
+    let offset = |wrapper: &[u8], needle: &[u8]| {
+        let mut positions = wrapper
+            .windows(needle.len())
+            .enumerate()
+            .filter_map(|(index, window)| (window == needle).then_some(index));
+        let index = positions.next().expect("embedded artifact");
+        assert_eq!(positions.next(), None, "unique occurrence");
+        index
+    };
+    let last = offset(&bytes, PINNED_MANIFEST_CBOR)
+        + offset(PINNED_MANIFEST_CBOR, &encoded)
+        + encoded.len()
+        - 1;
+    *bytes.get_mut(last).expect("digest byte") ^= 1;
+    let changed = domain_hash(b"echo:operation-package:v1\0", &bytes);
+    let refusal = host
+        .admit_echo_operation_package(&policy(changed), bytes)
+        .expect_err("stale module pin must refuse the changed manifest");
+    assert_eq!(refusal.reason_code(), "effect-program.compiled-binding");
 }
 
 #[test]

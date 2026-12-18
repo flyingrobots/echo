@@ -223,8 +223,8 @@
       "operationProfiles": {
         "echo.warp@1.readOnly": {
           "opticTemplate": {
-            "opticKind": "affectReintegration",
-            "boundaryKind": "affect",
+            "opticKind": "revelation",
+            "boundaryKind": "projection",
             "supportPolicy": "echo.warp@1.basisBoundSupport",
             "lossDisposition": "echo.warp@1.lossless",
             "basisTemplate": "echo.warp@1.exactHeadBasis",

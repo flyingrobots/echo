@@ -7,25 +7,25 @@
       "path": "manifest.cbor",
       "kind": "manifest",
       "coordinate": "edict.lawpack/v1",
-      "digest": "sha256:15c4bd80a78a9218158dda795a02b8009278290702dad96c2d402087e3134b8c"
+      "digest": "sha256:d4a01dfde41b406d08cc8da6d3bf88a8fdf7050651fc37ebe3637ae293005145"
     },
     {
       "path": "manifest.sha256",
       "kind": "manifestDigest",
       "coordinate": "edict.lawpack/v1",
-      "digest": "sha256:15c4bd80a78a9218158dda795a02b8009278290702dad96c2d402087e3134b8c"
+      "digest": "sha256:d4a01dfde41b406d08cc8da6d3bf88a8fdf7050651fc37ebe3637ae293005145"
     },
     {
       "path": "exports.cbor",
       "kind": "exports",
       "coordinate": "echo.warp.atom.exports/v1",
-      "digest": "sha256:811213a91ba174d5f2175bf76d306dd28e8556c2d74a46d9413ef2048b16e3ff"
+      "digest": "sha256:8b30a314024f5b3ecee7dbe6f6bdb849d0e30c8e984bbf0487c13abd6f58285d"
     },
     {
       "path": "exports.sha256",
       "kind": "exportsDigest",
       "coordinate": "echo.warp.atom.exports/v1",
-      "digest": "sha256:811213a91ba174d5f2175bf76d306dd28e8556c2d74a46d9413ef2048b16e3ff"
+      "digest": "sha256:8b30a314024f5b3ecee7dbe6f6bdb849d0e30c8e984bbf0487c13abd6f58285d"
     },
     {
       "path": "echo-operation-configuration.cbor",

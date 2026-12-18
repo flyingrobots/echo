@@ -1,0 +1,27 @@
+package echo.warp.witness.inspect@1;
+use lawpack echo.warp@1 digest "sha256:9a862369d0cf976df536a5771030c9bc3ac8f914aeef11da1858a42689b3496a" as warp;
+type Input = { anchor: Bytes<exact=32>, edgeQuery: warp.EdgeQuery, atomType: Bytes<exact=32> };
+type Output = { edgeCount: U64, targetId: Bytes<exact=32>, atom: warp.AtomBytes };
+intent inspect(input: Input) returns Output
+  profile warp.readOnly
+  basis input.anchor
+  budget <= warp.budget
+{
+  let edges: warp.Edges = warp.outgoingEdges(input.edgeQuery)
+    else {
+      sourceMissing(query) => warp.EdgeSourceMissing,
+      edgeBound(query) => warp.EdgeBoundExceeded,
+      scanBound(query) => warp.EdgeScanBoundExceeded,
+    };
+  let edgeCount: U64 = listLen(edges);
+  let targetId: Bytes<exact=32> = if 0u64 < listLen(edges) then listAt(edges, 0u64).toId else input.edgeQuery.nodeId;
+  let atomQuery: warp.AtomQuery = { warpId: input.edgeQuery.warpId, nodeId: targetId, typeId: input.atomType };
+  let atom: warp.AtomBytes = warp.readAtom(atomQuery)
+    else {
+      missing(query) => warp.AtomMissing,
+      typeMismatch(query) => warp.AtomTypeMismatch,
+      notAtom(query) => warp.AtomRequired,
+      tooLarge(query) => warp.AtomByteBoundExceeded,
+    };
+  return { edgeCount: edgeCount, targetId: targetId, atom: atom };
+}

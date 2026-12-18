@@ -16,86 +16,741 @@
 #![cfg(feature = "trusted_runtime")]
 #![allow(clippy::expect_used, clippy::panic)]
 
+use echo_edict_canonical::{
+    decode_canonical_cbor_v1 as decode, encode_canonical_cbor_v1 as encode,
+    CanonicalValueV1 as Value,
+};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use warp_core::edict_effects::{EffectFrameError, EffectRangeReadError, TypedNodeRead};
+use warp_core::edict_pure::EvaluationLimits;
+use warp_core::{
+    make_head_id, AtomPayload, AttachmentValue, EchoOperationAdmissionPolicy,
+    EchoOperationApplicationBasisV1, EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy,
+    EdgeId, EdgeRecord, EffectPackageHost, EngineBuilder, GraphStore, InboxPolicy, NodeId, NodeKey,
+    NodeRecord, PlaybackMode, TypeId, WarpId, WorldlineId, WorldlineRuntime, WorldlineState,
+    WriterHead, WriterHeadKey,
+};
+
+const INSPECT_PACKAGE_HEX: &str =
+    include_str!("../../../lawpacks/echo.warp@1/witness/inspect-executable-operation-package.hex");
+const CLOSURE_PACKAGE_HEX: &str =
+    include_str!("../../../lawpacks/echo.warp@1/witness/closure-executable-operation-package.hex");
+
+const PINNED_MANIFEST_SHA256: &str =
+    "sha256:9a862369d0cf976df536a5771030c9bc3ac8f914aeef11da1858a42689b3496a";
+const PINNED_MANIFEST_RAW_SHA256: &str =
+    "sha256:a4059d1503238374ff71d47d23c016d8c8a1ff263da9bd2a30f0cbc374374afb";
+
+const INSPECT_OPERATION: &str = "echo.warp.witness.inspect@1.inspect";
+const CLOSURE_OPERATION: &str = "echo.warp.witness.closure@1.readClosure";
+const AUTHORITY_LABEL: &[u8] = b"echo.warp.authority/v1";
+
+const WARP: WarpId = WarpId([0x61; 32]);
+const NODE_TYPE: TypeId = TypeId([0x6b; 32]);
+const EDGE_TYPE: TypeId = TypeId([0x6d; 32]);
+const ATOM_TYPE: TypeId = TypeId([0x02; 32]);
+const UNDECLARED_NODE_TYPE: TypeId = TypeId([0xee; 32]);
+const UNDECLARED_EDGE_TYPE: TypeId = TypeId([0xef; 32]);
+
+const MAX_ATOM_BYTES: usize = 4096;
 
 fn lawpack_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../lawpacks/echo.warp@1")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lawpacks/echo.warp@1")
+}
+
+fn domain_hash(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain);
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+    *hasher.finalize().as_bytes()
+}
+
+fn authority() -> [u8; 32] {
+    domain_hash(b"echo:operation-profile:v1\0", AUTHORITY_LABEL)
+}
+
+fn budget() -> EchoOperationBudgetV1 {
+    EchoOperationBudgetV1::new(1_048_576, 65_536, 0)
+}
+
+fn limits() -> EvaluationLimits {
+    EvaluationLimits {
+        max_package_bytes: 1_048_576,
+        max_input_bytes: 65_536,
+        max_steps: 1_048_576,
+        max_allocated_bytes: 16_777_216,
+        max_output_bytes: 65_536,
+    }
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+fn bytes_val(b: &[u8]) -> Value {
+    Value::Bytes(b.to_vec())
+}
+
+fn map(entries: Vec<(&str, Value)>) -> Value {
+    Value::Map(entries.into_iter().map(|(k, v)| (text(k), v)).collect())
+}
+
+fn map_get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    let Value::Map(entries) = value else {
+        return None;
+    };
+    entries
+        .iter()
+        .find_map(|(k, v)| (k == &text(key)).then_some(v))
+}
+
+fn decode_package(hex_str: &str) -> (Vec<u8>, [u8; 32]) {
+    let bytes = hex::decode(hex_str.trim()).expect("package hex");
+    let identity = domain_hash(b"echo:operation-package:v1\0", &bytes);
+    (bytes, identity)
+}
+
+fn host_for_store(store: GraphStore, root: NodeId) -> (EffectPackageHost, WriterHeadKey) {
+    let state = WorldlineState::from_root_store(store.clone(), root).expect("root state");
+    let head = WriterHeadKey {
+        worldline_id: WorldlineId::from_bytes([0x6a; 32]),
+        head_id: make_head_id("echo-warp-lawpack-test"),
+    };
+    let mut runtime = WorldlineRuntime::new();
+    runtime
+        .register_worldline(head.worldline_id, state)
+        .expect("worldline");
+    runtime
+        .register_writer_head(WriterHead::with_routing(
+            head,
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            true,
+        ))
+        .expect("head");
+    let engine = EngineBuilder::new(store, root).build();
+    (EffectPackageHost::new(runtime, engine).expect("host"), head)
+}
+
+fn application_basis(input: &[u8]) -> EchoOperationApplicationBasisV1 {
+    EchoOperationApplicationBasisV1::new(
+        domain_hash(
+            b"echo:operation-profile:v1\0",
+            b"echo.operation.basis.edict-effect/v1",
+        ),
+        domain_hash(b"echo:operation-edict-effect-basis:v1\0", input),
+    )
+}
+
+fn build_invocation(
+    installed: &warp_core::InstalledEchoOperation,
+    head: WriterHeadKey,
+    basis: warp_core::EchoOperationEvaluationBasisV1,
+    input: &[u8],
+) -> Vec<u8> {
+    let app = basis.application_basis();
+    let semantic_budget = installed
+        .program()
+        .as_effect_program()
+        .and_then(|program| program.effect_profile())
+        .map(|profile| {
+            let warp_core::edict_effects::EffectBoundV1::Constant { units } = profile.bound()
+            else {
+                panic!("expected constant bound");
+            };
+            map(vec![
+                ("units", Value::Integer(i128::from(units))),
+                ("tariff", text(profile.tariff())),
+            ])
+        });
+    let mut fields = vec![
+        ("schema", text("echo.operation-invocation/v1")),
+        ("kind", text("edict-effect-program/v1")),
+        ("package_id", bytes_val(&installed.package_identity())),
+        (
+            "operation_coordinate",
+            text(installed.operation_coordinate()),
+        ),
+        ("authority_grant_identity", bytes_val(&[9; 32])),
+        (
+            "delegated_budget",
+            map(vec![
+                ("steps", Value::Integer(1_048_576)),
+                ("read_bytes", Value::Integer(65_536)),
+                ("write_bytes", Value::Integer(0)),
+            ]),
+        ),
+        ("application_input_bytes", Value::Bytes(input.to_vec())),
+        (
+            "evaluation_basis",
+            map(vec![
+                ("worldline_id", bytes_val(head.worldline_id.as_bytes())),
+                ("head_id", bytes_val(head.head_id.as_bytes())),
+                (
+                    "worldline_tick",
+                    Value::Integer(i128::from(basis.worldline_tick().as_u64())),
+                ),
+                ("commit_global_tick", Value::Null),
+                ("state_root", bytes_val(&basis.state_root())),
+                ("commit_id", bytes_val(&basis.commit_id())),
+                (
+                    "application_basis_schema_identity",
+                    bytes_val(&app.schema_identity()),
+                ),
+                (
+                    "application_basis_value_identity",
+                    bytes_val(&app.value_identity()),
+                ),
+            ]),
+        ),
+    ];
+    if let Some(sb) = semantic_budget {
+        fields.push(("semantic_budget", sb));
+    }
+    encode(&map(fields)).expect("encode invocation")
+}
+
+fn eval_package(
+    package_hex: &str,
+    operation: &str,
+    store: GraphStore,
+    root: NodeId,
+    input: &[u8],
+    start_reads: &[TypedNodeRead],
+    allowed_edges: &[TypeId],
+) -> (Result<Vec<u8>, EffectFrameError>, warp_core::Footprint) {
+    let (bytes, identity) = decode_package(package_hex);
+    let (mut host, head) = host_for_store(store, root);
+    let policy = EchoOperationAdmissionPolicy::exact(identity, operation, authority(), budget());
+    let admitted = host
+        .admit_echo_operation_package(&policy, bytes)
+        .expect("package admitted");
+    let installed = host
+        .install_admitted_echo_operation_package(admitted)
+        .expect("package installed");
+    let program = installed
+        .program()
+        .as_effect_program()
+        .expect("effect program")
+        .clone();
+    let parent = host
+        .echo_operation_evaluation_basis_v1(head, application_basis(input))
+        .expect("basis");
+    let invocation = host
+        .admit_echo_operation_invocation(
+            &EchoOperationInvocationAdmissionPolicy::new(authority(), [9; 32], budget()),
+            &build_invocation(&installed, head, parent, input),
+        )
+        .expect("invocation admitted");
+    let _ = invocation;
+    let mut frame = host
+        .effect_evaluation_frame_v1(parent, allowed_edges, 64, budget(), limits())
+        .expect("frame")
+        .with_footprint_law(program.footprint_law().clone())
+        .expect("footprint law");
+    let result = frame
+        .evaluate_effect(&program, input, start_reads)
+        .map(<[u8]>::to_vec);
+    let footprint = frame.footprint().clone();
+    (result, footprint)
+}
+
+fn inspect_input(warp: WarpId, node: NodeId, edge_type: TypeId, atom_type: TypeId) -> Vec<u8> {
+    encode(&map(vec![
+        ("anchor", bytes_val(&[0x5a; 32])),
+        ("atomType", bytes_val(&atom_type.0)),
+        (
+            "edgeQuery",
+            map(vec![
+                ("edgeType", bytes_val(&edge_type.0)),
+                ("nodeId", bytes_val(&node.0)),
+                ("warpId", bytes_val(&warp.0)),
+            ]),
+        ),
+    ]))
+    .expect("encode inspect input")
 }
 
 #[test]
 fn echo_warp_lawpack_is_pinned_and_read_only() {
-    let dir = lawpack_dir();
-    let manifest_path = dir.join("pinned/manifest.cbor");
-    assert!(
-        manifest_path.exists(),
-        "echo.warp@1 pinned manifest.cbor must exist at {}",
-        manifest_path.display()
+    let dir = lawpack_dir().join("pinned");
+    let manifest_bytes = std::fs::read(dir.join("manifest.cbor")).expect("manifest.cbor");
+    let exports_bytes = std::fs::read(dir.join("exports.cbor")).expect("exports.cbor");
+    let adapter_bytes = std::fs::read(dir.join("adapter.cbor")).expect("adapter.cbor");
+    let config_bytes = std::fs::read(dir.join("echo-operation-configuration.cbor"))
+        .expect("echo-operation-configuration.cbor");
+    let manifest_pin = std::fs::read_to_string(dir.join("manifest.sha256"))
+        .expect("manifest.sha256")
+        .trim()
+        .to_owned();
+
+    let computed_sha = format!("sha256:{}", hex::encode(Sha256::digest(&manifest_bytes)));
+    assert_eq!(computed_sha, PINNED_MANIFEST_RAW_SHA256);
+    assert_eq!(manifest_pin, PINNED_MANIFEST_SHA256);
+
+    let exports = decode(&exports_bytes).expect("canonical exports");
+    let Some(Value::Array(effects)) = map_get(&exports, "effects") else {
+        panic!("exports.effects must be an array");
+    };
+    for required in [
+        "echo.warp@1.readAtom",
+        "echo.warp@1.outgoingEdges",
+        "echo.warp@1.closure",
+    ] {
+        assert!(
+            effects
+                .iter()
+                .any(|entry| map_get(entry, "coordinate") == Some(&text(required))),
+            "missing exported read effect {required}"
+        );
+    }
+
+    let adapter = decode(&adapter_bytes).expect("canonical adapter");
+    let impls = map_get(&adapter, "effectImplementations").expect("effectImplementations");
+    let Value::Map(impl_entries) = impls else {
+        panic!("effectImplementations must be a map");
+    };
+    assert_eq!(impl_entries.len(), 3, "only the 3 read-only effects");
+    for (_, entry) in impl_entries {
+        assert_eq!(
+            map_get(entry, "writeClass"),
+            Some(&text("read")),
+            "every effect implementation must have writeClass=read"
+        );
+        let Some(Value::Text(intrinsic)) = map_get(entry, "targetIntrinsic") else {
+            panic!("missing targetIntrinsic");
+        };
+        for forbidden in [
+            "create-node",
+            "ensure-node",
+            "replace-atom",
+            "ensure-edge",
+            "replace-edge",
+        ] {
+            assert!(
+                !intrinsic.contains(forbidden),
+                "read-only lawpack must not expose mutation intrinsic {forbidden}"
+            );
+        }
+    }
+
+    let config = decode(&config_bytes).expect("canonical config");
+    let ceiling = map_get(&config, "budgetCeiling").expect("budgetCeiling");
+    assert_eq!(map_get(ceiling, "writeBytes"), Some(&Value::Integer(0)));
+
+    let Some(Value::Bytes(law_bytes)) = map_get(&config, "footprintLaw") else {
+        panic!("footprintLaw bytes");
+    };
+    let law_val = decode(law_bytes).expect("footprintLaw cbor");
+    assert_eq!(map_get(&law_val, "max_writes"), Some(&Value::Integer(0)));
+    assert_eq!(
+        map_get(&law_val, "write_node_types"),
+        Some(&Value::Array(vec![]))
+    );
+    assert_eq!(
+        map_get(&law_val, "write_edge_types"),
+        Some(&Value::Array(vec![]))
     );
 }
 
 #[test]
 fn golden_ambyte_program_reads_node_edges_and_atom_deterministically() {
-    let dir = lawpack_dir();
-    let package_path = dir.join("witness/inspect-executable-operation-package.hex");
-    assert!(
-        package_path.exists(),
-        "golden inspect package must exist at {}",
-        package_path.display()
+    let root = NodeId([0x70; 32]);
+    let child = NodeId([0x71; 32]);
+    let edge_id = EdgeId([0x90; 32]);
+    let payload = b"hello-echo-warp-v1";
+
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(root, NodeRecord { ty: NODE_TYPE });
+    store.insert_node(child, NodeRecord { ty: NODE_TYPE });
+    store.insert_edge(
+        root,
+        EdgeRecord {
+            id: edge_id,
+            from: root,
+            to: child,
+            ty: EDGE_TYPE,
+        },
     );
+    store.set_node_attachment(
+        child,
+        Some(AttachmentValue::Atom(AtomPayload {
+            type_id: ATOM_TYPE,
+            bytes: payload.to_vec().into(),
+        })),
+    );
+
+    let input = inspect_input(WARP, root, EDGE_TYPE, ATOM_TYPE);
+    let starts = [
+        TypedNodeRead {
+            node: NodeKey {
+                warp_id: WARP,
+                local_id: root,
+            },
+            absent_node_type: NODE_TYPE,
+        },
+        TypedNodeRead {
+            node: NodeKey {
+                warp_id: WARP,
+                local_id: child,
+            },
+            absent_node_type: NODE_TYPE,
+        },
+    ];
+
+    let (res1, fp1) = eval_package(
+        INSPECT_PACKAGE_HEX,
+        INSPECT_OPERATION,
+        store.clone(),
+        root,
+        &input,
+        &starts,
+        &[EDGE_TYPE],
+    );
+    let (res2, fp2) = eval_package(
+        INSPECT_PACKAGE_HEX,
+        INSPECT_OPERATION,
+        store,
+        root,
+        &input,
+        &starts,
+        &[EDGE_TYPE],
+    );
+
+    let out1 = res1.expect("first golden run succeeds");
+    let out2 = res2.expect("second golden run succeeds");
+    assert_eq!(out1, out2, "deterministic output across runs");
+    assert_eq!(fp1, fp2, "deterministic footprint across runs");
+    assert!(fp1.n_write.is_empty(), "read-only: no node writes");
+    assert!(fp1.e_write.is_empty(), "read-only: no edge writes");
+
+    let decoded = decode(&out1).expect("canonical output");
+    assert_eq!(map_get(&decoded, "edgeCount"), Some(&Value::Integer(1)));
+    assert_eq!(map_get(&decoded, "targetId"), Some(&bytes_val(&child.0)));
+    assert_eq!(map_get(&decoded, "atom"), Some(&bytes_val(payload)));
 }
 
 #[test]
 fn empty_graph_missing_node_and_zero_edges_return_well_typed_results() {
-    let dir = lawpack_dir();
-    let package_path = dir.join("witness/inspect-executable-operation-package.hex");
-    assert!(
-        package_path.exists(),
-        "inspect package must exist for edge-case checks at {}",
-        package_path.display()
+    let root = NodeId([0x70; 32]);
+    let missing = NodeId([0x7f; 32]);
+
+    // 1. Missing node on outgoingEdges -> well-typed EdgeSourceMissing obstruction.
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(root, NodeRecord { ty: NODE_TYPE });
+    let missing_input = inspect_input(WARP, missing, EDGE_TYPE, ATOM_TYPE);
+    let (res_missing, _) = eval_package(
+        INSPECT_PACKAGE_HEX,
+        INSPECT_OPERATION,
+        store.clone(),
+        root,
+        &missing_input,
+        &[TypedNodeRead {
+            node: NodeKey {
+                warp_id: WARP,
+                local_id: missing,
+            },
+            absent_node_type: NODE_TYPE,
+        }],
+        &[EDGE_TYPE],
     );
+    assert!(
+        matches!(
+            res_missing,
+            Err(EffectFrameError::AuthoredObstruction { ref reason_kind, .. })
+                if reason_kind == "warp.EdgeSourceMissing"
+        ),
+        "missing node must return EdgeSourceMissing obstruction, got {res_missing:?}"
+    );
+
+    // 2. Present node with zero edges and attached atom -> edgeCount == 0, returns own atom.
+    let leaf_payload = b"leaf-without-edges";
+    store.set_node_attachment(
+        root,
+        Some(AttachmentValue::Atom(AtomPayload {
+            type_id: ATOM_TYPE,
+            bytes: leaf_payload.to_vec().into(),
+        })),
+    );
+    let zero_edge_input = inspect_input(WARP, root, EDGE_TYPE, ATOM_TYPE);
+    let (res_zero, _) = eval_package(
+        INSPECT_PACKAGE_HEX,
+        INSPECT_OPERATION,
+        store,
+        root,
+        &zero_edge_input,
+        &[TypedNodeRead {
+            node: NodeKey {
+                warp_id: WARP,
+                local_id: root,
+            },
+            absent_node_type: NODE_TYPE,
+        }],
+        &[EDGE_TYPE],
+    );
+    let out_zero = res_zero.expect("zero-edge node with atom succeeds");
+    let decoded = decode(&out_zero).expect("canonical output");
+    assert_eq!(map_get(&decoded, "edgeCount"), Some(&Value::Integer(0)));
+    assert_eq!(map_get(&decoded, "targetId"), Some(&bytes_val(&root.0)));
+    assert_eq!(map_get(&decoded, "atom"), Some(&bytes_val(leaf_payload)));
 }
 
 #[test]
 fn reading_attachment_at_max_byte_bound_succeeds_and_exceeding_fails_cleanly() {
-    let dir = lawpack_dir();
-    let package_path = dir.join("witness/inspect-executable-operation-package.hex");
+    let root = NodeId([0x70; 32]);
+    let input = inspect_input(WARP, root, EDGE_TYPE, ATOM_TYPE);
+    let starts = [TypedNodeRead {
+        node: NodeKey {
+            warp_id: WARP,
+            local_id: root,
+        },
+        absent_node_type: NODE_TYPE,
+    }];
+
+    // At exact MAX_ATOM_BYTES (4096): succeeds.
+    let exact_bytes = vec![0x42u8; MAX_ATOM_BYTES];
+    let mut store_ok = GraphStore::new(WARP);
+    store_ok.insert_node(root, NodeRecord { ty: NODE_TYPE });
+    store_ok.set_node_attachment(
+        root,
+        Some(AttachmentValue::Atom(AtomPayload {
+            type_id: ATOM_TYPE,
+            bytes: exact_bytes.clone().into(),
+        })),
+    );
+    let (res_ok, _) = eval_package(
+        INSPECT_PACKAGE_HEX,
+        INSPECT_OPERATION,
+        store_ok,
+        root,
+        &input,
+        &starts,
+        &[EDGE_TYPE],
+    );
+    let out_ok = res_ok.expect("attachment at exact max byte bound succeeds");
+    let decoded = decode(&out_ok).expect("canonical output");
+    assert_eq!(map_get(&decoded, "atom"), Some(&bytes_val(&exact_bytes)));
+
+    // Exceeding MAX_ATOM_BYTES (4097): fails cleanly with Obstruction.
+    let over_bytes = vec![0x42u8; MAX_ATOM_BYTES + 1];
+    let mut store_over = GraphStore::new(WARP);
+    store_over.insert_node(root, NodeRecord { ty: NODE_TYPE });
+    store_over.set_node_attachment(
+        root,
+        Some(AttachmentValue::Atom(AtomPayload {
+            type_id: ATOM_TYPE,
+            bytes: over_bytes.into(),
+        })),
+    );
+    let (res_over, _) = eval_package(
+        INSPECT_PACKAGE_HEX,
+        INSPECT_OPERATION,
+        store_over,
+        root,
+        &input,
+        &starts,
+        &[EDGE_TYPE],
+    );
     assert!(
-        package_path.exists(),
-        "inspect package must exist for byte-bound checks at {}",
-        package_path.display()
+        matches!(
+            res_over,
+            Err(EffectFrameError::AuthoredObstruction { ref reason_kind, .. })
+                if reason_kind == "warp.AtomByteBoundExceeded"
+        ),
+        "exceeding max byte bound must fail cleanly with AtomByteBoundExceeded, got {res_over:?}"
     );
 }
 
 #[test]
 fn out_of_footprint_node_or_edge_read_is_rejected() {
-    let dir = lawpack_dir();
-    let package_path = dir.join("witness/inspect-executable-operation-package.hex");
+    let root = NodeId([0x70; 32]);
+    let mut store = GraphStore::new(WARP);
+    // Node has UNDECLARED_NODE_TYPE, outside echo.warp@1's footprintLaw.read_node_types.
+    store.insert_node(
+        root,
+        NodeRecord {
+            ty: UNDECLARED_NODE_TYPE,
+        },
+    );
+
+    let bad_node_input = inspect_input(WARP, root, EDGE_TYPE, ATOM_TYPE);
+    let (res_bad_node, _) = eval_package(
+        INSPECT_PACKAGE_HEX,
+        INSPECT_OPERATION,
+        store.clone(),
+        root,
+        &bad_node_input,
+        &[TypedNodeRead {
+            node: NodeKey {
+                warp_id: WARP,
+                local_id: root,
+            },
+            absent_node_type: NODE_TYPE,
+        }],
+        &[EDGE_TYPE],
+    );
     assert!(
-        package_path.exists(),
-        "inspect package must exist for footprint checks at {}",
-        package_path.display()
+        matches!(
+            res_bad_node,
+            Err(EffectFrameError::Read(
+                EffectRangeReadError::FootprintLawViolation
+            ))
+        ),
+        "out-of-footprint node type must be rejected, got {res_bad_node:?}"
+    );
+
+    // Edge type outside footprintLaw.range_edge_types must also be rejected.
+    let mut store2 = GraphStore::new(WARP);
+    store2.insert_node(root, NodeRecord { ty: NODE_TYPE });
+    let bad_edge_input = inspect_input(WARP, root, UNDECLARED_EDGE_TYPE, ATOM_TYPE);
+    let (res_bad_edge, _) = eval_package(
+        INSPECT_PACKAGE_HEX,
+        INSPECT_OPERATION,
+        store2,
+        root,
+        &bad_edge_input,
+        &[TypedNodeRead {
+            node: NodeKey {
+                warp_id: WARP,
+                local_id: root,
+            },
+            absent_node_type: NODE_TYPE,
+        }],
+        &[EDGE_TYPE],
+    );
+    assert!(
+        matches!(
+            res_bad_edge,
+            Err(EffectFrameError::Read(
+                EffectRangeReadError::FootprintLawViolation
+            ))
+        ),
+        "out-of-footprint edge type must be rejected, got {res_bad_edge:?}"
     );
 }
 
 #[test]
 fn lawpack_digest_mismatch_between_ambyte_module_and_runtime_is_rejected() {
-    let dir = lawpack_dir();
-    let package_path = dir.join("witness/inspect-executable-operation-package.hex");
+    let (bytes, _identity) = decode_package(INSPECT_PACKAGE_HEX);
+    let mut pkg = decode(&bytes).expect("decode package");
+    let Value::Map(ref mut entries) = pkg else {
+        panic!("package must be a map");
+    };
+    let closure_entry = entries
+        .iter_mut()
+        .find(|(k, _)| k == &text("semantic_closure"))
+        .expect("semantic_closure");
+    let Value::Map(ref mut closure_fields) = closure_entry.1 else {
+        panic!("semantic_closure must be a map");
+    };
+    for (k, v) in closure_fields.iter_mut() {
+        if k == &text("application_schema_identity") {
+            *v = bytes_val(&[0xff; 32]);
+        }
+    }
+    let tampered_bytes = encode(&pkg).expect("encode tampered package");
+    let tampered_identity = domain_hash(b"echo:operation-package:v1\0", &tampered_bytes);
+
+    let root = NodeId([0x70; 32]);
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(root, NodeRecord { ty: NODE_TYPE });
+    let (host, _) = host_for_store(store, root);
+    let policy = EchoOperationAdmissionPolicy::exact(
+        tampered_identity,
+        INSPECT_OPERATION,
+        authority(),
+        budget(),
+    );
+    let result = host.admit_echo_operation_package(&policy, tampered_bytes);
     assert!(
-        package_path.exists(),
-        "inspect package must exist for digest-mismatch checks at {}",
-        package_path.display()
+        result.is_err(),
+        "lawpack/schema digest mismatch must be rejected at admission"
     );
 }
 
 #[test]
 fn bounded_closure_over_cyclic_warp_edges_terminates_within_budget() {
-    let dir = lawpack_dir();
-    let package_path = dir.join("witness/closure-executable-operation-package.hex");
+    let n0 = NodeId([0x70; 32]);
+    let n1 = NodeId([0x71; 32]);
+    let n2 = NodeId([0x72; 32]);
+    let mut store = GraphStore::new(WARP);
+    for (idx, node) in [n0, n1, n2].into_iter().enumerate() {
+        store.insert_node(node, NodeRecord { ty: NODE_TYPE });
+        store.set_node_attachment(
+            node,
+            Some(AttachmentValue::Atom(AtomPayload {
+                type_id: ATOM_TYPE,
+                bytes: vec![0x30 + u8::try_from(idx).expect("idx"); 16].into(),
+            })),
+        );
+    }
+    // Cyclic graph: n0 -> n1 -> n2 -> n0, plus n1 -> n0.
+    for (idx, (from, to)) in [(n0, n1), (n1, n2), (n2, n0), (n1, n0)]
+        .into_iter()
+        .enumerate()
+    {
+        store.insert_edge(
+            from,
+            EdgeRecord {
+                id: EdgeId([0x90 + u8::try_from(idx).expect("idx"); 32]),
+                from,
+                to,
+                ty: EDGE_TYPE,
+            },
+        );
+    }
+
+    let input = encode(&map(vec![
+        ("anchor", bytes_val(&[0x5a; 32])),
+        (
+            "read",
+            map(vec![
+                ("edgeTypes", Value::Array(vec![bytes_val(&EDGE_TYPE.0)])),
+                (
+                    "guide",
+                    map(vec![
+                        ("a", Value::Integer(0)),
+                        ("b", Value::Integer(0)),
+                        ("followA", Value::Bool(true)),
+                        ("followB", Value::Bool(true)),
+                        ("reach", Value::Integer(8)),
+                    ]),
+                ),
+                ("maxDepth", Value::Integer(4)),
+                ("maxNodes", Value::Integer(8)),
+                ("nodeId", bytes_val(&n0.0)),
+                ("warpId", bytes_val(&WARP.0)),
+            ]),
+        ),
+    ]))
+    .expect("encode closure input");
+
+    let (res, fp) = eval_package(
+        CLOSURE_PACKAGE_HEX,
+        CLOSURE_OPERATION,
+        store,
+        n0,
+        &input,
+        &[TypedNodeRead {
+            node: NodeKey {
+                warp_id: WARP,
+                local_id: n0,
+            },
+            absent_node_type: NODE_TYPE,
+        }],
+        &[EDGE_TYPE],
+    );
+    assert!(fp.n_write.is_empty(), "read-only: no node writes");
+    assert!(fp.e_write.is_empty(), "read-only: no edge writes");
     assert!(
-        package_path.exists(),
-        "closure package must exist for cyclic-traversal checks at {}",
-        package_path.display()
+        matches!(
+            res,
+            Err(EffectFrameError::AuthoredObstruction { ref reason_kind, .. })
+                if reason_kind == "warp.ClosureDepthBoundExceeded"
+        ),
+        "cyclic closure must terminate within maxDepth budget, got {res:?}"
     );
 }

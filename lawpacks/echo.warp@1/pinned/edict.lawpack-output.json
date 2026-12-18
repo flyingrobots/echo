@@ -1,0 +1,67 @@
+{
+  "schema": "edict.lawpack-output/v1",
+  "lawpackId": "echo.warp",
+  "lawpackVersion": "1",
+  "artifacts": [
+    {
+      "path": "manifest.cbor",
+      "kind": "manifest",
+      "coordinate": "edict.lawpack/v1",
+      "digest": "sha256:ee9ac24b0389113a764e5eeba5b14ea0b798cad01c4410ff015113bfebfa3430"
+    },
+    {
+      "path": "manifest.sha256",
+      "kind": "manifestDigest",
+      "coordinate": "edict.lawpack/v1",
+      "digest": "sha256:ee9ac24b0389113a764e5eeba5b14ea0b798cad01c4410ff015113bfebfa3430"
+    },
+    {
+      "path": "exports.cbor",
+      "kind": "exports",
+      "coordinate": "echo.warp.exports/v1",
+      "digest": "sha256:3f20c6a0fe86995e47cc912c92e820bc3c5077773cd78dfe081027c11ce6d013"
+    },
+    {
+      "path": "exports.sha256",
+      "kind": "exportsDigest",
+      "coordinate": "echo.warp.exports/v1",
+      "digest": "sha256:3f20c6a0fe86995e47cc912c92e820bc3c5077773cd78dfe081027c11ce6d013"
+    },
+    {
+      "path": "echo-operation-configuration.cbor",
+      "kind": "localResource",
+      "coordinate": "echo.operation-lowering-configuration/v1",
+      "digest": "sha256:51ffca4d563bac9e2b8fcf0b1b007014cf1bd8b30e60ea1c6435eaffb96c890e"
+    },
+    {
+      "path": "echo-operation-configuration.sha256",
+      "kind": "localResourceDigest",
+      "coordinate": "echo.operation-lowering-configuration/v1",
+      "digest": "sha256:51ffca4d563bac9e2b8fcf0b1b007014cf1bd8b30e60ea1c6435eaffb96c890e"
+    },
+    {
+      "path": "verifier-rules.cbor",
+      "kind": "localResource",
+      "coordinate": "echo.warp.verifier-rules/v1",
+      "digest": "sha256:524e8a040f0ea6d095fe37253149319567b7cdf57140505f2d93ee3d24db3abe"
+    },
+    {
+      "path": "verifier-rules.sha256",
+      "kind": "localResourceDigest",
+      "coordinate": "echo.warp.verifier-rules/v1",
+      "digest": "sha256:524e8a040f0ea6d095fe37253149319567b7cdf57140505f2d93ee3d24db3abe"
+    },
+    {
+      "path": "adapter.cbor",
+      "kind": "adapter",
+      "coordinate": "echo.warp.echo-adapter/v1",
+      "digest": "sha256:03f2c6c0d0e5d7b99a0c17bafc14a127dcb62379bf9f26d62f37b2eb2741b870"
+    },
+    {
+      "path": "adapter.sha256",
+      "kind": "adapterDigest",
+      "coordinate": "echo.warp.echo-adapter/v1",
+      "digest": "sha256:03f2c6c0d0e5d7b99a0c17bafc14a127dcb62379bf9f26d62f37b2eb2741b870"
+    }
+  ]
+}

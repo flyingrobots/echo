@@ -1,0 +1,17 @@
+package echo.warp.atom.witness.read@1;
+use lawpack echo.warp.atom@1 digest "sha256:d4a01dfde41b406d08cc8da6d3bf88a8fdf7050651fc37ebe3637ae293005145" as warpAtom;
+type Input = { anchor: Bytes<exact=32>, atomQuery: warpAtom.AtomQuery };
+intent readAtomOnly(input: Input) returns warpAtom.AtomBytes
+  profile warpAtom.readOnly
+  basis input.anchor
+  budget <= warpAtom.budget
+{
+  let atom: warpAtom.AtomBytes = warpAtom.readAtom(input.atomQuery)
+    else {
+      missing(query) => warpAtom.AtomMissing,
+      typeMismatch(query) => warpAtom.AtomTypeMismatch,
+      notAtom(query) => warpAtom.AtomRequired,
+      tooLarge(query) => warpAtom.AtomByteBoundExceeded,
+    };
+  return atom;
+}

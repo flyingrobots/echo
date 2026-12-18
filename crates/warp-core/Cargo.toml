@@ -307,3 +307,7 @@ required-features = ["trusted_runtime"]
 [[test]]
 name = "public_effect_host_tests"
 required-features = ["trusted_runtime"]
+
+[[test]]
+name = "echo_warp_lawpack_tests"
+required-features = ["trusted_runtime"]

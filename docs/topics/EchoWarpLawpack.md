@@ -11,13 +11,13 @@ All three operations target `echo.dpo@2` (`read` write class) and enforce explic
 
 | Operation | Intrinsic | Input | Output | Purpose |
 | --- | --- | --- | --- | --- |
-| `echo.warp@1.readAtom` | `echo.dpo@2.node-atom-read` | `NodeRef` | `AtomPayload` (`max=4096` bytes) | Read a node's attached atom bytes |
-| `echo.warp@1.outgoingEdges` | `echo.dpo@2.outgoing-edge-read` | `NodeRef` | `EdgeList` (`max=16`) | List outgoing edges from a node |
-| `echo.warp@1.closure` | `echo.dpo@2.closure-read` | `ClosureRequest` | `ClosureResult` | Bounded read-only closure traversal |
+| `echo.warp@1.readAtom` | `echo.dpo@2.node-atom-read` | `echo.warp@1.AtomQuery` | `echo.warp@1.AtomBytes` (`max=4096` bytes) | Read a node's attached atom bytes |
+| `echo.warp@1.outgoingEdges` | `echo.dpo@2.outgoing-edge-read` | `echo.warp@1.EdgeQuery` | `echo.warp@1.Edges` (`max=16`) | List outgoing edges from a node |
+| `echo.warp@1.closure` | `echo.dpo@2.closure-read` | `echo.warp@1.ClosureQuery` | `echo.warp@1.Closure` | Bounded read-only closure traversal |
 
 _Table 1. Operations exported by `echo.warp@1`._
 
-Every read outside the declared `read_node_types` or `read_edge_types` footprint is rejected by `EffectFrameError::Read(EffectRangeReadError::FootprintLawViolation)`, and cyclic traversals terminate cleanly at `warp.ClosureDepthBoundExceeded`.
+Every read outside the declared `read_node_types` or `range_edge_types` footprint is rejected by `EffectFrameError::Read(EffectRangeReadError::FootprintLawViolation)`, and cyclic traversals terminate cleanly at `warp.ClosureDepthBoundExceeded`.
 
 ## Pinned Artifacts and Witnesses
 

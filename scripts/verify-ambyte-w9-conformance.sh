@@ -27,10 +27,10 @@ summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 # Mutation mode belongs to scripts/ambyte-w9-low-u-mutation.sh alone.
 unset W9_LOW_U_MUTATION
 
-cargo +1.96.0 fmt --manifest-path "$MANIFEST" --all -- --check
-cargo +1.96.0 clippy --manifest-path "$MANIFEST" --locked --all-targets -- -D warnings
+cargo +1.100.1 fmt --manifest-path "$MANIFEST" --all -- --check
+cargo +1.100.1 clippy --manifest-path "$MANIFEST" --locked --all-targets -- -D warnings
 
-listed="$(cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- --list 2>/dev/null |
+listed="$(cargo +1.100.1 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- --list 2>/dev/null |
   grep -c '^part::.*: test$' || true)"
 if [[ "$listed" -eq 0 ]]; then
   echo "no W9 part tests listed" >&2
@@ -41,7 +41,7 @@ parts_log="$(mktemp)"
 top_log="$(mktemp)"
 trap 'rm -f "$parts_log" "$top_log"' EXIT
 
-cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
+cargo +1.100.1 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
   --skip "$TEST" --skip "$TWO_TEST" --skip reader:: --nocapture --test-threads=1 2>&1 | tee "$parts_log"
 passed="$(sed -n 's/^test result: ok\. \([0-9]*\) passed; 0 failed.*/\1/p' "$parts_log")"
 if [[ "${passed:-0}" -ne "$listed" ]]; then
@@ -51,7 +51,7 @@ fi
 
 # The harness's own tests (flyingrobots/echo#1114: the oracle reads the
 # invocation bytes Echo admits).
-cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
+cargo +1.100.1 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
   --exact reader::one_field_change_reaches_both_runtimes 2>&1 | tee "$top_log"
 if ! grep -qx 'running 1 test' "$top_log" ||
   ! grep -Eq '^test reader::one_field_change_reaches_both_runtimes \.\.\. ok$' "$top_log"; then
@@ -59,7 +59,7 @@ if ! grep -qx 'running 1 test' "$top_log" ||
   exit 1
 fi
 
-cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
+cargo +1.100.1 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
   --exact "$TWO_TEST" 2>&1 | tee "$top_log"
 if ! grep -qx 'running 1 test' "$top_log" || ! grep -Eq "^test $TWO_TEST \.\.\. ok$" "$top_log"; then
   echo "expected exactly one two-read aggregate test named $TWO_TEST to run and pass" >&2
@@ -77,7 +77,7 @@ frontiers="$(grep -c '^W9-FRONTIER ' "$parts_log" || true)"
 echo "W9 frontier assertions remaining: $frontiers"
 
 set +e
-cargo +1.96.0 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
+cargo +1.100.1 test --manifest-path "$MANIFEST" --locked --test "$TEST" -- \
   --exact "$TEST" >"$top_log" 2>&1
 status=$?
 set -e

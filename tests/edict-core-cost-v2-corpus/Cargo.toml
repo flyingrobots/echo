@@ -5,7 +5,7 @@
 name = "echo-edict-core-cost-v2-corpus"
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.96.0"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 publish = false
 description = "Producer of the shared edict.core-cost/v2 corpus from the pinned Amblicit compiler"

@@ -3,7 +3,7 @@
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 set -euo pipefail
 
-# Read the pinned channel from rust-toolchain.toml (e.g. "1.90.0")
+# Read the pinned channel from rust-toolchain.toml (e.g. "1.100.1")
 TOOLCHAIN=$(grep '^channel' rust-toolchain.toml | sed 's/.*"\(.*\)".*/\1/')
 
 echo "[devcontainer] Installing default toolchain (${TOOLCHAIN} via rust-toolchain.toml)..."

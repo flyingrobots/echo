@@ -57,12 +57,12 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.sha }}
       - name: Install runtime and outer build-driver toolchain
-        uses: dtolnay/rust-toolchain@1.96.0
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - name: Install authenticated provider target
-        run: rustup target add wasm32-unknown-unknown --toolchain 1.90.0
+        run: rustup target add wasm32-unknown-unknown --toolchain 1.100.1
       - name: Build isolated candidate
         env:
           CANDIDATE: ${{ matrix.candidate }}

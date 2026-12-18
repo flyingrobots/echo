@@ -10,7 +10,7 @@
 name = "echo-public-effect-host-consumer"
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.96.0"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 publish = false
 

@@ -44,7 +44,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install the pinned toolchain
-        uses: dtolnay/rust-toolchain@1.96.0
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: wasm32-unknown-unknown
       - name: Install the pinned wasm-bindgen CLI

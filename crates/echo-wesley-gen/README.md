@@ -231,18 +231,18 @@ carriers before invoking the next boundary.
 
 ```bash
 # Capture current source owners before generating their provenance.
-cargo +1.96.0 run --locked -p echo-wesley-gen --bin echo-edict-provider-assets -- --write
-cargo +1.96.0 run --locked -p echo-wesley-gen --bin echo-edict-provider-artifacts --
+cargo +1.100.1 run --locked -p echo-wesley-gen --bin echo-edict-provider-assets -- --write
+cargo +1.100.1 run --locked -p echo-wesley-gen --bin echo-edict-provider-artifacts --
 
 # Expose the checked corpus to the package assembler.
-cargo +1.96.0 run --locked -p echo-wesley-gen --bin echo-edict-provider-assets -- --write --sync-component-resources
-cargo +1.96.0 run --locked -p echo-wesley-gen --bin echo-edict-provider-package --
+cargo +1.100.1 run --locked -p echo-wesley-gen --bin echo-edict-provider-assets -- --write --sync-component-resources
+cargo +1.100.1 run --locked -p echo-wesley-gen --bin echo-edict-provider-package --
 
 # Capture the final package manifest, then require exact owner agreement.
-cargo +1.96.0 run --locked -p echo-wesley-gen --bin echo-edict-provider-assets -- --write --sync-component-resources
-cargo +1.96.0 run --locked -p echo-wesley-gen --bin echo-edict-provider-artifacts -- --check
-cargo +1.96.0 run --locked -p echo-wesley-gen --bin echo-edict-provider-package -- --check
-cargo +1.96.0 run --locked -p echo-wesley-gen --bin echo-edict-provider-assets -- --check-package-list --sync-component-resources
+cargo +1.100.1 run --locked -p echo-wesley-gen --bin echo-edict-provider-assets -- --write --sync-component-resources
+cargo +1.100.1 run --locked -p echo-wesley-gen --bin echo-edict-provider-artifacts -- --check
+cargo +1.100.1 run --locked -p echo-wesley-gen --bin echo-edict-provider-package -- --check
+cargo +1.100.1 run --locked -p echo-wesley-gen --bin echo-edict-provider-assets -- --check-package-list --sync-component-resources
 ```
 
 Source-bundle changes can alter generation provenance and the package root while
@@ -253,7 +253,7 @@ witness. Do not edit generated files or hash locks manually to bypass drift.
 The source-function publication is an explicit candidate route:
 
 ```bash
-cargo +1.96.0 run --locked -p echo-wesley-gen \
+cargo +1.100.1 run --locked -p echo-wesley-gen \
   --example source_functions_publication_witness -- /owned-data/source-functions-provider
 ```
 
@@ -268,7 +268,7 @@ To exercise rebuilt components before checked-distribution promotion, supply
 both explicit candidate paths:
 
 ```bash
-cargo +1.96.0 run --locked -p echo-wesley-gen \
+cargo +1.100.1 run --locked -p echo-wesley-gen \
   --example source_functions_publication_witness -- /owned-data/candidate-provider \
   --lowerer-component /owned-data/lowerer.component.wasm \
   --verifier-component /owned-data/verifier.component.wasm
@@ -302,19 +302,19 @@ cat ir.json | cargo run -p echo-wesley-gen -- --out generated.rs
 cat ir.json | cargo run -p echo-wesley-gen -- --contract-host --out generated.rs
 
 # Rebuild the checked Edict provider artifact corpus from exact inputs
-cargo +1.96.0 run --locked -p echo-wesley-gen \
+cargo +1.100.1 run --locked -p echo-wesley-gen \
   --bin echo-edict-provider-artifacts --
 
 # Report checked-corpus drift without rewriting anything
-cargo +1.96.0 run --locked -p echo-wesley-gen \
+cargo +1.100.1 run --locked -p echo-wesley-gen \
   --bin echo-edict-provider-artifacts -- --check
 
 # Publish the self-contained digest-locked provider package
-cargo +1.96.0 run --locked -p echo-wesley-gen \
+cargo +1.100.1 run --locked -p echo-wesley-gen \
   --bin echo-edict-provider-package --
 
 # Report package drift without rewriting anything
-cargo +1.96.0 run --locked -p echo-wesley-gen \
+cargo +1.100.1 run --locked -p echo-wesley-gen \
   --bin echo-edict-provider-package -- --check
 ```
 

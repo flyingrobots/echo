@@ -46,7 +46,7 @@ if cmp -s "$ROOT/crates/echo-edict-semantic-bound/src/lib.rs" crates/echo-edict-
 fi
 
 log="$scratch/mutation.log"
-W9_LOW_U_MUTATION=1 cargo +1.96.0 test --manifest-path tests/ambyte-w9-conformance/Cargo.toml --locked \
+W9_LOW_U_MUTATION=1 cargo +1.100.1 test --manifest-path tests/ambyte-w9-conformance/Cargo.toml --locked \
   --test w9_typed_read_conformance -- --exact "$PART" --nocapture 2>&1 | tee "$log"
 if ! grep -q '^test result: ok\. 1 passed; 0 failed' "$log" || grep -q '^W9-FRONTIER ' "$log"; then
   echo "W9 low-U mutation run: the real runtime did not report the violation" >&2

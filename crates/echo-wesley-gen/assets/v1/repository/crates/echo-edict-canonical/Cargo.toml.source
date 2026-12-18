@@ -4,7 +4,7 @@
 name = "echo-edict-canonical"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90.0"
+rust-version = "1.100.1"
 description = "Pure Echo implementation of Edict canonical CBOR and artifact digest framing."
 license = "Apache-2.0"
 repository = "https://github.com/flyingrobots/echo"

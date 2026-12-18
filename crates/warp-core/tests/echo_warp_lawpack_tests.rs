@@ -827,6 +827,13 @@ fn read_atom_only_program_succeeds_without_graph_traversal() {
     let parent = host
         .echo_operation_evaluation_basis_v1(head, application_basis(&input))
         .expect("basis");
+    let denied = host.admit_echo_operation_invocation(
+        &EchoOperationInvocationAdmissionPolicy::new(atom_authority, [8; 32], budget()),
+        &build_invocation(&installed, head, parent, &input),
+    );
+    assert!(
+        matches!(denied, Err(error) if error.kind() == warp_core::EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch)
+    );
     let _invocation = host
         .admit_echo_operation_invocation(
             &EchoOperationInvocationAdmissionPolicy::new(atom_authority, [9; 32], budget()),
@@ -856,4 +863,21 @@ fn read_atom_only_program_succeeds_without_graph_traversal() {
     assert!(fp.n_write.is_empty(), "read-only: no node writes");
     assert!(fp.e_write.is_empty(), "read-only: no edge writes");
     assert_eq!(decode(&out).expect("canonical output"), bytes_val(payload));
+}
+
+#[test]
+fn read_only_profiles_project_revelation_optics() {
+    let atom = include_bytes!("../../../lawpacks/echo.warp.atom@1/pinned/exports.cbor");
+    for (name, bytes) in [
+        ("echo.warp@1.readOnly", PINNED_EXPORTS_CBOR),
+        ("echo.warp.atom@1.readOnly", atom.as_slice()),
+    ] {
+        let exports = decode(bytes).expect("canonical exports");
+        let profile = map_get(&exports, "operationProfiles")
+            .and_then(|profiles| map_get(profiles, name))
+            .expect("read profile");
+        let optic = map_get(profile, "opticTemplate").expect("optic");
+        assert_eq!(map_get(optic, "opticKind"), Some(&text("revelation")));
+        assert_eq!(map_get(optic, "boundaryKind"), Some(&text("projection")));
+    }
 }

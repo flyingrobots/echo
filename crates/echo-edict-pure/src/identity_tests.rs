@@ -156,7 +156,9 @@ fn frozen(hex: &str) -> Value {
     );
     Value::Bytes(
         digits
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| pair[0] << 4 | pair[1])
             .collect(),
     )

@@ -438,8 +438,7 @@ fn format_text_report(report: &InspectReport) -> String {
                 let type_suffix = attachment
                     .type_id
                     .as_ref()
-                    .map(|type_id| format!(" type_id={type_id}"))
-                    .unwrap_or_default();
+                    .map_or_default(|type_id| format!(" type_id={type_id}"));
                 let _ = writeln!(
                     out,
                     "      {} {} {} {}{}: {}",

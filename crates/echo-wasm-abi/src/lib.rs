@@ -602,7 +602,7 @@ mod tests {
 
         let (op_id, vars) = unpack_intent_v1(&packed).unwrap();
         assert_eq!(op_id, IMPORT_SUFFIX_INTENT_V1_OP_ID);
-        assert!(!vars.is_empty());
+        assert_ne!(vars, []);
 
         let unpacked = unpack_import_suffix_intent_v1(&packed).unwrap();
         assert_eq!(unpacked, request);

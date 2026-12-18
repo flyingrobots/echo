@@ -2405,7 +2405,7 @@ mod tests {
         let toolchain = pinned_rust_toolchain()?;
         assert!(toolchain.cargo.is_absolute());
         assert!(toolchain.rustc.is_absolute());
-        assert!(!toolchain.host().is_empty());
+        assert_ne!(toolchain.host(), "");
         Ok(())
     }
 

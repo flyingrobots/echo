@@ -547,7 +547,7 @@ pub fn verify_application_opening(
     }
     let (steps, terminal) = rest.split_at(count * 34);
     let mut path: Vec<(usize, Hash)> = Vec::with_capacity(count);
-    for step in steps.chunks_exact(34) {
+    for step in steps.as_chunks::<34>().0 {
         let split = usize::from(u16::from_be_bytes([step[0], step[1]]));
         if split > 255 || path.last().is_some_and(|(previous, _)| *previous >= split) {
             return Err(ApplicationOpeningError::Malformed);
@@ -698,7 +698,7 @@ mod tests {
                     "byte {at}"
                 );
             }
-            let mut longer = proof.clone();
+            let mut longer = proof;
             longer.push(0);
             assert_eq!(
                 verify_application_opening(&root, &slot, &longer),

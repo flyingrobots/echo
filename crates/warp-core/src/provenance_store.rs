@@ -1416,7 +1416,6 @@ impl LocalProvenanceStore {
                 {
                     return Err(HistoryError::WorldlineAlreadyExists(id));
                 }
-                Ok(())
             }
             Entry::Vacant(vacant) => {
                 vacant.insert(WorldlineHistory {
@@ -1425,9 +1424,9 @@ impl LocalProvenanceStore {
                     entries: Vec::new(),
                     checkpoints: Vec::new(),
                 });
-                Ok(())
             }
         }
+        Ok(())
     }
 
     fn history(&self, w: WorldlineId) -> Result<&WorldlineHistory, HistoryError> {

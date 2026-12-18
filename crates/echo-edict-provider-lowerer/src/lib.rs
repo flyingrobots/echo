@@ -1578,7 +1578,9 @@ fn decode_sha256_review(value: &str) -> Option<Vec<u8>> {
         return None;
     }
     hex.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let high = hex_nibble(pair[0])?;
             let low = hex_nibble(pair[1])?;

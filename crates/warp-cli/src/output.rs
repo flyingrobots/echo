@@ -14,15 +14,14 @@ pub fn emit(format: &OutputFormat, text: &str, json: &serde_json::Value) -> Resu
     match format {
         OutputFormat::Text => {
             print!("{text}");
-            Ok(())
         }
         OutputFormat::Json => {
             let s =
                 serde_json::to_string_pretty(json).context("failed to serialize JSON output")?;
             println!("{s}");
-            Ok(())
         }
     }
+    Ok(())
 }
 
 /// Formats a 32-byte hash as lowercase hex.

@@ -145,7 +145,7 @@ fn captured_compiler_read_request_lowers_without_native_application_semantics() 
     let repeated = lower(request.clone()).expect("repeatable native lowering");
     let output = lower(request).expect("bounded read configuration is supported");
     assert_eq!(output.outputs, repeated.outputs);
-    assert!(output.diagnostics.is_empty());
+    assert_eq!(output.diagnostics, []);
     assert_eq!(output.outputs.len(), 1);
     let package = decode(&output.outputs[0].artifact.bytes).expect("canonical package");
     assert_eq!(

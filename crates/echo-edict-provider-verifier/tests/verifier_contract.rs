@@ -375,7 +375,7 @@ fn assert_rejected(request: VerificationRequestV1, expected_code: &str) {
 }
 
 fn assert_accepted(success: &VerificationSuccessV1, target_ir_reference: &ResourceRef) {
-    assert!(success.diagnostics.is_empty());
+    assert_eq!(success.diagnostics, []);
     assert_report_common(&report(success), target_ir_reference, "accepted");
 }
 
@@ -449,7 +449,7 @@ fn exact_one_operation_relation_is_accepted() {
     let target_ir_reference = request.target_ir.reference.clone();
     let success = verify(request).expect("the exact reviewed relation verifies");
 
-    assert!(success.diagnostics.is_empty());
+    assert_eq!(success.diagnostics, []);
     assert_report_common(&report(&success), &target_ir_reference, "accepted");
 }
 

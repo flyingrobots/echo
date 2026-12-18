@@ -2176,8 +2176,7 @@ fn validate_type_references(
                 SemanticTypeShape::Record { fields } => fields
                     .iter()
                     .find(|field| !bounded.contains(field.type_coordinate.as_str()))
-                    .map(|field| field.type_coordinate.as_str())
-                    .unwrap_or_default(),
+                    .map_or_default(|field| field.type_coordinate.as_str()),
                 SemanticTypeShape::CoreStringAlias { .. }
                 | SemanticTypeShape::CoreBytesAlias { .. } => "",
             };

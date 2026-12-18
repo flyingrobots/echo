@@ -175,7 +175,7 @@ pub(super) fn straight_line_shape(program: &Program) -> Option<StraightLineReadS
     let mut reads = Vec::new();
     let mut bindings = Vec::new();
     let mut first_address = None;
-    for pair in program.instructions.chunks_exact(2) {
+    for pair in program.instructions.as_chunks::<2>().0 {
         let [Instruction::Read(read), Instruction::Require { predicate, .. }] = pair else {
             return None;
         };

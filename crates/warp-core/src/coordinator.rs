@@ -1201,13 +1201,11 @@ fn contract_receipt_coordinate(
 fn retained_contract_receipt_evidence(
     correlation: &ReceiptCorrelationRecord,
 ) -> Vec<crate::RetainedEvidencePosture> {
-    contract_receipt_coordinate(correlation)
-        .map(|coordinate| {
-            vec![crate::RetainedEvidencePosture::missing_coordinate(
-                &coordinate,
-            )]
-        })
-        .unwrap_or_default()
+    contract_receipt_coordinate(correlation).map_or_default(|coordinate| {
+        vec![crate::RetainedEvidencePosture::missing_coordinate(
+            &coordinate,
+        )]
+    })
 }
 
 /// App-facing outcome posture for a witnessed intent submission.

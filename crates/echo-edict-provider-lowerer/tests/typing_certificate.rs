@@ -107,7 +107,7 @@ fn an_accepted_program_has_a_well_formed_certificate() {
                 .iter()
                 .all(|child| *child < i128::try_from(index).expect("index")));
         }
-        assert!(!items(&intent_body(&certificate)[1]).is_empty());
+        assert_ne!(items(&intent_body(&certificate)[1]), []);
         assert_eq!(check(hex, &certificate), Ok(()));
     }
 }

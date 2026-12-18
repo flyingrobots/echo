@@ -1669,7 +1669,7 @@ fn compared_alias_digests_must_be_valid_sha256_digests() {
         let Value::Array(imports) = entry_mut(&mut core, "imports") else {
             panic!("imports");
         };
-        insert(entry_mut(&mut imports[0], "ref"), "digest", digest.clone());
+        insert(entry_mut(&mut imports[0], "ref"), "digest", digest);
         let mut second = imports[0].clone();
         insert(&mut second, "alias", text("text2"));
         imports.push(second);

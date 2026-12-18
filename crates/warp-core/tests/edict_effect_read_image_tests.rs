@@ -47,8 +47,10 @@ fn image(rows: &[[u8; ROW]], pairs: &[[u8; 64]]) -> Vec<u64> {
         bytes.extend_from_slice(pair);
     }
     bytes
-        .chunks_exact(8)
-        .map(|part| u64::from_ne_bytes(part.try_into().expect("eight bytes")))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|part| u64::from_ne_bytes(*part))
         .collect()
 }
 fn parse(words: &[u64]) -> Result<EffectReadSetView<'_>, EffectReadImageError> {
@@ -220,8 +222,10 @@ fn an_image_in_the_superseded_row_layout_is_refused() {
     old.extend_from_slice(&0_u64.to_le_bytes());
     assert_eq!(old.len(), 208);
     let words: Vec<u64> = old
-        .chunks_exact(8)
-        .map(|part| u64::from_ne_bytes(part.try_into().expect("eight bytes")))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|part| u64::from_ne_bytes(*part))
         .collect();
     assert!(matches!(
         parse(&words),

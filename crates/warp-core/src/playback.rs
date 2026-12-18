@@ -892,10 +892,7 @@ impl TruthSink {
     /// Returns an empty slice if no frames have been published.
     #[must_use]
     pub fn collect_frames(&self, session_id: SessionId) -> &[TruthFrame] {
-        self.frames
-            .get(&session_id)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+        self.frames.get(&session_id).map_or_default(Vec::as_slice)
     }
 
     /// Get the last receipt published for a session, if any.

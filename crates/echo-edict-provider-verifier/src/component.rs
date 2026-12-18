@@ -2,9 +2,10 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! `wasm32` guest adapter for the frozen Edict target-provider verifier world.
 
-// The generated canonical-ABI trampoline necessarily contains unsafe exports;
-// all authored conversion and verification code remains safe Rust.
-#![allow(unsafe_code)]
+// The generated canonical-ABI trampoline necessarily contains unsafe exports
+// and macro-expanded Vec::from_raw_parts calls with matching len/cap; all
+// authored conversion and verification code remains safe Rust.
+#![allow(unsafe_code, clippy::same_length_and_capacity)]
 
 wit_bindgen::generate!({
     path: "wit",

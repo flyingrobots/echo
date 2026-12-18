@@ -35,15 +35,22 @@ const INSPECT_PACKAGE_HEX: &str =
     include_str!("../../../lawpacks/echo.warp@1/witness/inspect-executable-operation-package.hex");
 const CLOSURE_PACKAGE_HEX: &str =
     include_str!("../../../lawpacks/echo.warp@1/witness/closure-executable-operation-package.hex");
+const READ_ATOM_ONLY_PACKAGE_HEX: &str = include_str!(
+    "../../../lawpacks/echo.warp.atom@1/witness/read-atom-only-executable-operation-package.hex"
+);
 
 const PINNED_MANIFEST_SHA256: &str =
     "sha256:9a862369d0cf976df536a5771030c9bc3ac8f914aeef11da1858a42689b3496a";
 const PINNED_MANIFEST_RAW_SHA256: &str =
     "sha256:a4059d1503238374ff71d47d23c016d8c8a1ff263da9bd2a30f0cbc374374afb";
+const PINNED_ATOM_MANIFEST_SHA256: &str =
+    "sha256:15c4bd80a78a9218158dda795a02b8009278290702dad96c2d402087e3134b8c";
 
 const INSPECT_OPERATION: &str = "echo.warp.witness.inspect@1.inspect";
 const CLOSURE_OPERATION: &str = "echo.warp.witness.closure@1.readClosure";
+const READ_ATOM_ONLY_OPERATION: &str = "echo.warp.atom.witness.read@1.readAtomOnly";
 const AUTHORITY_LABEL: &[u8] = b"echo.warp.authority/v1";
+const ATOM_AUTHORITY_LABEL: &[u8] = b"echo.warp.atom.authority/v1";
 
 const WARP: WarpId = WarpId([0x61; 32]);
 const NODE_TYPE: TypeId = TypeId([0x6b; 32]);
@@ -62,6 +69,10 @@ const PINNED_CONFIG_CBOR: &[u8] =
     include_bytes!("../../../lawpacks/echo.warp@1/pinned/echo-operation-configuration.cbor");
 const PINNED_MANIFEST_SHA256_FILE: &str =
     include_str!("../../../lawpacks/echo.warp@1/pinned/manifest.sha256");
+const PINNED_ATOM_MANIFEST_SHA256_FILE: &str =
+    include_str!("../../../lawpacks/echo.warp.atom@1/pinned/manifest.sha256");
+const PINNED_ATOM_CONFIG_CBOR: &[u8] =
+    include_bytes!("../../../lawpacks/echo.warp.atom@1/pinned/echo-operation-configuration.cbor");
 
 const MAX_ATOM_BYTES: usize = 4096;
 
@@ -754,4 +765,95 @@ fn bounded_closure_over_cyclic_warp_edges_terminates_within_budget() {
         ),
         "cyclic closure must terminate within maxDepth budget, got {res:?}"
     );
+}
+
+#[test]
+fn read_atom_only_program_succeeds_without_graph_traversal() {
+    assert_eq!(
+        PINNED_ATOM_MANIFEST_SHA256_FILE.trim(),
+        PINNED_ATOM_MANIFEST_SHA256
+    );
+    let atom_config = decode(PINNED_ATOM_CONFIG_CBOR).expect("canonical atom config");
+    assert!(
+        map_get(&atom_config, "graphReads").is_none(),
+        "echo.warp.atom@1 configuration must omit graphReads for atom-only intents"
+    );
+
+    let root = NodeId([0x70; 32]);
+    let payload = b"atom-only-read-payload";
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(root, NodeRecord { ty: NODE_TYPE });
+    store.set_node_attachment(
+        root,
+        Some(AttachmentValue::Atom(AtomPayload {
+            type_id: ATOM_TYPE,
+            bytes: payload.to_vec().into(),
+        })),
+    );
+
+    let input = encode(&map(vec![
+        ("anchor", bytes_val(&[0x5a; 32])),
+        (
+            "atomQuery",
+            map(vec![
+                ("nodeId", bytes_val(&root.0)),
+                ("typeId", bytes_val(&ATOM_TYPE.0)),
+                ("warpId", bytes_val(&WARP.0)),
+            ]),
+        ),
+    ]))
+    .expect("encode atom-only input");
+
+    let (bytes, identity) = decode_package(READ_ATOM_ONLY_PACKAGE_HEX);
+    let (mut host, head) = host_for_store(store, root);
+    let atom_authority = domain_hash(b"echo:operation-profile:v1\0", ATOM_AUTHORITY_LABEL);
+    let policy = EchoOperationAdmissionPolicy::exact(
+        identity,
+        READ_ATOM_ONLY_OPERATION,
+        atom_authority,
+        budget(),
+    );
+    let admitted = host
+        .admit_echo_operation_package(&policy, bytes)
+        .expect("atom-only package admitted");
+    let installed = host
+        .install_admitted_echo_operation_package(admitted)
+        .expect("atom-only package installed");
+    let program = installed
+        .program()
+        .as_effect_program()
+        .expect("effect program")
+        .clone();
+    let parent = host
+        .echo_operation_evaluation_basis_v1(head, application_basis(&input))
+        .expect("basis");
+    let _invocation = host
+        .admit_echo_operation_invocation(
+            &EchoOperationInvocationAdmissionPolicy::new(atom_authority, [9; 32], budget()),
+            &build_invocation(&installed, head, parent, &input),
+        )
+        .expect("invocation admitted");
+    let mut frame = host
+        .effect_evaluation_frame_v1(parent, &[], 0, budget(), limits())
+        .expect("frame")
+        .with_footprint_law(program.footprint_law().clone())
+        .expect("footprint law");
+    let out = frame
+        .evaluate_effect(
+            &program,
+            &input,
+            &[TypedNodeRead {
+                node: NodeKey {
+                    warp_id: WARP,
+                    local_id: root,
+                },
+                absent_node_type: NODE_TYPE,
+            }],
+        )
+        .expect("atom-only read succeeds without outgoingEdges or closure")
+        .to_vec();
+    let fp = frame.footprint();
+    assert!(fp.n_write.is_empty(), "read-only: no node writes");
+    assert!(fp.e_write.is_empty(), "read-only: no edge writes");
+    assert_eq!(decode(&out).expect("canonical output"), bytes_val(payload));
 }

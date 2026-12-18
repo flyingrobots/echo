@@ -7,7 +7,7 @@ The `echo.warp@1` lawpack exposes Echo's WARP graph to Ambyte programs as a stri
 
 ## Observation and authority
 
-Both read profiles use a revelation optic with a projection boundary. The host supplies the invocation grant independently of authored input. It must derive the permitted nodes, edges and payload visibility from the authenticated principal and the current basis. The optic describes a reading. It does not issue a grant.
+Both read profiles use a revelation optic with a projection boundary. The host supplies the invocation grant independently of authored input. Echo currently accepts the same host-supplied read scope for any caller whose invocation passes admission. It checks the grant identity, footprint and budget. It does not yet decide which nodes, edges or payloads an individual caller may see. Hosts that need caller isolation must restrict what they expose. The optic describes a reading. It does not issue a grant.
 
 Use [echo.warp.atom@1](../../lawpacks/echo.warp.atom@1/) for atom-only programs. The traversal package declares `graphReads`, which Echo requires exactly when a program traverses edges. The witnesses exercise admission with a fixed test grant and caller-supplied read scopes. They do not implement application delegation.
 

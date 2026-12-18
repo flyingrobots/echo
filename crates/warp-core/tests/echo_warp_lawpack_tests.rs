@@ -21,7 +21,6 @@ use echo_edict_canonical::{
     CanonicalValueV1 as Value,
 };
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
 use warp_core::edict_effects::{EffectFrameError, EffectRangeReadError, TypedNodeRead};
 use warp_core::edict_pure::EvaluationLimits;
 use warp_core::{
@@ -53,11 +52,18 @@ const ATOM_TYPE: TypeId = TypeId([0x02; 32]);
 const UNDECLARED_NODE_TYPE: TypeId = TypeId([0xee; 32]);
 const UNDECLARED_EDGE_TYPE: TypeId = TypeId([0xef; 32]);
 
-const MAX_ATOM_BYTES: usize = 4096;
+const PINNED_MANIFEST_CBOR: &[u8] =
+    include_bytes!("../../../lawpacks/echo.warp@1/pinned/manifest.cbor");
+const PINNED_EXPORTS_CBOR: &[u8] =
+    include_bytes!("../../../lawpacks/echo.warp@1/pinned/exports.cbor");
+const PINNED_ADAPTER_CBOR: &[u8] =
+    include_bytes!("../../../lawpacks/echo.warp@1/pinned/adapter.cbor");
+const PINNED_CONFIG_CBOR: &[u8] =
+    include_bytes!("../../../lawpacks/echo.warp@1/pinned/echo-operation-configuration.cbor");
+const PINNED_MANIFEST_SHA256_FILE: &str =
+    include_str!("../../../lawpacks/echo.warp@1/pinned/manifest.sha256");
 
-fn lawpack_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lawpacks/echo.warp@1")
-}
+const MAX_ATOM_BYTES: usize = 4096;
 
 fn domain_hash(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
@@ -276,22 +282,17 @@ fn inspect_input(warp: WarpId, node: NodeId, edge_type: TypeId, atom_type: TypeI
 
 #[test]
 fn echo_warp_lawpack_is_pinned_and_read_only() {
-    let dir = lawpack_dir().join("pinned");
-    let manifest_bytes = std::fs::read(dir.join("manifest.cbor")).expect("manifest.cbor");
-    let exports_bytes = std::fs::read(dir.join("exports.cbor")).expect("exports.cbor");
-    let adapter_bytes = std::fs::read(dir.join("adapter.cbor")).expect("adapter.cbor");
-    let config_bytes = std::fs::read(dir.join("echo-operation-configuration.cbor"))
-        .expect("echo-operation-configuration.cbor");
-    let manifest_pin = std::fs::read_to_string(dir.join("manifest.sha256"))
-        .expect("manifest.sha256")
-        .trim()
-        .to_owned();
+    let manifest_bytes = PINNED_MANIFEST_CBOR;
+    let exports_bytes = PINNED_EXPORTS_CBOR;
+    let adapter_bytes = PINNED_ADAPTER_CBOR;
+    let config_bytes = PINNED_CONFIG_CBOR;
+    let manifest_pin = PINNED_MANIFEST_SHA256_FILE.trim();
 
-    let computed_sha = format!("sha256:{}", hex::encode(Sha256::digest(&manifest_bytes)));
+    let computed_sha = format!("sha256:{}", hex::encode(Sha256::digest(manifest_bytes)));
     assert_eq!(computed_sha, PINNED_MANIFEST_RAW_SHA256);
     assert_eq!(manifest_pin, PINNED_MANIFEST_SHA256);
 
-    let exports = decode(&exports_bytes).expect("canonical exports");
+    let exports = decode(exports_bytes).expect("canonical exports");
     let Some(Value::Array(effects)) = map_get(&exports, "effects") else {
         panic!("exports.effects must be an array");
     };
@@ -308,7 +309,7 @@ fn echo_warp_lawpack_is_pinned_and_read_only() {
         );
     }
 
-    let adapter = decode(&adapter_bytes).expect("canonical adapter");
+    let adapter = decode(adapter_bytes).expect("canonical adapter");
     let impls = map_get(&adapter, "effectImplementations").expect("effectImplementations");
     let Value::Map(impl_entries) = impls else {
         panic!("effectImplementations must be a map");
@@ -337,7 +338,7 @@ fn echo_warp_lawpack_is_pinned_and_read_only() {
         }
     }
 
-    let config = decode(&config_bytes).expect("canonical config");
+    let config = decode(config_bytes).expect("canonical config");
     let ceiling = map_get(&config, "budgetCeiling").expect("budgetCeiling");
     assert_eq!(map_get(ceiling, "writeBytes"), Some(&Value::Integer(0)));
 

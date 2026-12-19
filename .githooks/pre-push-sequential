@@ -10,7 +10,7 @@ trap 'hook_timing_append $?' EXIT
 cd "$REPO_ROOT"
 # Resolve the pinned toolchain from rust-toolchain.toml, fallback to explicit env or a sane default
 PINNED_FROM_FILE=$(awk -F '"' '/^channel/ {print $2}' rust-toolchain.toml 2>/dev/null || echo "")
-PINNED="${PINNED:-${PINNED_FROM_FILE:-1.90.0}}"
+PINNED="${PINNED:-${PINNED_FROM_FILE:-1.100.1}}"
 
 for cmd in cargo rustup rg; do
   if ! command -v "$cmd" >/dev/null 2>&1; then

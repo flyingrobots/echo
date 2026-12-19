@@ -181,7 +181,9 @@ fn decode_hex(value: &str) -> Vec<u8> {
     assert_eq!(value.len() % 2, 0, "hexadecimal input has whole bytes");
     value
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let digit = |byte: u8| match byte {
                 b'0'..=b'9' => byte - b'0',
@@ -1302,7 +1304,7 @@ fn echo_component_matches_independent_edict_target_ir_bytes_and_digest() {
         .expect("component result crosses complete Edict host admission");
     assert!(outcome.refusal().is_none());
     let response = outcome.response().expect("component returns success");
-    assert!(response.diagnostics.is_empty());
+    assert_eq!(response.diagnostics, []);
     assert_eq!(response.outputs.len(), 1);
     let output = &response.outputs[0];
     assert_eq!(output.role, TARGET_IR_ROLE);
@@ -1360,7 +1362,7 @@ fn echo_component_emits_profile_owned_operation_identity_through_the_actual_host
         .expect("generated artifact crosses complete Edict host admission");
     assert!(outcome.refusal().is_none());
     let response = outcome.response().expect("component returns success");
-    assert!(response.diagnostics.is_empty());
+    assert_eq!(response.diagnostics, []);
     assert_eq!(response.outputs.len(), 1);
     let output = &response.outputs[0];
     assert_eq!(output.role, GENERATED_ARTIFACT_ROLE);
@@ -1924,7 +1926,7 @@ fn echo_verifier_component_admits_the_exact_relation_through_the_actual_host() {
     let response = outcome
         .response()
         .expect("accepted Echo relation returns a verifier report");
-    assert!(response.diagnostics.is_empty());
+    assert_eq!(response.diagnostics, []);
     let manifest = outcome
         .manifest()
         .expect("host authors the accepted verifier output manifest");

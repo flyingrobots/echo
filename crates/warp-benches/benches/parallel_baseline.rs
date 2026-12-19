@@ -352,7 +352,7 @@ fn policy_label(policy: ParallelExecutionPolicy) -> &'static str {
 }
 
 fn worker_hint(workers: usize) -> NonZeroUsize {
-    NonZeroUsize::new(workers.max(1)).map_or(NonZeroUsize::MIN, |w| w)
+    NonZeroUsize::new(workers.max(1)).unwrap_or(NonZeroUsize::MIN)
 }
 
 fn adaptive_case_label(

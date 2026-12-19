@@ -1091,8 +1091,7 @@ fn an_arm_with_a_key_the_runtime_does_not_execute_is_refused() {
         let policy =
             EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget());
         host.admit_echo_operation_package(&policy, bytes)
-            .ok()
-            .is_some_and(|admitted| {
+            .is_ok_and(|admitted| {
                 host.install_admitted_echo_operation_package(admitted)
                     .is_ok()
             })
@@ -1159,8 +1158,7 @@ fn an_arm_payload_the_shared_evaluator_cannot_run_is_refused_at_admission() {
     let policy = EchoOperationAdmissionPolicy::exact(identity, OPERATION, authority(), budget());
     let installed = host
         .admit_echo_operation_package(&policy, edited)
-        .ok()
-        .is_some_and(|admitted| {
+        .is_ok_and(|admitted| {
             host.install_admitted_echo_operation_package(admitted)
                 .is_ok()
         });

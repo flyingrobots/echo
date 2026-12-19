@@ -452,12 +452,7 @@ fn row_17_and_18_read_maximum_out_of_range_is_rejected() {
         for max in [0, 67_108_865] {
             for fields in [None, Some(supported(RETAINED_U))] {
                 let mut verification = request(source());
-                with_fields(
-                    &mut verification,
-                    "replaceRange",
-                    fields.clone(),
-                    fields.clone(),
-                );
+                with_fields(&mut verification, "replaceRange", fields.clone(), fields);
                 rebind_core(&mut verification, "jedit.text@1.FactBytes", max);
                 assert_relation_rejected(verification);
             }

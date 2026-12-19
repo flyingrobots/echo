@@ -669,13 +669,12 @@ fn validate_pure_result_projection(
             CanonicalValueV1::Array(values) => Some(values),
             _ => None,
         })
-        .map(|bindings| {
+        .map_or_else(BTreeSet::new, |bindings| {
             bindings
                 .iter()
                 .filter_map(|binding| text_field(binding, "id"))
-                .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
+                .collect()
+        });
     let mut nodes = 0;
     validate_pure_projection_expression(
         required_map(value, "expression", &input.role)?,

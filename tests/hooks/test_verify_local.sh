@@ -38,7 +38,7 @@ if grep -q -- 'cargo clippy -p warp-math --all-targets --features det_fixed -- -
 else
   fail "CI must lint warp-math det_fixed tests and adapters directly"
 fi
-if grep -q -- 'cargo +1.90.0 clippy -p echo-edict-provider-lowerer --target wasm32-unknown-unknown --lib -- -D warnings -D missing_docs' .github/workflows/ci.yml; then
+if grep -q -- 'cargo +1.100.1 clippy -p echo-edict-provider-lowerer --target wasm32-unknown-unknown --lib -- -D warnings -D missing_docs' .github/workflows/ci.yml; then
   pass "CI clippy covers the wasm-only Edict provider adapter"
 else
   fail "CI clippy should cover the wasm-only Edict provider adapter"

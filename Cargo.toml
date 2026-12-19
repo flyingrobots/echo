@@ -34,7 +34,7 @@ resolver = "2"
 [workspace.package]
 license = "Apache-2.0"
 repository = "https://github.com/flyingrobots/echo"
-rust-version = "1.90.0"
+rust-version = "1.100.1"
 
 [workspace.dependencies]
 bunny-num = "=0.6.0"
@@ -105,6 +105,7 @@ trivially_copy_pass_by_ref = "allow"
 needless_collect = "allow"
 manual_let_else = "allow"
 needless_pass_by_value = "allow"
+assert_is_empty = "allow"
 # cargo group overrides
 multiple_crate_versions = "allow"
 

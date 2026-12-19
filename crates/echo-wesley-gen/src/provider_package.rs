@@ -901,7 +901,7 @@ pub fn assemble_provider_package_v1(
                 )
             })?;
         let resource = manifest_ref(&declaration.coordinate, &raw_sha256(&material.bytes));
-        artifacts.push(component_manifest_artifact(declaration, resource.clone()));
+        artifacts.push(component_manifest_artifact(declaration, resource));
         component_members.push(ProviderPackageMemberV1::new(ProviderPackageFileV1::new(
             format!("components/{}.component.wasm", declaration.role),
             &material.bytes,

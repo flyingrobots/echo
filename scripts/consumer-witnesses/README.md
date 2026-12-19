@@ -16,7 +16,7 @@ Node 22.18 or later and the pinned Rust toolchain:
 node scripts/consumer-witnesses/list-worklist-publication.ts \
   --inputs /work/inputs.json --sha256 INPUT_MANIFEST_SHA256 \
   --work-root /work/new-worklist-witness
-cargo +1.96.0 run --locked -p xtask --example source_functions_public_runtime -- \
+cargo +1.100.1 run --locked -p xtask --example source_functions_public_runtime -- \
   /work/new-worklist-witness EVIDENCE_JSON_SHA256
 ```
 

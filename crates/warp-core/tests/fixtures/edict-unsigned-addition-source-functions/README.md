@@ -41,7 +41,7 @@ for carrier in app.rglob('*.hex'):
     carrier.with_suffix('').write_bytes(bytes.fromhex(carrier.read_text().strip()))
 (app / '.build').mkdir()
 PY
-cargo +1.96.0 run --locked --manifest-path "$ECHO_SOURCE/Cargo.toml" \
+cargo +1.100.1 run --locked --manifest-path "$ECHO_SOURCE/Cargo.toml" \
   -p echo-wesley-gen --example source_functions_publication_witness -- \
   "$ADDITION_APP/.build/echo-provider"
 python3 "$ADDITION_APP/verify-provider-provenance.py" "$ADDITION_APP"

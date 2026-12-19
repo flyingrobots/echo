@@ -260,12 +260,12 @@ mod membership {
         for word in key
             .warp_id
             .0
-            .chunks_exact(8)
-            .chain(key.local_id.0.chunks_exact(8))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .chain(key.local_id.0.as_chunks::<8>().0.iter())
         {
-            let mut bytes = [0u8; 8];
-            bytes.copy_from_slice(word);
-            hash = (hash ^ u64::from_le_bytes(bytes)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            hash = (hash ^ u64::from_le_bytes(*word)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
             hash ^= hash >> 31;
         }
         hash = (hash ^ (hash >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);

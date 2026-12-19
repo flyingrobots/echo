@@ -47,9 +47,9 @@ const VERIFY_EXPORT: &str = "verify";
 
 /// Exact host triple designated to produce the checked component bytes.
 pub(crate) const CHECKED_COMPONENT_BUILDER_HOST: &str = "x86_64-unknown-linux-gnu";
-const PINNED_RUST_TOOLCHAIN: &str = "1.90.0";
-const PINNED_RUSTC_COMMIT: &str = "1159e78c4747b02ef996e55082b704c09b970588";
-const PINNED_CARGO_COMMIT: &str = "840b83a10fb0e039a83f4d70ad032892c287570a";
+const PINNED_RUST_TOOLCHAIN: &str = "1.100.1";
+const PINNED_RUSTC_COMMIT: &str = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf";
+const PINNED_CARGO_COMMIT: &str = "3acc79c0c841844675bc53a605922dbfc441e750";
 
 /// Reviewed identity that the portable promotion command is permitted to install,
 /// read from `promotion.json`.
@@ -909,7 +909,7 @@ pub(crate) enum ComponentOutputStatus {
 /// Builds, componentizes, attests, audits, and hashes the provider lowerer.
 ///
 /// Both paths are explicit inputs. This boundary performs no repository or
-/// output discovery. Cargo is pinned to Rust 1.90.0, uses the lockfile, and
+/// output discovery. Cargo is pinned to Rust 1.100.1, uses the lockfile, and
 /// receives a caller-owned target directory.
 pub(crate) fn build_component(
     repository_root: &Path,
@@ -2314,7 +2314,7 @@ mod tests {
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             parse_rustc_host(
-                "rustc 1.90.0 (1159e78c4 2025-09-14)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\n"
+                "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\n"
             ),
             Some(CHECKED_COMPONENT_BUILDER_HOST)
         );
@@ -2345,8 +2345,8 @@ mod tests {
     fn pinned_tool_paths_and_identities_fail_closed(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
-            parse_resolved_tool_path("/toolchains/1.90.0/bin/rustc\n"),
-            Some(PathBuf::from("/toolchains/1.90.0/bin/rustc"))
+            parse_resolved_tool_path("/toolchains/1.100.1/bin/rustc\n"),
+            Some(PathBuf::from("/toolchains/1.100.1/bin/rustc"))
         );
         for malformed in ["", "relative/rustc\n", "/first/rustc\n/second/rustc\n"] {
             assert_eq!(parse_resolved_tool_path(malformed), None);
@@ -2405,7 +2405,7 @@ mod tests {
         let toolchain = pinned_rust_toolchain()?;
         assert!(toolchain.cargo.is_absolute());
         assert!(toolchain.rustc.is_absolute());
-        assert!(!toolchain.host().is_empty());
+        assert_ne!(toolchain.host(), "");
         Ok(())
     }
 
@@ -2792,7 +2792,7 @@ mod tests {
             "--output schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm"
         ));
         assert!(ci.contains(
-            "cargo +1.90.0 clippy -p echo-edict-provider-verifier --target wasm32-unknown-unknown --lib -- -D warnings -D missing_docs"
+            "cargo +1.100.1 clippy -p echo-edict-provider-verifier --target wasm32-unknown-unknown --lib -- -D warnings -D missing_docs"
         ));
         assert!(ci.matches(designated_image).count() >= 2);
         assert!(ci.matches("options: --platform linux/amd64").count() >= 2);

@@ -131,9 +131,13 @@ non-callable protocol instance and equality-bounded verification request/result
 type aliases; its only callable world export is `verify`. It has no core, WASI,
 or ambient capability imports.
 
-In the designated immutable `linux/amd64` builder above, install Rust 1.96.0
-for the outer `xtask` driver while retaining the authenticated Rust 1.90.0 inner
-compiler and Cargo.
+In the designated immutable `linux/amd64` builder above, install Rust 1.100.1
+with the `wasm32-unknown-unknown` target for both the outer `xtask` driver and
+the authenticated inner compiler (rustc commit
+`20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`, Cargo commit
+`3acc79c0c841844675bc53a605922dbfc441e750`). The currently checked-in component
+pair above was built with Rust 1.90.0 prior to the Rust 1.100.1 pin and remains
+pending G4 promotion.
 
 The outer driver resolves its source root with `git rev-parse --show-toplevel`.
 Use an isolated Git checkout and verify that this root is the intended source
@@ -182,11 +186,11 @@ cost schedule `edict.core-cost/v2`.
 Rebuild and check the artifact without rewriting it:
 
 ```sh
-cargo +1.96.0 xtask provider-lowerer-component check \
+cargo +1.100.1 xtask provider-lowerer-component check \
   --target-dir target/provider-lowerer-component \
   --output schemas/edict-provider/components/v1/lowerer.echo-dpo.component.wasm
 
-cargo +1.96.0 xtask provider-verifier-component check \
+cargo +1.100.1 xtask provider-verifier-component check \
   --target-dir target/provider-verifier-component \
   --output schemas/edict-provider/components/v1/verifier.echo-dpo.component.wasm
 ```

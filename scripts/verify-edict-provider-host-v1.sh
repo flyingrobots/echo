@@ -54,23 +54,23 @@ trap 'mark_step end' EXIT
 
 if run_phase package; then
 mark_step components
-cargo +1.96.0 xtask provider-lowerer-component build \
+cargo +1.100.1 xtask provider-lowerer-component build \
   --target-dir "$COMPONENT_TARGET_DIR"
-cargo +1.96.0 xtask provider-lowerer-component audit \
+cargo +1.100.1 xtask provider-lowerer-component audit \
   --input "$component"
-cargo +1.96.0 xtask provider-verifier-component build \
+cargo +1.100.1 xtask provider-verifier-component build \
   --target-dir "$VERIFIER_COMPONENT_TARGET_DIR"
-cargo +1.96.0 xtask provider-verifier-component audit \
+cargo +1.100.1 xtask provider-verifier-component audit \
   --input "$verifier_component"
 
 mark_step host-fmt
-cargo +1.96.0 fmt --manifest-path "$MANIFEST" --all -- --check
+cargo +1.100.1 fmt --manifest-path "$MANIFEST" --all -- --check
 fi
 
 if run_phase host; then
 mark_step conformance_contract
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
-  cargo +1.96.0 test \
+  cargo +1.100.1 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test conformance_contract
@@ -79,14 +79,14 @@ mark_step host_contract
 ECHO_PROVIDER_LOWERER_COMPONENT="$component" \
   ECHO_PROVIDER_VERIFIER_COMPONENT="$verifier_component" \
   CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
-  cargo +1.96.0 test \
+  cargo +1.100.1 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test host_contract
 
 mark_step generated_helper_contract
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
-  cargo +1.96.0 test \
+  cargo +1.100.1 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test generated_helper_contract
@@ -95,21 +95,21 @@ fi
 if run_phase package; then
 mark_step package_contract
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
-  cargo +1.96.0 test \
+  cargo +1.100.1 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test package_contract
 
 mark_step verifier_resource_sync
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
-  cargo +1.96.0 test \
+  cargo +1.100.1 test \
     --manifest-path "$MANIFEST" \
     --locked \
     --test verifier_resource_sync
 
 mark_step host-clippy
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" \
-  cargo +1.96.0 clippy \
+  cargo +1.100.1 clippy \
     --manifest-path "$MANIFEST" \
     --locked \
     --all-targets \
@@ -121,16 +121,16 @@ mark_step core-cost-v2-corpus
 # what the pinned Amblicit compiler produces at each program's minimum budgets.
 readonly CORPUS_MANIFEST="$ROOT/tests/edict-core-cost-v2-corpus/Cargo.toml"
 readonly CORPUS_TARGET_DIR="$ROOT/target/edict-core-cost-v2-corpus"
-cargo +1.96.0 fmt --manifest-path "$CORPUS_MANIFEST" --all -- --check
+cargo +1.100.1 fmt --manifest-path "$CORPUS_MANIFEST" --all -- --check
 CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
-  cargo +1.96.0 clippy \
+  cargo +1.100.1 clippy \
     --manifest-path "$CORPUS_MANIFEST" \
     --locked \
     --all-targets \
     -- \
     -D warnings
 CARGO_TARGET_DIR="$CORPUS_TARGET_DIR" \
-  cargo +1.96.0 run \
+  cargo +1.100.1 run \
     --release \
     --manifest-path "$CORPUS_MANIFEST" \
     --locked \
@@ -189,7 +189,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   mark_step compiler-install
   if [[ ! -x "$AMBLICIT_ROOT/bin/amblicit" ]]; then
-    cargo +1.96.0 install --locked \
+    cargo +1.100.1 install --locked \
       --git https://github.com/ambyte-lang/ambyte \
       --rev "$AMBLICIT_REVISION" \
       --root "$AMBLICIT_ROOT" \
@@ -208,7 +208,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
     tar -x -C "$witness_dir/old-provider"
 
   mark_step graph_read_publication
-  cargo +1.96.0 run --locked -p xtask --example graph_read_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example graph_read_publication -- \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --fixtures "$GRAPH_READ_FIXTURES" \
@@ -229,11 +229,11 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # The example's own controls (below-minimum and predecessor refusals)
   # are unit-tested; CI runs no other `cargo test` over xtask examples.
   mark_step effect_v2_admission
-  cargo +1.96.0 test --locked -p xtask --example effect_v2_admission
+  cargo +1.100.1 test --locked -p xtask --example effect_v2_admission
   mkdir -p "$witness_dir/arm-payload-control/source"
   cp "$ROOT/crates/warp-core/tests/fixtures/edict-effect-v2-admission/link-arm-payload-source/"* \
     "$witness_dir/arm-payload-control/source/"
-  cargo +1.96.0 run --locked -p xtask --example effect_v2_admission -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_v2_admission -- \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --old-provider "$witness_dir/old-provider/schemas/edict-provider/package/v1" \
@@ -253,7 +253,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   git -C "$ROOT" archive "$OLD_EFFECT_PROVIDER_REVISION" schemas/edict-provider/package/v1 |
     tar -x -C "$witness_dir/old-effect-provider"
 
-  cargo +1.96.0 run --locked -p xtask --example effect_program_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_program_publication -- \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
     --old-provider "$witness_dir/old-effect-provider/schemas/edict-provider/package/v1" \
@@ -265,7 +265,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # the call is proven by the intent's `where` clause, the checked lowerer
   # emits the package and the verifier accepts it; the predecessor provider's
   # contract pack predates preconditions and must refuse the Core.
-  cargo +1.96.0 run --locked -p xtask --example effect_program_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_program_publication -- \
     --name precondition \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -285,7 +285,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   mkdir "$witness_dir/old-option-provider"
   git -C "$ROOT" archive "$OLD_OPTION_PROVIDER_REVISION" schemas/edict-provider/package/v1 |
     tar -x -C "$witness_dir/old-option-provider"
-  cargo +1.96.0 run --locked -p xtask --example effect_program_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_program_publication -- \
     --name option \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -305,7 +305,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   mkdir "$witness_dir/old-checked-provider"
   git -C "$ROOT" archive "$OLD_CHECKED_PROVIDER_REVISION" schemas/edict-provider/package/v1 |
     tar -x -C "$witness_dir/old-checked-provider"
-  cargo +1.96.0 run --locked -p xtask --example effect_program_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_program_publication -- \
     --name checked \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -318,7 +318,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # charges, bounds and refusal details. No CI workflow step runs these
   # trusted_runtime lib tests otherwise.
   mark_step require_payload-lib-tests
-  cargo +1.96.0 test --locked -p warp-core --features trusted_runtime --lib \
+  cargo +1.100.1 test --locked -p warp-core --features trusted_runtime --lib \
     trusted_runtime_host::effect_tick_tests::require_payload
 
   mark_step effect_step_publication
@@ -328,7 +328,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # under echo.dpo@1, and under a substituted echo.dpo@2 profile, must be
   # refused at Echo's lowerer, and so must the same read called without a
   # failure map although its intrinsic declares failures.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name read \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -338,7 +338,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   # The same witness for a program calling all five echo.dpo@2 mutation
   # intrinsics without a failure map (amblicit#311), with the same controls.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name write \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -348,7 +348,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   # Public source witness for a bounded loop and both statement-branch arms,
   # compiled to structured echo.span-ir/v3 under the current echo.dpo@2 profile.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name structured \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -359,7 +359,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # The same witness for a program whose helper comes from a digest-pinned
   # source module (echo#1009): the compiler sends an edict.source-closure/v1
   # source and the lowerer checks its `use module` pins.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name source-module \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -370,7 +370,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # The same witness for a program that reads a node's outgoing edges through
   # echo.dpo@2.outgoing-edge-read and writes an edge to what it read
   # (echo#982), with the same echo.dpo@1 and substituted-profile controls.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name link \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -382,7 +382,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # compiler writes effectBound and effectKeys, the lowerer writes the
   # envelope's effect_profile and key_declaration, and the Tick tests run
   # these bytes unchanged.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name link-keys \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -392,7 +392,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   # The same witness for a program that stages an edge write and then fails
   # its read (echo#1283); the Tick test settles it beside a committing link.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name staged-then-failed \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -404,7 +404,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # a payload, and with a payload-free reason, under each cost schedule
   # (echo#1321); the Tick test compares their charges.
   for name in require-payload require-payload-shared require-reason require-reason-shared; do
-    cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+    cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
       --name "$name" \
       --compiler "$AMBLICIT_ROOT/bin/amblicit" \
       --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -415,7 +415,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   # The same witness for a program that reads a guided closure through
   # echo.dpo@2.closure-read with a declared selector (echo#1016).
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name closure \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -425,7 +425,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   # Public source witness for a helper with a declared typed failure that
   # the intent maps to a terminal obstruction (core.failure/v1, #996).
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name typed \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -435,7 +435,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   # Public source witness for a fallible record whose authored field order
   # decides the escaping failure (orderedRecord, #997): { z: fail First, a: fail Second }.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name ordered-z \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -445,7 +445,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   # Public source witness for a fallible record whose authored field order
   # decides the escaping failure (orderedRecord, #997): { a: fail Second, z: fail First }.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name ordered-a \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -455,7 +455,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
 
   # Public source witness for the three echo.dpo@2 ContentAddressV1 identity
   # constructors, bound to the catalog v2 contracts (echo#972).
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name identity \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -466,7 +466,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # Public source witness for a Buffer bump whose ReplaceAtom names the
   # attachment value digest of the atom it read (echo#1011), and its control
   # that digests bytes it never read.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name bump \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -474,7 +474,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
     --work-root "$witness_dir/effect-bump-run" \
     --check
 
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name unread \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \
@@ -485,7 +485,7 @@ if run_phase witness && [[ "${CI:-}" == "true" || "${ECHO_GRAPH_READ_PUBLIC_WITN
   # The same identity constructors called from a source helper and from a
   # fold step (echo#1005), with the same echo.dpo@1 and substituted-profile
   # controls.
-  cargo +1.96.0 run --locked -p xtask --example effect_step_publication -- \
+  cargo +1.100.1 run --locked -p xtask --example effect_step_publication -- \
     --name helper \
     --compiler "$AMBLICIT_ROOT/bin/amblicit" \
     --provider "$ROOT/schemas/edict-provider/package/v1" \

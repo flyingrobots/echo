@@ -4,7 +4,7 @@
 name = "echo-runtime-schema"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90.0"
+rust-version = "1.100.1"
 description = "Shared ADR-0008 runtime schema types for Echo"
 license = "Apache-2.0"
 repository = "https://github.com/flyingrobots/echo"

@@ -173,12 +173,12 @@ logging callback, or WASI capability.
 Build and audit local component bytes from the repository root with:
 
 ```sh
-cargo +1.96.0 xtask provider-lowerer-component build \
+cargo +1.100.1 xtask provider-lowerer-component build \
   --target-dir target/provider-lowerer-component
 ```
 
-The outer build driver uses Rust 1.96.0 for its Echo numerical dependencies.
-Local component construction resolves and authenticates absolute Rust 1.90.0
+Both the outer build driver and local component construction use Rust 1.100.1.
+Local component construction resolves and authenticates absolute Rust 1.100.1
 Cargo and compiler executables, binds the inner Cargo build to that exact
 compiler, disables configured wrappers, and validates the complete module,
 import/export topology, and contract attestation without claiming cross-host byte

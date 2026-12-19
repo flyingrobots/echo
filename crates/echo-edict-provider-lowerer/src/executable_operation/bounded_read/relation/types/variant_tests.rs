@@ -41,15 +41,15 @@ fn read_closed_variants_keep_identity_and_check_helper_results() -> Result<(), P
     let core = core();
     let s = scope(&core);
     let expected = resolve(&s, "Choice")?;
-    assert!(resolve(&s, "example@1.Choice")? == expected);
-    assert!(resolve(&s, "Other")? != expected);
+    assert_eq!(resolve(&s, "example@1.Choice")?, expected);
+    assert_ne!(resolve(&s, "Other")?, expected);
     let call = m([
         ("kind", t("call")),
         ("callee", t("example@1.make")),
         ("args", Value::Array(vec![])),
         ("typeArgs", Value::Array(vec![])),
     ]);
-    assert!(s.expression(&call, 0)? == expected);
+    assert_eq!(s.expression(&call, 0)?, expected);
     let projection = m([("kind", t("field")), ("base", call), ("field", t("type"))]);
     assert!(s.expression(&projection, 0).is_err());
     Ok(())

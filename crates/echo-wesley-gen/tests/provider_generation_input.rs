@@ -86,8 +86,8 @@ fn checked_inputs_build_one_canonical_wesley_generation_input() {
 
     assert_eq!(input.shape_ir.version, "1.0.0");
     assert!(input.shape_ir.metadata.is_none());
-    assert!(input.shape_ir.types.is_empty());
-    assert!(input.operations.is_empty());
+    assert_eq!(input.shape_ir.types, []);
+    assert_eq!(input.operations, []);
     assert!(input
         .operations
         .iter()

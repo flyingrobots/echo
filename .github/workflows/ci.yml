@@ -636,6 +636,14 @@ jobs:
                   cargo fmt --manifest-path tests/public-effect-host-consumer/Cargo.toml --all -- --check
                   cargo clippy --manifest-path tests/public-effect-host-consumer/Cargo.toml --locked --all-targets -- -D warnings
                   cargo test --manifest-path tests/public-effect-host-consumer/Cargo.toml --locked
+            - name: cargo test (downstream consumer binding the file aperture to a trusted runtime)
+              if: matrix.part == 'default'
+              env:
+                  CARGO_TARGET_DIR: target/file-aperture-host-consumer
+              run: |
+                  cargo fmt --manifest-path tests/file-aperture-host-consumer/Cargo.toml --all -- --check
+                  cargo clippy --manifest-path tests/file-aperture-host-consumer/Cargo.toml --locked --all-targets -- -D warnings
+                  cargo test --manifest-path tests/file-aperture-host-consumer/Cargo.toml --locked
             - name: cargo test (delta validation and the canonical delta merge)
               if: matrix.part == 'delta-footprint'
               run: |

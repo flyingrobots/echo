@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! Behavior the file-aperture contract intends and Echo already has.
+//!
+//! Every test here states one rule from the owner's rulings on
+//! flyingrobots/echo#719 and flyingrobots/echo#447 and shows the runtime
+//! keeps it. Where the in-memory reference can be asked the same question,
+//! the test asks both.
+
+use echo_file_aperture::{
+    ContentAdmissionPosture, FileApertureError, FileBasisToken, FileContentDigest,
+};
+use warp_core::EchoOperationObstructionKindV1;
+
+use crate::support::{
+    mount, proposal, reference, site, wal_dir, Decided, RuntimeFileAperture, MAIN, NOTES, README,
+    README_AT_GENESIS,
+};
+
+/// A save proposed on the basis its writer read commits through one real
+/// Tick. The receipt names the commit, and the next read of the same
+/// worldline returns the saved bytes at that commit.
+#[test]
+fn a_save_on_the_basis_it_read_commits_and_names_its_commit() {
+    let mut aperture = mount();
+    let readme = site(README);
+    let before = aperture.projection(readme).expect("projection");
+    assert_eq!(before.bytes, README_AT_GENESIS);
+
+    let (receipt, evidence) = aperture
+        .propose_content(&proposal(readme, before.basis, b"# WARP DRIVE\n"))
+        .expect("admitted");
+
+    assert_eq!(receipt.posture, ContentAdmissionPosture::AdmittedChange);
+    assert_eq!(receipt.previous_basis, before.basis);
+    assert_eq!(receipt.projection.bytes, b"# WARP DRIVE\n");
+    assert_ne!(receipt.projection.basis, before.basis);
+    assert_ne!(evidence.state_root_after, evidence.state_root_before);
+
+    // The read that follows is of the worldline the write committed to.
+    let after = aperture.read_coordinate(receipt.projection.basis);
+    assert_eq!(after.commit_id(), evidence.commit_id);
+    assert_eq!(after.state_root(), evidence.state_root_after);
+    assert_eq!(after.worldline_tick().as_u64(), evidence.tick_after);
+}
+
+/// Two writers hold a basis for the same bytes. The second to save is
+/// obstructed by the runtime and the site keeps the first writer's bytes.
+#[test]
+fn a_save_on_a_basis_the_site_left_is_obstructed_and_nothing_changes() {
+    let mut aperture = mount();
+    let readme = site(README);
+    let first = aperture.projection(readme).expect("projection");
+    let second = aperture.projection(readme).expect("projection");
+
+    aperture.committed(readme, first.basis, b"first\n");
+
+    assert_eq!(
+        aperture.decide(&proposal(readme, second.basis, b"second\n")),
+        Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged),
+        "the runtime, not this binding, decides the basis is stale"
+    );
+    assert_eq!(aperture.bytes(readme), b"first\n");
+}
+
+/// A site that changed and came back to the same bytes still refuses the
+/// basis read before the change. Content equality is not basis validity, and
+/// no comparison in this binding supplies the refusal.
+#[test]
+fn a_site_that_returned_to_the_same_bytes_still_refuses_the_older_basis() {
+    let mut aperture = mount();
+    let notes = site(NOTES);
+    let original = aperture.projection(notes).expect("projection");
+
+    aperture.committed(notes, original.basis, b"changed\n");
+    let changed = aperture.projection(notes).expect("projection");
+    aperture.committed(notes, changed.basis, b"notes\n");
+    let restored = aperture.projection(notes).expect("projection");
+    assert_eq!(restored.bytes, original.bytes);
+    assert_eq!(restored.content_digest, original.content_digest);
+    assert_ne!(restored.basis, original.basis);
+
+    assert_eq!(
+        aperture.decide(&proposal(notes, original.basis, b"late\n")),
+        Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+    );
+    assert_eq!(aperture.bytes(notes), b"notes\n");
+}
+
+/// A stale writer is never told a save happened, whatever bytes it proposes.
+/// A proposal on a stale basis is obstructed when its bytes equal what the
+/// writer read, and when they equal what the site holds now. The reference
+/// and the runtime both validate the basis before they look at the bytes.
+///
+/// The writer that made the basis stale read at a later coordinate here.
+/// `characterization` covers the case where both read at the same one.
+#[test]
+fn a_stale_save_of_identical_bytes_is_obstructed() {
+    let mut runtime = mount();
+    let (readme, main) = (site(README), site(MAIN));
+    let held = runtime.projection(readme).expect("projection").basis;
+    let main_read = runtime.projection(main).expect("projection").basis;
+    runtime.committed(main, main_read, b"fn main() { run() }\n");
+    let winner = runtime.projection(readme).expect("projection").basis;
+    assert_ne!(winner, held);
+    runtime.committed(readme, winner, b"changed\n");
+
+    for bytes in [README_AT_GENESIS, b"changed\n".as_slice()] {
+        assert_eq!(
+            runtime.decide(&proposal(readme, held, bytes)),
+            Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+        );
+    }
+    assert_eq!(runtime.bytes(readme), b"changed\n");
+
+    let (mut reference, readme, held) = reference();
+    let current = reference
+        .propose_content(proposal(readme, held, b"changed\n"))
+        .expect("admitted")
+        .projection
+        .basis;
+    for bytes in [README_AT_GENESIS, b"changed\n".as_slice()] {
+        assert_eq!(
+            reference.propose_content(proposal(readme, held, bytes)),
+            Err(FileApertureError::StaleBasis {
+                site_id: readme,
+                expected: current,
+                actual: held,
+            })
+        );
+    }
+}
+
+/// A commit to one site does not make a basis for another site stale. The
+/// reads here are taken at genesis and after history exists.
+#[test]
+fn a_save_commits_across_another_sites_commit() {
+    let mut aperture = mount();
+    let (readme, main, notes) = (site(README), site(MAIN), site(NOTES));
+
+    // Both bases are read at genesis.
+    let readme_at_genesis = aperture.projection(readme).expect("projection");
+    let main_at_genesis = aperture.projection(main).expect("projection");
+    let main_saved = aperture.committed(main, main_at_genesis.basis, b"fn main() { run() }\n");
+    let across = aperture.committed(readme, readme_at_genesis.basis, b"# one\n");
+    assert_eq!((main_saved.origin_tick, main_saved.tick_after), (0, 1));
+    assert_eq!(
+        (across.origin_tick, across.tick_after),
+        (0, 2),
+        "the receipt keeps the origin the bytes were read at"
+    );
+
+    // Both bases are read after two commits.
+    let readme_later = aperture.projection(readme).expect("projection");
+    let notes_later = aperture.projection(notes).expect("projection");
+    aperture.committed(notes, notes_later.basis, b"more notes\n");
+    let later = aperture.committed(readme, readme_later.basis, b"# two\n");
+    assert_eq!((later.origin_tick, later.tick_after), (2, 4));
+
+    assert_eq!(aperture.bytes(readme), b"# two\n");
+    assert_eq!(aperture.bytes(main), b"fn main() { run() }\n");
+    assert_eq!(aperture.bytes(notes), b"more notes\n");
+}
+
+/// Recording a decision is not advancing a content revision. An obstruction
+/// is recorded history and takes a Tick, and it writes no site, so it leaves
+/// every basis valid, on its own site and on others.
+#[test]
+fn an_obstruction_takes_a_tick_and_moves_no_basis() {
+    let mut aperture = mount();
+    let (readme, notes) = (site(README), site(NOTES));
+    let held = aperture.projection(readme).expect("projection").basis;
+    aperture.committed(readme, held, b"won\n");
+
+    let same_site = aperture.projection(readme).expect("projection");
+    let other_site = aperture.projection(notes).expect("projection");
+    let before = aperture.tick_now(readme);
+    assert_eq!(
+        aperture.decide(&proposal(readme, held, b"lost\n")),
+        Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+    );
+    assert_eq!(aperture.tick_now(readme), before + 1);
+
+    aperture.committed(readme, same_site.basis, b"next\n");
+    aperture.committed(notes, other_site.basis, b"more notes\n");
+}
+
+/// Several submissions can share one commit. Saves to different sites
+/// submitted before one Tick commit together. A second save to the same site
+/// in that Tick is a footprint conflict, which Echo reports as its own kind
+/// of refusal and not as a changed basis.
+#[test]
+fn saves_to_two_sites_share_one_commit_and_a_same_site_rival_is_a_footprint_conflict() {
+    let mut aperture = mount();
+    let (readme, main) = (site(README), site(MAIN));
+    let readme_read = aperture.projection(readme).expect("projection");
+    let main_read = aperture.projection(main).expect("projection");
+
+    let first = aperture
+        .submit(&proposal(readme, readme_read.basis, b"first\n"))
+        .expect("submitted");
+    let other = aperture
+        .submit(&proposal(main, main_read.basis, b"fn main() { run() }\n"))
+        .expect("submitted");
+    let rival = aperture
+        .submit(&proposal(readme, readme_read.basis, b"rival\n"))
+        .expect("submitted");
+    assert_ne!(first, rival, "each attempt is its own submission");
+    aperture.tick();
+
+    let (Decided::Committed(first), Decided::Committed(other)) =
+        (aperture.outcome(&first), aperture.outcome(&other))
+    else {
+        panic!("both sites commit");
+    };
+    assert_eq!(
+        first.commit_id, other.commit_id,
+        "one commit holds both saves"
+    );
+    assert_ne!(first.submission, other.submission);
+    assert_eq!((first.tick_after, other.tick_after), (1, 1));
+    assert_eq!(aperture.outcome(&rival), Decided::RejectedFootprintConflict);
+    assert_eq!(aperture.bytes(readme), b"first\n");
+    assert_eq!(aperture.bytes(main), b"fn main() { run() }\n");
+}
+
+/// An unknown basis is not a stale one. A token this host never issued, or
+/// issued for another site, is refused without a submission.
+#[test]
+fn a_basis_the_host_never_issued_is_unknown_and_nothing_is_submitted() {
+    let mut aperture = mount();
+    let (readme, main) = (site(README), site(MAIN));
+    let main_basis = aperture.projection(main).expect("projection").basis;
+
+    let forged = proposal(readme, FileBasisToken::from_bytes([7; 32]), b"x");
+    assert_eq!(aperture.decide(&forged), Decided::UnknownBasis);
+    let crossed = proposal(readme, main_basis, b"x");
+    assert_eq!(aperture.decide(&crossed), Decided::UnknownBasis);
+    assert_eq!(aperture.tick_now(readme), 0, "nothing was submitted");
+    assert_eq!(aperture.bytes(readme), README_AT_GENESIS);
+}
+
+/// Several tokens can be valid for one site at once. A site read before and
+/// after another site's commit gets two different tokens for the same bytes,
+/// and a save on either commits.
+#[test]
+fn tokens_read_at_different_coordinates_are_both_valid_for_an_unwritten_site() {
+    let save_on = |later_token: bool| {
+        let mut aperture = mount();
+        let (readme, main) = (site(README), site(MAIN));
+        let early = aperture.projection(readme).expect("projection");
+        let main_read = aperture.projection(main).expect("projection");
+        aperture.committed(main, main_read.basis, b"fn main() { run() }\n");
+        let late = aperture.projection(readme).expect("projection");
+        assert_eq!(early.bytes, late.bytes);
+        assert_ne!(early.basis, late.basis);
+
+        let chosen = if later_token { late.basis } else { early.basis };
+        aperture.committed(readme, chosen, b"saved\n")
+    };
+
+    assert_eq!(save_on(false).origin_tick, 0);
+    assert_eq!(save_on(true).origin_tick, 1);
+}
+
+/// A token is not minted anew for every read. Two reads at one coordinate
+/// reissue the same token, so two writers that read there hold one token,
+/// and the first save on it makes it stale for the other.
+#[test]
+fn a_read_at_the_same_coordinate_reissues_the_same_token() {
+    let mut aperture = mount();
+    let readme = site(README);
+    let first = aperture.projection(readme).expect("projection").basis;
+    let second = aperture.projection(readme).expect("projection").basis;
+    assert_eq!(first, second);
+
+    aperture.committed(readme, first, b"first\n");
+    assert_eq!(
+        aperture.decide(&proposal(readme, second, b"second\n")),
+        Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+    );
+}
+
+/// Content above the 64 KiB input ceiling of an authored effect package
+/// commits under the fixed operation.
+#[test]
+fn content_larger_than_the_authored_input_ceiling_commits() {
+    let mut aperture = mount();
+    let main = site(MAIN);
+    let before = aperture.projection(main).expect("projection");
+    let large: Vec<u8> = (0..300 * 1024_u32)
+        .map(|index| u8::try_from(index % 251).expect("below 251"))
+        .collect();
+
+    aperture.committed(main, before.basis, &large);
+
+    let after = aperture.projection(main).expect("projection");
+    assert_eq!(after.byte_len, 300 * 1024);
+    assert_eq!(after.content_digest, FileContentDigest::for_bytes(&large));
+}
+
+/// Settlement is durable. A fresh host on the same filesystem WAL holds the
+/// saved bytes, still reports the outcome of the save, and keeps saving.
+#[test]
+fn a_fresh_host_on_the_same_wal_holds_the_saved_bytes_and_keeps_saving() {
+    let dir = wal_dir("reopen");
+    let files: [(&str, &[u8]); 2] = [(README, README_AT_GENESIS), (NOTES, b"notes\n")];
+    let readme = site(README);
+
+    let saved = {
+        let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
+        let before = aperture.projection(readme).expect("projection");
+        aperture.committed(readme, before.basis, b"# saved before the restart\n")
+    };
+
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    assert_eq!(fresh.outcome(&saved.submission), Decided::Committed(saved));
+    let recovered = fresh.projection(readme).expect("projection");
+    assert_eq!(recovered.bytes, b"# saved before the restart\n");
+    let recovered_at = fresh.read_coordinate(recovered.basis);
+    assert_eq!(recovered_at.commit_id(), saved.commit_id);
+    assert_eq!(recovered_at.state_root(), saved.state_root_after);
+
+    let next = fresh.committed(readme, recovered.basis, b"# saved after the restart\n");
+    assert_eq!(next.state_root_before, saved.state_root_after);
+    assert_eq!(fresh.bytes(readme), b"# saved after the restart\n");
+}
+
+/// After a restart a token is valid only on evidence the host can recover.
+/// A token issued before the restart is unknown to a fresh host, which
+/// submits nothing for it. Once the fresh host reads the site at the same
+/// coordinate it reissues the identical token from the recovered history,
+/// and a save on that token commits.
+#[test]
+fn a_token_from_before_a_restart_is_unknown_until_the_site_is_read_again() {
+    let dir = wal_dir("reissue");
+    let files: [(&str, &[u8]); 2] = [(README, README_AT_GENESIS), (NOTES, b"notes\n")];
+    let (readme, notes) = (site(README), site(NOTES));
+
+    let held = {
+        let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
+        let notes_read = aperture.projection(notes).expect("projection");
+        aperture.committed(notes, notes_read.basis, b"more notes\n");
+        aperture.projection(readme).expect("projection").basis
+    };
+
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    let before = fresh.tick_now(notes);
+    assert_eq!(
+        fresh.decide(&proposal(readme, held, b"too early\n")),
+        Decided::UnknownBasis
+    );
+    assert_eq!(fresh.tick_now(notes), before, "nothing was submitted");
+
+    let reissued = fresh.projection(readme).expect("projection").basis;
+    assert_eq!(reissued, held, "the same coordinate yields the same token");
+    fresh.committed(readme, held, b"saved after the restart\n");
+    assert_eq!(fresh.bytes(readme), b"saved after the restart\n");
+}
+
+/// A token for a coordinate the site left before a restart cannot be
+/// verified afterwards: the fresh host holds no read for it and its own read
+/// issues a different token. The answer is unknown. It is never success, and
+/// the host does not claim to know the token was once valid.
+#[test]
+fn a_token_the_site_left_before_a_restart_stays_unknown() {
+    let dir = wal_dir("left");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let readme = site(README);
+
+    let held = {
+        let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
+        let read = aperture.projection(readme).expect("projection").basis;
+        aperture.committed(readme, read, b"changed\n");
+        read
+    };
+
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    let current = fresh.projection(readme).expect("projection").basis;
+    assert_ne!(current, held);
+    assert_eq!(
+        fresh.decide(&proposal(readme, held, b"late\n")),
+        Decided::UnknownBasis
+    );
+    assert_eq!(fresh.bytes(readme), b"changed\n");
+}
+
+/// One live host owns a WAL directory. A second cannot open it, so two
+/// processes share a worldline through its owner, never by opening the log
+/// twice.
+#[test]
+fn a_second_live_host_cannot_open_the_same_wal() {
+    let dir = wal_dir("lease");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let _owner = RuntimeFileAperture::open(&files, Some(&dir));
+
+    let Err(refusal) = RuntimeFileAperture::try_open(&files, Some(&dir)).map(drop) else {
+        panic!("a second live host opened the log");
+    };
+    assert!(
+        refusal.contains("WriterEpochLeaseUnavailable"),
+        "refused for the writer lease: {refusal}"
+    );
+}
+
+/// The in-memory reference and the runtime binding give the same answers, in
+/// the contract's types as they are today, for a fresh save and a stale one.
+#[test]
+fn the_reference_and_the_runtime_agree_on_a_fresh_and_a_stale_save() {
+    let (mut reference, readme, reference_basis) = reference();
+    let mut runtime = mount();
+    let runtime_basis = runtime.projection(readme).expect("projection").basis;
+
+    // A fresh save is admitted by both.
+    let reference_receipt = reference
+        .propose_content(proposal(readme, reference_basis, b"fresh\n"))
+        .expect("admitted");
+    let (runtime_receipt, _) = runtime
+        .propose_content(&proposal(readme, runtime_basis, b"fresh\n"))
+        .expect("admitted");
+    assert_eq!(reference_receipt.posture, runtime_receipt.posture);
+    assert_eq!(
+        reference_receipt.projection.bytes,
+        runtime_receipt.projection.bytes
+    );
+    assert_eq!(
+        reference_receipt.projection.content_digest,
+        runtime_receipt.projection.content_digest
+    );
+
+    // The basis each handed out first is now stale for both.
+    assert_eq!(
+        reference.propose_content(proposal(readme, reference_basis, b"stale\n")),
+        Err(FileApertureError::StaleBasis {
+            site_id: readme,
+            expected: reference_receipt.projection.basis,
+            actual: reference_basis,
+        })
+    );
+    let runtime_refusal = runtime
+        .propose_content(&proposal(readme, runtime_basis, b"stale\n"))
+        .map(|(receipt, _)| receipt);
+    // The runtime names a fresh basis, read after the refusal was recorded.
+    assert!(matches!(
+        runtime_refusal,
+        Err(FileApertureError::StaleBasis { site_id, actual, .. })
+            if site_id == readme && actual == runtime_basis
+    ));
+    assert_eq!(
+        reference.projection(readme).expect("projection").bytes,
+        b"fresh\n"
+    );
+    assert_eq!(runtime.bytes(readme), b"fresh\n");
+}

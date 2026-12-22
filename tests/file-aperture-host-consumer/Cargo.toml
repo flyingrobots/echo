@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+# A downstream consumer that binds the file-aperture contract to a trusted
+# runtime (echo#719, echo#447). It sits outside the workspace on purpose, for
+# the reason `tests/public-effect-host-consumer` gives: only a separate
+# package proves that `trusted_runtime` alone is enough. It also keeps the
+# workspace manifest and `Cargo.lock` unchanged.
+[package]
+name = "echo-file-aperture-host-consumer"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.96.0"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[dev-dependencies]
+blake3 = "=1.8.2"
+echo-file-aperture = { path = "../../crates/echo-file-aperture" }
+warp-core = { path = "../../crates/warp-core", default-features = false, features = ["trusted_runtime"] }
+
+[[test]]
+name = "file_aperture_host"
+path = "file_aperture_host.rs"
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

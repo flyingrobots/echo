@@ -243,11 +243,13 @@ pub(crate) struct Evidence {
 pub(crate) enum Retained {
     Committed(Evidence),
     Obstructed(EchoOperationObstructionKindV1),
-    /// Another Action in the same Tick wrote the same site. Echo settles a
-    /// Tick's Actions in the order of their ingress IDs, each a hash of its
-    /// envelope, and the first in that order to claim a footprint keeps it.
-    /// So which of two rivals commits does not depend on which was submitted
-    /// first.
+    /// Another Action in the same Tick wrote the same site. Which of two
+    /// rivals commits does not depend on which was submitted first, and a
+    /// test here shows that much. The rule itself is in `warp-core`, in
+    /// `head_inbox.rs` and `echo_operation/settlement/selection.rs`: a
+    /// Tick's Actions are settled in the order of their ingress IDs, each a
+    /// hash of its envelope, and the first in that order to claim a
+    /// footprint keeps it.
     RejectedFootprintConflict,
     /// Echo's admission policy refused the Action in the pass of a Tick,
     /// before evaluating it. Echo retains the refusal and no outcome.

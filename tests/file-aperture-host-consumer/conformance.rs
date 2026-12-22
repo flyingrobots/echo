@@ -995,10 +995,10 @@ const NEVER_SUBMITTED: [u8; 32] = [0xEE; 32];
 /// What comes back is the whole invocation. Echo decodes it, and this test
 /// finds the proposed bytes as a run of bytes inside the canonical encoding.
 /// The decoded invocation does not carry them as application input, which
-/// is asserted. That no other call of it returns them is read from
-/// `warp-core`'s source and is not something a test here would notice
-/// changing. A host that wanted them back would have to read the encoding
-/// itself.
+/// is asserted. That it has no accessor for them is read from `warp-core`'s
+/// source and is not something a test here would notice changing. Its
+/// `Debug` output does print them. A host that wanted them back would have
+/// to read the encoding itself.
 #[test]
 fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_restart() {
     let dir = wal_dir("uncommitted-requests");
@@ -1023,6 +1023,8 @@ fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_resta
         let on_a_stale_basis = proposal(readme, left, stale_bytes);
         let granted = on_a_stale_basis.capability;
         let obstructed = aperture.submit(&on_a_stale_basis).expect("a submission");
+        // Echo returns a request that is still waiting for its Tick as well.
+        assert!(aperture.retained_invocation(&obstructed).is_some());
         aperture.tick();
         assert_eq!(
             aperture.outcome(&obstructed),

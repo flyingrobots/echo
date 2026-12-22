@@ -1750,6 +1750,158 @@ fn two_apertures_in_one_scope_share_a_reading_name_only_for_the_same_history() -
     Ok(())
 }
 
+/// Opens an aperture in [`SCOPE`] that binds `/x` and `/y` to a causal site
+/// each. Returns it with the host file site of `/x`.
+fn aperture_with_x_and_y() -> Result<(InMemoryFileAperture, FileSiteId), FileApertureError> {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let x = bind(&mut aperture, "/x", CausalSiteId::from_bytes([0xA1; 32]))?;
+    bind(&mut aperture, "/y", CausalSiteId::from_bytes([0xA2; 32]))?;
+    Ok((aperture, x))
+}
+
+/// A coordinate names every change and not the last one. Two apertures in
+/// one scope whose last change is the same, after different earlier ones,
+/// hold different bytes at the site that changed earlier and name its
+/// readings apart.
+#[test]
+fn a_coordinate_names_the_changes_before_the_last_one() -> TestResult {
+    let (mut left, x) = aperture_with_x_and_y()?;
+    left.observe(snapshot("/x", b"one")?)?;
+    left.observe(snapshot("/y", b"last")?)?;
+    let (mut right, _) = aperture_with_x_and_y()?;
+    right.observe(snapshot("/x", b"another")?)?;
+    right.observe(snapshot("/y", b"last")?)?;
+
+    let (in_left, in_right) = (left.projection(x)?, right.projection(x)?);
+    assert_ne!(in_left.bytes, in_right.bytes);
+    assert_eq!(in_left.reading.causal_site, in_right.reading.causal_site);
+    assert_ne!(in_left.reading.coordinate, in_right.reading.coordinate);
+    Ok(())
+}
+
+/// A coordinate names which site a change was to. Two apertures in one
+/// scope that saw the same bytes arrive in the same order, at different
+/// sites, hold different bytes at one site and name its readings apart.
+#[test]
+fn a_coordinate_names_the_site_each_change_was_to() -> TestResult {
+    let (mut left, x) = aperture_with_x_and_y()?;
+    let (mut right, _) = aperture_with_x_and_y()?;
+    for aperture in [&mut left, &mut right] {
+        aperture.observe(snapshot("/x", b"same")?)?;
+        aperture.observe(snapshot("/y", b"same")?)?;
+    }
+    left.observe(snapshot("/x", b"changed")?)?;
+    right.observe(snapshot("/y", b"changed")?)?;
+
+    let (in_left, in_right) = (left.projection(x)?, right.projection(x)?);
+    assert_eq!(in_left.bytes, b"changed");
+    assert_eq!(in_right.bytes, b"same");
+    assert_ne!(in_left.reading.coordinate, in_right.reading.coordinate);
+    Ok(())
+}
+
+/// The host file site a change came through does not say which causal site
+/// it was to: that is the binding's to say, and two apertures in one scope
+/// can bind the same two paths the other way round. They then see the same
+/// bytes arrive through the same host file sites, hold different bytes at
+/// each causal site, and name its readings apart.
+#[test]
+fn a_coordinate_names_the_causal_site_and_not_only_the_host_site_it_came_through() -> TestResult {
+    let (first, second) = (
+        CausalSiteId::from_bytes([0xA1; 32]),
+        CausalSiteId::from_bytes([0xA2; 32]),
+    );
+    let mut readings = Vec::new();
+    for (at_x, at_y) in [(first, second), (second, first)] {
+        let mut aperture = InMemoryFileAperture::new(SCOPE);
+        let x = bind(&mut aperture, "/x", at_x)?;
+        let y = bind(&mut aperture, "/y", at_y)?;
+        aperture.observe(snapshot("/x", b"through x")?)?;
+        aperture.observe(snapshot("/y", b"through y")?)?;
+        // The reading of the causal site `first`, whichever path reaches it.
+        let through = if at_x == first { x } else { y };
+        readings.push(aperture.projection(through)?);
+    }
+
+    assert_eq!(readings[0].reading.causal_site, first);
+    assert_eq!(readings[1].reading.causal_site, first);
+    assert_eq!(readings[0].bytes, b"through x");
+    assert_eq!(readings[1].bytes, b"through y");
+    assert_ne!(
+        readings[0].reading.coordinate,
+        readings[1].reading.coordinate
+    );
+    Ok(())
+}
+
+/// A coordinate names what a commit saved. Two apertures in one scope that
+/// imported the same bytes and committed different ones name the readings
+/// of what they committed apart.
+#[test]
+fn a_coordinate_names_the_bytes_a_commit_saved() -> TestResult {
+    let (mut left, x) = aperture_with_x_and_y()?;
+    let (mut right, _) = aperture_with_x_and_y()?;
+    let mut committed = Vec::new();
+    for (aperture, bytes) in [(&mut left, b"left".as_slice()), (&mut right, b"right")] {
+        let imported = aperture.observe(snapshot("/x", b"same")?)?;
+        let saved = propose(aperture, 1, x, imported.projection.basis, bytes)?;
+        let FileContentDecision::Committed { projection } = saved.decision else {
+            return Err(format!("a commit, got {:?}", saved.decision).into());
+        };
+        assert_eq!(aperture.projection(x)?, projection);
+        committed.push(projection);
+    }
+
+    assert_ne!(committed[0].bytes, committed[1].bytes);
+    assert_ne!(
+        committed[0].reading.coordinate,
+        committed[1].reading.coordinate
+    );
+    Ok(())
+}
+
+/// A coordinate names the host file site a causal site was imported
+/// through. Two apertures in one scope that bind one causal site, one to a
+/// file by its path and one to the same file by a platform identity, read
+/// the same bytes on the same basis through different host file sites. The
+/// readings differ in the host file site and its identity posture, so they
+/// are named apart, and a cache that holds both serves each its own.
+#[test]
+fn a_coordinate_names_the_host_file_site_a_causal_site_was_imported_through() -> TestResult {
+    let causal_site = CausalSiteId::from_bytes([0xA1; 32]);
+    let mut readings = Vec::new();
+    for identity in [
+        HostFileIdentity::new(b"/README.md", None)?,
+        identity_with_platform("/README.md", b"dev:1:inode:10")?,
+    ] {
+        let mut aperture = InMemoryFileAperture::new(SCOPE);
+        aperture.declare_binding(FileSiteBinding {
+            scope: SCOPE,
+            host_site: identity.site_id()?,
+            causal_site,
+        })?;
+        let observed = aperture.observe(HostFileSnapshot::new(identity, b"ours".to_vec())?)?;
+        readings.push(observed.projection);
+    }
+    let (by_path, by_platform) = (&readings[0], &readings[1]);
+
+    assert_eq!(by_path.bytes, by_platform.bytes);
+    assert_eq!(by_path.basis, by_platform.basis);
+    assert_ne!(by_path.site_id, by_platform.site_id);
+    assert_ne!(
+        by_path.site_identity_posture,
+        by_platform.site_identity_posture
+    );
+    assert_ne!(by_path.reading.coordinate, by_platform.reading.coordinate);
+
+    let mut cache = FileReadingCache::default();
+    assert_eq!(cache.insert(by_path.clone()), None);
+    assert_eq!(cache.insert(by_platform.clone()), None);
+    assert_eq!(cache.get(&by_path.reading), Some(by_path));
+    assert_eq!(cache.get(&by_platform.reading), Some(by_platform));
+    Ok(())
+}
+
 /// Equal bytes do not establish causal identity. Two causal sites holding
 /// identical bytes, read at one coordinate under one law and one aperture,
 /// yield readings whose names differ in the causal site and in nothing

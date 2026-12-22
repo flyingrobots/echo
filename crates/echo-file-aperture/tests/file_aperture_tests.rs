@@ -7,9 +7,9 @@ use echo_file_aperture::{
     FileCapabilityRef, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
     FileContentProjection, FileContentProposal, FileContractVersion, FileObstructionReason,
     FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCache,
-    FileReadingKey, FileSiteBinding, FileSiteId, FileSiteIdentityPosture, FileSiteResolution,
-    HostFileFingerprint, HostFileIdentity, HostFileObservationReceipt, HostFileSnapshot,
-    HostObservationPosture, InMemoryFileAperture, MaterializationVerificationPosture,
+    FileReadingKey, FileSiteBinding, FileSiteId, FileSiteIdentityPosture, HostFileFingerprint,
+    HostFileIdentity, HostFileObservationReceipt, HostFileSnapshot, HostObservationPosture,
+    InMemoryFileAperture, MaterializationVerificationPosture,
 };
 
 /// The capability these tests make their requests under. The reference
@@ -46,11 +46,11 @@ fn observe_bound(
     aperture: &mut InMemoryFileAperture,
     snapshot: HostFileSnapshot,
 ) -> Result<HostFileObservationReceipt, FileApertureError> {
-    let host_site = snapshot.identity.site_resolution()?;
+    let host_site = snapshot.identity.site_id()?;
     aperture.declare_binding(FileSiteBinding {
         scope: aperture.scope(),
         host_site,
-        causal_site: causal_site_for(host_site.file_site_id),
+        causal_site: causal_site_for(host_site),
     })?;
     aperture.observe(snapshot)
 }
@@ -1284,9 +1284,9 @@ fn a_capability_reference_keeps_its_bytes_and_never_prints_them() -> TestResult 
     Ok(())
 }
 
-/// A host site that names its file by path alone.
-fn path_site(path: &str) -> Result<FileSiteResolution, FileApertureError> {
-    HostFileIdentity::new(path.as_bytes(), None)?.site_resolution()
+/// The host site of a file named by path alone.
+fn path_site(path: &str) -> Result<FileSiteId, FileApertureError> {
+    HostFileIdentity::new(path.as_bytes(), None)?.site_id()
 }
 
 /// Declares, in `SCOPE`, the binding of the path-bound host site at `path` to
@@ -1302,7 +1302,7 @@ fn bind(
         host_site,
         causal_site,
     })?;
-    Ok(host_site.file_site_id)
+    Ok(host_site)
 }
 
 const UNRESOLVED: FileContentDecision = FileContentDecision::Obstructed {
@@ -1310,8 +1310,12 @@ const UNRESOLVED: FileContentDecision = FileContentDecision::Obstructed {
 };
 
 /// A host file site resolves to a causal site through a binding someone
-/// declared. The binding resolves the same way each time, a read through it
-/// names the causal site, and a save through it commits there.
+/// declared. A read through it names the causal site, and a save through it
+/// commits there.
+///
+/// The binding goes on resolving to the same causal site: after a save
+/// through it, after a binding is declared for another host site, and after
+/// that other site is observed and saved to.
 #[test]
 fn a_declared_binding_resolves_and_a_save_through_it_commits() -> TestResult {
     let mut aperture = InMemoryFileAperture::new(SCOPE);
@@ -1321,7 +1325,6 @@ fn a_declared_binding_resolves_and_a_save_through_it_commits() -> TestResult {
 
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
 
-    assert_eq!(aperture.resolve(site_id), Ok(causal_site));
     assert_eq!(aperture.resolve(site_id), Ok(causal_site));
     assert_eq!(initial.site_id, site_id);
     assert_eq!(initial.projection.reading.causal_site, causal_site);
@@ -1334,6 +1337,64 @@ fn a_declared_binding_resolves_and_a_save_through_it_commits() -> TestResult {
     assert_eq!(projection.reading.causal_site, causal_site);
     assert_eq!(projection.bytes, b"two");
     assert_eq!(aperture.projection(site_id)?, projection);
+    assert_eq!(aperture.resolve(site_id), Ok(causal_site));
+
+    let other = observe_bound(&mut aperture, snapshot("/tmp/other.txt", b"one")?)?;
+    propose(
+        &mut aperture,
+        2,
+        other.site_id,
+        other.projection.basis,
+        b"two",
+    )?;
+    assert_eq!(aperture.resolve(site_id), Ok(causal_site));
+    assert_eq!(
+        aperture.projection(site_id)?.reading.causal_site,
+        causal_site
+    );
+    Ok(())
+}
+
+/// A binding states no strength of evidence. A reading reports the strength
+/// the observation saw, for a site identified by its path alone and for one
+/// identified by the platform, and a retry's reading reports it too.
+#[test]
+fn a_reading_reports_the_identity_posture_the_observation_saw() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let by_path = observe_bound(&mut aperture, snapshot("/tmp/by-path.txt", b"one")?)?;
+    let by_platform = observe_bound(
+        &mut aperture,
+        HostFileSnapshot::new(
+            identity_with_platform("/tmp/by-platform.txt", b"dev:1:inode:10")?,
+            b"one".to_vec(),
+        )?,
+    )?;
+
+    for (observed, posture) in [
+        (&by_path, FileSiteIdentityPosture::PathBound),
+        (&by_platform, FileSiteIdentityPosture::PlatformStable),
+    ] {
+        assert_eq!(observed.site_identity_posture, posture);
+        assert_eq!(observed.projection.site_identity_posture, posture);
+        assert_eq!(
+            aperture.projection(observed.site_id)?.site_identity_posture,
+            posture
+        );
+    }
+    let saved = propose(
+        &mut aperture,
+        1,
+        by_platform.site_id,
+        by_platform.projection.basis,
+        b"two",
+    )?;
+    let FileContentDecision::Committed { projection } = saved.decision else {
+        return Err(format!("a commit, got {:?}", saved.decision).into());
+    };
+    assert_eq!(
+        projection.site_identity_posture,
+        FileSiteIdentityPosture::PlatformStable
+    );
     Ok(())
 }
 
@@ -1381,9 +1442,16 @@ fn a_host_site_with_no_binding_is_unresolved_and_the_path_is_no_fallback() -> Te
     Ok(())
 }
 
-/// A host site with two candidate bindings is ambiguous. It is unresolved,
-/// the aperture chooses neither candidate, and both causal sites keep their
-/// content.
+/// A host site with two candidate bindings is ambiguous, and the aperture
+/// chooses neither candidate.
+///
+/// Here the site was already read through its first binding, whose causal
+/// site holds content, when the second is declared. From then on every call
+/// through it is unresolved. A save on the basis that was valid a moment
+/// ago is refused, so the first candidate is not chosen, and the failure is
+/// `Ambiguous` and not `Invalid`, so the second, which holds nothing, is
+/// not chosen either. An observation the aperture refuses takes no
+/// observation ID.
 #[test]
 fn a_host_site_with_two_candidate_bindings_is_unresolved_and_neither_is_chosen() -> TestResult {
     let mut aperture = InMemoryFileAperture::new(SCOPE);
@@ -1391,42 +1459,55 @@ fn a_host_site_with_two_candidate_bindings_is_unresolved_and_neither_is_chosen()
         CausalSiteId::from_bytes([0xA1; 32]),
         CausalSiteId::from_bytes([0xA2; 32]),
     );
-    let through_first = bind(&mut aperture, "/tmp/first.txt", first)?;
-    let through_second = bind(&mut aperture, "/tmp/second.txt", second)?;
-    let one = aperture.observe(snapshot("/tmp/first.txt", b"one")?)?;
-    let two = aperture.observe(snapshot("/tmp/second.txt", b"two")?)?;
-    let both = bind(&mut aperture, "/tmp/both.txt", first)?;
-    assert_eq!(aperture.resolve(both), Ok(first));
+    let site_id = bind(&mut aperture, "/tmp/demo.txt", first)?;
+    let read = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    assert_eq!(read.observation_id, 0);
+    assert_eq!(aperture.resolve(site_id), Ok(first));
 
-    bind(&mut aperture, "/tmp/both.txt", second)?;
+    bind(&mut aperture, "/tmp/demo.txt", second)?;
 
-    assert_eq!(aperture.resolve(both), Err(FileBindingFailure::Ambiguous));
+    let ambiguous = FileApertureError::UnresolvedFileSite {
+        site_id,
+        failure: FileBindingFailure::Ambiguous,
+    };
     assert_eq!(
-        aperture.projection(both),
-        Err(FileApertureError::UnresolvedFileSite {
-            site_id: both,
-            failure: FileBindingFailure::Ambiguous
+        aperture.resolve(site_id),
+        Err(FileBindingFailure::Ambiguous)
+    );
+    assert_eq!(aperture.projection(site_id), Err(ambiguous.clone()));
+    assert_eq!(
+        aperture.observe(snapshot("/tmp/demo.txt", b"two")?),
+        Err(ambiguous.clone())
+    );
+    assert_eq!(
+        aperture.verify_materialization(
+            site_id,
+            read.projection.basis,
+            snapshot("/tmp/demo.txt", b"one")?
+        ),
+        Err(ambiguous)
+    );
+    let refused = propose(&mut aperture, 1, site_id, read.projection.basis, b"two")?;
+    assert_eq!(refused.decision, UNRESOLVED);
+
+    // Declaring either candidate again does not make the site resolve.
+    bind(&mut aperture, "/tmp/demo.txt", first)?;
+    assert_eq!(
+        aperture.resolve(site_id),
+        Err(FileBindingFailure::Ambiguous)
+    );
+    // A candidate's causal site is spoken for: no other host site binds it.
+    assert_eq!(
+        bind(&mut aperture, "/tmp/elsewhere.txt", second),
+        Err(FileApertureError::CausalSiteAlreadyBound {
+            causal_site: second,
+            host_site: site_id
         })
     );
-    for (number, basis) in [(1, one.projection.basis), (2, two.projection.basis)] {
-        let receipt = propose(&mut aperture, number, both, basis, b"three")?;
-        assert_eq!(receipt.decision, UNRESOLVED);
-    }
-    assert_eq!(
-        aperture.observe(snapshot("/tmp/both.txt", b"three")?),
-        Err(FileApertureError::UnresolvedFileSite {
-            site_id: both,
-            failure: FileBindingFailure::Ambiguous
-        })
-    );
-    assert_eq!(
-        revision(&aperture.projection(through_first)?),
-        revision(&one.projection)
-    );
-    assert_eq!(
-        revision(&aperture.projection(through_second)?),
-        revision(&two.projection)
-    );
+
+    // The refused observation took no ID: the next one is numbered 1.
+    let next = observe_bound(&mut aperture, snapshot("/tmp/other.txt", b"one")?)?;
+    assert_eq!(next.observation_id, 1);
     Ok(())
 }
 
@@ -1477,15 +1558,16 @@ fn a_binding_declared_for_another_scope_is_refused() -> TestResult {
         })
     );
     assert_eq!(
-        aperture.resolve(host_site.file_site_id),
+        aperture.resolve(host_site),
         Err(FileBindingFailure::Missing)
     );
     Ok(())
 }
 
 /// Equal paths do not establish causal identity. The same path in two scopes
-/// is the same host site id, and it resolves to the causal site each scope's
-/// binding names.
+/// is the same host site ID, and in each scope it resolves to the causal
+/// site that scope's binding names. A binding from one scope is refused in
+/// the other, so neither scope's answer can reach the other.
 #[test]
 fn equal_paths_in_two_scopes_resolve_to_different_causal_sites() -> TestResult {
     let (left_scope, right_scope) = (
@@ -1499,44 +1581,96 @@ fn equal_paths_in_two_scopes_resolve_to_different_causal_sites() -> TestResult {
     let host_site = path_site("/README.md")?;
     let mut left = InMemoryFileAperture::new(left_scope);
     let mut right = InMemoryFileAperture::new(right_scope);
-    left.declare_binding(FileSiteBinding {
+    let left_binding = FileSiteBinding {
         scope: left_scope,
         host_site,
         causal_site: left_site,
-    })?;
+    };
+    left.declare_binding(left_binding)?;
     right.declare_binding(FileSiteBinding {
         scope: right_scope,
         host_site,
         causal_site: right_site,
     })?;
+    assert_eq!(
+        right.declare_binding(left_binding),
+        Err(FileApertureError::BindingOutOfScope {
+            binding_scope: left_scope,
+            aperture_scope: right_scope
+        })
+    );
 
     let in_left = left.observe(snapshot("/README.md", b"same")?)?;
     let in_right = right.observe(snapshot("/README.md", b"same")?)?;
 
     assert_eq!(in_left.site_id, in_right.site_id);
-    assert_eq!(left.resolve(host_site.file_site_id), Ok(left_site));
-    assert_eq!(right.resolve(host_site.file_site_id), Ok(right_site));
-    assert_ne!(in_left.projection.reading, in_right.projection.reading);
+    assert_eq!(left.resolve(host_site), Ok(left_site));
+    assert_eq!(right.resolve(host_site), Ok(right_site));
+    assert_eq!(in_left.projection.reading.causal_site, left_site);
+    assert_eq!(in_right.projection.reading.causal_site, right_site);
     assert_ne!(in_left.projection.basis, in_right.projection.basis);
     Ok(())
 }
 
+/// A reading's name belongs to the aperture that took it. Two apertures in
+/// two scopes that bind the same path to the same causal site ID, and have
+/// changed the same number of times, still name their readings apart. So a
+/// cache that holds both serves each aperture its own bytes.
+#[test]
+fn two_apertures_never_give_two_readings_one_name() -> TestResult {
+    let (left_scope, right_scope) = (
+        FileBindingScope::from_bytes([0x01; 32]),
+        FileBindingScope::from_bytes([0x02; 32]),
+    );
+    let causal_site = CausalSiteId::from_bytes([0xA1; 32]);
+    let host_site = path_site("/README.md")?;
+    let mut left = InMemoryFileAperture::new(left_scope);
+    let mut right = InMemoryFileAperture::new(right_scope);
+    for (aperture, scope) in [(&mut left, left_scope), (&mut right, right_scope)] {
+        aperture.declare_binding(FileSiteBinding {
+            scope,
+            host_site,
+            causal_site,
+        })?;
+    }
+
+    let in_left = left.observe(snapshot("/README.md", b"left")?)?.projection;
+    let in_right = right.observe(snapshot("/README.md", b"right")?)?.projection;
+
+    assert_eq!(in_left.reading.causal_site, in_right.reading.causal_site);
+    assert_eq!(in_left.reading.law, in_right.reading.law);
+    assert_eq!(in_left.reading.aperture, in_right.reading.aperture);
+    assert_ne!(in_left.reading.coordinate, in_right.reading.coordinate);
+    assert_ne!(in_left.reading, in_right.reading);
+
+    let mut cache = FileReadingCache::default();
+    assert_eq!(cache.insert(in_left.clone()), None);
+    assert_eq!(cache.insert(in_right.clone()), None);
+    assert_eq!(cache.get(&in_left.reading), Some(&in_left));
+    assert_eq!(cache.get(&in_right.reading), Some(&in_right));
+    Ok(())
+}
+
 /// Equal bytes do not establish causal identity. Two causal sites holding
-/// identical bytes yield readings that are not equal, and a token for one is
-/// not a token for the other.
+/// identical bytes, read at one coordinate under one law and one aperture,
+/// yield readings whose names differ in the causal site and in nothing
+/// else. A token for one is not a token for the other.
 #[test]
 fn two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens() -> TestResult {
     let mut aperture = InMemoryFileAperture::new(SCOPE);
     let first = observe_bound(&mut aperture, snapshot("/tmp/first.txt", b"same")?)?;
     let second = observe_bound(&mut aperture, snapshot("/tmp/second.txt", b"same")?)?;
-    let (first, second) = (first.projection, second.projection);
+    let first = aperture.projection(first.site_id)?;
+    let second = aperture.projection(second.site_id)?;
 
     assert_eq!(first.bytes, second.bytes);
     assert_eq!(first.content_digest, second.content_digest);
+    assert_eq!(first.reading.coordinate, second.reading.coordinate);
+    assert_eq!(first.reading.law, second.reading.law);
+    assert_eq!(first.reading.aperture, second.reading.aperture);
     assert_ne!(first.reading.causal_site, second.reading.causal_site);
     assert_ne!(first.reading, second.reading);
     assert_ne!(first.basis, second.basis);
-    assert_ne!(first, second);
 
     let crossed = propose(&mut aperture, 1, second.site_id, first.basis, b"other")?;
     assert_eq!(
@@ -1549,30 +1683,47 @@ fn two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens(
     Ok(())
 }
 
-/// The causal site is what an operation is about. Two host sites bound to
-/// one causal site read the same reading of it, a token read through one is
-/// valid through the other, and a save through one is what the other reads.
+/// In one scope a causal site is bound to one host file site. A binding of a
+/// second host site to it is refused, and the second site stays unbound.
+///
+/// What it would mean for two host files to be one causal site is not
+/// decided: an observation through the second, whose file has not been
+/// written since a save through the first, would read as an external change
+/// and put the old bytes back. The save here survives because the second
+/// site cannot observe.
 #[test]
-fn two_host_sites_bound_to_one_causal_site_read_and_write_the_same_site() -> TestResult {
+fn a_causal_site_is_bound_to_one_host_site_and_a_second_is_refused() -> TestResult {
     let mut aperture = InMemoryFileAperture::new(SCOPE);
     let causal_site = CausalSiteId::from_bytes([0xA1; 32]);
     let here = bind(&mut aperture, "/tmp/here.txt", causal_site)?;
-    let there = bind(&mut aperture, "/tmp/there.txt", causal_site)?;
-    aperture.observe(snapshot("/tmp/here.txt", b"one")?)?;
+    let read = aperture.observe(snapshot("/tmp/here.txt", b"one")?)?;
+    let saved = propose(&mut aperture, 1, here, read.projection.basis, b"two")?;
+    let FileContentDecision::Committed { projection: saved } = saved.decision else {
+        return Err(format!("a commit, got {:?}", saved.decision).into());
+    };
+    let there = path_site("/tmp/there.txt")?;
 
-    let through_here = aperture.projection(here)?;
-    let through_there = aperture.projection(there)?;
-    assert_eq!(through_here.reading, through_there.reading);
-    assert_eq!(through_here.basis, through_there.basis);
-    assert_eq!(through_here.bytes, through_there.bytes);
+    let second = bind(&mut aperture, "/tmp/there.txt", causal_site);
 
-    let saved = propose(&mut aperture, 1, there, through_here.basis, b"two")?;
-    assert!(
-        matches!(saved.decision, FileContentDecision::Committed { .. }),
-        "{:?}",
-        saved.decision
+    assert_eq!(
+        second,
+        Err(FileApertureError::CausalSiteAlreadyBound {
+            causal_site,
+            host_site: here
+        })
     );
-    assert_eq!(aperture.projection(here)?.bytes, b"two");
+    assert_eq!(aperture.resolve(there), Err(FileBindingFailure::Missing));
+    let unbound = FileApertureError::UnresolvedFileSite {
+        site_id: there,
+        failure: FileBindingFailure::Missing,
+    };
+    assert_eq!(
+        aperture.observe(snapshot("/tmp/there.txt", b"one")?),
+        Err(unbound)
+    );
+    assert_eq!(revision(&aperture.projection(here)?), revision(&saved));
+    // The one binding the site has can still be declared again.
+    assert_eq!(bind(&mut aperture, "/tmp/here.txt", causal_site), Ok(here));
     Ok(())
 }
 
@@ -1591,8 +1742,8 @@ fn a_reading_names_its_causal_site_coordinate_law_and_aperture() -> TestResult {
         FileReadingKey {
             causal_site: causal_site_for(quiet.site_id),
             coordinate: before.reading.coordinate,
-            law: InMemoryFileAperture::OPTIC_LAW,
-            aperture: InMemoryFileAperture::OPTIC_APERTURE,
+            law: FileOpticLaw::CONTENT,
+            aperture: FileOpticAperture::WHOLE_SITE,
         }
     );
     assert_eq!(aperture.projection(quiet.site_id)?, before);
@@ -1608,6 +1759,8 @@ fn a_reading_names_its_causal_site_coordinate_law_and_aperture() -> TestResult {
 
     assert_ne!(after.reading.coordinate, before.reading.coordinate);
     assert_eq!(after.reading.causal_site, before.reading.causal_site);
+    assert_eq!(after.reading.law, before.reading.law);
+    assert_eq!(after.reading.aperture, before.reading.aperture);
     assert_eq!(after.basis, before.basis);
     assert_eq!(after.bytes, before.bytes);
     assert_ne!(after, before);
@@ -1615,9 +1768,10 @@ fn a_reading_names_its_causal_site_coordinate_law_and_aperture() -> TestResult {
 }
 
 /// A reading cached at one coordinate is not served for another coordinate.
-/// It is served there only when equivalence is shown, and the token the
-/// aperture issues at the other coordinate is what shows it: the same token
-/// for the same causal site, law and aperture is the same content.
+/// That holds for the site that changed and for the site that did not: the
+/// quiet site's bytes and basis are the same at both coordinates, and the
+/// cache still serves nothing there, because nothing has shown the two
+/// readings to be equivalent.
 #[test]
 fn a_reading_cached_at_one_coordinate_is_not_served_for_another() -> TestResult {
     let mut aperture = InMemoryFileAperture::new(SCOPE);
@@ -1626,9 +1780,10 @@ fn a_reading_cached_at_one_coordinate_is_not_served_for_another() -> TestResult 
     let cached_quiet = aperture.projection(quiet.site_id)?;
     let cached_busy = aperture.projection(busy.site_id)?;
     let mut cache = FileReadingCache::default();
-    cache.insert(cached_quiet.clone());
-    cache.insert(cached_busy.clone());
+    assert_eq!(cache.insert(cached_quiet.clone()), None);
+    assert_eq!(cache.insert(cached_busy.clone()), None);
     assert_eq!(cache.get(&cached_quiet.reading), Some(&cached_quiet));
+    assert_eq!(cache.get(&cached_busy.reading), Some(&cached_busy));
 
     propose(&mut aperture, 1, busy.site_id, cached_busy.basis, b"two")?;
     let quiet_now = aperture.projection(quiet.site_id)?;
@@ -1637,25 +1792,18 @@ fn a_reading_cached_at_one_coordinate_is_not_served_for_another() -> TestResult 
         quiet_now.reading.coordinate,
         cached_quiet.reading.coordinate
     );
+    assert_eq!(revision(&quiet_now), revision(&cached_quiet));
 
-    // Not served for the other coordinate.
     assert_eq!(cache.get(&quiet_now.reading), None);
     assert_eq!(cache.get(&busy_now.reading), None);
-    // Served there once the aperture's token shows the content is the same.
-    assert_eq!(
-        cache.get_equivalent(&quiet_now.reading, quiet_now.basis),
-        Some(&cached_quiet)
-    );
-    // The site that changed has another token, and nothing is served for it.
-    assert_eq!(
-        cache.get_equivalent(&busy_now.reading, busy_now.basis),
-        None
-    );
+    // The readings kept at the first coordinate are still served for it.
+    assert_eq!(cache.get(&cached_quiet.reading), Some(&cached_quiet));
+    assert_eq!(cache.get(&cached_busy.reading), Some(&cached_busy));
     Ok(())
 }
 
-/// A cached reading is not reused across causal sites, optic laws or optic
-/// apertures, whatever token is offered as equivalence.
+/// A cached reading is not served for another causal site, optic law or
+/// optic aperture.
 #[test]
 fn a_cached_reading_is_not_reused_across_sites_laws_or_apertures() -> TestResult {
     let mut aperture = InMemoryFileAperture::new(SCOPE);
@@ -1680,8 +1828,26 @@ fn a_cached_reading_is_not_reused_across_sites_laws_or_apertures() -> TestResult
 
     for other in [other_site, other_law, other_aperture] {
         assert_eq!(cache.get(&other), None);
-        assert_eq!(cache.get_equivalent(&other, cached.basis), None);
     }
-    assert_eq!(cache.get_equivalent(&key, cached.basis), Some(&cached));
+    assert_eq!(cache.get(&key), Some(&cached));
+    Ok(())
+}
+
+/// A cache keeps one reading under one name. Keeping another under the same
+/// name replaces the first and hands it back.
+#[test]
+fn keeping_a_reading_under_a_name_already_kept_replaces_it() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let observed = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
+    let first = observed.projection;
+    let second = FileContentProjection {
+        bytes: b"other".to_vec(),
+        ..first
+    };
+    let mut cache = FileReadingCache::default();
+
+    assert_eq!(cache.insert(first.clone()), None);
+    assert_eq!(cache.insert(second.clone()), Some(first));
+    assert_eq!(cache.get(&second.reading), Some(&second));
     Ok(())
 }

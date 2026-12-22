@@ -218,13 +218,16 @@ impl fmt::Display for FileBindingScope {
 ///
 /// A binding is declared. Nothing derives one from a path, and an aperture
 /// that holds none for a host file site resolves that site to nothing.
+///
+/// A binding names the host file site and says nothing about the evidence
+/// that identified it. How strong that evidence is comes from an
+/// observation, where the aperture can see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileSiteBinding {
     /// The scope the binding holds in.
     pub scope: FileBindingScope,
-    /// The host file site, with the strength of the evidence that identified
-    /// it.
-    pub host_site: FileSiteResolution,
+    /// The host file site.
+    pub host_site: FileSiteId,
     /// The causal site the host file site resolves to.
     pub causal_site: CausalSiteId,
 }
@@ -295,8 +298,7 @@ impl FileBasisToken {
     /// digest.
     ///
     /// A token names one revision of one causal site. It does not name the
-    /// host file site a read came through, so two host file sites bound to
-    /// one causal site read the same token.
+    /// host file site a read came through.
     #[must_use]
     pub fn derive(causal_site: CausalSiteId, generation: u64, digest: FileContentDigest) -> Self {
         let mut hasher = blake3::Hasher::new();
@@ -511,7 +513,9 @@ struct ObservedHostFileMaterial {
 /// The worldline coordinate a reading was taken at.
 ///
 /// It is thirty-two opaque bytes that the aperture issues. A host compares
-/// two for equality and reads nothing else from them.
+/// two for equality and reads nothing else from them. A coordinate belongs
+/// to the aperture that issued it: two apertures opened in two scopes never
+/// issue the same one.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileReadingCoordinate([u8; DIGEST_LEN]);
@@ -543,6 +547,11 @@ impl fmt::Display for FileReadingCoordinate {
 pub struct FileOpticLaw([u8; DIGEST_LEN]);
 
 impl FileOpticLaw {
+    /// The one law this contract's readings are taken under: a file's
+    /// content, byte for byte. Every aperture that answers in this contract
+    /// names it, so a host can tell that two apertures read under one law.
+    pub const CONTENT: Self = Self(*b"echo.file-aperture.content.v1\0\0\0");
+
     /// Wraps the thirty-two bytes an optic law is identified by.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; DIGEST_LEN]) -> Self {
@@ -566,6 +575,10 @@ impl FileOpticLaw {
 pub struct FileOpticAperture([u8; DIGEST_LEN]);
 
 impl FileOpticAperture {
+    /// The one optic aperture this contract's readings are taken under: the
+    /// whole of a causal site's content.
+    pub const WHOLE_SITE: Self = Self(*b"echo.file-aperture.whole-site.v1");
+
     /// Wraps the thirty-two bytes an optic aperture is identified by.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; DIGEST_LEN]) -> Self {
@@ -622,16 +635,16 @@ pub struct FileContentProjection {
 /// Readings a host has kept, each under the name it was taken under.
 ///
 /// A reading is served for the [`FileReadingKey`] it was taken under and for
-/// no other. A host that wants one at another coordinate asks the aperture
-/// for the basis token there and offers it to
-/// [`FileReadingCache::get_equivalent`]. An aperture never issues one token
-/// for two contents of a causal site, because a save on the older one would
-/// then commit. So the same token is the aperture's own word that the
-/// content is the same.
+/// no other: not for another causal site, coordinate, optic law or optic
+/// aperture, whatever bytes it holds.
 ///
-/// An aperture that issues a new token at every coordinate shows no
-/// equivalence this way, and none of its readings is reused across
-/// coordinates.
+/// Reusing a reading across any of those needs equivalence to be shown, and
+/// this contract defines no way to show it yet. So the cache never does.
+/// An aperture's word that a basis is still valid for a causal site would be
+/// such evidence, and belongs with the rules for basis tokens.
+///
+/// A coordinate belongs to the aperture that issued it, so one cache can
+/// hold the readings of several apertures opened in different scopes.
 #[derive(Clone, Debug, Default)]
 pub struct FileReadingCache {
     readings: BTreeMap<FileReadingKey, FileContentProjection>,
@@ -651,35 +664,6 @@ impl FileReadingCache {
     #[must_use]
     pub fn get(&self, key: &FileReadingKey) -> Option<&FileContentProjection> {
         self.readings.get(key)
-    }
-
-    /// Returns a kept reading that is shown to be equivalent to the reading
-    /// `key` names.
-    ///
-    /// `basis` is the token the aperture issued for `key`. A kept reading is
-    /// equivalent when it is of the same causal site, under the same optic
-    /// law and optic aperture, and carries that token. Its coordinate may
-    /// differ. Nothing is reused across causal sites, laws or apertures.
-    #[must_use]
-    pub fn get_equivalent(
-        &self,
-        key: &FileReadingKey,
-        basis: FileBasisToken,
-    ) -> Option<&FileContentProjection> {
-        let at = |fill: u8| FileReadingKey {
-            causal_site: key.causal_site,
-            coordinate: FileReadingCoordinate([fill; DIGEST_LEN]),
-            law: FileOpticLaw([fill; DIGEST_LEN]),
-            aperture: FileOpticAperture([fill; DIGEST_LEN]),
-        };
-        self.readings
-            .range(at(u8::MIN)..=at(u8::MAX))
-            .map(|(_kept_under, reading)| reading)
-            .find(|reading| {
-                reading.reading.law == key.law
-                    && reading.reading.aperture == key.aperture
-                    && reading.basis == basis
-            })
     }
 }
 
@@ -1057,6 +1041,15 @@ pub enum FileApertureError {
         /// The scope of the aperture it was declared to.
         aperture_scope: FileBindingScope,
     },
+    /// A binding named a causal site that another host file site is already
+    /// bound to in this scope.
+    #[error("causal site {causal_site} is already bound to file site {host_site}")]
+    CausalSiteAlreadyBound {
+        /// The causal site the binding named.
+        causal_site: CausalSiteId,
+        /// The host file site it is already bound to.
+        host_site: FileSiteId,
+    },
     /// Host materialization evidence named a different file site.
     #[error("host file identity mapped to {observed_site_id}, expected {expected_site_id}")]
     SiteIdentityMismatch {
@@ -1110,16 +1103,6 @@ impl InMemoryFileAperture {
     /// with [`InMemoryFileAperture::with_operation_retention`].
     pub const DEFAULT_OPERATION_RETENTION: usize = 1024;
 
-    /// The one optic law this reference reads under: a site's content, byte
-    /// for byte.
-    pub const OPTIC_LAW: FileOpticLaw =
-        FileOpticLaw::from_bytes(*b"echo.file-aperture.content.v1\0\0\0");
-
-    /// The one optic aperture this reference reads under: the whole of a
-    /// site's content.
-    pub const OPTIC_APERTURE: FileOpticAperture =
-        FileOpticAperture::from_bytes(*b"echo.file-aperture.whole-site.v1");
-
     /// Builds an aperture in `scope` that remembers the last
     /// [`InMemoryFileAperture::DEFAULT_OPERATION_RETENTION`] decided
     /// operations.
@@ -1158,9 +1141,16 @@ impl InMemoryFileAperture {
     /// Declares a binding from a host file site to a causal site.
     ///
     /// Declaring a binding the aperture already holds changes nothing. A
-    /// second, different binding for the same host file site is kept beside
-    /// the first as another candidate, and the site is then ambiguous: the
-    /// aperture resolves it to neither.
+    /// second binding of the same host file site to another causal site is
+    /// kept beside the first as another candidate, and the site is then
+    /// ambiguous: the aperture resolves it to neither. A binding is never
+    /// withdrawn, so the site stays ambiguous for as long as the aperture
+    /// lives.
+    ///
+    /// In one scope a causal site is bound to one host file site. What an
+    /// observation through a second would mean is not decided: its file may
+    /// simply not have been written since a save through the first, and
+    /// reading that as an external change would put the old bytes back.
     ///
     /// The causal site need not hold anything yet. An observation through
     /// the binding imports the host's bytes there.
@@ -1168,8 +1158,10 @@ impl InMemoryFileAperture {
     /// # Errors
     ///
     /// Returns [`FileApertureError::BindingOutOfScope`] when the binding was
-    /// declared for a scope other than this aperture's. Nothing is kept for
-    /// it.
+    /// declared for a scope other than this aperture's, and
+    /// [`FileApertureError::CausalSiteAlreadyBound`] when another host file
+    /// site is bound to the causal site, as its one binding or as a
+    /// candidate. Nothing is kept for either.
     pub fn declare_binding(&mut self, binding: FileSiteBinding) -> Result<(), FileApertureError> {
         if binding.scope != self.scope {
             return Err(FileApertureError::BindingOutOfScope {
@@ -1177,10 +1169,18 @@ impl InMemoryFileAperture {
                 aperture_scope: self.scope,
             });
         }
-        let candidates = self
+        let already = self
             .bindings
-            .entry(binding.host_site.file_site_id)
-            .or_default();
+            .values()
+            .flatten()
+            .find(|held| held.causal_site == binding.causal_site);
+        if let Some(held) = already.filter(|held| held.host_site != binding.host_site) {
+            return Err(FileApertureError::CausalSiteAlreadyBound {
+                causal_site: binding.causal_site,
+                host_site: held.host_site,
+            });
+        }
+        let candidates = self.bindings.entry(binding.host_site).or_default();
         if !candidates.contains(&binding) {
             candidates.push(binding);
         }
@@ -1233,13 +1233,21 @@ impl InMemoryFileAperture {
 
     /// The coordinate a reading taken now is taken at.
     fn coordinate_now(&self) -> FileReadingCoordinate {
-        coordinate_at(self.coordinate)
+        coordinate_at(self.scope, self.coordinate)
     }
 
     /// Accepts host file material and returns a reconciled Echo projection.
     ///
     /// The host file site the material names has to be bound. Material for
-    /// a bound site whose causal site holds nothing is imported there.
+    /// a bound site whose causal site holds nothing is imported there, and
+    /// the strength of the evidence that identified the host file site is
+    /// taken from the material then.
+    ///
+    /// Material whose bytes differ from what the causal site holds is an
+    /// external change, and the host's bytes replace the content. The
+    /// aperture cannot tell a file someone edited from a file that has not
+    /// been written since a save, so a host observes a file only after it
+    /// has written the last save to it.
     ///
     /// # Errors
     ///
@@ -1288,6 +1296,7 @@ impl InMemoryFileAperture {
                 self.sites.insert(
                     binding.causal_site,
                     FileState::new(
+                        site_resolution.posture,
                         fingerprint.content_digest,
                         fingerprint.byte_len,
                         snapshot.bytes,
@@ -1423,7 +1432,7 @@ impl InMemoryFileAperture {
                 reason: FileObstructionReason::UnresolvedSite,
             });
         };
-        let coordinate = self.coordinate;
+        let (scope, coordinate) = (self.scope, self.coordinate);
         let Some(state) = self.sites.get_mut(&binding.causal_site) else {
             return Ok(FileContentDecision::Obstructed {
                 reason: FileObstructionReason::UnresolvedSite,
@@ -1436,7 +1445,7 @@ impl InMemoryFileAperture {
         }
         if content_digest == state.content_digest {
             return Ok(FileContentDecision::Unchanged {
-                projection: state.projection(binding, coordinate_at(coordinate)),
+                projection: state.projection(binding, coordinate_at(scope, coordinate)),
             });
         }
         let exhausted = || FileProposalError::InfrastructureFailure {
@@ -1446,7 +1455,7 @@ impl InMemoryFileAperture {
         state
             .advance(content_digest, byte_len, bytes)
             .map_err(|RevisionExhausted| exhausted())?;
-        let projection = state.projection(binding, coordinate_at(next_coordinate));
+        let projection = state.projection(binding, coordinate_at(scope, next_coordinate));
         self.coordinate = next_coordinate;
         Ok(FileContentDecision::Committed { projection })
     }
@@ -1630,6 +1639,9 @@ impl OperationRecord {
 /// The content one causal site holds.
 #[derive(Clone, Debug)]
 struct FileState {
+    /// The strength of the evidence that identified the one host file site
+    /// bound to this causal site, as the observation that imported it saw.
+    identity_posture: FileSiteIdentityPosture,
     generation: u64,
     content_digest: FileContentDigest,
     /// Length of `bytes`, checked to fit the deterministic encoding by
@@ -1639,8 +1651,14 @@ struct FileState {
 }
 
 impl FileState {
-    const fn new(content_digest: FileContentDigest, byte_len: u64, bytes: Vec<u8>) -> Self {
+    const fn new(
+        identity_posture: FileSiteIdentityPosture,
+        content_digest: FileContentDigest,
+        byte_len: u64,
+        bytes: Vec<u8>,
+    ) -> Self {
         Self {
+            identity_posture,
             generation: 0,
             content_digest,
             byte_len,
@@ -1673,13 +1691,13 @@ impl FileState {
         coordinate: FileReadingCoordinate,
     ) -> FileContentProjection {
         FileContentProjection {
-            site_id: binding.host_site.file_site_id,
-            site_identity_posture: binding.host_site.posture,
+            site_id: binding.host_site,
+            site_identity_posture: self.identity_posture,
             reading: FileReadingKey {
                 causal_site: binding.causal_site,
                 coordinate,
-                law: InMemoryFileAperture::OPTIC_LAW,
-                aperture: InMemoryFileAperture::OPTIC_APERTURE,
+                law: FileOpticLaw::CONTENT,
+                aperture: FileOpticAperture::WHOLE_SITE,
             },
             basis: self.basis(binding.causal_site),
             content_digest: self.content_digest,
@@ -1689,12 +1707,16 @@ impl FileState {
     }
 }
 
-/// The coordinate the reference names its `count`th change by: the count,
-/// big-endian, in the last eight bytes.
-fn coordinate_at(count: u64) -> FileReadingCoordinate {
-    let mut bytes = [0_u8; DIGEST_LEN];
-    bytes[DIGEST_LEN - 8..].copy_from_slice(&count.to_be_bytes());
-    FileReadingCoordinate(bytes)
+/// The coordinate an aperture opened in `scope` names its `count`th change
+/// by. The scope is part of it, so two apertures opened in two scopes never
+/// name a reading alike, even when both hold the same causal site ID and
+/// have changed the same number of times.
+fn coordinate_at(scope: FileBindingScope, count: u64) -> FileReadingCoordinate {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo.file-aperture.reading-coordinate.v1");
+    hasher.update(scope.as_bytes());
+    hasher.update(&count.to_be_bytes());
+    FileReadingCoordinate(*hasher.finalize().as_bytes())
 }
 
 fn ensure_len_fits(len: usize) -> Result<u64, FileApertureError> {

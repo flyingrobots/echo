@@ -11,7 +11,7 @@
 use echo_file_aperture::{
     FileApertureError, FileBasisToken, FileBindingFailure, FileCapabilityRef, FileContentDecision,
     FileContentDigest, FileContentProposal, FileContractVersion, FileObstructionReason,
-    FileProposalError, FileReadingCache,
+    FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCache,
 };
 use warp_core::EchoOperationInvocationAdmissionErrorKind;
 
@@ -364,13 +364,13 @@ fn a_site_the_mount_does_not_hold_is_unresolved_and_nothing_is_submitted() {
 
 /// The mount declares a binding for each of its files, and a host file site
 /// reaches Echo only through one. Each site resolves to a causal site of its
-/// own, the same one each time, and a reading names the causal site it is
-/// of, the coordinate it was taken at, and the optic law and aperture it was
-/// taken under.
+/// own, and a reading names the causal site it is of, the coordinate it was
+/// taken at, and the contract's optic law and aperture.
 ///
 /// A commit to another site moves the coordinate. The reading taken after it
-/// is another reading of the site, and the token read before it is still
-/// valid.
+/// is another reading of the site, under the same law and aperture, and the
+/// token read before it is still valid. Both sites go on resolving to the
+/// causal sites they resolved to before the commits.
 #[test]
 fn the_mount_binds_each_site_and_a_reading_names_what_it_is_a_reading_of() {
     let mut aperture = mount();
@@ -378,15 +378,16 @@ fn the_mount_binds_each_site_and_a_reading_names_what_it_is_a_reading_of() {
     let readme_site = aperture.resolve(readme).expect("a binding");
     let main_site = aperture.resolve(main).expect("a binding");
     assert_ne!(readme_site, main_site);
-    assert_eq!(aperture.resolve(readme), Ok(readme_site));
 
     let before = aperture.projection(readme).expect("projection");
     let other = aperture.projection(main).expect("projection");
     assert_eq!(before.reading.causal_site, readme_site);
     assert_eq!(other.reading.causal_site, main_site);
     assert_eq!(before.reading.coordinate, other.reading.coordinate);
-    assert_eq!(before.reading.law, other.reading.law);
-    assert_eq!(before.reading.aperture, other.reading.aperture);
+    for reading in [before.reading, other.reading] {
+        assert_eq!(reading.law, FileOpticLaw::CONTENT);
+        assert_eq!(reading.aperture, FileOpticAperture::WHOLE_SITE);
+    }
     assert_eq!(aperture.projection(readme).expect("projection"), before);
 
     aperture.committed(main, other.basis, b"fn main() { run() }\n");
@@ -394,14 +395,22 @@ fn the_mount_binds_each_site_and_a_reading_names_what_it_is_a_reading_of() {
 
     assert_eq!(after.reading.causal_site, readme_site);
     assert_ne!(after.reading.coordinate, before.reading.coordinate);
+    assert_eq!(after.reading.law, FileOpticLaw::CONTENT);
+    assert_eq!(after.reading.aperture, FileOpticAperture::WHOLE_SITE);
     assert_ne!(after.reading, before.reading);
     assert_eq!(after.bytes, before.bytes);
     aperture.committed(readme, before.basis, b"fresh\n");
+
+    assert_eq!(aperture.resolve(readme), Ok(readme_site));
+    assert_eq!(aperture.resolve(main), Ok(main_site));
+    let written = aperture.projection(readme).expect("projection");
+    assert_eq!(written.reading.causal_site, readme_site);
 }
 
 /// Equal bytes do not establish causal identity. Two files the mount holds
-/// with identical bytes are two causal sites: their readings are not equal,
-/// and a token for one is unknown for the other.
+/// with identical bytes are two causal sites. Read at one coordinate, under
+/// one law and one aperture, their readings differ in the causal site and
+/// in nothing else, and a token for one is unknown for the other.
 #[test]
 fn two_files_holding_identical_bytes_are_two_causal_sites() {
     let mut aperture = RuntimeFileAperture::open(&[(README, b"same\n"), (NOTES, b"same\n")], None);
@@ -412,6 +421,9 @@ fn two_files_holding_identical_bytes_are_two_causal_sites() {
 
     assert_eq!(one.bytes, other.bytes);
     assert_eq!(one.content_digest, other.content_digest);
+    assert_eq!(one.reading.coordinate, other.reading.coordinate);
+    assert_eq!(one.reading.law, other.reading.law);
+    assert_eq!(one.reading.aperture, other.reading.aperture);
     assert_ne!(one.reading.causal_site, other.reading.causal_site);
     assert_ne!(one.reading, other.reading);
     assert_ne!(one.basis, other.basis);
@@ -421,10 +433,10 @@ fn two_files_holding_identical_bytes_are_two_causal_sites() {
 }
 
 /// A host that caches the mount's readings is served one for the key it was
-/// taken under and for no other. The mount issues a new token at each
-/// coordinate, so the cache is shown no equivalence, and a reading cached
-/// before another site's commit is not served after it. It is not served
-/// for the other site either, whose bytes are the same.
+/// taken under and for no other. A reading cached before another site's
+/// commit is not served after it, though the bytes are the same, because
+/// nothing has shown the two readings to be equivalent. It is not served
+/// for the other site either, whose bytes are the same too.
 #[test]
 fn a_reading_the_host_cached_is_not_served_at_another_coordinate_or_for_another_site() {
     let mut aperture = RuntimeFileAperture::open(
@@ -443,7 +455,6 @@ fn a_reading_the_host_cached_is_not_served_at_another_coordinate_or_for_another_
     assert_eq!(cache.insert(before.clone()), None);
     assert_eq!(cache.get(&before.reading), Some(&before));
     assert_eq!(cache.get(&other.reading), None);
-    assert_eq!(cache.get_equivalent(&other.reading, other.basis), None);
 
     let main_read = aperture.projection(main).expect("projection");
     aperture.committed(main, main_read.basis, b"fn main() { run() }\n");
@@ -452,7 +463,6 @@ fn a_reading_the_host_cached_is_not_served_at_another_coordinate_or_for_another_
     assert_eq!(after.bytes, before.bytes);
     assert_ne!(after.basis, before.basis);
     assert_eq!(cache.get(&after.reading), None);
-    assert_eq!(cache.get_equivalent(&after.reading, after.basis), None);
     assert_eq!(cache.get(&before.reading), Some(&before));
 }
 

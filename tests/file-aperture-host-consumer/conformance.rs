@@ -980,17 +980,25 @@ fn holds(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
+/// A submission ID no host here was given.
+const NEVER_SUBMITTED: [u8; 32] = [0xEE; 32];
+
 /// Echo keeps the request of a save it did not commit, and returns it. For a
 /// save it obstructed on a basis the site left, and for one its admission
 /// policy refused, the envelope Echo witnessed holds the canonical bytes of
 /// the invocation, and the proposed bytes are in them. A fresh host on the
 /// same log returns the same bytes for both, so they outlive the host that
-/// refused the saves. Echo returns nothing for a submission it never saw.
+/// refused the saves, and after a Tick of its own it still reports both
+/// saves as not committed. Echo returns nothing for a submission it never
+/// saw, before the restart or after it.
 ///
-/// What comes back is the whole invocation. Echo decodes it, and the decoded
-/// invocation has no call that returns the proposed bytes, so this test
-/// finds them as a run of bytes inside the canonical encoding. A host that
-/// wanted them back would have to read that encoding itself.
+/// What comes back is the whole invocation. Echo decodes it, and this test
+/// finds the proposed bytes as a run of bytes inside the canonical encoding.
+/// The decoded invocation does not carry them as application input, which
+/// is asserted. That no other call of it returns them is read from
+/// `warp-core`'s source and is not something a test here would notice
+/// changing. A host that wanted them back would have to read the encoding
+/// itself.
 #[test]
 fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_restart() {
     let dir = wal_dir("uncommitted-requests");
@@ -1001,14 +1009,20 @@ fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_resta
         b"proposed under no grant\n".as_slice(),
     );
 
-    let (obstructed, denied, kept) = {
+    let (obstructed, denied, kept, granted) = {
         let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
         let left = aperture.projection(readme).expect("projection").basis;
-        aperture.committed(readme, left, b"saved first\n");
+        let saved = aperture.committed(readme, left, b"saved first\n");
+        // Echo returns the request of a save that committed too, so a
+        // returned request is no sign of a save that failed.
+        let kept_saved = aperture
+            .retained_invocation(&saved.submission)
+            .expect("Echo returns the committed request");
+        assert!(holds(&kept_saved, b"saved first\n"));
 
-        let obstructed = aperture
-            .submit(&proposal(readme, left, stale_bytes))
-            .expect("a submission");
+        let on_a_stale_basis = proposal(readme, left, stale_bytes);
+        let granted = on_a_stale_basis.capability;
+        let obstructed = aperture.submit(&on_a_stale_basis).expect("a submission");
         aperture.tick();
         assert_eq!(
             aperture.outcome(&obstructed),
@@ -1027,8 +1041,9 @@ fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_resta
             )
         );
 
+        assert_eq!(aperture.retained_invocation(&NEVER_SUBMITTED), None);
         let kept = [obstructed, denied].map(|submission| aperture.retained_invocation(&submission));
-        (obstructed, denied, kept)
+        (obstructed, denied, kept, granted)
     };
     let [kept_obstructed, kept_denied] = kept;
     let kept_obstructed = kept_obstructed.expect("Echo returns the obstructed request");
@@ -1037,16 +1052,41 @@ fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_resta
     assert!(holds(&kept_denied, denied_bytes));
     assert!(!holds(&kept_obstructed, denied_bytes));
     assert!(!holds(&kept_denied, stale_bytes));
-    for kept in [&kept_obstructed, &kept_denied] {
+
+    // Each is the request that was made, and not only bytes that decode: it
+    // names the grant its save was made under. It carries the proposed bytes
+    // in the invocation itself and not as application input.
+    for (kept, capability) in [(&kept_obstructed, granted), (&kept_denied, ungranted())] {
         let invocation = EchoOperationInvocation::from_canonical_bytes(kept).expect("it decodes");
         assert_eq!(&invocation.to_canonical_bytes().expect("it encodes"), kept);
+        assert_eq!(
+            invocation.authority_grant_identity(),
+            authority_grant(capability)
+        );
+        assert_eq!(invocation.application_input_bytes(), None);
     }
 
-    let fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    // A fresh host returns the same requests. Returning a request says
+    // nothing about its outcome, since Echo returns one for a save that
+    // committed and for one still waiting for its Tick. So the fresh host
+    // runs a Tick, and neither save has committed after it.
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
     assert_eq!(
         fresh.retained_invocation(&obstructed),
         Some(kept_obstructed)
     );
     assert_eq!(fresh.retained_invocation(&denied), Some(kept_denied));
-    assert_eq!(fresh.retained_invocation(&[0xEE; 32]), None);
+    assert_eq!(fresh.retained_invocation(&NEVER_SUBMITTED), None);
+    fresh.tick();
+    assert_eq!(
+        fresh.outcome(&obstructed),
+        Retained::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+    );
+    assert_eq!(
+        fresh.outcome(&denied),
+        Retained::RefusedAtAdmission(
+            EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch
+        )
+    );
+    assert_eq!(fresh.bytes(readme), b"saved first\n");
 }

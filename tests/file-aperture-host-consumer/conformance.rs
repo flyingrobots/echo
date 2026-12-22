@@ -844,8 +844,9 @@ fn a_request_under_a_capability_the_host_did_not_grant_is_a_policy_denial() {
 
 /// Once a request reaches the runtime, its admission policy is applied before
 /// the runtime evaluates the basis. A stale basis under a capability the host
-/// did not grant is therefore a policy denial, and the caller does not learn
-/// that the basis is stale.
+/// did not grant is therefore answered with the policy denial and not as a
+/// stale basis. The same request under the granted capability is answered as
+/// stale, so the basis was stale and the denial did not say so.
 ///
 /// What the binding answers before a request reaches the runtime is in
 /// `characterization.rs`: there it tells such a caller more than the
@@ -857,9 +858,18 @@ fn a_stale_basis_under_a_capability_the_host_did_not_grant_is_a_policy_denial() 
     let basis = runtime.projection(readme).expect("projection").basis;
     runtime.committed(readme, basis, b"fresh\n");
 
-    let mut stale = proposal(readme, basis, b"x\n");
-    stale.capability = ungranted();
-    assert_eq!(runtime.propose_content(&stale).refusal(), POLICY_DENIED);
+    let mut under_no_grant = proposal(readme, basis, b"x\n");
+    under_no_grant.capability = ungranted();
+    assert_eq!(
+        runtime.propose_content(&under_no_grant).refusal(),
+        POLICY_DENIED
+    );
+
+    let under_the_grant = proposal(readme, basis, b"x\n");
+    assert_eq!(
+        runtime.propose_content(&under_the_grant).refusal(),
+        BASIS_CHANGED
+    );
     assert_eq!(runtime.bytes(readme), b"fresh\n");
 }
 

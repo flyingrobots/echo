@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 
-//! Where today's Echo disagrees with the intended file-aperture contract.
+//! Where today's Echo, or this test binding, disagrees with the intended
+//! file-aperture contract.
 //!
 //! These tests pass while a disagreement exists. Each one says what the
-//! contract intends, per the owner's ruling on flyingrobots/echo#719, and
-//! pins what happens instead. When the runtime changes, the test for that
-//! disagreement fails. It is then rewritten as a conformance test or deleted.
-//! It is never adjusted to keep passing.
+//! contract intends and pins what happens instead. The first two follow the
+//! owner's ruling on flyingrobots/echo#719 and are disagreements in the
+//! runtime. The third follows the ruling quoted on flyingrobots/echo#1752
+//! and is a disagreement in this binding. When the runtime or the binding
+//! changes, the test for that disagreement fails. It is then rewritten as a
+//! conformance test or deleted. It is never adjusted to keep passing.
 
 use echo_file_aperture::{
     FileBasisToken, FileContentDecision, FileContentProposal, FileObstructionReason,
 };
 
 use crate::support::{
-    mount, proposal, reference, site, ungranted, Retained, BASIS_CHANGED, POLICY_DENIED, README,
-    README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
+    mount, proposal, reference, site, ungranted, Retained, BASIS_CHANGED, NOTES, POLICY_DENIED,
+    README, README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
 
 /// Intended: a valid proposal whose bytes equal the current content is
@@ -150,23 +153,29 @@ fn an_identical_proposal_on_a_stale_basis_is_answered_with_the_earlier_commit() 
     assert_eq!(aperture.bytes(readme), b"replaced\n");
 }
 
-/// Intended: a caller without the necessary authority is denied, and the
-/// denial does not tell it whether the resource it named exists. The owner
-/// ruled so on 2026-12-22, and the ruling is quoted on flyingrobots/echo#1752.
-/// The binding may do its own work in any order. What the caller observes
-/// must respect the authority boundary.
+/// Intended, in the owner's words of 2026-12-22, quoted in full on
+/// flyingrobots/echo#1752: "A caller without the necessary authority receives
+/// a denial without learning whether the requested resource exists." The
+/// binding may do its own work in any order. What the caller observes must
+/// respect the authority boundary.
 ///
 /// This witness answers two things itself, before the runtime sees a
 /// request: a site the mount does not hold, and a token it retained no read
-/// under. It gives those answers to a request under a capability the host
-/// did not grant as well. So such a caller is given three different answers,
-/// and from them it learns which host file sites the mount binds and which
-/// tokens it issued. Only a request the binding can submit reaches the
+/// of that site under. The second covers a token nobody issued and a token
+/// issued for another site alike. It gives those answers to a request under
+/// a capability the host did not grant as well. So the receipts such a
+/// caller is handed name three different reasons, and from them it learns
+/// which host file sites the mount binds and which tokens belong to a read
+/// of which site. Only a request the binding can submit reaches the
 /// runtime's admission policy.
 ///
-/// This one is in the binding and not in the runtime. Closing it belongs to
-/// the Echo-owned binding, flyingrobots/echo#1752, which leaves the decision
-/// to Echo's policy and evaluates no authority of its own.
+/// This one is in the binding and not in the runtime. Closing it for
+/// proposals belongs to the Echo-owned binding, flyingrobots/echo#1752.
+///
+/// The caller here got its tokens from a read, and a read names no
+/// capability at all. That is a second way the rule is not kept, it is not
+/// a matter of the order of answers, and no test pins it: the contract's
+/// topic records it under "Capability or session".
 #[test]
 fn the_binding_answers_a_missing_site_or_token_before_the_runtime_sees_the_capability() {
     let under_no_grant = |mut request: FileContentProposal| {
@@ -176,28 +185,47 @@ fn the_binding_answers_a_missing_site_or_token_before_the_runtime_sees_the_capab
     let mut runtime = mount();
     let readme = site(README);
     let basis = runtime.projection(readme).expect("projection").basis;
+    let read_of_notes = runtime.projection(site(NOTES)).expect("projection").basis;
 
     let absent_site = under_no_grant(proposal(site("/no/such/file"), basis, b"x\n"));
-    let told_of_the_site = runtime.propose_content(&absent_site).refusal();
-    assert_eq!(told_of_the_site, UNRESOLVED_SITE);
+    let for_the_site = runtime.propose_content(&absent_site);
+    assert_eq!(for_the_site.refusal(), UNRESOLVED_SITE);
 
-    let never_issued = under_no_grant(proposal(
+    let nobody_issued = under_no_grant(proposal(
         readme,
         FileBasisToken::from_bytes([7; 32]),
         b"x\n",
     ));
-    let told_of_the_token = runtime.propose_content(&never_issued).refusal();
-    assert_eq!(told_of_the_token, UNKNOWN_BASIS);
+    let for_no_token = runtime.propose_content(&nobody_issued);
+    assert_eq!(for_no_token.refusal(), UNKNOWN_BASIS);
 
-    // A bound site and an issued token under the same capability: the only
-    // answer of the three that the contract intends.
-    let bound_and_issued = under_no_grant(proposal(readme, basis, b"x\n"));
-    let denied = runtime.propose_content(&bound_and_issued).refusal();
-    assert_eq!(denied, POLICY_DENIED);
+    let issued_for_notes = under_no_grant(proposal(readme, read_of_notes, b"x\n"));
+    let for_another_sites_token = runtime.propose_content(&issued_for_notes);
+    assert_eq!(for_another_sites_token.refusal(), UNKNOWN_BASIS);
 
-    // The disclosure is that the three answers can be told apart.
-    assert_ne!(told_of_the_site, denied);
-    assert_ne!(told_of_the_token, denied);
-    assert_ne!(told_of_the_site, told_of_the_token);
+    // A bound site and a token of a read of it, under the same capability:
+    // the only answer here that the contract intends.
+    let bound_and_read = under_no_grant(proposal(readme, basis, b"x\n"));
+    let denied = runtime.propose_content(&bound_and_read);
+    assert_eq!(denied.refusal(), POLICY_DENIED);
+
+    // What the caller is handed is the receipt. The four receipts name three
+    // reasons, and that the caller can tell them apart is the disclosure.
+    let told = [
+        &for_the_site,
+        &for_no_token,
+        &for_another_sites_token,
+        &denied,
+    ]
+    .map(|answer| answer.receipt.decision.obstruction());
+    assert_eq!(
+        told,
+        [
+            Some(FileObstructionReason::UnresolvedSite),
+            Some(FileObstructionReason::UnknownBasis),
+            Some(FileObstructionReason::UnknownBasis),
+            Some(FileObstructionReason::PolicyDenied),
+        ]
+    );
     assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
 }

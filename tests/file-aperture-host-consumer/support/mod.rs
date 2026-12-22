@@ -753,6 +753,11 @@ fn granted() -> FileCapabilityRef {
     FileCapabilityRef::from_bytes(digest(CAPABILITY))
 }
 
+/// A capability the host's admission policy was not installed with.
+pub(crate) fn ungranted() -> FileCapabilityRef {
+    FileCapabilityRef::from_bytes([0x5E; 32])
+}
+
 /// A proposal under an operation ID of its own and the granted capability.
 /// Two calls with equal arguments are two operations.
 pub(crate) fn proposal(

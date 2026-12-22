@@ -9,10 +9,13 @@
 //! disagreement fails. It is then rewritten as a conformance test or deleted.
 //! It is never adjusted to keep passing.
 
-use echo_file_aperture::{FileContentDecision, FileObstructionReason};
+use echo_file_aperture::{
+    FileBasisToken, FileContentDecision, FileContentProposal, FileObstructionReason,
+};
 
 use crate::support::{
-    mount, proposal, reference, site, Retained, BASIS_CHANGED, README, README_AT_GENESIS,
+    mount, proposal, reference, site, ungranted, Retained, BASIS_CHANGED, POLICY_DENIED, README,
+    README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
 
 /// Intended: a valid proposal whose bytes equal the current content is
@@ -145,4 +148,56 @@ fn an_identical_proposal_on_a_stale_basis_is_answered_with_the_earlier_commit() 
     ));
     assert_eq!(told.retained, Some(Retained::Committed(saved)));
     assert_eq!(aperture.bytes(readme), b"replaced\n");
+}
+
+/// Intended: a caller without the necessary authority is denied, and the
+/// denial does not tell it whether the resource it named exists. The owner
+/// ruled so on 2026-12-22, and the ruling is quoted on flyingrobots/echo#1752.
+/// The binding may do its own work in any order. What the caller observes
+/// must respect the authority boundary.
+///
+/// This witness answers two things itself, before the runtime sees a
+/// request: a site the mount does not hold, and a token it retained no read
+/// under. It gives those answers to a request under a capability the host
+/// did not grant as well. So such a caller is given three different answers,
+/// and from them it learns which host file sites the mount binds and which
+/// tokens it issued. Only a request the binding can submit reaches the
+/// runtime's admission policy.
+///
+/// This one is in the binding and not in the runtime. Closing it belongs to
+/// the Echo-owned binding, flyingrobots/echo#1752, which leaves the decision
+/// to Echo's policy and evaluates no authority of its own.
+#[test]
+fn the_binding_answers_a_missing_site_or_token_before_the_runtime_sees_the_capability() {
+    let under_no_grant = |mut request: FileContentProposal| {
+        request.capability = ungranted();
+        request
+    };
+    let mut runtime = mount();
+    let readme = site(README);
+    let basis = runtime.projection(readme).expect("projection").basis;
+
+    let absent_site = under_no_grant(proposal(site("/no/such/file"), basis, b"x\n"));
+    let told_of_the_site = runtime.propose_content(&absent_site).refusal();
+    assert_eq!(told_of_the_site, UNRESOLVED_SITE);
+
+    let never_issued = under_no_grant(proposal(
+        readme,
+        FileBasisToken::from_bytes([7; 32]),
+        b"x\n",
+    ));
+    let told_of_the_token = runtime.propose_content(&never_issued).refusal();
+    assert_eq!(told_of_the_token, UNKNOWN_BASIS);
+
+    // A bound site and an issued token under the same capability: the only
+    // answer of the three that the contract intends.
+    let bound_and_issued = under_no_grant(proposal(readme, basis, b"x\n"));
+    let denied = runtime.propose_content(&bound_and_issued).refusal();
+    assert_eq!(denied, POLICY_DENIED);
+
+    // The disclosure is that the three answers can be told apart.
+    assert_ne!(told_of_the_site, denied);
+    assert_ne!(told_of_the_token, denied);
+    assert_ne!(told_of_the_site, told_of_the_token);
+    assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
 }

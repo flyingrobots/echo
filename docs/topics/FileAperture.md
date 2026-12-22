@@ -20,7 +20,7 @@ The decisions here were made by the owner on [the identity question (#447)](http
 
 WARP DRIVE is the first confirmed external consumer. No confirmed consumer needs a cross-process or non-Rust transport.
 
-Filesystem I/O, scheduling and WAL mechanics stay outside the pure contract crate. The number and order of internal WAL records are implementation details, and no consumer may depend on them.
+Filesystem I/O, scheduling and WAL mechanics stay outside the pure contract crate. The number and order of internal WAL records are implementation details.
 
 ## The translation law
 

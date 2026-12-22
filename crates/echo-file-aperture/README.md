@@ -43,13 +43,23 @@ The basis is validated before the bytes are compared. A proposal on a basis the 
 
 `verify_materialization` checks the basis first in the same way. A basis that is not the site's current one gives the `BasisNotCurrent` posture, whatever the host bytes are.
 
+## What a request carries
+
+A `FileContentProposal` is a request. `FileContentProposal::new` takes the operation ID, the capability, the site, the basis and the bytes, and stamps the contract version.
+
+- **Contract version.** `FileContractVersion`, a number. This crate states version 1, `FileContractVersion::CURRENT`. An aperture reads the version before anything else in a request. One it does not support is refused as `FileProposalError::MalformedRequest(FileApertureError::UnsupportedContractVersion)`: an error, so no caller can read it as an obstruction. Nothing is decided or remembered for it. `InMemoryFileAperture` supports the current version and no other.
+- **Capability or session.** `FileCapabilityRef`, thirty-two opaque bytes that whoever grants authority issued. A request names the authority it is made under, and an aperture never deduces one from a path. `InMemoryFileAperture` holds no policy and enforces nothing by it. The type does not print its bytes, because a reference to a session can be enough to act under it: its `Debug` output is the same for every value, and it has no `Display`. That guards the type's own output and nothing else. A runtime that is handed the bytes may log and print them.
+- **Operation ID, site, basis and bytes.** As before.
+- **Requested revision.** A proposal has no field for it. It names the revision it asks to replace through its basis: a basis is the evidence of one read of one site, and that read saw one revision. A revision carried beside the basis could only repeat it or contradict it.
+
 ## Operation IDs
 
-Every `FileContentProposal` carries a `FileOperationId` that its caller issued: sixteen opaque bytes, unique across the aperture. One ID names one input, which is the site, the basis and the bytes.
+Every `FileContentProposal` carries a `FileOperationId` that its caller issued: sixteen opaque bytes, unique across the aperture. One ID names one input, which is every other field of the request: the contract version, the capability, the site, the basis and the bytes.
 
 - The same ID with the same input is a retry. It gets the decision the operation first got, and nothing is written a second time. That is true of an obstruction as well.
-- The same ID with a different site, basis or bytes is refused as `FileProposalError::MalformedRequest(FileApertureError::OperationIdReused)`. It is never answered with the earlier success.
-- `InMemoryFileAperture` remembers the last 1024 decided operations, or the number given to `with_operation_retention`, and forgets the oldest first. A retry after its record is gone is decided as a new operation. A retry of a save that committed is then obstructed as stale, because its own commit moved the basis. It is not applied twice.
+- The same ID with a different capability, site, basis or bytes is refused as `FileProposalError::MalformedRequest(FileApertureError::OperationIdReused)`. It is never answered with the earlier success. While the aperture remembers the operation, a request under another capability is therefore never told what the first one was told.
+- `InMemoryFileAperture` remembers the last 1024 decided operations, or the number given to `with_operation_retention`, and forgets the oldest first. A retry after its record is gone is decided as a new operation, and so is the same ID under another capability. A retry of a save that committed is then obstructed as stale, because its own commit moved the basis. It is not applied twice.
+- `InMemoryFileAperture` supports one contract version, so every operation it remembers is in that version. No test can show it refusing a remembered ID for its version: a request in another version is refused before the ID is looked up.
 
 The full rules are under [Identity and retries](../../docs/topics/FileAperture.md#identity-and-retries). The rule for a retry after its record is gone is under review in flyingrobots/echo#1756, because it lets one operation receive two different settlements.
 
@@ -59,7 +69,13 @@ No Echo crate binds this contract to the runtime. `tests/file-aperture-host-cons
 
 The binding keeps each file site as a typed atom on its own node in one worldline. A projection retains the evaluation basis Echo named at that read. A proposal is the fixed `AnchoredNodeAttachmentCompareAndSet` Action submitted on that retained basis, so Echo decides whether the site was written since the read. The binding compares nothing itself.
 
-The binding answers in the contract's `FileContentDecision` and keeps what the runtime retained beside each answer, so a test can show which of the two decided. It translates the runtime's `BasisChanged` and `PreconditionMismatch` to a stale basis and `RejectedFootprintConflict` to a footprint conflict. It decides two things itself, and submits nothing for either: a site the mount does not hold is unresolved, and a token it retained no read under is unknown. It panics on any other runtime outcome, because no test here produces one. Mapping every outcome belongs to the Echo-owned binding.
+The binding answers in the contract's `FileContentDecision` and keeps what the runtime retained beside each answer, so a test can show which of the two decided. It translates the runtime's `BasisChanged` and `PreconditionMismatch` to a stale basis, `RejectedFootprintConflict` to a footprint conflict, and `AuthorityGrantMismatch` to a policy denial. It decides three things itself, and submits nothing for any of them: a request in a contract version it does not support is malformed, a site the mount does not hold is unresolved, and a token it retained no read under is unknown. It panics on any other runtime outcome, because no test here produces one. Mapping every outcome belongs to the Echo-owned binding.
+
+The binding answers an unresolved site and an unknown token before the runtime sees the request's capability. A request under a capability the host did not grant is therefore still told that a site is not in the mount, or that a token was never issued. The contract does not say which answer comes first, and the Echo-owned binding has to decide it.
+
+The binding does not give Echo the capability a proposal carries. Echo treats an authority grant as an identity: it writes the grant to its log and prints it in the receipts it retains. So the binding sends a digest of the capability as the invocation's authority grant. The host is opened with the digest of one capability in its admission policy, and a test that names no other capability makes its requests under that one.
+
+A proposal runs one Tick, and a Tick is one scheduler pass over the whole host. Echo applies its admission policy in that pass, not when an Action is submitted, and the same pass settles every other submission still pending.
 
 Its tests are in two modules, and a failure means something different in each. The intended contract is [the accepted contract](../../docs/topics/FileAperture.md#the-accepted-contract) in the file-aperture topic, which uses this package as characterization evidence.
 
@@ -70,11 +86,16 @@ Its tests are in two modules, and a failure means something different in each. T
 - a save on the basis its writer read commits, and its receipt names the commit the next read is taken at;
 - a save on a basis the site has left is obstructed as a stale basis, on the runtime's `BasisChanged`. That holds when the site has returned to the same bytes, and when the proposed bytes equal what the writer read or what the site holds now;
 - a commit to one site leaves a basis for another site valid;
-- an obstruction takes a Tick and leaves every basis valid;
+- an obstruction for a stale basis is recorded history: the worldline advances by one Tick, and every basis stays valid;
 - saves to different sites submitted before one Tick share one commit, and a second save to the same site in that Tick is a footprint conflict, on the runtime's `RejectedFootprintConflict`, and not a stale basis;
 - a token the host never issued is an unknown basis, a different reason from a stale one, and nothing is submitted for it;
 - a site the mount does not hold is unresolved, for the binding and the reference alike, and nothing is submitted for it;
 - the binding and the reference give the same decision for a fresh save and for a stale one;
+- a request in a contract version neither supports is a malformed request for both. Each supports version 1 and refuses 0, 2 and the largest number. The binding submits nothing for such a request, and it reads the version before the site, the token and the capability;
+- a request under a capability the host did not grant is refused by the runtime's admission policy, on its `AuthorityGrantMismatch`, as a policy denial. Submission alone refuses nothing: the refusal is retained after the next Tick's pass, with no outcome beside it. The worldline does not advance, and the basis stays valid for a request under the granted capability. The reference has no such refusal, because it holds no policy;
+- the Tick of a request refused that way settles a save another writer had left pending;
+- under a capability the host did not grant, a site the mount does not hold is still unresolved and a token never issued is still unknown, while a stale basis is a policy denial;
+- the receipt Echo retains for a commit, and Echo's log, hold the digest the binding sent and not the capability's bytes. The log also holds the proposed bytes of a request Echo refused, because Echo logs a submission before its admission policy reads it;
 - a fresh host on the same filesystem WAL holds the saved bytes, still reports the save's outcome and keeps saving, while a second live host cannot open that WAL;
 - content above the 64 KiB input ceiling of an authored effect package commits.
 

@@ -9,12 +9,15 @@
 //! the test asks both.
 
 use echo_file_aperture::{
-    FileBasisToken, FileContentDecision, FileContentDigest, FileObstructionReason,
+    FileApertureError, FileBasisToken, FileCapabilityRef, FileContentDecision, FileContentDigest,
+    FileContentProposal, FileContractVersion, FileObstructionReason, FileProposalError,
 };
+use warp_core::EchoOperationInvocationAdmissionErrorKind;
 
 use crate::support::{
-    mount, proposal, reference, site, wal_dir, Retained, RuntimeFileAperture, BASIS_CHANGED,
-    FOOTPRINT_CONFLICT, MAIN, NOTES, README, README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
+    authority_grant, log_holds, mount, proposal, reference, site, wal_dir, Retained,
+    RuntimeFileAperture, BASIS_CHANGED, FOOTPRINT_CONFLICT, MAIN, NOTES, POLICY_DENIED, README,
+    README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
 
 /// What both implementations answer for a proposal on a basis the site left.
@@ -175,8 +178,8 @@ fn a_save_commits_across_another_sites_commit() {
 }
 
 /// Recording a decision is not advancing a content revision. An obstruction
-/// is recorded history and takes a Tick, and it writes no site, so it leaves
-/// every basis valid, on its own site and on others.
+/// for a stale basis is recorded history and takes a Tick, and it writes no
+/// site, so it leaves every basis valid, on its own site and on others.
 #[test]
 fn an_obstruction_takes_a_tick_and_moves_no_basis() {
     let mut aperture = mount();
@@ -541,4 +544,291 @@ fn the_reference_and_the_runtime_agree_on_a_fresh_and_a_stale_save() {
         b"fresh\n"
     );
     assert_eq!(runtime.bytes(readme), b"fresh\n");
+}
+
+/// What an implementation answers a request in contract version `version`
+/// that it does not support.
+fn unsupported(version: FileContractVersion) -> FileProposalError {
+    FileProposalError::MalformedRequest(FileApertureError::UnsupportedContractVersion { version })
+}
+
+/// A capability the host's admission policy was not installed with.
+fn ungranted() -> FileCapabilityRef {
+    FileCapabilityRef::from_bytes([0x5E; 32])
+}
+
+/// A request in a contract version an implementation does not support is a
+/// malformed request, for the reference and for the binding alike. Both
+/// support the current version and no other. Neither decides the request.
+/// The binding submits nothing for it: a Tick run afterwards has nothing to
+/// commit, so the site keeps its bytes and the worldline does not advance.
+/// The same request in the current version is then decided by both.
+#[test]
+fn a_request_in_an_unsupported_contract_version_is_malformed_for_both() {
+    for number in [0, 2, u32::MAX] {
+        let version = FileContractVersion::from_u32(number);
+        assert_ne!(version, FileContractVersion::CURRENT);
+        let (mut reference, readme, reference_basis) = reference();
+        let mut runtime = mount();
+        let runtime_basis = runtime.projection(readme).expect("projection").basis;
+        let tick_before = runtime.tick_now(readme);
+
+        let mut to_reference = proposal(readme, reference_basis, b"fresh\n");
+        to_reference.contract_version = version;
+        let mut to_runtime = proposal(readme, runtime_basis, b"fresh\n");
+        to_runtime.contract_version = version;
+
+        assert_eq!(
+            reference.propose_content(to_reference.clone()),
+            Err(unsupported(version))
+        );
+        assert_eq!(
+            runtime.try_propose_content(&to_runtime),
+            Err(unsupported(version))
+        );
+        assert_eq!(
+            reference.projection(readme).expect("projection").bytes,
+            README_AT_GENESIS
+        );
+        // Had the binding submitted the request, this Tick would commit it.
+        runtime.tick();
+        assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
+        assert_eq!(runtime.tick_now(readme), tick_before);
+
+        to_reference.contract_version = FileContractVersion::CURRENT;
+        to_runtime.contract_version = FileContractVersion::CURRENT;
+        let reference_receipt = reference.propose_content(to_reference).expect("decided");
+        let runtime_receipt = runtime
+            .try_propose_content(&to_runtime)
+            .expect("decided")
+            .receipt;
+        assert!(
+            matches!(
+                reference_receipt.decision,
+                FileContentDecision::Committed { .. }
+            ),
+            "{reference_receipt:?}"
+        );
+        assert!(
+            matches!(
+                runtime_receipt.decision,
+                FileContentDecision::Committed { .. }
+            ),
+            "{runtime_receipt:?}"
+        );
+    }
+}
+
+/// The binding reads the contract version before anything else in a request,
+/// as the reference does. A request it would otherwise answer as an
+/// unresolved site, an unknown basis, a policy denial or a stale basis is
+/// malformed for its version.
+#[test]
+fn the_binding_reads_the_contract_version_before_anything_else() {
+    let version = FileContractVersion::from_u32(2);
+    let in_that_version = |mut request: FileContentProposal| {
+        request.contract_version = version;
+        request
+    };
+    let mut runtime = mount();
+    let readme = site(README);
+    let basis = runtime.projection(readme).expect("projection").basis;
+
+    let absent_site = in_that_version(proposal(site("/no/such/file"), basis, b"x\n"));
+    assert_eq!(
+        runtime.try_propose_content(&absent_site),
+        Err(unsupported(version))
+    );
+    let never_issued = in_that_version(proposal(
+        readme,
+        FileBasisToken::from_bytes([7; 32]),
+        b"x\n",
+    ));
+    assert_eq!(
+        runtime.try_propose_content(&never_issued),
+        Err(unsupported(version))
+    );
+    let mut under_no_grant = in_that_version(proposal(readme, basis, b"x\n"));
+    under_no_grant.capability = ungranted();
+    assert_eq!(
+        runtime.try_propose_content(&under_no_grant),
+        Err(unsupported(version))
+    );
+    runtime.committed(readme, basis, b"fresh\n");
+    let stale = in_that_version(proposal(readme, basis, b"x\n"));
+    assert_eq!(
+        runtime.try_propose_content(&stale),
+        Err(unsupported(version))
+    );
+    assert_eq!(runtime.bytes(readme), b"fresh\n");
+}
+
+/// Authority comes from the capability a request names. The binding sends a
+/// digest of that capability to Echo as the invocation's authority grant.
+/// Echo applies its admission policy in the pass of the next Tick, not when
+/// the Action is submitted, and there it refuses a grant the policy did not
+/// admit. It retains the refusal and no outcome, and the worldline does not
+/// advance, where an obstruction Echo evaluated advances it by one.
+///
+/// The contract's decision is a policy denial. The site keeps its bytes, and
+/// the basis stays valid for a request under the granted capability.
+#[test]
+fn a_request_under_a_capability_the_host_did_not_grant_is_a_policy_denial() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let basis = runtime.projection(readme).expect("projection").basis;
+    let tick_before = runtime.tick_now(readme);
+
+    // Step by step. Submission alone refuses nothing.
+    let mut request = proposal(readme, basis, b"fresh\n");
+    request.capability = ungranted();
+    let submission = runtime.submit(&request).expect("a submission");
+    assert_eq!(runtime.admission_refusal(&submission), None);
+    runtime.tick();
+    assert_eq!(
+        runtime.admission_refusal(&submission),
+        Some(EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch)
+    );
+    assert_eq!(
+        runtime.outcome(&submission),
+        Retained::RefusedAtAdmission(
+            EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch
+        )
+    );
+    assert_eq!(runtime.tick_now(readme), tick_before);
+    assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
+
+    // Through the contract's call. Other bytes make it another submission.
+    let mut through_the_contract = proposal(readme, basis, b"other\n");
+    through_the_contract.capability = ungranted();
+    let refused = runtime.propose_content(&through_the_contract);
+    assert_eq!(refused.refusal(), POLICY_DENIED);
+    assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
+    assert_eq!(runtime.tick_now(readme), tick_before);
+
+    runtime.committed(readme, basis, b"fresh\n");
+    assert_eq!(runtime.bytes(readme), b"fresh\n");
+}
+
+/// The binding answers two things itself, before the runtime sees a request:
+/// a site the mount does not hold, and a token it retained no read under. It
+/// gives those answers to a request under a capability the host did not
+/// grant as well. Only a request it can submit reaches the runtime's
+/// admission policy, which is applied before the runtime evaluates the
+/// basis, so a stale basis under such a capability is a policy denial.
+///
+/// This is the order this witness works in. The contract does not say which
+/// answer comes first, and an Echo-owned binding has to decide it.
+#[test]
+fn the_binding_answers_a_missing_site_or_token_before_the_runtime_sees_the_capability() {
+    let under_no_grant = |mut request: FileContentProposal| {
+        request.capability = ungranted();
+        request
+    };
+    let mut runtime = mount();
+    let readme = site(README);
+    let basis = runtime.projection(readme).expect("projection").basis;
+
+    let absent_site = under_no_grant(proposal(site("/no/such/file"), basis, b"x\n"));
+    assert_eq!(
+        runtime.propose_content(&absent_site).refusal(),
+        UNRESOLVED_SITE
+    );
+    let never_issued = under_no_grant(proposal(
+        readme,
+        FileBasisToken::from_bytes([7; 32]),
+        b"x\n",
+    ));
+    assert_eq!(
+        runtime.propose_content(&never_issued).refusal(),
+        UNKNOWN_BASIS
+    );
+
+    runtime.committed(readme, basis, b"fresh\n");
+    let stale = under_no_grant(proposal(readme, basis, b"x\n"));
+    assert_eq!(runtime.propose_content(&stale).refusal(), POLICY_DENIED);
+    assert_eq!(runtime.bytes(readme), b"fresh\n");
+}
+
+/// A capability reference can be enough to act under, and Echo treats an
+/// authority grant as an identity it may print and keep. So the binding does
+/// not hand Echo the capability. It sends a digest of the capability as the
+/// invocation's authority grant, and the receipt Echo retains for a commit
+/// names that digest and does not hold the capability's bytes.
+#[test]
+fn the_receipt_echo_retains_names_a_capability_without_holding_its_bytes() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let basis = runtime.projection(readme).expect("projection").basis;
+    let request = proposal(readme, basis, b"fresh\n");
+
+    let saved = runtime
+        .propose_content(&request)
+        .evidence()
+        .expect("a commit");
+
+    let retained = runtime.retained_text(&saved.submission);
+    let held = format!("{:?}", request.capability.as_bytes());
+    assert!(!retained.contains(&held), "{retained}");
+    let named = format!(
+        "authority_grant_identity: {:?}",
+        authority_grant(request.capability)
+    );
+    assert!(retained.contains(&named), "{retained}");
+}
+
+/// The Tick a request runs is one scheduler pass over the whole host. A
+/// request refused as a policy denial changes nothing of its own, and its
+/// pass still settles a save another writer had submitted and left pending.
+#[test]
+fn the_tick_of_a_refused_request_settles_a_save_that_was_pending() {
+    let mut runtime = mount();
+    let (readme, main) = (site(README), site(MAIN));
+    let readme_basis = runtime.projection(readme).expect("projection").basis;
+    let main_basis = runtime.projection(main).expect("projection").basis;
+    let tick_before = runtime.tick_now(main);
+    let pending = runtime
+        .submit(&proposal(main, main_basis, b"fn main() { run() }\n"))
+        .expect("a submission");
+
+    let mut refused = proposal(readme, readme_basis, b"fresh\n");
+    refused.capability = ungranted();
+    assert_eq!(runtime.propose_content(&refused).refusal(), POLICY_DENIED);
+
+    assert!(
+        matches!(runtime.outcome(&pending), Retained::Committed(_)),
+        "{:?}",
+        runtime.outcome(&pending)
+    );
+    assert_eq!(runtime.bytes(main), b"fn main() { run() }\n");
+    assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
+    assert_eq!(runtime.tick_now(main), tick_before + 1);
+}
+
+/// Echo writes a submission to its log before its admission policy reads it.
+/// The log therefore holds what the binding sent for a request Echo went on
+/// to refuse, the proposed bytes included, as it does for a request Echo
+/// committed. It holds neither request's capability.
+#[test]
+fn echos_log_holds_a_refused_requests_bytes_and_no_capability() {
+    let dir = wal_dir("capability");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let readme = site(README);
+    let mut runtime = RuntimeFileAperture::open(&files, Some(&dir));
+    let basis = runtime.projection(readme).expect("projection").basis;
+
+    let mut refused = proposal(readme, basis, b"proposed under no grant\n");
+    refused.capability = ungranted();
+    assert_eq!(runtime.propose_content(&refused).refusal(), POLICY_DENIED);
+    let committed = proposal(readme, basis, b"saved under the grant\n");
+    let under = committed.capability;
+    assert!(runtime.propose_content(&committed).evidence().is_some());
+    drop(runtime);
+
+    assert!(log_holds(&dir, b"saved under the grant\n"));
+    assert!(log_holds(&dir, b"proposed under no grant\n"));
+    assert!(log_holds(&dir, &authority_grant(under)));
+    assert!(log_holds(&dir, &authority_grant(ungranted())));
+    assert!(!log_holds(&dir, under.as_bytes()));
+    assert!(!log_holds(&dir, ungranted().as_bytes()));
 }

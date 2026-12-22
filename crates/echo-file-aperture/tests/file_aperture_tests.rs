@@ -3,12 +3,17 @@
 //! Contract tests for the Echo-owned file aperture.
 
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileContentDecision, FileContentDigest,
-    FileContentIntentReceipt, FileContentProposal, FileObstructionReason, FileOperationId,
-    FileProposalError, FileSiteId, FileSiteIdentityPosture, HostFileFingerprint, HostFileIdentity,
-    HostFileSnapshot, HostObservationPosture, InMemoryFileAperture,
+    FileApertureError, FileBasisToken, FileCapabilityRef, FileContentDecision, FileContentDigest,
+    FileContentIntentReceipt, FileContentProposal, FileContractVersion, FileObstructionReason,
+    FileOperationId, FileProposalError, FileSiteId, FileSiteIdentityPosture, HostFileFingerprint,
+    HostFileIdentity, HostFileSnapshot, HostObservationPosture, InMemoryFileAperture,
     MaterializationVerificationPosture,
 };
+
+/// The capability these tests make their requests under. The reference
+/// enforces no capability, so one stands for all of them unless a test says
+/// so.
+const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
 
 /// A test that asks for a decision can fail to build its evidence or fail to
 /// get a decision. Both are errors, and neither is a refusal.
@@ -41,7 +46,13 @@ fn propose(
     basis: FileBasisToken,
     bytes: &[u8],
 ) -> Result<FileContentIntentReceipt, Box<dyn std::error::Error>> {
-    let proposal = FileContentProposal::new(operation(number), site_id, basis, bytes.to_vec())?;
+    let proposal = FileContentProposal::new(
+        operation(number),
+        CAPABILITY,
+        site_id,
+        basis,
+        bytes.to_vec(),
+    )?;
     Ok(aperture.propose_content(proposal)?)
 }
 
@@ -233,6 +244,7 @@ fn a_proposal_on_the_current_basis_that_changes_content_is_committed() -> TestRe
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal = FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         initial.site_id,
         initial.projection.basis,
         b"three".to_vec(),
@@ -264,6 +276,7 @@ fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid() -> T
 
     let receipt = aperture.propose_content(FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         initial.site_id,
         basis,
         b"one".to_vec(),
@@ -277,6 +290,7 @@ fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid() -> T
     );
     let next = aperture.propose_content(FileContentProposal::new(
         operation(2),
+        CAPABILITY,
         initial.site_id,
         basis,
         b"two".to_vec(),
@@ -300,6 +314,7 @@ fn a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes() -> Te
     for (number, bytes) in (1..).zip([b"three".as_slice(), b"one", b"two"]) {
         let receipt = aperture.propose_content(FileContentProposal::new(
             operation(number),
+            CAPABILITY,
             initial.site_id,
             initial.projection.basis,
             bytes.to_vec(),
@@ -325,6 +340,7 @@ fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved() ->
 
     let receipt = aperture.propose_content(FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         elsewhere,
         known.projection.basis,
         b"x".to_vec(),
@@ -430,6 +446,7 @@ fn a_committed_proposal_verifies_against_matching_host_material() -> TestResult 
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal = FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         initial.site_id,
         initial.projection.basis,
         b"three".to_vec(),
@@ -457,6 +474,7 @@ fn verification_digest_mismatch_returns_materialization_obstruction() -> TestRes
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal = FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         initial.site_id,
         initial.projection.basis,
         b"three".to_vec(),
@@ -549,12 +567,14 @@ fn an_operation_id_reused_with_different_input_is_refused_and_nothing_changes() 
 
     let other_bytes = aperture.propose_content(FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         site_id,
         initial.projection.basis,
         b"other".to_vec(),
     )?);
     let other_basis = aperture.propose_content(FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         site_id,
         after_first.basis,
         b"two".to_vec(),
@@ -593,6 +613,7 @@ fn the_same_operation_id_on_a_second_site_is_refused_as_reuse() -> TestResult {
 
     let on_notes = aperture.propose_content(FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         notes.site_id,
         notes.projection.basis,
         b"two".to_vec(),
@@ -791,6 +812,7 @@ fn a_reused_operation_id_is_refused_only_while_its_record_is_kept() -> TestResul
 
     let while_kept = aperture.propose_content(FileContentProposal::new(
         operation(1),
+        CAPABILITY,
         readme.site_id,
         current,
         b"three".to_vec(),
@@ -889,4 +911,325 @@ fn an_operation_id_keeps_its_bytes_and_prints_as_hex() {
     assert_eq!(id.as_bytes(), &bytes);
     assert_eq!(id.to_string(), "000102030405060708090a0b0c0d0eff");
     assert_ne!(id, operation(1));
+}
+
+/// What a request in contract version `version` is answered with by an
+/// aperture that does not support it.
+fn unsupported(
+    version: FileContractVersion,
+) -> Result<FileContentIntentReceipt, FileProposalError> {
+    Err(FileProposalError::MalformedRequest(
+        FileApertureError::UnsupportedContractVersion { version },
+    ))
+}
+
+/// The contract version is a number, and this crate states version 1.
+#[test]
+fn the_current_contract_version_is_the_documented_number() {
+    assert_eq!(FileContractVersion::CURRENT.as_u32(), 1);
+    assert_eq!(
+        FileContractVersion::from_u32(1),
+        FileContractVersion::CURRENT
+    );
+    assert_eq!(FileContractVersion::CURRENT.to_string(), "1");
+}
+
+/// A request names the contract version it was written against. The
+/// constructor stamps the version this crate states, and a request in that
+/// version is decided.
+#[test]
+fn a_request_built_with_the_current_contract_version_is_accepted() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let proposal = FileContentProposal::new(
+        operation(1),
+        CAPABILITY,
+        initial.site_id,
+        initial.projection.basis,
+        b"two".to_vec(),
+    )?;
+
+    assert_eq!(proposal.contract_version, FileContractVersion::CURRENT);
+    let receipt = aperture.propose_content(proposal)?;
+
+    assert!(
+        matches!(receipt.decision, FileContentDecision::Committed { .. }),
+        "a request in the current version is decided, got {:?}",
+        receipt.decision
+    );
+    Ok(())
+}
+
+/// A request in a version the aperture does not support gets no decision. It
+/// is a malformed request, which is an error, so no caller can read it as an
+/// obstruction. Nothing changed and nothing was remembered: the same
+/// operation ID in the supported version is then decided as a new operation.
+#[test]
+fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing() -> TestResult {
+    for number in [0, 2, u32::MAX] {
+        let version = FileContractVersion::from_u32(number);
+        assert_ne!(version, FileContractVersion::CURRENT);
+        let mut aperture = InMemoryFileAperture::default();
+        let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+        let mut proposal = FileContentProposal::new(
+            operation(1),
+            CAPABILITY,
+            initial.site_id,
+            initial.projection.basis,
+            b"two".to_vec(),
+        )?;
+        proposal.contract_version = version;
+
+        let refused = aperture.propose_content(proposal.clone());
+
+        assert_eq!(refused, unsupported(version));
+        assert_eq!(aperture.projection(initial.site_id)?, initial.projection);
+
+        proposal.contract_version = FileContractVersion::CURRENT;
+        let receipt = aperture.propose_content(proposal)?;
+        assert!(
+            matches!(receipt.decision, FileContentDecision::Committed { .. }),
+            "the refused request left no record under its operation ID, got {:?}",
+            receipt.decision
+        );
+    }
+    Ok(())
+}
+
+/// The version is read before anything else in a request, because nothing
+/// else in a request of another version has to mean what this aperture takes
+/// it to mean. A request that would otherwise be obstructed, or refused as a
+/// reused operation ID, is refused for its version.
+#[test]
+fn an_unsupported_contract_version_is_reported_before_anything_else_is_read() -> TestResult {
+    let version = FileContractVersion::from_u32(2);
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let elsewhere = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
+
+    // In the current version this is obstructed: the aperture holds no such
+    // site.
+    let mut unresolved = FileContentProposal::new(
+        operation(1),
+        CAPABILITY,
+        elsewhere,
+        initial.projection.basis,
+        b"two".to_vec(),
+    )?;
+    unresolved.contract_version = version;
+    assert_eq!(aperture.propose_content(unresolved), unsupported(version));
+
+    // In the current version this is refused as a reused operation ID: the
+    // aperture remembers operation 2 with other bytes.
+    propose(
+        &mut aperture,
+        2,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+    let mut reused = FileContentProposal::new(
+        operation(2),
+        CAPABILITY,
+        initial.site_id,
+        initial.projection.basis,
+        b"three".to_vec(),
+    )?;
+    reused.contract_version = version;
+    assert_eq!(aperture.propose_content(reused), unsupported(version));
+    Ok(())
+}
+
+/// A request carries the capability or session it is made under. The
+/// reference enforces none: requests under two capabilities are each decided
+/// on their bases alone. One on the site's current basis commits, and one on
+/// a basis the site left is obstructed as stale.
+#[test]
+fn a_request_carries_its_capability_and_the_reference_enforces_none() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let another = FileCapabilityRef::from_bytes([0x5E; 32]);
+    assert_ne!(another, CAPABILITY);
+
+    let first = FileContentProposal::new(
+        operation(1),
+        CAPABILITY,
+        initial.site_id,
+        initial.projection.basis,
+        b"two".to_vec(),
+    )?;
+    assert_eq!(first.capability, CAPABILITY);
+    let first = aperture.propose_content(first)?;
+    let after_first = first
+        .decision
+        .projection()
+        .ok_or("the first request commits")?
+        .basis;
+
+    let second = FileContentProposal::new(
+        operation(2),
+        another,
+        initial.site_id,
+        after_first,
+        b"three".to_vec(),
+    )?;
+    assert_eq!(second.capability, another);
+    let second = aperture.propose_content(second)?;
+
+    assert!(
+        matches!(second.decision, FileContentDecision::Committed { .. }),
+        "a request under another capability is decided on its basis, got {:?}",
+        second.decision
+    );
+
+    let late = aperture.propose_content(FileContentProposal::new(
+        operation(3),
+        another,
+        initial.site_id,
+        after_first,
+        b"four".to_vec(),
+    )?)?;
+    assert_eq!(
+        late.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::StaleBasis
+        }
+    );
+    Ok(())
+}
+
+/// The capability is part of what an operation ID names. The same ID, site,
+/// basis and bytes under another capability is not a retry. It is refused as
+/// a reused operation ID and never answered with the first decision, which
+/// stays as it was.
+#[test]
+fn the_same_operation_id_under_another_capability_is_refused_as_reuse() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let first = propose(
+        &mut aperture,
+        1,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+
+    let under_another = aperture.propose_content(FileContentProposal::new(
+        operation(1),
+        FileCapabilityRef::from_bytes([0x5E; 32]),
+        initial.site_id,
+        initial.projection.basis,
+        b"two".to_vec(),
+    )?);
+
+    assert_eq!(
+        under_another,
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: operation(1)
+            }
+        ))
+    );
+    let retried = propose(
+        &mut aperture,
+        1,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+    assert_eq!(retried, first);
+    Ok(())
+}
+
+/// The refusal of a reused ID lasts as long as the record of the operation.
+/// Once the aperture has forgotten the operation, the same ID under another
+/// capability is decided as a new operation, on its basis like any other. It
+/// is not refused as reuse, and it is not answered with the first decision.
+#[test]
+fn a_forgotten_operation_id_under_another_capability_is_decided_anew() -> TestResult {
+    let mut aperture = InMemoryFileAperture::with_operation_retention(1);
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let first = propose(
+        &mut aperture,
+        1,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+    let after_first = first
+        .decision
+        .projection()
+        .ok_or("the first request commits")?
+        .basis;
+    propose(&mut aperture, 2, initial.site_id, after_first, b"three")?;
+
+    let under_another = aperture.propose_content(FileContentProposal::new(
+        operation(1),
+        FileCapabilityRef::from_bytes([0x5E; 32]),
+        initial.site_id,
+        initial.projection.basis,
+        b"two".to_vec(),
+    )?)?;
+
+    assert_eq!(
+        under_another.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::StaleBasis
+        }
+    );
+    Ok(())
+}
+
+/// The aperture remembers the capability each operation was proposed under,
+/// and its own `Debug` output prints none of them.
+#[test]
+fn an_aperture_that_remembers_a_capability_does_not_print_it() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    propose(
+        &mut aperture,
+        1,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+    assert_eq!(CAPABILITY.as_bytes(), &[196; 32]);
+
+    let printed = format!("{aperture:?}");
+
+    assert!(
+        printed.contains("capability: FileCapabilityRef(..)"),
+        "{printed}"
+    );
+    assert!(!printed.contains("196, 196, 196, 196"), "{printed}");
+    assert!(!printed.contains("c4c4c4c4"), "{printed}");
+    Ok(())
+}
+
+/// A capability reference is thirty-two opaque bytes. It keeps them and
+/// never prints them, alone or inside a request, because a reference to a
+/// session can be enough to act under it.
+#[test]
+fn a_capability_reference_keeps_its_bytes_and_never_prints_them() -> TestResult {
+    let bytes = [0x5E; 32];
+    let capability = FileCapabilityRef::from_bytes(bytes);
+
+    assert_eq!(capability.as_bytes(), &bytes);
+    assert_eq!(format!("{capability:?}"), "FileCapabilityRef(..)");
+
+    let proposal = FileContentProposal::new(
+        operation(1),
+        capability,
+        FileSiteId::from_bytes([1; 32]),
+        FileBasisToken::from_bytes([2; 32]),
+        b"two".to_vec(),
+    )?;
+    let printed = format!("{proposal:?}");
+    assert!(
+        printed.contains("capability: FileCapabilityRef(..)"),
+        "{printed}"
+    );
+    assert!(!printed.contains("94, 94"), "{printed}");
+    assert!(!printed.contains("5e5e"), "{printed}");
+    Ok(())
 }

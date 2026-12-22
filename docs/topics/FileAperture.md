@@ -108,6 +108,8 @@ The rules for an operation ID, each with a test in `crates/echo-file-aperture/te
 
 A caller retries when a proposal ended with no decision and it cannot tell whether the save landed. Within the retention, the retry gets the decision the first submission reached, if it reached one.
 
+**Under review.** The last rule, "After a record expires", is what the reference does today and is not settled. It lets one operation ID with one unchanged proposal receive two different settlements: a save that committed is later told it was refused, and an operation that was obstructed later commits. The owner asked on 2026-12-22 for a bounded rule under which forgetting a decision does not permit a new one, and under which an outcome the aperture can no longer recover is reported as unknown. That decision is flyingrobots/echo#1756. Until it is made, a caller that retries an operation whose outcome it did not know must not read a stale answer to that retry as proof the first submission was refused.
+
 ### Requests and receipts
 
 A request accounts for the contract version, the operation ID, the capability or session, the site, the requested revision, the basis and the proposed bytes.

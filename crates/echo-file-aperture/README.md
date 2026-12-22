@@ -51,7 +51,7 @@ Every `FileContentProposal` carries a `FileOperationId` that its caller issued: 
 - The same ID with a different site, basis or bytes is refused as `FileProposalError::MalformedRequest(FileApertureError::OperationIdReused)`. It is never answered with the earlier success.
 - `InMemoryFileAperture` remembers the last 1024 decided operations, or the number given to `with_operation_retention`, and forgets the oldest first. A retry after its record is gone is decided as a new operation. A retry of a save that committed is then obstructed as stale, because its own commit moved the basis. It is not applied twice.
 
-The full rules are under [Identity and retries](../../docs/topics/FileAperture.md#identity-and-retries).
+The full rules are under [Identity and retries](../../docs/topics/FileAperture.md#identity-and-retries). The rule for a retry after its record is gone is under review in flyingrobots/echo#1756, because it lets one operation receive two different settlements.
 
 ## Runtime binding witness
 

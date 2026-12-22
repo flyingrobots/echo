@@ -13,8 +13,9 @@
 //! - [`conformance`] pins behavior the contract intends, as the owner ruled
 //!   in flyingrobots/echo#719 and flyingrobots/echo#447, and that Echo
 //!   already has. A failure there is a regression.
-//! - [`characterization`] pins where today's runtime or today's contract
-//!   types disagree with that intended contract. Each test names the
+//! - [`characterization`] pins where today's runtime, today's contract
+//!   types or this binding disagree with that intended contract, which for
+//!   authority is the ruling quoted on flyingrobots/echo#1752. Each test names the
 //!   intended behavior it does not yet see. A failure there means the
 //!   disagreement moved: the test is then rewritten as a conformance test
 //!   or deleted, never patched to pass.

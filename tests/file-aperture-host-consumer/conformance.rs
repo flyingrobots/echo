@@ -9,9 +9,9 @@
 //! the test asks both.
 
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileBindingFailure, FileCapabilityRef, FileContentDecision,
-    FileContentDigest, FileContentProposal, FileContractVersion, FileObstructionReason,
-    FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCache,
+    FileApertureError, FileBasisToken, FileBindingFailure, FileContentDecision, FileContentDigest,
+    FileContentProposal, FileContractVersion, FileObstructionReason, FileOpticAperture,
+    FileOpticLaw, FileProposalError, FileReadingCache,
 };
 use warp_core::{
     EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
@@ -19,9 +19,9 @@ use warp_core::{
 };
 
 use crate::support::{
-    authority_grant, log_holds, mount, proposal, reference, site, wal_dir, Answer, Retained,
-    RuntimeFileAperture, BASIS_CHANGED, FOOTPRINT_CONFLICT, MAIN, NOTES, POLICY_DENIED, README,
-    README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
+    authority_grant, log_holds, mount, proposal, reference, site, ungranted, wal_dir, Answer,
+    Retained, RuntimeFileAperture, BASIS_CHANGED, FOOTPRINT_CONFLICT, MAIN, NOTES, POLICY_DENIED,
+    README, README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
 
 /// What both implementations answer for a proposal on a basis the site left.
@@ -692,11 +692,6 @@ fn unsupported(version: FileContractVersion) -> FileProposalError {
     FileProposalError::MalformedRequest(FileApertureError::UnsupportedContractVersion { version })
 }
 
-/// A capability the host's admission policy was not installed with.
-fn ungranted() -> FileCapabilityRef {
-    FileCapabilityRef::from_bytes([0x5E; 32])
-}
-
 /// A request in a contract version an implementation does not support is a
 /// malformed request, for the reference and for the binding alike. Both
 /// support the current version and no other. Neither decides the request.
@@ -850,43 +845,34 @@ fn a_request_under_a_capability_the_host_did_not_grant_is_a_policy_denial() {
     assert_eq!(runtime.bytes(readme), b"fresh\n");
 }
 
-/// The binding answers two things itself, before the runtime sees a request:
-/// a site the mount does not hold, and a token it retained no read under. It
-/// gives those answers to a request under a capability the host did not
-/// grant as well. Only a request it can submit reaches the runtime's
-/// admission policy, which is applied before the runtime evaluates the
-/// basis, so a stale basis under such a capability is a policy denial.
+/// Once a request reaches the runtime, its admission policy is applied before
+/// the runtime evaluates the basis. A stale basis under a capability the host
+/// did not grant is therefore answered with the policy denial and not as a
+/// stale basis. The same request under the granted capability is answered as
+/// stale, so the basis was stale and the denial did not say so.
 ///
-/// This is the order this witness works in. The contract does not say which
-/// answer comes first, and an Echo-owned binding has to decide it.
+/// What the binding answers before a request reaches the runtime is in
+/// `characterization.rs`: there it tells such a caller more than the
+/// contract allows.
 #[test]
-fn the_binding_answers_a_missing_site_or_token_before_the_runtime_sees_the_capability() {
-    let under_no_grant = |mut request: FileContentProposal| {
-        request.capability = ungranted();
-        request
-    };
+fn a_stale_basis_under_a_capability_the_host_did_not_grant_is_a_policy_denial() {
     let mut runtime = mount();
     let readme = site(README);
     let basis = runtime.projection(readme).expect("projection").basis;
-
-    let absent_site = under_no_grant(proposal(site("/no/such/file"), basis, b"x\n"));
-    assert_eq!(
-        runtime.propose_content(&absent_site).refusal(),
-        UNRESOLVED_SITE
-    );
-    let never_issued = under_no_grant(proposal(
-        readme,
-        FileBasisToken::from_bytes([7; 32]),
-        b"x\n",
-    ));
-    assert_eq!(
-        runtime.propose_content(&never_issued).refusal(),
-        UNKNOWN_BASIS
-    );
-
     runtime.committed(readme, basis, b"fresh\n");
-    let stale = under_no_grant(proposal(readme, basis, b"x\n"));
-    assert_eq!(runtime.propose_content(&stale).refusal(), POLICY_DENIED);
+
+    let mut under_no_grant = proposal(readme, basis, b"x\n");
+    under_no_grant.capability = ungranted();
+    assert_eq!(
+        runtime.propose_content(&under_no_grant).refusal(),
+        POLICY_DENIED
+    );
+
+    let under_the_grant = proposal(readme, basis, b"x\n");
+    assert_eq!(
+        runtime.propose_content(&under_the_grant).refusal(),
+        BASIS_CHANGED
+    );
     assert_eq!(runtime.bytes(readme), b"fresh\n");
 }
 

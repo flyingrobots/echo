@@ -232,3 +232,30 @@ fn evidence_is_a_value_or_a_stated_reason() {
         .collect();
     assert_eq!(texts.len(), gaps.len());
 }
+
+/// A revision names its causal site: two sites that hold the same bytes and
+/// were each written once are at two revisions. And it is not a basis under
+/// another type, so its bytes are not those of the basis for the same content.
+#[test]
+fn a_revision_names_its_causal_site_and_is_not_a_basis() -> TestResult {
+    let (mut aperture, read) = aperture(8)?;
+    let identity = HostFileIdentity::new(b"/tmp/other.txt", None)?;
+    aperture.declare_binding(FileSiteBinding {
+        scope: SCOPE,
+        host_site: identity.site_id()?,
+        causal_site: CausalSiteId::from_bytes([0xCB; 32]),
+    })?;
+    let other = aperture
+        .observe(HostFileSnapshot::new(identity, b"one".to_vec())?)?
+        .projection;
+
+    let here = propose(&mut aperture, 1, read.site_id, read.basis, b"one")?;
+    let there = propose(&mut aperture, 2, other.site_id, other.basis, b"one")?;
+
+    assert!(there.settled_revision.available().is_some());
+    assert_ne!(here.settled_revision, there.settled_revision);
+    let revision = here.settled_revision.available().map(|it| *it.as_bytes());
+    let basis = here.updated_basis().available().map(|it| *it.as_bytes());
+    assert_ne!(revision, basis);
+    Ok(())
+}

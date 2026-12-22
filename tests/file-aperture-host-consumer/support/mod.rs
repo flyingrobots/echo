@@ -124,14 +124,74 @@ fn causal_site(node: NodeKey) -> CausalSiteId {
     CausalSiteId::from_bytes(*hasher.finalize().as_bytes())
 }
 
-/// The contract's name for the worldline coordinate of one read.
-fn coordinate(basis: &EchoOperationEvaluationBasisV1) -> FileReadingCoordinate {
+/// A point in the worldline: the tick, the commit and the state root there.
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    tick: u64,
+    commit: Hash,
+    state_root: Hash,
+}
+
+impl Point {
+    fn of_read(basis: &EchoOperationEvaluationBasisV1) -> Self {
+        Self {
+            tick: basis.worldline_tick().as_u64(),
+            commit: basis.commit_id(),
+            state_root: basis.state_root(),
+        }
+    }
+
+    /// The point a commit left the worldline at.
+    fn after(evidence: &Evidence) -> Self {
+        Self {
+            tick: evidence.tick_after,
+            commit: evidence.commit_id,
+            state_root: evidence.state_root_after,
+        }
+    }
+}
+
+/// The contract's name for the worldline coordinate at `point`.
+fn coordinate(point: Point) -> FileReadingCoordinate {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"echo.file-host.coordinate.v0");
-    hasher.update(&basis.worldline_tick().as_u64().to_le_bytes());
-    hasher.update(&basis.commit_id());
-    hasher.update(&basis.state_root());
+    hasher.update(&point.tick.to_le_bytes());
+    hasher.update(&point.commit);
+    hasher.update(&point.state_root);
     FileReadingCoordinate::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// The reading of `causal_site` through `site` at `point`, where it held
+/// `bytes`. Its basis token is derived from exactly these.
+fn reading_at(
+    site: FileSiteId,
+    causal_site: CausalSiteId,
+    point: Point,
+    bytes: Vec<u8>,
+) -> FileContentProjection {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BASIS_DOMAIN);
+    hasher.update(causal_site.as_bytes());
+    hasher.update(&point.tick.to_le_bytes());
+    hasher.update(&point.commit);
+    hasher.update(&point.state_root);
+    hasher.update(&echo_operation_atom_value_digest_v1(content_type(), &bytes));
+    FileContentProjection {
+        site_id: site,
+        // A mount assigns its own inodes, so every host file site it names
+        // is platform-stable.
+        site_identity_posture: FileSiteIdentityPosture::PlatformStable,
+        reading: FileReadingKey {
+            causal_site,
+            coordinate: coordinate(point),
+            law: FileOpticLaw::CONTENT,
+            aperture: FileOpticAperture::WHOLE_SITE,
+        },
+        basis: FileBasisToken::from_bytes(*hasher.finalize().as_bytes()),
+        content_digest: FileContentDigest::for_bytes(&bytes),
+        byte_len: bytes.len() as u64,
+        bytes,
+    }
 }
 
 /// The contract's name for the content a causal site holds after `commit`
@@ -473,38 +533,16 @@ impl RuntimeFileAperture {
             )
             .expect("evaluation basis");
         let atom_digest = echo_operation_atom_value_digest_v1(content_type(), &bytes);
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(BASIS_DOMAIN);
-        hasher.update(causal_site.as_bytes());
-        hasher.update(&basis.worldline_tick().as_u64().to_le_bytes());
-        hasher.update(&basis.commit_id());
-        hasher.update(&basis.state_root());
-        hasher.update(&atom_digest);
-        let token = FileBasisToken::from_bytes(*hasher.finalize().as_bytes());
+        let projection = reading_at(site, causal_site, Point::of_read(&basis), bytes);
         self.origins.insert(
-            token,
+            projection.basis,
             Origin {
                 causal_site,
                 basis,
                 atom_digest,
             },
         );
-        Ok(FileContentProjection {
-            site_id: site,
-            // A mount assigns its own inodes, so every host file site it
-            // names is platform-stable.
-            site_identity_posture: FileSiteIdentityPosture::PlatformStable,
-            reading: FileReadingKey {
-                causal_site,
-                coordinate: coordinate(&basis),
-                law: FileOpticLaw::CONTENT,
-                aperture: FileOpticAperture::WHOLE_SITE,
-            },
-            basis: token,
-            content_digest: FileContentDigest::for_bytes(&bytes),
-            byte_len: bytes.len() as u64,
-            bytes,
-        })
+        Ok(projection)
     }
 
     /// The worldline tick a fresh read of `site` is taken at. It reads `site`,
@@ -651,7 +689,9 @@ impl RuntimeFileAperture {
         };
         if self.admission_refusal(submission).is_some() {
             // Echo refused the Action before evaluating it, so no Tick
-            // settled it. Echo gives the refusal no identity of its own.
+            // settled it. With a log, Echo keeps a durable record of the
+            // refusal. The host is given the kind of the refusal and no
+            // name for that record, so the reference is not reported.
             return FileRuntimeEvidence {
                 submission: not_reported.submission,
                 reference: not_reported.reference,
@@ -798,9 +838,21 @@ impl RuntimeFileAperture {
             Retained::RefusedAtAdmission(kind) => {
                 panic!("a refusal at admission this witness maps no contract reason to: {kind:?}")
             }
-            Retained::Committed(_) => FileContentDecision::Committed {
-                projection: self.projection(site_id).expect("projection"),
-            },
+            Retained::Committed(evidence) => {
+                // A read made now retains the origin of the token below when
+                // the site is still where the commit left it. The decision
+                // does not use that read: on a retry the site may hold what
+                // another writer saved since. A token this host retained no
+                // read under is unknown to it, and a save on it is refused.
+                // The submission is identified by
+                // its bytes, so the commit wrote the bytes proposed here.
+                let now = self.projection(site_id).expect("projection");
+                let point = Point::after(&evidence);
+                let bytes = proposal.bytes.clone();
+                FileContentDecision::Committed {
+                    projection: reading_at(site_id, now.reading.causal_site, point, bytes),
+                }
+            }
             Retained::Obstructed(
                 EchoOperationObstructionKindV1::BasisChanged
                 | EchoOperationObstructionKindV1::PreconditionMismatch,

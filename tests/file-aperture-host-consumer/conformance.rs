@@ -1163,6 +1163,17 @@ fn a_receipt_the_runtime_refused_in_a_tick_names_that_tick() {
     assert_eq!(stale.refusal(), BASIS_CHANGED);
     let after = runtime.projection(readme).expect("projection").basis;
     let at = runtime.read_coordinate(after);
+    let submission = stale.receipt.runtime.submission;
+    let submission = submission.available().expect("a submission").as_bytes();
+    let reference = stale.receipt.runtime.reference;
+    let reference = reference.available().expect("a reference").as_bytes();
+    assert!(
+        runtime
+            .retained_text(submission)
+            .contains(&format!("tick_receipt_digest: {reference:?}")),
+        "the reference names the receipt of the Tick that refused the save"
+    );
+    assert_ne!(reference, &at.commit_id());
 
     let (one, _) = same_tick_rivals(b"first\n", b"rival\n");
     let (other, _) = same_tick_rivals(b"rival\n", b"first\n");
@@ -1243,4 +1254,95 @@ fn a_receipt_says_what_the_runtime_did_not_supply() {
     assert_eq!(evidence.state_root_before.gap(), refused);
     assert_eq!(evidence.state_root_after.gap(), refused);
     assert_eq!(evidence.tick.gap(), refused);
+}
+
+/// A retry of a save that committed gets that save's receipt, field for
+/// field, after another writer has replaced the content. The projection in
+/// it is of the commit the receipt names and not of what the site holds now.
+/// The updated basis is therefore stale, and a save on it does not overwrite
+/// the other writer.
+#[test]
+fn a_retried_commit_gets_the_receipt_of_its_own_commit() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let read = runtime.projection(readme).expect("projection").basis;
+    let request = proposal(readme, read, b"changed\n");
+    let first = runtime.propose_content(&request);
+    let next = runtime.projection(readme).expect("projection").basis;
+    runtime.committed(readme, next, b"replaced\n");
+
+    let retried = runtime.propose_content(&request);
+
+    assert_eq!(retried, first);
+    assert_eq!(
+        retried.receipt.result_digest(),
+        FileEvidence::Available(FileContentDigest::for_bytes(b"changed\n"))
+    );
+    let FileEvidence::Available(updated) = retried.receipt.updated_basis() else {
+        panic!("an updated basis, got {retried:?}");
+    };
+    assert_eq!(
+        runtime
+            .propose_content(&proposal(readme, updated, b"lost\n"))
+            .refusal(),
+        BASIS_CHANGED
+    );
+    assert_eq!(runtime.bytes(readme), b"replaced\n");
+}
+
+/// A settled revision names one site's content after one commit. Two sites
+/// written by one commit are at two revisions, and so is one site after two
+/// commits, also when it is back at the same bytes.
+#[test]
+fn a_settled_revision_names_one_site_after_one_commit() {
+    let mut runtime = mount();
+    let (readme, main) = (site(README), site(MAIN));
+    let readme_read = runtime.projection(readme).expect("projection").basis;
+    let main_read = runtime.projection(main).expect("projection").basis;
+    let to_main = proposal(main, main_read, b"same\n");
+    runtime.submit(&to_main).expect("submitted");
+    let one = runtime.propose_content(&proposal(readme, readme_read, b"same\n"));
+    let beside = runtime.propose_content(&to_main);
+    assert_eq!(one.receipt.runtime.commit, beside.receipt.runtime.commit);
+
+    let mut save = |bytes: &[u8]| {
+        let basis = runtime.projection(readme).expect("projection").basis;
+        runtime.propose_content(&proposal(readme, basis, bytes))
+    };
+    let away = save(b"away\n");
+    let back = save(b"same\n");
+    assert_eq!(back.receipt.result_digest(), one.receipt.result_digest());
+
+    let revisions: std::collections::BTreeSet<_> = [&one, &beside, &away, &back]
+        .map(|answer| {
+            *answer
+                .receipt
+                .settled_revision
+                .available()
+                .expect("a settled revision")
+        })
+        .into();
+    assert_eq!(revisions.len(), 4);
+}
+
+/// The state root before a save is the one its Tick started from. Another
+/// site's commit between the writer's read and its save moves that root.
+#[test]
+fn a_receipts_first_state_root_is_the_ticks_and_not_the_reads() {
+    let mut runtime = mount();
+    let (readme, main) = (site(README), site(MAIN));
+    let read = runtime.projection(readme).expect("projection").basis;
+    let main_read = runtime.projection(main).expect("projection").basis;
+    let between = runtime.committed(main, main_read, b"fn main() { run() }\n");
+    assert_ne!(
+        runtime.read_coordinate(read).state_root(),
+        between.state_root_after
+    );
+
+    let saved = runtime.propose_content(&proposal(readme, read, b"fresh\n"));
+
+    assert_eq!(
+        saved.receipt.runtime.state_root_before,
+        FileEvidence::Available(FileStateRoot::from_bytes(between.state_root_after))
+    );
 }

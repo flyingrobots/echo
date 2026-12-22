@@ -19,6 +19,11 @@
 //! with the same input is a retry and gets the decision the operation first
 //! got. The same ID with different input is refused and never answered with
 //! the earlier success.
+//!
+//! Every proposal also names the [`FileContractVersion`] it was written
+//! against and the [`FileCapabilityRef`] it is made under. A proposal in a
+//! version the aperture does not support is a malformed request. Nothing
+//! enforces a capability yet.
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +35,9 @@ const DIGEST_LEN: usize = 32;
 
 /// Number of bytes in a caller-issued operation ID.
 const OPERATION_ID_LEN: usize = 16;
+
+/// Number of bytes in a capability reference.
+const CAPABILITY_REF_LEN: usize = 32;
 
 /// Domain prefix for platform-stable file-site identity.
 const FILE_SITE_PLATFORM_DOMAIN: &[u8] = b"echo.file-site.v2.platform";
@@ -437,8 +445,8 @@ pub struct HostFileObservationReceipt {
 /// aperture never derives one and reads nothing from its value.
 ///
 /// An ID is unique across the aperture, not for each site. The caller sends
-/// one ID with one input, the site, the basis and the bytes, and sends the
-/// same ID again only to retry that input.
+/// one ID with one input, which is every other field of the request, and
+/// sends the same ID again only to retry that input.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileOperationId([u8; OPERATION_ID_LEN]);
@@ -472,12 +480,96 @@ impl fmt::Debug for FileOperationId {
     }
 }
 
+/// Version of the file-aperture contract a request is written against.
+///
+/// A request names its version so that an aperture which reads requests
+/// differently refuses the request and does not guess. An aperture supports
+/// the versions it says it does, and answers a request in any other with
+/// [`FileApertureError::UnsupportedContractVersion`] before it reads
+/// anything else in the request.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileContractVersion(u32);
+
+impl FileContractVersion {
+    /// The version this crate states, and the one
+    /// [`FileContentProposal::new`] stamps on a request.
+    pub const CURRENT: Self = Self(1);
+
+    /// Wraps a version number, such as one read from a request built
+    /// elsewhere.
+    #[must_use]
+    pub const fn from_u32(version: u32) -> Self {
+        Self(version)
+    }
+
+    /// Returns the version number.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
+}
+
+impl fmt::Display for FileContractVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Reference to the capability or session a request is made under.
+///
+/// Authority is named by the request. It is never deduced from a path or
+/// from who happens to hold the aperture. The reference is thirty-two opaque
+/// bytes that whoever grants authority issued, and the aperture reads
+/// nothing from its value.
+///
+/// Nothing enforces a capability yet: the in-memory reference holds no
+/// policy and decides a request on its basis alone. The reference does treat
+/// the capability as part of what an operation ID names, so a request under
+/// another capability is never answered as a retry.
+///
+/// A reference to a session can be enough to act under it, so this type does
+/// not print its bytes.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileCapabilityRef([u8; CAPABILITY_REF_LEN]);
+
+impl FileCapabilityRef {
+    /// Wraps the thirty-two bytes a capability or session is referred to by.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; CAPABILITY_REF_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the bytes the reference was built from.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; CAPABILITY_REF_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for FileCapabilityRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FileCapabilityRef(..)")
+    }
+}
+
 /// Proposed file content against an explicit Echo basis.
+///
+/// A proposal is a request, and it accounts for every field the contract
+/// names for one. It carries all of them but the requested revision, which
+/// it names through its basis: a basis is the evidence of one read of one
+/// site, and the revision that read saw is the one the proposal asks to
+/// replace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContentProposal {
+    /// The contract version the request is written against.
+    pub contract_version: FileContractVersion,
     /// The caller's identity for this operation. A retry carries the same
     /// one.
     pub operation_id: FileOperationId,
+    /// The capability or session the request is made under.
+    pub capability: FileCapabilityRef,
     /// Echo file site the proposal targets.
     pub site_id: FileSiteId,
     /// Basis token the caller claims to have edited from.
@@ -487,7 +579,8 @@ pub struct FileContentProposal {
 }
 
 impl FileContentProposal {
-    /// Builds a file content proposal.
+    /// Builds a file content proposal in the contract version this crate
+    /// states, [`FileContractVersion::CURRENT`].
     ///
     /// # Errors
     ///
@@ -495,6 +588,7 @@ impl FileContentProposal {
     /// too long for deterministic metadata encoding.
     pub fn new(
         operation_id: FileOperationId,
+        capability: FileCapabilityRef,
         site_id: FileSiteId,
         basis: FileBasisToken,
         bytes: impl Into<Vec<u8>>,
@@ -502,7 +596,9 @@ impl FileContentProposal {
         let bytes = bytes.into();
         ensure_len_fits(bytes.len())?;
         Ok(Self {
+            contract_version: FileContractVersion::CURRENT,
             operation_id,
+            capability,
             site_id,
             basis,
             bytes,
@@ -663,12 +759,19 @@ pub enum FileApertureError {
         /// Observed file site id.
         observed_site_id: FileSiteId,
     },
-    /// A proposal carried an operation ID the aperture remembers with a
-    /// different site, basis or bytes.
+    /// A proposal carried an operation ID the aperture remembers with
+    /// different input: another capability, site, basis or bytes.
     #[error("operation {operation_id} was already proposed with different input")]
     OperationIdReused {
         /// The reused operation ID.
         operation_id: FileOperationId,
+    },
+    /// A request was written against a contract version the aperture does
+    /// not support.
+    #[error("file-aperture contract version {version} is not supported")]
+    UnsupportedContractVersion {
+        /// The version the request named.
+        version: FileContractVersion,
     },
 }
 
@@ -801,29 +904,46 @@ impl InMemoryFileAperture {
     /// [`FileObstructionReason::StaleBasis`].
     ///
     /// A proposal whose operation ID the aperture remembers is not decided
-    /// again. With the same site, basis and bytes it is a retry, and the
-    /// receipt carries the decision the operation first got. A retry after
-    /// the record has been forgotten is decided as a new operation.
+    /// again. With the same input it is a retry, and the receipt carries the
+    /// decision the operation first got. A retry after the record has been
+    /// forgotten is decided as a new operation.
+    ///
+    /// The contract version is read before anything else in the proposal.
+    /// This reference supports [`FileContractVersion::CURRENT`] and no
+    /// other. It carries the proposal's capability and enforces nothing by
+    /// it.
     ///
     /// # Errors
     ///
-    /// Returns [`FileProposalError::MalformedRequest`] when the proposed
-    /// bytes are too long for deterministic encoding, or when the operation
-    /// ID is one the aperture remembers with a different site, basis or
-    /// bytes. Returns [`FileProposalError::InfrastructureFailure`] when the
-    /// site has no revision left to advance to. None of these is a refusal.
+    /// Returns [`FileProposalError::MalformedRequest`] when the proposal
+    /// names a contract version this aperture does not support, when the
+    /// proposed bytes are too long for deterministic encoding, or when the
+    /// operation ID is one the aperture remembers with different input.
+    /// Returns [`FileProposalError::InfrastructureFailure`] when the site has
+    /// no revision left to advance to. None of these is a refusal.
     pub fn propose_content(
         &mut self,
         proposal: FileContentProposal,
     ) -> Result<FileContentIntentReceipt, FileProposalError> {
         let FileContentProposal {
+            contract_version,
             operation_id,
+            capability,
             site_id,
             basis,
             bytes,
         } = proposal;
+        if contract_version != FileContractVersion::CURRENT {
+            return Err(FileProposalError::MalformedRequest(
+                FileApertureError::UnsupportedContractVersion {
+                    version: contract_version,
+                },
+            ));
+        }
         let byte_len = ensure_len_fits(bytes.len()).map_err(FileProposalError::MalformedRequest)?;
         let input = OperationInput {
+            contract_version,
+            capability,
             site_id,
             basis,
             content_digest: FileContentDigest::for_bytes(&bytes),
@@ -860,6 +980,7 @@ impl InMemoryFileAperture {
             basis,
             content_digest,
             byte_len,
+            ..
         } = input;
         let Some(state) = self.sites.get_mut(&site_id) else {
             return Ok(FileContentDecision::Obstructed {
@@ -966,10 +1087,13 @@ impl InMemoryFileAperture {
 /// A site's revision counter cannot advance.
 struct RevisionExhausted;
 
-/// What one operation ID was proposed with. Two proposals are the same
-/// operation when these are equal.
+/// What one operation ID was proposed with: every field of the request but
+/// the ID, with a digest and a length standing for the bytes. Two proposals
+/// are the same operation when these are equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OperationInput {
+    contract_version: FileContractVersion,
+    capability: FileCapabilityRef,
     site_id: FileSiteId,
     basis: FileBasisToken,
     content_digest: FileContentDigest,

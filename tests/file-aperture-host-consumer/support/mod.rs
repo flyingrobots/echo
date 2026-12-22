@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileContentDecision, FileContentDigest,
-    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileObstructionReason,
-    FileOperationId, FileSiteId, FileSiteIdentityPosture, HostFileIdentity, HostFileSnapshot,
-    InMemoryFileAperture,
+    FileApertureError, FileBasisToken, FileCapabilityRef, FileContentDecision, FileContentDigest,
+    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContractVersion,
+    FileObstructionReason, FileOperationId, FileProposalError, FileSiteId, FileSiteIdentityPosture,
+    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use warp_core::{
     echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
@@ -31,12 +31,13 @@ use warp_core::{
     echo_operation_target_profile_identity_v1, make_edge_id, make_head_id, make_node_id,
     make_type_id, make_warp_id, AtomPayload, AttachmentValue, EchoOperationActionOutcomeV1,
     EchoOperationAdmissionPolicy, EchoOperationBudgetV1, EchoOperationEvaluationBasisV1,
-    EchoOperationInvocation, EchoOperationInvocationAdmissionPolicy,
-    EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure,
-    EchoOperationTerminalPostureV1, EdgeRecord, EngineBuilder, ExecutableOperationPackage,
-    GraphStore, Hash, InboxPolicy, IngressTarget, InstalledEchoOperation, NodeId, NodeKey,
-    NodeRecord, PlaybackMode, TrustedRuntimeHost, TrustedRuntimeWalConfig, TypeId, WorldlineId,
-    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
+    EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationInvocationAdmissionPolicy, EchoOperationObstructionKindV1, EchoOperationProgram,
+    EchoOperationSemanticClosure, EchoOperationTerminalPostureV1, EdgeRecord, EngineBuilder,
+    ExecutableOperationPackage, GraphStore, Hash, InboxPolicy, IngressTarget,
+    InstalledEchoOperation, NodeId, NodeKey, NodeRecord, PlaybackMode, TrustedRuntimeHost,
+    TrustedRuntimeWalConfig, TypeId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
+    WriterHeadKey,
 };
 
 const WARP: &str = "echo.file-host.warp";
@@ -186,6 +187,8 @@ pub(crate) enum Retained {
     Obstructed(EchoOperationObstructionKindV1),
     /// An earlier Action in the same Tick wrote the same site.
     RejectedFootprintConflict,
+    /// Echo refused the Action at admission, before any Tick.
+    RefusedAtAdmission(EchoOperationInvocationAdmissionErrorKind),
 }
 
 /// A refusal: the contract's reason, and what the runtime retained for it.
@@ -213,6 +216,15 @@ pub(crate) const FOOTPRINT_CONFLICT: Option<Refusal> = Some((
 /// The mount holds no such site, so nothing was submitted.
 pub(crate) const UNRESOLVED_SITE: Option<Refusal> =
     Some((FileObstructionReason::UnresolvedSite, None));
+
+/// The runtime's admission policy did not grant the capability the request
+/// named.
+pub(crate) const POLICY_DENIED: Option<Refusal> = Some((
+    FileObstructionReason::PolicyDenied,
+    Some(Retained::RefusedAtAdmission(
+        EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch,
+    )),
+));
 
 /// One proposal's answer: the receipt in the contract's types, and what the
 /// runtime retained behind it.
@@ -401,7 +413,9 @@ impl RuntimeFileAperture {
     }
 
     /// Submits `proposal` as one compare-and-set Action on the basis its
-    /// token retained. Echo acknowledges after the acceptance is in the WAL.
+    /// token retained, under the capability the proposal carries, which goes
+    /// to Echo as the invocation's authority grant. Echo acknowledges after
+    /// the acceptance is in the WAL.
     pub(crate) fn submit(&mut self, proposal: &FileContentProposal) -> Option<Hash> {
         let origin = self
             .origins
@@ -412,7 +426,7 @@ impl RuntimeFileAperture {
             self.installed.package_id(),
             self.installed.operation_coordinate(),
             origin.basis,
-            digest(AUTHORITY_GRANT),
+            *proposal.capability.as_bytes(),
             budget(),
             self.sites[&proposal.site_id],
             origin.atom_digest,
@@ -436,18 +450,20 @@ impl RuntimeFileAperture {
 
     /// What Echo retained for `submission`.
     ///
+    /// An Action Echo refused at admission has its refusal retained and no
+    /// outcome of a Tick.
+    ///
     /// # Panics
     ///
-    /// Panics when Echo refused the Action before any Tick, retained no
-    /// outcome, or retained one no test here produces. The contract reports
-    /// the first as a decision and the second as an error. This witness
-    /// claims neither mapping, because nothing here exercises it.
+    /// Panics when Echo retained no outcome, or retained one no test here
+    /// produces. The contract reports the first as an error. This witness
+    /// does not claim that mapping, because nothing here exercises it.
     pub(crate) fn outcome(&self, submission: &Hash) -> Retained {
         if let Some(kind) = self
             .host
             .echo_operation_action_admission_obstruction_v1(submission)
         {
-            panic!("refused before the Tick, which this witness does not map: {kind:?}");
+            return Retained::RefusedAtAdmission(kind);
         }
         match self.host.echo_operation_action_outcome_v1(submission) {
             Some(EchoOperationActionOutcomeV1::Committed(receipt)) => {
@@ -483,14 +499,49 @@ impl RuntimeFileAperture {
     /// nothing for either: a site the mount does not hold is unresolved, and
     /// a token it retained no read under is unknown. Everything else is the
     /// runtime's decision, translated: a changed basis or a failed
-    /// precondition is a stale basis, and a footprint rejection is a
-    /// footprint conflict.
+    /// precondition is a stale basis, a footprint rejection is a footprint
+    /// conflict, and an authority grant the admission policy did not admit
+    /// is a policy denial. That last one is refused at admission, and no
+    /// Tick is run for it.
     ///
     /// # Panics
     ///
-    /// Panics on an obstruction kind no test here produces. Mapping every
-    /// kind belongs to the Echo-owned binding, not to this witness.
+    /// Panics on an obstruction kind, or a refusal at admission, that no
+    /// test here produces. Mapping every kind belongs to the Echo-owned
+    /// binding, not to this witness. Panics
+    /// too when the proposal got no decision, which
+    /// [`RuntimeFileAperture::try_propose_content`] reports as an error.
     pub(crate) fn propose_content(&mut self, proposal: &FileContentProposal) -> Answer {
+        self.try_propose_content(proposal)
+            .unwrap_or_else(|error| panic!("a decision, got {error}"))
+    }
+
+    /// [`RuntimeFileAperture::propose_content`], for a proposal that may get
+    /// no decision.
+    ///
+    /// The contract version is read before anything else in the proposal.
+    /// This binding supports the current one and no other.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileProposalError::MalformedRequest`] when the proposal
+    /// names a contract version this binding does not support. Nothing is
+    /// submitted for it.
+    pub(crate) fn try_propose_content(
+        &mut self,
+        proposal: &FileContentProposal,
+    ) -> Result<Answer, FileProposalError> {
+        if proposal.contract_version != FileContractVersion::CURRENT {
+            return Err(FileProposalError::MalformedRequest(
+                FileApertureError::UnsupportedContractVersion {
+                    version: proposal.contract_version,
+                },
+            ));
+        }
+        Ok(self.decide(proposal))
+    }
+
+    fn decide(&mut self, proposal: &FileContentProposal) -> Answer {
         let site_id = proposal.site_id;
         let answer = |decision, retained| Answer {
             receipt: FileContentIntentReceipt {
@@ -508,9 +559,22 @@ impl RuntimeFileAperture {
         let Some(submission) = self.submit(proposal) else {
             return answer(obstructed(FileObstructionReason::UnknownBasis), None);
         };
-        self.tick();
+        // A refusal at admission is already retained. No Tick is run for it.
+        if self
+            .host
+            .echo_operation_action_admission_obstruction_v1(&submission)
+            .is_none()
+        {
+            self.tick();
+        }
         let retained = self.outcome(&submission);
         let decision = match retained {
+            Retained::RefusedAtAdmission(
+                EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch,
+            ) => obstructed(FileObstructionReason::PolicyDenied),
+            Retained::RefusedAtAdmission(kind) => {
+                panic!("a refusal at admission this witness maps no contract reason to: {kind:?}")
+            }
             Retained::Committed(_) => FileContentDecision::Committed {
                 projection: self.projection(site_id).expect("projection"),
             },
@@ -558,14 +622,21 @@ fn next_operation_id() -> FileOperationId {
     FileOperationId::from_bytes(bytes)
 }
 
-/// A proposal under an operation ID of its own. Two calls with equal
-/// arguments are two operations.
+/// The capability every proposal here is made under: a reference to the
+/// authority grant the host's admission policy was installed with.
+fn granted() -> FileCapabilityRef {
+    FileCapabilityRef::from_bytes(digest(AUTHORITY_GRANT))
+}
+
+/// A proposal under an operation ID of its own and the granted capability.
+/// Two calls with equal arguments are two operations.
 pub(crate) fn proposal(
     site: FileSiteId,
     basis: FileBasisToken,
     bytes: &[u8],
 ) -> FileContentProposal {
-    FileContentProposal::new(next_operation_id(), site, basis, bytes).expect("a proposal")
+    FileContentProposal::new(next_operation_id(), granted(), site, basis, bytes)
+        .expect("a proposal")
 }
 
 /// A fresh, uniquely named WAL directory under the test target directory.

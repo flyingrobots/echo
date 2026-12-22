@@ -9,12 +9,14 @@
 //! the test asks both.
 
 use echo_file_aperture::{
-    FileBasisToken, FileContentDecision, FileContentDigest, FileObstructionReason,
+    FileApertureError, FileBasisToken, FileCapabilityRef, FileContentDecision, FileContentDigest,
+    FileContractVersion, FileObstructionReason, FileProposalError,
 };
 
 use crate::support::{
     mount, proposal, reference, site, wal_dir, Retained, RuntimeFileAperture, BASIS_CHANGED,
-    FOOTPRINT_CONFLICT, MAIN, NOTES, README, README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
+    FOOTPRINT_CONFLICT, MAIN, NOTES, POLICY_DENIED, README, README_AT_GENESIS, UNKNOWN_BASIS,
+    UNRESOLVED_SITE,
 };
 
 /// What both implementations answer for a proposal on a basis the site left.
@@ -540,5 +542,87 @@ fn the_reference_and_the_runtime_agree_on_a_fresh_and_a_stale_save() {
         reference.projection(readme).expect("projection").bytes,
         b"fresh\n"
     );
+    assert_eq!(runtime.bytes(readme), b"fresh\n");
+}
+
+/// A request in a contract version an implementation does not support is a
+/// malformed request, for the reference and for the binding alike. Neither
+/// decides it. The binding submits nothing for it: no Tick runs, and the
+/// site keeps its bytes. The same request in the current version is then
+/// decided by both.
+#[test]
+fn a_request_in_an_unsupported_contract_version_is_malformed_for_both() {
+    let (mut reference, readme, reference_basis) = reference();
+    let mut runtime = mount();
+    let runtime_basis = runtime.projection(readme).expect("projection").basis;
+    let tick_before = runtime.tick_now(readme);
+    let version = FileContractVersion::from_u32(2);
+    assert_ne!(version, FileContractVersion::CURRENT);
+    let malformed =
+        FileProposalError::MalformedRequest(FileApertureError::UnsupportedContractVersion {
+            version,
+        });
+
+    let mut to_reference = proposal(readme, reference_basis, b"fresh\n");
+    to_reference.contract_version = version;
+    let mut to_runtime = proposal(readme, runtime_basis, b"fresh\n");
+    to_runtime.contract_version = version;
+
+    assert_eq!(
+        reference.propose_content(to_reference.clone()),
+        Err(malformed.clone())
+    );
+    assert_eq!(runtime.try_propose_content(&to_runtime), Err(malformed));
+    assert_eq!(
+        reference.projection(readme).expect("projection").bytes,
+        README_AT_GENESIS
+    );
+    assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
+    assert_eq!(runtime.tick_now(readme), tick_before);
+
+    to_reference.contract_version = FileContractVersion::CURRENT;
+    to_runtime.contract_version = FileContractVersion::CURRENT;
+    let reference_receipt = reference.propose_content(to_reference).expect("decided");
+    let runtime_receipt = runtime
+        .try_propose_content(&to_runtime)
+        .expect("decided")
+        .receipt;
+    assert!(
+        matches!(
+            reference_receipt.decision,
+            FileContentDecision::Committed { .. }
+        ),
+        "{reference_receipt:?}"
+    );
+    assert!(
+        matches!(
+            runtime_receipt.decision,
+            FileContentDecision::Committed { .. }
+        ),
+        "{runtime_receipt:?}"
+    );
+}
+
+/// Authority comes from the capability a request names. The binding sends
+/// that capability to Echo as the invocation's authority grant, and a
+/// request under one the host did not grant is refused by the runtime at
+/// admission, before any Tick. The contract's decision is a policy denial.
+/// Nothing changes, and the basis stays valid for a request under the
+/// granted capability.
+#[test]
+fn a_request_under_a_capability_the_host_did_not_grant_is_a_policy_denial() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let basis = runtime.projection(readme).expect("projection").basis;
+    let tick_before = runtime.tick_now(readme);
+    let mut ungranted = proposal(readme, basis, b"fresh\n");
+    ungranted.capability = FileCapabilityRef::from_bytes([0x5E; 32]);
+
+    let refused = runtime.propose_content(&ungranted);
+
+    assert_eq!(refused.refusal(), POLICY_DENIED);
+    assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
+    assert_eq!(runtime.tick_now(readme), tick_before);
+    runtime.committed(readme, basis, b"fresh\n");
     assert_eq!(runtime.bytes(readme), b"fresh\n");
 }

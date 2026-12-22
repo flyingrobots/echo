@@ -79,6 +79,21 @@ The basis is validated before the bytes are compared. A proposal on a basis the 
 
 `verify_materialization` checks the basis first in the same way. A basis that is not the site's current one gives the `BasisNotCurrent` posture, whatever the host bytes are.
 
+## What a receipt carries
+
+A `FileContentIntentReceipt` accounts for every field the contract names for a receipt. A piece of evidence is a `FileEvidence`: `Available` with its value, or `Unavailable` with a `FileEvidenceGap` that says why. No field is left out, and none is filled with a zero or an empty value.
+
+- **Operation ID, site and previous basis.** As the proposal gave them.
+- **Input digest.** The digest of the proposed bytes. A refusal has one too.
+- **Decision.** The disposition, with the obstruction's reason when there is one.
+- **Result digest and updated basis.** `result_digest()` and `updated_basis()`. They are read from the decision and not stored beside it, so they cannot contradict it. A refusal has neither.
+- **Prior and settled revisions.** A `FileContentRevision` names one revision of one causal site's content. A site gets a new one each time it is written, so a site that returned to the same bytes is at another revision. The prior revision is the one the proposal asked to replace. The settled one is where the decision left the site: it equals the prior one for `Unchanged`, and a refusal has none. A revision is not a basis, and a proposal never names one.
+- **Runtime evidence.** `FileRuntimeEvidence`: a reference to the record the runtime retained, and the runtime's submission, commit, state roots and tick. For a refusal the commit and the tick are those that recorded the refusal, and the commit holds none of the proposed bytes.
+
+`InMemoryFileAperture` has no runtime. It marks all of the runtime evidence unavailable with `FileEvidenceGap::NoRuntime`, whatever it decided. It cannot tell a basis a site has left from one it never issued, so the prior revision of a refusal is unavailable with `FileEvidenceGap::UnverifiedBasis`.
+
+No constructor in this crate produces a runtime identifier from nothing. Each identifier is built only from bytes or a number the caller hands in, and none implements `Default`. `FileRuntimeEvidence::unavailable` is the one constructor that takes no identifiers, and it supplies none.
+
 ## What a request carries
 
 A `FileContentProposal` is a request. `FileContentProposal::new` takes the operation ID, the capability, the site, the basis and the bytes, and stamps the contract version.
@@ -110,6 +125,8 @@ The binding answers in the contract's `FileContentDecision` and keeps what the r
 
 The binding answers an unresolved site and an unknown token before the runtime sees the request's capability. A proposal under a capability the host did not grant is therefore still told that a site is not in the mount, or that no read of the site was retained under its token. The contract forbids that: a caller without the necessary authority is denied without learning whether the resource it named exists. The witness does not keep the rule, and `characterization.rs` pins that as a disagreement. Keeping it for proposals belongs to the Echo-owned binding, flyingrobots/echo#1752. A read does not keep the rule either: `projection` names no capability, in the witness and in the reference, so any caller can read any bound site. [The topic](../../docs/topics/FileAperture.md#requests-and-receipts) records what is required under "Authority to read", and the same issue tracks it.
 
+The binding fills a receipt's runtime evidence from what Echo reports for the submission, and marks the rest unavailable. For a commit it has all of it, with the digest of Echo's own receipt as the reference. A refusal that Echo evaluated names its submission and the commit, the number and the receipt digest of the Tick that recorded it. Echo's record of such a refusal holds no state roots, so those are not reported. One that Echo's admission policy refused has a submission and no commit, state root or tick. A proposal the binding answered itself was not submitted, and the receipt says so. The prior revision is not reported for any of them: the binding knows the coordinate a basis was read at, and Echo does not tell it which commit last wrote the site before that. A receipt's evidence is part of what a caller observes, so it falls under the same authority rule as the decision, and the Echo-owned binding has to keep a denial's evidence from telling two cases apart.
+
 The binding does not give Echo the capability a proposal carries. Echo treats an authority grant as an identity: it writes the grant to its log and prints it in the receipts it retains. So the binding sends a digest of the capability as the invocation's authority grant. The host is opened with the digest of one capability in its admission policy, and a test that names no other capability makes its requests under that one.
 
 A proposal runs one Tick, and a Tick is one scheduler pass over the whole host. Echo applies its admission policy in that pass, not when an Action is submitted, and the same pass settles every other submission still pending.
@@ -121,6 +138,7 @@ Its tests are in two modules, and a failure means something different in each. T
 `conformance.rs` pins behavior the contract intends and Echo already has. A failure there is a regression. It shows that:
 
 - a save on the basis its writer read commits, and its receipt names the commit the next read is taken at;
+- the receipt of a commit holds the runtime's submission, commit, state roots and tick, and names the receipt Echo retained. They match the coordinates read before and after the save. The receipt of a stale save or a footprint rival names the Tick that refused it, and has no result. The receipt of a save the admission policy refused, and of one the binding never submitted, says which identifiers there are none of;
 - a save on a basis the site has left is obstructed as a stale basis, on the runtime's `BasisChanged`. That holds when the site has returned to the same bytes, and when the proposed bytes equal what the writer read or what the site holds now;
 - a commit to one site leaves a basis for another site valid;
 - an obstruction for a stale basis is recorded history: the worldline advances by one Tick, and every basis stays valid;
@@ -156,5 +174,3 @@ It also pins what a basis token is. The binding derives a token from the causal 
 - **A valid write of identical bytes.** Intended: `Unchanged`, with every other valid basis left valid. The in-memory reference does that. Echo commits a Tick whose state root does not move and treats the site as written, so the binding answers `Committed` and a competing writer's basis becomes stale.
 - **Operation identity.** Intended: each logical operation has its own identity. The in-memory reference does that, by the operation ID each proposal carries. Echo identifies a submission by the bytes of its envelope, and the binding puts no operation ID in the envelope. A second writer that read at the same coordinate and proposes the same bytes under an operation ID of its own therefore sends the same submission. Echo runs nothing, answers with the first writer's receipt, and keeps answering `Committed` after a third writer has replaced those bytes.
 - **What a proposal without authority is told.** Intended: a denial that does not disclose whether the host file site is bound, or whether a read of it was retained under the basis token. The witness binding answers an unbound site as unresolved, and a token it retained no read of that site under as unknown, before the runtime reads the capability. That holds for a token nobody issued and for a token issued for another site. So the receipts a caller under a capability the host did not grant is handed name three reasons it can tell apart. The in-memory reference holds no policy and denies nothing, so it neither keeps nor breaks the rule. Unlike the first two, this disagreement is in the binding and not in the runtime.
-
-One more difference has no test because it is a fact about types: `FileContentIntentReceipt` has no field for the submission, commit, or state roots that Echo's receipt carries.

@@ -9,9 +9,10 @@
 //! the test asks both.
 
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileBindingFailure, FileContentDecision, FileContentDigest,
-    FileContentProposal, FileContractVersion, FileObstructionReason, FileOpticAperture,
-    FileOpticLaw, FileProposalError, FileReadingCache,
+    FileApertureError, FileBasisToken, FileBindingFailure, FileCommitId, FileContentDecision,
+    FileContentDigest, FileContentProposal, FileContractVersion, FileEvidence, FileEvidenceGap,
+    FileObstructionReason, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCache,
+    FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
 };
 use warp_core::{
     EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
@@ -1077,4 +1078,169 @@ fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_resta
         )
     );
     assert_eq!(fresh.bytes(readme), b"saved first\n");
+}
+
+/// A committed save's receipt holds the runtime's identifiers for it. They
+/// are checked against the coordinate a read is taken at before the save and
+/// after it, and against the outcome Echo retained, so the receipt is not
+/// compared with itself.
+#[test]
+fn a_committed_receipt_holds_the_runtimes_submission_commit_state_roots_and_tick() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let before = runtime.projection(readme).expect("projection");
+    let from = runtime.read_coordinate(before.basis);
+    let request = proposal(readme, before.basis, b"fresh\n");
+
+    let answer = runtime.propose_content(&request);
+
+    let after = runtime.projection(readme).expect("projection");
+    let to = runtime.read_coordinate(after.basis);
+    let retained = answer.evidence().expect("a commit");
+    let receipt = answer.receipt;
+    let held = receipt.runtime;
+    assert_eq!(
+        held.submission,
+        FileEvidence::Available(FileSubmissionId::from_bytes(retained.submission))
+    );
+    assert_eq!(
+        held.commit,
+        FileEvidence::Available(FileCommitId::from_bytes(to.commit_id()))
+    );
+    assert_eq!(
+        held.state_root_before,
+        FileEvidence::Available(FileStateRoot::from_bytes(from.state_root()))
+    );
+    assert_eq!(
+        held.state_root_after,
+        FileEvidence::Available(FileStateRoot::from_bytes(to.state_root()))
+    );
+    assert_ne!(held.state_root_before, held.state_root_after);
+    assert_eq!(
+        held.tick,
+        FileEvidence::Available(FileSettlementTick::from_u64(to.worldline_tick().as_u64()))
+    );
+    let reference = held.reference.available().expect("a reference");
+    assert!(
+        runtime
+            .retained_text(&retained.submission)
+            .contains(&format!("receipt_digest: {:?}", reference.as_bytes())),
+        "the reference names the receipt Echo retained"
+    );
+
+    assert_eq!(receipt.operation_id, request.operation_id);
+    assert_eq!(
+        receipt.input_digest,
+        FileContentDigest::for_bytes(b"fresh\n")
+    );
+    assert_eq!(
+        receipt.result_digest(),
+        FileEvidence::Available(after.content_digest)
+    );
+    assert_eq!(
+        receipt.updated_basis(),
+        FileEvidence::Available(after.basis)
+    );
+    assert!(receipt.settled_revision.available().is_some());
+    // A read's coordinate is not the site's revision, and Echo does not say
+    // which commit last wrote the site. The binding does not guess.
+    assert_eq!(
+        receipt.prior_revision.gap(),
+        Some(FileEvidenceGap::NotReported)
+    );
+}
+
+/// The runtime evaluates a stale save and a footprint rival inside a Tick, so
+/// the receipt of each names the submission, that Tick and its commit. The
+/// commit records the refusal. The receipt has no result.
+#[test]
+fn a_receipt_the_runtime_refused_in_a_tick_names_that_tick() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let held = runtime.projection(readme).expect("projection").basis;
+    runtime.committed(readme, held, b"won\n");
+    let stale = runtime.propose_content(&proposal(readme, held, b"lost\n"));
+    assert_eq!(stale.refusal(), BASIS_CHANGED);
+    let after = runtime.projection(readme).expect("projection").basis;
+    let at = runtime.read_coordinate(after);
+
+    let (one, _) = same_tick_rivals(b"first\n", b"rival\n");
+    let (other, _) = same_tick_rivals(b"rival\n", b"first\n");
+    let rival = if one.refusal().is_some() { one } else { other };
+    assert_eq!(rival.refusal(), FOOTPRINT_CONFLICT);
+
+    assert_eq!(
+        stale.receipt.runtime.commit,
+        FileEvidence::Available(FileCommitId::from_bytes(at.commit_id()))
+    );
+    assert_eq!(
+        stale.receipt.runtime.tick,
+        FileEvidence::Available(FileSettlementTick::from_u64(at.worldline_tick().as_u64()))
+    );
+    assert_eq!(
+        rival.receipt.runtime.tick,
+        FileEvidence::Available(FileSettlementTick::from_u64(1))
+    );
+    for receipt in [stale.receipt, rival.receipt] {
+        let evidence = receipt.runtime;
+        assert!(evidence.submission.available().is_some());
+        assert!(evidence.commit.available().is_some());
+        assert!(evidence.reference.available().is_some());
+        // Echo's record of a refusal does not carry the Tick's state roots.
+        assert_eq!(
+            evidence.state_root_before.gap(),
+            Some(FileEvidenceGap::NotReported)
+        );
+        assert_eq!(
+            evidence.state_root_after.gap(),
+            Some(FileEvidenceGap::NotReported)
+        );
+        assert_eq!(
+            receipt.result_digest().gap(),
+            Some(FileEvidenceGap::Refused)
+        );
+        assert_eq!(
+            receipt.updated_basis().gap(),
+            Some(FileEvidenceGap::Refused)
+        );
+        assert_eq!(
+            receipt.settled_revision.gap(),
+            Some(FileEvidenceGap::Refused)
+        );
+    }
+}
+
+/// A receipt never fills in an identifier the runtime did not give. A
+/// proposal the binding answered itself was not submitted, and its receipt
+/// says so for every identifier. One the admission policy refused was
+/// submitted and never evaluated, so it has a submission and no commit,
+/// state root or tick.
+#[test]
+fn a_receipt_says_what_the_runtime_did_not_supply() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let basis = runtime.projection(readme).expect("projection").basis;
+
+    let unresolved = runtime.propose_content(&proposal(site("/no/such/file"), basis, b"x"));
+    let unknown =
+        runtime.propose_content(&proposal(readme, FileBasisToken::from_bytes([7; 32]), b"x"));
+    for receipt in [unresolved.receipt, unknown.receipt] {
+        assert_eq!(
+            receipt.runtime,
+            FileRuntimeEvidence::unavailable(FileEvidenceGap::NotSubmitted)
+        );
+    }
+
+    let mut under_no_grant = proposal(readme, basis, b"x");
+    under_no_grant.capability = ungranted();
+    let denied = runtime.propose_content(&under_no_grant);
+    assert_eq!(denied.refusal(), POLICY_DENIED);
+    let evidence = denied.receipt.runtime;
+    assert!(evidence.submission.available().is_some());
+    assert_eq!(evidence.reference.gap(), Some(FileEvidenceGap::NotReported));
+    let refused = Some(FileEvidenceGap::Refused);
+    assert_eq!(evidence.commit.gap(), refused);
+    assert_eq!(evidence.state_root_before.gap(), refused);
+    assert_eq!(evidence.state_root_after.gap(), refused);
+    assert_eq!(evidence.tick.gap(), refused);
 }

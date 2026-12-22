@@ -22,11 +22,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use echo_file_aperture::{
     CausalSiteId, FileApertureError, FileBasisToken, FileBindingFailure, FileBindingScope,
-    FileCapabilityRef, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
-    FileContentProjection, FileContentProposal, FileContractVersion, FileObstructionReason,
+    FileCapabilityRef, FileCommitId, FileContentDecision, FileContentDigest,
+    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContentRevision,
+    FileContractVersion, FileEvidence, FileEvidenceGap, FileEvidenceRef, FileObstructionReason,
     FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCoordinate,
-    FileReadingKey, FileSiteBinding, FileSiteId, FileSiteIdentityPosture, HostFileIdentity,
-    HostFileSnapshot, InMemoryFileAperture,
+    FileReadingKey, FileRuntimeEvidence, FileSettlementTick, FileSiteBinding, FileSiteId,
+    FileSiteIdentityPosture, FileStateRoot, FileSubmissionId, HostFileIdentity, HostFileSnapshot,
+    InMemoryFileAperture,
 };
 use warp_core::{
     echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
@@ -122,14 +124,84 @@ fn causal_site(node: NodeKey) -> CausalSiteId {
     CausalSiteId::from_bytes(*hasher.finalize().as_bytes())
 }
 
-/// The contract's name for the worldline coordinate of one read.
-fn coordinate(basis: &EchoOperationEvaluationBasisV1) -> FileReadingCoordinate {
+/// A point in the worldline: the tick, the commit and the state root there.
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    tick: u64,
+    commit: Hash,
+    state_root: Hash,
+}
+
+impl Point {
+    fn of_read(basis: &EchoOperationEvaluationBasisV1) -> Self {
+        Self {
+            tick: basis.worldline_tick().as_u64(),
+            commit: basis.commit_id(),
+            state_root: basis.state_root(),
+        }
+    }
+
+    /// The point a commit left the worldline at.
+    fn after(evidence: &Evidence) -> Self {
+        Self {
+            tick: evidence.tick_after,
+            commit: evidence.commit_id,
+            state_root: evidence.state_root_after,
+        }
+    }
+}
+
+/// The contract's name for the worldline coordinate at `point`.
+fn coordinate(point: Point) -> FileReadingCoordinate {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"echo.file-host.coordinate.v0");
-    hasher.update(&basis.worldline_tick().as_u64().to_le_bytes());
-    hasher.update(&basis.commit_id());
-    hasher.update(&basis.state_root());
+    hasher.update(&point.tick.to_le_bytes());
+    hasher.update(&point.commit);
+    hasher.update(&point.state_root);
     FileReadingCoordinate::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// The reading of `causal_site` through `site` at `point`, where it held
+/// `bytes`. Its basis token is derived from exactly these.
+fn reading_at(
+    site: FileSiteId,
+    causal_site: CausalSiteId,
+    point: Point,
+    bytes: Vec<u8>,
+) -> FileContentProjection {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BASIS_DOMAIN);
+    hasher.update(causal_site.as_bytes());
+    hasher.update(&point.tick.to_le_bytes());
+    hasher.update(&point.commit);
+    hasher.update(&point.state_root);
+    hasher.update(&echo_operation_atom_value_digest_v1(content_type(), &bytes));
+    FileContentProjection {
+        site_id: site,
+        // A mount assigns its own inodes, so every host file site it names
+        // is platform-stable.
+        site_identity_posture: FileSiteIdentityPosture::PlatformStable,
+        reading: FileReadingKey {
+            causal_site,
+            coordinate: coordinate(point),
+            law: FileOpticLaw::CONTENT,
+            aperture: FileOpticAperture::WHOLE_SITE,
+        },
+        basis: FileBasisToken::from_bytes(*hasher.finalize().as_bytes()),
+        content_digest: FileContentDigest::for_bytes(&bytes),
+        byte_len: bytes.len() as u64,
+        bytes,
+    }
+}
+
+/// The contract's name for the content a causal site holds after `commit`
+/// wrote it. One commit can write several sites, so the site is part of it.
+fn revision(causal_site: CausalSiteId, commit: &Hash) -> FileContentRevision {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo.file-host.revision.v0");
+    hasher.update(causal_site.as_bytes());
+    hasher.update(commit);
+    FileContentRevision::from_bytes(*hasher.finalize().as_bytes())
 }
 
 /// What the mount declares and holds: the binding for each host file site,
@@ -461,38 +533,16 @@ impl RuntimeFileAperture {
             )
             .expect("evaluation basis");
         let atom_digest = echo_operation_atom_value_digest_v1(content_type(), &bytes);
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(BASIS_DOMAIN);
-        hasher.update(causal_site.as_bytes());
-        hasher.update(&basis.worldline_tick().as_u64().to_le_bytes());
-        hasher.update(&basis.commit_id());
-        hasher.update(&basis.state_root());
-        hasher.update(&atom_digest);
-        let token = FileBasisToken::from_bytes(*hasher.finalize().as_bytes());
+        let projection = reading_at(site, causal_site, Point::of_read(&basis), bytes);
         self.origins.insert(
-            token,
+            projection.basis,
             Origin {
                 causal_site,
                 basis,
                 atom_digest,
             },
         );
-        Ok(FileContentProjection {
-            site_id: site,
-            // A mount assigns its own inodes, so every host file site it
-            // names is platform-stable.
-            site_identity_posture: FileSiteIdentityPosture::PlatformStable,
-            reading: FileReadingKey {
-                causal_site,
-                coordinate: coordinate(&basis),
-                law: FileOpticLaw::CONTENT,
-                aperture: FileOpticAperture::WHOLE_SITE,
-            },
-            basis: token,
-            content_digest: FileContentDigest::for_bytes(&bytes),
-            byte_len: bytes.len() as u64,
-            bytes,
-        })
+        Ok(projection)
     }
 
     /// The worldline tick a fresh read of `site` is taken at. It reads `site`,
@@ -629,6 +679,63 @@ impl RuntimeFileAperture {
         }
     }
 
+    /// What a receipt says the runtime retained for `submission`, read after
+    /// the Tick that settled it. Each identifier is one Echo reported. One
+    /// that Echo did not report says so.
+    fn runtime_evidence(&self, submission: &Hash) -> FileRuntimeEvidence {
+        let not_reported = FileRuntimeEvidence {
+            submission: FileEvidence::Available(FileSubmissionId::from_bytes(*submission)),
+            ..FileRuntimeEvidence::unavailable(FileEvidenceGap::NotReported)
+        };
+        if self.admission_refusal(submission).is_some() {
+            // Echo refused the Action before evaluating it, so no Tick
+            // settled it. With a log, Echo keeps a durable record of the
+            // refusal. The host is given the kind of the refusal and no
+            // name for that record, so the reference is not reported.
+            return FileRuntimeEvidence {
+                submission: not_reported.submission,
+                reference: not_reported.reference,
+                ..FileRuntimeEvidence::unavailable(FileEvidenceGap::Refused)
+            };
+        }
+        let decided = match self.host.echo_operation_action_outcome_v1(submission) {
+            Some(EchoOperationActionOutcomeV1::Committed(receipt)) => {
+                let root = |root| FileEvidence::Available(FileStateRoot::from_bytes(root));
+                let tick = receipt.worldline_tick_after().as_u64();
+                return FileRuntimeEvidence {
+                    reference: FileEvidence::Available(FileEvidenceRef::from_bytes(
+                        receipt.digest(),
+                    )),
+                    submission: not_reported.submission,
+                    commit: FileEvidence::Available(FileCommitId::from_bytes(receipt.commit_id())),
+                    state_root_before: root(receipt.state_root_before()),
+                    state_root_after: root(receipt.state_root_after()),
+                    tick: FileEvidence::Available(FileSettlementTick::from_u64(tick)),
+                };
+            }
+            Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) => {
+                obstruction.decision_coordinate()
+            }
+            Some(EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict)) => {
+                conflict.decision_coordinate()
+            }
+            _ => None,
+        };
+        // Echo records a refusal it evaluated in the Tick that decided it.
+        // The record names that Tick's receipt and commit, and not its state
+        // roots.
+        decided.map_or(not_reported, |at| FileRuntimeEvidence {
+            reference: FileEvidence::Available(FileEvidenceRef::from_bytes(
+                at.tick_receipt_digest(),
+            )),
+            commit: FileEvidence::Available(FileCommitId::from_bytes(at.commit_id())),
+            tick: FileEvidence::Available(FileSettlementTick::from_u64(
+                at.worldline_tick_after().as_u64(),
+            )),
+            ..not_reported
+        })
+    }
+
     /// The contract's `propose_content`: submits `proposal`, runs one Tick,
     /// and answers in the contract's decision type, with what the runtime
     /// retained beside it.
@@ -687,24 +794,43 @@ impl RuntimeFileAperture {
 
     fn decide(&mut self, proposal: &FileContentProposal) -> Answer {
         let site_id = proposal.site_id;
-        let answer = |decision, retained| Answer {
+        let answer = |decision, settled_revision, runtime, retained| Answer {
             receipt: FileContentIntentReceipt {
+                operation_id: proposal.operation_id,
                 site_id,
                 previous_basis: proposal.basis,
+                input_digest: FileContentDigest::for_bytes(&proposal.bytes),
                 decision,
+                // The binding knows the coordinate the basis was read at.
+                // Echo does not tell it which commit last wrote the site
+                // before that read, so it has no name for that revision.
+                prior_revision: FileEvidence::Unavailable(FileEvidenceGap::NotReported),
+                settled_revision,
+                runtime,
             },
             retained,
         };
+        let refused = FileEvidence::Unavailable(FileEvidenceGap::Refused);
+        let unsubmitted = FileRuntimeEvidence::unavailable(FileEvidenceGap::NotSubmitted);
         let obstructed = |reason| FileContentDecision::Obstructed { reason };
 
         if self.node(site_id).is_err() {
-            return answer(obstructed(FileObstructionReason::UnresolvedSite), None);
+            let decision = obstructed(FileObstructionReason::UnresolvedSite);
+            return answer(decision, refused, unsubmitted, None);
         }
         let Some(submission) = self.submit(proposal) else {
-            return answer(obstructed(FileObstructionReason::UnknownBasis), None);
+            let decision = obstructed(FileObstructionReason::UnknownBasis);
+            return answer(decision, refused, unsubmitted, None);
         };
         self.tick();
         let retained = self.outcome(&submission);
+        let runtime = self.runtime_evidence(&submission);
+        let settled_revision = match (retained, self.resolve(site_id)) {
+            (Retained::Committed(evidence), Ok(causal_site)) => {
+                FileEvidence::Available(revision(causal_site, &evidence.commit_id))
+            }
+            _ => refused,
+        };
         let decision = match retained {
             Retained::RefusedAtAdmission(
                 EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch,
@@ -712,9 +838,22 @@ impl RuntimeFileAperture {
             Retained::RefusedAtAdmission(kind) => {
                 panic!("a refusal at admission this witness maps no contract reason to: {kind:?}")
             }
-            Retained::Committed(_) => FileContentDecision::Committed {
-                projection: self.projection(site_id).expect("projection"),
-            },
+            Retained::Committed(evidence) => {
+                // A read made now retains the origin of the token below when
+                // the site is still where the commit left it. The decision
+                // does not use that read: on a retry the site may hold what
+                // another writer saved since. A token this host retained no
+                // read under is unknown to it, and a save on it is refused.
+                //
+                // The submission is identified by its bytes, so the commit
+                // wrote the bytes proposed here.
+                let now = self.projection(site_id).expect("projection");
+                let point = Point::after(&evidence);
+                let bytes = proposal.bytes.clone();
+                FileContentDecision::Committed {
+                    projection: reading_at(site_id, now.reading.causal_site, point, bytes),
+                }
+            }
             Retained::Obstructed(
                 EchoOperationObstructionKindV1::BasisChanged
                 | EchoOperationObstructionKindV1::PreconditionMismatch,
@@ -726,7 +865,7 @@ impl RuntimeFileAperture {
                 panic!("an obstruction this witness maps no contract reason to: {kind:?}")
             }
         };
-        answer(decision, Some(retained))
+        answer(decision, settled_revision, runtime, Some(retained))
     }
 
     pub(crate) fn committed(

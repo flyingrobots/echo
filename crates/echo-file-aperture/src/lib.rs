@@ -15,6 +15,11 @@
 //! unchanged, or obstructed for a stated [`FileObstructionReason`]. A refusal
 //! is a decision. A proposal that got no decision is a [`FileProposalError`].
 //!
+//! The decision arrives in a [`FileContentIntentReceipt`]. Whatever the
+//! aperture cannot supply is in the receipt as unavailable, with the reason:
+//! see [`FileEvidence`]. The in-memory reference has no runtime, so its
+//! receipts mark every runtime identifier unavailable.
+//!
 //! Every proposal carries a caller-issued [`FileOperationId`]. The same ID
 //! with the same input is a retry and gets the decision the operation first
 //! got. The same ID with different input is refused and never answered with
@@ -37,8 +42,15 @@
 
 #![forbid(unsafe_code)]
 
+mod evidence;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+
+pub use evidence::{
+    FileCommitId, FileContentRevision, FileEvidence, FileEvidenceGap, FileEvidenceRef,
+    FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
+};
 
 /// Number of bytes in Echo file-aperture digests.
 const DIGEST_LEN: usize = 32;
@@ -956,14 +968,56 @@ impl FileContentDecision {
 }
 
 /// Receipt returned for a decided content proposal.
+///
+/// It accounts for every field the contract names for a receipt. What the
+/// aperture cannot supply is present as [`FileEvidence::Unavailable`], with
+/// the reason. The result digest and the updated basis are read from the
+/// decision by [`FileContentIntentReceipt::result_digest`] and
+/// [`FileContentIntentReceipt::updated_basis`], so they cannot contradict
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContentIntentReceipt {
+    /// The caller's identity for the operation this receipt answers.
+    pub operation_id: FileOperationId,
     /// File site targeted by the content intent.
     pub site_id: FileSiteId,
     /// Basis token supplied by the caller.
     pub previous_basis: FileBasisToken,
+    /// Digest of the proposed bytes.
+    pub input_digest: FileContentDigest,
     /// What Echo decided.
     pub decision: FileContentDecision,
+    /// The revision the proposal asked to replace: the one its basis names.
+    pub prior_revision: FileEvidence<FileContentRevision>,
+    /// The revision the decision left the site at. It equals the prior one
+    /// when nothing changed. A refusal settles none.
+    pub settled_revision: FileEvidence<FileContentRevision>,
+    /// What the runtime retained of the decision.
+    pub runtime: FileRuntimeEvidence,
+}
+
+impl FileContentIntentReceipt {
+    /// Digest of the content the decision left the site with. A refusal has
+    /// none.
+    #[must_use]
+    pub fn result_digest(&self) -> FileEvidence<FileContentDigest> {
+        self.settled(|projection| projection.content_digest)
+    }
+
+    /// The basis a next proposal is made on. It is the previous basis when
+    /// nothing changed. A refusal has none, and the writer reads again to
+    /// get one.
+    #[must_use]
+    pub fn updated_basis(&self) -> FileEvidence<FileBasisToken> {
+        self.settled(|projection| projection.basis)
+    }
+
+    fn settled<T>(&self, field: impl FnOnce(&FileContentProjection) -> T) -> FileEvidence<T> {
+        self.decision.projection().map_or(
+            FileEvidence::Unavailable(FileEvidenceGap::Refused),
+            |projection| FileEvidence::Available(field(projection)),
+        )
+    }
 }
 
 /// Why a content proposal got no decision.
@@ -1414,10 +1468,15 @@ impl InMemoryFileAperture {
             content_digest: FileContentDigest::for_bytes(&bytes),
             byte_len,
         };
-        let decided = |decision| FileContentIntentReceipt {
+        let decided = |decision, revisions: Revisions| FileContentIntentReceipt {
+            operation_id,
             site_id,
             previous_basis: basis,
+            input_digest: input.content_digest,
             decision,
+            prior_revision: revisions.prior,
+            settled_revision: revisions.settled,
+            runtime: FileRuntimeEvidence::unavailable(FileEvidenceGap::NoRuntime),
         };
 
         if let Some(record) = self.operations.get(&operation_id) {
@@ -1426,20 +1485,27 @@ impl InMemoryFileAperture {
                     FileApertureError::OperationIdReused { operation_id },
                 ));
             }
-            return Ok(decided(record.decision(bytes)));
+            return Ok(decided(record.decision(bytes), record.revisions));
         }
 
-        let decision = self.decide(input, bytes)?;
-        self.remember(operation_id, input, &decision);
-        Ok(decided(decision))
+        let (decision, revisions) = self.decide(input, bytes)?;
+        self.remember(operation_id, input, &decision, revisions);
+        Ok(decided(decision, revisions))
     }
 
-    /// Decides an operation the aperture does not remember.
+    /// Decides an operation the aperture does not remember, and names the
+    /// revisions the decision was between.
     fn decide(
         &mut self,
         input: OperationInput,
         bytes: Vec<u8>,
-    ) -> Result<FileContentDecision, FileProposalError> {
+    ) -> Result<(FileContentDecision, Revisions), FileProposalError> {
+        let obstructed = |reason| {
+            Ok((
+                FileContentDecision::Obstructed { reason },
+                Revisions::REFUSED,
+            ))
+        };
         let OperationInput {
             site_id,
             basis,
@@ -1449,25 +1515,23 @@ impl InMemoryFileAperture {
         } = input;
         // A missing, an ambiguous and an invalid binding are one refusal.
         let Ok(binding) = self.bound(site_id) else {
-            return Ok(FileContentDecision::Obstructed {
-                reason: FileObstructionReason::UnresolvedSite,
-            });
+            return obstructed(FileObstructionReason::UnresolvedSite);
         };
         let (scope, history) = (self.scope, self.history);
         let Some(state) = self.sites.get_mut(&binding.causal_site) else {
-            return Ok(FileContentDecision::Obstructed {
-                reason: FileObstructionReason::UnresolvedSite,
-            });
+            return obstructed(FileObstructionReason::UnresolvedSite);
         };
         if state.basis(binding.causal_site) != basis {
-            return Ok(FileContentDecision::Obstructed {
-                reason: FileObstructionReason::StaleBasis,
-            });
+            return obstructed(FileObstructionReason::StaleBasis);
         }
+        // The basis is the current one, so the revision it names is too.
+        let prior = state.revision(binding.causal_site);
         if content_digest == state.content_digest {
-            return Ok(FileContentDecision::Unchanged {
-                projection: state.projection(binding, coordinate_of(scope, history)),
-            });
+            let projection = state.projection(binding, coordinate_of(scope, history));
+            return Ok((
+                FileContentDecision::Unchanged { projection },
+                Revisions::between(prior, prior),
+            ));
         }
         state
             .advance(content_digest, byte_len, bytes)
@@ -1478,8 +1542,12 @@ impl InMemoryFileAperture {
             )?;
         let history = state.recorded_in(history, binding);
         let projection = state.projection(binding, coordinate_of(scope, history));
+        let settled = state.revision(binding.causal_site);
         self.history = history;
-        Ok(FileContentDecision::Committed { projection })
+        Ok((
+            FileContentDecision::Committed { projection },
+            Revisions::between(prior, settled),
+        ))
     }
 
     /// Remembers a decided operation, forgetting the oldest to make room.
@@ -1488,6 +1556,7 @@ impl InMemoryFileAperture {
         operation_id: FileOperationId,
         input: OperationInput,
         decision: &FileContentDecision,
+        revisions: Revisions,
     ) {
         if self.operation_retention == 0 {
             return;
@@ -1503,6 +1572,7 @@ impl InMemoryFileAperture {
             OperationRecord {
                 input,
                 outcome: RecordedOutcome::of(decision),
+                revisions,
             },
         );
         self.operation_order.push_back(operation_id);
@@ -1586,6 +1656,30 @@ struct OperationInput {
 struct OperationRecord {
     input: OperationInput,
     outcome: RecordedOutcome,
+    revisions: Revisions,
+}
+
+/// The revisions a decision was between, as its receipt reports them.
+#[derive(Clone, Copy, Debug)]
+struct Revisions {
+    prior: FileEvidence<FileContentRevision>,
+    settled: FileEvidence<FileContentRevision>,
+}
+
+impl Revisions {
+    /// Those of a refusal. The reference holds one valid basis for each
+    /// site, so a basis it refused names no revision it can verify.
+    const REFUSED: Self = Self {
+        prior: FileEvidence::Unavailable(FileEvidenceGap::UnverifiedBasis),
+        settled: FileEvidence::Unavailable(FileEvidenceGap::Refused),
+    };
+
+    const fn between(prior: FileContentRevision, settled: FileContentRevision) -> Self {
+        Self {
+            prior: FileEvidence::Available(prior),
+            settled: FileEvidence::Available(settled),
+        }
+    }
 }
 
 /// What a decision is rebuilt from. A decision that accepted the proposal
@@ -1703,6 +1797,10 @@ impl FileState {
 
     fn basis(&self, causal_site: CausalSiteId) -> FileBasisToken {
         FileBasisToken::derive(causal_site, self.generation, self.content_digest)
+    }
+
+    fn revision(&self, causal_site: CausalSiteId) -> FileContentRevision {
+        FileContentRevision::derive(causal_site, self.generation, self.content_digest)
     }
 
     /// The history an aperture has after this content became what the

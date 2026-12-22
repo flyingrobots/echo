@@ -151,6 +151,17 @@ A receipt reports the disposition, the operation ID, the input and result digest
 
 Evidence that is unavailable is represented as unavailable. Runtime evidence is never fabricated.
 
+How a receipt accounts for each. The tests are in `crates/echo-file-aperture/tests/receipt_tests.rs`, and for the runtime's evidence in `tests/file-aperture-host-consumer/conformance.rs`:
+
+- **Unavailable evidence.** Each piece of evidence is a value, or a stated reason there is none. A receipt never leaves a field out.
+- **Digests.** The input digest is the digest of the proposed bytes. The result digest is the digest of the content the decision left the site with. A refusal has an input digest and no result digest.
+- **Revisions.** A revision names one state of one causal site's content. A site that changed and returned to the same bytes is at another revision. The prior revision is the one the proposal asked to replace, and the settled one is where the decision left the site. They are equal when nothing changed. A refusal settles none.
+- **Updated basis.** The basis the next proposal is made on. A refusal has none.
+- **Runtime identifiers.** The submission, the commit, the state roots before and after, and the tick. For a refusal the runtime recorded in history, the commit and the tick are those that recorded it.
+- **Evidence reference.** It names the record the runtime retained of the decision.
+
+A receipt's evidence is part of what a caller observes. This topic reads the owner's ruling on authority, under "Capability or session" above, as covering it.
+
 ### Conformance
 
 Each normative rule above has an executable assertion. Shared behavioral cases run against both the in-memory reference and the runtime binding, as that binding lands. Tests that describe a current disagreement are kept apart from tests of the intended contract, and each runtime change the contract requires is tracked.
@@ -169,7 +180,7 @@ Each normative rule above has an executable assertion. Shared behavioral cases r
 - the reference reports three malformed requests: a contract version it does not support, an operation ID reused with different input, and bytes too long to encode, which no 64-bit host can build;
 - a proposal carries a caller-issued `FileOperationId`, and the reference keeps the rules under [Identity and retries](#identity-and-retries): a retry gets its first decision, and a reused ID with different input is refused as a malformed request;
 - a proposal carries a `FileContractVersion` and a `FileCapabilityRef`, as [Requests and receipts](#requests-and-receipts) requires. The reference supports version 1 and no other, so every operation it remembers is in that version and no test can show a remembered ID refused for its version. It carries the capability and enforces nothing by it, so a request under any capability is decided on its basis alone;
-- `FileContentIntentReceipt` has no operation ID and no field for runtime evidence.
+- a `FileContentIntentReceipt` accounts for every field [Requests and receipts](#requests-and-receipts) names. The reference has no runtime, so its receipts mark every runtime identifier and the evidence reference unavailable, with that reason. It cannot tell a stale basis from one that was never issued, so a refusal's prior revision is unavailable too.
 
 No Echo crate binds the contract to the runtime. `tests/file-aperture-host-consumer/` is a test package that does, with `warp-core`'s `trusted_runtime` feature alone. It answers in the contract's decision type and keeps what the runtime retained beside each answer. Its `conformance` tests pin the parts of the accepted contract Echo already keeps. One of those is authority: the binding sends a digest of a request's capability to Echo as the invocation's authority grant, and the runtime's admission policy refuses a grant it did not admit, which the binding answers as a policy denial. Echo applies that policy in the pass of the next Tick and not at submission. It retains the refusal and no outcome, and the worldline does not advance. Another is the translation law: the binding is one mount in one scope, it declares a binding for each of its files, and a reading names its causal site and coordinate. The package's `characterization` tests pin three places where the contract is not kept:
 

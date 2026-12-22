@@ -13,7 +13,10 @@ use echo_file_aperture::{
     FileContentDigest, FileContentProposal, FileContractVersion, FileObstructionReason,
     FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCache,
 };
-use warp_core::EchoOperationInvocationAdmissionErrorKind;
+use warp_core::{
+    EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationObstructionKindV1,
+};
 
 use crate::support::{
     authority_grant, log_holds, mount, proposal, reference, site, wal_dir, Answer, Retained,
@@ -968,4 +971,82 @@ fn echos_log_holds_a_refused_requests_bytes_and_no_capability() {
     assert!(log_holds(&dir, &authority_grant(ungranted())));
     assert!(!log_holds(&dir, under.as_bytes()));
     assert!(!log_holds(&dir, ungranted().as_bytes()));
+}
+
+/// Whether `haystack` holds `needle` as one run of bytes.
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// Echo keeps the request of a save it did not commit, and returns it. For a
+/// save it obstructed on a basis the site left, and for one its admission
+/// policy refused, the envelope Echo witnessed holds the canonical bytes of
+/// the invocation, and the proposed bytes are in them. A fresh host on the
+/// same log returns the same bytes for both, so they outlive the host that
+/// refused the saves. Echo returns nothing for a submission it never saw.
+///
+/// What comes back is the whole invocation. Echo decodes it, and the decoded
+/// invocation has no call that returns the proposed bytes, so this test
+/// finds them as a run of bytes inside the canonical encoding. A host that
+/// wanted them back would have to read that encoding itself.
+#[test]
+fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_restart() {
+    let dir = wal_dir("uncommitted-requests");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let readme = site(README);
+    let (stale_bytes, denied_bytes) = (
+        b"proposed on a basis the site left\n".as_slice(),
+        b"proposed under no grant\n".as_slice(),
+    );
+
+    let (obstructed, denied, kept) = {
+        let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
+        let left = aperture.projection(readme).expect("projection").basis;
+        aperture.committed(readme, left, b"saved first\n");
+
+        let obstructed = aperture
+            .submit(&proposal(readme, left, stale_bytes))
+            .expect("a submission");
+        aperture.tick();
+        assert_eq!(
+            aperture.outcome(&obstructed),
+            Retained::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+        );
+
+        let current = aperture.projection(readme).expect("projection").basis;
+        let mut request = proposal(readme, current, denied_bytes);
+        request.capability = ungranted();
+        let denied = aperture.submit(&request).expect("a submission");
+        aperture.tick();
+        assert_eq!(
+            aperture.outcome(&denied),
+            Retained::RefusedAtAdmission(
+                EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch
+            )
+        );
+
+        let kept = [obstructed, denied].map(|submission| aperture.retained_invocation(&submission));
+        (obstructed, denied, kept)
+    };
+    let [kept_obstructed, kept_denied] = kept;
+    let kept_obstructed = kept_obstructed.expect("Echo returns the obstructed request");
+    let kept_denied = kept_denied.expect("Echo returns the refused request");
+    assert!(holds(&kept_obstructed, stale_bytes));
+    assert!(holds(&kept_denied, denied_bytes));
+    assert!(!holds(&kept_obstructed, denied_bytes));
+    assert!(!holds(&kept_denied, stale_bytes));
+    for kept in [&kept_obstructed, &kept_denied] {
+        let invocation = EchoOperationInvocation::from_canonical_bytes(kept).expect("it decodes");
+        assert_eq!(&invocation.to_canonical_bytes().expect("it encodes"), kept);
+    }
+
+    let fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    assert_eq!(
+        fresh.retained_invocation(&obstructed),
+        Some(kept_obstructed)
+    );
+    assert_eq!(fresh.retained_invocation(&denied), Some(kept_denied));
+    assert_eq!(fresh.retained_invocation(&[0xEE; 32]), None);
 }

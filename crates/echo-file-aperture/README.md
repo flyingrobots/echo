@@ -134,6 +134,7 @@ Its tests are in two modules, and a failure means something different in each. T
 - the Tick of a request refused that way settles a save another writer had left pending;
 - under a capability the host did not grant, a site the mount does not hold is still unresolved and a token never issued is still unknown, while a stale basis is a policy denial;
 - the receipt Echo retains for a commit, and Echo's log, hold the digest the binding sent and not the capability's bytes. The log also holds the proposed bytes of a request Echo refused, because Echo logs a submission before its admission policy reads it;
+- Echo returns the request of a save it did not commit. For a save it obstructed on a basis the site left, and for one its admission policy refused, the runtime returns the envelope it witnessed, and the canonical bytes of the invocation in it hold the proposed bytes. A fresh host on the same filesystem WAL returns the same bytes. The decoded invocation has no call that returns the proposed bytes on their own;
 - a fresh host on the same filesystem WAL holds the saved bytes, still reports the save's outcome and keeps saving, while a second live host cannot open that WAL;
 - content above the 64 KiB input ceiling of an authored effect package commits.
 

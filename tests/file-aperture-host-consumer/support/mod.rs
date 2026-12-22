@@ -37,7 +37,7 @@ use warp_core::{
     EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
     EchoOperationInvocationAdmissionPolicy, EchoOperationObstructionKindV1, EchoOperationProgram,
     EchoOperationSemanticClosure, EchoOperationTerminalPostureV1, EdgeRecord, EngineBuilder,
-    ExecutableOperationPackage, GraphStore, Hash, InboxPolicy, IngressTarget,
+    ExecutableOperationPackage, GraphStore, Hash, InboxPolicy, IngressPayload, IngressTarget,
     InstalledEchoOperation, NodeId, NodeKey, NodeRecord, PlaybackMode, TrustedRuntimeHost,
     TrustedRuntimeWalConfig, TypeId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
     WriterHeadKey,
@@ -558,6 +558,18 @@ impl RuntimeFileAperture {
     ) -> Option<EchoOperationInvocationAdmissionErrorKind> {
         self.host
             .echo_operation_action_admission_obstruction_v1(submission)
+    }
+
+    /// The canonical bytes of the invocation in the envelope Echo witnessed
+    /// for `submission`, as the runtime returns them. `None` when the
+    /// runtime holds no envelope for it.
+    pub(crate) fn retained_invocation(&self, submission: &Hash) -> Option<Vec<u8>> {
+        let envelope = self
+            .host
+            .runtime()
+            .witnessed_submission_envelope(submission)?;
+        let IngressPayload::LocalIntent { intent_bytes, .. } = envelope.payload();
+        Some(intent_bytes.clone())
     }
 
     /// Everything Echo retained as the outcome of `submission`, as Echo

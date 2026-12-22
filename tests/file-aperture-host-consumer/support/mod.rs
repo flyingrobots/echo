@@ -19,9 +19,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use echo_file_aperture::{
-    ContentAdmissionPosture, FileApertureError, FileBasisToken, FileContentDigest,
-    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileSiteId,
-    FileSiteIdentityPosture, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+    FileApertureError, FileBasisToken, FileContentDecision, FileContentDigest,
+    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileObstructionReason,
+    FileSiteId, FileSiteIdentityPosture, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use warp_core::{
     echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
@@ -175,17 +175,68 @@ pub(crate) struct Evidence {
     pub(crate) tick_after: u64,
 }
 
-/// What Echo decided for one proposal.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Decided {
+/// What Echo retained for one submission, reduced to what these tests
+/// compare. It is the runtime's own report, kept beside the contract's
+/// decision so a test can show which of the two decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retained {
     Committed(Evidence),
     Obstructed(EchoOperationObstructionKindV1),
     /// An earlier Action in the same Tick wrote the same site.
     RejectedFootprintConflict,
-    /// The basis token names no read of this site that this host retained.
-    UnknownBasis,
-    /// Echo refused the Action before any Tick, or reported another outcome.
-    Other(String),
+}
+
+/// A refusal: the contract's reason, and what the runtime retained for it.
+/// The second part is `None` when this binding submitted nothing.
+pub(crate) type Refusal = (FileObstructionReason, Option<Retained>);
+
+/// The runtime found the site written since the read the basis names.
+pub(crate) const BASIS_CHANGED: Option<Refusal> = Some((
+    FileObstructionReason::StaleBasis,
+    Some(Retained::Obstructed(
+        EchoOperationObstructionKindV1::BasisChanged,
+    )),
+));
+
+/// The token names no read of this site that this host retained, so nothing
+/// was submitted.
+pub(crate) const UNKNOWN_BASIS: Option<Refusal> = Some((FileObstructionReason::UnknownBasis, None));
+
+/// An earlier Action in the same Tick wrote the same site.
+pub(crate) const FOOTPRINT_CONFLICT: Option<Refusal> = Some((
+    FileObstructionReason::FootprintConflict,
+    Some(Retained::RejectedFootprintConflict),
+));
+
+/// The mount holds no such site, so nothing was submitted.
+pub(crate) const UNRESOLVED_SITE: Option<Refusal> =
+    Some((FileObstructionReason::UnresolvedSite, None));
+
+/// One proposal's answer: the receipt in the contract's types, and what the
+/// runtime retained behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub(crate) receipt: FileContentIntentReceipt,
+    /// `None` when this binding submitted nothing.
+    pub(crate) retained: Option<Retained>,
+}
+
+impl Answer {
+    /// The refusal, when the proposal was obstructed.
+    pub(crate) fn refusal(&self) -> Option<Refusal> {
+        self.receipt
+            .decision
+            .obstruction()
+            .map(|reason| (reason, self.retained))
+    }
+
+    /// The runtime's commit facts, when the proposal committed.
+    pub(crate) fn evidence(&self) -> Option<Evidence> {
+        match self.retained {
+            Some(Retained::Committed(evidence)) => Some(evidence),
+            _ => None,
+        }
+    }
 }
 
 /// File sites held as typed atoms in one worldline of a trusted runtime.
@@ -381,13 +432,20 @@ impl RuntimeFileAperture {
         )
     }
 
-    /// Echo's retained outcome for `submission`.
-    pub(crate) fn outcome(&self, submission: &Hash) -> Decided {
+    /// What Echo retained for `submission`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when Echo refused the Action before any Tick, retained no
+    /// outcome, or retained one no test here produces. The contract reports
+    /// the first as a decision and the second as an error. This witness
+    /// claims neither mapping, because nothing here exercises it.
+    pub(crate) fn outcome(&self, submission: &Hash) -> Retained {
         if let Some(kind) = self
             .host
             .echo_operation_action_admission_obstruction_v1(submission)
         {
-            return Decided::Other(format!("refused before the Tick: {kind:?}"));
+            panic!("refused before the Tick, which this witness does not map: {kind:?}");
         }
         match self.host.echo_operation_action_outcome_v1(submission) {
             Some(EchoOperationActionOutcomeV1::Committed(receipt)) => {
@@ -395,7 +453,7 @@ impl RuntimeFileAperture {
                     receipt.terminal_posture(),
                     EchoOperationTerminalPostureV1::Committed
                 );
-                Decided::Committed(Evidence {
+                Retained::Committed(Evidence {
                     submission: *submission,
                     commit_id: receipt.commit_id(),
                     state_root_before: receipt.state_root_before(),
@@ -405,60 +463,67 @@ impl RuntimeFileAperture {
                 })
             }
             Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) => {
-                Decided::Obstructed(obstruction.kind())
+                Retained::Obstructed(obstruction.kind())
             }
             Some(EchoOperationActionOutcomeV1::RejectedFootprintConflict(_)) => {
-                Decided::RejectedFootprintConflict
+                Retained::RejectedFootprintConflict
             }
-            Some(other) => Decided::Other(format!("{other:?}")),
-            None => Decided::Other("no outcome".to_owned()),
+            Some(other) => panic!("an outcome this witness does not map: {other:?}"),
+            None => panic!("no outcome was retained for a submission that had its Tick"),
         }
     }
 
-    /// Submits `proposal`, runs one Tick, and reports what Echo decided.
-    pub(crate) fn decide(&mut self, proposal: &FileContentProposal) -> Decided {
+    /// The contract's `propose_content`: submits `proposal`, runs one Tick,
+    /// and answers in the contract's decision type, with what the runtime
+    /// retained beside it.
+    ///
+    /// The binding decides two things without the runtime, and submits
+    /// nothing for either: a site the mount does not hold is unresolved, and
+    /// a token it retained no read under is unknown. Everything else is the
+    /// runtime's decision, translated: a changed basis or a failed
+    /// precondition is a stale basis, and a footprint rejection is a
+    /// footprint conflict.
+    ///
+    /// # Panics
+    ///
+    /// Panics on an obstruction kind no test here produces. Mapping every
+    /// kind belongs to the Echo-owned binding, not to this witness.
+    pub(crate) fn propose_content(&mut self, proposal: &FileContentProposal) -> Answer {
+        let site_id = proposal.site_id;
+        let answer = |decision, retained| Answer {
+            receipt: FileContentIntentReceipt {
+                site_id,
+                previous_basis: proposal.basis,
+                decision,
+            },
+            retained,
+        };
+        let obstructed = |reason| FileContentDecision::Obstructed { reason };
+
+        if !self.sites.contains_key(&site_id) {
+            return answer(obstructed(FileObstructionReason::UnresolvedSite), None);
+        }
         let Some(submission) = self.submit(proposal) else {
-            return Decided::UnknownBasis;
+            return answer(obstructed(FileObstructionReason::UnknownBasis), None);
         };
         self.tick();
-        self.outcome(&submission)
-    }
-
-    /// The contract's `propose_content`, in the contract's types as they are
-    /// today. Those types have one refusal, the `StaleBasis` error, so a
-    /// changed basis, a footprint conflict and an unknown basis all become
-    /// it, naming the held basis and a fresh one.
-    pub(crate) fn propose_content(
-        &mut self,
-        proposal: &FileContentProposal,
-    ) -> Result<(FileContentIntentReceipt, Evidence), FileApertureError> {
-        let site_id = proposal.site_id;
-        let previous_basis = proposal.basis;
-        if !self.sites.contains_key(&site_id) {
-            return Err(FileApertureError::UnknownFileSite { site_id });
-        }
-        match self.decide(proposal) {
-            Decided::Committed(evidence) => Ok((
-                FileContentIntentReceipt {
-                    site_id,
-                    posture: ContentAdmissionPosture::AdmittedChange,
-                    previous_basis,
-                    projection: self.projection(site_id)?,
-                },
-                evidence,
-            )),
-            Decided::UnknownBasis
-            | Decided::RejectedFootprintConflict
-            | Decided::Obstructed(
+        let retained = self.outcome(&submission);
+        let decision = match retained {
+            Retained::Committed(_) => FileContentDecision::Committed {
+                projection: self.projection(site_id).expect("projection"),
+            },
+            Retained::Obstructed(
                 EchoOperationObstructionKindV1::BasisChanged
                 | EchoOperationObstructionKindV1::PreconditionMismatch,
-            ) => Err(FileApertureError::StaleBasis {
-                site_id,
-                expected: self.projection(site_id)?.basis,
-                actual: previous_basis,
-            }),
-            other => panic!("neither committed nor stale: {other:?}"),
-        }
+            ) => obstructed(FileObstructionReason::StaleBasis),
+            Retained::RejectedFootprintConflict => {
+                obstructed(FileObstructionReason::FootprintConflict)
+            }
+            Retained::Obstructed(kind) => {
+                panic!("an obstruction this witness maps no contract reason to: {kind:?}")
+            }
+        };
+        answer(decision, Some(retained))
     }
 
     pub(crate) fn committed(
@@ -467,10 +532,10 @@ impl RuntimeFileAperture {
         basis: FileBasisToken,
         bytes: &[u8],
     ) -> Evidence {
-        match self.decide(&proposal(site, basis, bytes)) {
-            Decided::Committed(evidence) => evidence,
-            other => panic!("a commit, got {other:?}"),
-        }
+        let answer = self.propose_content(&proposal(site, basis, bytes));
+        answer
+            .evidence()
+            .unwrap_or_else(|| panic!("a commit, got {answer:?}"))
     }
 
     pub(crate) fn bytes(&mut self, site: FileSiteId) -> Vec<u8> {

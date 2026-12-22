@@ -3,10 +3,15 @@
 //! Contract tests for the Echo-owned file aperture.
 
 use echo_file_aperture::{
-    ContentAdmissionPosture, FileApertureError, FileContentDigest, FileContentProposal, FileSiteId,
-    FileSiteIdentityPosture, HostFileFingerprint, HostFileIdentity, HostFileSnapshot,
-    HostObservationPosture, InMemoryFileAperture, MaterializationVerificationPosture,
+    FileApertureError, FileContentDecision, FileContentDigest, FileContentProposal,
+    FileObstructionReason, FileProposalError, FileSiteId, FileSiteIdentityPosture,
+    HostFileFingerprint, HostFileIdentity, HostFileSnapshot, HostObservationPosture,
+    InMemoryFileAperture, MaterializationVerificationPosture,
 };
+
+/// A test that asks for a decision can fail to build its evidence or fail to
+/// get a decision. Both are errors, and neither is a refusal.
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn snapshot(path: &str, bytes: &[u8]) -> Result<HostFileSnapshot, FileApertureError> {
     HostFileSnapshot::new(
@@ -205,22 +210,212 @@ fn changed_host_file_admits_external_change_transition() -> Result<(), FileApert
 }
 
 #[test]
-fn save_current_basis_admits_content_and_verifies_materialization() -> Result<(), FileApertureError>
-{
+fn a_proposal_on_the_current_basis_that_changes_content_is_committed() -> TestResult {
     let mut aperture = InMemoryFileAperture::default();
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal =
         FileContentProposal::new(initial.site_id, initial.projection.basis, b"three".to_vec())?;
 
-    let admitted = aperture.propose_content(proposal)?;
+    let receipt = aperture.propose_content(proposal)?;
+
+    let current = aperture.projection(initial.site_id)?;
+    assert_eq!(current.bytes, b"three");
+    assert_ne!(current.basis, initial.projection.basis);
+    assert_eq!(receipt.site_id, initial.site_id);
+    assert_eq!(receipt.previous_basis, initial.projection.basis);
+    assert_eq!(
+        receipt.decision,
+        FileContentDecision::Committed {
+            projection: current
+        }
+    );
+    Ok(())
+}
+
+/// A valid proposal whose bytes equal the current content changes nothing,
+/// and the basis it was made on stays valid for the next proposal.
+#[test]
+fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let basis = initial.projection.basis;
+
+    let receipt = aperture.propose_content(FileContentProposal::new(
+        initial.site_id,
+        basis,
+        b"one".to_vec(),
+    )?)?;
+
+    assert_eq!(
+        receipt.decision,
+        FileContentDecision::Unchanged {
+            projection: initial.projection.clone()
+        }
+    );
+    let next = aperture.propose_content(FileContentProposal::new(
+        initial.site_id,
+        basis,
+        b"two".to_vec(),
+    )?)?;
+    assert!(matches!(
+        next.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    Ok(())
+}
+
+/// A refusal is a decision, not an error. The basis is validated before the
+/// bytes are compared, so a stale proposal is obstructed when its bytes equal
+/// what its writer read and when they equal what the site holds now.
+#[test]
+fn a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let changed = aperture.observe(snapshot("/tmp/demo.txt", b"two")?)?;
+
+    for bytes in [b"three".as_slice(), b"one", b"two"] {
+        let receipt = aperture.propose_content(FileContentProposal::new(
+            initial.site_id,
+            initial.projection.basis,
+            bytes.to_vec(),
+        )?)?;
+
+        assert_eq!(
+            receipt.decision,
+            FileContentDecision::Obstructed {
+                reason: FileObstructionReason::StaleBasis
+            }
+        );
+        assert_eq!(receipt.previous_basis, initial.projection.basis);
+        assert_eq!(aperture.projection(changed.site_id)?, changed.projection);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let known = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let elsewhere = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
+
+    let receipt = aperture.propose_content(FileContentProposal::new(
+        elsewhere,
+        known.projection.basis,
+        b"x".to_vec(),
+    )?)?;
+
+    assert_eq!(receipt.site_id, elsewhere);
+    assert_eq!(
+        receipt.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::UnresolvedSite
+        }
+    );
+    assert!(matches!(
+        aperture.projection(elsewhere),
+        Err(FileApertureError::UnknownFileSite { .. })
+    ));
+    assert_eq!(aperture.projection(known.site_id)?, known.projection);
+    Ok(())
+}
+
+/// Only a decision that accepted the proposal has a projection to read, and
+/// only an obstruction has a reason.
+#[test]
+fn an_obstruction_has_a_reason_and_no_projection() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let basis = initial.projection.basis;
+    let site_id = initial.site_id;
+
+    let unchanged =
+        aperture.propose_content(FileContentProposal::new(site_id, basis, b"one".to_vec())?)?;
+    let committed =
+        aperture.propose_content(FileContentProposal::new(site_id, basis, b"two".to_vec())?)?;
+    let obstructed =
+        aperture.propose_content(FileContentProposal::new(site_id, basis, b"three".to_vec())?)?;
+
+    assert_eq!(unchanged.decision.obstruction(), None);
+    assert_eq!(unchanged.decision.projection(), Some(&initial.projection));
+    assert_eq!(committed.decision.obstruction(), None);
+    assert_eq!(
+        committed.decision.projection(),
+        Some(&aperture.projection(site_id)?)
+    );
+    assert_eq!(
+        obstructed.decision.obstruction(),
+        Some(FileObstructionReason::StaleBasis)
+    );
+    assert_eq!(obstructed.decision.projection(), None);
+    Ok(())
+}
+
+/// A proposal that got no decision is an error, and the error type has no
+/// way to say "refused". The match has no wildcard on purpose: a new variant
+/// does not compile until it is classified here.
+#[test]
+fn a_proposal_error_is_never_a_refusal() {
+    let errors = [
+        FileProposalError::MalformedRequest(FileApertureError::LengthOverflow),
+        FileProposalError::InfrastructureFailure {
+            detail: "the log is unavailable".to_owned(),
+        },
+        FileProposalError::IndeterminateSettlement {
+            detail: "no outcome was retained".to_owned(),
+        },
+    ];
+
+    let kinds: Vec<&str> = errors
+        .iter()
+        .map(|error| match error {
+            FileProposalError::MalformedRequest(_) => "malformed request",
+            FileProposalError::InfrastructureFailure { .. } => "infrastructure failure",
+            FileProposalError::IndeterminateSettlement { .. } => "indeterminate settlement",
+        })
+        .collect();
+
+    assert_eq!(
+        kinds,
+        [
+            "malformed request",
+            "infrastructure failure",
+            "indeterminate settlement"
+        ]
+    );
+}
+
+/// Every reason the accepted contract names is a distinct value.
+#[test]
+fn the_six_accepted_obstruction_reasons_are_distinct() {
+    let reasons = [
+        FileObstructionReason::StaleBasis,
+        FileObstructionReason::UnknownBasis,
+        FileObstructionReason::FootprintConflict,
+        FileObstructionReason::PolicyDenied,
+        FileObstructionReason::MissingEvidence,
+        FileObstructionReason::UnresolvedSite,
+    ];
+
+    let distinct: std::collections::BTreeSet<_> = reasons.iter().copied().collect();
+
+    assert_eq!(distinct.len(), reasons.len());
+}
+
+#[test]
+fn a_committed_proposal_verifies_against_matching_host_material() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let proposal =
+        FileContentProposal::new(initial.site_id, initial.projection.basis, b"three".to_vec())?;
+    aperture.propose_content(proposal)?;
+    let admitted = aperture.projection(initial.site_id)?;
+
     let materialized = aperture.verify_materialization(
         admitted.site_id,
-        admitted.projection.basis,
+        admitted.basis,
         snapshot("/tmp/demo.txt", b"three")?,
     )?;
 
-    assert_eq!(admitted.posture, ContentAdmissionPosture::AdmittedChange);
-    assert_eq!(admitted.projection.bytes, b"three");
     assert_eq!(
         materialized.posture,
         MaterializationVerificationPosture::Verified
@@ -230,34 +425,17 @@ fn save_current_basis_admits_content_and_verifies_materialization() -> Result<()
 }
 
 #[test]
-fn stale_basis_obstructs_save_without_changing_projection() -> Result<(), FileApertureError> {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
-    let changed = aperture.observe(snapshot("/tmp/demo.txt", b"two")?)?;
-    let proposal =
-        FileContentProposal::new(initial.site_id, initial.projection.basis, b"three".to_vec())?;
-
-    let error = aperture.propose_content(proposal);
-    let projection = aperture.projection(changed.site_id)?;
-
-    assert!(matches!(error, Err(FileApertureError::StaleBasis { .. })));
-    assert_eq!(projection.basis, changed.projection.basis);
-    assert_eq!(projection.bytes, b"two");
-    Ok(())
-}
-
-#[test]
-fn verification_digest_mismatch_returns_materialization_obstruction(
-) -> Result<(), FileApertureError> {
+fn verification_digest_mismatch_returns_materialization_obstruction() -> TestResult {
     let mut aperture = InMemoryFileAperture::default();
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal =
         FileContentProposal::new(initial.site_id, initial.projection.basis, b"three".to_vec())?;
-    let admitted = aperture.propose_content(proposal)?;
+    aperture.propose_content(proposal)?;
+    let admitted = aperture.projection(initial.site_id)?;
 
     let materialized = aperture.verify_materialization(
         admitted.site_id,
-        admitted.projection.basis,
+        admitted.basis,
         snapshot("/tmp/demo.txt", b"not-three")?,
     )?;
 
@@ -266,5 +444,29 @@ fn verification_digest_mismatch_returns_materialization_obstruction(
         MaterializationVerificationPosture::DigestMismatch
     );
     assert_ne!(materialized.expected_digest, materialized.observed_digest);
+    Ok(())
+}
+
+/// Verification checks the basis before it compares digests, as a proposal
+/// does. Host material that matches the current content is still not
+/// verified against a basis the site has left.
+#[test]
+fn verification_on_a_basis_the_site_left_reports_the_basis_not_current() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    aperture.observe(snapshot("/tmp/demo.txt", b"two")?)?;
+
+    let checked = aperture.verify_materialization(
+        initial.site_id,
+        initial.projection.basis,
+        snapshot("/tmp/demo.txt", b"two")?,
+    )?;
+
+    assert_eq!(
+        checked.posture,
+        MaterializationVerificationPosture::BasisNotCurrent
+    );
+    assert_eq!(checked.basis, initial.projection.basis);
+    assert_eq!(checked.expected_digest, checked.observed_digest);
     Ok(())
 }

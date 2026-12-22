@@ -62,7 +62,7 @@ Domain semantics, runtime admission and durable settlement are established befor
 
 ## The accepted contract
 
-This section is the contract the owner accepted. It is not implemented. [What exists today](#what-exists-today) lists what is, and where today's code disagrees.
+This section is the contract the owner accepted. It is implemented in part. [What exists today](#what-exists-today) lists what is, and where today's code disagrees.
 
 ### Validate before comparing bytes
 
@@ -109,23 +109,26 @@ Each normative rule above has an executable assertion. Shared behavioral cases r
 
 ## What exists today
 
-`crates/echo-file-aperture` holds the contract types and `InMemoryFileAperture`, an in-memory reference. Its shape predates the accepted contract:
+`crates/echo-file-aperture` holds the contract types and `InMemoryFileAperture`, an in-memory reference. It keeps the accepted contract's typed outcomes and not yet the rest:
 
-- a proposal answers with `ContentAdmissionPosture::AdmittedChange` or `Unchanged`, or with an error. A refusal is an `Err`, not a decision;
+- a proposal is answered with a `FileContentIntentReceipt` whose `FileContentDecision` is `Committed`, `Unchanged` or `Obstructed`, as the contract requires. An obstruction carries a `FileObstructionReason`, one of the six the contract names;
+- a proposal that got no decision is a `FileProposalError`: a malformed request, an infrastructure failure or an indeterminate settlement. The error type has no variant for a refusal;
 - the reference validates the basis before it compares bytes, as the contract requires;
-- a basis that is not the site's current one is refused with `FileApertureError::StaleBasis`, whether it is stale or was never issued;
+- the reference answers a proposal for a site it does not hold as `Obstructed` with the unresolved-site reason;
+- the reference reports every basis that is not the site's current one as a stale basis, whether it is stale or was never issued. It never answers with the unknown-basis reason;
 - the reference derives one token for each generation of a site, so one basis is valid for a site at a time;
+- the reference decides one proposal at a time and holds no policy, so it never answers with the footprint-conflict, policy-denial or missing-evidence reason;
+- the only malformed request the reference can report is one whose bytes are too long to encode, which no 64-bit host can build;
 - a request has no operation ID, and `FileContentIntentReceipt` has no field for runtime evidence.
 
-No Echo crate binds the contract to the runtime. `tests/file-aperture-host-consumer/` is a test package that does, with `warp-core`'s `trusted_runtime` feature alone. Its `conformance` tests pin the parts of the accepted contract Echo already keeps. Its `characterization` tests pin three places where Echo does not:
+No Echo crate binds the contract to the runtime. `tests/file-aperture-host-consumer/` is a test package that does, with `warp-core`'s `trusted_runtime` feature alone. It answers in the contract's decision type and keeps what the runtime retained beside each answer. Its `conformance` tests pin the parts of the accepted contract Echo already keeps. Its `characterization` tests pin two places where Echo does not:
 
 - a valid write of identical bytes commits a Tick and makes a competing writer's basis stale, where the contract says `Unchanged`;
-- a submission is identified by the bytes of its envelope, so a second writer that read at the same coordinate and proposes the same bytes is answered with the first writer's receipt;
-- today's contract types cannot tell a stale basis from an unknown one, though the binding can.
+- a submission is identified by the bytes of its envelope, so a second writer that read at the same coordinate and proposes the same bytes is answered with the first writer's receipt.
 
 The crate's [runtime binding witness](../../crates/echo-file-aperture/README.md#runtime-binding-witness) lists every test in both groups.
 
-The first two disagreements are in the runtime, not in the binding. Closing them needs a runtime change. A binding that reads the current content and compares it before submitting would reopen the window the contract forbids.
+Both disagreements are in the runtime, not in the binding. Closing them needs a runtime change. A binding that reads the current content and compares it before submitting would reopen the window the contract forbids.
 
 ## Evidence anchors
 

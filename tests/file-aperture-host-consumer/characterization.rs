@@ -175,7 +175,8 @@ fn an_identical_proposal_on_a_stale_basis_is_answered_with_the_earlier_commit() 
 /// The caller here got its tokens from a read, and a read names no
 /// capability at all. That is a second way the rule is not kept, it is not
 /// a matter of the order of answers, and no test pins it: the contract's
-/// topic records it under "Capability or session".
+/// topic records it under "Capability or session" and the rule for it under
+/// "Authority to read".
 #[test]
 fn the_binding_answers_a_missing_site_or_token_before_the_runtime_sees_the_capability() {
     let under_no_grant = |mut request: FileContentProposal| {

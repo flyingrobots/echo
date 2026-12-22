@@ -9,7 +9,7 @@
 //! disagreement fails. It is then rewritten as a conformance test or deleted.
 //! It is never adjusted to keep passing.
 
-use echo_file_aperture::FileContentDecision;
+use echo_file_aperture::{FileContentDecision, FileObstructionReason};
 
 use crate::support::{
     mount, proposal, reference, site, Retained, BASIS_CHANGED, README, README_AT_GENESIS,
@@ -69,22 +69,54 @@ fn a_valid_identical_write_commits_and_stales_a_competing_basis() {
 /// proposal on a stale basis is obstructed, including one whose bytes equal
 /// the current content.
 ///
-/// Today a submission is identified by its bytes alone. A writer that read
-/// at the same coordinate as a save that already committed, and proposes the
-/// same bytes, sends the same submission. Echo runs nothing and answers with
-/// the earlier save's receipt. The second writer's basis was stale and it is
-/// told `Committed`, with a receipt for a commit it did not cause. It is told
-/// so even after a third writer has replaced those bytes, when the site no
-/// longer holds what it proposed. Closing this needs an operation identity
-/// in the request.
+/// The reference does that. Each proposal carries an operation ID its caller
+/// issued, and the reference tells the two writers apart by it.
+///
+/// The runtime identifies a submission by the bytes of its envelope, and
+/// the binding puts no operation ID in the envelope. A writer that read at
+/// the same coordinate as a save that already committed, and proposes the
+/// same bytes under an operation ID of its own, sends the same submission.
+/// Echo runs nothing and answers with the earlier save's receipt. The second
+/// writer's basis was stale and it is told `Committed`, with a receipt for a
+/// commit it did not cause. It is told so even after a third writer has
+/// replaced those bytes, when the site no longer holds what it proposed.
+/// Closing this needs the runtime to identify a submission by its operation
+/// ID, flyingrobots/echo#1750.
 #[test]
 fn an_identical_proposal_on_a_stale_basis_is_answered_with_the_earlier_commit() {
+    let (mut reference, reference_site, reference_basis) = reference();
+    let first = proposal(reference_site, reference_basis, b"changed\n");
+    let second = proposal(reference_site, reference_basis, b"changed\n");
+    assert_ne!(
+        second.operation_id, first.operation_id,
+        "the second writer's proposal is another operation"
+    );
+    let told_first = reference.propose_content(first).expect("decided");
+    let told_second = reference.propose_content(second).expect("decided");
+    assert!(
+        matches!(told_first.decision, FileContentDecision::Committed { .. }),
+        "the reference commits the first writer: {told_first:?}"
+    );
+    assert_eq!(
+        told_second.decision.obstruction(),
+        Some(FileObstructionReason::StaleBasis),
+        "the reference refuses the second writer: {told_second:?}"
+    );
+
     let mut aperture = mount();
     let readme = site(README);
     let held = aperture.projection(readme).expect("projection").basis;
-    let saved = aperture.committed(readme, held, b"changed\n");
+    let first = proposal(readme, held, b"changed\n");
+    let answer = aperture.propose_content(&first);
+    let saved = answer
+        .evidence()
+        .unwrap_or_else(|| panic!("a commit, got {answer:?}"));
 
     let again = proposal(readme, held, b"changed\n");
+    assert_ne!(
+        again.operation_id, first.operation_id,
+        "the second writer's proposal is another operation"
+    );
     assert_eq!(
         aperture.submit(&again),
         Some(saved.submission),

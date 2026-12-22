@@ -91,9 +91,22 @@ A malformed request, an infrastructure failure and an indeterminate settlement a
 
 ### Identity and retries
 
-A logical operation ID, a runtime submission ID and a commit ID are three different things. The contract states the scope of a retry, how duplicates are detected, how long that record is retained, and what happens after it expires.
+A logical operation ID, a runtime submission ID and a commit ID are three different things.
 
 Reusing an operation ID with different input never silently succeeds.
+
+The rules for an operation ID, each with a test in `crates/echo-file-aperture/tests/file_aperture_tests.rs`:
+
+- **Who issues it.** The caller. Only the caller knows whether two requests are one save sent twice or two saves. The ID is sixteen opaque bytes, `FileOperationId`, and the aperture reads nothing from its value.
+- **What makes it unique.** An ID is unique across the aperture, not for each site. The caller guarantees it never issues one ID for two different inputs. That guarantee has to hold for as long as any aperture might remember the ID, which for a durable runtime is longer than the caller's own process. A counter that restarts at zero does not keep it.
+- **What an operation is.** One ID with one input: the site, the basis and the bytes. Two writers that read the same content and propose the same bytes under two IDs are two operations and get two decisions. The second is obstructed as stale.
+- **Scope of a retry.** A retry is the same ID with the same input. It is answered with the decision the operation first got, and nothing is decided or written a second time. That holds for an obstruction too: a retry of an obstructed operation returns the same obstruction, even when the aperture would now decide the proposal differently.
+- **How a duplicate is detected.** The aperture keeps, for each remembered ID, the site, the basis, a digest of the bytes and their length, with the decision. A proposal whose ID it remembers is compared with that record before anything else is decided.
+- **Reuse with different input.** The same ID with another site, another basis or other bytes is a malformed request. It is never answered with the earlier success, nothing is decided for it, and the record of the first decision stays as it was. The aperture can only refuse a reuse while it remembers the ID, which is why uniqueness is the caller's guarantee and not something the aperture enforces.
+- **Retention.** The aperture remembers a bounded number of decided operations and forgets the oldest decision first. A retry does not renew a record. The in-memory reference remembers 1024 unless it is built with another number. A proposal that got no decision is not remembered.
+- **After a record expires.** The aperture cannot tell the retry from a new operation, and decides it as one. It is never applied twice, because a commit moves the basis: a retry of an operation that committed is obstructed as stale by its own commit. So after expiry a caller can be told a save was refused when it landed. It is never told a save landed when it did not. A retry of an operation that was obstructed is decided afresh too, and commits if what obstructed it has gone. A caller that needs the first answer retries within the retention.
+
+A caller retries when a proposal ended with no decision and it cannot tell whether the save landed. Within the retention, the retry gets the decision the first submission reached, if it reached one.
 
 ### Requests and receipts
 
@@ -118,13 +131,14 @@ Each normative rule above has an executable assertion. Shared behavioral cases r
 - the reference reports every basis that is not the site's current one as a stale basis, whether it is stale or was never issued. It never answers with the unknown-basis reason;
 - the reference derives one token for each generation of a site, so one basis is valid for a site at a time;
 - the reference decides one proposal at a time and holds no policy, so it never answers with the footprint-conflict, policy-denial or missing-evidence reason;
-- the only malformed request the reference can report is one whose bytes are too long to encode, which no 64-bit host can build;
-- a request has no operation ID, and `FileContentIntentReceipt` has no field for runtime evidence.
+- the reference reports two malformed requests: an operation ID reused with different input, and bytes too long to encode, which no 64-bit host can build;
+- a proposal carries a caller-issued `FileOperationId`, and the reference keeps the rules under [Identity and retries](#identity-and-retries): a retry gets its first decision, and a reused ID with different input is refused as a malformed request;
+- a request has no contract version, capability or requested revision yet, and `FileContentIntentReceipt` has no operation ID and no field for runtime evidence.
 
 No Echo crate binds the contract to the runtime. `tests/file-aperture-host-consumer/` is a test package that does, with `warp-core`'s `trusted_runtime` feature alone. It answers in the contract's decision type and keeps what the runtime retained beside each answer. Its `conformance` tests pin the parts of the accepted contract Echo already keeps. Its `characterization` tests pin two places where Echo does not:
 
 - a valid write of identical bytes commits a Tick and makes a competing writer's basis stale, where the contract says `Unchanged`;
-- a submission is identified by the bytes of its envelope, so a second writer that read at the same coordinate and proposes the same bytes is answered with the first writer's receipt.
+- a submission is identified by the bytes of its envelope, and the binding puts no operation ID in the envelope. So a second writer that read at the same coordinate and proposes the same bytes, under an operation ID of its own, is answered with the first writer's receipt.
 
 The crate's [runtime binding witness](../../crates/echo-file-aperture/README.md#runtime-binding-witness) lists every test in both groups.
 

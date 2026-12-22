@@ -14,14 +14,22 @@
 //! A content proposal is answered with a [`FileContentDecision`]: committed,
 //! unchanged, or obstructed for a stated [`FileObstructionReason`]. A refusal
 //! is a decision. A proposal that got no decision is a [`FileProposalError`].
+//!
+//! Every proposal carries a caller-issued [`FileOperationId`]. The same ID
+//! with the same input is a retry and gets the decision the operation first
+//! got. The same ID with different input is refused and never answered with
+//! the earlier success.
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
 /// Number of bytes in Echo file-aperture digests.
 const DIGEST_LEN: usize = 32;
+
+/// Number of bytes in a caller-issued operation ID.
+const OPERATION_ID_LEN: usize = 16;
 
 /// Domain prefix for platform-stable file-site identity.
 const FILE_SITE_PLATFORM_DOMAIN: &[u8] = b"echo.file-site.v2.platform";
@@ -422,9 +430,54 @@ pub struct HostFileObservationReceipt {
     pub projection: FileContentProjection,
 }
 
+/// Caller-issued identity of one logical content operation.
+///
+/// The caller issues it, because only the caller knows whether two requests
+/// are one save sent twice or two saves. It is sixteen opaque bytes. The
+/// aperture never derives one and reads nothing from its value.
+///
+/// An ID is unique across the aperture, not for each site. The caller sends
+/// one ID with one input, the site, the basis and the bytes, and sends the
+/// same ID again only to retry that input.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileOperationId([u8; OPERATION_ID_LEN]);
+
+impl FileOperationId {
+    /// Wraps the sixteen bytes a caller issued.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; OPERATION_ID_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the bytes the caller issued.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; OPERATION_ID_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Display for FileOperationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in &self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for FileOperationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileOperationId({self})")
+    }
+}
+
 /// Proposed file content against an explicit Echo basis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContentProposal {
+    /// The caller's identity for this operation. A retry carries the same
+    /// one.
+    pub operation_id: FileOperationId,
     /// Echo file site the proposal targets.
     pub site_id: FileSiteId,
     /// Basis token the caller claims to have edited from.
@@ -441,6 +494,7 @@ impl FileContentProposal {
     /// Returns [`FileApertureError::LengthOverflow`] if the desired bytes are
     /// too long for deterministic metadata encoding.
     pub fn new(
+        operation_id: FileOperationId,
         site_id: FileSiteId,
         basis: FileBasisToken,
         bytes: impl Into<Vec<u8>>,
@@ -448,6 +502,7 @@ impl FileContentProposal {
         let bytes = bytes.into();
         ensure_len_fits(bytes.len())?;
         Ok(Self {
+            operation_id,
             site_id,
             basis,
             bytes,
@@ -608,16 +663,54 @@ pub enum FileApertureError {
         /// Observed file site id.
         observed_site_id: FileSiteId,
     },
+    /// A proposal carried an operation ID the aperture remembers with a
+    /// different site, basis or bytes.
+    #[error("operation {operation_id} was already proposed with different input")]
+    OperationIdReused {
+        /// The reused operation ID.
+        operation_id: FileOperationId,
+    },
 }
 
 /// In-memory implementation of the Echo file aperture contract.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct InMemoryFileAperture {
     next_observation_id: u64,
     sites: BTreeMap<FileSiteId, FileState>,
+    operations: BTreeMap<FileOperationId, OperationRecord>,
+    /// The remembered operations, oldest decision first.
+    operation_order: VecDeque<FileOperationId>,
+    operation_retention: usize,
+}
+
+impl Default for InMemoryFileAperture {
+    fn default() -> Self {
+        Self::with_operation_retention(Self::DEFAULT_OPERATION_RETENTION)
+    }
 }
 
 impl InMemoryFileAperture {
+    /// How many decided operations an aperture remembers unless it is built
+    /// with [`InMemoryFileAperture::with_operation_retention`].
+    pub const DEFAULT_OPERATION_RETENTION: usize = 1024;
+
+    /// Builds an aperture that remembers the last `retention` decided
+    /// operations, so that a retry of one of them gets its first decision.
+    ///
+    /// The oldest decision is forgotten first, and a retry does not renew a
+    /// record. With a retention of zero nothing is remembered and every
+    /// proposal is decided as a new operation.
+    #[must_use]
+    pub const fn with_operation_retention(retention: usize) -> Self {
+        Self {
+            next_observation_id: 0,
+            sites: BTreeMap::new(),
+            operations: BTreeMap::new(),
+            operation_order: VecDeque::new(),
+            operation_retention: retention,
+        }
+    }
+
     /// Accepts host file material and returns a reconciled Echo projection.
     ///
     /// # Errors
@@ -707,55 +800,118 @@ impl InMemoryFileAperture {
     /// every basis that is not the current one as
     /// [`FileObstructionReason::StaleBasis`].
     ///
+    /// A proposal whose operation ID the aperture remembers is not decided
+    /// again. With the same site, basis and bytes it is a retry, and the
+    /// receipt carries the decision the operation first got. A retry after
+    /// the record has been forgotten is decided as a new operation.
+    ///
     /// # Errors
     ///
     /// Returns [`FileProposalError::MalformedRequest`] when the proposed
-    /// bytes are too long for deterministic encoding, or
-    /// [`FileProposalError::InfrastructureFailure`] when the site has no
-    /// revision left to advance to. Neither is a refusal.
+    /// bytes are too long for deterministic encoding, or when the operation
+    /// ID is one the aperture remembers with a different site, basis or
+    /// bytes. Returns [`FileProposalError::InfrastructureFailure`] when the
+    /// site has no revision left to advance to. None of these is a refusal.
     pub fn propose_content(
         &mut self,
         proposal: FileContentProposal,
     ) -> Result<FileContentIntentReceipt, FileProposalError> {
         let FileContentProposal {
+            operation_id,
             site_id,
             basis,
             bytes,
         } = proposal;
         let byte_len = ensure_len_fits(bytes.len()).map_err(FileProposalError::MalformedRequest)?;
+        let input = OperationInput {
+            site_id,
+            basis,
+            content_digest: FileContentDigest::for_bytes(&bytes),
+            byte_len,
+        };
         let decided = |decision| FileContentIntentReceipt {
             site_id,
             previous_basis: basis,
             decision,
         };
 
-        let Some(state) = self.sites.get_mut(&site_id) else {
-            return Ok(decided(FileContentDecision::Obstructed {
-                reason: FileObstructionReason::UnresolvedSite,
-            }));
-        };
-        if state.basis(site_id) != basis {
-            return Ok(decided(FileContentDecision::Obstructed {
-                reason: FileObstructionReason::StaleBasis,
-            }));
+        if let Some(record) = self.operations.get(&operation_id) {
+            if record.input != input {
+                return Err(FileProposalError::MalformedRequest(
+                    FileApertureError::OperationIdReused { operation_id },
+                ));
+            }
+            return Ok(decided(record.decision(bytes)));
         }
 
-        let proposed_digest = FileContentDigest::for_bytes(&bytes);
-        if proposed_digest == state.content_digest {
-            return Ok(decided(FileContentDecision::Unchanged {
+        let decision = self.decide(input, bytes)?;
+        self.remember(operation_id, input, &decision);
+        Ok(decided(decision))
+    }
+
+    /// Decides an operation the aperture does not remember.
+    fn decide(
+        &mut self,
+        input: OperationInput,
+        bytes: Vec<u8>,
+    ) -> Result<FileContentDecision, FileProposalError> {
+        let OperationInput {
+            site_id,
+            basis,
+            content_digest,
+            byte_len,
+        } = input;
+        let Some(state) = self.sites.get_mut(&site_id) else {
+            return Ok(FileContentDecision::Obstructed {
+                reason: FileObstructionReason::UnresolvedSite,
+            });
+        };
+        if state.basis(site_id) != basis {
+            return Ok(FileContentDecision::Obstructed {
+                reason: FileObstructionReason::StaleBasis,
+            });
+        }
+        if content_digest == state.content_digest {
+            return Ok(FileContentDecision::Unchanged {
                 projection: state.projection(site_id),
-            }));
+            });
         }
         state
-            .advance(proposed_digest, byte_len, bytes)
+            .advance(content_digest, byte_len, bytes)
             .map_err(
                 |RevisionExhausted| FileProposalError::InfrastructureFailure {
                     detail: format!("file site {site_id} has no revision left to advance to"),
                 },
             )?;
-        Ok(decided(FileContentDecision::Committed {
+        Ok(FileContentDecision::Committed {
             projection: state.projection(site_id),
-        }))
+        })
+    }
+
+    /// Remembers a decided operation, forgetting the oldest to make room.
+    fn remember(
+        &mut self,
+        operation_id: FileOperationId,
+        input: OperationInput,
+        decision: &FileContentDecision,
+    ) {
+        if self.operation_retention == 0 {
+            return;
+        }
+        while self.operation_order.len() >= self.operation_retention {
+            let Some(oldest) = self.operation_order.pop_front() else {
+                break;
+            };
+            self.operations.remove(&oldest);
+        }
+        self.operations.insert(
+            operation_id,
+            OperationRecord {
+                input,
+                outcome: RecordedOutcome::of(decision),
+            },
+        );
+        self.operation_order.push_back(operation_id);
     }
 
     /// Verifies that host material matches an admitted Echo projection.
@@ -809,6 +965,84 @@ impl InMemoryFileAperture {
 
 /// A site's revision counter cannot advance.
 struct RevisionExhausted;
+
+/// What one operation ID was proposed with. Two proposals are the same
+/// operation when these are equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OperationInput {
+    site_id: FileSiteId,
+    basis: FileBasisToken,
+    content_digest: FileContentDigest,
+    byte_len: u64,
+}
+
+/// What the aperture remembers of a decided operation.
+///
+/// It holds no content bytes. A retry carries the same bytes, and a decision
+/// that accepted them projects exactly those.
+#[derive(Clone, Copy, Debug)]
+struct OperationRecord {
+    input: OperationInput,
+    outcome: RecordedOutcome,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RecordedOutcome {
+    Committed {
+        identity_posture: FileSiteIdentityPosture,
+        settled_basis: FileBasisToken,
+    },
+    Unchanged {
+        identity_posture: FileSiteIdentityPosture,
+    },
+    Obstructed {
+        reason: FileObstructionReason,
+    },
+}
+
+impl RecordedOutcome {
+    const fn of(decision: &FileContentDecision) -> Self {
+        match decision {
+            FileContentDecision::Committed { projection } => Self::Committed {
+                identity_posture: projection.site_identity_posture,
+                settled_basis: projection.basis,
+            },
+            FileContentDecision::Unchanged { projection } => Self::Unchanged {
+                identity_posture: projection.site_identity_posture,
+            },
+            FileContentDecision::Obstructed { reason } => Self::Obstructed { reason: *reason },
+        }
+    }
+}
+
+impl OperationRecord {
+    /// Rebuilds the decision this operation first got. `bytes` are the
+    /// retry's bytes, which equal the first proposal's.
+    fn decision(&self, bytes: Vec<u8>) -> FileContentDecision {
+        let input = self.input;
+        let projection = |site_identity_posture, basis| FileContentProjection {
+            site_id: input.site_id,
+            site_identity_posture,
+            basis,
+            content_digest: input.content_digest,
+            byte_len: input.byte_len,
+            bytes,
+        };
+        match self.outcome {
+            RecordedOutcome::Committed {
+                identity_posture,
+                settled_basis,
+            } => FileContentDecision::Committed {
+                projection: projection(identity_posture, settled_basis),
+            },
+            // An unchanged site kept the basis the proposal was made on.
+            RecordedOutcome::Unchanged { identity_posture } => FileContentDecision::Unchanged {
+                projection: projection(identity_posture, input.basis),
+            },
+            RecordedOutcome::Obstructed { reason } => FileContentDecision::Obstructed { reason },
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct FileState {

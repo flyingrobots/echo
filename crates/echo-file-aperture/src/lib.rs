@@ -516,9 +516,9 @@ struct ObservedHostFileMaterial {
 /// two for equality and reads nothing else from them.
 ///
 /// A coordinate names one point in one history. An aperture issues the same
-/// coordinate twice only where nothing it holds has changed in between, so
-/// two readings of a causal site at one coordinate, under one law and one
-/// optic aperture, hold the same content.
+/// coordinate twice only where no causal site it holds has changed in
+/// between, so two readings of a causal site at one coordinate, under one
+/// law and one optic aperture, hold the same content.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileReadingCoordinate([u8; DIGEST_LEN]);
@@ -1171,9 +1171,11 @@ impl InMemoryFileAperture {
     /// to neither.
     ///
     /// A binding is never withdrawn or moved. An ambiguous site stays
-    /// ambiguous for as long as the aperture lives, and the aperture cannot
-    /// follow a file to a new name or to stronger identity evidence, because
-    /// either is another host file site.
+    /// ambiguous for as long as the aperture lives. The aperture cannot
+    /// follow a file identified by its path alone to a new name, or any
+    /// file to stronger identity evidence, because either is another host
+    /// file site. A file identified by a platform identity keeps its host
+    /// file site under a new name.
     ///
     /// The causal site need not hold anything yet. An observation through
     /// the binding imports the host's bytes there.
@@ -1310,7 +1312,7 @@ impl InMemoryFileAperture {
                         snapshot.bytes,
                     )
                     .map_err(|RevisionExhausted| FileApertureError::LengthOverflow)?;
-                self.history = state.recorded_in(self.history, binding.causal_site);
+                self.history = state.recorded_in(self.history, binding);
                 HostObservationPosture::ExternalChange
             }
             None => {
@@ -1320,7 +1322,7 @@ impl InMemoryFileAperture {
                     fingerprint.byte_len,
                     snapshot.bytes,
                 );
-                self.history = state.recorded_in(self.history, binding.causal_site);
+                self.history = state.recorded_in(self.history, binding);
                 self.sites.insert(binding.causal_site, state);
                 HostObservationPosture::InitialImport
             }
@@ -1474,7 +1476,7 @@ impl InMemoryFileAperture {
                     detail: format!("file site {site_id} has no revision left to advance to"),
                 },
             )?;
-        let history = state.recorded_in(history, binding.causal_site);
+        let history = state.recorded_in(history, binding);
         let projection = state.projection(binding, coordinate_of(scope, history));
         self.history = history;
         Ok(FileContentDecision::Committed { projection })
@@ -1703,17 +1705,20 @@ impl FileState {
         FileBasisToken::derive(causal_site, self.generation, self.content_digest)
     }
 
-    /// The history an aperture has after this content became what
-    /// `causal_site` holds, given the history it had before.
-    fn recorded_in(
-        &self,
-        history: [u8; DIGEST_LEN],
-        causal_site: CausalSiteId,
-    ) -> [u8; DIGEST_LEN] {
+    /// The history an aperture has after this content became what the
+    /// causal site of `binding` holds, given the history it had before.
+    ///
+    /// The host file site is part of it. Two apertures that reached one
+    /// causal site through two host file sites read it with different site
+    /// IDs and identity postures, and so they do not share a coordinate.
+    /// The posture needs no entry of its own: a site ID is derived under a
+    /// domain that fixes it.
+    fn recorded_in(&self, history: [u8; DIGEST_LEN], binding: FileSiteBinding) -> [u8; DIGEST_LEN] {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"echo.file-aperture.history.v1");
         hasher.update(&history);
-        hasher.update(causal_site.as_bytes());
+        hasher.update(binding.host_site.as_bytes());
+        hasher.update(binding.causal_site.as_bytes());
         hasher.update(&self.generation.to_be_bytes());
         hasher.update(self.content_digest.as_bytes());
         *hasher.finalize().as_bytes()

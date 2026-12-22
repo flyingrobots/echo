@@ -513,9 +513,12 @@ struct ObservedHostFileMaterial {
 /// The worldline coordinate a reading was taken at.
 ///
 /// It is thirty-two opaque bytes that the aperture issues. A host compares
-/// two for equality and reads nothing else from them. A coordinate belongs
-/// to the aperture that issued it: two apertures opened in two scopes never
-/// issue the same one.
+/// two for equality and reads nothing else from them.
+///
+/// A coordinate names one point in one history. An aperture issues the same
+/// coordinate twice only where nothing it holds has changed in between, so
+/// two readings of a causal site at one coordinate, under one law and one
+/// optic aperture, hold the same content.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileReadingCoordinate([u8; DIGEST_LEN]);
@@ -643,8 +646,10 @@ pub struct FileContentProjection {
 /// An aperture's word that a basis is still valid for a causal site would be
 /// such evidence, and belongs with the rules for basis tokens.
 ///
-/// A coordinate belongs to the aperture that issued it, so one cache can
-/// hold the readings of several apertures opened in different scopes.
+/// One cache can hold the readings of several apertures. Two apertures give
+/// two readings the same key only where the key names the same content:
+/// [`InMemoryFileAperture`] does so only for two apertures opened in one
+/// scope that have seen the same changes.
 #[derive(Clone, Debug, Default)]
 pub struct FileReadingCache {
     readings: BTreeMap<FileReadingKey, FileContentProjection>,
@@ -1041,13 +1046,14 @@ pub enum FileApertureError {
         /// The scope of the aperture it was declared to.
         aperture_scope: FileBindingScope,
     },
-    /// A binding named a causal site that another host file site is already
-    /// bound to in this scope.
-    #[error("causal site {causal_site} is already bound to file site {host_site}")]
+    /// A binding named a causal site that a binding of another host file
+    /// site already names in this scope. That other site may be ambiguous
+    /// and resolve to nothing.
+    #[error("causal site {causal_site} is already named by a binding of file site {host_site}")]
     CausalSiteAlreadyBound {
         /// The causal site the binding named.
         causal_site: CausalSiteId,
-        /// The host file site it is already bound to.
+        /// The host file site whose binding already names it.
         host_site: FileSiteId,
     },
     /// Host materialization evidence named a different file site.
@@ -1081,16 +1087,23 @@ pub enum FileApertureError {
 /// site in that scope. It holds causal sites under their [`CausalSiteId`]s
 /// and the bindings declared to it, and it reaches a causal site from a host
 /// file site only through one of those bindings.
+///
+/// Its coordinate names its history: the scope it was opened in, and every
+/// change to a causal site it holds, in order. Two of these issue the same
+/// coordinate only when they were opened in one scope and have seen the same
+/// changes, and then they hold the same content.
 #[derive(Debug)]
 pub struct InMemoryFileAperture {
     scope: FileBindingScope,
     next_observation_id: u64,
-    /// How many times a causal site this aperture holds has changed. It is
-    /// the aperture's worldline coordinate.
-    coordinate: u64,
+    /// A digest of every change to a causal site this aperture holds, in
+    /// order. With the scope it is the aperture's worldline coordinate.
+    history: [u8; DIGEST_LEN],
     /// The bindings declared for each host file site. More than one is an
     /// ambiguity.
     bindings: BTreeMap<FileSiteId, Vec<FileSiteBinding>>,
+    /// The one host file site whose bindings name each causal site.
+    bound_hosts: BTreeMap<CausalSiteId, FileSiteId>,
     sites: BTreeMap<CausalSiteId, FileState>,
     operations: BTreeMap<FileOperationId, OperationRecord>,
     /// The remembered operations, oldest decision first.
@@ -1123,8 +1136,9 @@ impl InMemoryFileAperture {
         Self {
             scope,
             next_observation_id: 0,
-            coordinate: 0,
+            history: [0; DIGEST_LEN],
             bindings: BTreeMap::new(),
+            bound_hosts: BTreeMap::new(),
             sites: BTreeMap::new(),
             operations: BTreeMap::new(),
             operation_order: VecDeque::new(),
@@ -1140,17 +1154,26 @@ impl InMemoryFileAperture {
 
     /// Declares a binding from a host file site to a causal site.
     ///
-    /// Declaring a binding the aperture already holds changes nothing. A
-    /// second binding of the same host file site to another causal site is
-    /// kept beside the first as another candidate, and the site is then
-    /// ambiguous: the aperture resolves it to neither. A binding is never
-    /// withdrawn, so the site stays ambiguous for as long as the aperture
-    /// lives.
+    /// Declaring a binding the aperture already holds changes nothing.
     ///
-    /// In one scope a causal site is bound to one host file site. What an
-    /// observation through a second would mean is not decided: its file may
-    /// simply not have been written since a save through the first, and
-    /// reading that as an external change would put the old bytes back.
+    /// In one scope a causal site is named by the bindings of one host file
+    /// site. A binding that names a causal site another host file site's
+    /// binding already names is refused, and that other binding need not be
+    /// one that resolves: a candidate of an ambiguous site counts. What an
+    /// observation through a second host file would mean is not decided:
+    /// its file may simply not have been written since a save through the
+    /// first, and reading that as an external change would put the old
+    /// bytes back.
+    ///
+    /// A second binding of the same host file site to a causal site that no
+    /// other host file site names is kept beside the first as another
+    /// candidate, and the site is then ambiguous: the aperture resolves it
+    /// to neither.
+    ///
+    /// A binding is never withdrawn or moved. An ambiguous site stays
+    /// ambiguous for as long as the aperture lives, and the aperture cannot
+    /// follow a file to a new name or to stronger identity evidence, because
+    /// either is another host file site.
     ///
     /// The causal site need not hold anything yet. An observation through
     /// the binding imports the host's bytes there.
@@ -1159,9 +1182,9 @@ impl InMemoryFileAperture {
     ///
     /// Returns [`FileApertureError::BindingOutOfScope`] when the binding was
     /// declared for a scope other than this aperture's, and
-    /// [`FileApertureError::CausalSiteAlreadyBound`] when another host file
-    /// site is bound to the causal site, as its one binding or as a
-    /// candidate. Nothing is kept for either.
+    /// [`FileApertureError::CausalSiteAlreadyBound`] when a binding of
+    /// another host file site names the causal site. Nothing is kept for
+    /// either, and the host file site's bindings are as they were.
     pub fn declare_binding(&mut self, binding: FileSiteBinding) -> Result<(), FileApertureError> {
         if binding.scope != self.scope {
             return Err(FileApertureError::BindingOutOfScope {
@@ -1169,16 +1192,18 @@ impl InMemoryFileAperture {
                 aperture_scope: self.scope,
             });
         }
-        let already = self
-            .bindings
-            .values()
-            .flatten()
-            .find(|held| held.causal_site == binding.causal_site);
-        if let Some(held) = already.filter(|held| held.host_site != binding.host_site) {
-            return Err(FileApertureError::CausalSiteAlreadyBound {
-                causal_site: binding.causal_site,
-                host_site: held.host_site,
-            });
+        match self.bound_hosts.get(&binding.causal_site) {
+            Some(host_site) if *host_site != binding.host_site => {
+                return Err(FileApertureError::CausalSiteAlreadyBound {
+                    causal_site: binding.causal_site,
+                    host_site: *host_site,
+                });
+            }
+            Some(_same_host_site) => {}
+            None => {
+                self.bound_hosts
+                    .insert(binding.causal_site, binding.host_site);
+            }
         }
         let candidates = self.bindings.entry(binding.host_site).or_default();
         if !candidates.contains(&binding) {
@@ -1233,7 +1258,7 @@ impl InMemoryFileAperture {
 
     /// The coordinate a reading taken now is taken at.
     fn coordinate_now(&self) -> FileReadingCoordinate {
-        coordinate_at(self.scope, self.coordinate)
+        coordinate_of(self.scope, self.history)
     }
 
     /// Accepts host file material and returns a reconciled Echo projection.
@@ -1269,10 +1294,6 @@ impl InMemoryFileAperture {
         let next_observation_id = observation_id
             .checked_add(1)
             .ok_or(FileApertureError::LengthOverflow)?;
-        let next_coordinate = self
-            .coordinate
-            .checked_add(1)
-            .ok_or(FileApertureError::LengthOverflow)?;
 
         let fingerprint = snapshot.fingerprint;
         let posture = match self.sites.get_mut(&binding.causal_site) {
@@ -1289,20 +1310,18 @@ impl InMemoryFileAperture {
                         snapshot.bytes,
                     )
                     .map_err(|RevisionExhausted| FileApertureError::LengthOverflow)?;
-                self.coordinate = next_coordinate;
+                self.history = state.recorded_in(self.history, binding.causal_site);
                 HostObservationPosture::ExternalChange
             }
             None => {
-                self.sites.insert(
-                    binding.causal_site,
-                    FileState::new(
-                        site_resolution.posture,
-                        fingerprint.content_digest,
-                        fingerprint.byte_len,
-                        snapshot.bytes,
-                    ),
+                let state = FileState::new(
+                    site_resolution.posture,
+                    fingerprint.content_digest,
+                    fingerprint.byte_len,
+                    snapshot.bytes,
                 );
-                self.coordinate = next_coordinate;
+                self.history = state.recorded_in(self.history, binding.causal_site);
+                self.sites.insert(binding.causal_site, state);
                 HostObservationPosture::InitialImport
             }
         };
@@ -1432,7 +1451,7 @@ impl InMemoryFileAperture {
                 reason: FileObstructionReason::UnresolvedSite,
             });
         };
-        let (scope, coordinate) = (self.scope, self.coordinate);
+        let (scope, history) = (self.scope, self.history);
         let Some(state) = self.sites.get_mut(&binding.causal_site) else {
             return Ok(FileContentDecision::Obstructed {
                 reason: FileObstructionReason::UnresolvedSite,
@@ -1445,18 +1464,19 @@ impl InMemoryFileAperture {
         }
         if content_digest == state.content_digest {
             return Ok(FileContentDecision::Unchanged {
-                projection: state.projection(binding, coordinate_at(scope, coordinate)),
+                projection: state.projection(binding, coordinate_of(scope, history)),
             });
         }
-        let exhausted = || FileProposalError::InfrastructureFailure {
-            detail: format!("file site {site_id} has no revision left to advance to"),
-        };
-        let next_coordinate = coordinate.checked_add(1).ok_or_else(exhausted)?;
         state
             .advance(content_digest, byte_len, bytes)
-            .map_err(|RevisionExhausted| exhausted())?;
-        let projection = state.projection(binding, coordinate_at(scope, next_coordinate));
-        self.coordinate = next_coordinate;
+            .map_err(
+                |RevisionExhausted| FileProposalError::InfrastructureFailure {
+                    detail: format!("file site {site_id} has no revision left to advance to"),
+                },
+            )?;
+        let history = state.recorded_in(history, binding.causal_site);
+        let projection = state.projection(binding, coordinate_of(scope, history));
+        self.history = history;
         Ok(FileContentDecision::Committed { projection })
     }
 
@@ -1683,6 +1703,22 @@ impl FileState {
         FileBasisToken::derive(causal_site, self.generation, self.content_digest)
     }
 
+    /// The history an aperture has after this content became what
+    /// `causal_site` holds, given the history it had before.
+    fn recorded_in(
+        &self,
+        history: [u8; DIGEST_LEN],
+        causal_site: CausalSiteId,
+    ) -> [u8; DIGEST_LEN] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"echo.file-aperture.history.v1");
+        hasher.update(&history);
+        hasher.update(causal_site.as_bytes());
+        hasher.update(&self.generation.to_be_bytes());
+        hasher.update(self.content_digest.as_bytes());
+        *hasher.finalize().as_bytes()
+    }
+
     /// The reading of this content that a host file site bound by `binding`
     /// is given at `coordinate`.
     fn projection(
@@ -1707,15 +1743,15 @@ impl FileState {
     }
 }
 
-/// The coordinate an aperture opened in `scope` names its `count`th change
-/// by. The scope is part of it, so two apertures opened in two scopes never
-/// name a reading alike, even when both hold the same causal site ID and
-/// have changed the same number of times.
-fn coordinate_at(scope: FileBindingScope, count: u64) -> FileReadingCoordinate {
+/// The coordinate of an aperture opened in `scope` whose changes so far
+/// digest to `history`. Both are part of it. Two apertures in two scopes
+/// never name a reading alike, and two in one scope do so only after the
+/// same changes in the same order, when they hold the same content.
+fn coordinate_of(scope: FileBindingScope, history: [u8; DIGEST_LEN]) -> FileReadingCoordinate {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"echo.file-aperture.reading-coordinate.v1");
+    hasher.update(b"echo.file-aperture.reading-coordinate.v2");
     hasher.update(scope.as_bytes());
-    hasher.update(&count.to_be_bytes());
+    hasher.update(&history);
     FileReadingCoordinate(*hasher.finalize().as_bytes())
 }
 

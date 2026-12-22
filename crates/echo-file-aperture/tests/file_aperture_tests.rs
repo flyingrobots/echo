@@ -258,6 +258,7 @@ fn unchanged_host_file_records_no_change_projection() -> Result<(), FileAperture
     assert_eq!(second.posture, HostObservationPosture::Unchanged);
     assert_eq!(second.projection.basis, first.projection.basis);
     assert_eq!(second.projection.bytes, b"one");
+    assert_eq!(second.projection.reading, first.projection.reading);
     Ok(())
 }
 
@@ -271,6 +272,41 @@ fn changed_host_file_admits_external_change_transition() -> Result<(), FileApert
     assert_eq!(second.posture, HostObservationPosture::ExternalChange);
     assert_ne!(second.projection.basis, first.projection.basis);
     assert_eq!(second.projection.bytes, b"two");
+    assert_ne!(
+        second.projection.reading.coordinate,
+        first.projection.reading.coordinate
+    );
+    Ok(())
+}
+
+/// An observation that changes what the aperture holds moves its coordinate,
+/// for every site: an import of another site and an external change to it
+/// each give a site that did not change a new reading. An observation that
+/// changes nothing leaves the coordinate where it was.
+#[test]
+fn an_observation_moves_the_coordinate_only_when_it_changes_something() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let quiet = observe_bound(&mut aperture, snapshot("/tmp/quiet.txt", b"one")?)?;
+    let at_start = quiet.projection.reading;
+
+    let imported = observe_bound(&mut aperture, snapshot("/tmp/busy.txt", b"one")?)?;
+    assert_eq!(imported.posture, HostObservationPosture::InitialImport);
+    let after_import = aperture.projection(quiet.site_id)?.reading;
+    assert_ne!(after_import.coordinate, at_start.coordinate);
+
+    let unchanged = observe_bound(&mut aperture, snapshot("/tmp/busy.txt", b"one")?)?;
+    assert_eq!(unchanged.posture, HostObservationPosture::Unchanged);
+    assert_eq!(aperture.projection(quiet.site_id)?.reading, after_import);
+
+    let changed = observe_bound(&mut aperture, snapshot("/tmp/busy.txt", b"two")?)?;
+    assert_eq!(changed.posture, HostObservationPosture::ExternalChange);
+    let after_change = aperture.projection(quiet.site_id)?.reading;
+    assert_ne!(after_change.coordinate, after_import.coordinate);
+    assert_ne!(after_change.coordinate, at_start.coordinate);
+    assert_eq!(
+        revision(&aperture.projection(quiet.site_id)?),
+        revision(&quiet.projection)
+    );
     Ok(())
 }
 
@@ -1388,8 +1424,24 @@ fn a_reading_reports_the_identity_posture_the_observation_saw() -> TestResult {
         by_platform.projection.basis,
         b"two",
     )?;
-    let FileContentDecision::Committed { projection } = saved.decision else {
+    let FileContentDecision::Committed { projection } = &saved.decision else {
         return Err(format!("a commit, got {:?}", saved.decision).into());
+    };
+    assert_eq!(
+        projection.site_identity_posture,
+        FileSiteIdentityPosture::PlatformStable
+    );
+
+    let retried = propose(
+        &mut aperture,
+        1,
+        by_platform.site_id,
+        by_platform.projection.basis,
+        b"two",
+    )?;
+    assert_eq!(retried, saved);
+    let FileContentDecision::Committed { projection } = &retried.decision else {
+        return Err(format!("the first commit again, got {:?}", retried.decision).into());
     };
     assert_eq!(
         projection.site_identity_posture,
@@ -1612,12 +1664,12 @@ fn equal_paths_in_two_scopes_resolve_to_different_causal_sites() -> TestResult {
     Ok(())
 }
 
-/// A reading's name belongs to the aperture that took it. Two apertures in
-/// two scopes that bind the same path to the same causal site ID, and have
-/// changed the same number of times, still name their readings apart. So a
-/// cache that holds both serves each aperture its own bytes.
+/// The scope is part of a reading's name. Two apertures in two scopes that
+/// bind the same path to the same causal site ID, and have changed the same
+/// number of times, name their readings apart. So a cache that holds both
+/// serves each aperture its own bytes.
 #[test]
-fn two_apertures_never_give_two_readings_one_name() -> TestResult {
+fn two_apertures_in_two_scopes_never_give_two_readings_one_name() -> TestResult {
     let (left_scope, right_scope) = (
         FileBindingScope::from_bytes([0x01; 32]),
         FileBindingScope::from_bytes([0x02; 32]),
@@ -1648,6 +1700,53 @@ fn two_apertures_never_give_two_readings_one_name() -> TestResult {
     assert_eq!(cache.insert(in_right.clone()), None);
     assert_eq!(cache.get(&in_left.reading), Some(&in_left));
     assert_eq!(cache.get(&in_right.reading), Some(&in_right));
+    Ok(())
+}
+
+/// Opens an aperture in [`SCOPE`] that binds `/README.md` to one causal
+/// site, and observes each of `contents` there in turn. Returns the last
+/// reading.
+fn readme_after(contents: &[&[u8]]) -> Result<FileContentProjection, Box<dyn std::error::Error>> {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let site_id = bind(
+        &mut aperture,
+        "/README.md",
+        CausalSiteId::from_bytes([0xA1; 32]),
+    )?;
+    for bytes in contents {
+        aperture.observe(snapshot("/README.md", bytes)?)?;
+    }
+    Ok(aperture.projection(site_id)?)
+}
+
+/// A coordinate names a history and not a count of changes. Two apertures
+/// opened in one scope, binding one causal site, that have each changed
+/// once or twice name their readings alike only when the changes were the
+/// same, and then the readings are the same. So a cache that holds the
+/// readings of both never serves one aperture another's bytes. A mount
+/// opened again is such a second aperture.
+#[test]
+fn two_apertures_in_one_scope_share_a_reading_name_only_for_the_same_history() -> TestResult {
+    let ours = readme_after(&[b"ours"])?;
+    let theirs = readme_after(&[b"theirs"])?;
+    assert_eq!(ours.reading.causal_site, theirs.reading.causal_site);
+    assert_ne!(ours.reading.coordinate, theirs.reading.coordinate);
+
+    let mut cache = FileReadingCache::default();
+    assert_eq!(cache.insert(ours.clone()), None);
+    assert_eq!(cache.insert(theirs.clone()), None);
+    assert_eq!(cache.get(&ours.reading), Some(&ours));
+    assert_eq!(cache.get(&theirs.reading), Some(&theirs));
+
+    // The same content reached by another route is another history.
+    let by_way_of_theirs = readme_after(&[b"theirs", b"ours"])?;
+    assert_eq!(by_way_of_theirs.bytes, ours.bytes);
+    assert_ne!(by_way_of_theirs.reading.coordinate, ours.reading.coordinate);
+
+    // The same changes in the same order are the same history, and what
+    // the two apertures read there is equal in every field.
+    assert_eq!(readme_after(&[b"ours"])?, ours);
+    assert_eq!(readme_after(&[b"theirs", b"ours"])?, by_way_of_theirs);
     Ok(())
 }
 

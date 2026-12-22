@@ -844,8 +844,9 @@ impl RuntimeFileAperture {
                 // does not use that read: on a retry the site may hold what
                 // another writer saved since. A token this host retained no
                 // read under is unknown to it, and a save on it is refused.
-                // The submission is identified by
-                // its bytes, so the commit wrote the bytes proposed here.
+                //
+                // The submission is identified by its bytes, so the commit
+                // wrote the bytes proposed here.
                 let now = self.projection(site_id).expect("projection");
                 let point = Point::after(&evidence);
                 let bytes = proposal.bytes.clone();

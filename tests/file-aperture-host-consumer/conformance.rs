@@ -9,13 +9,17 @@
 //! the test asks both.
 
 use echo_file_aperture::{
-    ContentAdmissionPosture, FileApertureError, FileBasisToken, FileContentDigest,
+    FileBasisToken, FileContentDecision, FileContentDigest, FileObstructionReason,
 };
-use warp_core::EchoOperationObstructionKindV1;
 
 use crate::support::{
-    mount, proposal, reference, site, wal_dir, Decided, RuntimeFileAperture, MAIN, NOTES, README,
-    README_AT_GENESIS,
+    mount, proposal, reference, site, wal_dir, Retained, RuntimeFileAperture, BASIS_CHANGED,
+    FOOTPRINT_CONFLICT, MAIN, NOTES, README, README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
+};
+
+/// What both implementations answer for a proposal on a basis the site left.
+const STALE: FileContentDecision = FileContentDecision::Obstructed {
+    reason: FileObstructionReason::StaleBasis,
 };
 
 /// A save proposed on the basis its writer read commits through one real
@@ -28,21 +32,22 @@ fn a_save_on_the_basis_it_read_commits_and_names_its_commit() {
     let before = aperture.projection(readme).expect("projection");
     assert_eq!(before.bytes, README_AT_GENESIS);
 
-    let (receipt, evidence) = aperture
-        .propose_content(&proposal(readme, before.basis, b"# WARP DRIVE\n"))
-        .expect("admitted");
+    let answer = aperture.propose_content(&proposal(readme, before.basis, b"# WARP DRIVE\n"));
 
-    assert_eq!(receipt.posture, ContentAdmissionPosture::AdmittedChange);
-    assert_eq!(receipt.previous_basis, before.basis);
-    assert_eq!(receipt.projection.bytes, b"# WARP DRIVE\n");
-    assert_ne!(receipt.projection.basis, before.basis);
+    let FileContentDecision::Committed { projection: after } = &answer.receipt.decision else {
+        panic!("a commit, got {answer:?}");
+    };
+    let evidence = answer.evidence().expect("the runtime's commit facts");
+    assert_eq!(answer.receipt.previous_basis, before.basis);
+    assert_eq!(after.bytes, b"# WARP DRIVE\n");
+    assert_ne!(after.basis, before.basis);
     assert_ne!(evidence.state_root_after, evidence.state_root_before);
 
     // The read that follows is of the worldline the write committed to.
-    let after = aperture.read_coordinate(receipt.projection.basis);
-    assert_eq!(after.commit_id(), evidence.commit_id);
-    assert_eq!(after.state_root(), evidence.state_root_after);
-    assert_eq!(after.worldline_tick().as_u64(), evidence.tick_after);
+    let read = aperture.read_coordinate(after.basis);
+    assert_eq!(read.commit_id(), evidence.commit_id);
+    assert_eq!(read.state_root(), evidence.state_root_after);
+    assert_eq!(read.worldline_tick().as_u64(), evidence.tick_after);
 }
 
 /// Two writers hold a basis for the same bytes. The second to save is
@@ -57,8 +62,10 @@ fn a_save_on_a_basis_the_site_left_is_obstructed_and_nothing_changes() {
     aperture.committed(readme, first.basis, b"first\n");
 
     assert_eq!(
-        aperture.decide(&proposal(readme, second.basis, b"second\n")),
-        Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged),
+        aperture
+            .propose_content(&proposal(readme, second.basis, b"second\n"))
+            .refusal(),
+        BASIS_CHANGED,
         "the runtime, not this binding, decides the basis is stale"
     );
     assert_eq!(aperture.bytes(readme), b"first\n");
@@ -82,8 +89,10 @@ fn a_site_that_returned_to_the_same_bytes_still_refuses_the_older_basis() {
     assert_ne!(restored.basis, original.basis);
 
     assert_eq!(
-        aperture.decide(&proposal(notes, original.basis, b"late\n")),
-        Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+        aperture
+            .propose_content(&proposal(notes, original.basis, b"late\n"))
+            .refusal(),
+        BASIS_CHANGED
     );
     assert_eq!(aperture.bytes(notes), b"notes\n");
 }
@@ -107,29 +116,31 @@ fn a_stale_save_of_identical_bytes_is_obstructed() {
     runtime.committed(readme, winner, b"changed\n");
 
     for bytes in [README_AT_GENESIS, b"changed\n".as_slice()] {
-        assert_eq!(
-            runtime.decide(&proposal(readme, held, bytes)),
-            Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
-        );
+        let answer = runtime.propose_content(&proposal(readme, held, bytes));
+        assert_eq!(answer.refusal(), BASIS_CHANGED);
+        assert_eq!(answer.receipt.decision, STALE);
     }
     assert_eq!(runtime.bytes(readme), b"changed\n");
 
     let (mut reference, readme, held) = reference();
-    let current = reference
+    let winner = reference
         .propose_content(proposal(readme, held, b"changed\n"))
-        .expect("admitted")
-        .projection
-        .basis;
+        .expect("decided");
+    assert!(matches!(
+        winner.decision,
+        FileContentDecision::Committed { .. }
+    ));
     for bytes in [README_AT_GENESIS, b"changed\n".as_slice()] {
-        assert_eq!(
-            reference.propose_content(proposal(readme, held, bytes)),
-            Err(FileApertureError::StaleBasis {
-                site_id: readme,
-                expected: current,
-                actual: held,
-            })
-        );
+        let receipt = reference
+            .propose_content(proposal(readme, held, bytes))
+            .expect("decided");
+        assert_eq!(receipt.decision, STALE);
+        assert_eq!(receipt.previous_basis, held);
     }
+    assert_eq!(
+        reference.projection(readme).expect("projection").bytes,
+        b"changed\n"
+    );
 }
 
 /// A commit to one site does not make a basis for another site stale. The
@@ -177,8 +188,10 @@ fn an_obstruction_takes_a_tick_and_moves_no_basis() {
     let other_site = aperture.projection(notes).expect("projection");
     let before = aperture.tick_now(readme);
     assert_eq!(
-        aperture.decide(&proposal(readme, held, b"lost\n")),
-        Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+        aperture
+            .propose_content(&proposal(readme, held, b"lost\n"))
+            .refusal(),
+        BASIS_CHANGED
     );
     assert_eq!(aperture.tick_now(readme), before + 1);
 
@@ -209,7 +222,7 @@ fn saves_to_two_sites_share_one_commit_and_a_same_site_rival_is_a_footprint_conf
     assert_ne!(first, rival, "each attempt is its own submission");
     aperture.tick();
 
-    let (Decided::Committed(first), Decided::Committed(other)) =
+    let (Retained::Committed(first), Retained::Committed(other)) =
         (aperture.outcome(&first), aperture.outcome(&other))
     else {
         panic!("both sites commit");
@@ -220,9 +233,32 @@ fn saves_to_two_sites_share_one_commit_and_a_same_site_rival_is_a_footprint_conf
     );
     assert_ne!(first.submission, other.submission);
     assert_eq!((first.tick_after, other.tick_after), (1, 1));
-    assert_eq!(aperture.outcome(&rival), Decided::RejectedFootprintConflict);
+    assert_eq!(
+        aperture.outcome(&rival),
+        Retained::RejectedFootprintConflict
+    );
     assert_eq!(aperture.bytes(readme), b"first\n");
     assert_eq!(aperture.bytes(main), b"fn main() { run() }\n");
+}
+
+/// The contract's decision keeps a footprint conflict apart from a stale
+/// basis. Two saves to one site wait for the same Tick. The one decided
+/// through the binding is refused for its footprint, and the site keeps the
+/// other's bytes.
+#[test]
+fn a_same_tick_rival_is_refused_as_a_footprint_conflict_in_the_contracts_type() {
+    let mut aperture = mount();
+    let readme = site(README);
+    let read = aperture.projection(readme).expect("projection").basis;
+    aperture
+        .submit(&proposal(readme, read, b"first\n"))
+        .expect("submitted");
+
+    let rival = aperture.propose_content(&proposal(readme, read, b"rival\n"));
+
+    assert_eq!(rival.refusal(), FOOTPRINT_CONFLICT);
+    assert_ne!(rival.receipt.decision, STALE);
+    assert_eq!(aperture.bytes(readme), b"first\n");
 }
 
 /// An unknown basis is not a stale one. A token this host never issued, or
@@ -234,11 +270,60 @@ fn a_basis_the_host_never_issued_is_unknown_and_nothing_is_submitted() {
     let main_basis = aperture.projection(main).expect("projection").basis;
 
     let forged = proposal(readme, FileBasisToken::from_bytes([7; 32]), b"x");
-    assert_eq!(aperture.decide(&forged), Decided::UnknownBasis);
+    assert_eq!(aperture.propose_content(&forged).refusal(), UNKNOWN_BASIS);
     let crossed = proposal(readme, main_basis, b"x");
-    assert_eq!(aperture.decide(&crossed), Decided::UnknownBasis);
+    assert_eq!(aperture.propose_content(&crossed).refusal(), UNKNOWN_BASIS);
     assert_eq!(aperture.tick_now(readme), 0, "nothing was submitted");
     assert_eq!(aperture.bytes(readme), README_AT_GENESIS);
+}
+
+/// A refusal is a decision, and its reason survives into the contract's
+/// type. A basis the site left and a basis the host never issued are refused
+/// for different reasons, and neither changes the site.
+#[test]
+fn a_stale_basis_and_an_unknown_basis_are_different_reasons_in_the_contracts_type() {
+    let mut aperture = mount();
+    let readme = site(README);
+    let held = aperture.projection(readme).expect("projection").basis;
+    aperture.committed(readme, held, b"first\n");
+
+    let stale = aperture.propose_content(&proposal(readme, held, b"second\n"));
+    let unknown = aperture.propose_content(&proposal(
+        readme,
+        FileBasisToken::from_bytes([7; 32]),
+        b"second\n",
+    ));
+
+    assert_eq!(stale.receipt.decision, STALE);
+    assert_eq!(
+        unknown.receipt.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::UnknownBasis
+        }
+    );
+    assert_eq!(stale.receipt.previous_basis, held);
+    assert_eq!(aperture.bytes(readme), b"first\n");
+}
+
+/// A site the mount does not hold is unresolved, for the runtime binding and
+/// for the reference alike, and nothing is submitted for it.
+#[test]
+fn a_site_the_mount_does_not_hold_is_unresolved_and_nothing_is_submitted() {
+    let mut aperture = mount();
+    let readme = site(README);
+    let held = aperture.projection(readme).expect("projection").basis;
+    let absent = site("/no/such/file");
+
+    let answer = aperture.propose_content(&proposal(absent, held, b"x"));
+
+    assert_eq!(answer.refusal(), UNRESOLVED_SITE);
+    assert_eq!(aperture.tick_now(readme), 0, "nothing was submitted");
+
+    let (mut reference, _, reference_basis) = reference();
+    let receipt = reference
+        .propose_content(proposal(absent, reference_basis, b"x"))
+        .expect("decided");
+    assert_eq!(receipt.decision, answer.receipt.decision);
 }
 
 /// Several tokens can be valid for one site at once. A site read before and
@@ -277,8 +362,10 @@ fn a_read_at_the_same_coordinate_reissues_the_same_token() {
 
     aperture.committed(readme, first, b"first\n");
     assert_eq!(
-        aperture.decide(&proposal(readme, second, b"second\n")),
-        Decided::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+        aperture
+            .propose_content(&proposal(readme, second, b"second\n"))
+            .refusal(),
+        BASIS_CHANGED
     );
 }
 
@@ -315,7 +402,7 @@ fn a_fresh_host_on_the_same_wal_holds_the_saved_bytes_and_keeps_saving() {
     };
 
     let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
-    assert_eq!(fresh.outcome(&saved.submission), Decided::Committed(saved));
+    assert_eq!(fresh.outcome(&saved.submission), Retained::Committed(saved));
     let recovered = fresh.projection(readme).expect("projection");
     assert_eq!(recovered.bytes, b"# saved before the restart\n");
     let recovered_at = fresh.read_coordinate(recovered.basis);
@@ -348,8 +435,10 @@ fn a_token_from_before_a_restart_is_unknown_until_the_site_is_read_again() {
     let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
     let before = fresh.tick_now(notes);
     assert_eq!(
-        fresh.decide(&proposal(readme, held, b"too early\n")),
-        Decided::UnknownBasis
+        fresh
+            .propose_content(&proposal(readme, held, b"too early\n"))
+            .refusal(),
+        UNKNOWN_BASIS
     );
     assert_eq!(fresh.tick_now(notes), before, "nothing was submitted");
 
@@ -380,8 +469,10 @@ fn a_token_the_site_left_before_a_restart_stays_unknown() {
     let current = fresh.projection(readme).expect("projection").basis;
     assert_ne!(current, held);
     assert_eq!(
-        fresh.decide(&proposal(readme, held, b"late\n")),
-        Decided::UnknownBasis
+        fresh
+            .propose_content(&proposal(readme, held, b"late\n"))
+            .refusal(),
+        UNKNOWN_BASIS
     );
     assert_eq!(fresh.bytes(readme), b"changed\n");
 }
@@ -404,49 +495,47 @@ fn a_second_live_host_cannot_open_the_same_wal() {
     );
 }
 
-/// The in-memory reference and the runtime binding give the same answers, in
-/// the contract's types as they are today, for a fresh save and a stale one.
+/// The in-memory reference and the runtime binding give the same decision, in
+/// the contract's type, for a fresh save and a stale one.
 #[test]
 fn the_reference_and_the_runtime_agree_on_a_fresh_and_a_stale_save() {
     let (mut reference, readme, reference_basis) = reference();
     let mut runtime = mount();
     let runtime_basis = runtime.projection(readme).expect("projection").basis;
 
-    // A fresh save is admitted by both.
+    // A fresh save is committed by both, to the same bytes.
     let reference_receipt = reference
         .propose_content(proposal(readme, reference_basis, b"fresh\n"))
-        .expect("admitted");
-    let (runtime_receipt, _) = runtime
+        .expect("decided");
+    let runtime_receipt = runtime
         .propose_content(&proposal(readme, runtime_basis, b"fresh\n"))
-        .expect("admitted");
-    assert_eq!(reference_receipt.posture, runtime_receipt.posture);
-    assert_eq!(
-        reference_receipt.projection.bytes,
-        runtime_receipt.projection.bytes
-    );
-    assert_eq!(
-        reference_receipt.projection.content_digest,
-        runtime_receipt.projection.content_digest
-    );
+        .receipt;
+    let (
+        FileContentDecision::Committed {
+            projection: reference_after,
+        },
+        FileContentDecision::Committed {
+            projection: runtime_after,
+        },
+    ) = (&reference_receipt.decision, &runtime_receipt.decision)
+    else {
+        panic!("both commit, got {reference_receipt:?} and {runtime_receipt:?}");
+    };
+    assert_eq!(reference_after.bytes, runtime_after.bytes);
+    assert_eq!(reference_after.content_digest, runtime_after.content_digest);
 
-    // The basis each handed out first is now stale for both.
-    assert_eq!(
-        reference.propose_content(proposal(readme, reference_basis, b"stale\n")),
-        Err(FileApertureError::StaleBasis {
-            site_id: readme,
-            expected: reference_receipt.projection.basis,
-            actual: reference_basis,
-        })
-    );
+    // The basis each handed out first is now stale for both, and each says
+    // so as the same decision. Each receipt names the basis it refused.
+    let reference_refusal = reference
+        .propose_content(proposal(readme, reference_basis, b"stale\n"))
+        .expect("decided");
     let runtime_refusal = runtime
         .propose_content(&proposal(readme, runtime_basis, b"stale\n"))
-        .map(|(receipt, _)| receipt);
-    // The runtime names a fresh basis, read after the refusal was recorded.
-    assert!(matches!(
-        runtime_refusal,
-        Err(FileApertureError::StaleBasis { site_id, actual, .. })
-            if site_id == readme && actual == runtime_basis
-    ));
+        .receipt;
+    assert_eq!(reference_refusal.decision, STALE);
+    assert_eq!(runtime_refusal.decision, reference_refusal.decision);
+    assert_eq!(reference_refusal.previous_basis, reference_basis);
+    assert_eq!(runtime_refusal.previous_basis, runtime_basis);
     assert_eq!(
         reference.projection(readme).expect("projection").bytes,
         b"fresh\n"

@@ -10,6 +10,10 @@
 //! path evidence, while the aperture records file-site basis, admitted content,
 //! observation posture, and materialization verification posture. Later slices
 //! should bind these records to WAL/WSC retention and Echo scheduler receipts.
+//!
+//! A content proposal is answered with a [`FileContentDecision`]: committed,
+//! unchanged, or obstructed for a stated [`FileObstructionReason`]. A refusal
+//! is a decision. A proposal that got no decision is a [`FileProposalError`].
 
 #![forbid(unsafe_code)]
 
@@ -451,26 +455,104 @@ impl FileContentProposal {
     }
 }
 
-/// Posture assigned to an admitted content proposal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContentAdmissionPosture {
-    /// Proposal matched the current basis and did not advance content.
-    Unchanged,
-    /// Proposal changed content and advanced the file basis.
-    AdmittedChange,
+/// Why Echo refused a content proposal.
+///
+/// The reasons stay apart so a caller can tell a writer whose copy is out of
+/// date from one whose basis cannot be checked at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FileObstructionReason {
+    /// The site was written after the read the basis names.
+    StaleBasis,
+    /// The basis names no read of this site that the aperture can verify.
+    UnknownBasis,
+    /// Another proposal settled in the same step wrote the same site.
+    FootprintConflict,
+    /// Policy refused the proposal.
+    PolicyDenied,
+    /// Evidence the decision needs is not available.
+    MissingEvidence,
+    /// The proposal's site resolves to nothing the aperture holds.
+    UnresolvedSite,
 }
 
-/// Receipt returned after admitting desired file content.
+/// Echo's answer to a content proposal.
+///
+/// A refusal is a decision. A proposal that got no decision is a
+/// [`FileProposalError`], which has no variant for a refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileContentDecision {
+    /// The proposal was valid and changed the site's content.
+    Committed {
+        /// The site's projection after the change.
+        projection: FileContentProjection,
+    },
+    /// The proposal was valid and its bytes equal the site's current content.
+    /// Nothing changed, and the basis the proposal was made on stays valid.
+    Unchanged {
+        /// The site's projection, which the proposal did not change.
+        projection: FileContentProjection,
+    },
+    /// The proposal was refused. Nothing changed.
+    Obstructed {
+        /// Why the proposal was refused.
+        reason: FileObstructionReason,
+    },
+}
+
+impl FileContentDecision {
+    /// Returns the site's projection after a decision that accepted the
+    /// proposal. An obstruction has none.
+    #[must_use]
+    pub const fn projection(&self) -> Option<&FileContentProjection> {
+        match self {
+            Self::Committed { projection } | Self::Unchanged { projection } => Some(projection),
+            Self::Obstructed { .. } => None,
+        }
+    }
+
+    /// Returns why the proposal was refused, when it was.
+    #[must_use]
+    pub const fn obstruction(&self) -> Option<FileObstructionReason> {
+        match self {
+            Self::Committed { .. } | Self::Unchanged { .. } => None,
+            Self::Obstructed { reason } => Some(*reason),
+        }
+    }
+}
+
+/// Receipt returned for a decided content proposal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContentIntentReceipt {
     /// File site targeted by the content intent.
     pub site_id: FileSiteId,
-    /// Content admission posture.
-    pub posture: ContentAdmissionPosture,
     /// Basis token supplied by the caller.
     pub previous_basis: FileBasisToken,
-    /// Projection after admission.
-    pub projection: FileContentProjection,
+    /// What Echo decided.
+    pub decision: FileContentDecision,
+}
+
+/// Why a content proposal got no decision.
+///
+/// None of these is a refusal. A refusal is
+/// [`FileContentDecision::Obstructed`], and it arrives in a receipt.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FileProposalError {
+    /// The request is malformed. Nothing was submitted for it.
+    #[error("malformed file content proposal: {0}")]
+    MalformedRequest(#[source] FileApertureError),
+    /// The aperture failed before it reached a decision.
+    #[error("file aperture failed before deciding a content proposal: {detail}")]
+    InfrastructureFailure {
+        /// What failed.
+        detail: String,
+    },
+    /// The proposal was submitted and its outcome is not known. It may have
+    /// committed.
+    #[error("the outcome of a submitted file content proposal is not known: {detail}")]
+    IndeterminateSettlement {
+        /// What is known about the submission.
+        detail: String,
+    },
 }
 
 /// Posture assigned to host materialization verification.
@@ -480,8 +562,10 @@ pub enum MaterializationVerificationPosture {
     Verified,
     /// Host material did not match the admitted projection digest.
     DigestMismatch,
+    /// The basis is not the site's current one, so nothing was verified
+    /// against it.
+    BasisNotCurrent,
 }
-
 /// Receipt returned after checking materialized host bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileMaterializationReceipt {
@@ -515,16 +599,6 @@ pub enum FileApertureError {
     UnknownFileSite {
         /// Unknown file site id.
         site_id: FileSiteId,
-    },
-    /// A caller supplied an old or unrelated basis token.
-    #[error("stale file basis for {site_id}: expected {expected}, got {actual}")]
-    StaleBasis {
-        /// File site whose basis check failed.
-        site_id: FileSiteId,
-        /// Current Echo basis token.
-        expected: FileBasisToken,
-        /// Caller-supplied basis token.
-        actual: FileBasisToken,
     },
     /// Host materialization evidence named a different file site.
     #[error("host file identity mapped to {observed_site_id}, expected {expected_site_id}")]
@@ -569,7 +643,15 @@ impl InMemoryFileAperture {
                 HostObservationPosture::Unchanged
             }
             Some(state) => {
-                state.advance(fingerprint.content_digest, snapshot.bytes)?;
+                // `observe` has reported an exhausted revision counter as a
+                // length overflow since before the counter had its own error.
+                state
+                    .advance(
+                        fingerprint.content_digest,
+                        fingerprint.byte_len,
+                        snapshot.bytes,
+                    )
+                    .map_err(|RevisionExhausted| FileApertureError::LengthOverflow)?;
                 HostObservationPosture::ExternalChange
             }
             None => {
@@ -577,6 +659,7 @@ impl InMemoryFileAperture {
                     site_id,
                     FileState::new(
                         fingerprint.content_digest,
+                        fingerprint.byte_len,
                         snapshot.bytes,
                         site_resolution.posture,
                     ),
@@ -610,61 +693,82 @@ impl InMemoryFileAperture {
             .sites
             .get(&site_id)
             .ok_or(FileApertureError::UnknownFileSite { site_id })?;
-        state.projection(site_id)
+        Ok(state.projection(site_id))
     }
 
-    /// Admits desired content against the current file basis.
+    /// Decides desired content against the basis its writer read.
     ///
-    /// This is the causal content-intent step before any host filesystem write.
+    /// This is the causal content-intent step before any host filesystem
+    /// write. The basis is validated before the bytes are compared, so a
+    /// proposal on a basis the site has left is obstructed whatever bytes it
+    /// carries. A refusal is returned as a decision in the receipt.
+    ///
+    /// This reference holds one valid basis for each site, so it reports
+    /// every basis that is not the current one as
+    /// [`FileObstructionReason::StaleBasis`].
     ///
     /// # Errors
     ///
-    /// Returns [`FileApertureError::UnknownFileSite`] when the file site is not
-    /// known, or [`FileApertureError::StaleBasis`] when the proposal basis does
-    /// not match the current Echo basis.
+    /// Returns [`FileProposalError::MalformedRequest`] when the proposed
+    /// bytes are too long for deterministic encoding, or
+    /// [`FileProposalError::InfrastructureFailure`] when the site has no
+    /// revision left to advance to. Neither is a refusal.
     pub fn propose_content(
         &mut self,
         proposal: FileContentProposal,
-    ) -> Result<FileContentIntentReceipt, FileApertureError> {
-        let state =
-            self.sites
-                .get_mut(&proposal.site_id)
-                .ok_or(FileApertureError::UnknownFileSite {
-                    site_id: proposal.site_id,
-                })?;
-        let current_basis = state.basis(proposal.site_id);
-        if current_basis != proposal.basis {
-            return Err(FileApertureError::StaleBasis {
-                site_id: proposal.site_id,
-                expected: current_basis,
-                actual: proposal.basis,
-            });
+    ) -> Result<FileContentIntentReceipt, FileProposalError> {
+        let FileContentProposal {
+            site_id,
+            basis,
+            bytes,
+        } = proposal;
+        let byte_len = ensure_len_fits(bytes.len()).map_err(FileProposalError::MalformedRequest)?;
+        let decided = |decision| FileContentIntentReceipt {
+            site_id,
+            previous_basis: basis,
+            decision,
+        };
+
+        let Some(state) = self.sites.get_mut(&site_id) else {
+            return Ok(decided(FileContentDecision::Obstructed {
+                reason: FileObstructionReason::UnresolvedSite,
+            }));
+        };
+        if state.basis(site_id) != basis {
+            return Ok(decided(FileContentDecision::Obstructed {
+                reason: FileObstructionReason::StaleBasis,
+            }));
         }
 
-        let proposed_digest = FileContentDigest::for_bytes(&proposal.bytes);
-        let posture = if proposed_digest == state.content_digest {
-            ContentAdmissionPosture::Unchanged
-        } else {
-            state.advance(proposed_digest, proposal.bytes)?;
-            ContentAdmissionPosture::AdmittedChange
-        };
-        let projection = state.projection(proposal.site_id)?;
-        Ok(FileContentIntentReceipt {
-            site_id: proposal.site_id,
-            posture,
-            previous_basis: current_basis,
-            projection,
-        })
+        let proposed_digest = FileContentDigest::for_bytes(&bytes);
+        if proposed_digest == state.content_digest {
+            return Ok(decided(FileContentDecision::Unchanged {
+                projection: state.projection(site_id),
+            }));
+        }
+        state
+            .advance(proposed_digest, byte_len, bytes)
+            .map_err(
+                |RevisionExhausted| FileProposalError::InfrastructureFailure {
+                    detail: format!("file site {site_id} has no revision left to advance to"),
+                },
+            )?;
+        Ok(decided(FileContentDecision::Committed {
+            projection: state.projection(site_id),
+        }))
     }
 
     /// Verifies that host material matches an admitted Echo projection.
     ///
+    /// The basis is checked before the digests are compared. A basis that is
+    /// not the site's current one is reported as
+    /// [`MaterializationVerificationPosture::BasisNotCurrent`].
+    ///
     /// # Errors
     ///
     /// Returns [`FileApertureError::UnknownFileSite`] when the site is not
-    /// known, [`FileApertureError::StaleBasis`] when `basis` is not current, or
-    /// [`FileApertureError::SiteIdentityMismatch`] when `snapshot` names a
-    /// different file site.
+    /// known, or [`FileApertureError::SiteIdentityMismatch`] when `snapshot`
+    /// names a different file site.
     pub fn verify_materialization(
         &self,
         site_id: FileSiteId,
@@ -684,18 +788,11 @@ impl InMemoryFileAperture {
             .sites
             .get(&site_id)
             .ok_or(FileApertureError::UnknownFileSite { site_id })?;
-        let current_basis = state.basis(site_id);
-        if current_basis != basis {
-            return Err(FileApertureError::StaleBasis {
-                site_id,
-                expected: current_basis,
-                actual: basis,
-            });
-        }
-
         let expected_digest = state.content_digest;
         let observed_digest = snapshot.fingerprint.content_digest;
-        let posture = if expected_digest == observed_digest {
+        let posture = if state.basis(site_id) != basis {
+            MaterializationVerificationPosture::BasisNotCurrent
+        } else if expected_digest == observed_digest {
             MaterializationVerificationPosture::Verified
         } else {
             MaterializationVerificationPosture::DigestMismatch
@@ -710,17 +807,24 @@ impl InMemoryFileAperture {
     }
 }
 
+/// A site's revision counter cannot advance.
+struct RevisionExhausted;
+
 #[derive(Clone, Debug)]
 struct FileState {
     generation: u64,
     content_digest: FileContentDigest,
     identity_posture: FileSiteIdentityPosture,
+    /// Length of `bytes`, checked to fit the deterministic encoding by
+    /// whoever handed the bytes in.
+    byte_len: u64,
     bytes: Vec<u8>,
 }
 
 impl FileState {
     fn new(
         content_digest: FileContentDigest,
+        byte_len: u64,
         bytes: Vec<u8>,
         identity_posture: FileSiteIdentityPosture,
     ) -> Self {
@@ -728,6 +832,7 @@ impl FileState {
             generation: 0,
             content_digest,
             identity_posture,
+            byte_len,
             bytes,
         }
     }
@@ -735,14 +840,12 @@ impl FileState {
     fn advance(
         &mut self,
         content_digest: FileContentDigest,
+        byte_len: u64,
         bytes: Vec<u8>,
-    ) -> Result<(), FileApertureError> {
-        ensure_len_fits(bytes.len())?;
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .ok_or(FileApertureError::LengthOverflow)?;
+    ) -> Result<(), RevisionExhausted> {
+        self.generation = self.generation.checked_add(1).ok_or(RevisionExhausted)?;
         self.content_digest = content_digest;
+        self.byte_len = byte_len;
         self.bytes = bytes;
         Ok(())
     }
@@ -751,15 +854,15 @@ impl FileState {
         FileBasisToken::derive(site_id, self.generation, self.content_digest)
     }
 
-    fn projection(&self, site_id: FileSiteId) -> Result<FileContentProjection, FileApertureError> {
-        Ok(FileContentProjection {
+    fn projection(&self, site_id: FileSiteId) -> FileContentProjection {
+        FileContentProjection {
             site_id,
             site_identity_posture: self.identity_posture,
             basis: self.basis(site_id),
             content_digest: self.content_digest,
-            byte_len: ensure_len_fits(self.bytes.len())?,
+            byte_len: self.byte_len,
             bytes: self.bytes.clone(),
-        })
+        }
     }
 }
 

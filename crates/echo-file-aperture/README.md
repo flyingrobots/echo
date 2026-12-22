@@ -27,11 +27,29 @@ A `FileSiteId` is a host file site. How it relates to a causal site and to an op
 The first slice is intentionally in-memory. Later slices should attach these
 receipts and retained materials to Echo WAL/WSC recovery surfaces.
 
+## Decisions
+
+`propose_content` answers a `FileContentProposal` with a `FileContentIntentReceipt`. The receipt's `FileContentDecision` is one of three:
+
+- `Committed`: the proposal was valid and changed the content. It carries the site's projection after the change.
+- `Unchanged`: the proposal was valid and its bytes equal the current content. Nothing changed, and the basis it was made on stays valid.
+- `Obstructed`: the proposal was refused and nothing changed. It carries a `FileObstructionReason`: a stale basis, an unknown basis, a footprint conflict, a policy denial, missing evidence or an unresolved site.
+
+A refusal is a decision, so it arrives as `Ok`. A proposal that got no decision is a `FileProposalError`: a malformed request, an infrastructure failure, or an indeterminate settlement, where the proposal was submitted and may have committed. That type has no variant for a refusal, so a caller cannot read one as the other.
+
+The basis is validated before the bytes are compared. A proposal on a basis the site has left is `Obstructed` when its bytes equal what its writer read, and when they equal what the site holds now.
+
+`InMemoryFileAperture` holds one valid basis for each site and reports every other basis as stale. It answers a proposal for a site it does not hold as unresolved. It never answers with the other four reasons.
+
+`verify_materialization` checks the basis first in the same way. A basis that is not the site's current one gives the `BasisNotCurrent` posture, whatever the host bytes are.
+
 ## Runtime binding witness
 
 No Echo crate binds this contract to the runtime. `tests/file-aperture-host-consumer/` is a downstream consumer that does, using only `warp-core`'s `trusted_runtime` feature. It is a test package, not an API.
 
 The binding keeps each file site as a typed atom on its own node in one worldline. A projection retains the evaluation basis Echo named at that read. A proposal is the fixed `AnchoredNodeAttachmentCompareAndSet` Action submitted on that retained basis, so Echo decides whether the site was written since the read. The binding compares nothing itself.
+
+The binding answers in the contract's `FileContentDecision` and keeps what the runtime retained beside each answer, so a test can show which of the two decided. It translates the runtime's `BasisChanged` and `PreconditionMismatch` to a stale basis and `RejectedFootprintConflict` to a footprint conflict. It decides two things itself, and submits nothing for either: a site the mount does not hold is unresolved, and a token it retained no read under is unknown. It panics on any other runtime outcome, because no test here produces one. Mapping every outcome belongs to the Echo-owned binding.
 
 Its tests are in two modules, and a failure means something different in each. The intended contract is [the accepted contract](../../docs/topics/FileAperture.md#the-accepted-contract) in the file-aperture topic, which uses this package as characterization evidence.
 
@@ -40,11 +58,13 @@ Its tests are in two modules, and a failure means something different in each. T
 `conformance.rs` pins behavior the contract intends and Echo already has. A failure there is a regression. It shows that:
 
 - a save on the basis its writer read commits, and its receipt names the commit the next read is taken at;
-- a save on a basis the site has left is obstructed with `BasisChanged`. That holds when the site has returned to the same bytes, and when the proposed bytes equal what the writer read or what the site holds now;
+- a save on a basis the site has left is obstructed as a stale basis, on the runtime's `BasisChanged`. That holds when the site has returned to the same bytes, and when the proposed bytes equal what the writer read or what the site holds now;
 - a commit to one site leaves a basis for another site valid;
 - an obstruction takes a Tick and leaves every basis valid;
-- saves to different sites submitted before one Tick share one commit, and a second save to the same site in that Tick is `RejectedFootprintConflict`, not `BasisChanged`;
-- a token the host never issued is unknown, and nothing is submitted for it;
+- saves to different sites submitted before one Tick share one commit, and a second save to the same site in that Tick is a footprint conflict, on the runtime's `RejectedFootprintConflict`, and not a stale basis;
+- a token the host never issued is an unknown basis, a different reason from a stale one, and nothing is submitted for it;
+- a site the mount does not hold is unresolved, for the binding and the reference alike, and nothing is submitted for it;
+- the binding and the reference give the same decision for a fresh save and for a stale one;
 - a fresh host on the same filesystem WAL holds the saved bytes, still reports the save's outcome and keeps saving, while a second live host cannot open that WAL;
 - content above the 64 KiB input ceiling of an authored effect package commits.
 
@@ -57,10 +77,9 @@ It also pins what a basis token is. The binding derives a token from the site, t
 
 ### Characterization
 
-`characterization.rs` pins where today's Echo disagrees with the intended contract. Each test passes while its disagreement exists. When one fails, the disagreement moved: rewrite the test as a conformance test or delete it. Do not adjust it to pass. There are three:
+`characterization.rs` pins where today's Echo disagrees with the intended contract. Each test passes while its disagreement exists. When one fails, the disagreement moved: rewrite the test as a conformance test or delete it. Do not adjust it to pass. There are two:
 
-- **A valid write of identical bytes.** Intended: `Unchanged`, with every other valid basis left valid. The in-memory reference does that. Echo commits a Tick whose state root does not move and treats the site as written, so a competing writer's basis becomes stale.
+- **A valid write of identical bytes.** Intended: `Unchanged`, with every other valid basis left valid. The in-memory reference does that. Echo commits a Tick whose state root does not move and treats the site as written, so the binding answers `Committed` and a competing writer's basis becomes stale.
 - **Operation identity.** Intended: each logical operation has its own identity. Echo identifies a submission by the bytes of its envelope. A second writer that read at the same coordinate and proposes the same bytes therefore sends the same submission. Echo runs nothing, answers with the first writer's receipt, and keeps answering `Committed` after a third writer has replaced those bytes.
-- **Typed refusals.** Intended: a stale basis and an unknown basis are different decisions. Echo's binding tells them apart. `FileApertureError` has one refusal, `StaleBasis`, so a binding that speaks today's types reports both as that error.
 
 One more difference has no test because it is a fact about types: `FileContentIntentReceipt` has no field for the submission, commit, or state roots that Echo's receipt carries.

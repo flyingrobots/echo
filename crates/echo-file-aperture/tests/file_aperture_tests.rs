@@ -3,11 +3,13 @@
 //! Contract tests for the Echo-owned file aperture.
 
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileCapabilityRef, FileContentDecision, FileContentDigest,
-    FileContentIntentReceipt, FileContentProposal, FileContractVersion, FileObstructionReason,
-    FileOperationId, FileProposalError, FileSiteId, FileSiteIdentityPosture, HostFileFingerprint,
-    HostFileIdentity, HostFileSnapshot, HostObservationPosture, InMemoryFileAperture,
-    MaterializationVerificationPosture,
+    CausalSiteId, FileApertureError, FileBasisToken, FileBindingFailure, FileBindingScope,
+    FileCapabilityRef, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
+    FileContentProjection, FileContentProposal, FileContractVersion, FileObstructionReason,
+    FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCache,
+    FileReadingKey, FileSiteBinding, FileSiteId, FileSiteIdentityPosture, FileSiteResolution,
+    HostFileFingerprint, HostFileIdentity, HostFileObservationReceipt, HostFileSnapshot,
+    HostObservationPosture, InMemoryFileAperture, MaterializationVerificationPosture,
 };
 
 /// The capability these tests make their requests under. The reference
@@ -15,9 +17,43 @@ use echo_file_aperture::{
 /// so.
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
 
+/// The scope these tests open an aperture in unless a test says so.
+const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
+
 /// A test that asks for a decision can fail to build its evidence or fail to
 /// get a decision. Both are errors, and neither is a refusal.
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// The causal site [`observe_bound`] binds a host site to: one for each host
+/// site, and named apart from it, so no test passes by reading a host site's
+/// bytes as a causal site's.
+fn causal_site_for(site_id: FileSiteId) -> CausalSiteId {
+    CausalSiteId::from_bytes(site_id.as_bytes().map(|byte| !byte))
+}
+
+/// The revision of a causal site a reading saw, apart from where the reading
+/// was taken: the basis token and the bytes. Two readings at two coordinates
+/// are different readings, and they are of one revision when these are equal.
+fn revision(reading: &FileContentProjection) -> (FileBasisToken, &[u8]) {
+    (reading.basis, &reading.bytes)
+}
+
+/// Declares the binding of the host site `snapshot` names to
+/// [`causal_site_for`] it, in the aperture's own scope, and observes the
+/// snapshot. Declaring the same binding again changes nothing, so a test can
+/// observe one host site as often as it likes.
+fn observe_bound(
+    aperture: &mut InMemoryFileAperture,
+    snapshot: HostFileSnapshot,
+) -> Result<HostFileObservationReceipt, FileApertureError> {
+    let host_site = snapshot.identity.site_resolution()?;
+    aperture.declare_binding(FileSiteBinding {
+        scope: aperture.scope(),
+        host_site,
+        causal_site: causal_site_for(host_site.file_site_id),
+    })?;
+    aperture.observe(snapshot)
+}
 
 fn snapshot(path: &str, bytes: &[u8]) -> Result<HostFileSnapshot, FileApertureError> {
     HostFileSnapshot::new(
@@ -132,13 +168,13 @@ fn platform_site_derivation_does_not_include_path_bytes() -> Result<(), FileAper
 
 #[test]
 fn host_observation_receipt_exposes_identity_posture() -> Result<(), FileApertureError> {
-    let mut aperture = InMemoryFileAperture::default();
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
     let snapshot = HostFileSnapshot::new(
         identity_with_platform("/tmp/demo.txt", b"host-a:dev-1:inode-42")?,
         b"one".to_vec(),
     )?;
 
-    let receipt = aperture.observe(snapshot)?;
+    let receipt = observe_bound(&mut aperture, snapshot)?;
 
     assert_eq!(
         receipt.site_identity_posture,
@@ -163,9 +199,9 @@ fn empty_platform_identity_is_invalid() {
 
 #[test]
 fn unknown_host_file_admits_initial_import_before_projection() -> Result<(), FileApertureError> {
-    let mut aperture = InMemoryFileAperture::default();
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
 
-    let receipt = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let receipt = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
 
     assert_eq!(receipt.observation_id, 0);
     assert_eq!(receipt.posture, HostObservationPosture::InitialImport);
@@ -187,7 +223,7 @@ fn unknown_host_file_admits_initial_import_before_projection() -> Result<(), Fil
 
 #[test]
 fn forged_snapshot_fingerprint_cannot_override_observed_bytes() -> Result<(), FileApertureError> {
-    let mut aperture = InMemoryFileAperture::default();
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
     let identity = HostFileIdentity::new(b"/tmp/demo.txt", None)?;
     let forged_metadata = echo_file_aperture::HostFileMetadata { byte_len: 3 };
     let forged_snapshot = HostFileSnapshot {
@@ -197,7 +233,7 @@ fn forged_snapshot_fingerprint_cannot_override_observed_bytes() -> Result<(), Fi
         fingerprint: HostFileFingerprint::from_parts(b"two", forged_metadata),
     };
 
-    let receipt = aperture.observe(forged_snapshot)?;
+    let receipt = observe_bound(&mut aperture, forged_snapshot)?;
 
     assert_eq!(receipt.projection.bytes, b"one");
     assert_eq!(
@@ -213,10 +249,10 @@ fn forged_snapshot_fingerprint_cannot_override_observed_bytes() -> Result<(), Fi
 
 #[test]
 fn unchanged_host_file_records_no_change_projection() -> Result<(), FileApertureError> {
-    let mut aperture = InMemoryFileAperture::default();
-    let first = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let first = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
 
-    let second = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let second = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
 
     assert_eq!(second.observation_id, 1);
     assert_eq!(second.posture, HostObservationPosture::Unchanged);
@@ -227,10 +263,10 @@ fn unchanged_host_file_records_no_change_projection() -> Result<(), FileAperture
 
 #[test]
 fn changed_host_file_admits_external_change_transition() -> Result<(), FileApertureError> {
-    let mut aperture = InMemoryFileAperture::default();
-    let first = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let first = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
 
-    let second = aperture.observe(snapshot("/tmp/demo.txt", b"two")?)?;
+    let second = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"two")?)?;
 
     assert_eq!(second.posture, HostObservationPosture::ExternalChange);
     assert_ne!(second.projection.basis, first.projection.basis);
@@ -240,8 +276,8 @@ fn changed_host_file_admits_external_change_transition() -> Result<(), FileApert
 
 #[test]
 fn a_proposal_on_the_current_basis_that_changes_content_is_committed() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal = FileContentProposal::new(
         operation(1),
         CAPABILITY,
@@ -270,8 +306,8 @@ fn a_proposal_on_the_current_basis_that_changes_content_is_committed() -> TestRe
 /// and the basis it was made on stays valid for the next proposal.
 #[test]
 fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let basis = initial.projection.basis;
 
     let receipt = aperture.propose_content(FileContentProposal::new(
@@ -307,9 +343,9 @@ fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid() -> T
 /// what its writer read and when they equal what the site holds now.
 #[test]
 fn a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
-    let changed = aperture.observe(snapshot("/tmp/demo.txt", b"two")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
+    let changed = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"two")?)?;
 
     for (number, bytes) in (1..).zip([b"three".as_slice(), b"one", b"two"]) {
         let receipt = aperture.propose_content(FileContentProposal::new(
@@ -334,8 +370,8 @@ fn a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes() -> Te
 
 #[test]
 fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let known = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let known = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let elsewhere = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
 
     let receipt = aperture.propose_content(FileContentProposal::new(
@@ -353,10 +389,13 @@ fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved() ->
             reason: FileObstructionReason::UnresolvedSite
         }
     );
-    assert!(matches!(
+    assert_eq!(
         aperture.projection(elsewhere),
-        Err(FileApertureError::UnknownFileSite { .. })
-    ));
+        Err(FileApertureError::UnresolvedFileSite {
+            site_id: elsewhere,
+            failure: FileBindingFailure::Missing
+        })
+    );
     assert_eq!(aperture.projection(known.site_id)?, known.projection);
     Ok(())
 }
@@ -365,8 +404,8 @@ fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved() ->
 /// only an obstruction has a reason.
 #[test]
 fn an_obstruction_has_a_reason_and_no_projection() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let basis = initial.projection.basis;
     let site_id = initial.site_id;
 
@@ -442,8 +481,8 @@ fn the_six_accepted_obstruction_reasons_are_distinct() {
 
 #[test]
 fn a_committed_proposal_verifies_against_matching_host_material() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal = FileContentProposal::new(
         operation(1),
         CAPABILITY,
@@ -470,8 +509,8 @@ fn a_committed_proposal_verifies_against_matching_host_material() -> TestResult 
 
 #[test]
 fn verification_digest_mismatch_returns_materialization_obstruction() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal = FileContentProposal::new(
         operation(1),
         CAPABILITY,
@@ -501,9 +540,9 @@ fn verification_digest_mismatch_returns_materialization_obstruction() -> TestRes
 /// verified against a basis the site has left.
 #[test]
 fn verification_on_a_basis_the_site_left_reports_the_basis_not_current() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
-    aperture.observe(snapshot("/tmp/demo.txt", b"two")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
+    observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"two")?)?;
 
     let checked = aperture.verify_materialization(
         initial.site_id,
@@ -525,8 +564,8 @@ fn verification_on_a_basis_the_site_left_reports_the_basis_not_current() -> Test
 /// not written a second time, even after another operation has moved it on.
 #[test]
 fn a_retry_with_the_same_operation_id_and_input_returns_the_first_decision() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let site_id = initial.site_id;
 
     let first = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
@@ -559,8 +598,8 @@ fn a_retry_with_the_same_operation_id_and_input_returns_the_first_decision() -> 
 /// earlier success, and does not replace the record of the first decision.
 #[test]
 fn an_operation_id_reused_with_different_input_is_refused_and_nothing_changes() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let site_id = initial.site_id;
     let first = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
     let after_first = aperture.projection(site_id)?;
@@ -600,9 +639,9 @@ fn an_operation_id_reused_with_different_input_is_refused_and_nothing_changes() 
 /// same ID on a second site is the same operation with different input.
 #[test]
 fn the_same_operation_id_on_a_second_site_is_refused_as_reuse() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let readme = aperture.observe(snapshot("/tmp/readme.txt", b"one")?)?;
-    let notes = aperture.observe(snapshot("/tmp/notes.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let readme = observe_bound(&mut aperture, snapshot("/tmp/readme.txt", b"one")?)?;
+    let notes = observe_bound(&mut aperture, snapshot("/tmp/notes.txt", b"one")?)?;
     propose(
         &mut aperture,
         1,
@@ -627,7 +666,12 @@ fn the_same_operation_id_on_a_second_site_is_refused_as_reuse() -> TestResult {
             }
         ))
     );
-    assert_eq!(aperture.projection(notes.site_id)?, notes.projection);
+    // The save to the first site moved the coordinate, so a reading of the
+    // second site taken now is another reading. It is of the same revision.
+    assert_eq!(
+        revision(&aperture.projection(notes.site_id)?),
+        revision(&notes.projection)
+    );
     Ok(())
 }
 
@@ -636,8 +680,8 @@ fn the_same_operation_id_on_a_second_site_is_refused_as_reuse() -> TestResult {
 /// first writer's save was its own.
 #[test]
 fn two_writers_with_one_basis_and_the_same_bytes_get_two_decisions() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let site_id = initial.site_id;
     let basis = initial.projection.basis;
 
@@ -664,14 +708,17 @@ fn two_writers_with_one_basis_and_the_same_bytes_get_two_decisions() -> TestResu
 /// current one.
 #[test]
 fn a_retry_of_an_obstructed_operation_returns_the_same_obstruction() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
     let identity = HostFileIdentity::new(b"/tmp/later.txt", None)?;
     let site_id = identity.site_id()?;
-    let basis_it_will_have =
-        FileBasisToken::derive(site_id, 0, FileContentDigest::for_bytes(b"one"));
+    let basis_it_will_have = FileBasisToken::derive(
+        causal_site_for(site_id),
+        0,
+        FileContentDigest::for_bytes(b"one"),
+    );
 
     let first = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
-    let observed = aperture.observe(snapshot("/tmp/later.txt", b"one")?)?;
+    let observed = observe_bound(&mut aperture, snapshot("/tmp/later.txt", b"one")?)?;
     let retried = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
 
     assert_eq!(observed.site_id, site_id);
@@ -694,10 +741,10 @@ fn a_retry_of_an_obstructed_operation_returns_the_same_obstruction() -> TestResu
 /// applied twice.
 #[test]
 fn a_retry_after_its_record_expired_is_decided_as_a_new_operation() -> TestResult {
-    let mut aperture = InMemoryFileAperture::with_operation_retention(2);
-    let readme = aperture.observe(snapshot("/tmp/readme.txt", b"one")?)?;
-    let notes = aperture.observe(snapshot("/tmp/notes.txt", b"one")?)?;
-    let other = aperture.observe(snapshot("/tmp/other.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::with_operation_retention(SCOPE, 2);
+    let readme = observe_bound(&mut aperture, snapshot("/tmp/readme.txt", b"one")?)?;
+    let notes = observe_bound(&mut aperture, snapshot("/tmp/notes.txt", b"one")?)?;
+    let other = observe_bound(&mut aperture, snapshot("/tmp/other.txt", b"one")?)?;
 
     let first = propose(
         &mut aperture,
@@ -762,14 +809,17 @@ fn a_retry_after_its_record_expired_is_decided_as_a_new_operation() -> TestResul
 /// afresh, and commits when what obstructed it has gone.
 #[test]
 fn a_retry_of_an_obstruction_after_its_record_expired_is_decided_afresh() -> TestResult {
-    let mut aperture = InMemoryFileAperture::with_operation_retention(1);
-    let other = aperture.observe(snapshot("/tmp/other.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::with_operation_retention(SCOPE, 1);
+    let other = observe_bound(&mut aperture, snapshot("/tmp/other.txt", b"one")?)?;
     let site_id = HostFileIdentity::new(b"/tmp/later.txt", None)?.site_id()?;
-    let basis_it_will_have =
-        FileBasisToken::derive(site_id, 0, FileContentDigest::for_bytes(b"one"));
+    let basis_it_will_have = FileBasisToken::derive(
+        causal_site_for(site_id),
+        0,
+        FileContentDigest::for_bytes(b"one"),
+    );
 
     let first = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
-    aperture.observe(snapshot("/tmp/later.txt", b"one")?)?;
+    observe_bound(&mut aperture, snapshot("/tmp/later.txt", b"one")?)?;
     propose(
         &mut aperture,
         2,
@@ -798,9 +848,9 @@ fn a_retry_of_an_obstruction_after_its_record_expired_is_decided_afresh() -> Tes
 /// why uniqueness is the caller's guarantee.
 #[test]
 fn a_reused_operation_id_is_refused_only_while_its_record_is_kept() -> TestResult {
-    let mut aperture = InMemoryFileAperture::with_operation_retention(1);
-    let readme = aperture.observe(snapshot("/tmp/readme.txt", b"one")?)?;
-    let notes = aperture.observe(snapshot("/tmp/notes.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::with_operation_retention(SCOPE, 1);
+    let readme = observe_bound(&mut aperture, snapshot("/tmp/readme.txt", b"one")?)?;
+    let notes = observe_bound(&mut aperture, snapshot("/tmp/notes.txt", b"one")?)?;
     let first = propose(
         &mut aperture,
         1,
@@ -850,8 +900,8 @@ fn a_reused_operation_id_is_refused_only_while_its_record_is_kept() -> TestResul
 /// operation. A retry of a save that committed is then stale at once.
 #[test]
 fn an_aperture_that_remembers_nothing_decides_every_retry_as_new() -> TestResult {
-    let mut aperture = InMemoryFileAperture::with_operation_retention(0);
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::with_operation_retention(SCOPE, 0);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let site_id = initial.site_id;
 
     let first = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
@@ -877,8 +927,8 @@ fn an_aperture_that_remembers_nothing_decides_every_retry_as_new() -> TestResult
 fn the_default_operation_retention_is_the_documented_number() -> TestResult {
     assert_eq!(InMemoryFileAperture::DEFAULT_OPERATION_RETENTION, 1024);
 
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let first = propose(
         &mut aperture,
         1,
@@ -939,8 +989,8 @@ fn the_current_contract_version_is_the_documented_number() {
 /// version is decided.
 #[test]
 fn a_request_built_with_the_current_contract_version_is_accepted() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let proposal = FileContentProposal::new(
         operation(1),
         CAPABILITY,
@@ -969,8 +1019,8 @@ fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing
     for number in [0, 2, u32::MAX] {
         let version = FileContractVersion::from_u32(number);
         assert_ne!(version, FileContractVersion::CURRENT);
-        let mut aperture = InMemoryFileAperture::default();
-        let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+        let mut aperture = InMemoryFileAperture::new(SCOPE);
+        let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
         let mut proposal = FileContentProposal::new(
             operation(1),
             CAPABILITY,
@@ -1003,8 +1053,8 @@ fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing
 #[test]
 fn an_unsupported_contract_version_is_reported_before_anything_else_is_read() -> TestResult {
     let version = FileContractVersion::from_u32(2);
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let elsewhere = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
 
     // In the current version this is obstructed: the aperture holds no such
@@ -1046,8 +1096,8 @@ fn an_unsupported_contract_version_is_reported_before_anything_else_is_read() ->
 /// a basis the site left is obstructed as stale.
 #[test]
 fn a_request_carries_its_capability_and_the_reference_enforces_none() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let another = FileCapabilityRef::from_bytes([0x5E; 32]);
     assert_ne!(another, CAPABILITY);
 
@@ -1104,8 +1154,8 @@ fn a_request_carries_its_capability_and_the_reference_enforces_none() -> TestRes
 /// stays as it was.
 #[test]
 fn the_same_operation_id_under_another_capability_is_refused_as_reuse() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let first = propose(
         &mut aperture,
         1,
@@ -1147,8 +1197,8 @@ fn the_same_operation_id_under_another_capability_is_refused_as_reuse() -> TestR
 /// is not refused as reuse, and it is not answered with the first decision.
 #[test]
 fn a_forgotten_operation_id_under_another_capability_is_decided_anew() -> TestResult {
-    let mut aperture = InMemoryFileAperture::with_operation_retention(1);
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::with_operation_retention(SCOPE, 1);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     let first = propose(
         &mut aperture,
         1,
@@ -1184,8 +1234,8 @@ fn a_forgotten_operation_id_under_another_capability_is_decided_anew() -> TestRe
 /// and its own `Debug` output prints none of them.
 #[test]
 fn an_aperture_that_remembers_a_capability_does_not_print_it() -> TestResult {
-    let mut aperture = InMemoryFileAperture::default();
-    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
     propose(
         &mut aperture,
         1,
@@ -1231,5 +1281,407 @@ fn a_capability_reference_keeps_its_bytes_and_never_prints_them() -> TestResult 
     );
     assert!(!printed.contains("94, 94"), "{printed}");
     assert!(!printed.contains("5e5e"), "{printed}");
+    Ok(())
+}
+
+/// A host site that names its file by path alone.
+fn path_site(path: &str) -> Result<FileSiteResolution, FileApertureError> {
+    HostFileIdentity::new(path.as_bytes(), None)?.site_resolution()
+}
+
+/// Declares, in `SCOPE`, the binding of the path-bound host site at `path` to
+/// `causal_site`, and returns the host site's id.
+fn bind(
+    aperture: &mut InMemoryFileAperture,
+    path: &str,
+    causal_site: CausalSiteId,
+) -> Result<FileSiteId, FileApertureError> {
+    let host_site = path_site(path)?;
+    aperture.declare_binding(FileSiteBinding {
+        scope: SCOPE,
+        host_site,
+        causal_site,
+    })?;
+    Ok(host_site.file_site_id)
+}
+
+const UNRESOLVED: FileContentDecision = FileContentDecision::Obstructed {
+    reason: FileObstructionReason::UnresolvedSite,
+};
+
+/// A host file site resolves to a causal site through a binding someone
+/// declared. The binding resolves the same way each time, a read through it
+/// names the causal site, and a save through it commits there.
+#[test]
+fn a_declared_binding_resolves_and_a_save_through_it_commits() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    assert_eq!(aperture.scope(), SCOPE);
+    let causal_site = CausalSiteId::from_bytes([0xA1; 32]);
+    let site_id = bind(&mut aperture, "/tmp/demo.txt", causal_site)?;
+
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+
+    assert_eq!(aperture.resolve(site_id), Ok(causal_site));
+    assert_eq!(aperture.resolve(site_id), Ok(causal_site));
+    assert_eq!(initial.site_id, site_id);
+    assert_eq!(initial.projection.reading.causal_site, causal_site);
+
+    let receipt = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
+
+    let FileContentDecision::Committed { projection } = receipt.decision else {
+        return Err(format!("a commit, got {:?}", receipt.decision).into());
+    };
+    assert_eq!(projection.reading.causal_site, causal_site);
+    assert_eq!(projection.bytes, b"two");
+    assert_eq!(aperture.projection(site_id)?, projection);
+    Ok(())
+}
+
+/// Declaring the same binding twice is one binding, not two candidates.
+#[test]
+fn declaring_a_binding_twice_is_not_an_ambiguity() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let causal_site = CausalSiteId::from_bytes([0xA1; 32]);
+    let site_id = bind(&mut aperture, "/tmp/demo.txt", causal_site)?;
+    bind(&mut aperture, "/tmp/demo.txt", causal_site)?;
+    aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+
+    assert_eq!(aperture.resolve(site_id), Ok(causal_site));
+    Ok(())
+}
+
+/// A host site with no binding is unresolved for a read, for an observation
+/// and for a proposal. The aperture does not fall back to the path: here a
+/// binding exists for the path-bound site at the same path, and the site
+/// identified by its platform identity still resolves to nothing.
+#[test]
+fn a_host_site_with_no_binding_is_unresolved_and_the_path_is_no_fallback() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let causal_site = CausalSiteId::from_bytes([0xA1; 32]);
+    let by_path = bind(&mut aperture, "/tmp/demo.txt", causal_site)?;
+    let held = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let identity = identity_with_platform("/tmp/demo.txt", b"dev:1:inode:10")?;
+    let unbound = identity.site_id()?;
+    assert_ne!(unbound, by_path);
+    let missing = FileApertureError::UnresolvedFileSite {
+        site_id: unbound,
+        failure: FileBindingFailure::Missing,
+    };
+
+    assert_eq!(aperture.resolve(unbound), Err(FileBindingFailure::Missing));
+    assert_eq!(aperture.projection(unbound), Err(missing.clone()));
+    assert_eq!(
+        aperture.observe(HostFileSnapshot::new(identity, b"other".to_vec())?),
+        Err(missing)
+    );
+    let receipt = propose(&mut aperture, 1, unbound, held.projection.basis, b"two")?;
+    assert_eq!(receipt.decision, UNRESOLVED);
+
+    assert_eq!(aperture.projection(by_path)?, held.projection);
+    Ok(())
+}
+
+/// A host site with two candidate bindings is ambiguous. It is unresolved,
+/// the aperture chooses neither candidate, and both causal sites keep their
+/// content.
+#[test]
+fn a_host_site_with_two_candidate_bindings_is_unresolved_and_neither_is_chosen() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let (first, second) = (
+        CausalSiteId::from_bytes([0xA1; 32]),
+        CausalSiteId::from_bytes([0xA2; 32]),
+    );
+    let through_first = bind(&mut aperture, "/tmp/first.txt", first)?;
+    let through_second = bind(&mut aperture, "/tmp/second.txt", second)?;
+    let one = aperture.observe(snapshot("/tmp/first.txt", b"one")?)?;
+    let two = aperture.observe(snapshot("/tmp/second.txt", b"two")?)?;
+    let both = bind(&mut aperture, "/tmp/both.txt", first)?;
+    assert_eq!(aperture.resolve(both), Ok(first));
+
+    bind(&mut aperture, "/tmp/both.txt", second)?;
+
+    assert_eq!(aperture.resolve(both), Err(FileBindingFailure::Ambiguous));
+    assert_eq!(
+        aperture.projection(both),
+        Err(FileApertureError::UnresolvedFileSite {
+            site_id: both,
+            failure: FileBindingFailure::Ambiguous
+        })
+    );
+    for (number, basis) in [(1, one.projection.basis), (2, two.projection.basis)] {
+        let receipt = propose(&mut aperture, number, both, basis, b"three")?;
+        assert_eq!(receipt.decision, UNRESOLVED);
+    }
+    assert_eq!(
+        aperture.observe(snapshot("/tmp/both.txt", b"three")?),
+        Err(FileApertureError::UnresolvedFileSite {
+            site_id: both,
+            failure: FileBindingFailure::Ambiguous
+        })
+    );
+    assert_eq!(
+        revision(&aperture.projection(through_first)?),
+        revision(&one.projection)
+    );
+    assert_eq!(
+        revision(&aperture.projection(through_second)?),
+        revision(&two.projection)
+    );
+    Ok(())
+}
+
+/// A binding to a causal site that holds nothing is invalid. It is
+/// unresolved for a read and for a proposal.
+#[test]
+fn a_binding_to_a_causal_site_that_holds_nothing_is_unresolved() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let held = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
+    let dangling = bind(
+        &mut aperture,
+        "/tmp/dangling.txt",
+        CausalSiteId::from_bytes([0xDD; 32]),
+    )?;
+
+    assert_eq!(aperture.resolve(dangling), Err(FileBindingFailure::Invalid));
+    assert_eq!(
+        aperture.projection(dangling),
+        Err(FileApertureError::UnresolvedFileSite {
+            site_id: dangling,
+            failure: FileBindingFailure::Invalid
+        })
+    );
+    let receipt = propose(&mut aperture, 1, dangling, held.projection.basis, b"two")?;
+    assert_eq!(receipt.decision, UNRESOLVED);
+    Ok(())
+}
+
+/// A binding holds in the scope it was declared for. An aperture refuses to
+/// take one declared for another scope, and the host site stays unbound.
+#[test]
+fn a_binding_declared_for_another_scope_is_refused() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let elsewhere = FileBindingScope::from_bytes([0x0E; 32]);
+    let host_site = path_site("/tmp/demo.txt")?;
+
+    let declared = aperture.declare_binding(FileSiteBinding {
+        scope: elsewhere,
+        host_site,
+        causal_site: CausalSiteId::from_bytes([0xA1; 32]),
+    });
+
+    assert_eq!(
+        declared,
+        Err(FileApertureError::BindingOutOfScope {
+            binding_scope: elsewhere,
+            aperture_scope: SCOPE
+        })
+    );
+    assert_eq!(
+        aperture.resolve(host_site.file_site_id),
+        Err(FileBindingFailure::Missing)
+    );
+    Ok(())
+}
+
+/// Equal paths do not establish causal identity. The same path in two scopes
+/// is the same host site id, and it resolves to the causal site each scope's
+/// binding names.
+#[test]
+fn equal_paths_in_two_scopes_resolve_to_different_causal_sites() -> TestResult {
+    let (left_scope, right_scope) = (
+        FileBindingScope::from_bytes([0x01; 32]),
+        FileBindingScope::from_bytes([0x02; 32]),
+    );
+    let (left_site, right_site) = (
+        CausalSiteId::from_bytes([0xA1; 32]),
+        CausalSiteId::from_bytes([0xA2; 32]),
+    );
+    let host_site = path_site("/README.md")?;
+    let mut left = InMemoryFileAperture::new(left_scope);
+    let mut right = InMemoryFileAperture::new(right_scope);
+    left.declare_binding(FileSiteBinding {
+        scope: left_scope,
+        host_site,
+        causal_site: left_site,
+    })?;
+    right.declare_binding(FileSiteBinding {
+        scope: right_scope,
+        host_site,
+        causal_site: right_site,
+    })?;
+
+    let in_left = left.observe(snapshot("/README.md", b"same")?)?;
+    let in_right = right.observe(snapshot("/README.md", b"same")?)?;
+
+    assert_eq!(in_left.site_id, in_right.site_id);
+    assert_eq!(left.resolve(host_site.file_site_id), Ok(left_site));
+    assert_eq!(right.resolve(host_site.file_site_id), Ok(right_site));
+    assert_ne!(in_left.projection.reading, in_right.projection.reading);
+    assert_ne!(in_left.projection.basis, in_right.projection.basis);
+    Ok(())
+}
+
+/// Equal bytes do not establish causal identity. Two causal sites holding
+/// identical bytes yield readings that are not equal, and a token for one is
+/// not a token for the other.
+#[test]
+fn two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let first = observe_bound(&mut aperture, snapshot("/tmp/first.txt", b"same")?)?;
+    let second = observe_bound(&mut aperture, snapshot("/tmp/second.txt", b"same")?)?;
+    let (first, second) = (first.projection, second.projection);
+
+    assert_eq!(first.bytes, second.bytes);
+    assert_eq!(first.content_digest, second.content_digest);
+    assert_ne!(first.reading.causal_site, second.reading.causal_site);
+    assert_ne!(first.reading, second.reading);
+    assert_ne!(first.basis, second.basis);
+    assert_ne!(first, second);
+
+    let crossed = propose(&mut aperture, 1, second.site_id, first.basis, b"other")?;
+    assert_eq!(
+        crossed.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::StaleBasis
+        }
+    );
+    assert_eq!(aperture.projection(second.site_id)?.bytes, b"same");
+    Ok(())
+}
+
+/// The causal site is what an operation is about. Two host sites bound to
+/// one causal site read the same reading of it, a token read through one is
+/// valid through the other, and a save through one is what the other reads.
+#[test]
+fn two_host_sites_bound_to_one_causal_site_read_and_write_the_same_site() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let causal_site = CausalSiteId::from_bytes([0xA1; 32]);
+    let here = bind(&mut aperture, "/tmp/here.txt", causal_site)?;
+    let there = bind(&mut aperture, "/tmp/there.txt", causal_site)?;
+    aperture.observe(snapshot("/tmp/here.txt", b"one")?)?;
+
+    let through_here = aperture.projection(here)?;
+    let through_there = aperture.projection(there)?;
+    assert_eq!(through_here.reading, through_there.reading);
+    assert_eq!(through_here.basis, through_there.basis);
+    assert_eq!(through_here.bytes, through_there.bytes);
+
+    let saved = propose(&mut aperture, 1, there, through_here.basis, b"two")?;
+    assert!(
+        matches!(saved.decision, FileContentDecision::Committed { .. }),
+        "{:?}",
+        saved.decision
+    );
+    assert_eq!(aperture.projection(here)?.bytes, b"two");
+    Ok(())
+}
+
+/// A reading names the causal site it is of, the coordinate it was taken at,
+/// and the optic law and aperture it was taken under. Two readings of one
+/// site at two coordinates are different readings, even when the site did
+/// not change between them and they carry the same basis and bytes.
+#[test]
+fn a_reading_names_its_causal_site_coordinate_law_and_aperture() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let quiet = observe_bound(&mut aperture, snapshot("/tmp/quiet.txt", b"one")?)?;
+    let busy = observe_bound(&mut aperture, snapshot("/tmp/busy.txt", b"one")?)?;
+    let before = aperture.projection(quiet.site_id)?;
+    assert_eq!(
+        before.reading,
+        FileReadingKey {
+            causal_site: causal_site_for(quiet.site_id),
+            coordinate: before.reading.coordinate,
+            law: InMemoryFileAperture::OPTIC_LAW,
+            aperture: InMemoryFileAperture::OPTIC_APERTURE,
+        }
+    );
+    assert_eq!(aperture.projection(quiet.site_id)?, before);
+
+    propose(
+        &mut aperture,
+        1,
+        busy.site_id,
+        busy.projection.basis,
+        b"two",
+    )?;
+    let after = aperture.projection(quiet.site_id)?;
+
+    assert_ne!(after.reading.coordinate, before.reading.coordinate);
+    assert_eq!(after.reading.causal_site, before.reading.causal_site);
+    assert_eq!(after.basis, before.basis);
+    assert_eq!(after.bytes, before.bytes);
+    assert_ne!(after, before);
+    Ok(())
+}
+
+/// A reading cached at one coordinate is not served for another coordinate.
+/// It is served there only when equivalence is shown, and the token the
+/// aperture issues at the other coordinate is what shows it: the same token
+/// for the same causal site, law and aperture is the same content.
+#[test]
+fn a_reading_cached_at_one_coordinate_is_not_served_for_another() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let quiet = observe_bound(&mut aperture, snapshot("/tmp/quiet.txt", b"one")?)?;
+    let busy = observe_bound(&mut aperture, snapshot("/tmp/busy.txt", b"one")?)?;
+    let cached_quiet = aperture.projection(quiet.site_id)?;
+    let cached_busy = aperture.projection(busy.site_id)?;
+    let mut cache = FileReadingCache::default();
+    cache.insert(cached_quiet.clone());
+    cache.insert(cached_busy.clone());
+    assert_eq!(cache.get(&cached_quiet.reading), Some(&cached_quiet));
+
+    propose(&mut aperture, 1, busy.site_id, cached_busy.basis, b"two")?;
+    let quiet_now = aperture.projection(quiet.site_id)?;
+    let busy_now = aperture.projection(busy.site_id)?;
+    assert_ne!(
+        quiet_now.reading.coordinate,
+        cached_quiet.reading.coordinate
+    );
+
+    // Not served for the other coordinate.
+    assert_eq!(cache.get(&quiet_now.reading), None);
+    assert_eq!(cache.get(&busy_now.reading), None);
+    // Served there once the aperture's token shows the content is the same.
+    assert_eq!(
+        cache.get_equivalent(&quiet_now.reading, quiet_now.basis),
+        Some(&cached_quiet)
+    );
+    // The site that changed has another token, and nothing is served for it.
+    assert_eq!(
+        cache.get_equivalent(&busy_now.reading, busy_now.basis),
+        None
+    );
+    Ok(())
+}
+
+/// A cached reading is not reused across causal sites, optic laws or optic
+/// apertures, whatever token is offered as equivalence.
+#[test]
+fn a_cached_reading_is_not_reused_across_sites_laws_or_apertures() -> TestResult {
+    let mut aperture = InMemoryFileAperture::new(SCOPE);
+    let observed = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
+    let cached = observed.projection;
+    let mut cache = FileReadingCache::default();
+    cache.insert(cached.clone());
+    let key = cached.reading;
+
+    let other_site = FileReadingKey {
+        causal_site: CausalSiteId::from_bytes([0xA2; 32]),
+        ..key
+    };
+    let other_law = FileReadingKey {
+        law: FileOpticLaw::from_bytes([0x11; 32]),
+        ..key
+    };
+    let other_aperture = FileReadingKey {
+        aperture: FileOpticAperture::from_bytes([0x12; 32]),
+        ..key
+    };
+
+    for other in [other_site, other_law, other_aperture] {
+        assert_eq!(cache.get(&other), None);
+        assert_eq!(cache.get_equivalent(&other, cached.basis), None);
+    }
+    assert_eq!(cache.get_equivalent(&key, cached.basis), Some(&cached));
     Ok(())
 }

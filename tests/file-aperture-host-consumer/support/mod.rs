@@ -20,9 +20,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileCapabilityRef, FileContentDecision, FileContentDigest,
-    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContractVersion,
-    FileObstructionReason, FileOperationId, FileProposalError, FileSiteId, FileSiteIdentityPosture,
+    CausalSiteId, FileApertureError, FileBasisToken, FileBindingFailure, FileBindingScope,
+    FileCapabilityRef, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
+    FileContentProjection, FileContentProposal, FileContractVersion, FileObstructionReason,
+    FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCoordinate,
+    FileReadingKey, FileSiteBinding, FileSiteId, FileSiteIdentityPosture, FileSiteResolution,
     HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use warp_core::{
@@ -94,16 +96,56 @@ pub(crate) fn site(path: &str) -> FileSiteId {
         .expect("a non-empty platform identity")
 }
 
-/// The causal focus a site is bound to. The binding is a stated derivation,
-/// not an identity: a site id stays host-aperture evidence.
-fn focus(site: FileSiteId) -> NodeKey {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"echo.file-host.focus.v0");
-    hasher.update(site.as_bytes());
+/// The scope this mount declares its bindings in.
+pub(crate) fn scope() -> FileBindingScope {
+    FileBindingScope::from_bytes(digest("echo.file-host.mount"))
+}
+
+/// The node Echo holds one file's content on. It is named for the file's
+/// place in the graph and is not derived from the host file site. Only the
+/// binding the mount declares joins the two.
+fn file_node(path: &str) -> NodeKey {
     NodeKey {
         warp_id: make_warp_id(WARP),
-        local_id: NodeId(*hasher.finalize().as_bytes()),
+        local_id: make_node_id(&format!("echo.file-host.file:{path}")),
     }
+}
+
+/// The contract's name for the causal site Echo holds as `node`.
+fn causal_site(node: NodeKey) -> CausalSiteId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo.file-host.causal-site.v0");
+    hasher.update(&node.warp_id.0);
+    hasher.update(&node.local_id.0);
+    CausalSiteId::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// The contract's name for the worldline coordinate of one read.
+fn coordinate(basis: &EchoOperationEvaluationBasisV1) -> FileReadingCoordinate {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo.file-host.coordinate.v0");
+    hasher.update(&basis.worldline_tick().as_u64().to_le_bytes());
+    hasher.update(&basis.commit_id());
+    hasher.update(&basis.state_root());
+    FileReadingCoordinate::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// The one optic law this mount reads under: a file's content atom, byte for
+/// byte.
+fn optic_law() -> FileOpticLaw {
+    FileOpticLaw::from_bytes(digest("echo.file-host.optic-law.content"))
+}
+
+/// The one optic aperture this mount reads under: the whole atom.
+fn optic_aperture() -> FileOpticAperture {
+    FileOpticAperture::from_bytes(digest("echo.file-host.optic-aperture.whole"))
+}
+
+/// A binding the mount declared, and the node its causal site is held on.
+#[derive(Clone, Copy, Debug)]
+struct Bound {
+    binding: FileSiteBinding,
+    node: NodeKey,
 }
 
 fn package() -> ExecutableOperationPackage {
@@ -132,8 +174,10 @@ fn package() -> ExecutableOperationPackage {
 }
 
 /// The genesis graph: a directory node with one entry edge to each file
-/// node, and each file's bytes as that node's typed atom.
-fn genesis(files: &[(&str, &[u8])]) -> (GraphStore, NodeId, BTreeMap<FileSiteId, NodeKey>) {
+/// node, and each file's bytes as that node's typed atom. Beside it, the
+/// binding the mount declares for each file: its host file site to the
+/// causal site held on its node.
+fn genesis(files: &[(&str, &[u8])]) -> (GraphStore, NodeId, BTreeMap<FileSiteId, Bound>) {
     let root = make_node_id(ROOT);
     let mut store = GraphStore::new(make_warp_id(WARP));
     store.insert_node(
@@ -142,10 +186,10 @@ fn genesis(files: &[(&str, &[u8])]) -> (GraphStore, NodeId, BTreeMap<FileSiteId,
             ty: make_type_id(ROOT_TYPE),
         },
     );
-    let mut sites = BTreeMap::new();
+    let mut bindings = BTreeMap::new();
     for (path, bytes) in files {
         let site = site(path);
-        let node = focus(site);
+        let node = file_node(path);
         store.insert_node(
             node.local_id,
             NodeRecord {
@@ -168,9 +212,17 @@ fn genesis(files: &[(&str, &[u8])]) -> (GraphStore, NodeId, BTreeMap<FileSiteId,
                 ty: make_type_id(ENTRY_TYPE),
             },
         );
-        sites.insert(site, node);
+        let binding = FileSiteBinding {
+            scope: scope(),
+            host_site: FileSiteResolution {
+                file_site_id: site,
+                posture: FileSiteIdentityPosture::PlatformStable,
+            },
+            causal_site: causal_site(node),
+        };
+        bindings.insert(site, Bound { binding, node });
     }
-    (store, root, sites)
+    (store, root, bindings)
 }
 
 /// What the runtime retained about one read: the basis Echo named and the
@@ -200,7 +252,8 @@ pub(crate) struct Evidence {
 pub(crate) enum Retained {
     Committed(Evidence),
     Obstructed(EchoOperationObstructionKindV1),
-    /// An earlier Action in the same Tick wrote the same site.
+    /// Another Action in the same Tick wrote the same site. Echo chooses
+    /// which of the two commits, and it is not the one submitted first.
     RejectedFootprintConflict,
     /// Echo's admission policy refused the Action in the pass of a Tick,
     /// before evaluating it. Echo retains the refusal and no outcome.
@@ -223,7 +276,7 @@ pub(crate) const BASIS_CHANGED: Option<Refusal> = Some((
 /// was submitted.
 pub(crate) const UNKNOWN_BASIS: Option<Refusal> = Some((FileObstructionReason::UnknownBasis, None));
 
-/// An earlier Action in the same Tick wrote the same site.
+/// Another Action in the same Tick wrote the same site.
 pub(crate) const FOOTPRINT_CONFLICT: Option<Refusal> = Some((
     FileObstructionReason::FootprintConflict,
     Some(Retained::RejectedFootprintConflict),
@@ -274,7 +327,8 @@ pub(crate) struct RuntimeFileAperture {
     host: TrustedRuntimeHost,
     head: WriterHeadKey,
     installed: InstalledEchoOperation,
-    sites: BTreeMap<FileSiteId, NodeKey>,
+    /// The bindings this mount declared, one for each host file site.
+    bindings: BTreeMap<FileSiteId, Bound>,
     origins: BTreeMap<FileBasisToken, Origin>,
 }
 
@@ -282,7 +336,7 @@ impl RuntimeFileAperture {
     /// Builds the genesis worldline holding `files`, opens the WAL (in
     /// memory, or on `wal`), and installs the replace-content operation.
     pub(crate) fn try_open(files: &[(&str, &[u8])], wal: Option<&Path>) -> Result<Self, String> {
-        let (store, root, sites) = genesis(files);
+        let (store, root, bindings) = genesis(files);
         let head = WriterHeadKey {
             worldline_id: WorldlineId::from_bytes(digest(WORLDLINE)),
             head_id: make_head_id(HEAD),
@@ -335,7 +389,7 @@ impl RuntimeFileAperture {
             host,
             head,
             installed,
-            sites,
+            bindings,
             origins: BTreeMap::new(),
         })
     }
@@ -364,17 +418,32 @@ impl RuntimeFileAperture {
         }
     }
 
-    /// The contract's `projection`: the bytes Echo holds for `site`, with a
-    /// basis token naming the site and the coordinate of this read. The
-    /// read's evaluation basis is retained under the token.
+    /// The causal site the mount's binding resolves `site` to, when it
+    /// declared one.
+    pub(crate) fn resolve(&self, site: FileSiteId) -> Result<CausalSiteId, FileBindingFailure> {
+        self.bindings
+            .get(&site)
+            .map(|bound| bound.binding.causal_site)
+            .ok_or(FileBindingFailure::Missing)
+    }
+
+    /// The contract's `projection`: the bytes Echo holds for the causal site
+    /// `site` is bound to, with a basis token naming the site and the
+    /// coordinate of this read. The reading names its causal site, that
+    /// coordinate, and the mount's one optic law and aperture. The read's
+    /// evaluation basis is retained under the token.
     pub(crate) fn projection(
         &mut self,
         site: FileSiteId,
     ) -> Result<FileContentProjection, FileApertureError> {
-        let node = *self
-            .sites
-            .get(&site)
-            .ok_or(FileApertureError::UnknownFileSite { site_id: site })?;
+        let Bound { binding, node } =
+            *self
+                .bindings
+                .get(&site)
+                .ok_or(FileApertureError::UnresolvedFileSite {
+                    site_id: site,
+                    failure: FileBindingFailure::Missing,
+                })?;
         let bytes = self.atom(node);
         let basis = self
             .host
@@ -402,7 +471,13 @@ impl RuntimeFileAperture {
         );
         Ok(FileContentProjection {
             site_id: site,
-            site_identity_posture: FileSiteIdentityPosture::PlatformStable,
+            site_identity_posture: binding.host_site.posture,
+            reading: FileReadingKey {
+                causal_site: binding.causal_site,
+                coordinate: coordinate(&basis),
+                law: optic_law(),
+                aperture: optic_aperture(),
+            },
             basis: token,
             content_digest: FileContentDigest::for_bytes(&bytes),
             byte_len: bytes.len() as u64,
@@ -445,7 +520,7 @@ impl RuntimeFileAperture {
             origin.basis,
             authority_grant(proposal.capability),
             budget(),
-            self.sites[&proposal.site_id],
+            self.bindings[&proposal.site_id].node,
             origin.atom_digest,
             proposal.bytes.clone(),
         )
@@ -599,7 +674,7 @@ impl RuntimeFileAperture {
         };
         let obstructed = |reason| FileContentDecision::Obstructed { reason };
 
-        if !self.sites.contains_key(&site_id) {
+        if !self.bindings.contains_key(&site_id) {
             return answer(obstructed(FileObstructionReason::UnresolvedSite), None);
         }
         let Some(submission) = self.submit(proposal) else {
@@ -728,14 +803,22 @@ pub(crate) fn mount() -> RuntimeFileAperture {
     )
 }
 
-/// The in-memory reference holding `README` with the same site id.
+/// The in-memory reference holding `README` with the same site id, bound in
+/// the mount's scope to the causal site the mount binds it to.
 pub(crate) fn reference() -> (InMemoryFileAperture, FileSiteId, FileBasisToken) {
-    let mut reference = InMemoryFileAperture::default();
+    let mut reference = InMemoryFileAperture::new(scope());
     let identity = HostFileIdentity::new(
         README,
         Some(format!("echo.file-host.mount:{README}").into_bytes()),
     )
     .expect("identity");
+    reference
+        .declare_binding(FileSiteBinding {
+            scope: scope(),
+            host_site: identity.site_resolution().expect("a host file site"),
+            causal_site: causal_site(file_node(README)),
+        })
+        .expect("a binding in the reference's own scope");
     let imported = reference
         .observe(HostFileSnapshot::new(identity, README_AT_GENESIS.to_vec()).expect("snapshot"))
         .expect("observation");

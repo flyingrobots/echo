@@ -9,13 +9,14 @@
 //! the test asks both.
 
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileCapabilityRef, FileContentDecision, FileContentDigest,
-    FileContentProposal, FileContractVersion, FileObstructionReason, FileProposalError,
+    FileApertureError, FileBasisToken, FileBindingFailure, FileCapabilityRef, FileContentDecision,
+    FileContentDigest, FileContentProposal, FileContractVersion, FileObstructionReason,
+    FileProposalError,
 };
 use warp_core::EchoOperationInvocationAdmissionErrorKind;
 
 use crate::support::{
-    authority_grant, log_holds, mount, proposal, reference, site, wal_dir, Retained,
+    authority_grant, log_holds, mount, proposal, reference, site, wal_dir, Answer, Retained,
     RuntimeFileAperture, BASIS_CHANGED, FOOTPRINT_CONFLICT, MAIN, NOTES, POLICY_DENIED, README,
     README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
@@ -203,9 +204,12 @@ fn an_obstruction_takes_a_tick_and_moves_no_basis() {
 }
 
 /// Several submissions can share one commit. Saves to different sites
-/// submitted before one Tick commit together. A second save to the same site
-/// in that Tick is a footprint conflict, which Echo reports as its own kind
-/// of refusal and not as a changed basis.
+/// submitted before one Tick commit together. Of two saves to the same site
+/// in that Tick one commits, and the other is a footprint conflict, which
+/// Echo reports as its own kind of refusal and not as a changed basis.
+///
+/// Which of the two commits is Echo's to say, and the test does not assume
+/// it is the one submitted first.
 #[test]
 fn saves_to_two_sites_share_one_commit_and_a_same_site_rival_is_a_footprint_conflict() {
     let mut aperture = mount();
@@ -225,43 +229,70 @@ fn saves_to_two_sites_share_one_commit_and_a_same_site_rival_is_a_footprint_conf
     assert_ne!(first, rival, "each attempt is its own submission");
     aperture.tick();
 
-    let (Retained::Committed(first), Retained::Committed(other)) =
-        (aperture.outcome(&first), aperture.outcome(&other))
-    else {
-        panic!("both sites commit");
+    let (won, won_bytes, lost): (_, &[u8], _) =
+        match (aperture.outcome(&first), aperture.outcome(&rival)) {
+            (Retained::Committed(won), lost) => (won, b"first\n", lost),
+            (lost, Retained::Committed(won)) => (won, b"rival\n", lost),
+            neither => panic!("one of the two saves to the site commits, got {neither:?}"),
+        };
+    let Retained::Committed(other) = aperture.outcome(&other) else {
+        panic!("the save to the other site commits");
     };
     assert_eq!(
-        first.commit_id, other.commit_id,
+        won.commit_id, other.commit_id,
         "one commit holds both saves"
     );
-    assert_ne!(first.submission, other.submission);
-    assert_eq!((first.tick_after, other.tick_after), (1, 1));
-    assert_eq!(
-        aperture.outcome(&rival),
-        Retained::RejectedFootprintConflict
-    );
-    assert_eq!(aperture.bytes(readme), b"first\n");
+    assert_ne!(won.submission, other.submission);
+    assert_eq!((won.tick_after, other.tick_after), (1, 1));
+    assert_eq!(lost, Retained::RejectedFootprintConflict);
+    assert_eq!(aperture.bytes(readme), won_bytes);
     assert_eq!(aperture.bytes(main), b"fn main() { run() }\n");
 }
 
-/// The contract's decision keeps a footprint conflict apart from a stale
-/// basis. Two saves to one site wait for the same Tick. The one decided
-/// through the binding is refused for its footprint, and the site keeps the
-/// other's bytes.
-#[test]
-fn a_same_tick_rival_is_refused_as_a_footprint_conflict_in_the_contracts_type() {
+/// One mount, two saves of `pending` and `proposed` to one site on one
+/// basis, waiting for the same Tick: `pending` is submitted and left, and
+/// `proposed` is decided through the binding. Returns the binding's answer
+/// and the bytes the site then holds.
+fn same_tick_rivals(pending: &[u8], proposed: &[u8]) -> (Answer, Vec<u8>) {
     let mut aperture = mount();
     let readme = site(README);
     let read = aperture.projection(readme).expect("projection").basis;
     aperture
-        .submit(&proposal(readme, read, b"first\n"))
+        .submit(&proposal(readme, read, pending))
         .expect("submitted");
+    let answer = aperture.propose_content(&proposal(readme, read, proposed));
+    let held = aperture.bytes(readme);
+    (answer, held)
+}
 
-    let rival = aperture.propose_content(&proposal(readme, read, b"rival\n"));
+/// The contract's decision keeps a footprint conflict apart from a stale
+/// basis. Two saves to one site wait for the same Tick. The one Echo does
+/// not commit is refused for its footprint, and the site keeps the other's
+/// bytes.
+///
+/// Echo does not commit whichever was submitted first. The same save wins
+/// in either order of submission, so the test runs both orders and finds the
+/// loser decided through the binding in one of them.
+#[test]
+fn a_same_tick_rival_is_refused_as_a_footprint_conflict_in_the_contracts_type() {
+    let (one, one_held) = same_tick_rivals(b"first\n", b"rival\n");
+    let (other, other_held) = same_tick_rivals(b"rival\n", b"first\n");
 
-    assert_eq!(rival.refusal(), FOOTPRINT_CONFLICT);
-    assert_ne!(rival.receipt.decision, STALE);
-    assert_eq!(aperture.bytes(readme), b"first\n");
+    assert_eq!(
+        one_held, other_held,
+        "the same save wins in either order of submission"
+    );
+    let (lost, won) = if one.refusal().is_some() {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    assert_eq!(lost.refusal(), FOOTPRINT_CONFLICT);
+    assert_ne!(lost.receipt.decision, STALE);
+    let FileContentDecision::Committed { projection } = won.receipt.decision else {
+        panic!("the other save commits, got {:?}", won.receipt.decision);
+    };
+    assert_eq!(projection.bytes, one_held);
 }
 
 /// An unknown basis is not a stale one. A token this host never issued, or
@@ -321,12 +352,72 @@ fn a_site_the_mount_does_not_hold_is_unresolved_and_nothing_is_submitted() {
 
     assert_eq!(answer.refusal(), UNRESOLVED_SITE);
     assert_eq!(aperture.tick_now(readme), 0, "nothing was submitted");
+    assert_eq!(aperture.resolve(absent), Err(FileBindingFailure::Missing));
 
     let (mut reference, _, reference_basis) = reference();
+    assert_eq!(reference.resolve(absent), Err(FileBindingFailure::Missing));
     let receipt = reference
         .propose_content(proposal(absent, reference_basis, b"x"))
         .expect("decided");
     assert_eq!(receipt.decision, answer.receipt.decision);
+}
+
+/// The mount declares a binding for each of its files, and a host file site
+/// reaches Echo only through one. Each site resolves to a causal site of its
+/// own, the same one each time, and a reading names the causal site it is
+/// of, the coordinate it was taken at, and the optic law and aperture it was
+/// taken under.
+///
+/// A commit to another site moves the coordinate. The reading taken after it
+/// is another reading of the site, and the token read before it is still
+/// valid.
+#[test]
+fn the_mount_binds_each_site_and_a_reading_names_what_it_is_a_reading_of() {
+    let mut aperture = mount();
+    let (readme, main) = (site(README), site(MAIN));
+    let readme_site = aperture.resolve(readme).expect("a binding");
+    let main_site = aperture.resolve(main).expect("a binding");
+    assert_ne!(readme_site, main_site);
+    assert_eq!(aperture.resolve(readme), Ok(readme_site));
+
+    let before = aperture.projection(readme).expect("projection");
+    let other = aperture.projection(main).expect("projection");
+    assert_eq!(before.reading.causal_site, readme_site);
+    assert_eq!(other.reading.causal_site, main_site);
+    assert_eq!(before.reading.coordinate, other.reading.coordinate);
+    assert_eq!(before.reading.law, other.reading.law);
+    assert_eq!(before.reading.aperture, other.reading.aperture);
+    assert_eq!(aperture.projection(readme).expect("projection"), before);
+
+    aperture.committed(main, other.basis, b"fn main() { run() }\n");
+    let after = aperture.projection(readme).expect("projection");
+
+    assert_eq!(after.reading.causal_site, readme_site);
+    assert_ne!(after.reading.coordinate, before.reading.coordinate);
+    assert_ne!(after.reading, before.reading);
+    assert_eq!(after.bytes, before.bytes);
+    aperture.committed(readme, before.basis, b"fresh\n");
+}
+
+/// Equal bytes do not establish causal identity. Two files the mount holds
+/// with identical bytes are two causal sites: their readings are not equal,
+/// and a token for one is unknown for the other.
+#[test]
+fn two_files_holding_identical_bytes_are_two_causal_sites() {
+    let mut aperture = RuntimeFileAperture::open(&[(README, b"same\n"), (NOTES, b"same\n")], None);
+    let (readme, notes) = (site(README), site(NOTES));
+
+    let one = aperture.projection(readme).expect("projection");
+    let other = aperture.projection(notes).expect("projection");
+
+    assert_eq!(one.bytes, other.bytes);
+    assert_eq!(one.content_digest, other.content_digest);
+    assert_ne!(one.reading.causal_site, other.reading.causal_site);
+    assert_ne!(one.reading, other.reading);
+    assert_ne!(one.basis, other.basis);
+    let crossed = aperture.propose_content(&proposal(notes, one.basis, b"other\n"));
+    assert_eq!(crossed.refusal(), UNKNOWN_BASIS);
+    assert_eq!(aperture.bytes(notes), b"same\n");
 }
 
 /// Several tokens can be valid for one site at once. A site read before and

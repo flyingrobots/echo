@@ -1710,16 +1710,17 @@ impl FileState {
     ///
     /// The host file site is part of it. Two apertures that reached one
     /// causal site through two host file sites read it with different site
-    /// IDs and identity postures, and so they do not share a coordinate.
-    /// The posture needs no entry of its own: a site ID is derived under a
-    /// domain that fixes it.
+    /// IDs, and sometimes with different identity postures, and so they do
+    /// not share a coordinate. Two things need no entry of their own. The
+    /// posture is fixed by the domain a site ID is derived under. The
+    /// revision is how many changes to the causal site the history already
+    /// holds.
     fn recorded_in(&self, history: [u8; DIGEST_LEN], binding: FileSiteBinding) -> [u8; DIGEST_LEN] {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"echo.file-aperture.history.v1");
         hasher.update(&history);
         hasher.update(binding.host_site.as_bytes());
         hasher.update(binding.causal_site.as_bytes());
-        hasher.update(&self.generation.to_be_bytes());
         hasher.update(self.content_digest.as_bytes());
         *hasher.finalize().as_bytes()
     }

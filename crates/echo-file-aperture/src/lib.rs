@@ -22,8 +22,8 @@
 //!
 //! Every proposal also names the [`FileContractVersion`] it was written
 //! against and the [`FileCapabilityRef`] it is made under. A proposal in a
-//! version the aperture does not support is a malformed request. Nothing
-//! enforces a capability yet.
+//! version the aperture does not support is a malformed request. The
+//! in-memory reference holds no policy and enforces no capability.
 
 #![forbid(unsafe_code)]
 
@@ -523,15 +523,36 @@ impl fmt::Display for FileContractVersion {
 /// bytes that whoever grants authority issued, and the aperture reads
 /// nothing from its value.
 ///
-/// Nothing enforces a capability yet: the in-memory reference holds no
-/// policy and decides a request on its basis alone. The reference does treat
-/// the capability as part of what an operation ID names, so a request under
-/// another capability is never answered as a retry.
+/// The in-memory reference enforces no capability: it holds no policy and
+/// decides a request on its basis alone. It does treat the capability as
+/// part of what an operation ID names, so a request under another capability
+/// is never answered as a retry.
 ///
 /// A reference to a session can be enough to act under it, so this type does
-/// not print its bytes.
+/// not print its bytes. Its `Debug` output is the same for every value:
+///
+/// ```
+/// use echo_file_aperture::FileCapabilityRef;
+///
+/// let capability = FileCapabilityRef::from_bytes([0x5E; 32]);
+/// assert_eq!(format!("{capability:?}"), "FileCapabilityRef(..)");
+/// ```
+///
+/// It has no `Display`:
+///
+/// ```compile_fail
+/// use echo_file_aperture::FileCapabilityRef;
+///
+/// let capability = FileCapabilityRef::from_bytes([0x5E; 32]);
+/// let printed = format!("{capability}");
+/// ```
+///
+/// The type guards its own output and nothing else. Whatever is given
+/// [`FileCapabilityRef::as_bytes`] holds the bytes, and a runtime that is
+/// handed them may log and print them. Equality is ordinary byte comparison,
+/// with no defence against a caller who measures how long it takes.
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FileCapabilityRef([u8; CAPABILITY_REF_LEN]);
 
 impl FileCapabilityRef {
@@ -1090,6 +1111,11 @@ struct RevisionExhausted;
 /// What one operation ID was proposed with: every field of the request but
 /// the ID, with a digest and a length standing for the bytes. Two proposals
 /// are the same operation when these are equal.
+///
+/// A request in a contract version the aperture does not support is refused
+/// before one of these is built. The aperture supports one version, so every
+/// remembered `contract_version` is that one, and two of these never differ
+/// by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OperationInput {
     contract_version: FileContractVersion,

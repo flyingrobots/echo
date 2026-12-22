@@ -51,7 +51,8 @@ const HEAD: &str = "echo.file-host.writer";
 const COORDINATE: &str = "echo.file-host.ReplaceContent.v1";
 const OBSTRUCTION: &str = "echo.file-host.Obstruction/v1";
 const AUTHORITY_PROFILE: &str = "echo.file-host.authority-profile";
-const AUTHORITY_GRANT: &str = "echo.file-host.authority-grant";
+const CAPABILITY: &str = "echo.file-host.capability";
+const AUTHORITY_GRANT_DOMAIN: &[u8] = b"echo.file-host.authority-grant.v0";
 const BASIS_DOMAIN: &[u8] = b"echo.file-host.basis.v0";
 const STEPS: u64 = 16;
 
@@ -61,6 +62,20 @@ const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 fn digest(label: &str) -> Hash {
     *blake3::hash(label.as_bytes()).as_bytes()
+}
+
+/// The authority grant the binding names to Echo for `capability`: a digest
+/// of the capability's bytes under this binding's domain.
+///
+/// Echo treats an authority grant as an identity. It writes the grant to its
+/// log and prints it in the receipts it retains. A capability reference can
+/// be enough to act under, so Echo is given this digest and never the
+/// capability.
+pub(crate) fn authority_grant(capability: FileCapabilityRef) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(AUTHORITY_GRANT_DOMAIN);
+    hasher.update(capability.as_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 fn budget() -> EchoOperationBudgetV1 {
@@ -187,7 +202,8 @@ pub(crate) enum Retained {
     Obstructed(EchoOperationObstructionKindV1),
     /// An earlier Action in the same Tick wrote the same site.
     RejectedFootprintConflict,
-    /// Echo refused the Action at admission, before any Tick.
+    /// Echo's admission policy refused the Action in the pass of a Tick,
+    /// before evaluating it. Echo retains the refusal and no outcome.
     RefusedAtAdmission(EchoOperationInvocationAdmissionErrorKind),
 }
 
@@ -311,7 +327,7 @@ impl RuntimeFileAperture {
         host.install_echo_operation_action_admission_policy_v1(
             EchoOperationInvocationAdmissionPolicy::new(
                 digest(AUTHORITY_PROFILE),
-                digest(AUTHORITY_GRANT),
+                authority_grant(granted()),
                 budget(),
             ),
         );
@@ -413,9 +429,10 @@ impl RuntimeFileAperture {
     }
 
     /// Submits `proposal` as one compare-and-set Action on the basis its
-    /// token retained, under the capability the proposal carries, which goes
-    /// to Echo as the invocation's authority grant. Echo acknowledges after
-    /// the acceptance is in the WAL.
+    /// token retained, under the capability the proposal carries. Echo is
+    /// given [`authority_grant`] of that capability as the invocation's
+    /// authority grant. Echo acknowledges after the acceptance is in the
+    /// WAL, and applies its admission policy in the pass of the next Tick.
     pub(crate) fn submit(&mut self, proposal: &FileContentProposal) -> Option<Hash> {
         let origin = self
             .origins
@@ -426,7 +443,7 @@ impl RuntimeFileAperture {
             self.installed.package_id(),
             self.installed.operation_coordinate(),
             origin.basis,
-            *proposal.capability.as_bytes(),
+            authority_grant(proposal.capability),
             budget(),
             self.sites[&proposal.site_id],
             origin.atom_digest,
@@ -448,21 +465,44 @@ impl RuntimeFileAperture {
         )
     }
 
-    /// What Echo retained for `submission`.
-    ///
-    /// An Action Echo refused at admission has its refusal retained and no
-    /// outcome of a Tick.
+    /// The refusal Echo retained for `submission` when its admission policy
+    /// refused it. `None` before the Tick whose pass applies the policy, and
+    /// for a submission the policy admitted.
+    pub(crate) fn admission_refusal(
+        &self,
+        submission: &Hash,
+    ) -> Option<EchoOperationInvocationAdmissionErrorKind> {
+        self.host
+            .echo_operation_action_admission_obstruction_v1(submission)
+    }
+
+    /// Everything Echo retained as the outcome of `submission`, as Echo
+    /// prints it.
+    pub(crate) fn retained_text(&self, submission: &Hash) -> String {
+        format!(
+            "{:?}",
+            self.host.echo_operation_action_outcome_v1(submission)
+        )
+    }
+
+    /// What Echo retained for `submission`, read after the Tick that settled
+    /// it.
     ///
     /// # Panics
     ///
-    /// Panics when Echo retained no outcome, or retained one no test here
-    /// produces. The contract reports the first as an error. This witness
-    /// does not claim that mapping, because nothing here exercises it.
+    /// Panics when Echo retained neither a refusal nor an outcome, or
+    /// retained an outcome no test here produces. The contract reports the
+    /// first as an error. This witness does not claim that mapping, because
+    /// nothing here exercises it. Panics too when Echo retained an outcome
+    /// beside a refusal at admission: a refused Action is never evaluated.
     pub(crate) fn outcome(&self, submission: &Hash) -> Retained {
-        if let Some(kind) = self
-            .host
-            .echo_operation_action_admission_obstruction_v1(submission)
-        {
+        if let Some(kind) = self.admission_refusal(submission) {
+            assert!(
+                self.host
+                    .echo_operation_action_outcome_v1(submission)
+                    .is_none(),
+                "Echo evaluated an Action its admission policy refused"
+            );
             return Retained::RefusedAtAdmission(kind);
         }
         match self.host.echo_operation_action_outcome_v1(submission) {
@@ -497,20 +537,25 @@ impl RuntimeFileAperture {
     ///
     /// The binding decides two things without the runtime, and submits
     /// nothing for either: a site the mount does not hold is unresolved, and
-    /// a token it retained no read under is unknown. Everything else is the
+    /// a token it retained no read under is unknown. It answers both before
+    /// the runtime sees the request's capability. Everything else is the
     /// runtime's decision, translated: a changed basis or a failed
     /// precondition is a stale basis, a footprint rejection is a footprint
     /// conflict, and an authority grant the admission policy did not admit
-    /// is a policy denial. That last one is refused at admission, and no
-    /// Tick is run for it.
+    /// is a policy denial.
+    ///
+    /// The Tick is one scheduler pass. It applies the admission policy to
+    /// this submission, and it settles every other submission still pending
+    /// on the host. A request refused at admission is not evaluated and does
+    /// not advance the worldline.
     ///
     /// # Panics
     ///
     /// Panics on an obstruction kind, or a refusal at admission, that no
     /// test here produces. Mapping every kind belongs to the Echo-owned
-    /// binding, not to this witness. Panics
-    /// too when the proposal got no decision, which
-    /// [`RuntimeFileAperture::try_propose_content`] reports as an error.
+    /// binding, not to this witness. Panics too when the proposal got no
+    /// decision, which [`RuntimeFileAperture::try_propose_content`] reports
+    /// as an error.
     pub(crate) fn propose_content(&mut self, proposal: &FileContentProposal) -> Answer {
         self.try_propose_content(proposal)
             .unwrap_or_else(|error| panic!("a decision, got {error}"))
@@ -520,7 +565,8 @@ impl RuntimeFileAperture {
     /// no decision.
     ///
     /// The contract version is read before anything else in the proposal.
-    /// This binding supports the current one and no other.
+    /// This binding supports the current one and no other. That makes three
+    /// things the binding answers itself: a version, a site and a token.
     ///
     /// # Errors
     ///
@@ -559,14 +605,7 @@ impl RuntimeFileAperture {
         let Some(submission) = self.submit(proposal) else {
             return answer(obstructed(FileObstructionReason::UnknownBasis), None);
         };
-        // A refusal at admission is already retained. No Tick is run for it.
-        if self
-            .host
-            .echo_operation_action_admission_obstruction_v1(&submission)
-            .is_none()
-        {
-            self.tick();
-        }
+        self.tick();
         let retained = self.outcome(&submission);
         let decision = match retained {
             Retained::RefusedAtAdmission(
@@ -622,10 +661,10 @@ fn next_operation_id() -> FileOperationId {
     FileOperationId::from_bytes(bytes)
 }
 
-/// The capability every proposal here is made under: a reference to the
-/// authority grant the host's admission policy was installed with.
+/// The capability every proposal here is made under. The host's admission
+/// policy is installed with [`authority_grant`] of it.
 fn granted() -> FileCapabilityRef {
-    FileCapabilityRef::from_bytes(digest(AUTHORITY_GRANT))
+    FileCapabilityRef::from_bytes(digest(CAPABILITY))
 }
 
 /// A proposal under an operation ID of its own and the granted capability.
@@ -655,6 +694,19 @@ pub(crate) fn wal_dir(label: &str) -> PathBuf {
         }
     }
     unreachable!("some ordinal is free")
+}
+
+/// Whether any file under the WAL directory `dir` contains `needle`.
+pub(crate) fn log_holds(dir: &Path, needle: &[u8]) -> bool {
+    let entries = std::fs::read_dir(dir).expect("the WAL directory is readable");
+    entries.into_iter().any(|entry| {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            return log_holds(&path, needle);
+        }
+        let bytes = std::fs::read(&path).expect("a WAL file is readable");
+        bytes.windows(needle.len()).any(|window| window == needle)
+    })
 }
 
 pub(crate) const README: &str = "/README.md";

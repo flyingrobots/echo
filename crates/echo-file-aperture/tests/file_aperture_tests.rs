@@ -10,8 +10,9 @@ use echo_file_aperture::{
     MaterializationVerificationPosture,
 };
 
-/// The capability these tests make their requests under. Nothing enforces a
-/// capability yet, so one stands for all of them unless a test says so.
+/// The capability these tests make their requests under. The reference
+/// enforces no capability, so one stands for all of them unless a test says
+/// so.
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
 
 /// A test that asks for a decision can fail to build its evidence or fail to
@@ -1039,11 +1040,12 @@ fn an_unsupported_contract_version_is_reported_before_anything_else_is_read() ->
     Ok(())
 }
 
-/// A request carries the capability or session it is made under. Nothing
-/// enforces one yet: requests under two capabilities are each decided on
-/// their bases alone.
+/// A request carries the capability or session it is made under. The
+/// reference enforces none: requests under two capabilities are each decided
+/// on their bases alone. One on the site's current basis commits, and one on
+/// a basis the site left is obstructed as stale.
 #[test]
-fn a_request_carries_its_capability_and_nothing_enforces_one_yet() -> TestResult {
+fn a_request_carries_its_capability_and_the_reference_enforces_none() -> TestResult {
     let mut aperture = InMemoryFileAperture::default();
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
     let another = FileCapabilityRef::from_bytes([0x5E; 32]);
@@ -1078,6 +1080,20 @@ fn a_request_carries_its_capability_and_nothing_enforces_one_yet() -> TestResult
         matches!(second.decision, FileContentDecision::Committed { .. }),
         "a request under another capability is decided on its basis, got {:?}",
         second.decision
+    );
+
+    let late = aperture.propose_content(FileContentProposal::new(
+        operation(3),
+        another,
+        initial.site_id,
+        after_first,
+        b"four".to_vec(),
+    )?)?;
+    assert_eq!(
+        late.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::StaleBasis
+        }
     );
     Ok(())
 }
@@ -1122,6 +1138,71 @@ fn the_same_operation_id_under_another_capability_is_refused_as_reuse() -> TestR
         b"two",
     )?;
     assert_eq!(retried, first);
+    Ok(())
+}
+
+/// The refusal of a reused ID lasts as long as the record of the operation.
+/// Once the aperture has forgotten the operation, the same ID under another
+/// capability is decided as a new operation, on its basis like any other. It
+/// is not refused as reuse, and it is not answered with the first decision.
+#[test]
+fn a_forgotten_operation_id_under_another_capability_is_decided_anew() -> TestResult {
+    let mut aperture = InMemoryFileAperture::with_operation_retention(1);
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let first = propose(
+        &mut aperture,
+        1,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+    let after_first = first
+        .decision
+        .projection()
+        .ok_or("the first request commits")?
+        .basis;
+    propose(&mut aperture, 2, initial.site_id, after_first, b"three")?;
+
+    let under_another = aperture.propose_content(FileContentProposal::new(
+        operation(1),
+        FileCapabilityRef::from_bytes([0x5E; 32]),
+        initial.site_id,
+        initial.projection.basis,
+        b"two".to_vec(),
+    )?)?;
+
+    assert_eq!(
+        under_another.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::StaleBasis
+        }
+    );
+    Ok(())
+}
+
+/// The aperture remembers the capability each operation was proposed under,
+/// and its own `Debug` output prints none of them.
+#[test]
+fn an_aperture_that_remembers_a_capability_does_not_print_it() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    propose(
+        &mut aperture,
+        1,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+    assert_eq!(CAPABILITY.as_bytes(), &[196; 32]);
+
+    let printed = format!("{aperture:?}");
+
+    assert!(
+        printed.contains("capability: FileCapabilityRef(..)"),
+        "{printed}"
+    );
+    assert!(!printed.contains("196, 196, 196, 196"), "{printed}");
+    assert!(!printed.contains("c4c4c4c4"), "{printed}");
     Ok(())
 }
 

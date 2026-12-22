@@ -1334,8 +1334,8 @@ impl InMemoryFileAperture {
     /// proposal on a basis the site has left is obstructed whatever bytes it
     /// carries. A refusal is returned as a decision in the receipt.
     ///
-    /// This reference holds one valid basis for each site, so it reports
-    /// every basis that is not the current one as
+    /// This reference holds one valid basis for each causal site, so it
+    /// reports every basis that is not the current one as
     /// [`FileObstructionReason::StaleBasis`].
     ///
     /// A proposal whose operation ID the aperture remembers is not decided

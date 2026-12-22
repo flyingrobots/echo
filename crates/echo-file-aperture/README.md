@@ -22,10 +22,46 @@ Path evidence is observation evidence, not durable authority. `FileSiteId`
 binds local host-aperture observations; it is not `WorldlineId` and must not be
 treated as portable WSC causal identity.
 
-A `FileSiteId` is a host file site. How it relates to a causal site and to an optic reading is [the translation law](../../docs/topics/FileAperture.md#the-translation-law) in the file-aperture topic. That topic also records the contract this crate is being revised to.
+A `FileSiteId` is a host file site. How it relates to a causal site and to an optic reading is [the translation law](../../docs/topics/FileAperture.md#the-translation-law) in the file-aperture topic, and [Sites, bindings and readings](#sites-bindings-and-readings) says how this crate keeps it. That topic also records the contract this crate is being revised to.
 
 The first slice is intentionally in-memory. Later slices should attach these
 receipts and retained materials to Echo WAL/WSC recovery surfaces.
+
+## Sites, bindings and readings
+
+The crate keeps three identities apart.
+
+| Identity       | Type                                             | Who issues it                                       |
+| -------------- | ------------------------------------------------ | --------------------------------------------------- |
+| Host file site | `FileSiteId`, inside one `FileBindingScope`      | The host, from the evidence it identifies a file by |
+| Causal site    | `CausalSiteId`                                   | Whoever owns the causal history                     |
+| Optic reading  | `FileContentProjection`, with a `FileReadingKey` | The aperture, when it answers a read                |
+
+A `CausalSiteId` is never derived from host evidence. A host file site reaches a causal site only through a `FileSiteBinding`, which someone declares.
+
+**Scope.** An `InMemoryFileAperture` is opened in one `FileBindingScope` with `InMemoryFileAperture::new`. A scope is one host aperture, such as one mount. A `FileSiteId` means something only inside its scope, so the same path in two scopes is two host file sites. `declare_binding` refuses a binding declared for another scope with `FileApertureError::BindingOutOfScope`.
+
+**Resolution.** `resolve` answers a host file site with the causal site its binding names. Once a site resolves, and while it has one binding, the answer does not change with anything else the aperture is asked or holds. It never consults the path. It fails in three ways, as a `FileBindingFailure`:
+
+- `Missing`: no binding is declared for the site;
+- `Ambiguous`: more than one is. Declaring the same binding twice is one binding. A binding of the same host file site to another causal site, one that no other host file site's binding names, is a second candidate, and the aperture chooses neither. A binding is never withdrawn, so the site stays ambiguous;
+- `Invalid`: the one binding names a causal site that holds nothing. In `InMemoryFileAperture` that means the site has not been observed yet.
+
+A proposal for a host file site that does not resolve is `Obstructed` with the unresolved-site reason, whichever of the three it is. `projection` and `verify_materialization` return `FileApertureError::UnresolvedFileSite`, which carries the failure.
+
+**One host file site for each causal site.** In one scope a causal site is named by the bindings of one host file site. `declare_binding` refuses a binding of a second host file site to it with `FileApertureError::CausalSiteAlreadyBound`, and the second site's bindings stay as they were. The first site's binding counts even when that site is ambiguous and resolves to nothing. What an observation through a second host file would mean is not decided. Its file may simply not have been written since a save through the first, and reading that as an external change would put the old bytes back.
+
+A binding is never moved either, so the reference cannot follow a file. A host file site is its identity evidence. A file identified by its path alone is another host file site under a new name, and so is any file once the host identifies it by a platform identity it did not have before. Binding that other site to the file's causal site is refused. A file identified by a platform identity keeps its host file site when it is renamed. A different file that appears at a path-bound site's path is read as an external change to the causal site bound there. How a binding is withdrawn or moved is not decided.
+
+**Observation.** `observe` takes host material for a bound host file site. When the causal site holds nothing yet, the material is imported there, so a binding is declared before the first observation. `observe` refuses material for a site with no binding, or with more than one, and observes nothing. A binding states no strength of evidence: a reading reports the identity posture the importing observation saw.
+
+Material whose bytes differ from what the causal site holds is an external change, and the host's bytes replace the content. The aperture cannot tell a file someone edited from a file that has not been written since a save. So a host observes a file only after it has written the last save to it. This was true before bindings existed.
+
+**Readings.** A `FileContentProjection` carries a `FileReadingKey`: the causal site it is a reading of, the coordinate it was taken at, and the optic law and optic aperture it was taken under. Two readings that differ in any of the four are different readings, whatever bytes they carry. The contract has one law and one optic aperture, `FileOpticLaw::CONTENT` and `FileOpticAperture::WHOLE_SITE`, and every aperture that answers in it names them. A coordinate names one point in one history. `InMemoryFileAperture` derives its coordinate from its scope and from every change to a causal site it holds, in order: each import, external change and commit, with the host file site it came through. So a reading of an unchanged site taken after another site's commit is another reading with the same basis token and the same bytes. Two apertures opened in two scopes never give two readings one key. Two opened in one scope do so only after the same changes in the same order, and their readings are then equal. An aperture opened again after a restart is such a second aperture, and it reaches an earlier coordinate only by repeating the changes that led there.
+
+A basis token names a revision of a causal site, not the host file site a read came through. Two causal sites holding identical bytes have different tokens, and a token for one is not valid for the other.
+
+**Caching.** `FileReadingCache` keeps readings under their keys, and `get` serves a reading for exactly the key it was taken under: not for another causal site, coordinate, law or optic aperture, whatever bytes it holds. Reusing a reading across any of those needs equivalence to be shown, and the contract defines no way to show it yet, so the cache never does. An aperture's word that a basis is still valid for a causal site would be such evidence. That belongs with the rules for basis tokens, in flyingrobots/echo#1745.
 
 ## Decisions
 
@@ -39,7 +75,7 @@ A refusal is a decision, so it arrives as `Ok`. A proposal that got no decision 
 
 The basis is validated before the bytes are compared. A proposal on a basis the site has left is `Obstructed` when its bytes equal what its writer read, and when they equal what the site holds now.
 
-`InMemoryFileAperture` holds one valid basis for each site and reports every other basis as stale. It answers a proposal for a site it does not hold as unresolved. It never answers with the other four reasons.
+`InMemoryFileAperture` holds one valid basis for each causal site and reports every other basis as stale. It answers a proposal for a host file site that resolves to no causal site as unresolved. It never answers with the other four reasons.
 
 `verify_materialization` checks the basis first in the same way. A basis that is not the site's current one gives the `BasisNotCurrent` posture, whatever the host bytes are.
 
@@ -49,7 +85,8 @@ A `FileContentProposal` is a request. `FileContentProposal::new` takes the opera
 
 - **Contract version.** `FileContractVersion`, a number. This crate states version 1, `FileContractVersion::CURRENT`. An aperture reads the version before anything else in a request. One it does not support is refused as `FileProposalError::MalformedRequest(FileApertureError::UnsupportedContractVersion)`: an error, so no caller can read it as an obstruction. Nothing is decided or remembered for it. `InMemoryFileAperture` supports the current version and no other.
 - **Capability or session.** `FileCapabilityRef`, thirty-two opaque bytes that whoever grants authority issued. A request names the authority it is made under, and an aperture never deduces one from a path. `InMemoryFileAperture` holds no policy and enforces nothing by it. The type does not print its bytes, because a reference to a session can be enough to act under it: its `Debug` output is the same for every value, and it has no `Display`. That guards the type's own output and nothing else. A runtime that is handed the bytes may log and print them.
-- **Operation ID, site, basis and bytes.** As before.
+- **Site.** A `FileSiteId`: a host file site in the scope of the aperture the request is made to. The request names no causal site. The aperture resolves one through a declared binding.
+- **Operation ID, basis and bytes.** As before.
 - **Requested revision.** A proposal has no field for it. It names the revision it asks to replace through its basis: a basis is the evidence of one read of one site, and that read saw one revision. A revision carried beside the basis could only repeat it or contradict it.
 
 ## Operation IDs
@@ -67,9 +104,9 @@ The full rules are under [Identity and retries](../../docs/topics/FileAperture.m
 
 No Echo crate binds this contract to the runtime. `tests/file-aperture-host-consumer/` is a downstream consumer that does, using only `warp-core`'s `trusted_runtime` feature. It is a test package, not an API.
 
-The binding keeps each file site as a typed atom on its own node in one worldline. A projection retains the evaluation basis Echo named at that read. A proposal is the fixed `AnchoredNodeAttachmentCompareAndSet` Action submitted on that retained basis, so Echo decides whether the site was written since the read. The binding compares nothing itself.
+The binding is one mount in one scope. Echo holds each file's content as a typed atom on a node of its own in one worldline. The node is named by a number the mount gives it, and by nothing the host knows: not the path and not the host file site. The mount declares one binding for each file, from its host file site to the causal site held on that node, and reaches the node only through that causal site. A projection names that causal site, the coordinate of the read, and the contract's optic law and optic aperture, and it retains the evaluation basis Echo named at that read. A proposal is the fixed `AnchoredNodeAttachmentCompareAndSet` Action submitted on that retained basis, so Echo decides whether the site was written since the read. The binding compares nothing itself.
 
-The binding answers in the contract's `FileContentDecision` and keeps what the runtime retained beside each answer, so a test can show which of the two decided. It translates the runtime's `BasisChanged` and `PreconditionMismatch` to a stale basis, `RejectedFootprintConflict` to a footprint conflict, and `AuthorityGrantMismatch` to a policy denial. It decides three things itself, and submits nothing for any of them: a request in a contract version it does not support is malformed, a site the mount does not hold is unresolved, and a token it retained no read under is unknown. It panics on any other runtime outcome, because no test here produces one. Mapping every outcome belongs to the Echo-owned binding.
+The binding answers in the contract's `FileContentDecision` and keeps what the runtime retained beside each answer, so a test can show which of the two decided. It translates the runtime's `BasisChanged` and `PreconditionMismatch` to a stale basis, `RejectedFootprintConflict` to a footprint conflict, and `AuthorityGrantMismatch` to a policy denial. It decides three things itself, and submits nothing for any of them: a request in a contract version it does not support is malformed, a host file site the mount declared no binding for is unresolved, and a token it retained no read under is unknown. It panics on any other runtime outcome, because no test here produces one. Mapping every outcome belongs to the Echo-owned binding.
 
 The binding answers an unresolved site and an unknown token before the runtime sees the request's capability. A request under a capability the host did not grant is therefore still told that a site is not in the mount, or that a token was never issued. The contract does not say which answer comes first, and the Echo-owned binding has to decide it.
 
@@ -87,9 +124,12 @@ Its tests are in two modules, and a failure means something different in each. T
 - a save on a basis the site has left is obstructed as a stale basis, on the runtime's `BasisChanged`. That holds when the site has returned to the same bytes, and when the proposed bytes equal what the writer read or what the site holds now;
 - a commit to one site leaves a basis for another site valid;
 - an obstruction for a stale basis is recorded history: the worldline advances by one Tick, and every basis stays valid;
-- saves to different sites submitted before one Tick share one commit, and a second save to the same site in that Tick is a footprint conflict, on the runtime's `RejectedFootprintConflict`, and not a stale basis;
+- saves to different sites submitted before one Tick share one commit. Of two saves to the same site in that Tick one commits and the other is a footprint conflict, on the runtime's `RejectedFootprintConflict`, and not a stale basis. Which one commits does not depend on which was submitted first: the same save wins in either order of submission;
 - a token the host never issued is an unknown basis, a different reason from a stale one, and nothing is submitted for it;
-- a site the mount does not hold is unresolved, for the binding and the reference alike, and nothing is submitted for it;
+- a host file site the mount declared no binding for is unresolved, for the binding and the reference alike, and nothing is submitted for it. Both report the binding as missing;
+- the mount binds each of its files to a causal site of its own, and each file still resolves to it after commits to both. A reading names its causal site, its coordinate and the contract's optic law and optic aperture. After a commit to another site, a reading of an unchanged site is another reading under the same law and optic aperture, and the token read before the commit is still valid;
+- two files holding identical bytes are two causal sites. Read at one coordinate, their readings differ in the causal site and in nothing else, and a token for one is unknown for the other;
+- a reading the mount's host cached at one coordinate is not served at another, nor for another site that holds the same bytes;
 - the binding and the reference give the same decision for a fresh save and for a stale one;
 - a request in a contract version neither supports is a malformed request for both. Each supports version 1 and refuses 0, 2 and the largest number. The binding submits nothing for such a request, and it reads the version before the site, the token and the capability;
 - a request under a capability the host did not grant is refused by the runtime's admission policy, on its `AuthorityGrantMismatch`, as a policy denial. Submission alone refuses nothing: the refusal is retained after the next Tick's pass, with no outcome beside it. The worldline does not advance, and the basis stays valid for a request under the granted capability. The reference has no such refusal, because it holds no policy;
@@ -99,7 +139,9 @@ Its tests are in two modules, and a failure means something different in each. T
 - a fresh host on the same filesystem WAL holds the saved bytes, still reports the save's outcome and keeps saving, while a second live host cannot open that WAL;
 - content above the 64 KiB input ceiling of an authored effect package commits.
 
-It also pins what a basis token is. The binding derives a token from the site, the coordinate of the read (tick, commit and state root) and the content digest. It does not mint one for each read:
+The tests show that the order of submission does not pick the save that commits. They do not show what does. That is in the runtime's source: the head inbox holds a Tick's Actions under their ingress IDs, each a hash of its envelope (`crates/warp-core/src/head_inbox.rs`), settlement takes them in that order, and the first to claim a footprint keeps it (`crates/warp-core/src/echo_operation/settlement.rs` and `settlement/selection.rs`).
+
+It also pins what a basis token is. The binding derives a token from the causal site, the coordinate of the read (tick, commit and state root) and the content digest. That it is the causal site and not the host file site holds by construction, and no test here can tell the two apart, because each of the mount's files has one host file site and one causal site. It does not mint one for each read:
 
 - two reads at one coordinate reissue the same token, so two writers that read there hold one token;
 - reads of unchanged content at different coordinates issue different tokens, and both stay valid until the site is written. For the runtime, validity is a question about history, not token equality;

@@ -17,11 +17,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use echo_file_aperture::{
     FileApertureError, FileBasisToken, FileContentDecision, FileContentDigest,
     FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileObstructionReason,
-    FileSiteId, FileSiteIdentityPosture, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+    FileOperationId, FileSiteId, FileSiteIdentityPosture, HostFileIdentity, HostFileSnapshot,
+    InMemoryFileAperture,
 };
 use warp_core::{
     echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
@@ -543,12 +545,27 @@ impl RuntimeFileAperture {
     }
 }
 
+/// Issues an operation ID no other proposal in this test process has.
+///
+/// The in-memory reference recognizes a retry by this ID. The runtime
+/// binding does not read it yet: the runtime identifies a submission by the
+/// bytes of its envelope, which is what the characterization tests pin.
+fn next_operation_id() -> FileOperationId {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut bytes = [0_u8; 16];
+    bytes[8..].copy_from_slice(&number.to_be_bytes());
+    FileOperationId::from_bytes(bytes)
+}
+
+/// A proposal under an operation ID of its own. Two calls with equal
+/// arguments are two operations.
 pub(crate) fn proposal(
     site: FileSiteId,
     basis: FileBasisToken,
     bytes: &[u8],
 ) -> FileContentProposal {
-    FileContentProposal::new(site, basis, bytes).expect("a proposal")
+    FileContentProposal::new(next_operation_id(), site, basis, bytes).expect("a proposal")
 }
 
 /// A fresh, uniquely named WAL directory under the test target directory.

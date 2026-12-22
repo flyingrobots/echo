@@ -43,6 +43,16 @@ The basis is validated before the bytes are compared. A proposal on a basis the 
 
 `verify_materialization` checks the basis first in the same way. A basis that is not the site's current one gives the `BasisNotCurrent` posture, whatever the host bytes are.
 
+## Operation IDs
+
+Every `FileContentProposal` carries a `FileOperationId` that its caller issued: sixteen opaque bytes, unique across the aperture. One ID names one input, which is the site, the basis and the bytes.
+
+- The same ID with the same input is a retry. It gets the decision the operation first got, and nothing is written a second time. That is true of an obstruction as well.
+- The same ID with a different site, basis or bytes is refused as `FileProposalError::MalformedRequest(FileApertureError::OperationIdReused)`. It is never answered with the earlier success.
+- `InMemoryFileAperture` remembers the last 1024 decided operations, or the number given to `with_operation_retention`, and forgets the oldest first. A retry after its record is gone is decided as a new operation. A retry of a save that committed is then obstructed as stale, because its own commit moved the basis. It is not applied twice.
+
+The full rules are under [Identity and retries](../../docs/topics/FileAperture.md#identity-and-retries).
+
 ## Runtime binding witness
 
 No Echo crate binds this contract to the runtime. `tests/file-aperture-host-consumer/` is a downstream consumer that does, using only `warp-core`'s `trusted_runtime` feature. It is a test package, not an API.
@@ -80,6 +90,6 @@ It also pins what a basis token is. The binding derives a token from the site, t
 `characterization.rs` pins where today's Echo disagrees with the intended contract. Each test passes while its disagreement exists. When one fails, the disagreement moved: rewrite the test as a conformance test or delete it. Do not adjust it to pass. There are two:
 
 - **A valid write of identical bytes.** Intended: `Unchanged`, with every other valid basis left valid. The in-memory reference does that. Echo commits a Tick whose state root does not move and treats the site as written, so the binding answers `Committed` and a competing writer's basis becomes stale.
-- **Operation identity.** Intended: each logical operation has its own identity. Echo identifies a submission by the bytes of its envelope. A second writer that read at the same coordinate and proposes the same bytes therefore sends the same submission. Echo runs nothing, answers with the first writer's receipt, and keeps answering `Committed` after a third writer has replaced those bytes.
+- **Operation identity.** Intended: each logical operation has its own identity. The in-memory reference does that, by the operation ID each proposal carries. Echo identifies a submission by the bytes of its envelope, and the binding puts no operation ID in the envelope. A second writer that read at the same coordinate and proposes the same bytes under an operation ID of its own therefore sends the same submission. Echo runs nothing, answers with the first writer's receipt, and keeps answering `Committed` after a third writer has replaced those bytes.
 
 One more difference has no test because it is a fact about types: `FileContentIntentReceipt` has no field for the submission, commit, or state roots that Echo's receipt carries.

@@ -3,10 +3,11 @@
 //! Contract tests for the Echo-owned file aperture.
 
 use echo_file_aperture::{
-    FileApertureError, FileContentDecision, FileContentDigest, FileContentProposal,
-    FileObstructionReason, FileProposalError, FileSiteId, FileSiteIdentityPosture,
-    HostFileFingerprint, HostFileIdentity, HostFileSnapshot, HostObservationPosture,
-    InMemoryFileAperture, MaterializationVerificationPosture,
+    FileApertureError, FileBasisToken, FileContentDecision, FileContentDigest,
+    FileContentIntentReceipt, FileContentProposal, FileObstructionReason, FileOperationId,
+    FileProposalError, FileSiteId, FileSiteIdentityPosture, HostFileFingerprint, HostFileIdentity,
+    HostFileSnapshot, HostObservationPosture, InMemoryFileAperture,
+    MaterializationVerificationPosture,
 };
 
 /// A test that asks for a decision can fail to build its evidence or fail to
@@ -25,6 +26,23 @@ fn identity_with_platform(
     platform_identity: &[u8],
 ) -> Result<HostFileIdentity, FileApertureError> {
     HostFileIdentity::new(path.as_bytes(), Some(platform_identity.to_vec()))
+}
+
+/// The caller issues operation IDs. These tests number theirs.
+fn operation(number: u8) -> FileOperationId {
+    FileOperationId::from_bytes([number; 16])
+}
+
+/// Proposes `bytes` for `site_id` on `basis` under operation `number`.
+fn propose(
+    aperture: &mut InMemoryFileAperture,
+    number: u8,
+    site_id: FileSiteId,
+    basis: FileBasisToken,
+    bytes: &[u8],
+) -> Result<FileContentIntentReceipt, Box<dyn std::error::Error>> {
+    let proposal = FileContentProposal::new(operation(number), site_id, basis, bytes.to_vec())?;
+    Ok(aperture.propose_content(proposal)?)
 }
 
 #[test]
@@ -213,8 +231,12 @@ fn changed_host_file_admits_external_change_transition() -> Result<(), FileApert
 fn a_proposal_on_the_current_basis_that_changes_content_is_committed() -> TestResult {
     let mut aperture = InMemoryFileAperture::default();
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
-    let proposal =
-        FileContentProposal::new(initial.site_id, initial.projection.basis, b"three".to_vec())?;
+    let proposal = FileContentProposal::new(
+        operation(1),
+        initial.site_id,
+        initial.projection.basis,
+        b"three".to_vec(),
+    )?;
 
     let receipt = aperture.propose_content(proposal)?;
 
@@ -241,6 +263,7 @@ fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid() -> T
     let basis = initial.projection.basis;
 
     let receipt = aperture.propose_content(FileContentProposal::new(
+        operation(1),
         initial.site_id,
         basis,
         b"one".to_vec(),
@@ -253,6 +276,7 @@ fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid() -> T
         }
     );
     let next = aperture.propose_content(FileContentProposal::new(
+        operation(2),
         initial.site_id,
         basis,
         b"two".to_vec(),
@@ -273,8 +297,9 @@ fn a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes() -> Te
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
     let changed = aperture.observe(snapshot("/tmp/demo.txt", b"two")?)?;
 
-    for bytes in [b"three".as_slice(), b"one", b"two"] {
+    for (number, bytes) in (1..).zip([b"three".as_slice(), b"one", b"two"]) {
         let receipt = aperture.propose_content(FileContentProposal::new(
+            operation(number),
             initial.site_id,
             initial.projection.basis,
             bytes.to_vec(),
@@ -299,6 +324,7 @@ fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved() ->
     let elsewhere = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
 
     let receipt = aperture.propose_content(FileContentProposal::new(
+        operation(1),
         elsewhere,
         known.projection.basis,
         b"x".to_vec(),
@@ -328,12 +354,9 @@ fn an_obstruction_has_a_reason_and_no_projection() -> TestResult {
     let basis = initial.projection.basis;
     let site_id = initial.site_id;
 
-    let unchanged =
-        aperture.propose_content(FileContentProposal::new(site_id, basis, b"one".to_vec())?)?;
-    let committed =
-        aperture.propose_content(FileContentProposal::new(site_id, basis, b"two".to_vec())?)?;
-    let obstructed =
-        aperture.propose_content(FileContentProposal::new(site_id, basis, b"three".to_vec())?)?;
+    let unchanged = propose(&mut aperture, 1, site_id, basis, b"one")?;
+    let committed = propose(&mut aperture, 2, site_id, basis, b"two")?;
+    let obstructed = propose(&mut aperture, 3, site_id, basis, b"three")?;
 
     assert_eq!(unchanged.decision.obstruction(), None);
     assert_eq!(unchanged.decision.projection(), Some(&initial.projection));
@@ -405,8 +428,12 @@ fn the_six_accepted_obstruction_reasons_are_distinct() {
 fn a_committed_proposal_verifies_against_matching_host_material() -> TestResult {
     let mut aperture = InMemoryFileAperture::default();
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
-    let proposal =
-        FileContentProposal::new(initial.site_id, initial.projection.basis, b"three".to_vec())?;
+    let proposal = FileContentProposal::new(
+        operation(1),
+        initial.site_id,
+        initial.projection.basis,
+        b"three".to_vec(),
+    )?;
     aperture.propose_content(proposal)?;
     let admitted = aperture.projection(initial.site_id)?;
 
@@ -428,8 +455,12 @@ fn a_committed_proposal_verifies_against_matching_host_material() -> TestResult 
 fn verification_digest_mismatch_returns_materialization_obstruction() -> TestResult {
     let mut aperture = InMemoryFileAperture::default();
     let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
-    let proposal =
-        FileContentProposal::new(initial.site_id, initial.projection.basis, b"three".to_vec())?;
+    let proposal = FileContentProposal::new(
+        operation(1),
+        initial.site_id,
+        initial.projection.basis,
+        b"three".to_vec(),
+    )?;
     aperture.propose_content(proposal)?;
     let admitted = aperture.projection(initial.site_id)?;
 
@@ -469,4 +500,393 @@ fn verification_on_a_basis_the_site_left_reports_the_basis_not_current() -> Test
     assert_eq!(checked.basis, initial.projection.basis);
     assert_eq!(checked.expected_digest, checked.observed_digest);
     Ok(())
+}
+
+/// A caller that cannot tell whether its proposal landed sends it again
+/// under the same operation ID. It gets the first decision, and the site is
+/// not written a second time, even after another operation has moved it on.
+#[test]
+fn a_retry_with_the_same_operation_id_and_input_returns_the_first_decision() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let site_id = initial.site_id;
+
+    let first = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
+    let after_first = aperture.projection(site_id)?;
+    let retried_at_once = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
+
+    assert!(matches!(
+        first.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(retried_at_once, first);
+    assert_eq!(aperture.projection(site_id)?, after_first);
+
+    let later = propose(&mut aperture, 2, site_id, after_first.basis, b"three")?;
+    let after_later = aperture.projection(site_id)?;
+    let retried_later = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
+
+    assert!(matches!(
+        later.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(retried_later, first);
+    assert_eq!(aperture.projection(site_id)?, after_later);
+    assert_eq!(after_later.bytes, b"three");
+    Ok(())
+}
+
+/// One operation ID names one input. The same ID with other bytes or another
+/// basis is refused as a malformed request, is never answered with the
+/// earlier success, and does not replace the record of the first decision.
+#[test]
+fn an_operation_id_reused_with_different_input_is_refused_and_nothing_changes() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let site_id = initial.site_id;
+    let first = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
+    let after_first = aperture.projection(site_id)?;
+
+    let other_bytes = aperture.propose_content(FileContentProposal::new(
+        operation(1),
+        site_id,
+        initial.projection.basis,
+        b"other".to_vec(),
+    )?);
+    let other_basis = aperture.propose_content(FileContentProposal::new(
+        operation(1),
+        site_id,
+        after_first.basis,
+        b"two".to_vec(),
+    )?);
+
+    for refused in [other_bytes, other_basis] {
+        assert_eq!(
+            refused,
+            Err(FileProposalError::MalformedRequest(
+                FileApertureError::OperationIdReused {
+                    operation_id: operation(1)
+                }
+            ))
+        );
+    }
+    assert_eq!(aperture.projection(site_id)?, after_first);
+    let retried = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
+    assert_eq!(retried, first);
+    Ok(())
+}
+
+/// An operation ID is unique across the aperture, not for each site. The
+/// same ID on a second site is the same operation with different input.
+#[test]
+fn the_same_operation_id_on_a_second_site_is_refused_as_reuse() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let readme = aperture.observe(snapshot("/tmp/readme.txt", b"one")?)?;
+    let notes = aperture.observe(snapshot("/tmp/notes.txt", b"one")?)?;
+    propose(
+        &mut aperture,
+        1,
+        readme.site_id,
+        readme.projection.basis,
+        b"two",
+    )?;
+
+    let on_notes = aperture.propose_content(FileContentProposal::new(
+        operation(1),
+        notes.site_id,
+        notes.projection.basis,
+        b"two".to_vec(),
+    )?);
+
+    assert_eq!(
+        on_notes,
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: operation(1)
+            }
+        ))
+    );
+    assert_eq!(aperture.projection(notes.site_id)?, notes.projection);
+    Ok(())
+}
+
+/// Two writers that read the same content and propose the same bytes are two
+/// operations. The second is told its basis is stale. It is not told the
+/// first writer's save was its own.
+#[test]
+fn two_writers_with_one_basis_and_the_same_bytes_get_two_decisions() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let site_id = initial.site_id;
+    let basis = initial.projection.basis;
+
+    let first = propose(&mut aperture, 1, site_id, basis, b"two")?;
+    let second = propose(&mut aperture, 2, site_id, basis, b"two")?;
+
+    assert!(matches!(
+        first.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(
+        second.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::StaleBasis
+        }
+    );
+    Ok(())
+}
+
+/// A retry of an obstructed operation returns the obstruction it got. The
+/// aperture does not decide it again, even when it would now decide it
+/// differently. Here the site did not resolve when the operation was first
+/// proposed, and by the retry it resolves and the proposal's basis is the
+/// current one.
+#[test]
+fn a_retry_of_an_obstructed_operation_returns_the_same_obstruction() -> TestResult {
+    let mut aperture = InMemoryFileAperture::default();
+    let identity = HostFileIdentity::new(b"/tmp/later.txt", None)?;
+    let site_id = identity.site_id()?;
+    let basis_it_will_have =
+        FileBasisToken::derive(site_id, 0, FileContentDigest::for_bytes(b"one"));
+
+    let first = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
+    let observed = aperture.observe(snapshot("/tmp/later.txt", b"one")?)?;
+    let retried = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
+
+    assert_eq!(observed.site_id, site_id);
+    assert_eq!(observed.projection.basis, basis_it_will_have);
+    assert_eq!(
+        first.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::UnresolvedSite
+        }
+    );
+    assert_eq!(retried, first);
+    assert_eq!(aperture.projection(site_id)?, observed.projection);
+    Ok(())
+}
+
+/// The aperture remembers a bounded number of decided operations and forgets
+/// the oldest first. A retry does not renew a record. Once a record is gone,
+/// a retry is decided as a new operation: a save that committed is told its
+/// basis is stale, because its own commit moved the basis, and it is not
+/// applied twice.
+#[test]
+fn a_retry_after_its_record_expired_is_decided_as_a_new_operation() -> TestResult {
+    let mut aperture = InMemoryFileAperture::with_operation_retention(2);
+    let readme = aperture.observe(snapshot("/tmp/readme.txt", b"one")?)?;
+    let notes = aperture.observe(snapshot("/tmp/notes.txt", b"one")?)?;
+    let other = aperture.observe(snapshot("/tmp/other.txt", b"one")?)?;
+
+    let first = propose(
+        &mut aperture,
+        1,
+        readme.site_id,
+        readme.projection.basis,
+        b"two",
+    )?;
+    let second = propose(
+        &mut aperture,
+        2,
+        notes.site_id,
+        notes.projection.basis,
+        b"two",
+    )?;
+    let retried_while_kept = propose(
+        &mut aperture,
+        1,
+        readme.site_id,
+        readme.projection.basis,
+        b"two",
+    )?;
+    propose(
+        &mut aperture,
+        3,
+        other.site_id,
+        other.projection.basis,
+        b"two",
+    )?;
+    let after_three = aperture.projection(readme.site_id)?;
+    // The second operation is asked about first. The expired retry below is
+    // decided as a new operation, and remembering it forgets the second.
+    let second_retried = propose(
+        &mut aperture,
+        2,
+        notes.site_id,
+        notes.projection.basis,
+        b"two",
+    )?;
+    let retried_after_expiry = propose(
+        &mut aperture,
+        1,
+        readme.site_id,
+        readme.projection.basis,
+        b"two",
+    )?;
+
+    assert_eq!(retried_while_kept, first);
+    assert_eq!(
+        retried_after_expiry.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::StaleBasis
+        }
+    );
+    assert_eq!(aperture.projection(readme.site_id)?, after_three);
+    assert_eq!(after_three.bytes, b"two");
+    assert_eq!(second_retried, second);
+    Ok(())
+}
+
+/// After its record is gone, a retry of an obstructed operation is decided
+/// afresh, and commits when what obstructed it has gone.
+#[test]
+fn a_retry_of_an_obstruction_after_its_record_expired_is_decided_afresh() -> TestResult {
+    let mut aperture = InMemoryFileAperture::with_operation_retention(1);
+    let other = aperture.observe(snapshot("/tmp/other.txt", b"one")?)?;
+    let site_id = HostFileIdentity::new(b"/tmp/later.txt", None)?.site_id()?;
+    let basis_it_will_have =
+        FileBasisToken::derive(site_id, 0, FileContentDigest::for_bytes(b"one"));
+
+    let first = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
+    aperture.observe(snapshot("/tmp/later.txt", b"one")?)?;
+    propose(
+        &mut aperture,
+        2,
+        other.site_id,
+        other.projection.basis,
+        b"two",
+    )?;
+    let retried = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
+
+    assert_eq!(
+        first.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::UnresolvedSite
+        }
+    );
+    assert!(matches!(
+        retried.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(aperture.projection(site_id)?.bytes, b"two");
+    Ok(())
+}
+
+/// The aperture refuses a reused operation ID only while it remembers the
+/// ID. After that it cannot tell the reuse from a new operation, which is
+/// why uniqueness is the caller's guarantee.
+#[test]
+fn a_reused_operation_id_is_refused_only_while_its_record_is_kept() -> TestResult {
+    let mut aperture = InMemoryFileAperture::with_operation_retention(1);
+    let readme = aperture.observe(snapshot("/tmp/readme.txt", b"one")?)?;
+    let notes = aperture.observe(snapshot("/tmp/notes.txt", b"one")?)?;
+    let first = propose(
+        &mut aperture,
+        1,
+        readme.site_id,
+        readme.projection.basis,
+        b"two",
+    )?;
+    let current = aperture.projection(readme.site_id)?.basis;
+
+    let while_kept = aperture.propose_content(FileContentProposal::new(
+        operation(1),
+        readme.site_id,
+        current,
+        b"three".to_vec(),
+    )?);
+    propose(
+        &mut aperture,
+        2,
+        notes.site_id,
+        notes.projection.basis,
+        b"two",
+    )?;
+    let after_expiry = propose(&mut aperture, 1, readme.site_id, current, b"three")?;
+
+    assert!(matches!(
+        first.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(
+        while_kept,
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: operation(1)
+            }
+        ))
+    );
+    assert!(matches!(
+        after_expiry.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(aperture.projection(readme.site_id)?.bytes, b"three");
+    Ok(())
+}
+
+/// An aperture built to remember nothing decides every proposal as a new
+/// operation. A retry of a save that committed is then stale at once.
+#[test]
+fn an_aperture_that_remembers_nothing_decides_every_retry_as_new() -> TestResult {
+    let mut aperture = InMemoryFileAperture::with_operation_retention(0);
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let site_id = initial.site_id;
+
+    let first = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
+    let after_first = aperture.projection(site_id)?;
+    let retried = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
+
+    assert!(matches!(
+        first.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(
+        retried.decision,
+        FileContentDecision::Obstructed {
+            reason: FileObstructionReason::StaleBasis
+        }
+    );
+    assert_eq!(aperture.projection(site_id)?, after_first);
+    Ok(())
+}
+
+/// The default retention is the number the contract document states.
+#[test]
+fn the_default_operation_retention_is_the_documented_number() -> TestResult {
+    assert_eq!(InMemoryFileAperture::DEFAULT_OPERATION_RETENTION, 1024);
+
+    let mut aperture = InMemoryFileAperture::default();
+    let initial = aperture.observe(snapshot("/tmp/demo.txt", b"one")?)?;
+    let first = propose(
+        &mut aperture,
+        1,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+    let retried = propose(
+        &mut aperture,
+        1,
+        initial.site_id,
+        initial.projection.basis,
+        b"two",
+    )?;
+
+    assert_eq!(retried, first);
+    Ok(())
+}
+
+/// An operation ID is sixteen opaque bytes, shown as hexadecimal.
+#[test]
+fn an_operation_id_keeps_its_bytes_and_prints_as_hex() {
+    let bytes = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0xff,
+    ];
+
+    let id = FileOperationId::from_bytes(bytes);
+
+    assert_eq!(id.as_bytes(), &bytes);
+    assert_eq!(id.to_string(), "000102030405060708090a0b0c0d0eff");
+    assert_ne!(id, operation(1));
 }

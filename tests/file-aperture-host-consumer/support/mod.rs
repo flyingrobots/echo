@@ -1,0 +1,539 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! The binding both test modules exercise.
+//!
+//! It keeps several file sites as typed atoms in one worldline. A projection
+//! returns the bytes with a basis token, and retains the evaluation basis
+//! Echo named at that read. A proposal is Echo's fixed
+//! `AnchoredNodeAttachmentCompareAndSet` Action submitted on that retained
+//! basis, so the runtime decides whether the site was written since the
+//! read. The binding compares nothing itself.
+//!
+//! A basis token is derived from the site, the coordinate of the read (tick,
+//! commit and state root) and the content digest. A second read at the same
+//! coordinate therefore reissues the same token, and a read at a later
+//! coordinate issues a different one for the same unchanged bytes.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use echo_file_aperture::{
+    ContentAdmissionPosture, FileApertureError, FileBasisToken, FileContentDigest,
+    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileSiteId,
+    FileSiteIdentityPosture, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+};
+use warp_core::{
+    echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
+    echo_operation_atom_value_digest_v1, echo_operation_package_id_v1,
+    echo_operation_target_profile_identity_v1, make_edge_id, make_head_id, make_node_id,
+    make_type_id, make_warp_id, AtomPayload, AttachmentValue, EchoOperationActionOutcomeV1,
+    EchoOperationAdmissionPolicy, EchoOperationBudgetV1, EchoOperationEvaluationBasisV1,
+    EchoOperationInvocation, EchoOperationInvocationAdmissionPolicy,
+    EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure,
+    EchoOperationTerminalPostureV1, EdgeRecord, EngineBuilder, ExecutableOperationPackage,
+    GraphStore, Hash, InboxPolicy, IngressTarget, InstalledEchoOperation, NodeId, NodeKey,
+    NodeRecord, PlaybackMode, TrustedRuntimeHost, TrustedRuntimeWalConfig, TypeId, WorldlineId,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
+};
+
+const WARP: &str = "echo.file-host.warp";
+const ROOT: &str = "echo.file-host.root";
+const ROOT_TYPE: &str = "echo.file-host.directory";
+const ENTRY_TYPE: &str = "echo.file-host.entry";
+const FILE_TYPE: &str = "echo.file-host.file";
+const CONTENT_TYPE: &str = "echo.file-host.content";
+const WORLDLINE: &str = "echo.file-host.worldline";
+const HEAD: &str = "echo.file-host.writer";
+const COORDINATE: &str = "echo.file-host.ReplaceContent.v1";
+const OBSTRUCTION: &str = "echo.file-host.Obstruction/v1";
+const AUTHORITY_PROFILE: &str = "echo.file-host.authority-profile";
+const AUTHORITY_GRANT: &str = "echo.file-host.authority-grant";
+const BASIS_DOMAIN: &[u8] = b"echo.file-host.basis.v0";
+const STEPS: u64 = 16;
+
+/// The largest content one site holds: well above the 64 KiB input ceiling
+/// of an authored effect package.
+const MAX_FILE_BYTES: usize = 1024 * 1024;
+
+fn digest(label: &str) -> Hash {
+    *blake3::hash(label.as_bytes()).as_bytes()
+}
+
+fn budget() -> EchoOperationBudgetV1 {
+    let bytes = (MAX_FILE_BYTES as u64) * 4;
+    EchoOperationBudgetV1::new(STEPS, bytes, bytes)
+}
+
+fn content_type() -> TypeId {
+    make_type_id(CONTENT_TYPE)
+}
+
+/// The site a mount would name for `path`: platform-stable, as a mount that
+/// assigns its own inodes can promise.
+pub(crate) fn site(path: &str) -> FileSiteId {
+    FileSiteId::from_platform_identity(format!("echo.file-host.mount:{path}").as_bytes())
+        .expect("a non-empty platform identity")
+}
+
+/// The causal focus a site is bound to. The binding is a stated derivation,
+/// not an identity: a site id stays host-aperture evidence.
+fn focus(site: FileSiteId) -> NodeKey {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"echo.file-host.focus.v0");
+    hasher.update(site.as_bytes());
+    NodeKey {
+        warp_id: make_warp_id(WARP),
+        local_id: NodeId(*hasher.finalize().as_bytes()),
+    }
+}
+
+fn package() -> ExecutableOperationPackage {
+    ExecutableOperationPackage::new(
+        COORDINATE,
+        OBSTRUCTION,
+        EchoOperationSemanticClosure::new(
+            digest("echo.file-host.source"),
+            digest("echo.file-host.meaning"),
+            digest("echo.file-host.core"),
+            digest("echo.file-host.target-ir"),
+            "echo.file-host.GraphSchema.v1",
+            digest("echo.file-host.graph-schema"),
+            "echo.file-host.Lawpack.v1",
+            digest("echo.file-host.lawpack"),
+        ),
+        echo_operation_target_profile_identity_v1(),
+        digest(AUTHORITY_PROFILE),
+        budget(),
+        EchoOperationProgram::anchored_node_attachment_compare_and_set(
+            make_type_id(FILE_TYPE),
+            content_type(),
+            MAX_FILE_BYTES as u64,
+        ),
+    )
+}
+
+/// The genesis graph: a directory node with one entry edge to each file
+/// node, and each file's bytes as that node's typed atom.
+fn genesis(files: &[(&str, &[u8])]) -> (GraphStore, NodeId, BTreeMap<FileSiteId, NodeKey>) {
+    let root = make_node_id(ROOT);
+    let mut store = GraphStore::new(make_warp_id(WARP));
+    store.insert_node(
+        root,
+        NodeRecord {
+            ty: make_type_id(ROOT_TYPE),
+        },
+    );
+    let mut sites = BTreeMap::new();
+    for (path, bytes) in files {
+        let site = site(path);
+        let node = focus(site);
+        store.insert_node(
+            node.local_id,
+            NodeRecord {
+                ty: make_type_id(FILE_TYPE),
+            },
+        );
+        store.set_node_attachment(
+            node.local_id,
+            Some(AttachmentValue::Atom(AtomPayload::new(
+                content_type(),
+                bytes.to_vec().into(),
+            ))),
+        );
+        store.insert_edge(
+            root,
+            EdgeRecord {
+                id: make_edge_id(&format!("echo.file-host.entry:{path}")),
+                from: root,
+                to: node.local_id,
+                ty: make_type_id(ENTRY_TYPE),
+            },
+        );
+        sites.insert(site, node);
+    }
+    (store, root, sites)
+}
+
+/// What the runtime retained about one read: the basis Echo named and the
+/// digest of the atom it then held.
+#[derive(Clone, Copy, Debug)]
+struct Origin {
+    site: FileSiteId,
+    basis: EchoOperationEvaluationBasisV1,
+    atom_digest: Hash,
+}
+
+/// The receipt facts that bind a committed proposal to Echo's history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Evidence {
+    pub(crate) submission: Hash,
+    pub(crate) commit_id: Hash,
+    pub(crate) state_root_before: Hash,
+    pub(crate) state_root_after: Hash,
+    pub(crate) origin_tick: u64,
+    pub(crate) tick_after: u64,
+}
+
+/// What Echo decided for one proposal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Decided {
+    Committed(Evidence),
+    Obstructed(EchoOperationObstructionKindV1),
+    /// An earlier Action in the same Tick wrote the same site.
+    RejectedFootprintConflict,
+    /// The basis token names no read of this site that this host retained.
+    UnknownBasis,
+    /// Echo refused the Action before any Tick, or reported another outcome.
+    Other(String),
+}
+
+/// File sites held as typed atoms in one worldline of a trusted runtime.
+pub(crate) struct RuntimeFileAperture {
+    host: TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: InstalledEchoOperation,
+    sites: BTreeMap<FileSiteId, NodeKey>,
+    origins: BTreeMap<FileBasisToken, Origin>,
+}
+
+impl RuntimeFileAperture {
+    /// Builds the genesis worldline holding `files`, opens the WAL (in
+    /// memory, or on `wal`), and installs the replace-content operation.
+    pub(crate) fn try_open(files: &[(&str, &[u8])], wal: Option<&Path>) -> Result<Self, String> {
+        let (store, root, sites) = genesis(files);
+        let head = WriterHeadKey {
+            worldline_id: WorldlineId::from_bytes(digest(WORLDLINE)),
+            head_id: make_head_id(HEAD),
+        };
+        let mut runtime = WorldlineRuntime::new();
+        runtime
+            .register_worldline(
+                head.worldline_id,
+                WorldlineState::from_root_store(store.clone(), root).expect("worldline state"),
+            )
+            .expect("worldline");
+        runtime
+            .register_writer_head(WriterHead::with_routing(
+                head,
+                PlaybackMode::Play,
+                InboxPolicy::AcceptAll,
+                None,
+                true,
+            ))
+            .expect("writer head");
+        let engine = EngineBuilder::new(store, root).build();
+        let mut host = TrustedRuntimeHost::new(runtime, engine).expect("host");
+        let config = wal.map_or_else(
+            TrustedRuntimeWalConfig::in_memory,
+            TrustedRuntimeWalConfig::filesystem,
+        );
+        host.enable_runtime_wal(config)
+            .map_err(|error| format!("{error:?}"))?;
+        let bytes = package().to_canonical_bytes().expect("package bytes");
+        let policy = EchoOperationAdmissionPolicy::exact(
+            echo_operation_package_id_v1(&bytes).as_hash(),
+            COORDINATE,
+            digest(AUTHORITY_PROFILE),
+            budget(),
+        );
+        let admitted = host
+            .admit_echo_operation_package(&policy, bytes)
+            .expect("package admission");
+        let installed = host
+            .install_admitted_echo_operation_package(admitted)
+            .expect("package installation");
+        host.install_echo_operation_action_admission_policy_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                digest(AUTHORITY_PROFILE),
+                digest(AUTHORITY_GRANT),
+                budget(),
+            ),
+        );
+        Ok(Self {
+            host,
+            head,
+            installed,
+            sites,
+            origins: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) fn open(files: &[(&str, &[u8])], wal: Option<&Path>) -> Self {
+        Self::try_open(files, wal).expect("the host opens")
+    }
+
+    fn atom(&self, node: NodeKey) -> Vec<u8> {
+        let state = self
+            .host
+            .runtime()
+            .worldlines()
+            .get(&self.head.worldline_id)
+            .expect("worldline")
+            .state();
+        match state
+            .store(&node.warp_id)
+            .expect("root store")
+            .node_attachment(&node.local_id)
+        {
+            Some(AttachmentValue::Atom(atom)) if atom.type_id == content_type() => {
+                atom.bytes.to_vec()
+            }
+            other => panic!("a content atom, got {other:?}"),
+        }
+    }
+
+    /// The contract's `projection`: the bytes Echo holds for `site`, with a
+    /// basis token naming the site and the coordinate of this read. The
+    /// read's evaluation basis is retained under the token.
+    pub(crate) fn projection(
+        &mut self,
+        site: FileSiteId,
+    ) -> Result<FileContentProjection, FileApertureError> {
+        let node = *self
+            .sites
+            .get(&site)
+            .ok_or(FileApertureError::UnknownFileSite { site_id: site })?;
+        let bytes = self.atom(node);
+        let basis = self
+            .host
+            .echo_operation_evaluation_basis_v1(
+                self.head,
+                echo_operation_anchored_node_application_basis_v1(node, content_type(), &bytes),
+            )
+            .expect("evaluation basis");
+        let atom_digest = echo_operation_atom_value_digest_v1(content_type(), &bytes);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(BASIS_DOMAIN);
+        hasher.update(site.as_bytes());
+        hasher.update(&basis.worldline_tick().as_u64().to_le_bytes());
+        hasher.update(&basis.commit_id());
+        hasher.update(&basis.state_root());
+        hasher.update(&atom_digest);
+        let token = FileBasisToken::from_bytes(*hasher.finalize().as_bytes());
+        self.origins.insert(
+            token,
+            Origin {
+                site,
+                basis,
+                atom_digest,
+            },
+        );
+        Ok(FileContentProjection {
+            site_id: site,
+            site_identity_posture: FileSiteIdentityPosture::PlatformStable,
+            basis: token,
+            content_digest: FileContentDigest::for_bytes(&bytes),
+            byte_len: bytes.len() as u64,
+            bytes,
+        })
+    }
+
+    /// The worldline tick a fresh read of `site` is taken at. It reads `site`,
+    /// so it issues (or reissues) that site's token for the current
+    /// coordinate.
+    pub(crate) fn tick_now(&mut self, site: FileSiteId) -> u64 {
+        let basis = self.projection(site).expect("projection").basis;
+        self.read_coordinate(basis).worldline_tick().as_u64()
+    }
+
+    /// The evaluation basis Echo named at the read `token` was issued for.
+    pub(crate) fn read_coordinate(&self, token: FileBasisToken) -> EchoOperationEvaluationBasisV1 {
+        self.origins[&token].basis
+    }
+
+    /// Runs one Tick over whatever has been submitted.
+    pub(crate) fn tick(&mut self) {
+        self.host.tick_once().expect("the Tick runs");
+    }
+
+    /// Submits `proposal` as one compare-and-set Action on the basis its
+    /// token retained. Echo acknowledges after the acceptance is in the WAL.
+    pub(crate) fn submit(&mut self, proposal: &FileContentProposal) -> Option<Hash> {
+        let origin = self
+            .origins
+            .get(&proposal.basis)
+            .copied()
+            .filter(|origin| origin.site == proposal.site_id)?;
+        let invocation = EchoOperationInvocation::anchored_node_attachment_compare_and_set(
+            self.installed.package_id(),
+            self.installed.operation_coordinate(),
+            origin.basis,
+            digest(AUTHORITY_GRANT),
+            budget(),
+            self.sites[&proposal.site_id],
+            origin.atom_digest,
+            proposal.bytes.clone(),
+        )
+        .to_canonical_bytes()
+        .expect("invocation bytes");
+        let envelope = echo_operation_action_envelope_v1(
+            IngressTarget::ExactHead { key: self.head },
+            invocation,
+        )
+        .expect("action envelope");
+        Some(
+            self.host
+                .app()
+                .submit_intent_with_runtime_wal_ack(envelope)
+                .expect("durable submission")
+                .submission_id,
+        )
+    }
+
+    /// Echo's retained outcome for `submission`.
+    pub(crate) fn outcome(&self, submission: &Hash) -> Decided {
+        if let Some(kind) = self
+            .host
+            .echo_operation_action_admission_obstruction_v1(submission)
+        {
+            return Decided::Other(format!("refused before the Tick: {kind:?}"));
+        }
+        match self.host.echo_operation_action_outcome_v1(submission) {
+            Some(EchoOperationActionOutcomeV1::Committed(receipt)) => {
+                assert_eq!(
+                    receipt.terminal_posture(),
+                    EchoOperationTerminalPostureV1::Committed
+                );
+                Decided::Committed(Evidence {
+                    submission: *submission,
+                    commit_id: receipt.commit_id(),
+                    state_root_before: receipt.state_root_before(),
+                    state_root_after: receipt.state_root_after(),
+                    origin_tick: receipt.evaluation_basis().worldline_tick().as_u64(),
+                    tick_after: receipt.worldline_tick_after().as_u64(),
+                })
+            }
+            Some(EchoOperationActionOutcomeV1::Obstructed(obstruction)) => {
+                Decided::Obstructed(obstruction.kind())
+            }
+            Some(EchoOperationActionOutcomeV1::RejectedFootprintConflict(_)) => {
+                Decided::RejectedFootprintConflict
+            }
+            Some(other) => Decided::Other(format!("{other:?}")),
+            None => Decided::Other("no outcome".to_owned()),
+        }
+    }
+
+    /// Submits `proposal`, runs one Tick, and reports what Echo decided.
+    pub(crate) fn decide(&mut self, proposal: &FileContentProposal) -> Decided {
+        let Some(submission) = self.submit(proposal) else {
+            return Decided::UnknownBasis;
+        };
+        self.tick();
+        self.outcome(&submission)
+    }
+
+    /// The contract's `propose_content`, in the contract's types as they are
+    /// today. Those types have one refusal, the `StaleBasis` error, so a
+    /// changed basis, a footprint conflict and an unknown basis all become
+    /// it, naming the held basis and a fresh one.
+    pub(crate) fn propose_content(
+        &mut self,
+        proposal: &FileContentProposal,
+    ) -> Result<(FileContentIntentReceipt, Evidence), FileApertureError> {
+        let site_id = proposal.site_id;
+        let previous_basis = proposal.basis;
+        if !self.sites.contains_key(&site_id) {
+            return Err(FileApertureError::UnknownFileSite { site_id });
+        }
+        match self.decide(proposal) {
+            Decided::Committed(evidence) => Ok((
+                FileContentIntentReceipt {
+                    site_id,
+                    posture: ContentAdmissionPosture::AdmittedChange,
+                    previous_basis,
+                    projection: self.projection(site_id)?,
+                },
+                evidence,
+            )),
+            Decided::UnknownBasis
+            | Decided::RejectedFootprintConflict
+            | Decided::Obstructed(
+                EchoOperationObstructionKindV1::BasisChanged
+                | EchoOperationObstructionKindV1::PreconditionMismatch,
+            ) => Err(FileApertureError::StaleBasis {
+                site_id,
+                expected: self.projection(site_id)?.basis,
+                actual: previous_basis,
+            }),
+            other => panic!("neither committed nor stale: {other:?}"),
+        }
+    }
+
+    pub(crate) fn committed(
+        &mut self,
+        site: FileSiteId,
+        basis: FileBasisToken,
+        bytes: &[u8],
+    ) -> Evidence {
+        match self.decide(&proposal(site, basis, bytes)) {
+            Decided::Committed(evidence) => evidence,
+            other => panic!("a commit, got {other:?}"),
+        }
+    }
+
+    pub(crate) fn bytes(&mut self, site: FileSiteId) -> Vec<u8> {
+        self.projection(site).expect("projection").bytes
+    }
+}
+
+pub(crate) fn proposal(
+    site: FileSiteId,
+    basis: FileBasisToken,
+    bytes: &[u8],
+) -> FileContentProposal {
+    FileContentProposal::new(site, basis, bytes).expect("a proposal")
+}
+
+/// A fresh, uniquely named WAL directory under the test target directory.
+/// Nothing removes it; `cargo clean` does.
+pub(crate) fn wal_dir(label: &str) -> PathBuf {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for ordinal in 0_u64.. {
+        let path = root.join(format!(
+            "file-host-wal-{label}-{}-{ordinal}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("the WAL directory is creatable: {error}"),
+        }
+    }
+    unreachable!("some ordinal is free")
+}
+
+pub(crate) const README: &str = "/README.md";
+pub(crate) const MAIN: &str = "/src/main.rs";
+pub(crate) const NOTES: &str = "/notes.txt";
+
+/// The bytes every mount and the reference start `README` with.
+pub(crate) const README_AT_GENESIS: &[u8] = b"# warp drive\n";
+
+/// A three-file mount on an in-memory log.
+pub(crate) fn mount() -> RuntimeFileAperture {
+    RuntimeFileAperture::open(
+        &[
+            (README, README_AT_GENESIS),
+            (MAIN, b"fn main() {}\n"),
+            (NOTES, b"notes\n"),
+        ],
+        None,
+    )
+}
+
+/// The in-memory reference holding `README` with the same site id.
+pub(crate) fn reference() -> (InMemoryFileAperture, FileSiteId, FileBasisToken) {
+    let mut reference = InMemoryFileAperture::default();
+    let identity = HostFileIdentity::new(
+        README,
+        Some(format!("echo.file-host.mount:{README}").into_bytes()),
+    )
+    .expect("identity");
+    let imported = reference
+        .observe(HostFileSnapshot::new(identity, README_AT_GENESIS.to_vec()).expect("snapshot"))
+        .expect("observation");
+    assert_eq!(imported.site_id, site(README), "both name the same site");
+    (reference, imported.site_id, imported.projection.basis)
+}

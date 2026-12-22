@@ -781,8 +781,8 @@ impl fmt::Display for FileContractVersion {
 
 /// Reference to the capability or session a request is made under.
 ///
-/// Authority is named by the request. It is never deduced from a path or
-/// from who happens to hold the aperture. The reference is thirty-two opaque
+/// Authority is named by the request. It is never deduced from a path, and
+/// holding an aperture confers none by itself. The reference is thirty-two opaque
 /// bytes that whoever grants authority issued, and the aperture reads
 /// nothing from its value.
 ///

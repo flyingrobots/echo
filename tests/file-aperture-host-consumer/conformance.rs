@@ -13,7 +13,10 @@ use echo_file_aperture::{
     FileContentProposal, FileContractVersion, FileObstructionReason, FileOpticAperture,
     FileOpticLaw, FileProposalError, FileReadingCache,
 };
-use warp_core::EchoOperationInvocationAdmissionErrorKind;
+use warp_core::{
+    EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationObstructionKindV1,
+};
 
 use crate::support::{
     authority_grant, log_holds, mount, proposal, reference, site, ungranted, wal_dir, Answer,
@@ -954,4 +957,124 @@ fn echos_log_holds_a_refused_requests_bytes_and_no_capability() {
     assert!(log_holds(&dir, &authority_grant(ungranted())));
     assert!(!log_holds(&dir, under.as_bytes()));
     assert!(!log_holds(&dir, ungranted().as_bytes()));
+}
+
+/// Whether `haystack` holds `needle` as one run of bytes.
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// A submission ID no host here was given.
+const NEVER_SUBMITTED: [u8; 32] = [0xEE; 32];
+
+/// Echo keeps the request of a save it did not commit, and returns it. For a
+/// save it obstructed on a basis the site left, and for one its admission
+/// policy refused, the envelope Echo witnessed holds the canonical bytes of
+/// the invocation, and the proposed bytes are in them. A fresh host on the
+/// same log returns the same bytes for both, so they outlive the host that
+/// refused the saves, and after a Tick of its own it still reports both
+/// saves as not committed. Echo returns nothing for a submission it never
+/// saw, before the restart or after it.
+///
+/// What comes back is the whole invocation. Echo decodes it, and this test
+/// finds the proposed bytes as a run of bytes inside the canonical encoding.
+/// The decoded invocation does not carry them as application input, which
+/// is asserted. That it has no accessor for them is read from `warp-core`'s
+/// source and is not something a test here would notice changing. Its
+/// `Debug` output does print them. A host that wanted them back would have
+/// to read the encoding itself.
+#[test]
+fn echo_returns_the_request_of_a_save_it_did_not_commit_before_and_after_a_restart() {
+    let dir = wal_dir("uncommitted-requests");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let readme = site(README);
+    let (stale_bytes, denied_bytes) = (
+        b"proposed on a basis the site left\n".as_slice(),
+        b"proposed under no grant\n".as_slice(),
+    );
+
+    let (obstructed, denied, kept, granted) = {
+        let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
+        let left = aperture.projection(readme).expect("projection").basis;
+        let saved = aperture.committed(readme, left, b"saved first\n");
+        // Echo returns the request of a save that committed too, so a
+        // returned request is no sign of a save that failed.
+        let kept_saved = aperture
+            .retained_invocation(&saved.submission)
+            .expect("Echo returns the committed request");
+        assert!(holds(&kept_saved, b"saved first\n"));
+
+        let on_a_stale_basis = proposal(readme, left, stale_bytes);
+        let granted = on_a_stale_basis.capability;
+        let obstructed = aperture.submit(&on_a_stale_basis).expect("a submission");
+        // Echo returns a request that is still waiting for its Tick as well.
+        assert!(aperture.retained_invocation(&obstructed).is_some());
+        aperture.tick();
+        assert_eq!(
+            aperture.outcome(&obstructed),
+            Retained::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+        );
+
+        let current = aperture.projection(readme).expect("projection").basis;
+        let mut request = proposal(readme, current, denied_bytes);
+        request.capability = ungranted();
+        let denied = aperture.submit(&request).expect("a submission");
+        aperture.tick();
+        assert_eq!(
+            aperture.outcome(&denied),
+            Retained::RefusedAtAdmission(
+                EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch
+            )
+        );
+
+        assert_eq!(aperture.retained_invocation(&NEVER_SUBMITTED), None);
+        let kept = [obstructed, denied].map(|submission| aperture.retained_invocation(&submission));
+        (obstructed, denied, kept, granted)
+    };
+    let [kept_obstructed, kept_denied] = kept;
+    let kept_obstructed = kept_obstructed.expect("Echo returns the obstructed request");
+    let kept_denied = kept_denied.expect("Echo returns the refused request");
+    assert!(holds(&kept_obstructed, stale_bytes));
+    assert!(holds(&kept_denied, denied_bytes));
+    assert!(!holds(&kept_obstructed, denied_bytes));
+    assert!(!holds(&kept_denied, stale_bytes));
+
+    // Each is the request that was made, and not only bytes that decode: it
+    // names the grant its save was made under. It carries the proposed bytes
+    // in the invocation itself and not as application input.
+    for (kept, capability) in [(&kept_obstructed, granted), (&kept_denied, ungranted())] {
+        let invocation = EchoOperationInvocation::from_canonical_bytes(kept).expect("it decodes");
+        assert_eq!(&invocation.to_canonical_bytes().expect("it encodes"), kept);
+        assert_eq!(
+            invocation.authority_grant_identity(),
+            authority_grant(capability)
+        );
+        assert_eq!(invocation.application_input_bytes(), None);
+    }
+
+    // A fresh host returns the same requests. Returning a request says
+    // nothing about its outcome, since Echo returns one for a save that
+    // committed and for one still waiting for its Tick. So the fresh host
+    // runs a Tick, and neither save has committed after it.
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    assert_eq!(
+        fresh.retained_invocation(&obstructed),
+        Some(kept_obstructed)
+    );
+    assert_eq!(fresh.retained_invocation(&denied), Some(kept_denied));
+    assert_eq!(fresh.retained_invocation(&NEVER_SUBMITTED), None);
+    fresh.tick();
+    assert_eq!(
+        fresh.outcome(&obstructed),
+        Retained::Obstructed(EchoOperationObstructionKindV1::BasisChanged)
+    );
+    assert_eq!(
+        fresh.outcome(&denied),
+        Retained::RefusedAtAdmission(
+            EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch
+        )
+    );
+    assert_eq!(fresh.bytes(readme), b"saved first\n");
 }

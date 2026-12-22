@@ -24,6 +24,7 @@ for the page and relationship contracts.
 - [Causal receipt history](CausalReceiptHistory.md)
 - [Contract inverse admission](ContractInverseAdmission.md)
 - [External actions](ExternalActions.md)
+- [File aperture](FileAperture.md)
 - [Generated rule authorship](GeneratedRules.md)
 - [Obstructions](Obstructions.md)
 - [Provider component promotion](ProviderComponentPromotion.md)

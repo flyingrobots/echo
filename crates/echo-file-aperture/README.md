@@ -22,6 +22,8 @@ Path evidence is observation evidence, not durable authority. `FileSiteId`
 binds local host-aperture observations; it is not `WorldlineId` and must not be
 treated as portable WSC causal identity.
 
+A `FileSiteId` is a host file site. How it relates to a causal site and to an optic reading is [the translation law](../../docs/topics/FileAperture.md#the-translation-law) in the file-aperture topic. That topic also records the contract this crate is being revised to.
+
 The first slice is intentionally in-memory. Later slices should attach these
 receipts and retained materials to Echo WAL/WSC recovery surfaces.
 
@@ -31,7 +33,7 @@ No Echo crate binds this contract to the runtime. `tests/file-aperture-host-cons
 
 The binding keeps each file site as a typed atom on its own node in one worldline. A projection retains the evaluation basis Echo named at that read. A proposal is the fixed `AnchoredNodeAttachmentCompareAndSet` Action submitted on that retained basis, so Echo decides whether the site was written since the read. The binding compares nothing itself.
 
-Its tests are in two modules, and a failure means something different in each. flyingrobots/echo#719 sets the intended contract and uses this package as characterization evidence for it.
+Its tests are in two modules, and a failure means something different in each. The intended contract is [the accepted contract](../../docs/topics/FileAperture.md#the-accepted-contract) in the file-aperture topic, which uses this package as characterization evidence.
 
 ### Conformance
 

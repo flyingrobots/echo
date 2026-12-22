@@ -52,6 +52,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 - [External actions](topics/ExternalActions.md)
 - [WAL](topics/WAL.md)
 - [Runtime constellation](topics/RuntimeConstellation.md)
+- [File aperture](topics/FileAperture.md)
 - [Security posture and threat models](topics/security/README.md)
 
 ## Decision History

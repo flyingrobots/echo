@@ -9,19 +9,19 @@ components carry an explicit exit condition.
 
 ## Ownership Map
 
-| Surface                               | Durable owner               | Posture                                  | Boundary                                                                                                                                  |
-| ------------------------------------- | --------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Echo / `warp-core`                    | Echo                        | Keep cohesive and private                | Causal admission, scheduling, settlement, receipts, readings, retention coordinates, WAL/WSC integration                                  |
-| `echo-file-aperture`                  | Echo                        | Keep                                     | File-site identity, explicit basis, admission, stale-basis posture, and materialization evidence; never host path or filesystem ownership |
-| `warp-geom`                           | Bunny                       | Transitional; extract then delete        | Pure reusable math, geometry, queries, meshes, and graphics schemas move to Bunny                                                         |
-| `warp-math`                           | Bunny and Echo adapters     | Transitional                             | Reusable deterministic numerics move to Bunny; Echo retains causal use and compatibility adapters only where needed                       |
-| `echo-scene-port`, `echo-scene-codec` | No Echo owner               | Retire after evidence extraction         | Preserve numeric parity and CBOR security gates; discard the renderer-shaped protocol                                                     |
-| `@echo/renderer-three`                | No Echo owner               | Retire with the scene lane               | Three.js presentation is not Echo runtime substrate                                                                                       |
-| `warp-wasm` WARP DRIVE scaffold       | No durable owner            | Retire after aperture conformance exists | A synthetic query bridge must not masquerade as the filesystem contract                                                                   |
-| WARP DRIVE                            | WARP DRIVE                  | External consumer                        | POSIX/FUSE presentation and host I/O; consumes a versioned Echo file-aperture contract                                                    |
-| Continuum                             | Continuum                   | External protocol                        | Lawful causal-history exchange; transport arrival is not Echo admission                                                                   |
-| Wesley / Ambyte                        | Their compiler repositories | External compilers                       | Authored contracts and rules lower into generated Echo packages; application nouns remain outside Echo core                               |
-| `warp-ttd`                            | `warp-ttd`                  | External observer/tooling                | Time-travel and debugger product concerns consume witnessed history; they are not Echo runtime authority                                  |
+| Surface                               | Durable owner               | Posture                                                                                               | Boundary                                                                                                                                                                        |
+| ------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Echo / `warp-core`                    | Echo                        | Keep cohesive and private                                                                             | Causal admission, scheduling, settlement, receipts, readings, retention coordinates, WAL/WSC integration                                                                        |
+| `echo-file-aperture`                  | Echo                        | Keep                                                                                                  | File-site identity, explicit basis, admission, stale-basis posture, and materialization evidence; never host path or filesystem ownership. See [File aperture](FileAperture.md) |
+| `warp-geom`                           | Bunny                       | Transitional; extract then delete                                                                     | Pure reusable math, geometry, queries, meshes, and graphics schemas move to Bunny                                                                                               |
+| `warp-math`                           | Bunny and Echo adapters     | Transitional                                                                                          | Reusable deterministic numerics move to Bunny; Echo retains causal use and compatibility adapters only where needed                                                             |
+| `echo-scene-port`, `echo-scene-codec` | No Echo owner               | Retire after evidence extraction                                                                      | Preserve numeric parity and CBOR security gates; discard the renderer-shaped protocol                                                                                           |
+| `@echo/renderer-three`                | No Echo owner               | Retire with the scene lane                                                                            | Three.js presentation is not Echo runtime substrate                                                                                                                             |
+| `warp-wasm` WARP DRIVE scaffold       | No durable owner            | Retire when [WARP DRIVE scaffold replacement conformance](#warp-drive-scaffold-exit-condition) passes | A synthetic query bridge must not masquerade as the filesystem contract                                                                                                         |
+| WARP DRIVE                            | WARP DRIVE                  | External consumer                                                                                     | POSIX/FUSE presentation and host I/O; consumes the versioned, in-process [file-aperture contract](FileAperture.md)                                                              |
+| Continuum                             | Continuum                   | External protocol                                                                                     | Lawful causal-history exchange; transport arrival is not Echo admission                                                                                                         |
+| Wesley / Ambyte                       | Their compiler repositories | External compilers                                                                                    | Authored contracts and rules lower into generated Echo packages; application nouns remain outside Echo core                                                                     |
+| `warp-ttd`                            | `warp-ttd`                  | External observer/tooling                                                                             | Time-travel and debugger product concerns consume witnessed history; they are not Echo runtime authority                                                                        |
 
 ## `warp-core` Extraction Threshold
 
@@ -77,6 +77,20 @@ Deleting the scene lane must not delete its useful gates:
 
 Once those witnesses no longer import scene types, the scene crates and
 renderer have no Echo-owned reason to remain.
+
+## WARP DRIVE Scaffold Exit Condition
+
+The scaffold is the `experimental-warp-drive-g2b` feature of `warp-wasm`: a fixed query that WARP DRIVE's read path uses to project one file's bytes. It stays in place until the condition below passes. The owner set the condition on [the scaffold retirement question (#1154)](https://github.com/flyingrobots/echo/issues/1154#issuecomment-7937255082), under the [file-aperture contract](FileAperture.md).
+
+The condition is named **WARP DRIVE scaffold replacement conformance**. It passes when all three of the following are observable on identified Echo and WARP DRIVE revisions.
+
+1. **Inventory.** The supported behavior of the experimental G2b query bridge and its consumers is listed. Each supported behavior maps to a named executable replacement check, covering reads, projections and supported failure cases. An intentional behavior change has an explicit documented decision.
+2. **Replacement.** The applicable shared aperture conformance cases pass against both the in-memory reference and the Echo runtime binding. The actual WARP DRIVE consumer runs through the replacement with the scaffold disabled, and the affected acceptance gates pass without falling back to the synthetic query bridge.
+3. **Evidence.** Reproducible commands, revision pins and passing CI evidence are attached to [the scaffold removal issue (#720)](https://github.com/flyingrobots/echo/issues/720). No supported consumer still requires the experimental feature or its query ID. The affected gates pass again on the deletion candidate.
+
+A passing write witness, or a working write path in WARP DRIVE, does not establish parity for the read path and does not satisfy this condition. Unrelated future filesystem features do not block retirement.
+
+The removal issue owns demonstrating the condition and deleting the scaffold.
 
 ## Trace Honesty
 

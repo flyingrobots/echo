@@ -48,7 +48,21 @@ The law that connects them:
 6. Reusing a cached reading across coordinates, laws or apertures requires demonstrated equivalence.
 7. Basis tokens are opaque to the host. The aperture decides whether one is valid.
 
-No executable test covers a binding failure, distinct readings of identical bytes, or cache isolation yet. That coverage belongs to the implementation of the contract below.
+The contract crate keeps the three identities as three types: `FileSiteId` inside a `FileBindingScope`, `CausalSiteId`, and a `FileContentProjection` whose `FileReadingKey` names the causal site, the coordinate, the optic law and the optic aperture. The "aperture" in rules 4 and 6 is the aperture of an optic, the bounded part of a site a projection covers. It is not the file aperture this page is named for.
+
+Each rule has an executable test in `crates/echo-file-aperture/tests/file_aperture_tests.rs`:
+
+| Rule | What the tests show                                                                                                                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1    | A declared binding resolves, and a save through it commits. An aperture refuses a binding declared for another scope.                                                                                              |
+| 2    | A host file site resolves to the same causal site each time. Declaring one binding twice is one binding.                                                                                                           |
+| 3    | A host file site with no binding, with two candidate bindings, or with a binding to a causal site that holds nothing is unresolved. The aperture does not fall back to the path, and it chooses neither candidate. |
+| 4    | A reading names its causal site, coordinate, law and aperture.                                                                                                                                                     |
+| 5    | The same path in two scopes resolves to two causal sites. Two causal sites holding identical bytes yield readings that are not equal, and a token for one is not a token for the other.                            |
+| 6    | A reading cached at one coordinate is not served for another, except where the aperture's own token shows the content is the same. Nothing is reused across causal sites, laws or apertures.                       |
+| 7    | The tests under [Opaque bases](#opaque-bases).                                                                                                                                                                     |
+
+The crate's [Sites, bindings and readings](../../crates/echo-file-aperture/README.md#sites-bindings-and-readings) describes the types. Two parts of the law are decided there and not here: a binding's scope is the aperture a host opens, so a request names no scope, and equivalence across coordinates is shown by the basis token.
 
 ## Representation
 
@@ -136,16 +150,16 @@ Each normative rule above has an executable assertion. Shared behavioral cases r
 - a proposal is answered with a `FileContentIntentReceipt` whose `FileContentDecision` is `Committed`, `Unchanged` or `Obstructed`, as the contract requires. An obstruction carries a `FileObstructionReason`, one of the six the contract names;
 - a proposal that got no decision is a `FileProposalError`: a malformed request, an infrastructure failure or an indeterminate settlement. The error type has no variant for a refusal;
 - the reference validates the basis before it compares bytes, as the contract requires;
-- the reference answers a proposal for a site it does not hold as `Obstructed` with the unresolved-site reason;
-- the reference reports every basis that is not the site's current one as a stale basis, whether it is stale or was never issued. It never answers with the unknown-basis reason;
-- the reference derives one token for each generation of a site, so one basis is valid for a site at a time;
+- the reference keeps [the translation law](#the-translation-law). It is opened in one scope, it reaches a causal site only through a binding declared to it, and it answers a proposal for a host file site that resolves to no causal site as `Obstructed` with the unresolved-site reason. Its readings name their causal site, coordinate, optic law and optic aperture. It reads under one law and one optic aperture, so no test shows it taking two readings that differ in either;
+- the reference reports every basis that is not the causal site's current one as a stale basis, whether it is stale or was never issued. It never answers with the unknown-basis reason;
+- the reference derives one token for each generation of a causal site, so one basis is valid for a site at a time;
 - the reference decides one proposal at a time and holds no policy, so it never answers with the footprint-conflict, policy-denial or missing-evidence reason;
 - the reference reports three malformed requests: a contract version it does not support, an operation ID reused with different input, and bytes too long to encode, which no 64-bit host can build;
 - a proposal carries a caller-issued `FileOperationId`, and the reference keeps the rules under [Identity and retries](#identity-and-retries): a retry gets its first decision, and a reused ID with different input is refused as a malformed request;
 - a proposal carries a `FileContractVersion` and a `FileCapabilityRef`, as [Requests and receipts](#requests-and-receipts) requires. The reference supports version 1 and no other, so every operation it remembers is in that version and no test can show a remembered ID refused for its version. It carries the capability and enforces nothing by it, so a request under any capability is decided on its basis alone;
 - `FileContentIntentReceipt` has no operation ID and no field for runtime evidence.
 
-No Echo crate binds the contract to the runtime. `tests/file-aperture-host-consumer/` is a test package that does, with `warp-core`'s `trusted_runtime` feature alone. It answers in the contract's decision type and keeps what the runtime retained beside each answer. Its `conformance` tests pin the parts of the accepted contract Echo already keeps. One of those is authority: the binding sends a digest of a request's capability to Echo as the invocation's authority grant, and the runtime's admission policy refuses a grant it did not admit, which the binding answers as a policy denial. Echo applies that policy in the pass of the next Tick and not at submission. It retains the refusal and no outcome, and the worldline does not advance. The package's `characterization` tests pin two places where Echo does not:
+No Echo crate binds the contract to the runtime. `tests/file-aperture-host-consumer/` is a test package that does, with `warp-core`'s `trusted_runtime` feature alone. It answers in the contract's decision type and keeps what the runtime retained beside each answer. Its `conformance` tests pin the parts of the accepted contract Echo already keeps. One of those is authority: the binding sends a digest of a request's capability to Echo as the invocation's authority grant, and the runtime's admission policy refuses a grant it did not admit, which the binding answers as a policy denial. Echo applies that policy in the pass of the next Tick and not at submission. It retains the refusal and no outcome, and the worldline does not advance. Another is the translation law: the binding is one mount in one scope, it declares a binding for each of its files, and a reading names its causal site and coordinate. The package's `characterization` tests pin two places where Echo does not:
 
 - a valid write of identical bytes commits a Tick and makes a competing writer's basis stale, where the contract says `Unchanged`;
 - a submission is identified by the bytes of its envelope, and the binding puts no operation ID in the envelope. So a second writer that read at the same coordinate and proposes the same bytes, under an operation ID of its own, is answered with the first writer's receipt.

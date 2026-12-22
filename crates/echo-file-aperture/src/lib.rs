@@ -24,6 +24,16 @@
 //! against and the [`FileCapabilityRef`] it is made under. A proposal in a
 //! version the aperture does not support is a malformed request. The
 //! in-memory reference holds no policy and enforces no capability.
+//!
+//! Three identities stay apart. A [`FileSiteId`] is a host file site: a
+//! local object, identified by host evidence, inside one
+//! [`FileBindingScope`]. A [`CausalSiteId`] is a causal site: what a read
+//! reads and a proposal changes. A [`FileContentProjection`] is an optic
+//! reading, and its [`FileReadingKey`] names the causal site, the coordinate,
+//! the optic law and the optic aperture it was taken under. A host file site
+//! reaches a causal site only through a declared [`FileSiteBinding`]. One
+//! that has no binding, or more than one, or one that names a causal site
+//! holding nothing, resolves to nothing.
 
 #![forbid(unsafe_code)]
 
@@ -614,9 +624,14 @@ pub struct FileContentProjection {
 /// A reading is served for the [`FileReadingKey`] it was taken under and for
 /// no other. A host that wants one at another coordinate asks the aperture
 /// for the basis token there and offers it to
-/// [`FileReadingCache::get_equivalent`]: a token names one revision of one
-/// causal site, so the same token is the aperture's own word that the
+/// [`FileReadingCache::get_equivalent`]. An aperture never issues one token
+/// for two contents of a causal site, because a save on the older one would
+/// then commit. So the same token is the aperture's own word that the
 /// content is the same.
+///
+/// An aperture that issues a new token at every coordinate shows no
+/// equivalence this way, and none of its readings is reused across
+/// coordinates.
 #[derive(Clone, Debug, Default)]
 pub struct FileReadingCache {
     readings: BTreeMap<FileReadingKey, FileContentProjection>,

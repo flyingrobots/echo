@@ -11,7 +11,7 @@
 use echo_file_aperture::{
     FileApertureError, FileBasisToken, FileBindingFailure, FileCapabilityRef, FileContentDecision,
     FileContentDigest, FileContentProposal, FileContractVersion, FileObstructionReason,
-    FileProposalError,
+    FileProposalError, FileReadingCache,
 };
 use warp_core::EchoOperationInvocationAdmissionErrorKind;
 
@@ -418,6 +418,42 @@ fn two_files_holding_identical_bytes_are_two_causal_sites() {
     let crossed = aperture.propose_content(&proposal(notes, one.basis, b"other\n"));
     assert_eq!(crossed.refusal(), UNKNOWN_BASIS);
     assert_eq!(aperture.bytes(notes), b"same\n");
+}
+
+/// A host that caches the mount's readings is served one for the key it was
+/// taken under and for no other. The mount issues a new token at each
+/// coordinate, so the cache is shown no equivalence, and a reading cached
+/// before another site's commit is not served after it. It is not served
+/// for the other site either, whose bytes are the same.
+#[test]
+fn a_reading_the_host_cached_is_not_served_at_another_coordinate_or_for_another_site() {
+    let mut aperture = RuntimeFileAperture::open(
+        &[
+            (README, b"same\n"),
+            (NOTES, b"same\n"),
+            (MAIN, b"fn main() {}\n"),
+        ],
+        None,
+    );
+    let (readme, notes, main) = (site(README), site(NOTES), site(MAIN));
+    let mut cache = FileReadingCache::default();
+
+    let before = aperture.projection(readme).expect("projection");
+    let other = aperture.projection(notes).expect("projection");
+    assert_eq!(cache.insert(before.clone()), None);
+    assert_eq!(cache.get(&before.reading), Some(&before));
+    assert_eq!(cache.get(&other.reading), None);
+    assert_eq!(cache.get_equivalent(&other.reading, other.basis), None);
+
+    let main_read = aperture.projection(main).expect("projection");
+    aperture.committed(main, main_read.basis, b"fn main() { run() }\n");
+    let after = aperture.projection(readme).expect("projection");
+
+    assert_eq!(after.bytes, before.bytes);
+    assert_ne!(after.basis, before.basis);
+    assert_eq!(cache.get(&after.reading), None);
+    assert_eq!(cache.get_equivalent(&after.reading, after.basis), None);
+    assert_eq!(cache.get(&before.reading), Some(&before));
 }
 
 /// Several tokens can be valid for one site at once. A site read before and

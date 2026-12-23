@@ -75,7 +75,7 @@ fn an_authored_read_commits_as_before_when_its_grant_also_carries_discover() {
         .echo_operation_bounded_read_observation_v1(read)
     {
         Some(EchoBoundedReadObservationLookupV1::Retained(observation)) => (
-            observation.encode().to_vec(),
+            hex::encode(observation.encode()),
             observation.digest(),
             observation.charge(),
         ),

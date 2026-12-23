@@ -272,23 +272,22 @@ impl TrustedRuntimeHost {
             resolve_echo_operation_frontier_basis_v1(&self.runtime, &self.provenance, writer_head)
                 .map_err(|error| GrantedDiscoveryError::Runtime(Box::new(error)))?;
         let store = self.store_at_frontier(writer_head, node);
-        let presence = match store.and_then(|store| store.node(&node.local_id)) {
-            Some(record) => GrantedNodePresence::Present {
+        let presence = if let Some(record) = store.and_then(|store| store.node(&node.local_id)) {
+            GrantedNodePresence::Present {
                 node_type: record.ty,
-            },
-            None => {
-                let orphaned =
-                    store.is_some_and(|store| store.node_attachment(&node.local_id).is_some());
-                let occupancy = if orphaned {
-                    EchoOperationAnchoredNodeOccupancyV1::AttachmentOnly
-                } else {
-                    EchoOperationAnchoredNodeOccupancyV1::Absent
-                };
-                GrantedNodePresence::Absent {
-                    creation_basis: frontier.evaluation_basis(
-                        echo_operation_anchored_node_creation_application_basis_v1(node, occupancy),
-                    ),
-                }
+            }
+        } else {
+            let orphaned =
+                store.is_some_and(|store| store.node_attachment(&node.local_id).is_some());
+            let occupancy = if orphaned {
+                EchoOperationAnchoredNodeOccupancyV1::AttachmentOnly
+            } else {
+                EchoOperationAnchoredNodeOccupancyV1::Absent
+            };
+            GrantedNodePresence::Absent {
+                creation_basis: frontier.evaluation_basis(
+                    echo_operation_anchored_node_creation_application_basis_v1(node, occupancy),
+                ),
             }
         };
         Ok(GrantedNodeDiscovery {

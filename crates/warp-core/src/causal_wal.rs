@@ -67,6 +67,11 @@ use crate::worldline::WorldlineId;
 use crate::wsc::{validate_wsc, WscFile};
 use crate::{CausalTickReceiptRef, CAUSAL_TICK_RECEIPT_REF_LEN};
 
+mod segment_scan;
+
+pub use segment_scan::WalSegmentDamage;
+use segment_scan::{damaged, scan_segment, SegmentScan, DISK_RECORD_COMMIT, DISK_RECORD_FRAME};
+
 const WAL_FRAME_DOMAIN: &[u8] = b"echo:causal_wal:frame:v1\0";
 const WAL_PAYLOAD_DOMAIN: &[u8] = b"echo:causal_wal:payload:v1\0";
 const WAL_WRITER_EPOCH_LEDGER_DOMAIN: &[u8] = b"echo:causal_wal:writer_epoch_ledger:v1\0";
@@ -5836,6 +5841,8 @@ impl FilesystemWalStore {
             ));
         }
         if !segment_path.exists() {
+            // A new segment must not take the place of one that is gone.
+            segment_paths(&root)?;
             File::create(&segment_path)?.sync_all()?;
             sync_evidence.push(FilesystemSyncEvidence::segment(
                 FilesystemSyncBoundary::SegmentFileCreated,
@@ -5847,11 +5854,7 @@ impl FilesystemWalStore {
                 segment_id,
             ));
         }
-        let mut writer_epoch_ledger = read_writer_epoch_ledger(&root)?;
-        reconcile_writer_epoch_closures(
-            &mut writer_epoch_ledger,
-            &read_filesystem_segments(&root)?.1,
-        )?;
+        let writer_epoch_ledger = read_reconciled_writer_epoch_ledger(&root)?;
         Ok(Self {
             root,
             segment_id,
@@ -5943,8 +5946,7 @@ impl FilesystemWalStore {
     }
 
     fn reload_writer_epoch_ledger(&mut self) -> Result<(), WalStoreError> {
-        let mut ledger = read_writer_epoch_ledger(&self.root)?;
-        reconcile_writer_epoch_closures(&mut ledger, &read_filesystem_segments(&self.root)?.1)?;
+        let ledger = read_reconciled_writer_epoch_ledger(&self.root)?;
         self.install_writer_epoch_ledger(ledger);
         Ok(())
     }
@@ -5983,6 +5985,25 @@ impl FilesystemWalStore {
         }
     }
 
+    /// Takes the writer lock of a log whose last segment is this store's.
+    ///
+    /// A record appended to an earlier segment would continue behind the
+    /// start of the next one, and recovery takes such a log for a damaged
+    /// one.
+    fn lock_as_writer(&self) -> Result<WriterEpochLock, WalStoreError> {
+        let writer_lock = acquire_writer_epoch_lock(&self.root)?;
+        if let Some(last) = segment_paths(&self.root)?.last() {
+            let last = parse_segment_id(last)?;
+            if last > self.segment_id {
+                return Err(WalStoreError::SegmentMismatch {
+                    expected: last,
+                    actual: self.segment_id,
+                });
+            }
+        }
+        Ok(writer_lock)
+    }
+
     /// Acquires a fresh, durably linked writer epoch for a recovered host.
     ///
     /// The filesystem lease is acquired before the persisted epoch ledger is
@@ -6003,7 +6024,7 @@ impl FilesystemWalStore {
         let writer_lock = if self.writer_lock.is_some() {
             None
         } else {
-            Some(acquire_writer_epoch_lock(&self.root)?)
+            Some(self.lock_as_writer()?)
         };
         self.reload_writer_epoch_ledger()?;
         // Make what the earlier writer left readable durable before it is
@@ -6134,7 +6155,7 @@ impl FilesystemWalStore {
         if self.writer_lock.is_some() {
             return Ok(());
         }
-        let writer_lock = acquire_writer_epoch_lock(&self.root)?;
+        let writer_lock = self.lock_as_writer()?;
         self.writer_lock = Some(writer_lock);
         self.lease_awaits_epoch = true;
         // An earlier writer may have stopped, or failed a sync, after
@@ -6521,7 +6542,7 @@ impl WalStorePort for FilesystemWalStore {
         let writer_lock = if self.writer_lock.is_some() {
             None
         } else {
-            Some(acquire_writer_epoch_lock(&self.root)?)
+            Some(self.lock_as_writer()?)
         };
         if writer_lock.is_some() || self.lease_awaits_epoch {
             self.reload_writer_epoch_ledger()?;
@@ -6632,7 +6653,7 @@ impl WalStorePort for FilesystemWalStore {
         // A seal names committed transactions. It must not exist before
         // their commit records are durable.
         self.sync_deferred_commits()?;
-        let (frames, _, _) = read_segment_file(&segment_path(&self.root, segment_id))?;
+        let frames = read_segment_file(&segment_path(&self.root, segment_id))?.frames;
         let frame_refs = frames.iter().collect::<Vec<_>>();
         let seal = WalSegmentSeal {
             segment_id,
@@ -6791,16 +6812,13 @@ pub fn recover_wal_segment_bytes(
     bytes: &[u8],
     mode: RecoveryAccessMode,
 ) -> Result<WalSegmentBytesRecovery, WalRecoveryError> {
-    let (frames, commits, torn_tail) = read_segment_bytes(bytes)?;
-    for frame in &frames {
-        if frame.header.segment_id != segment_id {
-            return Err(WalStoreError::SegmentMismatch {
-                expected: segment_id,
-                actual: frame.header.segment_id,
-            }
-            .into());
-        }
-    }
+    let scan = scan_segment(segment_id, bytes)?;
+    // Whether the log has a later segment is not known here.
+    scan.check_place(segment_id, true)?;
+    let torn_tail = scan.torn_at.is_some();
+    let SegmentScan {
+        frames, commits, ..
+    } = scan;
     let frame_refs = frames.iter().collect::<Vec<_>>();
     let segment_digest = segment_digest(segment_id, &frame_refs);
     let mut report = recover_from_frames_and_commits(&frames, &commits, mode)?;
@@ -6896,8 +6914,10 @@ fn filesystem_wal_recovery_segment_evidence(
     let mut evidence = Vec::new();
     for path in segment_paths(root)? {
         let segment_id = parse_segment_id(&path)?;
-        let (frames, _, torn_tail) = read_segment_file(&path)?;
-        if torn_tail {
+        let SegmentScan {
+            frames, torn_at, ..
+        } = read_segment_file(&path)?;
+        if torn_at.is_some() {
             return Err(WalStoreError::ManifestCannotValidateUncommittedTail);
         }
         let frame_refs = frames.iter().collect::<Vec<_>>();
@@ -8277,8 +8297,8 @@ fn append_segment_record(
 ) -> Result<(), WalStoreError> {
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     let (kind, payload) = match record {
-        DiskWalRecord::Frame(frame) => (1u8, encode_frame(frame)),
-        DiskWalRecord::Commit(commit) => (2u8, encode_commit(commit)),
+        DiskWalRecord::Frame(frame) => (DISK_RECORD_FRAME, encode_frame(frame)),
+        DiskWalRecord::Commit(commit) => (DISK_RECORD_COMMIT, encode_commit(commit)),
     };
     let digest = disk_record_digest(kind, &payload);
     file.write_all(WAL_SEGMENT_RECORD_MAGIC)?;
@@ -8295,102 +8315,76 @@ fn append_segment_record(
 fn read_filesystem_segments(
     root: &Path,
 ) -> Result<(Vec<WalFrame>, Vec<WalTransactionCommit>, bool), WalStoreError> {
-    if !root.exists() {
-        return Ok((Vec::new(), Vec::new(), false));
-    }
     let mut all_frames = Vec::new();
     let mut all_commits = Vec::new();
-    let mut any_torn_tail = false;
-    for path in segment_paths(root)? {
-        let (frames, commits, torn_tail) = read_segment_file(&path)?;
-        all_frames.extend(frames);
-        all_commits.extend(commits);
-        any_torn_tail |= torn_tail;
-    }
+    let mut torn_tail = false;
+    visit_filesystem_segments(root, &mut |_, scan, _| {
+        all_frames.extend(scan.frames);
+        all_commits.extend(scan.commits);
+        torn_tail |= scan.torn_at.is_some();
+    })?;
     all_frames.sort_by_key(|frame| frame.header.lsn);
     all_commits.sort_by_key(|commit| commit.last_lsn);
-    Ok((all_frames, all_commits, any_torn_tail))
+    Ok((all_frames, all_commits, torn_tail))
 }
 
-fn read_segment_file(
-    path: &Path,
-) -> Result<(Vec<WalFrame>, Vec<WalTransactionCommit>, bool), WalStoreError> {
-    let mut bytes = Vec::new();
-    File::open(path)?.read_to_end(&mut bytes)?;
-    read_segment_bytes(&bytes)
-}
-
-fn read_segment_bytes(
-    bytes: &[u8],
-) -> Result<(Vec<WalFrame>, Vec<WalTransactionCommit>, bool), WalStoreError> {
-    let mut offset = 0usize;
-    let mut frames = Vec::new();
-    let mut commits = Vec::new();
-    let mut torn_tail = false;
-    while offset < bytes.len() {
-        let header_len = WAL_SEGMENT_RECORD_MAGIC.len() + 1 + 8;
-        let Some(header_end) = offset.checked_add(header_len) else {
-            torn_tail = true;
-            break;
-        };
-        if header_end > bytes.len() {
-            torn_tail = true;
-            break;
+/// Reads the segments of a log in order, and refuses a log one of them, or
+/// the step from one to the next, shows to be damaged. Changes nothing.
+///
+/// `visit` gets each segment's path, records and bytes. It can have seen
+/// earlier segments when a later one is refused.
+fn visit_filesystem_segments(
+    root: &Path,
+    visit: &mut dyn FnMut(PathBuf, SegmentScan, &[u8]),
+) -> Result<(), WalStoreError> {
+    let paths = segment_paths(root)?;
+    let count = paths.len();
+    let mut previous: Option<(WalSegmentId, usize)> = None;
+    let mut next_lsn = Some(Lsn::from_raw(0));
+    for (index, path) in paths.into_iter().enumerate() {
+        let segment_id = parse_segment_id(&path)?;
+        let bytes = fs::read(&path)?;
+        let scan = scan_segment(segment_id, &bytes)?;
+        scan.check_place(segment_id, index + 1 == count)?;
+        if let Some((first, last)) = scan.lsn_bounds() {
+            // Segments are cut only between transactions, so the next one
+            // continues at the next position. A segment that lost its end, or
+            // everything, leaves a gap here.
+            if let (Some((segment_id, end)), Some(expected)) = (previous, next_lsn) {
+                if first != expected {
+                    return Err(damaged(
+                        segment_id,
+                        end,
+                        WalSegmentDamage::NextSegmentDoesNotFollow {
+                            expected,
+                            actual: first,
+                        },
+                    ));
+                }
+            }
+            next_lsn = last.checked_next();
         }
-        if bytes.get(offset..offset + WAL_SEGMENT_RECORD_MAGIC.len())
-            != Some(WAL_SEGMENT_RECORD_MAGIC.as_slice())
-        {
-            return Err(WalStoreError::SegmentRecordDigestMismatch);
-        }
-        offset += WAL_SEGMENT_RECORD_MAGIC.len();
-        let kind = bytes[offset];
-        offset += 1;
-        let mut len = [0; 8];
-        len.copy_from_slice(&bytes[offset..offset + 8]);
-        offset += 8;
-        let payload_len = match usize::try_from(u64::from_le_bytes(len)) {
-            Ok(value) => value,
-            Err(_) => return Err(WalStoreError::Decode(WalDecodeError::UnexpectedEof)),
-        };
-        let Some(payload_end) = offset.checked_add(payload_len) else {
-            torn_tail = true;
-            break;
-        };
-        let Some(digest_end) = payload_end.checked_add(32) else {
-            torn_tail = true;
-            break;
-        };
-        if digest_end > bytes.len() {
-            torn_tail = true;
-            break;
-        }
-        let payload = &bytes[offset..payload_end];
-        let digest = &bytes[payload_end..digest_end];
-        if digest != disk_record_digest(kind, payload) {
-            return Err(WalStoreError::SegmentRecordDigestMismatch);
-        }
-        match kind {
-            1 => frames.push(decode_frame(payload)?),
-            2 => commits.push(decode_commit(payload)?),
-            other => return Err(WalStoreError::UnknownDiskRecordKind(other)),
-        }
-        offset = digest_end;
+        previous = Some((segment_id, scan.len));
+        visit(path, scan, &bytes);
     }
-    Ok((frames, commits, torn_tail))
+    Ok(())
+}
+
+fn read_segment_file(path: &Path) -> Result<SegmentScan, WalStoreError> {
+    scan_segment(parse_segment_id(path)?, &fs::read(path)?)
 }
 
 fn ensure_segment_has_no_uncommitted_tail(
     root: &Path,
     segment_id: WalSegmentId,
 ) -> Result<(), WalStoreError> {
-    let (frames, commits, torn_tail) = read_segment_file(&segment_path(root, segment_id))?;
-    if torn_tail {
-        return Err(WalStoreError::SegmentHasUncommittedTail(segment_id));
-    }
-    let last_committed_lsn = commits.iter().map(|commit| commit.last_lsn).max();
-    if frames
-        .iter()
-        .any(|frame| last_committed_lsn.is_none_or(|lsn| frame.header.lsn > lsn))
+    let scan = read_segment_file(&segment_path(root, segment_id))?;
+    let last_committed_lsn = scan.commits.iter().map(|commit| commit.last_lsn).max();
+    if scan.torn_at.is_some()
+        || scan
+            .frames
+            .iter()
+            .any(|frame| last_committed_lsn.is_none_or(|lsn| frame.header.lsn > lsn))
     {
         return Err(WalStoreError::SegmentHasUncommittedTail(segment_id));
     }
@@ -8433,6 +8427,10 @@ pub(crate) fn truncate_filesystem_segments_failing_at_for_test(
 /// A point in a truncation where a crash can interrupt it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TruncationStep {
+    /// The bytes a segment loses are in a synced scratch file.
+    RemovedBytesWritten,
+    /// The scratch file has the name the removed bytes keep.
+    RemovedBytesNamed,
     /// A segment's kept records are in a synced scratch file beside it.
     ScratchWritten,
     /// The scratch file has replaced the segment.
@@ -8444,18 +8442,62 @@ enum TruncationStep {
 }
 
 const WAL_SEGMENT_REWRITE_SUFFIX: &str = "rewrite-tmp";
+/// The directory beside the segments that holds what truncations removed.
+const WAL_REMOVED_DIR: &str = "removed";
 
-/// What one segment keeps after a truncation.
+/// What one segment keeps and loses in a truncation.
 struct SegmentTruncationPlan {
     path: PathBuf,
-    frames: Vec<WalFrame>,
-    commits: Vec<WalTransactionCommit>,
-    /// Whether the segment loses a record or a torn tail.
-    changed: bool,
+    /// The bytes of the records that stay, in their order.
+    kept: Vec<u8>,
+    /// The bytes of the records that go and of a torn last one, in their
+    /// order.
+    removed: Vec<u8>,
+    /// Where the first removed byte was in the segment.
+    removed_at: usize,
+}
+
+impl SegmentTruncationPlan {
+    fn new(path: PathBuf, scan: &SegmentScan, bytes: &[u8], keep_through: Option<Lsn>) -> Self {
+        let keeps = |lsn: Lsn| keep_through.is_some_and(|through| lsn <= through);
+        let frames = scan.frames.iter().map(|frame| keeps(frame.header.lsn));
+        let commits = scan.commits.iter().map(|commit| keeps(commit.last_lsn));
+        let mut records = scan
+            .frame_records
+            .iter()
+            .zip(frames)
+            .chain(scan.commit_records.iter().zip(commits))
+            .map(|(record, kept)| (record.clone(), kept))
+            .collect::<Vec<_>>();
+        records.extend(scan.torn_at.map(|at| (at..bytes.len(), false)));
+        records.sort_by_key(|(record, _)| record.start);
+        let mut plan = Self {
+            path,
+            kept: Vec::new(),
+            removed: Vec::new(),
+            removed_at: 0,
+        };
+        for (record, kept) in records {
+            if kept {
+                plan.kept.extend_from_slice(&bytes[record]);
+            } else {
+                if plan.removed.is_empty() {
+                    plan.removed_at = record.start;
+                }
+                plan.removed.extend_from_slice(&bytes[record]);
+            }
+        }
+        plan
+    }
 }
 
 /// Drops every record after `keep_through`, or every record when it is
 /// `None`, without ever removing a committed record first.
+///
+/// The whole log is read before anything changes, so a damaged one is refused
+/// as it is. Then every byte that will go is kept beside the segments, see
+/// [`keep_removed_bytes`]. Only when all of them are durable is a segment
+/// changed.
 ///
 /// Each segment is handled on its own. A segment with nothing to drop is not
 /// touched. A segment that loses records is rebuilt in a scratch file beside
@@ -8464,7 +8506,7 @@ struct SegmentTruncationPlan {
 /// segment that keeps nothing is removed, highest first, so a crash never
 /// leaves a gap in the segment sequence; rotation refuses a next segment that
 /// already exists, so an emptied one cannot stay. Records stay in the segment
-/// they were written to.
+/// they were written to, and their bytes and order stay as they were.
 ///
 /// A crash at any step leaves a log that recovery reads as the same committed
 /// history, possibly with the tail still present. Running the truncation
@@ -8474,56 +8516,29 @@ fn truncate_filesystem_segments(
     keep_through: Option<Lsn>,
     on_step: &mut dyn FnMut(TruncationStep) -> Result<(), WalStoreError>,
 ) -> Result<(), WalStoreError> {
+    let mut plans = Vec::new();
+    visit_filesystem_segments(root, &mut |path, scan, bytes| {
+        plans.push(SegmentTruncationPlan::new(path, &scan, bytes, keep_through));
+    })?;
+
     fs::create_dir_all(root)?;
     fs::create_dir_all(segments_dir(root))?;
     remove_stale_rewrite_scratch_files(root)?;
-
-    let mut plans = Vec::new();
-    for path in segment_paths(root)? {
-        let (frames, commits, torn_tail) = read_segment_file(&path)?;
-        let before = frames.len() + commits.len();
-        let frames = frames
-            .into_iter()
-            .filter(|frame| keep_through.is_some_and(|lsn| frame.header.lsn <= lsn))
-            .collect::<Vec<_>>();
-        let commits = commits
-            .into_iter()
-            .filter(|commit| keep_through.is_some_and(|lsn| commit.last_lsn <= lsn))
-            .collect::<Vec<_>>();
-        let changed = torn_tail || frames.len() + commits.len() != before;
-        plans.push(SegmentTruncationPlan {
-            path,
-            frames,
-            commits,
-            changed,
-        });
-    }
+    keep_removed_bytes(root, &plans, on_step)?;
 
     // The first segment always stays. Later segments that keep nothing are
     // removed only as a suffix of the sequence.
     let mut first_removed = plans.len();
-    while first_removed > 1 {
-        let plan = &plans[first_removed - 1];
-        if plan.frames.is_empty() && plan.commits.is_empty() {
-            first_removed -= 1;
-        } else {
-            break;
-        }
+    while first_removed > 1 && plans[first_removed - 1].kept.is_empty() {
+        first_removed -= 1;
     }
 
     for plan in &plans[..first_removed] {
-        if !plan.changed {
+        if plan.removed.is_empty() {
             continue;
         }
         let scratch = rewrite_scratch_path(&plan.path);
-        File::create(&scratch)?;
-        for frame in &plan.frames {
-            append_segment_record(&scratch, DiskWalRecord::Frame(frame), false)?;
-        }
-        for commit in &plan.commits {
-            append_segment_record(&scratch, DiskWalRecord::Commit(commit), false)?;
-        }
-        File::options().append(true).open(&scratch)?.sync_all()?;
+        write_synced(&scratch, &plan.kept)?;
         on_step(TruncationStep::ScratchWritten)?;
         fs::rename(&scratch, &plan.path)?;
         on_step(TruncationStep::SegmentReplaced)?;
@@ -8543,6 +8558,49 @@ fn truncate_filesystem_segments(
         File::create(&path)?.sync_all()?;
         sync_containing_directory(&path)?;
     }
+    Ok(())
+}
+
+/// Makes the bytes a truncation is about to remove durable in the log's
+/// `removed` directory, one file for each segment that loses any.
+///
+/// Recovery never reads that directory and never deletes from it. The file's
+/// name holds the segment, the offset the bytes were at and their BLAKE3
+/// digest. So a later tail at the same offset gets a file of its own, and a
+/// truncation that is repeated after a crash writes the same file again. The
+/// name appears by a rename of a synced file, so it never names a part.
+fn keep_removed_bytes(
+    root: &Path,
+    plans: &[SegmentTruncationPlan],
+    on_step: &mut dyn FnMut(TruncationStep) -> Result<(), WalStoreError>,
+) -> Result<(), WalStoreError> {
+    if plans.iter().all(|plan| plan.removed.is_empty()) {
+        return Ok(());
+    }
+    let directory = root.join(WAL_REMOVED_DIR);
+    fs::create_dir_all(&directory)?;
+    sync_directory_store(root)?;
+    for plan in plans.iter().filter(|plan| !plan.removed.is_empty()) {
+        let kept = directory.join(format!(
+            "segment-{:020}-at-{}-{}.bin",
+            parse_segment_id(&plan.path)?.as_u64(),
+            plan.removed_at,
+            blake3::hash(&plan.removed).to_hex(),
+        ));
+        let scratch = rewrite_scratch_path(&kept);
+        write_synced(&scratch, &plan.removed)?;
+        on_step(TruncationStep::RemovedBytesWritten)?;
+        fs::rename(&scratch, &kept)?;
+        on_step(TruncationStep::RemovedBytesNamed)?;
+    }
+    sync_directory_store(&directory)?;
+    on_step(TruncationStep::DirectorySynced)
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), WalStoreError> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -8990,6 +9048,18 @@ fn write_writer_epoch_ledger_atomic(
     }
     fs::rename(temp, path)?;
     sync_directory_store(root)
+}
+
+/// Reads the writer epoch ledger and brings it up to the commits in the log.
+///
+/// The whole log is read and judged first, and nothing is written here. A
+/// check of what the ledger says against what the log holds belongs before
+/// the reconciliation, which replaces the ledger's own view.
+fn read_reconciled_writer_epoch_ledger(root: &Path) -> Result<WriterEpochLedger, WalStoreError> {
+    let mut ledger = read_writer_epoch_ledger(root)?;
+    let commits = read_filesystem_segments(root)?.1;
+    reconcile_writer_epoch_closures(&mut ledger, &commits)?;
+    Ok(ledger)
 }
 
 fn reconcile_writer_epoch_closures(
@@ -10579,12 +10649,20 @@ pub enum WalStoreError {
     /// Filesystem I/O failed.
     #[error("WAL filesystem I/O failed: {0}")]
     Io(String),
-    /// Segment record digest mismatch.
-    #[error("WAL segment record digest mismatch")]
-    SegmentRecordDigestMismatch,
-    /// Segment record kind was not recognized.
-    #[error("unknown WAL disk record kind {0}")]
-    UnknownDiskRecordKind(u8),
+    /// A segment holds something no writer and no torn write leaves there.
+    /// Nothing was changed.
+    #[error(
+        "WAL segment {} is damaged at byte {offset}: {damage}; the log was left as it is, so keep a copy of its directory and restore the segment from a good one",
+        .segment_id.as_u64()
+    )]
+    DamagedSegment {
+        /// The damaged segment.
+        segment_id: WalSegmentId,
+        /// Where in the segment the record starts that shows the damage.
+        offset: u64,
+        /// What contradicts an intact or a torn record.
+        damage: WalSegmentDamage,
+    },
     /// Segment filename could not be parsed.
     #[error("invalid WAL segment filename {0}")]
     InvalidSegmentFileName(String),
@@ -11418,8 +11496,9 @@ fn encode_frame(frame: &WalFrame) -> Vec<u8> {
     out
 }
 
-fn decode_frame(bytes: &[u8]) -> Result<WalFrame, WalDecodeError> {
-    let mut cursor = WalPayloadCursor::new(bytes);
+fn decode_frame_header(
+    cursor: &mut WalPayloadCursor<'_>,
+) -> Result<WalFrameHeader, WalDecodeError> {
     let wal_version = cursor.read_u16()?;
     let writer_epoch = WriterEpochId::from_hash(cursor.read_hash()?);
     let segment_id = WalSegmentId::from_raw(cursor.read_u64()?);
@@ -11438,36 +11517,42 @@ fn decode_frame(bytes: &[u8]) -> Result<WalFrame, WalDecodeError> {
     let encryption_or_redaction_posture = WalRedactionPosture::from_code(cursor.read_u8()?)?;
     let previous_frame_digest = cursor.read_hash()?;
     let header_checksum = cursor.read_u32()?;
+    Ok(WalFrameHeader {
+        wal_version,
+        writer_epoch,
+        segment_id,
+        lsn,
+        transaction_id,
+        transaction_local_index,
+        record_kind,
+        payload_len,
+        payload_digest,
+        payload_codec_id,
+        payload_schema_id,
+        payload_schema_version,
+        canonical_encoding_version,
+        digest_domain,
+        compression_kind,
+        encryption_or_redaction_posture,
+        previous_frame_digest,
+        header_checksum,
+    })
+}
+
+fn decode_frame(bytes: &[u8]) -> Result<WalFrame, WalDecodeError> {
+    let mut cursor = WalPayloadCursor::new(bytes);
+    let header = decode_frame_header(&mut cursor)?;
     let payload_schema_version_recorded = cursor.read_u16()?;
     let canonical_bytes = cursor.read_vec()?;
     let frame_checksum = cursor.read_u32()?;
     cursor.finish()?;
     let frame = WalFrame {
-        header: WalFrameHeader {
-            wal_version,
-            writer_epoch,
-            segment_id,
-            lsn,
-            transaction_id,
-            transaction_local_index,
-            record_kind,
-            payload_len,
-            payload_digest,
-            payload_codec_id,
-            payload_schema_id,
-            payload_schema_version,
-            canonical_encoding_version,
-            digest_domain,
-            compression_kind,
-            encryption_or_redaction_posture,
-            previous_frame_digest,
-            header_checksum,
-        },
         payload: WalRecordPayload::new(
-            record_kind,
+            header.record_kind,
             payload_schema_version_recorded,
             canonical_bytes,
         ),
+        header,
         trailer: WalFrameTrailer { frame_checksum },
     };
     frame

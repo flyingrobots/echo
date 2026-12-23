@@ -25,11 +25,11 @@ python3 -m venv /tmp/echo-lab
 
 ## What it runs
 
-**One witness.** Eight cases, each presented twice: a rollback, an intact log, a fork, another valid successor, an altered statement, no witness, and a denied caller with a short and with an intact log. Four more authentic statements settle nothing and hold nothing: one two commits ahead, one with another parent, one that is not durable, and one of a refusal. Eight controls alter the result, and Axio has to name what each one breaks.
+**One witness.** 29 trials. In 25 of them a statement, or none, is presented, the store restarts, and it is presented again: rollbacks of one, two and eight commits, intact logs, other successors and parents, other lineages and worldlines, a replica that is behind, statements from before and after a fork, statements that are altered, not durable, refused or signed with an untrusted key, a store closed by its own check, no witness, and a denied caller. Four go on to a repair, a wrong repair, a fork, and a history that changes during the inspection. An observer reads the store's log and the count at its admission port. Eleven controls run a wrong procedure on every trial, and three change the evidence.
 
 **Five witnesses.** All 32 sets, in all 326 orders of arrival. Sixteen restore the history.
 
-**Quarantine.** Each of the 27 pairings of a sufficient set with a witness outside it, once with an altered packet and once with a denied sender, at every place in the order: 214 runs. The history is restored each time and the packet is set aside with its reason. A signed conflict is a dispute in all six orders. Thirteen further sets of signed packets, in every order, cover what the fixtures cannot: a bad record in a good packet, a statement about another store or by another issuer, a malformed packet, a false sender name, and statements that exclude each other or the local basis. Twelve trials go to Axio. Two of them set a packet aside, say so, and are eligible. The other ten are not, each for the obligation named in advance.
+**Quarantine.** Each of the 27 pairings of a sufficient set with a witness outside it, once with an altered packet and once with a denied sender, at every place in the order: 214 runs. The history is restored each time and the packet is set aside with its reason. A signed conflict is a dispute in all six orders. 25 further sets of signed packets, in every order, cover what the fixtures cannot: a bad record in a good packet, a statement about another store or worldline or by another issuer, a malformed packet, a false sender name, statements about shorter and longer intervals, statements that exclude each other or the local basis, and such a statement inside a packet that is itself invalid. Twelve trials go to Axio. Two of them set a packet aside, say so, and are eligible. The other ten are not, each for the obligation named in advance.
 
 Every expected result comes from how the case was built: the table of which witness holds which record, the parents of each record, and the digest of the original history. None comes from the recovery under test.
 
@@ -42,6 +42,8 @@ The first version stopped at the first packet that was denied or invalid, and a 
 - a statement that excludes the local basis is a dispute, not a foreign statement;
 - an incomplete answer names records that are held but wait for a parent;
 - every answer says what it establishes;
+- the issuer's statement is judged apart from its packet, and at every place that two statements share;
+- a loss of more than one commit is found, a fork supersedes older statements, and a hold can end;
 - the order of the records is found from their parents and no longer assumed.
 
 The table of the 32 sets came out the same.
@@ -50,7 +52,7 @@ The table of the 32 sets came out the same.
 
 - The issuer stands for Echo. Echo signs nothing today. A public key in a fixture is not a source of trust.
 - The extra signed cases use keys made from words in the source. They prove nothing outside this lab.
-- There is no network, no storage, no discovery and no real permission check. Holds are kept in memory. The lab never submits anything because it has nothing to submit to, which is no evidence about Echo.
+- There is no network, no storage, no discovery and no real permission check. Holds are kept in memory. The store and its admission port are small stand-ins, so that nothing was submitted here is no evidence about Echo.
 - A list that names every record of the history comes with each statement. Echo has no such list.
 - The adapter is trusted. It decodes the evidence, checks the signatures and makes the claims. Axio decides whether the claims meet the policy. An Axio that reads Echo's records by itself does not exist yet, and a receipt from this lab must not be read as one from it.
 - The code is no parser for hostile input.

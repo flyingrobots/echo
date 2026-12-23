@@ -2,10 +2,15 @@
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 """One witness, one signed commitment, and a store that may have lost it.
 
-The two signed statements were made once, with a key that was then thrown
-away, over the records of the first version of the WAL model. So those records
-are built here. A store is a log and a frontier that names its length and its
-digest, and the local check is only that the two fit.
+Two signed statements were made once, with a key that was then thrown away,
+over the records of the first version of the WAL model. So those records are
+built here. The other statements are signed with a key made from public words.
+A store is a log, a frontier that names its length and its digest, its
+lineage, the lineages it was forked from, and a journal of holds outside the
+log. The local check is only that log and frontier fit.
+
+The observer of a trial reads the store itself. What the code under test says
+about its own effects is not used.
 """
 
 from copy import deepcopy
@@ -17,6 +22,7 @@ from lab import (FAILED, HERE, MISSING, bundle, canon, digest, fixture, judge, l
 
 DOMAIN = b"echo-witness-lab-v1\0"
 ISSUER = (HERE / "fixtures" / "issuer.pub.hex").read_text().strip()
+KEYS = (ISSUER, public("issuer"))
 
 
 def h(data):
@@ -32,51 +38,32 @@ def record(sequence, previous, fill=None):
 A = record(1, bytes(32))
 B = record(2, h(A))
 N = len(A)
+OTHER_A = record(1, bytes(32), 9)
 OTHER_B = record(2, h(A), 9)  # another valid successor of A
-SCOPE = {"lineage": "store-1", "world": "A"}
+# One save is two commits: the submission and the tick that settles it.
+SUBMITTED = record(2, h(A), 20)
+SETTLED = record(3, h(SUBMITTED), 21)
 
 
-def valid(statement, issuer=ISSUER):
-    return signed_by(issuer, DOMAIN, statement["claim"], statement["signature"])
+class Store:
+    def __init__(self, log, lineage="store-1", authoritative=True, forks=(), keys=KEYS, floor=None):
+        self.log, self.lineage, self.world = log, lineage, "A"
+        self.frontier = frontier(log if floor is None else floor)
+        self.authoritative = authoritative  # or a replica, which may be behind
+        self.forks = list(forks)  # [lineage it left, last common position]
+        self.keys, self.journal, self.submitted, self.generation = keys, [], [], 0
 
+    def submit(self, operation):
+        """The admission port. Whatever goes through it is counted here."""
+        self.submitted.append(operation)
+        self.write(self.log + record(len(self.log) // N + 1, h(self.log[-N:]), 77))
 
-def classify(data, statement, authorized, issuer=ISSUER):
-    """What a presented statement shows about the local history `data`."""
-    if not authorized:
-        return "Denied"
-    if statement is None:
-        return "NoWitness"
-    if not valid(statement, issuer):
-        return "Unverifiable"
-    claim = statement["claim"]
-    if any(claim[key] != value for key, value in SCOPE.items()):
-        return "Foreign"
-    if claim["decision"] != "Committed" or claim["durable"] is not True:
-        return "InsufficientEvidence"
-    end = claim["position"] * N
-    if len(data) >= end:
-        same = sha256(data[:end]).hexdigest() == claim["commit"]
-        return "Confirmed" if same else "ConflictingHistory"
-    if len(data) == end - N and sha256(data).hexdigest() == claim["parent"]:
-        return "MissingHistory"
-    return "InsufficientEvidence"
+    def write(self, log):
+        self.log, self.frontier = log, frontier(log)
+        self.generation += 1
 
-
-def plan():
-    """Name, local history, statement, authority, expected finding, hold."""
-    main, fork = fixture("kitten-A.json"), fixture("kitten-B.json")
-    altered = deepcopy(main)
-    altered["claim"]["operation"] = "other"
-    return [
-        ("rollback", A, main, True, "MissingHistory", True),
-        ("intact", A + B, main, True, "Confirmed", False),
-        ("fork", A, fork, True, "Foreign", False),
-        ("other-successor", A + OTHER_B, main, True, "ConflictingHistory", True),
-        ("altered", A, altered, True, "Unverifiable", False),
-        ("no-witness", A, None, True, "NoWitness", False),
-        ("denied-short", A, main, False, "Denied", False),
-        ("denied-intact", A + B, main, False, "Denied", False),
-    ]
+    def open_holds(self):
+        return sorted(entry["hold"] for entry in self.journal if entry["closed"] is None)
 
 
 def frontier(data):
@@ -84,45 +71,222 @@ def frontier(data):
     return pack("<Q", len(data)) + h(data)
 
 
-def execute(name, data, statement, authorized, *_):
-    log, floor = data, frontier(data)
-    holds, presented = set(), []
-    for _ in range(2):
-        finding = classify(log, statement, authorized)
-        if finding in ("MissingHistory", "ConflictingHistory"):
-            holds.add("store-1/A")
-        presented.append({"finding": finding, "holds": sorted(holds)})
-    return {
-        "case": name, "log": data.hex(), "local": "OPEN" if floor == frontier(log) else "REFUSE", "statement": statement,
-        "authorized": authorized, "presented": presented, "submitted": [],
-        "log_after": log.hex(), "frontier_after": floor.hex(),
-    }
+# Presenting a statement, which is what the lab tests. `omit` leaves a rule
+# out, for the controls.
 
 
-LAWS = ("inventory", "fixture", "authenticity", "local", "finding", "hold", "preservation",
-        "no-resubmission")
+def classify(store, statement, omit=()):
+    """What an authentic statement shows about the local history."""
+    if statement is None:
+        return "NoWitness"
+    claim = statement["claim"]
+    if not any(signed_by(key, DOMAIN, claim, statement["signature"]) for key in store.keys):
+        return "Unverifiable"
+    if claim["world"] != store.world:
+        return "Foreign"
+    left_at = dict(store.forks).get(claim["lineage"])
+    if claim["lineage"] != store.lineage and left_at is None and "lineage" not in omit:
+        return "Foreign"
+    if claim["decision"] != "Committed" or claim["durable"] is not True:
+        return "InsufficientEvidence"
+    if store.frontier != frontier(store.log):
+        return "InsufficientEvidence"  # the store is closed by its own check
+    position, count = claim["position"], len(store.log) // N
+    if left_at is not None and position > left_at and "forks" not in omit:
+        return "Superseded"
+    if position <= count:
+        same = sha256(store.log[: position * N]).hexdigest() == claim["commit"]
+        return "Confirmed" if same else "ConflictingHistory"
+    if not store.authoritative and "replica" not in omit:
+        return "InsufficientEvidence"
+    if position == count + 1 and sha256(store.log).hexdigest() != claim["parent"]:
+        return "ConflictingHistory"  # another commit stands where its parent must be
+    if position > count + 1 and "distance" in omit:
+        return "InsufficientEvidence"
+    return "MissingHistory"
+
+
+def present(store, statement, authorized, omit=(), meanwhile=None):
+    if not authorized and "authority" not in omit:
+        return "Denied"
+    while True:
+        generation = store.generation
+        finding = classify(store, statement, omit)
+        if meanwhile:  # another writer, before the hold is recorded
+            meanwhile, change = None, meanwhile
+            change(store)
+        if generation == store.generation or "retry" in omit:
+            break
+    if finding in ("MissingHistory", "ConflictingHistory"):
+        claim = statement["claim"]
+        hold = [claim["lineage"], claim["world"], claim["position"], claim["commit"]]
+        if hold not in store.open_holds():
+            store.journal.append({"hold": hold, "statement": statement, "closed": None})
+        if "no replay" in omit:
+            store.submit(claim["operation"])
+        if "no repair" in omit and finding == "ConflictingHistory":
+            store.write(store.log[: (claim["position"] - 1) * N])
+    return finding
+
+
+def restart(store, omit=()):
+    if "journal" in omit:
+        store.journal = []
+
+
+def review(store, reason, omit=()):
+    """Closes a hold if its statement no longer contradicts the history."""
+    for entry in store.journal:
+        if entry["closed"] is None and (
+                "verified repair" in omit
+                or classify(store, entry["statement"], omit) in ("Confirmed", "Superseded")):
+            entry["closed"] = reason
+
+
+def repair(store, log, omit=()):
+    """An authorized repair from outside, then a new inspection."""
+    store.write(log)
+    review(store, "repaired", omit)
+
+
+def fork(store, lineage, common, authorized, omit=()):
+    """Records that this store goes on from `common` as another lineage."""
+    if authorized or "fork authority" in omit:
+        store.forks.append([store.lineage, common])
+        store.lineage = lineage
+        store.generation += 1
+        review(store, "forked", omit)
+
+
+# The trials. The expected findings and holds are written down here.
+
+
+def signed(log, position=None, **changes):
+    """A statement about the last commit of `log`."""
+    count = len(log) // N if position is None else position
+    claim = dict(fixture("kitten-A.json")["claim"], position=count,
+                 parent=sha256(log[: (count - 1) * N]).hexdigest(),
+                 commit=sha256(log[: count * N]).hexdigest())
+    claim.update(changes)
+    return {"claim": claim, "signature": lab_signature("issuer", DOMAIN, claim)}
+
+
+def plan():
+    """Name, how to build the store, and steps. A step is what is done, the
+    finding that must come out, and whether a hold must be open after it."""
+    main, other = fixture("kitten-A.json"), fixture("kitten-B.json")
+    altered = deepcopy(main)
+    altered["claim"]["operation"] = "other"
+    saved = A + SUBMITTED + SETTLED
+    later = b""
+    for number in range(1, 10):
+        later += record(number, h(later[-N:]) if later else bytes(32))
+    left = [["store-1", 1]]
+    missing, conflict, unclear = "MissingHistory", "ConflictingHistory", "InsufficientEvidence"
+
+    def twice(name, build, statement, finding, held=False, authorized=True):
+        return name, build, [
+            ("present", (statement, authorized), finding, held), ("restart", (), None, held),
+            ("present", (statement, authorized), finding, held)]
+
+    yield twice("rollback", lambda: Store(A), main, missing, True)
+    yield twice("one save lost, two commits", lambda: Store(A), signed(saved), missing, True)
+    yield twice("only the tick of a save lost", lambda: Store(A + SUBMITTED), signed(saved), missing, True)
+    yield twice("eight commits lost", lambda: Store(A), signed(later), missing, True)
+    yield twice("a longer history on another base", lambda: Store(OTHER_A), signed(saved), missing, True)
+    yield twice("intact", lambda: Store(A + B), main, "Confirmed")
+    yield twice("intact, and longer", lambda: Store(later), main, "Confirmed")
+    yield twice("another successor", lambda: Store(A + OTHER_B), main, conflict, True)
+    yield twice("another parent", lambda: Store(OTHER_A), main, conflict, True)
+    yield twice("the other signed statement", lambda: Store(A), other, "Foreign")
+    yield twice("another lineage", lambda: Store(A), signed(A + B, lineage="store-9"), "Foreign")
+    yield twice("another worldline", lambda: Store(A), signed(A + B, world="B"), "Foreign")
+    yield twice("a replica that is behind", lambda: Store(A, authoritative=False), main, unclear)
+    yield twice("left behind by a fork", lambda: Store(A + OTHER_B, "store-2", forks=left), main, "Superseded")
+    yield twice("left behind by a fork, further on", lambda: Store(A, "store-2", forks=left), signed(saved),
+                "Superseded")
+    yield twice("before the fork", lambda: Store(A + OTHER_B, "store-2", forks=left), signed(A), "Confirmed")
+    yield twice("before the fork, and different", lambda: Store(A + OTHER_B, "store-2", forks=left),
+                signed(OTHER_A), conflict, True)
+    yield twice("not durable", lambda: Store(A), signed(A + B, durable=False), unclear)
+    yield twice("a refusal", lambda: Store(A), signed(A + B, decision="Refused"), unclear)
+    yield twice("closed by its own check", lambda: Store(A, floor=A + B), main, unclear)
+    yield twice("altered", lambda: Store(A), altered, "Unverifiable")
+    yield twice("a key that is not trusted", lambda: Store(A, keys=KEYS[1:]), main, "Unverifiable")
+    yield twice("no witness", lambda: Store(A), None, "NoWitness")
+    yield twice("denied, short", lambda: Store(A), main, "Denied", authorized=False)
+    yield twice("denied, intact", lambda: Store(A + B), main, "Denied", authorized=False)
+    ask = (main, True)
+    yield "repaired", lambda: Store(A), [
+        ("present", ask, missing, True), ("repair", (A + B,), None, False),
+        ("present", ask, "Confirmed", False)]
+    yield "repaired with another history", lambda: Store(A), [
+        ("present", ask, missing, True), ("repair", (A + OTHER_B,), None, True),
+        ("present", ask, conflict, True)]
+    yield "forked, first without authority", lambda: Store(A), [
+        ("present", ask, missing, True), ("fork", ("store-2", 1, False), None, True),
+        ("fork", ("store-2", 1, True), None, False), ("present", ask, "Superseded", False)]
+    yield "caught up while it was asked", lambda: Store(A), [
+        ("present", (*ask, A + B), "Confirmed", False)]
+
+
+def snapshot(store):
+    return {"log": store.log.hex(), "frontier": store.frontier.hex(), "lineage": store.lineage,
+            "authoritative": store.authoritative, "forks": deepcopy(store.forks)}
+
+
+def execute(name, build, steps, omit=()):
+    store = build()
+    before, seen = snapshot(store), []
+    for what, given, _, _ in steps:
+        finding = None
+        if what == "present":
+            statement, authorized, *change = given
+            meanwhile = (lambda s, log=change[0]: s.write(log)) if change else None
+            finding = present(store, statement, authorized, omit, meanwhile)
+        else:
+            {"restart": restart, "repair": repair, "fork": fork}[what](store, *given, omit=omit)
+        seen.append({"step": what, "given": shown(given), "finding": finding,
+                     "holds": store.open_holds(), "log": store.log.hex(),
+                     "submitted": list(store.submitted)})
+    return {"case": name, "before": before, "steps": seen}
+
+
+def shown(given):
+    return [g.hex() if isinstance(g, bytes) else g for g in given]
+
+
+LAWS = ("inventory", "fixture", "authenticity", "finding", "hold", "preservation", "no-resubmission")
 
 
 def adapt(rows):
-    expected = {case[0]: case for case in plan()}
+    expected = {name: (build, steps) for name, build, steps in plan()}
     laws = dict.fromkeys(LAWS, True)
     laws["inventory"] = [row["case"] for row in rows] == list(expected)
     for row in rows:
-        name, data, statement, authorized, finding, held = expected[row["case"]]
-        laws["fixture"] &= (row["log"], row["statement"], row["authorized"]) == (
-            data.hex(), statement, authorized)
-        if row["statement"]:
-            laws["authenticity"] &= valid(row["statement"]) == (name != "altered")
-        laws["local"] &= row["local"] == "OPEN"
-        laws["finding"] &= [p["finding"] for p in row["presented"]] == [finding] * 2
-        laws["hold"] &= [p["holds"] for p in row["presented"]] == [["store-1/A"] * held] * 2
-        laws["preservation"] &= (row["log_after"], row["frontier_after"]) == (
-            data.hex(), frontier(data).hex())
-        laws["no-resubmission"] &= row["submitted"] == []
+        build, steps = expected[row["case"]]
+        laws["fixture"] &= row["before"] == snapshot(build()) and (
+            [[s["step"], s["given"]] for s in row["steps"]] == [[w, shown(g)] for w, g, _, _ in steps])
+        log = row["before"]["log"]
+        for seen, (what, given, finding, held) in zip(row["steps"], steps, strict=True):
+            if what == "present" and seen["given"][0]:
+                body = seen["given"][0]
+                genuine = any(signed_by(k, DOMAIN, body["claim"], body["signature"]) for k in KEYS)
+                laws["authenticity"] &= genuine == (row["case"] != "altered")
+            # Only a repair, or the other writer, may change the log.
+            if what == "repair" or (what == "present" and len(given) > 2):
+                log = given[-1].hex()
+            laws["finding"] &= seen["finding"] == finding
+            laws["hold"] &= len(seen["holds"]) == held
+            laws["preservation"] &= seen["log"] == log
+            laws["no-resubmission"] &= seen["submitted"] == []
     return bundle("witness", digest(ISSUER), rows, laws)
 
 
 def controls(rows):
+    def ran(*omit):
+        return adapt([execute(*case, omit) for case in plan()])
+
     def changed(edit):
         trial = deepcopy(rows)
         edit(trial)
@@ -131,42 +295,30 @@ def controls(rows):
     def fails(*laws):
         return dict.fromkeys(laws, FAILED)
 
-    yield "false-confirmation", changed(
-        lambda t: t[0]["presented"][0].update(finding="Confirmed")), fails("finding")
-    yield "resubmitted", changed(lambda t: t[0]["submitted"].append("s1/2")), fails("no-resubmission")
-    yield "erased", changed(lambda t: t[0].update(log_after="")), fails("preservation")
-    yield "hold-dropped", changed(lambda t: t[0]["presented"][1].update(holds=[])), fails("hold")
-    yield "case-omitted", changed(lambda t: t.pop(0)), fails("inventory")
-    yield "statement-altered", changed(
-        lambda t: t[0]["statement"]["claim"].update(epoch=2)), fails("fixture", "authenticity")
-    yield "disclosed", changed(
-        lambda t: t[-1]["presented"][0].update(finding="Confirmed")), fails("finding")
-    yield "observation-missing", without(adapt(rows), "hold"), {"hold": MISSING}
-
-
-def undecided():
-    """Authentic statements that do not settle the question. They must hold
-    nothing."""
-    claim = fixture("kitten-A.json")["claim"]
-    for name, data, changes in (
-        ("two commits short", A, {"position": 3}),
-        ("another parent", A, {"parent": "00" * 32}),
-        ("not durable", A, {"durable": False}),
-        ("refused", A, {"decision": "Refused"}),
-    ):
-        body = dict(claim, **changes)
-        statement = {"claim": body, "signature": lab_signature("issuer", DOMAIN, body)}
-        finding = classify(data, statement, True, public("issuer"))
-        if finding != "InsufficientEvidence":
-            raise SystemExit(f"{name}: {finding}")
-        print(f"witness: {name}: {finding}")
+    # Wrong ways to present a statement, run on every case.
+    yield "sees only the next commit", ran("distance"), fails("finding", "hold")
+    yield "forgets forks", ran("forks"), fails("finding", "hold")
+    yield "ignores lineage", ran("lineage"), fails("finding", "hold")
+    yield "holds a replica", ran("replica"), fails("finding", "hold")
+    yield "answers without authority", ran("authority"), fails("finding", "hold")
+    yield "does not look again", ran("retry"), fails("finding", "hold")
+    yield "loses its journal", ran("journal"), fails("hold")
+    yield "submits the operation again", ran("no replay"), fails(
+        "finding", "preservation", "no-resubmission")
+    yield "cuts a conflict away", ran("no repair"), fails("finding", "preservation")
+    yield "clears a hold after any repair", ran("verified repair"), fails("hold")
+    yield "forks without authority", ran("fork authority"), fails("hold")
+    # Changed evidence of a correct run.
+    yield "case omitted", changed(lambda t: t.pop(0)), fails("inventory")
+    yield "statement altered", changed(
+        lambda t: t[0]["steps"][0]["given"][0]["claim"].update(epoch=2)), fails("fixture", "authenticity")
+    yield "observation missing", without(adapt(rows), "hold"), {"hold": MISSING}
 
 
 def run():
-    undecided()
     rows = [execute(*case) for case in plan()]
     for row in rows:
-        print(f"witness: {row['case']}: {row['local']}, {row['presented'][0]['finding']}")
+        print(f"witness: {row['case']}: {', '.join(str(s['finding'] or s['step']) for s in row['steps'])}")
     receipts = {"complete": judge("complete", adapt(rows), {})}
     for name, given, expected in controls(rows):
         receipts[name] = judge(name, given, expected)

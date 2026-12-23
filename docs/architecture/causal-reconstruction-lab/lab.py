@@ -73,7 +73,7 @@ def bundle(target, base, observed, laws):
     head = digest(observed)
     identity = {
         "repository": "flyingrobots/echo", "pull_request": "synthetic", "target": target,
-        "base": base, "head": head, "integration": "lab-2",
+        "base": base, "head": head, "integration": "lab-3",
     }
     return {
         "schema": "axio.m0.2.input/1",
@@ -83,7 +83,7 @@ def bundle(target, base, observed, laws):
             "trusted_producers": {law: ["adapter"] for law in laws}, "trusted_grant_issuers": [],
         },
         "policy": {
-            "id": f"{target}-2", "semantics": "baseline", "required": list(laws),
+            "id": f"{target}-3", "semantics": "baseline", "required": list(laws),
             "dependencies": [], "exception_allowed": [],
         },
         "grant": None,

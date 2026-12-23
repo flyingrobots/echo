@@ -5,8 +5,10 @@
 A packet is signed by the witness that sends it. In it are a statement signed
 by the issuer, with the digest of every record of the history, and some of
 the records. Packets are judged one by one. One that is not valid is set
-aside with a reason and never stops the others. Two authentic statements that
-exclude each other are a dispute, and no history is chosen.
+aside with a reason and never stops the others. The issuer's statement is
+judged apart from the packet that carries it, since its own signature vouches
+for it. Two authentic statements that exclude each other are a dispute, and no
+history is chosen.
 """
 
 import csv
@@ -20,7 +22,8 @@ from lab import (FAILED, MISSING, bundle, canon, digest, fixture, judge, lab_sig
                  signed_by, without)
 
 DOMAIN = b"collective-1\0"
-SCOPE = {"store": "echo-1", "world": "A", "through": 105}
+SCOPE = {"store": "echo-1", "world": "A"}
+FIRST, TARGET = 100, 105  # the interval that is asked for
 
 # How the fixtures were built. Every expected result comes from here and from
 # the digest of the original history, which recovery is never given.
@@ -38,27 +41,39 @@ def authentic(public, signed):
         public, DOMAIN, signed.get("body"), signed.get("sig"))
 
 
-def examine(local, source, packet, allowed):
-    """Returns why the packet is set aside, or None with its statement."""
-    if source not in allowed:
-        return "denied", None
-    if source not in local["keys"] or not authentic(local["keys"][source], packet):
-        return "unverifiable", None
+def attested(local, packet):
+    """Judges the issuer's statement in a packet, whatever is wrong with the
+    packet. Returns why it is of no use, or None and the statement."""
     try:
-        body = packet["body"]
-        if body["name"] != source or not authentic(local["issuer"], body["receipt"]):
+        signed = packet["body"]["receipt"]
+        if not authentic(local["issuer"], signed):
             return "unverifiable", None
-        claim = body["receipt"]["body"]
+        claim = signed["body"]
         if any(claim[key] != value for key, value in SCOPE.items()):
             return "foreign", None
-        if len(claim["hashes"]) != 6 or not isinstance(claim["base"], str):
-            return "malformed", None
-        if not all(isinstance(r["id"], int) and isinstance(r["parents"], list)
-                   for r in body["records"]):
+        hashes, through = claim["hashes"], claim["through"]
+        if (not isinstance(hashes, list) or not isinstance(claim["base"], str)
+                or not all(isinstance(d, str) and len(d) == 64 for d in hashes)
+                or type(through) is not int or len(hashes) != through - FIRST + 1):
             return "malformed", None
     except (KeyError, TypeError):
         return "malformed", None
     return None, claim
+
+
+def examine(local, source, packet):
+    """Returns why the packet itself is set aside, or None."""
+    if source not in local["keys"] or not authentic(local["keys"][source], packet):
+        return "unverifiable"
+    try:
+        if packet["body"]["name"] != source:
+            return "unverifiable"
+        if not all(isinstance(r["id"], int) and isinstance(r["parents"], list)
+                   for r in packet["body"]["records"]):
+            return "malformed"
+    except (KeyError, TypeError):
+        return "malformed"
+    return None
 
 
 def recover(local, packets, allowed):
@@ -66,41 +81,58 @@ def recover(local, packets, allowed):
     stored = canon(basis)
     if (pack("<Q", len(stored)) + sha256(stored).digest()).hex() != local["frontier"]:
         raise ValueError("the local store does not match its own frontier")
-    claims, held, aside = {}, {}, {}
+    claims, usable, aside = {}, [], {}
     for source, packet in packets:
         name = digest([source, packet])
-        reason, claim = examine(local, source, packet, allowed)
+        if source not in allowed:
+            reason = "denied"  # not opened, so nothing is said about what is in it
+        else:
+            unusable, claim = attested(local, packet)
+            if claim:
+                claims[digest(claim)] = claim
+            reason = examine(local, source, packet) or unusable
         if reason:
             aside[name] = {"from": source, "packet": name, "reason": reason}
-            continue
-        claims[digest(claim)] = claim
-        for record in packet["body"]["records"]:
-            own = digest(record)
-            if own == dict(zip(LOST, claim["hashes"][2:], strict=True)).get(record["id"]):
+        else:
+            usable.append((source, name, packet["body"]["records"]))
+    # What the statements say together, for each place in the history.
+    local_base = [digest(record) for record in basis]
+    places = {FIRST + i: {d} for i, d in enumerate(local_base)}
+    for claim in claims.values():
+        for i, d in enumerate(claim["hashes"]):
+            places.setdefault(FIRST + i, set()).add(d)
+    disputed = any(len(found) > 1 for found in places.values()) or any(
+        claim["base"] != digest(basis) for claim in claims.values())
+    held = {}
+    for source, name, records in usable:
+        for record in records:
+            own, known = digest(record), places.get(record["id"], set())
+            if own in known:
                 held[own] = record
             else:
                 # The sender vouches for the packet, not for the history. Its
                 # other records are checked by digest just as this one was.
-                aside[name + own] = {
-                    "from": source, "packet": name, "record": own, "reason": "not in the history"}
+                aside[name + own] = {"from": source, "packet": name, "record": own,
+                                     "reason": "not in the history" if known else "not attested"}
     result = {"quarantined": [aside[key] for key in sorted(aside)]}
-    if not claims:
-        return dict(result, status="NoWitness", establishes="nothing")
-    local_base = [digest(record) for record in basis]
-    if len(claims) > 1 or any(
-            c["base"] != digest(basis) or c["hashes"][:2] != local_base for c in claims.values()):
+    if disputed:
         return dict(result, status="Disputed", establishes="nothing", statements=sorted(claims))
-    (claim,) = claims.values()
-    known, history, waiting = set(local_base), list(basis), dict(held)
+    if max(places) == basis[-1]["id"]:  # no statement, or none that goes further
+        return dict(result, status="NoWitness", establishes="nothing")
+    if max(places) > TARGET:
+        result["beyond"] = max(places)  # the issuer attests to more than was asked for
+    known, history = set(local_base), list(basis)
+    waiting = {d: r for d, r in held.items() if r["id"] in LOST}
     while ready := [d for d in waiting if set(waiting[d]["parents"]) <= known]:
         known.update(ready)
         history.extend(waiting.pop(d) for d in ready)
     history.sort(key=lambda r: r["id"])  # a stable order, not a causal one
-    if len(history) == len(claim["hashes"]):
+    if [r["id"] for r in history] == list(range(FIRST, TARGET + 1)):
         return dict(result, status="Reconstructed", establishes="transactions", candidate=history)
+    have = {r["id"] for r in held.values()}
     return dict(
         result, status="Incomplete", establishes="existence",
-        missing=[i for i, d in zip(LOST, claim["hashes"][2:]) if d not in held],
+        missing=[i for i in LOST if i not in have],
         closed=[r["id"] for r in history], blocked=sorted(r["id"] for r in waiting.values()))
 
 
@@ -238,7 +270,7 @@ def signed_cases(local, fixtures, oracle):
     records = {r["id"]: r for r in fixtures["basis"]}
     for packet in fixtures["packets"]:
         records.update({r["id"]: r for r in packet["body"]["records"]})
-    claim = dict(SCOPE, base=digest(fixtures["basis"]), hashes=[digest(records[i]) for i in PARENTS])
+    claim = dict(SCOPE, through=TARGET, base=digest(fixtures["basis"]), hashes=[digest(records[i]) for i in PARENTS])
     trust = dict(local, issuer=public("issuer"), keys={n: public(n) for n in [*NAMES, "Nox"]})
 
     def sent(name, carried, body=claim, issuer="issuer"):
@@ -253,6 +285,14 @@ def signed_cases(local, fixtures, oracle):
     james, fable, astra = good("James"), good("Fable"), good("Astra")
     full, dispute = outcome(set(LOST)), "Disputed"
     last = dict(claim, hashes=[*claim["hashes"][:5], "00" * 32])
+    shorter = dict(claim, through=104, hashes=claim["hashes"][:5])
+    longer = dict(claim, through=106, hashes=[*claim["hashes"], "11" * 32])
+
+    def other_102(body):
+        return dict(body, hashes=[*body["hashes"][:2], "00" * 32, *body["hashes"][3:]])
+
+    broken = sent("Nox", [], last)
+    broken[1]["sig"] = "00" * 64
     # Name, packets, who may present, expected answer, expected reasons.
     cases = [
         ("one bad record beside one that is needed",
@@ -261,7 +301,31 @@ def signed_cases(local, fixtures, oracle):
          [fable, sent("Nox", [altered(102), records[105]])], outcome({103, 104, 105}),
          ["not in the history"]),
         ("a record from outside the interval",
-         [james, astra, sent("Nox", [dict(records[105], id=106)])], full, ["not in the history"]),
+         [james, astra, sent("Nox", [dict(records[105], id=106)])], full, ["not attested"]),
+        ("a statement about another worldline",
+         [james, astra, sent("Nox", [], dict(claim, world="B"))], full, ["foreign"]),
+        ("a statement whose digests are text",
+         [james, astra, sent("Nox", [], dict(claim, hashes="abcdef"))], full, ["malformed"]),
+        ("a statement whose digests are empty",
+         [james, astra, sent("Nox", [], dict(claim, hashes=[None] * 6))], full, ["malformed"]),
+        ("the same history in a statement with one more field",
+         [james, astra, sent("Nox", [], dict(claim, epoch=2))], full, []),
+        ("a shorter statement that agrees", [james, astra, sent("Nox", [], shorter)], full, []),
+        ("a longer statement that agrees",
+         [james, astra, sent("Nox", [], longer)], dict(full, beyond=106), []),
+        ("a statement that ends where the local history does",
+         [sent("Nox", [], dict(claim, through=101, hashes=claim["hashes"][:2]))], expected_for(0), []),
+        ("only a shorter statement, and every record",
+         [sent("Nox", [records[i] for i in LOST], shorter)], outcome({102, 103, 104}),
+         ["not attested"]),
+        ("another end, in a packet with a broken signature",
+         [james, astra, broken], dispute, ["unverifiable"]),
+        ("another end, in a packet without a list of records",
+         [james, astra, sent("Nox", 7, last)], dispute, ["malformed"]),
+        ("a shorter statement with another record",
+         [james, astra, sent("Nox", [], other_102(shorter))], dispute, []),
+        ("a longer statement with another record",
+         [james, astra, sent("Nox", [], other_102(longer))], dispute, []),
         ("a statement about another store",
          [james, astra, sent("Nox", [], dict(claim, store="echo-2"))], full, ["foreign"]),
         ("a statement by an unknown issuer",
@@ -296,7 +360,11 @@ def signed_cases(local, fixtures, oracle):
             if result != results[0]:
                 raise SystemExit(f"{name}: the order of arrival changed the answer")
         print(f"signed: {name}: {results[0]['status']}, set aside: {reasons}")
-    return len(trials)
+    try:
+        recover(dict(trust, frontier="00" * 40), [james, astra], NAMES)
+    except ValueError:
+        return len(trials)
+    raise SystemExit("a store that does not fit its frontier was used")
 
 
 def controls(local, fixtures, oracle):

@@ -249,10 +249,10 @@ fn a_correctly_derived_token_is_unknown_until_a_read_issues_it() -> TestResult {
     Ok(())
 }
 
-/// A refusal moves no coordinate in the reference, so a reading taken after
-/// one is the reading taken before it.
+/// Neither a refusal nor a save that changes nothing moves a coordinate in
+/// the reference, so a reading taken after one is the reading taken before.
 #[test]
-fn a_refusal_leaves_the_reading_as_it_was() -> TestResult {
+fn a_decision_that_writes_nothing_leaves_the_reading_as_it_was() -> TestResult {
     let mut aperture = aperture(SCOPE, b"one")?;
     let first = read(&mut aperture, FILE)?.basis;
     save(&mut aperture, 1, FILE, b"two")?;
@@ -263,5 +263,8 @@ fn a_refusal_leaves_the_reading_as_it_was() -> TestResult {
         decide(&mut aperture, number, FILE, basis, b"three")?;
         assert_eq!(read(&mut aperture, FILE)?, now);
     }
+    let same = decide(&mut aperture, 4, FILE, now.basis, b"two")?;
+    assert!(matches!(same, FileContentDecision::Unchanged { .. }));
+    assert_eq!(read(&mut aperture, FILE)?, now);
     Ok(())
 }

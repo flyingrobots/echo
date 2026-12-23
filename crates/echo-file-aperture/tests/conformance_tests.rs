@@ -212,6 +212,8 @@ impl Faulty {
     }
 
     /// Whether a binding could refuse `proposal` before it asks a runtime.
+    /// It counts a token that only a decision answered with as unknown, so
+    /// it also forgets a save made on one.
     fn refuses_by_itself(&self, proposal: &FileContentProposal) -> bool {
         self.inner.resolve(proposal.site_id).is_err()
             || !self.issued.contains(&(proposal.site_id, proposal.basis))

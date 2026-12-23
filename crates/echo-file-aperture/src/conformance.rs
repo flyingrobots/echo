@@ -574,7 +574,8 @@ fn the_basis_a_commit_answers_with_needs_no_read_to_be_valid<S: Subject>(
 
 /// A save that changed nothing, made on a basis read at an earlier
 /// coordinate, leaves that basis valid. The basis it answers with is valid
-/// too, whether or not it is the same one.
+/// too, whether or not it is the same one. The answer may name the reading
+/// of either coordinate, and under one key there is one reading.
 fn an_unchanged_proposal_keeps_the_basis_it_was_made_on<S: Subject>(subject: &S) -> CaseResult {
     for use_the_answer in [true, false] {
         let mut writer = Writer::open(subject)?;
@@ -591,6 +592,19 @@ fn an_unchanged_proposal_keeps_the_basis_it_was_made_on<S: Subject>(subject: &S)
         };
         let next = writer.propose(3, FILE, basis, b"two")?;
         ensure!(committed(&next), "the basis holds, got {:?}", next.decision);
+    }
+
+    // On its own, because a read issues a token again.
+    let mut writer = Writer::open(subject)?;
+    let before = writer.read(FILE)?;
+    writer.commit(1, OTHER, b"moved")?;
+    let receipt = writer.propose(2, FILE, before.basis, HELD)?;
+    let answer = receipt.decision.projection().ok_or("a reading")?;
+    for read in [before, writer.read(FILE)?] {
+        ensure!(
+            read.reading != answer.reading || read == *answer,
+            "two readings under one key: {read:?} and {answer:?}"
+        );
     }
     Ok(())
 }

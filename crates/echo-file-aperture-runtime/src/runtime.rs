@@ -9,15 +9,15 @@
 
 use std::path::Path;
 
-use echo_file_aperture::{CausalSiteId, FileCapabilityRef};
+use echo_file_aperture::{CausalSiteId, FileCapabilityRef, FileSiteId};
 use warp_core::causal_wal::WalStoreError;
 use warp_core::{
     echo_operation_action_occurrence_envelope_v1,
     echo_operation_anchored_node_application_basis_v1, echo_operation_atom_value_digest_v1,
     echo_operation_package_id_v1, echo_operation_target_profile_identity_v1, make_edge_id,
     make_head_id, make_node_id, make_type_id, make_warp_id, AtomPayload, AttachmentValue,
-    EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationBudgetV1,
-    EchoOperationEvaluationBasisV1, EchoOperationInvocation,
+    EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationApplicationBasisV1,
+    EchoOperationBudgetV1, EchoOperationEvaluationBasisV1, EchoOperationInvocation,
     EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
     EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure, EdgeRecord,
     EngineBuilder, ExecutableOperationPackage, GraphStore, Hash, InboxPolicy, IngressEnvelope,
@@ -28,7 +28,7 @@ use warp_core::{
 };
 
 use crate::genesis::{FileGenesis, FileGenesisId};
-use crate::names::{authority_grant, fixed, node_label, of_genesis, Point};
+use crate::names::{authority_grant, fixed, node_label, of_genesis, unbound_label, Point};
 use crate::{OpenError, MAX_CONTENT_BYTES};
 
 const WARP: &str = "echo.file-aperture-runtime.warp";
@@ -56,6 +56,24 @@ pub(crate) struct Read {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// Why a proposal is submitted without a read that it was made on.
+///
+/// The runtime obstructs such a submission at admission: its basis is stated
+/// under a schema that is not the installed operation's. The log holds the
+/// request, so the reason is read from there and does not depend on what
+/// this process knows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NoRead {
+    /// No binding is held for the site.
+    UnresolvedSite(FileSiteId),
+    /// The site is bound, and its token names no read of it known here.
+    UnknownBasis(CausalSiteId),
+}
+
+/// The schemas a basis is stated under when there is none. A log holds them.
+const UNRESOLVED_SITE: &str = "no-read.unresolved-site";
+const UNKNOWN_BASIS: &str = "no-read.unknown-basis";
+
 /// How the runtime settled one submission.
 #[derive(Clone, Debug)]
 pub(crate) enum Settlement {
@@ -64,6 +82,10 @@ pub(crate) enum Settlement {
     Stale(Option<Decided>),
     /// Another submission of the same Tick wrote the site.
     Conflict(Option<Decided>),
+    /// It was submitted for a site that was not bound. No Tick settled it.
+    UnresolvedSite,
+    /// It was submitted on a token of no known read. No Tick settled it.
+    UnknownBasis,
     /// The admission policy did not grant the capability. No Tick settled it.
     Denied,
     /// The runtime refused it for a reason that says this crate or its log
@@ -179,7 +201,7 @@ impl Runtime {
                 budget(),
             ),
         );
-        // The runtime counts a denied submission too. One pass more than
+        // The runtime counts a submission it refused at admission too. One pass more than
         // needed changes nothing.
         let undecided = host.runtime().pending_witnessed_submission_count() > 0;
         Ok(Self {
@@ -188,6 +210,14 @@ impl Runtime {
             installed,
             undecided,
         })
+    }
+
+    /// Whether the runtime's policy admits the authority `capability` claims.
+    /// It admits the one the host bound this runtime to, and it is Echo that
+    /// compares them.
+    pub(crate) fn admits(&self, capability: FileCapabilityRef) -> bool {
+        self.host
+            .admits_authority_grant(&authority_grant(capability))
     }
 
     /// The content of `causal_site` now, and the basis of this read.
@@ -250,13 +280,62 @@ impl Runtime {
         occurrence: (Hash, Hash),
         bytes: Vec<u8>,
     ) -> Result<Hash, Failure> {
+        self.send(
+            node(causal_site),
+            basis,
+            atom_digest,
+            grant,
+            occurrence,
+            bytes,
+        )
+    }
+
+    /// Submits the replacement of what nobody read, for the runtime to
+    /// obstruct, and returns once the log holds it.
+    ///
+    /// The frontier it names is a real one. Its statement of what was read is
+    /// not one the operation accepts, so the runtime refuses it before it
+    /// looks at the node, and writes no commit.
+    ///
+    /// After an error the log may hold it nevertheless.
+    pub(crate) fn submit_unread(
+        &mut self,
+        why: NoRead,
+        grant: Hash,
+        occurrence: (Hash, Hash),
+        bytes: Vec<u8>,
+    ) -> Result<Hash, Failure> {
+        let (node, schema) = match why {
+            NoRead::UnresolvedSite(site) => (unbound_node(site), UNRESOLVED_SITE),
+            NoRead::UnknownBasis(causal_site) => (node(causal_site), UNKNOWN_BASIS),
+        };
+        let nothing = fixed("no-read");
+        let basis = self
+            .host
+            .echo_operation_evaluation_basis_v1(
+                self.head,
+                EchoOperationApplicationBasisV1::new(fixed(schema), nothing),
+            )
+            .map_err(failure)?;
+        self.send(node, basis, nothing, grant, occurrence, bytes)
+    }
+
+    fn send(
+        &mut self,
+        node: NodeKey,
+        basis: EchoOperationEvaluationBasisV1,
+        atom_digest: Hash,
+        grant: Hash,
+        occurrence: (Hash, Hash),
+        bytes: Vec<u8>,
+    ) -> Result<Hash, Failure> {
         let invocation = EchoOperationInvocation::anchored_node_attachment_compare_and_set(
             self.installed.package_id(),
             self.installed.operation_coordinate(),
             basis,
             grant,
             budget(),
-            node(causal_site),
+            node,
             atom_digest,
             bytes,
         )
@@ -318,6 +397,9 @@ impl Runtime {
                 EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch => {
                     Settlement::Denied
                 }
+                EchoOperationInvocationAdmissionErrorKind::BasisMismatch => {
+                    self.without_a_read(submission)?
+                }
                 kind => Settlement::Broken(format!("refused at admission: {kind:?}")),
             }));
         }
@@ -358,6 +440,33 @@ impl Runtime {
         }))
     }
 
+    /// How a submission was settled that the runtime refused for its basis.
+    fn without_a_read(&self, submission: &Hash) -> Result<Settlement, Failure> {
+        let stated = self
+            .request(submission)?
+            .evaluation_basis()
+            .application_basis()
+            .schema_identity();
+        Ok(if stated == fixed(UNRESOLVED_SITE) {
+            Settlement::UnresolvedSite
+        } else if stated == fixed(UNKNOWN_BASIS) {
+            Settlement::UnknownBasis
+        } else {
+            Settlement::Broken("refused at admission: BasisMismatch".to_owned())
+        })
+    }
+
+    /// The request of `submission`, as the log holds it.
+    fn request(&self, submission: &Hash) -> Result<EchoOperationInvocation, Failure> {
+        let envelope = self
+            .host
+            .runtime()
+            .witnessed_submission_envelope(submission)
+            .ok_or("the runtime does not show a submission it settled")?;
+        let IngressPayload::LocalIntent { intent_bytes, .. } = envelope.payload();
+        EchoOperationInvocation::from_canonical_bytes(intent_bytes).map_err(failure)
+    }
+
     /// The point the submission's basis was read at, when that read found
     /// `proposed`. Both are in the request the log holds, so this does not
     /// depend on what this process has read.
@@ -366,14 +475,7 @@ impl Runtime {
         submission: &Hash,
         proposed: &[u8],
     ) -> Result<Option<Point>, Failure> {
-        let envelope = self
-            .host
-            .runtime()
-            .witnessed_submission_envelope(submission)
-            .ok_or("the runtime does not show a submission it settled")?;
-        let IngressPayload::LocalIntent { intent_bytes, .. } = envelope.payload();
-        let request =
-            EchoOperationInvocation::from_canonical_bytes(intent_bytes).map_err(failure)?;
+        let request = self.request(submission)?;
         let read = request.evaluation_basis();
         let node = request
             .anchor_node()
@@ -406,6 +508,15 @@ fn node(causal_site: CausalSiteId) -> NodeKey {
     NodeKey {
         warp_id: make_warp_id(WARP),
         local_id: make_node_id(&node_label(causal_site)),
+    }
+}
+
+/// A node no genesis holds, to name in a request about a host file site that
+/// is bound to nothing.
+fn unbound_node(site: FileSiteId) -> NodeKey {
+    NodeKey {
+        warp_id: make_warp_id(WARP),
+        local_id: make_node_id(&unbound_label(site)),
     }
 }
 

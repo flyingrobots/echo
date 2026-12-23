@@ -4,7 +4,8 @@
 //! What a proposal gets that was accepted and not decided when the process
 //! stopped or its Tick failed, and what two proposals of one Tick get. A
 //! public call leaves a proposal undecided only when its Tick fails, so these
-//! tests submit one by hand.
+//! tests submit one by hand. The one about an unbound site is here too,
+//! because no public call ends a binding yet.
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -25,7 +26,9 @@ use crate::GenesisFile;
 
 const FILE: FileSiteId = FileSiteId::from_bytes([0xF1; 32]);
 const OTHER: FileSiteId = FileSiteId::from_bytes([0xF2; 32]);
+const ABSENT: FileSiteId = FileSiteId::from_bytes([0xF3; 32]);
 const GRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xCA; 32]);
+const ANOTHER: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBA; 32]);
 
 fn genesis() -> FileGenesis {
     let file = |host_site, causal: u8, bytes: &[u8]| GenesisFile {
@@ -74,21 +77,11 @@ fn proposal(
 
 /// Everything `propose_content` does before its Tick.
 fn submit_alone(aperture: &mut RuntimeFileAperture, proposal: &FileContentProposal) -> Hash {
-    let origin = aperture.origins[&proposal.basis];
-    aperture
-        .runtime
-        .submit(
-            origin.causal_site,
-            origin.basis,
-            origin.atom_digest,
-            authority_grant(proposal.capability),
-            (
-                operation_key(proposal.operation_id),
-                request_digest(proposal),
-            ),
-            proposal.bytes.clone(),
-        )
-        .unwrap()
+    let occurrence = (
+        operation_key(proposal.operation_id),
+        request_digest(proposal),
+    );
+    aperture.submit(proposal, occurrence).unwrap()
 }
 
 /// An aperture that was closed with `bytes` accepted for `FILE` and not
@@ -245,4 +238,147 @@ fn two_sites_written_by_one_commit_have_revisions_of_their_own() {
     assert_eq!(first.runtime.commit, second.runtime.commit);
     assert!(first.settled_revision.available().is_some());
     assert_ne!(first.settled_revision, second.settled_revision);
+}
+
+/// Nothing in this crate ends a binding yet, so the test takes it away. The
+/// record of what was declared stays, as the contract asks.
+#[test]
+fn an_operation_in_the_log_gets_its_first_decision_after_its_site_is_unbound() {
+    let directory = empty_directory("unbound");
+    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let same = proposal(&mut aperture, 1, FILE, b"one");
+    let saved = proposal(&mut aperture, 2, FILE, b"two");
+    let stale = proposal(&mut aperture, 3, FILE, b"three");
+    let mut unknown = proposal(&mut aperture, 4, FILE, b"four");
+    unknown.basis = FileBasisToken::from_bytes([0xEE; 32]);
+    let made = [same, saved, stale, unknown];
+    let told = made
+        .each_ref()
+        .map(|made| aperture.propose_content(made).unwrap());
+    assert!(matches!(
+        [&told[0].decision, &told[1].decision],
+        [
+            FileContentDecision::Unchanged { .. },
+            FileContentDecision::Committed { .. }
+        ]
+    ));
+    let mut new = proposal(&mut aperture, 5, FILE, b"five");
+    drop(aperture);
+
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    assert!(aperture.bindings.remove(&FILE).is_some());
+    let again = made
+        .each_ref()
+        .map(|made| aperture.propose_content(made).unwrap());
+    assert_eq!(again, told);
+    let refused = aperture.propose_content(&new).unwrap();
+    assert_eq!(
+        refused.decision.obstruction(),
+        Some(FileObstructionReason::UnresolvedSite)
+    );
+    new.operation_id = made[1].operation_id;
+    assert_eq!(
+        aperture.propose_content(&new),
+        Err(malformed(FileApertureError::OperationIdReused {
+            operation_id: new.operation_id
+        }))
+    );
+}
+
+/// A caller without authority runs no Tick for somebody else's proposal, and
+/// is not told that there is one or that the log failed.
+#[cfg(unix)]
+#[test]
+fn a_denial_is_the_same_while_a_proposal_waits_and_the_log_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = empty_directory("denied-while-waiting");
+    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let waiting = proposal(&mut aperture, 1, FILE, b"two");
+    let mut attempt = proposal(&mut aperture, 2, OTHER, b"theirs");
+    attempt.capability = ANOTHER;
+    let submission = submit_alone(&mut aperture, &waiting);
+    let mut same = waiting.clone();
+    same.capability = ANOTHER;
+
+    let log = files_below(&directory.join(crate::LOG_DIRECTORY));
+    for mode in [0o400, 0o600] {
+        for path in &log {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        for attempt in [&attempt, &same] {
+            let answer = aperture.propose_content(attempt);
+            assert_eq!(answer, Err(FileProposalError::Denied));
+        }
+        let settlement = aperture.runtime.settlement(&submission, b"two");
+        assert!(matches!(settlement, Ok(None)), "{settlement:?}");
+    }
+    let decided = aperture.propose_content(&waiting).unwrap();
+    assert!(matches!(
+        decided.decision,
+        FileContentDecision::Committed { .. }
+    ));
+}
+
+/// The process stops between the two steps of a refusal. The site is read
+/// again before the operation is sent again, so its token is a known one.
+#[test]
+fn a_refusal_that_was_accepted_and_not_decided_keeps_its_reason_after_a_restart() {
+    let directory = empty_directory("undecided-refusals");
+    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut absent = proposal(&mut aperture, 1, FILE, b"two");
+    absent.site_id = ABSENT;
+    let early = proposal(&mut aperture, 2, FILE, b"two");
+    aperture.origins.clear();
+    submit_alone(&mut aperture, &absent);
+    submit_alone(&mut aperture, &early);
+    drop(aperture);
+
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    assert_eq!(aperture.projection(FILE).unwrap().basis, early.basis);
+    for (made, reason) in [
+        (&absent, FileObstructionReason::UnresolvedSite),
+        (&early, FileObstructionReason::UnknownBasis),
+    ] {
+        let receipt = aperture.propose_content(made).unwrap();
+        assert_eq!(receipt.decision.obstruction(), Some(reason));
+    }
+    assert_eq!(aperture.projection(FILE).unwrap().bytes, b"one");
+}
+
+/// The operation was admitted, and the host granted another authority before
+/// its Tick. Echo's policy refuses it there, and that is its one settlement.
+/// While the grant is another one its owner gets the denial everybody gets.
+/// Once it is back the owner gets the settlement: a decision in a receipt that
+/// names a submission, which it can acknowledge like any other.
+#[test]
+fn an_operation_whose_grant_ended_before_its_tick_is_refused_once_and_for_good() {
+    let (directory, made) = closed_with_one_undecided("grant-ended", 1, b"two");
+    let mut aperture = RuntimeFileAperture::open(&directory, ANOTHER).unwrap();
+    let mut elsewhere = made.clone();
+    elsewhere.site_id = ABSENT;
+    for attempt in [&made, &elsewhere] {
+        let answer = aperture.propose_content(attempt);
+        assert_eq!(answer, Err(FileProposalError::Denied));
+    }
+    drop(aperture);
+
+    let mut first = None;
+    for _ in 0..2 {
+        let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+        let settled = aperture.propose_content(&made).unwrap();
+        assert_eq!(
+            settled.decision.obstruction(),
+            Some(FileObstructionReason::PolicyDenied)
+        );
+        assert!(settled.runtime.submission.available().is_some());
+        assert_eq!(first.get_or_insert_with(|| settled.clone()), &settled);
+        assert_eq!(aperture.projection(FILE).unwrap().bytes, b"one");
+        assert!(matches!(
+            aperture.propose_content(&elsewhere),
+            Err(FileProposalError::MalformedRequest(
+                FileApertureError::OperationIdReused { .. }
+            ))
+        ));
+    }
 }

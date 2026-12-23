@@ -7,13 +7,13 @@ use echo_file_aperture::conformance::{
     cases, failures, skipped, Case, CaseFile, CaseGrant, Subject,
 };
 use echo_file_aperture::{
-    CausalSiteId, FileAperture, FileApertureIncarnation, FileBasisToken, FileBindingFailure,
-    FileBindingScope, FileCapabilityRef, FileContentDecision, FileContentDigest,
-    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContentRevision,
-    FileContractVersion, FileDiscoveryError, FileEvidence, FileObstructionReason, FileOperationId,
-    FileProposalError, FileReadError, FileReadingKey, FileSessionError, FileSessionId,
-    FileSessionLimits, FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot,
-    InMemoryFileAperture,
+    CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBasisToken,
+    FileBindingFailure, FileBindingScope, FileCapabilityRef, FileContentDecision,
+    FileContentDigest, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
+    FileContentRevision, FileContractVersion, FileDiscoveryError, FileEvidence, FileEvidenceGap,
+    FileObstructionReason, FileOperationId, FileProposalError, FileReadError, FileReadingKey,
+    FileRuntimeEvidence, FileSessionError, FileSessionId, FileSessionLimits, FileSiteBinding,
+    FileSiteId, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -21,12 +21,17 @@ use std::num::NonZeroU64;
 
 const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
+/// A capability the reference of these tests is not bound to.
+const UNGRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBA; 32]);
 const INCARNATION: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
 
-/// The in-memory reference.
+/// The in-memory reference, bound to [`CAPABILITY`].
 struct Reference;
 
-impl Subject for Reference {
+/// The in-memory reference as it is when nobody binds it.
+struct Unbound;
+
+impl Subject for Unbound {
     type Aperture = InMemoryFileAperture;
 
     fn open(
@@ -34,23 +39,12 @@ impl Subject for Reference {
         files: &[CaseFile],
         limits: FileSessionLimits,
     ) -> Result<InMemoryFileAperture, Box<dyn Error>> {
-        let mut aperture = InMemoryFileAperture::with_session_limits(SCOPE, INCARNATION, limits);
-        for file in files {
-            let host_site = file.identity.site_id()?;
-            aperture.declare_binding(FileSiteBinding {
-                scope: SCOPE,
-                host_site,
-                causal_site: CausalSiteId::from_bytes(host_site.as_bytes().map(|byte| !byte)),
-            })?;
-            aperture.observe(HostFileSnapshot::new(
-                file.identity.clone(),
-                file.bytes.clone(),
-            )?)?;
-        }
-        Ok(aperture)
+        filled(
+            InMemoryFileAperture::with_session_limits(SCOPE, INCARNATION, limits),
+            files,
+        )
     }
 
-    /// The reference holds no policy.
     fn open_granted(
         &self,
         _: &[CaseFile],
@@ -63,11 +57,71 @@ impl Subject for Reference {
     fn capability(&self) -> FileCapabilityRef {
         CAPABILITY
     }
+
+    /// It decides a proposal under any capability.
+    fn ungranted(&self) -> Option<FileCapabilityRef> {
+        None
+    }
+}
+
+/// `aperture`, holding `files`.
+fn filled(
+    mut aperture: InMemoryFileAperture,
+    files: &[CaseFile],
+) -> Result<InMemoryFileAperture, Box<dyn Error>> {
+    for file in files {
+        let host_site = file.identity.site_id()?;
+        aperture.declare_binding(FileSiteBinding {
+            scope: SCOPE,
+            host_site,
+            causal_site: CausalSiteId::from_bytes(host_site.as_bytes().map(|byte| !byte)),
+        })?;
+        aperture.observe(HostFileSnapshot::new(
+            file.identity.clone(),
+            file.bytes.clone(),
+        )?)?;
+    }
+    Ok(aperture)
+}
+
+impl Subject for Reference {
+    type Aperture = InMemoryFileAperture;
+
+    fn open(
+        &self,
+        files: &[CaseFile],
+        limits: FileSessionLimits,
+    ) -> Result<InMemoryFileAperture, Box<dyn Error>> {
+        filled(
+            InMemoryFileAperture::with_session_limits(SCOPE, INCARNATION, limits)
+                .bound_to(CAPABILITY),
+            files,
+        )
+    }
+
+    /// The reference holds no policy on reads.
+    fn open_granted(
+        &self,
+        _: &[CaseFile],
+        _: FileSessionLimits,
+        _: &CaseGrant,
+    ) -> Result<Option<InMemoryFileAperture>, Box<dyn Error>> {
+        Ok(None)
+    }
+
+    fn capability(&self) -> FileCapabilityRef {
+        CAPABILITY
+    }
+
+    fn ungranted(&self) -> Option<FileCapabilityRef> {
+        Some(UNGRANTED)
+    }
 }
 
 #[test]
 fn the_reference_passes_every_case() {
     assert_eq!(failures(&Reference), []);
+    assert_eq!(failures(&Unbound), []);
 }
 
 /// The reference behind a policy on reads, and the ways to get one wrong.
@@ -167,6 +221,10 @@ impl Subject for Policy {
 
     fn capability(&self) -> FileCapabilityRef {
         CAPABILITY
+    }
+
+    fn ungranted(&self) -> Option<FileCapabilityRef> {
+        Some(UNGRANTED)
     }
 }
 
@@ -366,6 +424,21 @@ fn the_cases_an_aperture_without_a_policy_skips_are_named() {
             "a_caller_that_may_discover_and_read_is_told_both",
         ])
     );
+    assert_eq!(
+        named(skipped(&Unbound)),
+        Ok(vec![
+            "a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there",
+            "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
+            "a_caller_that_may_only_read_content_is_told_of_no_absence",
+            "a_caller_that_may_discover_and_read_is_told_both",
+            "a_proposal_without_authority_gets_one_denial_whatever_it_names",
+            "a_denied_proposal_takes_no_operation_id",
+            "a_denied_proposal_moves_no_window_and_forgets_nothing",
+            "a_denied_proposal_is_not_settled_and_cannot_be_acknowledged",
+            "an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id",
+            "a_denied_retry_does_not_free_the_number_of_its_operation",
+        ])
+    );
     assert_eq!(named(skipped(&Policy::Kept)), Ok(Vec::new()));
 }
 
@@ -427,6 +500,22 @@ faults![
     ConfirmsWhateverItOpens,
     /// Closing a session does nothing.
     KeepsAClosedSession,
+    /// A proposal is decided whatever authority it claims.
+    EnforcesNoCapability,
+    /// A used ID is looked up before the authority is asked for.
+    LooksUpTheOperationFirst,
+    /// A site is looked up before the authority is asked for.
+    LooksUpTheSiteFirst,
+    /// A token is looked up before the authority is asked for.
+    LooksUpTheTokenFirst,
+    /// A denial is recorded as the decision of the operation it named.
+    RecordsADenial,
+    /// A denied proposal's acknowledgement is taken.
+    TakesTheAcknowledgementOfADenial,
+    /// A denial is answered with a receipt, like the decision of an operation.
+    AnswersADenialWithAReceipt,
+    /// A denied retry frees its number: the operation is forgotten.
+    ForgetsAnOperationWhoseRetryIsDenied,
 ];
 
 /// The reference with one fault put in front of it.
@@ -437,6 +526,8 @@ struct Faulty {
     opened: Vec<FileSessionId>,
     /// How often a fault that numbers things has done so.
     count: u64,
+    /// The operations a denied retry freed.
+    freed: BTreeSet<FileOperationId>,
     /// The first receipt each operation got.
     first: BTreeMap<FileOperationId, FileContentIntentReceipt>,
     /// The tokens handed out for each site.
@@ -464,6 +555,7 @@ impl Subject for Fault {
             inner: Reference.open(files, limits)?,
             opened: Vec::new(),
             count: 0,
+            freed: BTreeSet::new(),
             first: BTreeMap::new(),
             issued: BTreeSet::new(),
             behind: BTreeMap::new(),
@@ -483,9 +575,71 @@ impl Subject for Fault {
     fn capability(&self) -> FileCapabilityRef {
         CAPABILITY
     }
+
+    fn ungranted(&self) -> Option<FileCapabilityRef> {
+        Some(UNGRANTED)
+    }
 }
 
 impl Faulty {
+    /// What a fault answers a proposal without authority before it is denied.
+    fn before_the_denial(
+        &mut self,
+        proposal: &FileContentProposal,
+    ) -> Result<Option<FileContentIntentReceipt>, FileProposalError> {
+        let refusal = |reason| {
+            Ok(Some(FileContentIntentReceipt {
+                operation_id: proposal.operation_id,
+                site_id: proposal.site_id,
+                previous_basis: proposal.basis,
+                input_digest: FileContentDigest::for_bytes(&proposal.bytes),
+                decision: FileContentDecision::Obstructed { reason },
+                prior_revision: FileEvidence::Unavailable(FileEvidenceGap::NotReported),
+                settled_revision: FileEvidence::Unavailable(FileEvidenceGap::Refused),
+                runtime: FileRuntimeEvidence::unavailable(FileEvidenceGap::NoRuntime),
+            }))
+        };
+        let operation_id = proposal.operation_id;
+        let token = (proposal.site_id, proposal.basis);
+        match self.fault {
+            Fault::LooksUpTheOperationFirst if self.first.contains_key(&operation_id) => {
+                Err(FileProposalError::MalformedRequest(
+                    FileApertureError::OperationIdReused { operation_id },
+                ))
+            }
+            Fault::LooksUpTheSiteFirst if self.inner.resolve(proposal.site_id).is_err() => {
+                refusal(FileObstructionReason::UnresolvedSite)
+            }
+            Fault::LooksUpTheTokenFirst if !self.issued.contains(&token) => {
+                refusal(FileObstructionReason::UnknownBasis)
+            }
+            Fault::AnswersADenialWithAReceipt => refusal(FileObstructionReason::PolicyDenied),
+            Fault::RecordsADenial => {
+                let _ = self.inner.propose_content(FileContentProposal {
+                    site_id: FileSiteId::from_bytes([0; 32]),
+                    capability: CAPABILITY,
+                    ..proposal.clone()
+                });
+                Ok(None)
+            }
+            Fault::ForgetsAnOperationWhoseRetryIsDenied => {
+                self.freed.insert(operation_id);
+                Ok(None)
+            }
+            Fault::TakesTheAcknowledgementOfADenial => {
+                // It names an operation past every window, so it is decided
+                // nothing for and only its acknowledgement is taken.
+                let _ = self.inner.propose_content(FileContentProposal {
+                    operation_id: FileOperationId::new(operation_id.session(), NonZeroU64::MAX),
+                    capability: CAPABILITY,
+                    ..proposal.clone()
+                });
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// The site's reading, for a fault that needs one. Taking it issues a
     /// token, which no other fault may cause.
     fn look(&mut self, site_id: FileSiteId) -> Option<FileContentProjection> {
@@ -648,6 +802,26 @@ impl FileAperture for Faulty {
         mut proposal: FileContentProposal,
     ) -> Result<FileContentIntentReceipt, FileProposalError> {
         let (operation_id, basis) = (proposal.operation_id, proposal.basis);
+        let site_id = proposal.site_id;
+        if proposal.capability != CAPABILITY {
+            if let Some(told) = self.before_the_denial(&proposal)? {
+                return Ok(told);
+            }
+            if self.fault == Fault::EnforcesNoCapability {
+                proposal.capability = CAPABILITY;
+            }
+        } else if self.freed.contains(&operation_id) {
+            // Its number is a new operation's, in a session of its own.
+            if let Ok(session) = self.inner.open_session() {
+                self.inner.confirm_session(session).map_err(|error| {
+                    FileProposalError::InfrastructureFailure {
+                        detail: error.to_string(),
+                    }
+                })?;
+                proposal.operation_id = FileOperationId::new(session, NonZeroU64::MIN);
+                proposal.acknowledged_through = 0;
+            }
+        }
         match self.fault {
             Fault::AnswersAReuseWithTheFirstReceipt => {
                 if let Some(first) = self.first.get(&operation_id) {
@@ -685,6 +859,7 @@ impl FileAperture for Faulty {
         let mut receipt = decided?;
         receipt.operation_id = operation_id;
         receipt.previous_basis = basis;
+        receipt.site_id = site_id;
         self.answer(&mut receipt, before);
         self.first
             .entry(operation_id)
@@ -740,6 +915,14 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
         (
             "tests/file-aperture-host-consumer/granted_read.rs",
             include_str!("../../../tests/file-aperture-host-consumer/granted_read.rs"),
+        ),
+        (
+            "crates/echo-file-aperture-runtime/tests/runtime_tests.rs",
+            include_str!("../../echo-file-aperture-runtime/tests/runtime_tests.rs"),
+        ),
+        (
+            "crates/echo-file-aperture-runtime/src/aperture/shared_tick_tests.rs",
+            include_str!("../../echo-file-aperture-runtime/src/aperture/shared_tick_tests.rs"),
         ),
     ];
     let mut unnamed = cases::<Reference>()
@@ -808,7 +991,8 @@ fn every_case_is_failed_by_some_fault_and_every_fault_fails_some_case() {
     let faults = FAULTS.iter().filter(|fault| **fault != Fault::Nothing);
     let failed = faults.map(|fault| (format!("{fault:?}"), failed_by(fault)));
     let failed = failed.collect::<Vec<_>>();
-    // No fault has a policy, so what `skipped` names is what none can fail.
+    // No fault has a policy on reads, so what `skipped` names is what none
+    // can fail.
     let by_a_fault = failed.iter().flat_map(|(_, cases)| cases);
     let by_a_fault = by_a_fault.copied().collect::<BTreeSet<_>>();
     let unreached = cases::<Reference>();

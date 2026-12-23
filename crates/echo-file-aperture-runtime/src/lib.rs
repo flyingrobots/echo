@@ -9,7 +9,7 @@
 //! crate, and none of `warp-core`.
 //!
 //! The runtime decides whether a site was written since the read a proposal
-//! names. This crate compares nothing itself.
+//! names, and its policy decides authority. This crate compares neither itself.
 //!
 //! What is not here yet is listed in the crate's README: sessions, authority
 //! for reads, and the `FileAperture` trait.

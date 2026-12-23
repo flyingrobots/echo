@@ -20,7 +20,9 @@ use warp_core::{EchoOperationEvaluationBasisV1, Hash};
 use crate::directory::{self, Creation};
 use crate::genesis::{FileGenesis, FileGenesisId};
 use crate::names::{authority_grant, operation_key, request_digest, revision, Point};
-use crate::runtime::{atom_digest, point_of, Commit, Decided, Failure, Log, Runtime, Settlement};
+use crate::runtime::{
+    atom_digest, point_of, Commit, Decided, Failure, Log, NoRead, Runtime, Settlement,
+};
 use crate::{OpenError, MAX_CONTENT_BYTES};
 
 /// The site a host file site is bound to.
@@ -48,7 +50,11 @@ struct Origin {
 pub struct RuntimeFileAperture {
     runtime: Runtime,
     genesis: FileGenesisId,
+    /// The bindings that are held.
     bindings: BTreeMap<FileSiteId, Bound>,
+    /// Every binding the genesis declared, held or not. An operation the log
+    /// holds is answered with the one it was made through.
+    declared: BTreeMap<FileSiteId, Bound>,
     origins: BTreeMap<FileBasisToken, Origin>,
 }
 
@@ -125,7 +131,7 @@ impl RuntimeFileAperture {
         log: Log<'_>,
     ) -> Result<Self, OpenError> {
         let runtime = Runtime::start(genesis, granted, log)?;
-        let bindings = genesis
+        let bindings: BTreeMap<_, _> = genesis
             .files()
             .iter()
             .map(|file| {
@@ -139,6 +145,7 @@ impl RuntimeFileAperture {
         Ok(Self {
             runtime,
             genesis: genesis.id(),
+            declared: bindings.clone(),
             bindings,
             origins: BTreeMap::new(),
         })
@@ -198,16 +205,24 @@ impl RuntimeFileAperture {
 
     /// Decides a proposal to replace a site's content.
     ///
-    /// It submits the proposal and runs one Tick. When an earlier Tick failed,
-    /// it first decides the proposal of that one. An operation the log holds
-    /// is not submitted again. It gets the decision it first got.
+    /// Echo's policy is asked first whether it admits the capability the
+    /// proposal claims, which has to be the one this aperture was opened
+    /// with. If not, the proposal is denied. It is then no operation: nothing
+    /// it names is looked at, and nothing is submitted or remembered.
+    ///
+    /// Otherwise it submits the proposal and runs one Tick. When an earlier
+    /// Tick failed, it first decides the proposal of that one. A proposal for
+    /// a site or on a token this aperture does not know is submitted too, for
+    /// the runtime to obstruct. An operation the log holds is not submitted
+    /// again. It gets the decision it first got.
     ///
     /// The session a proposal names is part of its identity and is not
-    /// checked. A refusal for the site or the token is not remembered. Both
-    /// are gaps, and the crate's README names what fills them.
+    /// checked. The crate's README names what fills that gap.
     ///
     /// # Errors
     ///
+    /// - [`FileProposalError::Denied`] when the policy does not admit the
+    ///   capability. It says nothing of an earlier submission.
     /// - [`FileProposalError::MalformedRequest`] for another contract
     ///   version, an operation that was submitted with other input, or more
     ///   than [`MAX_CONTENT_BYTES`]. Nothing is submitted.
@@ -224,6 +239,10 @@ impl RuntimeFileAperture {
             return Err(malformed(FileApertureError::UnsupportedContractVersion {
                 version: proposal.contract_version,
             }));
+        }
+        // Everything below looks at what the proposal names.
+        if !self.runtime.admits(proposal.capability) {
+            return Err(FileProposalError::Denied);
         }
         let occurrence = (
             operation_key(proposal.operation_id),
@@ -244,35 +263,48 @@ impl RuntimeFileAperture {
                 limit: MAX_CONTENT_BYTES as u64,
             }));
         }
-        let unsubmitted = |reason| {
-            let runtime = FileRuntimeEvidence::unavailable(FileEvidenceGap::NotSubmitted);
-            Ok(receipt(proposal, refusal(reason), runtime))
-        };
-        let Some(&bound) = self.bindings.get(&proposal.site_id) else {
-            return unsubmitted(FileObstructionReason::UnresolvedSite);
-        };
         let submission = if let Some(submission) = recorded {
             submission
         } else {
-            let origin = self.origins.get(&proposal.basis).copied();
-            let Some(origin) = origin.filter(|from| from.causal_site == bound.causal_site) else {
-                return unsubmitted(FileObstructionReason::UnknownBasis);
-            };
             // An earlier proposal can be in the log undecided, when its Tick
             // failed. This one is not submitted before that one is decided.
             self.runtime.settle_undecided().map_err(infrastructure)?;
-            self.runtime
-                .submit(
-                    bound.causal_site,
-                    origin.basis,
-                    origin.atom_digest,
-                    authority_grant(proposal.capability),
-                    occurrence,
-                    proposal.bytes.clone(),
-                )
-                .map_err(indeterminate)?
+            self.submit(proposal, occurrence).map_err(indeterminate)?
         };
-        self.settle(proposal, bound, submission)
+        self.settle(proposal, submission)
+    }
+
+    /// Submits a proposal the log does not hold.
+    fn submit(
+        &mut self,
+        proposal: &FileContentProposal,
+        occurrence: (Hash, Hash),
+    ) -> Result<Hash, Failure> {
+        let grant = authority_grant(proposal.capability);
+        let bytes = proposal.bytes.clone();
+        match self.origin(proposal) {
+            Ok(origin) => self.runtime.submit(
+                origin.causal_site,
+                origin.basis,
+                origin.atom_digest,
+                grant,
+                occurrence,
+                bytes,
+            ),
+            Err(why) => self.runtime.submit_unread(why, grant, occurrence, bytes),
+        }
+    }
+
+    /// The read `proposal` was made on, or why there is none.
+    fn origin(&self, proposal: &FileContentProposal) -> Result<Origin, NoRead> {
+        let site_id = proposal.site_id;
+        let bound = self.bindings.get(&site_id);
+        let causal_site = bound.ok_or(NoRead::UnresolvedSite(site_id))?.causal_site;
+        self.origins
+            .get(&proposal.basis)
+            .copied()
+            .filter(|from| from.causal_site == causal_site)
+            .ok_or(NoRead::UnknownBasis(causal_site))
     }
 
     /// Runs a Tick when `submission` still needs one, and answers with how it
@@ -280,7 +312,6 @@ impl RuntimeFileAperture {
     fn settle(
         &mut self,
         proposal: &FileContentProposal,
-        bound: Bound,
         submission: Hash,
     ) -> Result<FileContentIntentReceipt, FileProposalError> {
         let settlement = |runtime: &Runtime| {
@@ -299,8 +330,23 @@ impl RuntimeFileAperture {
             settled
         };
         let evidence = |decided| refused_in(submission, decided);
+        // The log holds a record of a refusal at admission. The runtime gives
+        // its host no name for that record.
+        let refused_at_admission = |reason| {
+            let runtime = FileRuntimeEvidence {
+                reference: FileEvidence::Unavailable(FileEvidenceGap::NotReported),
+                submission: FileEvidence::Available(FileSubmissionId::from_bytes(submission)),
+                ..FileRuntimeEvidence::unavailable(FileEvidenceGap::Refused)
+            };
+            receipt(proposal, refusal(reason), runtime)
+        };
         Ok(match settled {
-            Settlement::Committed(commit) => self.accept(proposal, bound, submission, &commit),
+            Settlement::Committed(commit) => {
+                let bound = *self.declared.get(&proposal.site_id).ok_or_else(|| {
+                    infrastructure("the log holds a save of a site nobody declared".to_owned())
+                })?;
+                self.accept(proposal, bound, submission, &commit)
+            }
             Settlement::Stale(decided) => receipt(
                 proposal,
                 refusal(FileObstructionReason::StaleBasis),
@@ -311,17 +357,13 @@ impl RuntimeFileAperture {
                 refusal(FileObstructionReason::FootprintConflict),
                 evidence(decided),
             ),
-            Settlement::Denied => receipt(
-                proposal,
-                refusal(FileObstructionReason::PolicyDenied),
-                FileRuntimeEvidence {
-                    // The log holds a record of the denial. The runtime gives
-                    // its host no name for that record.
-                    reference: FileEvidence::Unavailable(FileEvidenceGap::NotReported),
-                    submission: FileEvidence::Available(FileSubmissionId::from_bytes(submission)),
-                    ..FileRuntimeEvidence::unavailable(FileEvidenceGap::Refused)
-                },
-            ),
+            Settlement::UnresolvedSite => {
+                refused_at_admission(FileObstructionReason::UnresolvedSite)
+            }
+            Settlement::UnknownBasis => refused_at_admission(FileObstructionReason::UnknownBasis),
+            // It had authority when it was submitted, and the host granted
+            // another one by the time it was decided.
+            Settlement::Denied => refused_at_admission(FileObstructionReason::PolicyDenied),
             Settlement::Broken(detail) => return Err(infrastructure(detail)),
         })
     }

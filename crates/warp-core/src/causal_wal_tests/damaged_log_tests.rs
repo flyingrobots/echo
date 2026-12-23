@@ -582,10 +582,18 @@ fn a_torn_frame_that_does_not_follow_the_segment_before_it_is_refused() {
         ));
         assert_eq!(report.transactions.len(), 2, "frame cut at {cut}");
     }
-    // One byte less, and nothing names the position. The documentation names
-    // this loss.
+    // A part of the LSN is enough to see that it is another one.
     put_segment(&root, FIRST, &first[..first_end]);
-    put_segment(&root, SECOND, &frame[..FRAME_PLACE_END - 1]);
+    for cut in FRAME_PLACE_END - 7..FRAME_PLACE_END {
+        put_segment(&root, SECOND, &frame[..cut]);
+        assert_eq!(
+            refusal(&root, &format!("frame cut at {cut}")),
+            (SECOND, 0, WalSegmentDamage::IncompleteRecordDoesNotFollow)
+        );
+    }
+    // Before it, nothing names the position. The documentation names this
+    // loss.
+    put_segment(&root, SECOND, &frame[..FRAME_PLACE_END - 8]);
     assert_eq!(recovered(&root, "no position").transactions.len(), 1);
 }
 
@@ -894,6 +902,10 @@ fn removed_bytes_are_kept_before_the_segment_is_cut() {
     let root = temp_wal_dir("damage-second-segment");
     let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
     must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+    must_ok(store.append_transaction(durable_submission_transaction(
+        "damage-first",
+        Lsn::from_raw(0),
+    )));
     must_ok(store.rotate_segment(epoch_id()));
     must_ok(store.append_uncommitted_frame(epoch_id(), frame));
     let tail = segment_bytes(&root, SECOND);
@@ -994,4 +1006,232 @@ fn a_tail_of_zeros_is_refused() {
         let context = format!("{kept} bytes and {zeros} zeros");
         assert_eq!(refusal(&root, &context).1, at(last.start), "{context}");
     }
+}
+
+/// A commit is gone, and the frames in front of it and behind it continue
+/// each other. They belong to two transactions, and a writer starts one only
+/// behind the commit of the one before.
+#[test]
+fn a_lost_commit_before_the_tail_is_refused() {
+    let whole = written("damage-lost-commit", |store| {
+        for (label, lsn) in [
+            ("damage-first", 0),
+            ("damage-second", 2),
+            ("damage-third", 4),
+        ] {
+            must_ok(
+                store.append_transaction(durable_submission_transaction(label, Lsn::from_raw(lsn))),
+            );
+        }
+    });
+    let found = records(&whole);
+    let lost = found[5];
+    assert_eq!(lost.kind, COMMIT);
+    let root = log_of("damage-lost-commit-log", &[]);
+    let refused = |from: Record, end: usize| {
+        put_segment(
+            &root,
+            FIRST,
+            &[&whole[..lost.start], &whole[from.start..end]].concat(),
+        );
+        let (segment, offset, damage) = refusal(&root, &format!("{from:?} up to {end}"));
+        assert_eq!(segment, FIRST);
+        (offset, damage)
+    };
+
+    let two_open = (
+        at(found[3].start),
+        WalSegmentDamage::UncommittedFrameBeforeLaterHistory {
+            lsn: Lsn::from_raw(2),
+        },
+    );
+    // The next transaction's first frame, both its frames, and its commit
+    // torn.
+    for end in [found[6].end, found[7].end, found[8].end - 1] {
+        assert_eq!(refused(found[6], end), two_open);
+    }
+    // Its first frame torn, from the first byte of its transaction ID on.
+    let shared = found[6].start + FRAME_PLACE_END;
+    for end in shared + 1..found[6].end {
+        assert_eq!(
+            refused(found[6], end),
+            (
+                at(lost.start),
+                WalSegmentDamage::IncompleteRecordDoesNotFollow
+            )
+        );
+    }
+    // One byte less is what the first transaction's next frame starts with.
+    put_segment(
+        &root,
+        FIRST,
+        &[&whole[..lost.start], &whole[found[6].start..shared]].concat(),
+    );
+    assert_eq!(recovered(&root, "no transaction").transactions.len(), 1);
+    // Its frames are gone too, and its torn commit is left.
+    for end in found[8].start + RECORD_HEADER + 32 + 1..found[8].end {
+        assert_eq!(
+            refused(found[8], end),
+            (
+                at(lost.start),
+                WalSegmentDamage::IncompleteRecordDoesNotFollow
+            )
+        );
+    }
+}
+
+/// The frames in front of a torn commit say what it holds: the epoch, the
+/// transaction, its positions, and the root over its frames.
+#[test]
+fn a_torn_commit_of_other_frames_is_refused() {
+    let whole = two_transactions();
+    let commit = must_some(records(&whole).pop());
+    let cut = &whole[..commit.end - 1];
+    assert!(recover_wal_segment_bytes(FIRST, cut, RecoveryAccessMode::ReadOnly).is_ok());
+    let payload = commit.start + RECORD_HEADER;
+    for byte in (0..64).chain(65..65 + 3 * 8 + 32) {
+        for bit in 0..8 {
+            let damaged = flipped(cut, payload + byte, bit);
+            assert_eq!(
+                recover_wal_segment_bytes(FIRST, &damaged, RecoveryAccessMode::Writable),
+                Err(WalRecoveryError::Store(WalStoreError::DamagedSegment {
+                    segment_id: FIRST,
+                    offset: at(commit.start),
+                    damage: WalSegmentDamage::IncompleteRecordDoesNotFollow,
+                })),
+                "bit {bit} of byte {byte}"
+            );
+        }
+    }
+}
+
+/// Bytes are gone from the middle of a frame, so the frame reaches over the
+/// end of the segment. Its commit is whole, and more history can follow.
+#[test]
+fn a_frame_that_lost_bytes_before_its_commit_is_refused() {
+    let whole = written("damage-hole", |store| {
+        must_ok(store.append_transaction(transaction_with_envelope(
+            "damage-hole",
+            Lsn::from_raw(0),
+            vec![7; 3_000],
+        )));
+        must_ok(store.append_transaction(durable_submission_transaction(
+            "damage-behind",
+            Lsn::from_raw(3),
+        )));
+    });
+    let found = records(&whole);
+    let (frame, commit) = (found[2], found[3]);
+    assert_eq!((frame.kind, commit.kind), (FRAME, COMMIT));
+    let root = log_of("damage-hole-log", &[]);
+    let hole = 1_500;
+    let from = frame.start + RECORD_HEADER + 300;
+    for end in [commit.end, found[4].end, whole.len() - 1, whole.len()] {
+        put_segment(
+            &root,
+            FIRST,
+            &[&whole[..from], &whole[from + hole..end]].concat(),
+        );
+        assert_eq!(
+            refusal(&root, &format!("a hole, and {end}")),
+            (
+                FIRST,
+                at(frame.start),
+                WalSegmentDamage::CommitAfterIncompleteFrame {
+                    commit_offset: at(commit.start - hole)
+                }
+            )
+        );
+    }
+    // The hole reaches over the frame's checksum, or the commit is not whole.
+    // Then nothing ties the two together. The documentation names this loss.
+    for (from, end) in [
+        (frame.end - DIGEST - 1 - hole, commit.end),
+        (from, commit.end - 1),
+    ] {
+        let shift = usize::from(end == commit.end) * 2;
+        let holed = [&whole[..from], &whole[from + hole + shift..end]].concat();
+        put_segment(&root, FIRST, &holed);
+        assert_eq!(recovered(&root, "no evidence").transactions.len(), 0);
+    }
+}
+
+/// Two logs can start with the same transactions, down to their IDs. A frame
+/// that retains the other log holds a commit that names the frame's own
+/// transaction and position. It cannot be the commit of this frame, because
+/// a commit covers what its frames hold.
+#[test]
+fn a_torn_frame_that_holds_the_log_of_a_twin_is_torn() {
+    let log = |envelope: Vec<u8>| {
+        written("damage-twin", |store| {
+            must_ok(store.append_transaction(durable_submission_transaction(
+                "damage-first",
+                Lsn::from_raw(0),
+            )));
+            must_ok(store.append_transaction(transaction_with_envelope(
+                "damage-twin",
+                Lsn::from_raw(2),
+                envelope,
+            )));
+        })
+    };
+    let twin = log(b"other".to_vec());
+    let whole = log(twin.clone());
+    let found = records(&whole);
+    let frame = found[found.len() - 2];
+    let copy = must_some(whole.windows(twin.len()).position(|it| it == twin));
+    let root = log_of("damage-twin-log", &[]);
+    for cut in copy + twin.len()..frame.end {
+        put_segment(&root, FIRST, &whole[..cut]);
+        assert_eq!(recovered(&root, "a twin's log").transactions.len(), 1);
+    }
+}
+
+/// Recovery takes a log that starts later for one that lost its beginning, so
+/// no writer may start one.
+#[test]
+fn a_writer_starts_an_empty_log_at_its_first_position() {
+    let root = temp_wal_dir("damage-late-start");
+    let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+    let late = Lsn::from_raw(5);
+    let refused = Err(WalStoreError::EmptyLogStartsAtFirstLsn(late));
+    assert_eq!(store.acquire_fresh_writer_epoch(late).map(drop), refused);
+    let request = WriterEpochRequest {
+        started_at_lsn: late,
+        ..writer_epoch_request()
+    };
+    assert!(!store.holds_writer_lease());
+    // An epoch that writes nothing may start anywhere. Its first frame may not.
+    must_ok(store.acquire_writer_epoch(request));
+    assert_eq!(
+        store.append_transaction(durable_submission_transaction("damage-late", late)),
+        refused
+    );
+    assert_eq!(segment_bytes(&root, FIRST), b"");
+    must_ok(store.append_transaction(durable_submission_transaction(
+        "damage-first",
+        Lsn::from_raw(0),
+    )));
+    assert_eq!(recovered(&root, "from the start").transactions.len(), 1);
+}
+
+/// A new segment ends the one a live writer writes to.
+#[test]
+fn opening_starts_no_segment_under_a_live_writer() {
+    let root = temp_wal_dir("damage-live-writer");
+    let mut live = must_ok(FilesystemWalStore::open(&root, FIRST));
+    must_ok(live.acquire_writer_epoch(writer_epoch_request()));
+    must_ok(live.append_transaction(durable_submission_transaction(
+        "damage-first",
+        Lsn::from_raw(0),
+    )));
+    let before = contents(&root);
+    assert_eq!(
+        must_err(FilesystemWalStore::open(&root, SECOND), "a live writer"),
+        WalStoreError::WriterEpochLeaseUnavailable
+    );
+    assert_eq!(contents(&root), before);
+    drop(live);
+    let mut next = must_ok(FilesystemWalStore::open(&root, SECOND));
+    must_ok(next.acquire_writer_lease());
 }

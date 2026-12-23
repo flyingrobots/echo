@@ -16,9 +16,9 @@ use std::ops::Range;
 use thiserror::Error;
 
 use super::{
-    decode_commit, decode_frame, decode_frame_header, disk_record_digest, Hash, Lsn,
-    WalDecodeError, WalFrame, WalPayloadCursor, WalSegmentId, WalStoreError, WalTransactionCommit,
-    WAL_SEGMENT_RECORD_MAGIC,
+    decode_commit, decode_frame, decode_frame_header, disk_record_digest, records_root_of, Hash,
+    Lsn, WalDecodeError, WalFrame, WalFrameHeader, WalPayloadCursor, WalSegmentId, WalStoreError,
+    WalTransactionCommit, WAL_SEGMENT_RECORD_MAGIC,
 };
 
 pub(super) const DISK_RECORD_FRAME: u8 = 1;
@@ -32,6 +32,21 @@ const RECORD_HEADER_LEN: usize = WAL_SEGMENT_RECORD_MAGIC.len() + 1 + size_of::<
 /// and two enum codes. `every_commit_has_one_length` holds it to the codec.
 pub(super) const COMMIT_PAYLOAD_LEN: usize =
     6 * HASH_LEN + 3 * size_of::<u64>() + size_of::<u16>() + 2;
+
+// Where an encoded frame holds what is known before it is written.
+const FRAME_EPOCH_AT: usize = size_of::<u16>();
+const FRAME_SEGMENT_AT: usize = FRAME_EPOCH_AT + HASH_LEN;
+const FRAME_LSN_AT: usize = FRAME_SEGMENT_AT + size_of::<u64>();
+const FRAME_TRANSACTION_AT: usize = FRAME_LSN_AT + size_of::<u64>();
+const FRAME_LOCAL_INDEX_AT: usize = FRAME_TRANSACTION_AT + HASH_LEN;
+
+// The same of an encoded commit.
+const COMMIT_EPOCH_AT: usize = 0;
+const COMMIT_TRANSACTION_AT: usize = HASH_LEN;
+const COMMIT_FIRST_LSN_AT: usize = 2 * HASH_LEN + 1;
+const COMMIT_LAST_LSN_AT: usize = COMMIT_FIRST_LSN_AT + size_of::<u64>();
+const COMMIT_RECORD_COUNT_AT: usize = COMMIT_LAST_LSN_AT + size_of::<u64>();
+const COMMIT_RECORDS_ROOT_AT: usize = COMMIT_RECORD_COUNT_AT + size_of::<u64>();
 
 /// Where an encoded frame's header stores the length of the frame's payload:
 /// behind two digests, two `u64`, one `u32`, one `u16` and one enum code.
@@ -84,6 +99,13 @@ pub enum WalSegmentDamage {
     /// before it, so some of those are missing.
     #[error("the record is incomplete and does not continue the ones before it")]
     IncompleteRecordDoesNotFollow,
+    /// The segment ends inside a frame, and the commit of that very frame
+    /// follows. So bytes of the frame are missing.
+    #[error("bytes of the frame are missing, and its commit follows at byte {commit_offset}")]
+    CommitAfterIncompleteFrame {
+        /// Where the commit starts in the segment.
+        commit_offset: u64,
+    },
     /// The log does not start at its first LSN.
     #[error("the log starts at LSN {actual:?}, so its first records are missing")]
     FirstRecordsMissing {
@@ -124,8 +146,9 @@ pub(super) struct SegmentScan {
     pub(super) commit_records: Vec<Range<usize>>,
     /// Where the torn last record starts.
     pub(super) torn_at: Option<usize>,
-    /// What the torn record says about its position, if it holds that much.
-    torn_place: Option<TornPlace>,
+    /// The kind of the torn record and what there is of its payload, if it
+    /// holds more than a record header.
+    torn_payload: Option<(u8, Vec<u8>)>,
     /// The length of the segment.
     pub(super) len: usize,
 }
@@ -162,9 +185,18 @@ pub(super) fn scan_segment(
         let found = read_record(rest).map_err(|damage| damaged(segment_id, offset, damage))?;
         let (record, len) = match found {
             Found::Whole(record, len) => (record, len),
-            Found::Torn(place) => {
+            Found::Torn(header) => {
+                let body = rest.get(RECORD_HEADER_LEN..).unwrap_or_default();
+                if let Some(at) = header.and_then(|header| scan.find_commit(&header, body)) {
+                    let commit_offset = super::len_u64(offset + RECORD_HEADER_LEN + at);
+                    let damage = WalSegmentDamage::CommitAfterIncompleteFrame { commit_offset };
+                    return Err(damaged(segment_id, offset, damage));
+                }
                 scan.torn_at = Some(offset);
-                scan.torn_place = place;
+                if rest.len() >= RECORD_HEADER_LEN {
+                    let head = &body[..body.len().min(COMMIT_PAYLOAD_LEN)];
+                    scan.torn_payload = Some((rest[WAL_SEGMENT_RECORD_MAGIC.len()], head.to_vec()));
+                }
                 break;
             }
         };
@@ -220,34 +252,84 @@ impl SegmentScan {
                 return Err(damaged(segment_id, record.start, damage));
             }
         }
-        self.check_torn_place(segment_id, last_committed)
+        // A writer starts a transaction only behind the commit of the one
+        // before. So the frames without a commit belong to one.
+        let open = self.open_frames();
+        let one_transaction = open.windows(2).all(|pair| {
+            let (before, next) = (&pair[0].header, &pair[1].header);
+            before.transaction_id == next.transaction_id
+                && Some(next.transaction_local_index)
+                    == before.transaction_local_index.checked_next()
+        });
+        if let (false, Some(first)) = (one_transaction, open.first()) {
+            let record = &self.frame_records[self.frames.len() - open.len()];
+            let lsn = first.header.lsn;
+            let damage = WalSegmentDamage::UncommittedFrameBeforeLaterHistory { lsn };
+            return Err(damaged(segment_id, record.start, damage));
+        }
+        self.check_torn_record(segment_id)
     }
 
-    /// Checks that the torn record is the one a writer writes next. If it is
-    /// another one, the records between are missing.
-    fn check_torn_place(
-        &self,
-        segment_id: WalSegmentId,
-        last_committed: Option<Lsn>,
-    ) -> Result<(), WalStoreError> {
-        let (Some(offset), Some(place)) = (self.torn_at, self.torn_place) else {
+    /// The frames behind the last commit.
+    fn open_frames(&self) -> &[WalFrame] {
+        let last_committed = self.commits.iter().map(|commit| commit.last_lsn).max();
+        let start = self
+            .frames
+            .iter()
+            .position(|frame| last_committed.is_none_or(|last| frame.header.lsn > last))
+            .unwrap_or(self.frames.len());
+        &self.frames[start..]
+    }
+
+    /// Checks that the torn record is the one a writer writes next.
+    ///
+    /// The records before it decide most of its first fields. A torn write
+    /// leaves a prefix of the record, so each byte of those fields that is
+    /// there has to be the expected one. If one is not, records between are
+    /// missing. A missing checksum does not matter for that.
+    fn check_torn_record(&self, segment_id: WalSegmentId) -> Result<(), WalStoreError> {
+        let (Some(offset), Some((kind, payload))) = (self.torn_at, &self.torn_payload) else {
             return Ok(());
         };
-        let last_frame = self.frames.iter().map(|frame| frame.header.lsn).max();
-        let follows = match place {
-            TornPlace::Frame { segment, .. } if segment != segment_id => {
-                let damage = WalSegmentDamage::FrameOfAnotherSegment(segment);
-                return Err(damaged(segment_id, offset, damage));
+        let holds = |at: usize, expected: &[u8]| holds_prefix(payload, at, expected);
+        let open = self.open_frames();
+        let follows = if *kind == DISK_RECORD_COMMIT {
+            open.first().zip(open.last()).is_some_and(|(first, last)| {
+                let (first, last) = (&first.header, &last.header);
+                let root = records_root_of(open.iter().map(WalFrame::digest));
+                holds(COMMIT_EPOCH_AT, &first.writer_epoch.as_hash())
+                    && holds(COMMIT_TRANSACTION_AT, &first.transaction_id.as_hash())
+                    && holds(COMMIT_FIRST_LSN_AT, &first.lsn.as_u64().to_le_bytes())
+                    && holds(COMMIT_LAST_LSN_AT, &last.lsn.as_u64().to_le_bytes())
+                    && holds(
+                        COMMIT_RECORD_COUNT_AT,
+                        &super::len_u64(open.len()).to_le_bytes(),
+                    )
+                    && holds(COMMIT_RECORDS_ROOT_AT, &root)
+            })
+        } else {
+            if let Some(found) = read_u64_at(payload, FRAME_SEGMENT_AT).map(WalSegmentId::from_raw)
+            {
+                if found != segment_id {
+                    let damage = WalSegmentDamage::FrameOfAnotherSegment(found);
+                    return Err(damaged(segment_id, offset, damage));
+                }
             }
-            // Without a frame before it, its place in the log is checked by
-            // `lsn_bounds`.
-            TornPlace::Frame { lsn, .. } => {
-                last_frame.is_none_or(|last| last.checked_next() == Some(lsn))
-            }
-            TornPlace::Commit { last_lsn } => {
-                let open = last_frame.filter(|&last| last_committed.is_none_or(|lsn| last > lsn));
-                open.is_some() && (last_lsn.is_none() || last_lsn == open)
-            }
+            // Without a frame before it, its LSN is checked against the
+            // segment before this one.
+            let last_lsn = self.frames.iter().map(|frame| frame.header.lsn).max();
+            let next_lsn = last_lsn.map(Lsn::checked_next);
+            let local_index = open.last().map_or(Some(0), |last| {
+                last.header.transaction_local_index.as_u32().checked_add(1)
+            });
+            holds(FRAME_SEGMENT_AT, &segment_id.as_u64().to_le_bytes())
+                && next_lsn.is_none_or(|lsn| lsn.is_some_and(|lsn| self.torn_frame_can_have(lsn)))
+                && local_index
+                    .is_some_and(|index| holds(FRAME_LOCAL_INDEX_AT, &index.to_le_bytes()))
+                && open.last().is_none_or(|last| {
+                    holds(FRAME_EPOCH_AT, &last.header.writer_epoch.as_hash())
+                        && holds(FRAME_TRANSACTION_AT, &last.header.transaction_id.as_hash())
+                })
         };
         if follows {
             return Ok(());
@@ -256,35 +338,99 @@ impl SegmentScan {
         Err(damaged(segment_id, offset, damage))
     }
 
+    /// Whether what there is of a torn frame's LSN agrees with `lsn`.
+    pub(super) fn torn_frame_can_have(&self, lsn: Lsn) -> bool {
+        self.torn_payload.as_ref().is_none_or(|(kind, payload)| {
+            *kind != DISK_RECORD_FRAME
+                || holds_prefix(payload, FRAME_LSN_AT, &lsn.as_u64().to_le_bytes())
+        })
+    }
+
     /// The first and the last LSN the segment's frames have. A torn frame
     /// counts if it is the only one and holds its LSN.
     pub(super) fn lsn_bounds(&self) -> Option<(Lsn, Lsn)> {
         let lsns = || self.frames.iter().map(|frame| frame.header.lsn);
-        lsns().min().zip(lsns().max()).or(match self.torn_place {
-            Some(TornPlace::Frame { lsn, .. }) => Some((lsn, lsn)),
-            _ => None,
+        lsns().min().zip(lsns().max()).or_else(|| {
+            let (kind, payload) = self.torn_payload.as_ref()?;
+            let lsn = read_u64_at(payload, FRAME_LSN_AT).map(Lsn::from_raw)?;
+            (*kind == DISK_RECORD_FRAME).then_some((lsn, lsn))
         })
+    }
+
+    /// Where in `body` the commit of the incomplete frame it starts with is.
+    ///
+    /// A commit is written behind its frames. If it is there, the frame was
+    /// whole and lost bytes later. `header` is the frame's verified header.
+    ///
+    /// The frame's payload can hold commits too, also one that names the same
+    /// transaction and LSN, when it retains the log of a store that started
+    /// the same way. So a commit counts only if its root covers this frame.
+    /// The frame's digest needs the payload digest, which the header has, and
+    /// the frame checksum, which stands right before the digest of the
+    /// frame's record. No payload can hold a commit whose root covers a digest
+    /// of that same payload.
+    ///
+    /// It finds nothing if the missing bytes reach into that checksum, or if
+    /// the transaction has more frames behind this one.
+    fn find_commit(&self, header: &WalFrameHeader, body: &[u8]) -> Option<usize> {
+        const CHECKSUM_LEN: usize = size_of::<u32>();
+        let before: Vec<Hash> = self.open_frames().iter().map(WalFrame::digest).collect();
+        let covers_this_frame = |at: usize| {
+            // Only commits are read here. They have one length, so the work
+            // stays linear in the size of `body`.
+            if body.get(at + WAL_SEGMENT_RECORD_MAGIC.len()) != Some(&DISK_RECORD_COMMIT) {
+                return false;
+            }
+            let Ok(Found::Whole(record, _)) = read_record(&body[at..]) else {
+                return false;
+            };
+            let DiskRecord::Commit(commit) = *record else {
+                return false;
+            };
+            let checksum = at
+                .checked_sub(HASH_LEN + CHECKSUM_LEN)
+                .and_then(|start| body[start..].first_chunk())
+                .map(|bytes| u32::from_le_bytes(*bytes));
+            let names_this_frame =
+                (commit.transaction_id, commit.last_lsn) == (header.transaction_id, header.lsn);
+            names_this_frame
+                && checksum.is_some_and(|checksum| {
+                    let this = header.frame_digest(&header.payload_digest, checksum);
+                    let frames: Vec<_> = before.iter().copied().chain([this]).collect();
+                    records_root_of(frames.into_iter()) == commit.records_root
+                })
+        };
+        body.windows(WAL_SEGMENT_RECORD_MAGIC.len())
+            .enumerate()
+            .filter(|(_, window)| window == WAL_SEGMENT_RECORD_MAGIC)
+            .map(|(at, _)| at)
+            .find(|&at| covers_this_frame(at))
     }
 }
 
-/// What a torn record says about its position.
-#[derive(Clone, Copy, Debug)]
-enum TornPlace {
-    Frame {
-        segment: WalSegmentId,
-        lsn: Lsn,
-    },
-    /// The LSN of the last frame it commits, if the record holds that much.
-    Commit {
-        last_lsn: Option<Lsn>,
-    },
+/// Whether the bytes of `payload` from `at` on agree with `expected`, as far as
+/// they are there.
+fn holds_prefix(payload: &[u8], at: usize, expected: &[u8]) -> bool {
+    let found = payload.get(at..).unwrap_or_default();
+    found
+        .iter()
+        .zip(expected)
+        .all(|(found, expected)| found == expected)
+}
+
+fn read_u64_at(payload: &[u8], at: usize) -> Option<u64> {
+    payload
+        .get(at..)?
+        .first_chunk()
+        .map(|bytes| u64::from_le_bytes(*bytes))
 }
 
 enum Found {
     /// A record and its length on disk.
     Whole(Box<DiskRecord>, usize),
-    /// A record whose write can have stopped where the segment ends.
-    Torn(Option<TornPlace>),
+    /// A record whose write can have stopped where the segment ends. If it is
+    /// a frame and holds its whole header, that is here, verified.
+    Torn(Option<Box<WalFrameHeader>>),
 }
 
 enum DiskRecord {
@@ -300,11 +446,10 @@ fn read_record(rest: &[u8]) -> Result<Found, WalSegmentDamage> {
     let body = &rest[RECORD_HEADER_LEN..];
     let Some(payload) = checked_payload(kind, payload_len, body)? else {
         if kind == DISK_RECORD_COMMIT {
-            let last_lsn = commit_last_lsn(body);
-            return Ok(Found::Torn(Some(TornPlace::Commit { last_lsn })));
+            return Ok(Found::Torn(None));
         }
-        check_incomplete_frame(payload_len, body)?;
-        return Ok(Found::Torn(frame_place(body)));
+        let header = check_incomplete_frame(payload_len, body)?;
+        return Ok(Found::Torn(header.map(Box::new)));
     };
     let record = if kind == DISK_RECORD_COMMIT {
         decode_commit(payload).map(DiskRecord::Commit)
@@ -372,7 +517,8 @@ fn checked_payload(
     Ok(Some(payload))
 }
 
-/// Refuses an incomplete frame that no torn write leaves.
+/// Refuses an incomplete frame that no torn write leaves. Returns its header
+/// if that is whole.
 ///
 /// `body` starts with the frame and ends before the record's digest does. A
 /// complete last frame whose stored length was damaged ends up here with its
@@ -381,10 +527,12 @@ fn checked_payload(
 /// length was.
 ///
 /// A record that passes with its whole header has the length its writer gave
-/// it. All of `body` is that one record, also if its payload holds records
-/// itself. A record that ends inside its header leaves no room for a whole one
-/// behind it. So nothing here looks for later records.
-fn check_incomplete_frame(payload_len: usize, body: &[u8]) -> Result<(), WalSegmentDamage> {
+/// it. So `body` is that one record, also if its payload holds records itself,
+/// unless bytes of it are missing. `SegmentScan::find_commit` looks for that.
+fn check_incomplete_frame(
+    payload_len: usize,
+    body: &[u8],
+) -> Result<Option<WalFrameHeader>, WalSegmentDamage> {
     let mismatch = WalSegmentDamage::FrameLengthMismatch {
         stored: super::len_u64(payload_len),
     };
@@ -402,7 +550,7 @@ fn check_incomplete_frame(payload_len: usize, body: &[u8]) -> Result<(), WalSegm
     let mut cursor = WalPayloadCursor::new(body);
     let header = match decode_frame_header(&mut cursor) {
         Ok(header) => header,
-        Err(WalDecodeError::UnexpectedEof) => return Ok(()),
+        Err(WalDecodeError::UnexpectedEof) => return Ok(None),
         Err(error) => return Err(WalSegmentDamage::RecordUndecodable(error)),
     };
     if header.compute_checksum() != header.header_checksum {
@@ -412,31 +560,7 @@ fn check_incomplete_frame(payload_len: usize, body: &[u8]) -> Result<(), WalSegm
     if repeated.is_ok_and(|len| !states_this_length(len)) {
         return Err(mismatch);
     }
-    Ok(())
-}
-
-/// The segment and the LSN at the start of an incomplete frame.
-///
-/// They are used without the header's checksum if that is missing. A torn
-/// write leaves them as they were written, so other values are damage too.
-fn frame_place(body: &[u8]) -> Option<TornPlace> {
-    let mut cursor = WalPayloadCursor::new(body);
-    cursor.read_u16().ok()?;
-    cursor.read_hash().ok()?;
-    Some(TornPlace::Frame {
-        segment: WalSegmentId::from_raw(cursor.read_u64().ok()?),
-        lsn: Lsn::from_raw(cursor.read_u64().ok()?),
-    })
-}
-
-/// The LSN of the last frame an incomplete commit names.
-fn commit_last_lsn(body: &[u8]) -> Option<Lsn> {
-    let mut cursor = WalPayloadCursor::new(body);
-    cursor.read_hash().ok()?;
-    cursor.read_hash().ok()?;
-    cursor.read_u8().ok()?;
-    cursor.read_u64().ok()?;
-    cursor.read_u64().ok().map(Lsn::from_raw)
+    Ok(Some(header))
 }
 
 #[cfg(test)]

@@ -753,6 +753,34 @@ fn a_second_host_cannot_touch_the_log_of_a_live_writer() {
     let _ = fs::remove_dir_all(wal_root);
 }
 
+/// The log would open once and be refused ever after, because recovery takes
+/// it for one that lost its beginning.
+#[test]
+fn a_filesystem_wal_does_not_start_behind_its_first_position() {
+    let wal_root = temp_runtime_wal_dir("late-start");
+    let config = || TrustedRuntimeWalConfig::filesystem(&wal_root);
+    let host = || {
+        TrustedRuntimeHost::new(runtime().0, empty_engine())
+            .expect("trusted host should initialize")
+    };
+    let error = host()
+        .enable_runtime_wal(config().with_next_lsn(Lsn::from_raw(5)))
+        .expect_err("an empty log starts at its first position");
+    assert!(
+        matches!(
+            error,
+            TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::Store(
+                WalStoreError::EmptyLogStartsAtFirstLsn(lsn)
+            )) if lsn == Lsn::from_raw(5)
+        ),
+        "{error:?}"
+    );
+    host()
+        .enable_runtime_wal(config())
+        .expect("the refusal left an empty log");
+    let _ = fs::remove_dir_all(wal_root);
+}
+
 #[test]
 fn filesystem_runtime_wal_ack_reconstructs_submission_and_tick_from_root() {
     let wal_root = temp_runtime_wal_dir("ack-recovery");

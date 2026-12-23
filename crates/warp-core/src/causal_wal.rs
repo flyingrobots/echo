@@ -984,6 +984,16 @@ impl WalFrameHeader {
     fn compute_checksum(&self) -> u32 {
         checksum32(WAL_HEADER_CHECKSUM_DOMAIN, &self.checksum_input(false))
     }
+
+    /// The digest of the frame with this header.
+    fn frame_digest(&self, payload_digest: &Hash, frame_checksum: u32) -> Hash {
+        let mut h = blake3::Hasher::new();
+        h.update(WAL_FRAME_DOMAIN);
+        h.update(&self.checksum_input(true));
+        h.update(payload_digest);
+        h.update(&frame_checksum.to_le_bytes());
+        h.finalize().into()
+    }
 }
 
 /// WAL frame trailer.
@@ -1018,12 +1028,8 @@ impl WalFrame {
 
     /// Computes the frame digest.
     pub fn digest(&self) -> Hash {
-        let mut h = blake3::Hasher::new();
-        h.update(WAL_FRAME_DOMAIN);
-        h.update(&self.header.checksum_input(true));
-        h.update(&self.payload.digest());
-        h.update(&self.trailer.frame_checksum.to_le_bytes());
-        h.finalize().into()
+        self.header
+            .frame_digest(&self.payload.digest(), self.trailer.frame_checksum)
     }
 
     /// Validates checksums and payload/header alignment.
@@ -5834,10 +5840,21 @@ impl FilesystemWalStore {
         let root = root.as_ref().to_path_buf();
         let writer_epoch_ledger = read_reconciled_writer_epoch_ledger(&root)?;
         let segment_path = segment_path(&root, segment_id);
-        if !segment_path.exists() {
+        // Starting a segment ends the one before it. The lease keeps a live
+        // writer from being in the middle of that one, and it is released
+        // when the store is open. The log is judged before the lock file is
+        // made, and again under the lease.
+        let _creation_lease = if segment_path.exists() {
+            None
+        } else {
             ensure_segment_is_next(&root, segment_id)?;
-        }
-        fs::create_dir_all(&root)?;
+            fs::create_dir_all(&root)?;
+            let lease = acquire_writer_epoch_lock(&root)?;
+            if !segment_path.exists() {
+                ensure_segment_is_next(&root, segment_id)?;
+            }
+            Some(lease)
+        };
         let segments_dir = segments_dir(&root);
         let segments_dir_existed = segments_dir.exists();
         fs::create_dir_all(&segments_dir)?;
@@ -6080,6 +6097,7 @@ impl FilesystemWalStore {
             .map_err(|_| WalStoreError::WriterEpochChainGap)?
             .checked_add(1)
             .ok_or(WalStoreError::WriterEpochChainGap)?;
+        ensure_log_can_continue_at(&self.root, started_at_lsn)?;
         let previous_epoch_final_commit_digest = previous_closure.final_commit_digest;
         let epoch_id = WriterEpochId::from_hash(derive_filesystem_writer_epoch_evidence(
             "epoch",
@@ -6604,7 +6622,13 @@ impl WalStorePort for FilesystemWalStore {
                 "injected filesystem WAL append_frame failure".to_owned(),
             ));
         }
-        append_segment_record(&self.segment_path(), DiskWalRecord::Frame(&frame), false)
+        let segment_path = self.segment_path();
+        // Every later frame continues a log that is read as a whole. The
+        // first one decides where the log starts.
+        if fs::metadata(&segment_path)?.len() == 0 {
+            ensure_log_can_continue_at(&self.root, frame.header.lsn)?;
+        }
+        append_segment_record(&segment_path, DiskWalRecord::Frame(&frame), false)
     }
 
     fn flush_commit(
@@ -8372,6 +8396,12 @@ fn visit_filesystem_segments(
                 });
             }
             next_lsn = last.checked_next();
+        } else if let Some(offset) = scan
+            .torn_at
+            .filter(|_| next_lsn.is_some_and(|lsn| !scan.torn_frame_can_have(lsn)))
+        {
+            let damage = WalSegmentDamage::IncompleteRecordDoesNotFollow;
+            return Err(damaged(segment_id, offset, damage));
         }
         previous = Some((segment_id, scan.len));
         visit(path, scan, &bytes);
@@ -8381,6 +8411,16 @@ fn visit_filesystem_segments(
 
 fn read_segment_file(path: &Path) -> Result<SegmentScan, WalStoreError> {
     scan_segment(parse_segment_id(path)?, &fs::read(path)?)
+}
+
+/// Refuses to start an empty log behind its first LSN.
+///
+/// Recovery takes a log that starts later for one that lost its beginning.
+fn ensure_log_can_continue_at(root: &Path, lsn: Lsn) -> Result<(), WalStoreError> {
+    if lsn != Lsn::from_raw(0) && read_filesystem_segments(root)?.0.is_empty() {
+        return Err(WalStoreError::EmptyLogStartsAtFirstLsn(lsn));
+    }
+    Ok(())
 }
 
 /// Refuses to start `segment_id` anywhere but behind the last segment of the
@@ -10692,6 +10732,10 @@ pub enum WalStoreError {
         /// What contradicts an intact or a torn record.
         damage: WalSegmentDamage,
     },
+    /// A writer asked to start an empty log at a later LSN than its first.
+    /// Recovery would take that log for one that lost its beginning.
+    #[error("an empty WAL starts at LSN 0, and not at {}", .0.as_u64())]
+    EmptyLogStartsAtFirstLsn(Lsn),
     /// Segment filename could not be parsed.
     #[error("invalid WAL segment filename {0}")]
     InvalidSegmentFileName(String),
@@ -11211,11 +11255,16 @@ fn frontier_kind_allowed_for_transaction(
 }
 
 fn records_root(frames: &[WalFrame]) -> Hash {
+    records_root_of(frames.iter().map(WalFrame::digest))
+}
+
+/// The records root over the digests of a transaction's frames.
+fn records_root_of(frame_digests: impl ExactSizeIterator<Item = Hash>) -> Hash {
     let mut h = blake3::Hasher::new();
     h.update(WAL_RECORDS_ROOT_DOMAIN);
-    h.update(&len_u64(frames.len()).to_le_bytes());
-    for frame in frames {
-        h.update(&frame.digest());
+    h.update(&len_u64(frame_digests.len()).to_le_bytes());
+    for digest in frame_digests {
+        h.update(&digest);
     }
     h.finalize().into()
 }

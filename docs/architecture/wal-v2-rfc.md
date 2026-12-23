@@ -128,12 +128,15 @@ Lineage says where bytes were stored, and nothing about what they mean. Two stor
 
 **The mark** costs a few bytes in the envelope and no sync. It lets the log contradict a frontier that went back to an older version by itself: a record that was written after a later publication says so. It lies in the envelope and outside the frame and commit digests, so it changes neither.
 
+**Directories.** The frontier, the ledger and the lease file lie in the root of the store, and the segments in `segments/` below it, as today ([causal_wal.rs:108](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/causal_wal.rs#L108)). "Sync the directory" always means the directory in which the name was changed. Publishing the frontier syncs the root and makes no name in `segments/` durable. No rule here relies on one sync covering the other.
+
 **A transaction lies in one segment**, as it does today: a segment is only closed when it ends with a commit ([causal_wal.rs:6478-6513](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/causal_wal.rs#L6478-L6513)).
 
-**Creating a store.** A store is built in a new directory next to its place, under a name that is never opened. It gets its lineage, its ledger, an empty first segment and a frontier in the phase "being created". Each file and the directory are synced. Then the directory is renamed to its place and the parent directory is synced. Only after that sync has succeeded is a frontier with the phase "open" published, and only then is the creation reported and work accepted.
+**Creating a store.** A store is built in a new directory next to its place, under a name that is never opened. It gets its lineage, its ledger, an empty first segment and a frontier in the phase "being created". Each file and each directory in it are synced. Then the directory is renamed to its place and the parent directory is synced. Only after that sync has succeeded is a frontier with the phase "open" published, and only then is the creation reported and work accepted.
 
 So the frontier itself shows that the place of the store was durable before anything was stored in it. An opener that finds the phase "being created" and an empty log does not open the store and says that its creation was not finished. Nothing was ever acknowledged there. A new, explicit creation moves that directory aside, under another name that is never opened, and starts again. With the phase "being created" and any record in the log, the store is refused.
 
+- **The lease.** The lease file lies in the store's directory, as today, and moves with it. A creator takes it while the store still has its building name and holds it until the store is closed, so also through the rename. Moving an unfinished store aside needs that same lease. So a second creator cannot take the place away from one that is still at work, and gets the lease only after the first has ended. Because a waiting process may get the lease of a directory that was moved meanwhile, everyone who takes a lease then checks that the place still names the directory whose lease it holds, and starts again if not. A creator checks it once more before it publishes "open".
 - **What an opener does with a store under a building name:** it names it in its report and neither opens nor removes it. If a directory under such a name has a frontier that is not "being created", the storage broke its promise or a person moved it. Then no new store is created until a person has looked.
 - **Every open syncs the parent directory** before it publishes anything. A person may have moved the store there without a sync.
 - A rename over a directory that holds anything fails, so creation cannot replace an old log. A directory that has files and no frontier is always refused.
@@ -292,7 +295,14 @@ A store has these durable objects: the bytes of each **segment** and its **name*
 
 After a recovery that succeeded, every object is durable, and the model checks that a power loss changes nothing. So appending after a reopen starts from a state that the rows above cover. The model interrupts a recovery once at each step, in each of the three ways, and lets the next one finish.
 
-**Not covered:** three or more failures in a row, directories above the parent, the ledger, the lease file, checkpoints and reclaiming, a full disk, and storage that loses what it confirmed. For a store that a person moved and whose parent sync fails, the person has to move it again. Echo cannot see that such a sync failed in an earlier process.
+**Two more operations change names and are not covered by the model:**
+
+- **Moving an unfinished store aside.** It is renamed under its lease, and the parent is synced before a new store is renamed to the place. If the process dies or the power is lost in between, the place has the unfinished store or nothing, and creation starts again. If the sync fails, creation stops. Nothing was acknowledged in either directory.
+- **An authorized repair.** It keeps the original bytes under other names first, changes the store only by new files, and announces itself in the frontier like a rewrite. Its steps depend on the plan and have to be listed and tested with it.
+
+**Not covered:** three or more failures in a row, directories above the parent, the ledger, the lease file, checkpoints and reclaiming, a full disk, and storage that loses what it confirmed. The model also keeps the segments and the frontier in one directory, so it does not show a name in `segments/` that the root's sync leaves behind.
+
+**A store that a person moved, and whose parent sync failed,** is a case that Echo cannot see in a later process. That process syncs the parent again, which succeeds and may prove nothing, opens the store and acknowledges saves. After a power loss the store can be back at its old path, **with those saves in it**, and the new path is empty. Nothing is destroyed, but Echo finds no store where it looks. Whoever moves a store therefore has to sync both parent directories, and to move it again if that fails.
 
 **Later work.** Rotation has to make the new segment and its directory entry durable before the frontier enters it. Reclaiming old segments needs a verified checkpoint at the exact cut, then a frontier that names the new start, and only then the removal. An older checkpoint never lowers the frontier. Echo has no production caller for rotation or checkpoints, so neither is needed for a first version.
 
@@ -338,6 +348,15 @@ Axio's evaluator turns the comparison into a receipt over eight obligations: the
 The model encodes no byte of Echo and writes nothing to storage. It tests the rules of section 7, not an implementation. Axio judges the claims of a trusted adapter and never reads a log.
 
 Before v2 is switched on, the same cases have to run against Echo's own recovery with real files, together with stopped processes and a virtual machine that loses power, several epochs, and a second failure during a repair with real syncs. Axio stays an offline judge and never becomes a dependency of the runtime.
+
+### Conditions on the implementation
+
+These hold for [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789):
+
+1. The ledger is written only after the frontier that covers what it says was published. Otherwise an ordinary crash leaves a ledger that is ahead of the log, and the store refuses.
+2. Tests cover repeated interruptions of the same recovery, a full disk at every step that writes, and several processes that compete for the lease, creators among them.
+3. Each storage profile brings evidence that a new rename and its sync hold after an earlier sync failed. This matters most for APFS, about which nothing is known here.
+4. After a segment was rewritten, the writer appends only through the new file. A handle that was opened before the rename still writes to the old one, which no name leads to.
 
 ## 11. The owner's decisions
 

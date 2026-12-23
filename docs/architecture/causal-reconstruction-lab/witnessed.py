@@ -22,7 +22,8 @@ from lab import (FAILED, HERE, MISSING, bundle, canon, digest, fixture, judge, l
 
 DOMAIN = b"echo-witness-lab-v1\0"
 ISSUER = (HERE / "fixtures" / "issuer.pub.hex").read_text().strip()
-KEYS = (ISSUER, public("issuer"))
+# Each key speaks for one lineage.
+KEYS = {ISSUER: "store-1", public("issuer"): "store-1", public("issuer-9"): "store-9"}
 
 
 def h(data):
@@ -50,8 +51,8 @@ class Store:
         self.log, self.lineage, self.world = log, lineage, "A"
         self.frontier = frontier(log if floor is None else floor)
         self.authoritative = authoritative  # or a replica, which may be behind
-        self.forks = list(forks)  # [lineage it left, last common position]
-        self.keys, self.journal, self.submitted, self.generation = keys, [], [], 0
+        self.forks = list(forks)  # [lineage it left, last common position, last known one]
+        self.keys, self.journal, self.submitted, self.generation = dict(keys), [], [], 0
 
     def submit(self, operation):
         """The admission port. Whatever goes through it is counted here."""
@@ -75,16 +76,29 @@ def frontier(data):
 # out, for the controls.
 
 
+def verified(keys, statement, omit=()):
+    claim = statement["claim"]
+    return any((lineage == claim["lineage"] or "key lineage" in omit)
+               and signed_by(key, DOMAIN, claim, statement["signature"])
+               for key, lineage in keys.items())
+
+
 def classify(store, statement, omit=()):
     """What an authentic statement shows about the local history."""
     if statement is None:
         return "NoWitness"
     claim = statement["claim"]
-    if not any(signed_by(key, DOMAIN, claim, statement["signature"]) for key in store.keys):
+    if not verified(store.keys, statement, omit):
         return "Unverifiable"
     if claim["world"] != store.world:
         return "Foreign"
-    left_at = dict(store.forks).get(claim["lineage"])
+    # A later fork at an earlier place gives up more of every older lineage.
+    since = next((i for i, f in enumerate(store.forks) if f[0] == claim["lineage"]), None)
+    left_at = None
+    if since is not None:
+        _, left_at, last_known = store.forks[since]
+        if "later forks" not in omit:
+            left_at = min(common for _, common, _ in store.forks[since:])
     if claim["lineage"] != store.lineage and left_at is None and "lineage" not in omit:
         return "Foreign"
     if claim["decision"] != "Committed" or claim["durable"] is not True:
@@ -93,6 +107,8 @@ def classify(store, statement, omit=()):
         return "InsufficientEvidence"  # the store is closed by its own check
     position, count = claim["position"], len(store.log) // N
     if left_at is not None and position > left_at and "forks" not in omit:
+        if position > last_known and "last known" not in omit:
+            return "UnrecordedLoss"  # whoever recorded the fork did not know of it
         return "Superseded"
     if position <= count:
         same = sha256(store.log[: position * N]).hexdigest() == claim["commit"]
@@ -139,7 +155,8 @@ def review(store, reason, omit=()):
     for entry in store.journal:
         if entry["closed"] is None and (
                 "verified repair" in omit
-                or classify(store, entry["statement"], omit) in ("Confirmed", "Superseded")):
+                or classify(store, entry["statement"], omit) in ("Confirmed", "Superseded")
+                or (reason == "revoked" and not verified(store.keys, entry["statement"]))):
             entry["closed"] = reason
 
 
@@ -152,23 +169,33 @@ def repair(store, log, omit=()):
 def fork(store, lineage, common, authorized, omit=()):
     """Records that this store goes on from `common` as another lineage."""
     if authorized or "fork authority" in omit:
-        store.forks.append([store.lineage, common])
+        known = [len(store.log) // N, *(hold[2] for hold in store.open_holds())]
+        store.forks.append([store.lineage, common, max(known)])
         store.lineage = lineage
         store.generation += 1
         review(store, "forked", omit)
 
 
+def revoke(store, key, authorized, omit=()):
+    """Takes the trust from a key, after a person has reviewed its statements."""
+    if authorized:
+        del store.keys[key]
+        store.generation += 1
+        if "revocation" not in omit:
+            review(store, "revoked", omit)
+
+
 # The trials. The expected findings and holds are written down here.
 
 
-def signed(log, position=None, **changes):
+def signed(log, position=None, word="issuer", **changes):
     """A statement about the last commit of `log`."""
     count = len(log) // N if position is None else position
     claim = dict(fixture("kitten-A.json")["claim"], position=count,
                  parent=sha256(log[: (count - 1) * N]).hexdigest(),
                  commit=sha256(log[: count * N]).hexdigest())
     claim.update(changes)
-    return {"claim": claim, "signature": lab_signature("issuer", DOMAIN, claim)}
+    return {"claim": claim, "signature": lab_signature(word, DOMAIN, claim)}
 
 
 def plan():
@@ -181,7 +208,7 @@ def plan():
     later = b""
     for number in range(1, 10):
         later += record(number, h(later[-N:]) if later else bytes(32))
-    left = [["store-1", 1]]
+    left = [["store-1", 1, 3]]
     missing, conflict, unclear = "MissingHistory", "ConflictingHistory", "InsufficientEvidence"
 
     def twice(name, build, statement, finding, held=False, authorized=True):
@@ -199,12 +226,19 @@ def plan():
     yield twice("another successor", lambda: Store(A + OTHER_B), main, conflict, True)
     yield twice("another parent", lambda: Store(OTHER_A), main, conflict, True)
     yield twice("the other signed statement", lambda: Store(A), other, "Foreign")
-    yield twice("another lineage", lambda: Store(A), signed(A + B, lineage="store-9"), "Foreign")
+    yield twice("another lineage", lambda: Store(A), signed(A + B, word="issuer-9", lineage="store-9"),
+                "Foreign")
+    yield twice("the key of another lineage", lambda: Store(A), signed(A + B, word="issuer-9"), "Unverifiable")
     yield twice("another worldline", lambda: Store(A), signed(A + B, world="B"), "Foreign")
     yield twice("a replica that is behind", lambda: Store(A, authoritative=False), main, unclear)
     yield twice("left behind by a fork", lambda: Store(A + OTHER_B, "store-2", forks=left), main, "Superseded")
     yield twice("left behind by a fork, further on", lambda: Store(A, "store-2", forks=left), signed(saved),
                 "Superseded")
+    yield twice("beyond what the fork record knew", lambda: Store(A, "store-2", forks=[["store-1", 1, 1]]),
+                main, "UnrecordedLoss")
+    yield twice("two forks, the later one at an earlier place", lambda: Store(
+        later[: 2 * N] + record(3, h(b"other"), 50) + record(4, h(b"other"), 51), "store-3",
+        forks=[["store-1", 5, 6], ["store-2", 2, 6]]), signed(later, 4), "Superseded")
     yield twice("before the fork", lambda: Store(A + OTHER_B, "store-2", forks=left), signed(A), "Confirmed")
     yield twice("before the fork, and different", lambda: Store(A + OTHER_B, "store-2", forks=left),
                 signed(OTHER_A), conflict, True)
@@ -212,7 +246,7 @@ def plan():
     yield twice("a refusal", lambda: Store(A), signed(A + B, decision="Refused"), unclear)
     yield twice("closed by its own check", lambda: Store(A, floor=A + B), main, unclear)
     yield twice("altered", lambda: Store(A), altered, "Unverifiable")
-    yield twice("a key that is not trusted", lambda: Store(A, keys=KEYS[1:]), main, "Unverifiable")
+    yield twice("a key that is not trusted", lambda: Store(A, keys={}), main, "Unverifiable")
     yield twice("no witness", lambda: Store(A), None, "NoWitness")
     yield twice("denied, short", lambda: Store(A), main, "Denied", authorized=False)
     yield twice("denied, intact", lambda: Store(A + B), main, "Denied", authorized=False)
@@ -226,6 +260,13 @@ def plan():
     yield "forked, first without authority", lambda: Store(A), [
         ("present", ask, missing, True), ("fork", ("store-2", 1, False), None, True),
         ("fork", ("store-2", 1, True), None, False), ("present", ask, "Superseded", False)]
+    yield "a loss nobody knew of when the store was forked", lambda: Store(A), [
+        ("fork", ("store-2", 1, True), None, False), ("present", ask, "UnrecordedLoss", False)]
+    yield "its key revoked, first without authority", lambda: Store(A), [
+        ("present", (signed(A + B), True), missing, True),
+        ("revoke", (public("issuer"), False), None, True),
+        ("revoke", (public("issuer"), True), None, False),
+        ("present", (signed(A + B), True), "Unverifiable", False)]
     yield "caught up while it was asked", lambda: Store(A), [
         ("present", (*ask, A + B), "Confirmed", False)]
 
@@ -245,7 +286,7 @@ def execute(name, build, steps, omit=()):
             meanwhile = (lambda s, log=change[0]: s.write(log)) if change else None
             finding = present(store, statement, authorized, omit, meanwhile)
         else:
-            {"restart": restart, "repair": repair, "fork": fork}[what](store, *given, omit=omit)
+            {"restart": restart, "repair": repair, "fork": fork, "revoke": revoke}[what](store, *given, omit=omit)
         seen.append({"step": what, "given": shown(given), "finding": finding,
                      "holds": store.open_holds(), "log": store.log.hex(),
                      "submitted": list(store.submitted)})
@@ -271,8 +312,8 @@ def adapt(rows):
         for seen, (what, given, finding, held) in zip(row["steps"], steps, strict=True):
             if what == "present" and seen["given"][0]:
                 body = seen["given"][0]
-                genuine = any(signed_by(k, DOMAIN, body["claim"], body["signature"]) for k in KEYS)
-                laws["authenticity"] &= genuine == (row["case"] != "altered")
+                laws["authenticity"] &= verified(KEYS, body) == (
+                    row["case"] not in ("altered", "the key of another lineage"))
             # Only a repair, or the other writer, may change the log.
             if what == "repair" or (what == "present" and len(given) > 2):
                 log = given[-1].hex()
@@ -298,6 +339,10 @@ def controls(rows):
     # Wrong ways to present a statement, run on every case.
     yield "sees only the next commit", ran("distance"), fails("finding", "hold")
     yield "forgets forks", ran("forks"), fails("finding", "hold")
+    yield "looks at one fork only", ran("later forks"), fails("finding", "hold")
+    yield "trusts what a fork record knew", ran("last known"), fails("finding")
+    yield "takes any key for any lineage", ran("key lineage"), fails("finding", "hold")
+    yield "keeps the holds of a revoked key", ran("revocation"), fails("hold")
     yield "ignores lineage", ran("lineage"), fails("finding", "hold")
     yield "holds a replica", ran("replica"), fails("finding", "hold")
     yield "answers without authority", ran("authority"), fails("finding", "hold")

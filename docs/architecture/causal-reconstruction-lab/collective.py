@@ -119,6 +119,8 @@ def recover(local, packets, allowed):
         return dict(result, status="Disputed", establishes="nothing", statements=sorted(claims))
     if max(places) == basis[-1]["id"]:  # no statement, or none that goes further
         return dict(result, status="NoWitness", establishes="nothing")
+    if max(places) < TARGET:  # nobody attests that the target exists
+        return dict(result, status="Unattested", establishes="nothing", attested=max(places))
     if max(places) > TARGET:
         result["beyond"] = max(places)  # the issuer attests to more than was asked for
     known, history = set(local_base), list(basis)
@@ -291,6 +293,9 @@ def signed_cases(local, fixtures, oracle):
     def other_102(body):
         return dict(body, hashes=[*body["hashes"][:2], "00" * 32, *body["hashes"][3:]])
 
+    def unattested(through):
+        return {"status": "Unattested", "establishes": "nothing", "attested": through}
+
     broken = sent("Nox", [], last)
     broken[1]["sig"] = "00" * 64
     # Name, packets, who may present, expected answer, expected reasons.
@@ -304,8 +309,8 @@ def signed_cases(local, fixtures, oracle):
          [james, astra, sent("Nox", [dict(records[105], id=106)])], full, ["not attested"]),
         ("a statement about another worldline",
          [james, astra, sent("Nox", [], dict(claim, world="B"))], full, ["foreign"]),
-        ("a statement whose digests are text",
-         [james, astra, sent("Nox", [], dict(claim, hashes="abcdef"))], full, ["malformed"]),
+        ("a statement whose digests are not a list",
+         [james, astra, sent("Nox", [], dict(claim, hashes=dict.fromkeys(claim["hashes"], 0)))], full, ["malformed"]),
         ("a statement whose digests are empty",
          [james, astra, sent("Nox", [], dict(claim, hashes=[None] * 6))], full, ["malformed"]),
         ("the same history in a statement with one more field",
@@ -316,8 +321,11 @@ def signed_cases(local, fixtures, oracle):
         ("a statement that ends where the local history does",
          [sent("Nox", [], dict(claim, through=101, hashes=claim["hashes"][:2]))], expected_for(0), []),
         ("only a shorter statement, and every record",
-         [sent("Nox", [records[i] for i in LOST], shorter)], outcome({102, 103, 104}),
+         [sent("Nox", [records[i] for i in LOST], shorter)], unattested(104),
          ["not attested"]),
+        ("only a statement that ends at 102",
+         [sent("Nox", [records[102]], dict(claim, through=102, hashes=claim["hashes"][:3]))],
+         unattested(102), []),
         ("another end, in a packet with a broken signature",
          [james, astra, broken], dispute, ["unverifiable"]),
         ("another end, in a packet without a list of records",

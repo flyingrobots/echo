@@ -977,9 +977,9 @@ fn equal_paths_in_two_scopes_resolve_to_different_causal_sites() -> TestResult {
 }
 
 /// The scope is part of a reading's name. Two apertures in two scopes that
-/// bind the same path to the same causal site ID, and have changed the same
-/// number of times, name their readings apart. So a cache that holds both
-/// serves each aperture its own bytes.
+/// bind the same path to the same causal site ID, and have seen the same
+/// bytes there, name their readings apart. So a cache that holds both serves
+/// each aperture its own reading.
 #[test]
 fn two_apertures_in_two_scopes_never_give_two_readings_one_name() -> TestResult {
     let (left_scope, right_scope) = (
@@ -998,8 +998,8 @@ fn two_apertures_in_two_scopes_never_give_two_readings_one_name() -> TestResult 
         })?;
     }
 
-    let in_left = left.observe(snapshot("/README.md", b"left")?)?.projection;
-    let in_right = right.observe(snapshot("/README.md", b"right")?)?.projection;
+    let in_left = left.observe(snapshot("/README.md", b"same")?)?.projection;
+    let in_right = right.observe(snapshot("/README.md", b"same")?)?.projection;
 
     assert_eq!(in_left.reading.causal_site, in_right.reading.causal_site);
     assert_eq!(in_left.reading.law, in_right.reading.law);

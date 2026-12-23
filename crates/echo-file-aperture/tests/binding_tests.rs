@@ -9,7 +9,7 @@
 
 use echo_file_aperture::{
     CausalSiteId, FileApertureError, FileApertureIncarnation, FileBasisToken, FileBindingFailure,
-    FileBindingNotHeld, FileBindingRecord, FileBindingScope, FileCapabilityRef,
+    FileBindingNotHeld, FileBindingRecord, FileBindingScope, FileBindingVersion, FileCapabilityRef,
     FileContentDecision, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
     FileEvidence, FileObstructionReason, FileOperationId, FileReadingCache, FileReadingCoordinate,
     FileSessionId, FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot,
@@ -487,6 +487,56 @@ fn a_late_repeat_of_an_end_does_not_end_the_binding_declared_again() -> TestResu
         aperture.resolve(bound.host_site),
         Err(FileBindingFailure::Missing)
     );
+    Ok(())
+}
+
+/// A host that stored the number of a version names that version with it.
+#[test]
+fn a_version_is_named_by_the_number_a_host_stored() -> TestResult {
+    let (mut aperture, _) = aperture_with_file()?;
+    let bound = binding(FILE, CAUSAL)?;
+    let stored = aperture.declare_binding(bound)?.as_u64();
+
+    let ended = aperture.end_binding(bound, FileBindingVersion::from_u64(stored))?;
+
+    assert_eq!(ended.version.as_u64(), stored);
+    Ok(())
+}
+
+/// The records come by causal site and for one causal site by version, each
+/// once. Here one binding ended twice and is held again, and its host file
+/// site holds a second candidate.
+#[test]
+fn the_records_list_each_binding_once_by_causal_site_and_version() -> TestResult {
+    let mut aperture = aperture()?;
+    let (bound, spare) = (binding(FILE, CAUSAL)?, binding(FILE, SPARE_CAUSAL)?);
+    aperture.declare_binding(spare)?;
+    let first = aperture.declare_binding(bound)?;
+    let first = aperture.end_binding(bound, first)?;
+    let second = aperture.declare_binding(bound)?;
+    let second = aperture.end_binding(bound, second)?;
+    aperture.declare_binding(bound)?;
+
+    let listed = aperture.binding_records().copied().collect::<Vec<_>>();
+
+    assert_eq!(
+        listed
+            .iter()
+            .map(|record| (
+                record.binding,
+                record.version.as_u64(),
+                record.ended_at.is_some()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (bound, 1, true),
+            (bound, 2, true),
+            (bound, 3, false),
+            (binding(WITNESS, WITNESS_CAUSAL)?, 1, false),
+            (spare, 1, false),
+        ]
+    );
+    assert_eq!(listed[..2], [first, second]);
     Ok(())
 }
 

@@ -1217,9 +1217,9 @@ pub enum FileApertureError {
 ///
 /// It remembers every basis token it issued, for as long as it lives. That
 /// record grows with each new pair of a site and a coordinate it is read at,
-/// and nothing bounds it. It also keeps the record of every binding that
-/// ended, and nothing bounds those. Both are acceptable for a reference used
-/// in tests.
+/// and nothing bounds it. It also keeps the records of every causal site ever
+/// bound, also once each of its bindings ended, and nothing bounds those.
+/// Both are acceptable for a reference used in tests.
 #[derive(Debug)]
 pub struct InMemoryFileAperture {
     scope: FileBindingScope,
@@ -1323,10 +1323,14 @@ impl InMemoryFileAperture {
     /// its version. A host names that version to end the binding.
     ///
     /// Declaring a binding the aperture already holds changes nothing, and
-    /// returns the version that is held. Any
-    /// other declaration moves the aperture's coordinate. A binding that
-    /// ended can be declared again: the causal site still holds what it
-    /// held, and the binding has its next [`FileBindingVersion`].
+    /// returns the version that is held. Any other declaration moves the
+    /// aperture's coordinate. A binding that ended can be declared again: the
+    /// causal site still holds what it held, and the binding has its next
+    /// [`FileBindingVersion`].
+    ///
+    /// A version is unique only within this aperture's life. An aperture
+    /// built again counts from one, so a host that stores a version stores
+    /// the [`FileApertureIncarnation`] beside it.
     ///
     /// In one scope a causal site is named by the bindings of one host file
     /// site. A binding that names a causal site another host file site's

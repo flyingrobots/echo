@@ -42,7 +42,9 @@
 //! the optic law and the optic aperture it was taken under. A host file site
 //! reaches a causal site only through a declared [`FileSiteBinding`]. One
 //! that has no binding, or more than one, or one that names a causal site
-//! holding nothing, resolves to nothing.
+//! holding nothing, resolves to nothing. A binding can end. The causal site
+//! keeps its content then, and the aperture keeps a [`FileBindingRecord`] of
+//! the binding.
 //!
 //! [`FileAperture`] is the part of the contract a reader and a writer use,
 //! and [`conformance`] holds its behavioral cases, to run against any
@@ -51,6 +53,7 @@
 #![forbid(unsafe_code)]
 
 mod aperture;
+mod binding;
 pub mod conformance;
 mod evidence;
 mod session;
@@ -60,6 +63,8 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 pub use aperture::FileAperture;
+use binding::Bindings;
+pub use binding::{FileBindingNotHeld, FileBindingRecord, FileBindingVersion};
 pub use evidence::{
     FileCommitId, FileContentRevision, FileEvidence, FileEvidenceGap, FileEvidenceRef,
     FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
@@ -265,7 +270,8 @@ pub struct FileSiteBinding {
 /// [`FileObstructionReason::UnresolvedSite`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FileBindingFailure {
-    /// No binding is declared for the host file site.
+    /// No binding is declared for the host file site, or each one that was
+    /// has ended.
     Missing,
     /// More than one binding is declared for the host file site. The aperture
     /// chooses none of them.
@@ -318,8 +324,9 @@ impl fmt::Display for FileContentDigest {
 /// Echo-owned token naming the causal basis for a file projection.
 ///
 /// It is opaque to a host. An aperture decides whether one is valid, and
-/// that is a question about what was written since the read it names, never
-/// one of comparing it with the token a read would be given now.
+/// that is a question about what was written since the read it names, and
+/// whether the binding it was read through is still held. It is never one of
+/// comparing it with the token a read would be given now.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileBasisToken([u8; DIGEST_LEN]);
@@ -909,7 +916,8 @@ impl FileContentProposal {
 /// date from one whose basis cannot be checked at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FileObstructionReason {
-    /// The site was written after the read the basis names.
+    /// The site was written after the read the basis names, or the binding
+    /// it was read through has ended.
     StaleBasis,
     /// The basis names no read of this site that the aperture can verify.
     UnknownBasis,
@@ -1074,8 +1082,8 @@ pub enum MaterializationVerificationPosture {
     /// Host material did not match the admitted projection digest.
     DigestMismatch,
     /// The basis is not valid for the site: the site was written since the
-    /// read it names, or the aperture issued no such token for the site. So
-    /// nothing was verified against it.
+    /// read it names, the binding it was read through ended, or the aperture
+    /// issued no such token for the site. So nothing was verified against it.
     BasisNotCurrent,
 }
 /// Receipt returned after checking materialized host bytes.
@@ -1124,13 +1132,13 @@ pub enum FileApertureError {
         aperture_scope: FileBindingScope,
     },
     /// A binding named a causal site that a binding of another host file
-    /// site already names in this scope. That other site may be ambiguous
-    /// and resolve to nothing.
-    #[error("causal site {causal_site} is already named by a binding of file site {host_site}")]
+    /// site already names in this scope, or named before it ended. That
+    /// other site may be ambiguous or unbound and resolve to nothing.
+    #[error("causal site {causal_site} is or was named by a binding of file site {host_site}")]
     CausalSiteAlreadyBound {
         /// The causal site the binding named.
         causal_site: CausalSiteId,
-        /// The host file site whose binding already names it.
+        /// The host file site whose binding names it, or named it last.
         host_site: FileSiteId,
     },
     /// Host materialization evidence named a different file site.
@@ -1196,9 +1204,10 @@ pub enum FileApertureError {
 /// file site only through one of those bindings.
 ///
 /// Its coordinate names its history: the scope it was opened in, and every
-/// change to a causal site it holds, in order. Two of these issue the same
-/// coordinate only when they were opened in one scope and have seen the same
-/// changes, and then they hold the same content.
+/// change to a causal site it holds and to a binding declared to it, in
+/// order. Two of these issue the same coordinate only when they were opened
+/// in one scope and have seen the same changes, and then they hold the same
+/// content.
 ///
 /// It remembers what it decided for every operation its caller is not
 /// finished with, within its [`FileSessionLimits`]. It has no storage, so a
@@ -1206,19 +1215,18 @@ pub enum FileApertureError {
 ///
 /// It remembers every basis token it issued, for as long as it lives. That
 /// record grows with each new pair of a site and a coordinate it is read at,
-/// and nothing bounds it. That is acceptable for a reference used in tests.
+/// and nothing bounds it. It also keeps the record of every binding that
+/// ended, and nothing bounds those. Both are acceptable for a reference used
+/// in tests.
 #[derive(Debug)]
 pub struct InMemoryFileAperture {
     scope: FileBindingScope,
     next_observation_id: u64,
-    /// A digest of every change to a causal site this aperture holds, in
-    /// order. With the scope it is the aperture's worldline coordinate.
+    /// A digest of every change to a causal site this aperture holds and to
+    /// a binding, in order. With the scope it is the aperture's worldline
+    /// coordinate.
     history: [u8; DIGEST_LEN],
-    /// The bindings declared for each host file site. More than one is an
-    /// ambiguity.
-    bindings: BTreeMap<FileSiteId, Vec<FileSiteBinding>>,
-    /// The one host file site whose bindings name each causal site.
-    bound_hosts: BTreeMap<CausalSiteId, FileSiteId>,
+    bindings: Bindings,
     sites: BTreeMap<CausalSiteId, FileState>,
     issued: IssuedBases,
     sessions: Sessions<OperationRecord>,
@@ -1247,8 +1255,7 @@ impl InMemoryFileAperture {
             scope,
             next_observation_id: 0,
             history: [0; DIGEST_LEN],
-            bindings: BTreeMap::new(),
-            bound_hosts: BTreeMap::new(),
+            bindings: Bindings::new(),
             sites: BTreeMap::new(),
             issued: IssuedBases(BTreeMap::new()),
             sessions: Sessions::new(incarnation, limits),
@@ -1312,28 +1319,31 @@ impl InMemoryFileAperture {
 
     /// Declares a binding from a host file site to a causal site.
     ///
-    /// Declaring a binding the aperture already holds changes nothing.
+    /// Declaring a binding the aperture already holds changes nothing. Any
+    /// other declaration moves the aperture's coordinate. A binding that
+    /// ended can be declared again: the causal site still holds what it
+    /// held, and the binding has its next [`FileBindingVersion`].
     ///
     /// In one scope a causal site is named by the bindings of one host file
     /// site. A binding that names a causal site another host file site's
     /// binding already names is refused, and that other binding need not be
-    /// one that resolves: a candidate of an ambiguous site counts. What an
-    /// observation through a second host file would mean is not decided:
-    /// its file may simply not have been written since a save through the
-    /// first, and reading that as an external change would put the old
-    /// bytes back.
+    /// one that resolves: a candidate of an ambiguous site counts, and so
+    /// does a binding that ended. What an observation through a second host
+    /// file would mean is not decided: its file may simply not have been
+    /// written since a save through the first, and reading that as an
+    /// external change would put the old bytes back.
     ///
     /// A second binding of the same host file site to a causal site that no
     /// other host file site names is kept beside the first as another
     /// candidate, and the site is then ambiguous: the aperture resolves it
-    /// to neither.
+    /// to neither until [`InMemoryFileAperture::end_binding`] has ended all
+    /// but one.
     ///
-    /// A binding is never withdrawn or moved. An ambiguous site stays
-    /// ambiguous for as long as the aperture lives. The aperture cannot
-    /// follow a file identified by its path alone to a new name, or any
-    /// file to stronger identity evidence, because either is another host
-    /// file site. A file identified by a platform identity keeps its host
-    /// file site under a new name.
+    /// A binding is never moved. The aperture cannot follow a file
+    /// identified by its path alone to a new name, or any file to stronger
+    /// identity evidence, because either is another host file site. A file
+    /// identified by a platform identity keeps its host file site under a
+    /// new name.
     ///
     /// The causal site need not hold anything yet. An observation through
     /// the binding imports the host's bytes there.
@@ -1343,8 +1353,8 @@ impl InMemoryFileAperture {
     /// Returns [`FileApertureError::BindingOutOfScope`] when the binding was
     /// declared for a scope other than this aperture's, and
     /// [`FileApertureError::CausalSiteAlreadyBound`] when a binding of
-    /// another host file site names the causal site. Nothing is kept for
-    /// either, and the host file site's bindings are as they were.
+    /// another host file site names the causal site, or named it before it
+    /// ended. Nothing changes for either.
     pub fn declare_binding(&mut self, binding: FileSiteBinding) -> Result<(), FileApertureError> {
         if binding.scope != self.scope {
             return Err(FileApertureError::BindingOutOfScope {
@@ -1352,24 +1362,50 @@ impl InMemoryFileAperture {
                 aperture_scope: self.scope,
             });
         }
-        match self.bound_hosts.get(&binding.causal_site) {
-            Some(host_site) if *host_site != binding.host_site => {
-                return Err(FileApertureError::CausalSiteAlreadyBound {
-                    causal_site: binding.causal_site,
-                    host_site: *host_site,
-                });
-            }
-            Some(_same_host_site) => {}
-            None => {
-                self.bound_hosts
-                    .insert(binding.causal_site, binding.host_site);
-            }
-        }
-        let candidates = self.bindings.entry(binding.host_site).or_default();
-        if !candidates.contains(&binding) {
-            candidates.push(binding);
+        let history = binding::declared_in(self.history, binding);
+        let at = coordinate_of(self.scope, history);
+        if self.bindings.declare(binding, at)? {
+            self.history = history;
         }
         Ok(())
+    }
+
+    /// Ends a binding the aperture holds, and returns the record it keeps of
+    /// it.
+    ///
+    /// The host file site no longer resolves through the binding. The causal
+    /// site keeps its content, and it stays refused to every other host file
+    /// site, so ending a binding is no way to move one.
+    ///
+    /// The end moves the aperture's coordinate. Every basis token read
+    /// through the binding is stale from then on, also once the binding is
+    /// declared again. An operation decided before the end keeps its
+    /// decision, and a retry is answered with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileBindingNotHeld`] when the aperture does not hold
+    /// `binding`: it was never declared here, or it already ended. Nothing
+    /// changes then.
+    pub fn end_binding(
+        &mut self,
+        binding: FileSiteBinding,
+    ) -> Result<FileBindingRecord, FileBindingNotHeld> {
+        let history = binding::ended_in(self.history, binding);
+        let at = coordinate_of(self.scope, history);
+        let record = self.bindings.end(binding, at)?;
+        self.history = history;
+        Ok(record)
+    }
+
+    /// The record of every binding declared to this aperture: those it holds
+    /// and those that ended. They come by causal site, and for one causal
+    /// site by version.
+    ///
+    /// The record of a binding that ended is kept for as long as the
+    /// aperture lives.
+    pub fn binding_records(&self) -> impl Iterator<Item = &FileBindingRecord> + '_ {
+        self.bindings.records()
     }
 
     /// Resolves a host file site to the causal site its binding names.
@@ -1380,12 +1416,12 @@ impl InMemoryFileAperture {
     ///
     /// # Errors
     ///
-    /// Returns [`FileBindingFailure::Missing`] when no binding is declared
-    /// for `site_id`, [`FileBindingFailure::Ambiguous`] when more than one
-    /// is, and [`FileBindingFailure::Invalid`] when the one binding names a
-    /// causal site that holds nothing.
+    /// Returns [`FileBindingFailure::Missing`] when no binding is held for
+    /// `site_id`, [`FileBindingFailure::Ambiguous`] when more than one is,
+    /// and [`FileBindingFailure::Invalid`] when the one binding names a
+    /// causal site that holds nothing. A binding that ended is not held.
     pub fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileBindingFailure> {
-        let binding = self.bound(site_id)?;
+        let FileBindingRecord { binding, .. } = self.bindings.bound(site_id)?;
         if self.sites.contains_key(&binding.causal_site) {
             Ok(binding.causal_site)
         } else {
@@ -1393,27 +1429,17 @@ impl InMemoryFileAperture {
         }
     }
 
-    /// The one binding declared for `site_id`, whether or not its causal
-    /// site holds anything.
-    fn bound(&self, site_id: FileSiteId) -> Result<FileSiteBinding, FileBindingFailure> {
-        match self.bindings.get(&site_id).map(Vec::as_slice) {
-            None | Some([]) => Err(FileBindingFailure::Missing),
-            Some([binding]) => Ok(*binding),
-            Some(_candidates) => Err(FileBindingFailure::Ambiguous),
-        }
-    }
-
     /// The binding for `site_id` and the content its causal site holds.
     fn held(
         &self,
         site_id: FileSiteId,
-    ) -> Result<(FileSiteBinding, &FileState), FileBindingFailure> {
-        let binding = self.bound(site_id)?;
+    ) -> Result<(FileBindingRecord, &FileState), FileBindingFailure> {
+        let bound = self.bindings.bound(site_id)?;
         let state = self
             .sites
-            .get(&binding.causal_site)
+            .get(&bound.binding.causal_site)
             .ok_or(FileBindingFailure::Invalid)?;
-        Ok((binding, state))
+        Ok((bound, state))
     }
 
     /// The coordinate a reading taken now is taken at.
@@ -1447,7 +1473,8 @@ impl InMemoryFileAperture {
         let snapshot = snapshot.into_observed_material()?;
         let site_resolution = snapshot.identity.site_resolution()?;
         let site_id = site_resolution.file_site_id;
-        let binding = self
+        let FileBindingRecord { binding, .. } = self
+            .bindings
             .bound(site_id)
             .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })?;
         let observation_id = self.next_observation_id;
@@ -1512,12 +1539,12 @@ impl InMemoryFileAperture {
         &mut self,
         site_id: FileSiteId,
     ) -> Result<FileContentProjection, FileApertureError> {
-        let (binding, state) = self
+        let (bound, state) = self
             .held(site_id)
             .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })?;
-        let projection = state.projection(binding, self.coordinate_now());
-        let revision = state.revision(binding.causal_site);
-        self.issued.record(&projection, revision);
+        let projection = state.projection(bound.binding, self.coordinate_now());
+        let validity = state.validity(bound);
+        self.issued.record(&projection, validity);
         Ok(projection)
     }
 
@@ -1529,11 +1556,13 @@ impl InMemoryFileAperture {
     /// carries. A refusal is returned as a decision in the receipt.
     ///
     /// A basis is valid while its site has not been written since the read
-    /// it was issued for, so several can be valid for one site at once. One
-    /// the site has left is reported as
-    /// [`FileObstructionReason::StaleBasis`], also when the site has
-    /// returned to the same bytes. One this aperture never issued for the
-    /// site is reported as [`FileObstructionReason::UnknownBasis`].
+    /// it was issued for and the binding it was read through is held, so
+    /// several can be valid for one site at once. One the site has left is
+    /// reported as [`FileObstructionReason::StaleBasis`], also when the site
+    /// has returned to the same bytes. So is one read through a binding that
+    /// ended, once the binding is declared again. One this aperture never
+    /// issued for the site is reported as
+    /// [`FileObstructionReason::UnknownBasis`].
     ///
     /// A proposal whose operation ID the aperture remembers is not decided
     /// again. With the same input it is a retry, and the receipt carries the
@@ -1687,21 +1716,23 @@ impl InMemoryFileAperture {
             ..
         } = input;
         // A missing, an ambiguous and an invalid binding are one refusal.
-        let Ok(binding) = self.bound(site_id) else {
+        let Ok(bound) = self.bindings.bound(site_id) else {
             return obstructed(FileObstructionReason::UnresolvedSite, Revisions::UNVERIFIED);
         };
+        let binding = bound.binding;
         let (scope, history) = (self.scope, self.history);
         let Some(state) = self.sites.get_mut(&binding.causal_site) else {
             return obstructed(FileObstructionReason::UnresolvedSite, Revisions::UNVERIFIED);
         };
-        let prior = state.revision(binding.causal_site);
+        let current = state.validity(bound);
+        let prior = current.revision;
         let Some(read) = self.issued.read(binding.causal_site, basis) else {
             return obstructed(FileObstructionReason::UnknownBasis, Revisions::UNVERIFIED);
         };
-        if read.revision != prior {
+        if read.validity != current {
             return obstructed(
                 FileObstructionReason::StaleBasis,
-                Revisions::stale(read.revision),
+                Revisions::stale(read.validity.revision),
             );
         }
         if content_digest == state.content_digest {
@@ -1722,12 +1753,12 @@ impl InMemoryFileAperture {
             )?;
         let history = state.recorded_in(history, binding);
         let projection = state.projection(binding, coordinate_of(scope, history));
-        let settled = state.revision(binding.causal_site);
+        let settled = state.validity(bound);
         self.issued.record(&projection, settled);
         self.history = history;
         Ok((
             FileContentDecision::Committed { projection },
-            Revisions::between(prior, settled),
+            Revisions::between(prior, settled.revision),
         ))
     }
 
@@ -1758,16 +1789,16 @@ impl InMemoryFileAperture {
             });
         }
 
-        let (binding, state) = self
+        let (bound, state) = self
             .held(site_id)
             .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })?;
         let expected_digest = state.content_digest;
         let observed_digest = snapshot.fingerprint.content_digest;
-        let current = state.revision(binding.causal_site);
+        let current = state.validity(bound);
         let valid = self
             .issued
-            .read(binding.causal_site, basis)
-            .is_some_and(|read| read.revision == current);
+            .read(bound.binding.causal_site, basis)
+            .is_some_and(|read| read.validity == current);
         let posture = if !valid {
             MaterializationVerificationPosture::BasisNotCurrent
         } else if expected_digest == observed_digest {
@@ -1793,9 +1824,18 @@ struct RevisionExhausted;
 struct IssuedRead {
     causal_site: CausalSiteId,
     coordinate: FileReadingCoordinate,
+    validity: BasisValidity,
+}
+
+/// What a basis token rests on. A token is valid for its site while both are
+/// what they were at the read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BasisValidity {
     /// The revision the read saw. The basis is valid while its site is at
     /// this revision.
     revision: FileContentRevision,
+    /// The version of the binding the site was read through.
+    binding: FileBindingVersion,
 }
 
 /// Every basis token an aperture handed out with a reading.
@@ -1803,14 +1843,15 @@ struct IssuedRead {
 struct IssuedBases(BTreeMap<FileBasisToken, IssuedRead>);
 
 impl IssuedBases {
-    /// Records that `projection`, a reading of `revision`, was handed out.
-    fn record(&mut self, projection: &FileContentProjection, revision: FileContentRevision) {
+    /// Records that `projection`, whose basis rests on `validity`, was
+    /// handed out.
+    fn record(&mut self, projection: &FileContentProjection, validity: BasisValidity) {
         self.0.insert(
             projection.basis,
             IssuedRead {
                 causal_site: projection.reading.causal_site,
                 coordinate: projection.reading.coordinate,
-                revision,
+                validity,
             },
         );
     }
@@ -2003,14 +2044,25 @@ impl FileState {
         FileContentRevision::derive(causal_site, self.generation, self.content_digest)
     }
 
+    /// What a basis for a reading of this content through `bound`, taken
+    /// now, rests on.
+    fn validity(&self, bound: FileBindingRecord) -> BasisValidity {
+        BasisValidity {
+            revision: self.revision(bound.binding.causal_site),
+            binding: bound.version,
+        }
+    }
+
     /// The history an aperture has after this content became what the
     /// causal site of `binding` holds, given the history it had before.
     ///
     /// The host file site is part of it. Two apertures that reached one
     /// causal site through two host file sites read it with different site
     /// IDs, and sometimes with different identity postures, and so they do
-    /// not share a coordinate. Two things need no entry of their own. The
-    /// posture is fixed by the domain a site ID is derived under. The
+    /// not share a coordinate. The declarations in the history tell those
+    /// two apart already, and with them either of the two sites here would
+    /// do alone. Two things need no entry of their own. The posture is
+    /// fixed by the domain a site ID is derived under. The
     /// revision is how many changes to the causal site the history already
     /// holds.
     fn recorded_in(&self, history: [u8; DIGEST_LEN], binding: FileSiteBinding) -> [u8; DIGEST_LEN] {

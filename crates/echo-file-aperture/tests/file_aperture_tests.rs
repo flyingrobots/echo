@@ -815,7 +815,7 @@ fn unsupported(
     ))
 }
 
-/// The contract version is a number, and this crate states version 1.
+/// The contract version is a number, and this crate states version 2.
 #[test]
 fn the_current_contract_version_is_the_documented_number() {
     assert_eq!(FileContractVersion::CURRENT.as_u32(), 2);

@@ -389,7 +389,25 @@ fn an_operation_of_an_earlier_life_is_unknown() -> TestResult {
 
     let mut restarted = InMemoryFileAperture::with_session_limits(SCOPE, SECOND_LIFE, limits(1, 2));
     observe(&mut restarted, FILE)?;
-    let after = session(&mut restarted)?;
+    // It has issued no session yet, and still cannot say that this one never
+    // was.
+    assert_eq!(
+        restarted.propose_content(first.clone()),
+        unknown(operation(before, 1))
+    );
+    let after = restarted.open_session()?;
+    assert_eq!(
+        restarted.confirm_session(before),
+        Err(FileSessionError::NotLive { session: before })
+    );
+    let current = restarted.projection(site(FILE)?)?.basis;
+    let own = save(operation(after, 1), 0, FILE, current, b"one")?;
+    assert_eq!(
+        restarted.propose_content(own.clone()),
+        malformed(FileApertureError::UnconfirmedSession { session: after })
+    );
+    restarted.confirm_session(after)?;
+    let answer = restarted.propose_content(own.clone());
 
     assert_ne!(after, before);
     assert_eq!(after.ordinal(), before.ordinal());
@@ -397,6 +415,14 @@ fn an_operation_of_an_earlier_life_is_unknown() -> TestResult {
         restarted.propose_content(first),
         unknown(operation(before, 1))
     );
+    // What it acknowledges is not taken for the session of this life that has
+    // the same ordinal.
+    let late = save(operation(before, 2), 1, FILE, basis, b"two")?;
+    assert_eq!(
+        restarted.propose_content(late),
+        unknown(operation(before, 2))
+    );
+    assert_eq!(restarted.propose_content(own), answer);
     restarted.close_session(before);
     assert_eq!(restarted.confirm_session(after), Ok(()));
     assert_eq!(restarted.projection(site(FILE)?)?.bytes, b"one");
@@ -437,6 +463,32 @@ fn what_is_remembered_stays_within_the_limits() -> TestResult {
         }
     }
     assert_eq!(most, 6);
+    Ok(())
+}
+
+/// The widest window there is stays open after an acknowledgement.
+#[test]
+fn the_widest_window_does_not_wrap() -> TestResult {
+    let (mut aperture, basis) = aperture(limits(1, u64::MAX))?;
+    let session = session(&mut aperture)?;
+    aperture.propose_content(save(operation(session, 1), 0, FILE, basis, b"one")?)?;
+    for number in [2, u64::MAX] {
+        let next = save(operation(session, number), 1, FILE, basis, b"one")?;
+        aperture.propose_content(next)?;
+    }
+    Ok(())
+}
+
+/// An issuer can close a session it never confirmed, and that makes room.
+#[test]
+fn an_unconfirmed_session_can_be_closed() -> TestResult {
+    let (mut aperture, _) = aperture(limits(1, 1))?;
+    let abandoned = aperture.open_session()?;
+    aperture.close_session(abandoned);
+    assert_eq!(
+        aperture.confirm_session(abandoned),
+        Err(FileSessionError::NotLive { session: abandoned })
+    );
     Ok(())
 }
 

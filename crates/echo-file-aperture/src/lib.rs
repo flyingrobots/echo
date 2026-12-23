@@ -765,7 +765,9 @@ impl fmt::Display for FileContractVersion {
     }
 }
 
-/// Reference to the capability or session a request is made under.
+/// Reference to the capability, or the session that grants authority, a
+/// request is made under. Such a session is not a [`FileSessionId`], which
+/// confers none.
 ///
 /// Authority is named by the request. It is never deduced from a path, and
 /// holding an aperture confers none by itself. The reference is thirty-two opaque
@@ -777,7 +779,7 @@ impl fmt::Display for FileContractVersion {
 /// part of what an operation ID names, so a request under another capability
 /// is never answered as a retry.
 ///
-/// A reference to a session can be enough to act under it, so this type does
+/// A reference to such a session can be enough to act under it, so this type does
 /// not print its bytes. Its `Debug` output is the same for every value:
 ///
 /// ```
@@ -805,7 +807,7 @@ impl fmt::Display for FileContractVersion {
 pub struct FileCapabilityRef([u8; CAPABILITY_REF_LEN]);
 
 impl FileCapabilityRef {
-    /// Wraps the thirty-two bytes a capability or session is referred to by.
+    /// Wraps the thirty-two bytes a grant of authority is referred to by.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; CAPABILITY_REF_LEN]) -> Self {
         Self(bytes)
@@ -844,7 +846,8 @@ pub struct FileContentProposal {
     /// It is not part of the operation's input. A retry carries whatever the
     /// caller is finished with by then.
     pub acknowledged_through: u64,
-    /// The capability or session the request is made under.
+    /// The authority the request is made under. It is not the session of
+    /// `operation_id`, which confers none.
     pub capability: FileCapabilityRef,
     /// Echo file site the proposal targets.
     pub site_id: FileSiteId,
@@ -1260,8 +1263,8 @@ impl InMemoryFileAperture {
     ///
     /// # Errors
     ///
-    /// Returns [`FileSessionError::NotLive`] when the session gave way or
-    /// was closed. The issuer opens another. It has lost nothing if it never
+    /// Returns [`FileSessionError::NotLive`] when the session gave way,
+    /// was closed, or was never issued by this aperture. The issuer opens another. It has lost nothing if it never
     /// confirmed this one.
     pub fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
         self.sessions.confirm(session)
@@ -1271,7 +1274,7 @@ impl InMemoryFileAperture {
     ///
     /// Everything the aperture decided in it is forgotten, and a request
     /// that still arrives for it is answered
-    /// [`FileProposalError::OutcomeUnknown`]. Closing a session that is not
+    /// [`FileProposalError::OutcomeUnknown`], unless it is malformed. Closing a session that is not
     /// live changes nothing, so an issuer that did not hear the answer closes
     /// it again.
     pub fn close_session(&mut self, session: FileSessionId) {

@@ -250,14 +250,28 @@ enum Shape {
     TwoWorldlines,
     /// One worldline with the bounded-read package, for attempts.
     Reads,
+    /// As `Reads`, with one envelope admitted per pass.
+    BudgetedReads,
+}
+
+#[derive(Clone, Copy)]
+struct Contest {
+    /// The number of the pass, as the experiment counts.
+    pass: u64,
+    /// `GlobalTick` before it.
+    tick: u64,
+    /// `A` for Actions, `N` for the other category.
+    ran: char,
+    /// An Action was still to be void, so the turn may have passed to `N`.
+    void: bool,
 }
 
 #[derive(Clone, Default)]
 struct Observed {
     /// The members decided by each pass that decided any, in ingress order.
     admission: Vec<Vec<String>>,
-    /// `GlobalTick` before each contested pass, with the category it chose.
-    contested: Vec<(u64, char)>,
+    /// Each pass that decided something while both categories waited.
+    contested: Vec<Contest>,
     /// The kind of each member's outcome.
     decisions: BTreeMap<String, String>,
     commits: Vec<Id>,
@@ -331,6 +345,10 @@ struct Rig {
     place: usize,
     /// Submissions that wait for a decision: label, id, and whether Action.
     waiting: Vec<(String, Id, bool)>,
+    /// Native submissions that a restart left accepted and not staged.
+    unstaged: Vec<Id>,
+    /// The next Action that is evaluated will be void.
+    void_next: bool,
     submitted: Vec<(String, Id, bool)>,
     seen: Observed,
 }
@@ -358,6 +376,14 @@ impl Rig {
                 let (host, head) = bounded_read_reopen::bare_host(b"hello");
                 (host, vec![head], vec![bounded_read_reopen::root()])
             }
+            Shape::BudgetedReads => {
+                let (host, head) = bounded_read_reopen::bare_host(b"hello");
+                (
+                    budgeted(&host, head),
+                    vec![head],
+                    vec![bounded_read_reopen::root()],
+                )
+            }
         }
     }
 
@@ -371,7 +397,7 @@ impl Rig {
                 }),
         )
         .expect("the log opens");
-        let installed = if shape == Shape::Reads {
+        let installed = if matches!(shape, Shape::Reads | Shape::BudgetedReads) {
             bounded_read_reopen::install_package(&mut host);
             None
         } else {
@@ -391,6 +417,8 @@ impl Rig {
             schedule,
             place: 0,
             waiting: Vec::new(),
+            unstaged: Vec::new(),
+            void_next: false,
             submitted: Vec::new(),
             seen: Observed::default(),
         }
@@ -428,7 +456,7 @@ impl Rig {
                     self.seen.decisions
                 )
             });
-        if self.shape == Shape::Reads {
+        if matches!(self.shape, Shape::Reads | Shape::BudgetedReads) {
             install_grant(&mut host, &bounded_read_reopen::grant());
         } else {
             host.install_echo_operation_action_admission_policy_v1(invocation_policy());
@@ -437,6 +465,7 @@ impl Rig {
             .expect("the native package installs again");
         self.host = Some(host);
         self.seen.restarts += 1;
+        self.void_next = false;
     }
 
     /// A place where nothing is pending: the schedule may insert silent
@@ -453,6 +482,30 @@ impl Rig {
         if self.schedule.restart[place] {
             self.restart();
         }
+    }
+
+    /// A place where work is pending. No silent pass fits here, but a restart
+    /// does. The new process admits Actions by itself, and the host stages
+    /// native work again only after the first pass.
+    fn interruption(&mut self) {
+        let place = self.place;
+        self.place += 1;
+        if self.schedule.restart[place] {
+            self.restart();
+            self.unstaged = self
+                .waiting
+                .iter()
+                .filter(|(_, _, action)| !action)
+                .map(|(_, id, _)| *id)
+                .collect();
+        }
+    }
+
+    /// Makes the next bounded read that is evaluated void, as an operational
+    /// limit or a failed allocation does.
+    fn void_once(&mut self) {
+        self.host_mut().inject_bounded_read_void_for_test();
+        self.void_next = true;
     }
 
     fn wal_digests(&self) -> Vec<Id> {
@@ -646,9 +699,17 @@ impl Rig {
             }
             let tick = self.global_tick();
             let both = self.waiting.iter().any(|(_, _, action)| *action)
-                && self.waiting.iter().any(|(_, _, action)| !action);
+                && self
+                    .waiting
+                    .iter()
+                    .any(|(_, id, action)| !action && !self.unstaged.contains(id));
             self.host_mut().tick_once().expect("the pass runs");
             self.seen.passes += 1;
+            for id in std::mem::take(&mut self.unstaged) {
+                self.host_mut()
+                    .admit_installed_contract_submission(id)
+                    .expect("the native intent is staged again");
+            }
             let mut decided = Vec::new();
             let mut category = None;
             for (label, id, action) in std::mem::take(&mut self.waiting) {
@@ -661,7 +722,15 @@ impl Rig {
                 }
             }
             if let (true, Some(category)) = (both, category) {
-                self.seen.contested.push((tick, category));
+                self.seen.contested.push(Contest {
+                    pass: self.seen.passes,
+                    tick,
+                    ran: category,
+                    void: self.void_next,
+                });
+            }
+            if category != Some('N') {
+                self.void_next = false;
             }
             if !decided.is_empty() {
                 self.seen.admission.push(decided);
@@ -679,6 +748,8 @@ impl Rig {
                 .and_then(|text| text.strip_prefix("t=")?.parse().ok())
                 .unwrap_or(0);
         }
+        // What an operator can read. A repair that gives passes a counter of
+        // their own reads that one here, and changes nothing else.
         self.seen.global_tick = self.global_tick();
         let worldlines = self
             .heads
@@ -915,6 +986,47 @@ const WORKLOADS: &[Workload] = &[
             rig.settle();
         },
     },
+    Workload {
+        name: "two Actions for one node",
+        shape: Shape::Single,
+        place: 0,
+        run: |rig| {
+            rig.gap();
+            warm(rig);
+            // Two pairs, since the order inside a category is that of a hash.
+            for (node, x, y) in [(1, "X1", "Y1"), (2, "X2", "Y2")] {
+                rig.gap();
+                rig.act(0, node, x.as_bytes(), x);
+                rig.act(0, node, y.as_bytes(), y);
+                rig.settle();
+            }
+        },
+    },
+    Workload {
+        name: "a stop while both categories wait",
+        shape: Shape::Single,
+        place: 1,
+        run: |rig| {
+            rig.gap();
+            warm(rig);
+            rig.act(0, 0, b"contested", "A1");
+            rig.mix(0, 0, "N1");
+            rig.interruption();
+            rig.settle();
+        },
+    },
+    Workload {
+        name: "a turn that is only void",
+        shape: Shape::Reads,
+        place: 0,
+        run: |rig| {
+            rig.gap();
+            rig.read(b"hello", true, "A1");
+            rig.void_once();
+            rig.mix(0, 0, "N1");
+            rig.settle();
+        },
+    },
 ];
 
 const SEEDS: [u64; 4] = [1, 2, 3, 4];
@@ -949,9 +1061,10 @@ fn run(workload: &Workload, schedule: Schedule) -> Observed {
 /// - `semantic-commitments`: the same worldline commits and tick receipts.
 /// - `state`: the same final state.
 /// - `decisions`: each member has the same kind of outcome.
-/// - `fairness`: while both categories wait, neither runs twice in a row.
+/// - `fairness`: while both categories wait, neither runs in two passes in a
+///   row, unless the other one had only void work to offer.
 /// - `simulation-time`: the application's own clock shows the same time.
-/// - `traces`: a host that did not restart still shows its silent passes.
+/// - `traces`: a host that did not restart still counts every pass it ran.
 fn obligations(base: &Observed, run: &Observed) -> [(&'static str, bool); 7] {
     [
         ("admission-order", run.admission == base.admission),
@@ -963,14 +1076,14 @@ fn obligations(base: &Observed, run: &Observed) -> [(&'static str, bool); 7] {
         ("decisions", run.decisions == base.decisions),
         (
             "fairness",
-            run.contested
-                .windows(2)
-                .all(|pair| pair[1].0 != pair[0].0 + 1 || pair[1].1 != pair[0].1),
+            run.contested.windows(2).all(|pair| {
+                pair[1].pass != pair[0].pass + 1 || pair[1].ran != pair[0].ran || pair[1].void
+            }),
         ),
         ("simulation-time", run.clock == base.clock),
         (
             "traces",
-            run.restarts > 0 || run.global_tick == base.global_tick + run.silent,
+            run.restarts > 0 || run.global_tick + base.passes == base.global_tick + run.passes,
         ),
     ]
 }
@@ -984,9 +1097,9 @@ const ALL_FOUR: &[&str] = &[
 
 /// KNOWN DEFECT: the obligations that some schedule breaks today.
 ///
-/// The repair of the admission choice removes `admission-order`, `state` and
-/// `decisions` everywhere. `semantic-commitments` stays until the tick has
-/// left the basis an Action names. Then every list is empty.
+/// Three causes are behind them: the parity that chooses the category, the tick
+/// in the basis that an Action names, and staging that a restart forgets. The
+/// design says which step repairs which entry.
 const KNOWN_VIOLATIONS: &[(&str, &[&str])] = &[
     (
         "one intent, then one that follows it",
@@ -1004,6 +1117,13 @@ const KNOWN_VIOLATIONS: &[(&str, &[&str])] = &[
         "attempts without a commit",
         &["admission-order", "semantic-commitments", "decisions"],
     ),
+    // Both are decided in one pass, so only the winner changes.
+    (
+        "two Actions for one node",
+        &["semantic-commitments", "state", "decisions"],
+    ),
+    ("a stop while both categories wait", ALL_FOUR),
+    ("a turn that is only void", &[]),
 ];
 
 fn json_ids(ids: &[Id]) -> String {
@@ -1018,7 +1138,12 @@ fn json_row(workload: &Workload, schedule: &Schedule, run: &Observed) -> String 
     let contested = run
         .contested
         .iter()
-        .map(|(tick, category)| format!("[{tick},\"{category}\"]"))
+        .map(|contest| {
+            format!(
+                "[{},{},\"{}\",{}]",
+                contest.pass, contest.tick, contest.ran, contest.void
+            )
+        })
         .collect::<Vec<_>>()
         .join(",");
     let mut out = String::new();
@@ -1068,16 +1193,6 @@ fn silent_passes_and_restarts_break_exactly_the_known_obligations() {
                 if !met {
                     broken.insert(obligation);
                 }
-            }
-            // The negative control: today the parity alone explains the
-            // category each contested pass chose.
-            for (tick, category) in &seen.contested {
-                assert_eq!(
-                    *category,
-                    if tick % 2 == 0 { 'A' } else { 'N' },
-                    "{name}, {}: parity chooses the category",
-                    schedule.name
-                );
             }
             rows.push(json_row(workload, schedule, &seen));
         }
@@ -1142,8 +1257,8 @@ fn known_defect_a_restart_reverses_the_order() {
     for passes in [0, 1, 2, 1000] {
         let live = competing(passes, false);
         let restarted = competing(passes, true);
-        assert_eq!(live.contested[0].0, 1 + u64::from(passes));
-        assert_eq!(restarted.contested[0].0, 1, "the passes are forgotten");
+        assert_eq!(live.contested[0].tick, 1 + u64::from(passes));
+        assert_eq!(restarted.contested[0].tick, 1, "the passes are forgotten");
         assert_eq!(restarted.commits, reference.commits);
         assert_eq!(restarted.tick_receipts, reference.tick_receipts);
         assert_eq!(restarted.receipts, reference.receipts);
@@ -1339,6 +1454,106 @@ fn known_defect_a_restart_forgets_a_pass_that_recorded_a_refusal() {
     assert_eq!((live.silent, restarted.silent), (0, 0));
     assert_eq!(live.decisions["unavailable"], "RefusedAtAdmission");
     assert_eq!(restarted.decisions["unavailable"], "RefusedAtAdmission");
-    assert_eq!((live.contested[0].1, restarted.contested[0].1), ('A', 'N'));
+    assert_eq!(
+        (live.contested[0].ran, restarted.contested[0].ran),
+        ('A', 'N')
+    );
     assert_ne!(live.final_state, restarted.final_state);
+}
+
+/// KNOWN DEFECT, and the negative control of the experiment. The parity of
+/// `GlobalTick` alone predicts the category of every contested pass.
+#[test]
+fn known_defect_parity_predicts_every_choice() {
+    for workload in WORKLOADS
+        .iter()
+        .filter(|workload| workload.shape == Shape::Budgeted)
+    {
+        for schedule in schedules(workload) {
+            for contest in run(workload, schedule).contested {
+                let predicted = if contest.tick % 2 == 0 { 'A' } else { 'N' };
+                assert_eq!(contest.ran, predicted, "{}", workload.name);
+            }
+        }
+    }
+}
+
+/// KNOWN DEFECT. Silent passes before a commit choose the winner between two
+/// Actions formed on it. The Actions name its tick, their ids hash that name,
+/// and the smaller id wins. So the count matters and not its parity, and a
+/// restart after the passes gives the result without them.
+#[test]
+fn known_defect_silent_passes_choose_the_winner_of_two_actions() {
+    let winner = |passes: u32, restart: bool| {
+        let mut rig = Rig::new(Shape::Single, Schedule::at(0, passes, restart), true);
+        rig.gap();
+        warm(&mut rig);
+        rig.act(0, 1, b"X", "X");
+        rig.act(0, 1, b"Y", "Y");
+        rig.settle();
+        let seen = rig.finish();
+        assert!(seen.contested.is_empty(), "there is only one category");
+        let won = |label: &str| seen.decisions[label] == "Committed";
+        assert_ne!(won("X"), won("Y"));
+        if won("X") {
+            'X'
+        } else {
+            'Y'
+        }
+    };
+    let passes = [0, 1, 2, 3, 4, 6, 8, 1000];
+    assert_eq!(
+        passes.map(|count| winner(count, false)),
+        ['Y', 'X', 'Y', 'X', 'Y', 'X', 'X', 'X']
+    );
+    assert_eq!(passes.map(|count| winner(count, true)), ['Y'; 8]);
+}
+
+/// KNOWN DEFECT. The log holds an accepted native request and not that it was
+/// staged. After a restart the Action is offered at once and the native
+/// request only when the host has staged it again. A host that stages first
+/// gets the live order.
+#[test]
+fn known_defect_a_restart_forgets_what_was_waiting() {
+    let first = |restart: bool, host_stages_first: bool| {
+        let mut rig = Rig::new(Shape::Single, Schedule::at(0, 0, restart), true);
+        warm(&mut rig);
+        rig.act(0, 0, b"contested", "A");
+        rig.mix(0, 0, "N");
+        rig.interruption();
+        if host_stages_first {
+            for id in std::mem::take(&mut rig.unstaged) {
+                rig.host_mut()
+                    .admit_installed_contract_submission(id)
+                    .expect("the native intent is staged again");
+            }
+        }
+        rig.settle();
+        let seen = rig.finish();
+        (seen.admission[1].clone(), seen.decisions["A"].clone())
+    };
+    let live = (vec!["N".to_owned()], "Obstructed".to_owned());
+    let other = (vec!["A".to_owned()], "Committed".to_owned());
+    assert_eq!(first(false, false), live);
+    assert_eq!(first(true, false), other);
+    assert_eq!(first(true, true), live);
+}
+
+/// KNOWN DEFECT. The order inside a category is that of the ids, and work
+/// that is void goes back to its place. With a budget of one, a request that
+/// is void each time keeps every larger id waiting.
+#[test]
+fn known_defect_void_work_starves_its_own_category() {
+    let mut rig = Rig::new(Shape::BudgetedReads, Schedule::at(0, 0, false), false);
+    rig.read(b"hello", true, "R1");
+    rig.read(b"hellp", true, "R2");
+    for _ in 0..16 {
+        rig.void_once();
+        rig.host_mut().tick_once().expect("the void pass runs");
+        for (_, id, action) in rig.waiting.clone() {
+            assert_eq!(rig.decision(&id, action), None, "nothing is decided");
+        }
+    }
+    rig.settle();
+    assert_eq!(rig.finish().admission.len(), 2, "one is decided per pass");
 }

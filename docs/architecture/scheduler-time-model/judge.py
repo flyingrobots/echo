@@ -21,8 +21,8 @@ LAWS = (
     "semantic-commitments",  # the same commits and tick receipts
     "state",  # the same final state
     "restart-decisions",  # the same decisions with and without a restart
-    "fairness",  # no category runs twice in a row while both wait
-    "traces",  # a host that did not restart shows its silent passes
+    "fairness",  # no category runs twice in a row while the other has more than void work
+    "traces",  # a host that did not restart counts every pass it ran
     "simulation-time",  # the application's own clock is the same
 )
 UNIFORM = (0, 1, 2, 1000)
@@ -44,6 +44,10 @@ KNOWN = {
     "simulation time as application state": ORDER,
     # The Action only reads, so either order leaves the same state.
     "attempts without a commit": ("admission-order", "semantic-commitments", "restart-decisions"),
+    # Both are decided in one pass, so only the winner changes.
+    "two Actions for one node": ("semantic-commitments", "state", "restart-decisions"),
+    "a stop while both categories wait": ORDER,
+    "a turn that is only void": (),
 }
 
 
@@ -59,11 +63,12 @@ def laws_of(rows):
             base["commits"], base["tick_receipts"])
         laws["state"] &= row["final_state"] == base["final_state"]
         laws["simulation-time"] &= row["clock"] == base["clock"]
-        laws["traces"] &= (
-            row["restarts"] > 0 or row["global_tick"] - row["silent"] == base["global_tick"])
+        laws["traces"] &= row["restarts"] > 0 or (
+            row["global_tick"] + base["passes"] == base["global_tick"] + row["passes"])
         contested = row["contested"]
         laws["fairness"] &= not any(
-            b[0] == a[0] + 1 and a[1] == b[1] for a, b in zip(contested, contested[1:]))
+            b[0] == a[0] + 1 and a[2] == b[2] and not b[3]
+            for a, b in zip(contested, contested[1:]))
     for live, restarted in zip(LIVE, RESTARTED):
         if live in by_name and restarted in by_name:
             laws["restart-decisions"] &= (
@@ -109,6 +114,7 @@ def transparent(rows):
     base = next(row for row in rows if row["schedule"] == "0")
     return [
         dict(base, schedule=row["schedule"], silent=row["silent"], restarts=row["restarts"],
+             passes=base["passes"] + row["silent"],
              global_tick=base["global_tick"] + row["silent"])
         for row in rows
     ]
@@ -134,7 +140,10 @@ def controls(rows):
            {"semantic-commitments": failed})
     yield "other-state", with_last(final_state=["00" * 32]), {"state": failed}
     yield "other-decision", with_last(decisions={}), {"restart-decisions": failed}
-    yield "one-category-twice", with_last(contested=[[1, "N"], [2, "N"]]), {"fairness": failed}
+    yield "one-category-twice", with_last(contested=[
+        [1, 1, "N", False], [2, 2, "N", False]]), {"fairness": failed}
+    yield "lawful-second-turn", with_last(contested=[
+        [1, 1, "N", False], [2, 2, "N", True]]), {}
     yield "passes-hidden", with_last(
         restarts=0, global_tick=last["global_tick"] + 1), {"traces": failed}
     yield "other-clock", with_last(clock=last["clock"] + 1), {"simulation-time": failed}

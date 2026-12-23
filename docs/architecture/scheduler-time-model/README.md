@@ -21,20 +21,20 @@ The second argument is a directory that holds Axio's `evaluator.py` and `jcs.py`
 
 Each workload is a campaign of 16 runs. All eight obligations are required.
 
-| Obligation             | Met when                                                      |
-| ---------------------- | ------------------------------------------------------------- |
-| `inventory`            | every schedule ran once                                       |
-| `admission-order`      | the same members are decided in the same passes               |
-| `semantic-commitments` | the worldline commits and tick receipts are the same          |
-| `state`                | the final state is the same                                   |
-| `restart-decisions`    | a run and the same run with a restart decide alike            |
-| `fairness`             | no category runs in two successive passes while both wait     |
-| `traces`               | a host that did not restart still shows its silent passes     |
-| `simulation-time`      | the clock that the application keeps in its state is the same |
+| Obligation             | Met when                                                                                       |
+| ---------------------- | ---------------------------------------------------------------------------------------------- |
+| `inventory`            | every schedule ran once                                                                        |
+| `admission-order`      | the same members are decided in the same passes                                                |
+| `semantic-commitments` | the worldline commits and tick receipts are the same                                           |
+| `state`                | the final state is the same                                                                    |
+| `restart-decisions`    | a run and the same run with a restart decide alike                                             |
+| `fairness`             | no category runs in two successive passes while both wait, unless the other had only void work |
+| `traces`               | a host that did not restart still counts every pass it ran                                     |
+| `simulation-time`      | the clock that the application keeps in its state is the same                                  |
 
 `KNOWN` in `judge.py` lists what each workload breaks today. A repair empties it, together with `KNOWN_VIOLATIONS` in the test.
 
-Twelve controls begin with a campaign in which every run has the causal results of the first one, as a repaired Echo would report. It must be eligible. Each of the others changes one thing in it and names in advance what Axio must report.
+Thirteen controls begin with a campaign in which every run has the causal results of the first one, as a repaired Echo would report. It must be eligible, and so must one with a lawful second turn. Each of the others changes one thing in it and names in advance what Axio must report.
 
 ## What it does not show
 

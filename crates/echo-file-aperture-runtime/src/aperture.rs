@@ -89,7 +89,8 @@ impl RuntimeFileAperture {
     ///
     /// A proposal the log holds without a decision is decided here, under
     /// `granted`, before anybody reads or proposes. So no later proposal
-    /// shares its Tick.
+    /// shares its Tick. Under another capability than the one it was made
+    /// with, it is denied, and stays denied.
     ///
     /// `granted` is not stored. The host names it each time.
     ///
@@ -101,7 +102,10 @@ impl RuntimeFileAperture {
     pub fn open(directory: &Path, granted: FileCapabilityRef) -> Result<Self, OpenError> {
         let (genesis, log) = directory::read(directory)?;
         let mut aperture = Self::start(&genesis, granted, Log::Existing(&log))?;
-        aperture.runtime.settle_recovered()?;
+        aperture
+            .runtime
+            .settle_undecided()
+            .map_err(|detail| OpenError::Runtime { detail })?;
         Ok(aperture)
     }
 
@@ -253,6 +257,9 @@ impl RuntimeFileAperture {
             let Some(origin) = origin.filter(|from| from.causal_site == bound.causal_site) else {
                 return unsubmitted(FileObstructionReason::UnknownBasis);
             };
+            // An earlier proposal can be in the log undecided, when its Tick
+            // failed. This one is not submitted before that one is decided.
+            self.runtime.settle_undecided().map_err(infrastructure)?;
             self.runtime
                 .submit(
                     bound.causal_site,
@@ -284,9 +291,11 @@ impl RuntimeFileAperture {
             settled
         } else {
             self.runtime.tick().map_err(indeterminate)?;
-            settlement(&self.runtime)?.ok_or_else(|| {
+            let settled = settlement(&self.runtime)?.ok_or_else(|| {
                 indeterminate("the runtime ran a Tick and did not decide it".to_owned())
-            })?
+            })?;
+            self.runtime.all_decided();
+            settled
         };
         let evidence = |decided| refused_in(submission, decided);
         Ok(match settled {

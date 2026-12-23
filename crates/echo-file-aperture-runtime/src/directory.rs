@@ -34,6 +34,11 @@ impl<'a> Creation<'a> {
         if fs::read_dir(root)?.next().is_some() {
             return Err(OpenError::NotEmpty);
         }
+        Self::claim(root, genesis)
+    }
+
+    /// [`Creation::start`] after it found `root` empty.
+    fn claim(root: &'a Path, genesis: &FileGenesis) -> Result<Self, OpenError> {
         // Two creations can both find the directory empty. The log's
         // directory keeps its name from here on, so one of them gets it,
         // also when the other has finished in between.
@@ -54,8 +59,11 @@ impl<'a> Creation<'a> {
         self.root.join(LOG_DIRECTORY)
     }
 
-    /// Gives the record its final name. Called when the log is on disk.
+    /// Gives the record its final name. Refused while the log holds nothing.
     pub(crate) fn finish(self) -> Result<(), OpenError> {
+        if fs::read_dir(self.log())?.next().is_none() {
+            return Err(OpenError::LogMissing);
+        }
         fs::rename(
             self.root.join(UNFINISHED_GENESIS_FILE),
             self.root.join(GENESIS_FILE),
@@ -70,8 +78,11 @@ impl<'a> Creation<'a> {
 pub(crate) fn read(root: &Path) -> Result<(FileGenesis, PathBuf), OpenError> {
     let stored = match fs::read(root.join(GENESIS_FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // A creation makes the log's directory first and never removes it.
-            return Err(if root.join(LOG_DIRECTORY).try_exists()? {
+            // A creation makes both and syncs them together, so a power loss
+            // can leave either one.
+            let started = root.join(LOG_DIRECTORY).try_exists()?
+                || root.join(UNFINISHED_GENESIS_FILE).try_exists()?;
+            return Err(if started {
                 OpenError::CreationUnfinished
             } else {
                 OpenError::NotCreated
@@ -93,4 +104,55 @@ pub(crate) fn read(root: &Path) -> Result<(FileGenesis, PathBuf), OpenError> {
 
 fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use echo_file_aperture::FileBindingScope;
+
+    use super::*;
+
+    fn empty_directory(label: &str) -> PathBuf {
+        let root = std::env::temp_dir();
+        (0..1_000_000)
+            .map(|ordinal| {
+                root.join(format!(
+                    "echo-file-aperture-runtime-{label}-{}-{ordinal}",
+                    std::process::id()
+                ))
+            })
+            .find(|path| match fs::create_dir(path) {
+                Ok(()) => true,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(error) => panic!("{error}"),
+            })
+            .unwrap()
+    }
+
+    fn no_files() -> FileGenesis {
+        FileGenesis::new(FileBindingScope::from_bytes([0x5C; 32]), Vec::new()).unwrap()
+    }
+
+    /// Both creators found the directory empty, and the other one finished
+    /// before this one went on.
+    #[test]
+    fn a_late_creator_leaves_nothing_in_the_directory_of_another() {
+        let root = empty_directory("late");
+        fs::create_dir(root.join(LOG_DIRECTORY)).unwrap();
+        fs::write(root.join(GENESIS_FILE), b"finished").unwrap();
+        let late = Creation::claim(&root, &no_files()).map(drop);
+        assert!(matches!(late, Err(OpenError::NotEmpty)), "{late:?}");
+        assert!(!root.join(UNFINISHED_GENESIS_FILE).exists());
+    }
+
+    #[test]
+    fn a_creation_does_not_finish_before_its_log_exists() {
+        let root = empty_directory("early");
+        let creation = Creation::start(&root, &no_files()).unwrap();
+        let early = creation.finish();
+        assert!(matches!(early, Err(OpenError::LogMissing)), "{early:?}");
+        assert!(!root.join(GENESIS_FILE).exists());
+    }
 }

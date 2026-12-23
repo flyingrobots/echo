@@ -4,7 +4,12 @@
 //! What a proposal gets that was accepted and not decided when the process
 //! stopped, and what two proposals of one Tick get. No public call leaves a
 //! proposal undecided, so these tests submit one by hand.
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::print_stderr
+)]
 
 use std::fs;
 use std::num::NonZeroU64;
@@ -129,6 +134,82 @@ fn an_undecided_save_of_the_same_bytes_obstructs_no_later_save() {
             "operation {number}: {receipt:?}"
         );
     }
+}
+
+/// The log takes the proposal and not its Tick. Then it works again.
+#[cfg(unix)]
+#[test]
+fn a_proposal_whose_tick_failed_shares_no_tick_with_the_next() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for number in 1..=8 {
+        let directory = empty_directory("failed-tick");
+        let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+        let first = proposal(&mut aperture, number, FILE, b"one");
+        let earlier = proposal(&mut aperture, 50, OTHER, b"earlier");
+        let decided = aperture.propose_content(&earlier).unwrap();
+        submit_alone(&mut aperture, &first);
+
+        let log = files_below(&directory.join(crate::LOG_DIRECTORY));
+        let set = |mode| {
+            for path in &log {
+                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        set(0o400);
+        let writes_anyway = fs::OpenOptions::new().append(true).open(&log[0]).is_ok();
+        let failed = aperture.propose_content(&first);
+        let next = proposal(&mut aperture, 100, FILE, b"two");
+        // An answer about another operation decides nothing.
+        assert_eq!(aperture.propose_content(&earlier).unwrap(), decided);
+        let unsubmitted = aperture.propose_content(&next);
+        set(0o600);
+        if writes_anyway {
+            assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
+            eprintln!("skipped: this user writes to a read-only file");
+            return;
+        }
+        assert!(
+            matches!(
+                failed,
+                Err(FileProposalError::IndeterminateSettlement { .. })
+            ),
+            "{failed:?}"
+        );
+        assert!(
+            matches!(
+                unsubmitted,
+                Err(FileProposalError::InfrastructureFailure { .. })
+            ),
+            "{unsubmitted:?}"
+        );
+
+        let receipt = aperture.propose_content(&next).unwrap();
+        assert!(
+            matches!(receipt.decision, FileContentDecision::Committed { .. }),
+            "operation {number}: {receipt:?}"
+        );
+        let first = aperture.propose_content(&first).unwrap();
+        assert!(
+            matches!(first.decision, FileContentDecision::Unchanged { .. }),
+            "{first:?}"
+        );
+    }
+}
+
+/// Every file below `directory`.
+#[cfg(unix)]
+fn files_below(directory: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_below(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
 }
 
 #[test]

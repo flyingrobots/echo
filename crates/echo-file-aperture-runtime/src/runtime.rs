@@ -97,6 +97,8 @@ pub(crate) struct Runtime {
     host: TrustedRuntimeHost,
     head: WriterHeadKey,
     installed: InstalledEchoOperation,
+    /// Whether the log can hold a submission that no Tick has decided.
+    undecided: bool,
 }
 
 /// Where the runtime's log is, and whether it has to hold something.
@@ -177,10 +179,14 @@ impl Runtime {
                 budget(),
             ),
         );
+        // The runtime counts a denied submission too. One pass more than
+        // needed changes nothing.
+        let undecided = host.runtime().pending_witnessed_submission_count() > 0;
         Ok(Self {
             host,
             head,
             installed,
+            undecided,
         })
     }
 
@@ -263,6 +269,7 @@ impl Runtime {
             IngressOccurrence::new(operation_key, request_digest),
         )
         .map_err(failure)?;
+        self.undecided = true;
         let handle = self
             .host
             .app()
@@ -276,16 +283,24 @@ impl Runtime {
         self.host.tick_once().map(drop).map_err(failure)
     }
 
-    /// Decides what a recovered log holds without a decision. It does nothing
-    /// when every submission has one.
-    pub(crate) fn settle_recovered(&mut self) -> Result<(), OpenError> {
-        let pending = self.host.runtime().pending_witnessed_submission_count() as u64;
-        if pending == 0 {
+    /// Notes that the one submission without a decision has one now.
+    pub(crate) fn all_decided(&mut self) {
+        self.undecided = false;
+    }
+
+    /// Decides what the log holds without a decision, so that nothing shares
+    /// a Tick with the next proposal. A restart leaves such a submission, and
+    /// so does a Tick that failed.
+    pub(crate) fn settle_undecided(&mut self) -> Result<(), Failure> {
+        if !self.undecided {
             return Ok(());
         }
+        let pending = self.host.runtime().pending_witnessed_submission_count() as u64;
         // Each pass decides something or is the last one.
         let passes = pending.saturating_mul(2).saturating_add(2);
-        self.host.run_until_idle(passes).map(drop).map_err(refused)
+        self.host.run_until_idle(passes).map_err(failure)?;
+        self.undecided = false;
+        Ok(())
     }
 
     /// How `submission` was settled, or `None` when it was not. `proposed`

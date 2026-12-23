@@ -38,7 +38,7 @@ fn start(directory: &Path, first: &FileGenesis) -> Result<(), OpenError> {
 - **Creating and opening are two calls.** Creating needs an empty directory. Opening creates no aperture, and refuses a directory without one.
 - **The genesis record is needed for recovery.** The log records changes. What they started from is only in the record.
 - **The record gets its final name last**, after the log is on disk. A creation that stopped earlier is refused by both calls and never repaired. It holds no save, because opening first makes that name durable.
-- **Opening decides what is undecided.** A process can stop after the log took a proposal and before its Tick. The next opening runs that Tick, under the capability it was given, before it returns the aperture.
+- **Opening decides what is undecided.** A process can stop after the log took a proposal and before its Tick. The next opening runs that Tick before it returns the aperture. It decides under the capability the host names then. If that is not the one the proposal was made with, the proposal is denied for good.
 - **The two belong together.** The operation the log holds is named after the genesis. A log beside the record of another genesis is refused, also when it holds no save. So is a log that was emptied.
 - **A shortened log is not always noticed.** The runtime takes a log that ends early for one whose last write was torn, and drops the rest. So a log that was cut, or an older copy, opens with fewer saves. Damage to a record's stored length can look the same, and then the saves after it are lost.
 - **The record's digest finds damage.** It does not stop somebody who can write to the directory. Protecting the directory is up to the host.
@@ -47,6 +47,8 @@ fn start(directory: &Path, first: &FileGenesis) -> Result<(), OpenError> {
 ## How a proposal is decided
 
 A read issues a basis token and keeps what the runtime needs to know about that read. A proposal is submitted to the runtime on that basis, and one Tick decides it. The runtime finds out whether the site was written since the read. This crate compares nothing itself.
+
+When a Tick fails, its proposal stays in the log undecided. The next proposal is submitted only after that one is decided. While that fails too, the answer is `InfrastructureFailure` and nothing is submitted.
 
 | What the runtime did                                   | The answer                                                                                   |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |

@@ -4,7 +4,12 @@
 //! The aperture on a runtime: what it creates, what it opens again, and how
 //! it decides. The contract's shared cases do not run here yet, because they
 //! need sessions.
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::print_stderr
+)]
 
 use std::fs;
 use std::num::NonZeroU64;
@@ -280,19 +285,26 @@ fn an_unfinished_creation_is_neither_opened_nor_continued() {
     assert!(matches!(refused, OpenError::NotEmpty), "{refused:?}");
 }
 
-/// A creation that stopped right after it claimed the directory.
+/// A creation that stopped before its first sync. A power loss can leave
+/// either name without the other.
 #[test]
-fn a_directory_with_only_a_log_is_an_unfinished_creation() {
-    let directory = empty_directory("claimed");
-    fs::create_dir(directory.join(LOG_DIRECTORY)).unwrap();
-    let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
-    assert!(
-        matches!(refused, OpenError::CreationUnfinished),
-        "{refused:?}"
-    );
-    let refused = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap_err();
-    assert!(matches!(refused, OpenError::NotEmpty), "{refused:?}");
-    assert_eq!(names(&directory), [LOG_DIRECTORY]);
+fn a_directory_with_a_part_of_a_creation_is_an_unfinished_one() {
+    for name in [LOG_DIRECTORY, UNFINISHED_GENESIS_FILE] {
+        let directory = empty_directory("claimed");
+        if name == LOG_DIRECTORY {
+            fs::create_dir(directory.join(name)).unwrap();
+        } else {
+            fs::write(directory.join(name), b"").unwrap();
+        }
+        let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
+        assert!(
+            matches!(refused, OpenError::CreationUnfinished),
+            "{refused:?}"
+        );
+        let refused = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap_err();
+        assert!(matches!(refused, OpenError::NotEmpty), "{refused:?}");
+        assert_eq!(names(&directory), [name]);
+    }
 }
 
 /// The record's name can be there and not be durable. A directory that can
@@ -311,7 +323,10 @@ fn opening_fails_when_it_cannot_sync_the_directory() {
     let opened = RuntimeFileAperture::open(&directory, GRANTED).map(drop);
     set(0o700);
     // The superuser reads every directory, so there the sync succeeds.
-    if !can_read_anyway {
+    if can_read_anyway {
+        assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
+        eprintln!("skipped: this user reads every directory");
+    } else {
         assert!(matches!(opened, Err(OpenError::Io(_))), "{opened:?}");
     }
     RuntimeFileAperture::open(&directory, GRANTED).unwrap();
@@ -406,7 +421,10 @@ fn a_save_the_log_cannot_take_has_no_known_settlement() {
     let writes_anyway = fs::OpenOptions::new().append(true).open(&log[0]).is_ok();
     let answer = aperture.propose_content(&proposal(1, FILE, basis, b"two"));
     set(0o600);
-    if !writes_anyway {
+    if writes_anyway {
+        assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
+        eprintln!("skipped: this user writes to a read-only file");
+    } else {
         assert!(
             matches!(
                 answer,
@@ -588,19 +606,24 @@ fn each_part_of_the_input_counts_and_the_acknowledgement_does_not() {
     assert_eq!(aperture.propose_content(&acknowledging).unwrap(), receipt);
 
     // The same number in another session is another operation.
-    let session = FileSessionId::from_parts(FileApertureIncarnation::from_bytes([0x1A; 16]), 1);
-    let next = FileContentProposal::new(
-        FileOperationId::new(session, NonZeroU64::new(2).unwrap()),
-        GRANTED,
-        FILE,
-        aperture.projection(FILE).unwrap().basis,
-        b"three",
-    )
-    .unwrap();
-    assert!(matches!(
-        aperture.propose_content(&next).unwrap().decision,
-        FileContentDecision::Committed { .. }
-    ));
+    for (incarnation, ordinal, content) in [(0x1A, 1, &b"three"[..]), (0x1B, 0, b"four")] {
+        let session = FileSessionId::from_parts(
+            FileApertureIncarnation::from_bytes([incarnation; 16]),
+            ordinal,
+        );
+        let next = FileContentProposal::new(
+            FileOperationId::new(session, NonZeroU64::new(2).unwrap()),
+            GRANTED,
+            FILE,
+            aperture.projection(FILE).unwrap().basis,
+            content,
+        )
+        .unwrap();
+        assert!(matches!(
+            aperture.propose_content(&next).unwrap().decision,
+            FileContentDecision::Committed { .. }
+        ));
+    }
 }
 
 #[test]

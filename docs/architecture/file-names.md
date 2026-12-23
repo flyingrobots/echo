@@ -215,7 +215,7 @@ Every read above is of the current state. A historical read names a coordinate o
 
 - **The basis.** The answer names the coordinate it was made at. If the log does not hold what is needed to rebuild that state, the read fails and says so. It never answers with the nearest state it has. Core can rebuild a worldline at a tick (`provenance_store.rs:2196`), and nothing offers that under a grant.
 - **The authority.** It is decided first, for the coordinate that is asked for. Authority over the current state is not authority over the past, and a name or file that is visible now says nothing about what was there before. `ReadAtoms` opens only the current state today. Letting it open the past as well would change what grants that exist mean, so the past needs an authority of its own. The topic already lists the authority to inspect historical evidence apart from the others. How a grant states it, and for which coordinates, is for the owner to decide in the task for it.
-- **A denial** is the same for a coordinate that does not exist, one that is out of scope, and a record that was absent.
+- **A denial** is one answer, whether the coordinate does not exist, is out of scope, or held no such record. Only a caller who may discover at that coordinate is told of an absence there.
 
 ### Files without names
 

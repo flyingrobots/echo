@@ -36,12 +36,14 @@ pub struct GrantedAtomRead {
     /// The runtime takes it as current for an Action submitted to the writer
     /// head it was read under, and to no other, in two cases:
     ///
-    /// - The worldline has not advanced since the read. An obstruction that a
-    ///   Tick records advances it too.
+    /// - The worldline has not advanced since the read. A Tick that commits
+    ///   advances it, also when all it records is an obstruction.
     /// - The worldline has advanced, the node is in its root warp, and history
     ///   shows that no Tick since the read wrote the node or its atom. A Tick
     ///   that created, replaced or deleted a whole warp instance, or whose
-    ///   patch is not retained, leaves that unknown.
+    ///   patch is not retained, leaves that unknown. The Action's read budget
+    ///   has to cover reading the atom again, with 64 bytes on top of its
+    ///   length. With less, the basis does not hold after an advance.
     ///
     /// Otherwise the Action is obstructed with `BasisChanged`. So for a node
     /// of a child warp every advance ends the basis, also one that wrote only

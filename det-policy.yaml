@@ -112,6 +112,10 @@ crates:
     class: DET_IMPORTANT
     owner_role: "Architect"
     paths: ["crates/echo-file-aperture/**"]
+  echo-file-aperture-runtime:
+    class: DET_IMPORTANT
+    owner_role: "Architect"
+    paths: ["crates/echo-file-aperture-runtime/**"]
   echo-registry-api:
     class: DET_IMPORTANT
     owner_role: "Architect"

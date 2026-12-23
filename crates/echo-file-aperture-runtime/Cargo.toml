@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+[package]
+name = "echo-file-aperture-runtime"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+rust-version = "1.96.0"
+description = "Echo-owned binding of the file aperture contract to a trusted runtime"
+readme = "README.md"
+keywords = ["echo", "files", "causal", "aperture"]
+categories = ["filesystem", "data-structures"]
+
+[dependencies]
+blake3 = "1.5"
+echo-file-aperture = { workspace = true }
+thiserror = "2"
+warp-core = { workspace = true, features = ["trusted_runtime"] }
+
+[lints]
+workspace = true

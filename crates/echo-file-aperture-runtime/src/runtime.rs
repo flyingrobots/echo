@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+
+//! The trusted runtime host of one aperture, and what is asked of it.
+//!
+//! Everything that names a type of `warp-core` is here or in
+//! [`crate::names`]. A failure is reported as text, because the runtime's
+//! error types are not part of this crate's interface.
+
+use std::path::Path;
+
+use echo_file_aperture::{CausalSiteId, FileCapabilityRef};
+use warp_core::causal_wal::WalStoreError;
+use warp_core::{
+    echo_operation_action_occurrence_envelope_v1,
+    echo_operation_anchored_node_application_basis_v1, echo_operation_atom_value_digest_v1,
+    echo_operation_package_id_v1, echo_operation_target_profile_identity_v1, make_edge_id,
+    make_head_id, make_node_id, make_type_id, make_warp_id, AtomPayload, AttachmentValue,
+    EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationBudgetV1,
+    EchoOperationEvaluationBasisV1, EchoOperationInvocation,
+    EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
+    EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure, EdgeRecord,
+    EngineBuilder, ExecutableOperationPackage, GraphStore, Hash, InboxPolicy, IngressEnvelope,
+    IngressOccurrence, IngressPayload, IngressTarget, InstalledEchoOperation, NodeId, NodeKey,
+    NodeRecord, PlaybackMode, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeWalConfig,
+    TrustedRuntimeWalError, TypeId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
+    WriterHeadKey,
+};
+
+use crate::genesis::{FileGenesis, FileGenesisId};
+use crate::names::{authority_grant, fixed, node_label, of_genesis, Point};
+use crate::{OpenError, MAX_CONTENT_BYTES};
+
+const WARP: &str = "echo.file-aperture-runtime.warp";
+const ROOT: &str = "echo.file-aperture-runtime.root";
+const ROOT_TYPE: &str = "echo.file-aperture-runtime.root-type";
+const FILE_TYPE: &str = "echo.file-aperture-runtime.file";
+const ENTRY_TYPE: &str = "echo.file-aperture-runtime.entry";
+const CONTENT_TYPE: &str = "echo.file-aperture-runtime.content";
+const HEAD: &str = "echo.file-aperture-runtime.writer";
+const COORDINATE: &str = "echo.file-aperture-runtime.ReplaceContent.v1";
+const OBSTRUCTION: &str = "echo.file-aperture-runtime.Obstruction/v1";
+const STEPS: u64 = 16;
+
+/// Why the runtime gave no answer, in its own words.
+pub(crate) type Failure = String;
+
+fn failure(error: impl std::fmt::Display) -> Failure {
+    error.to_string()
+}
+
+/// What a read of one causal site found, and the basis the runtime named.
+#[derive(Clone, Debug)]
+pub(crate) struct Read {
+    pub(crate) basis: EchoOperationEvaluationBasisV1,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// How the runtime settled one submission.
+#[derive(Clone, Debug)]
+pub(crate) enum Settlement {
+    Committed(Commit),
+    /// The site was written since the read the submission names.
+    Stale(Option<Decided>),
+    /// Another submission of the same Tick wrote the site.
+    Conflict(Option<Decided>),
+    /// The admission policy did not grant the capability. No Tick settled it.
+    Denied,
+    /// The runtime refused it for a reason that says this crate or its log
+    /// is wrong, and not the proposal.
+    Broken(Failure),
+}
+
+/// A commit, and what it was made on.
+#[derive(Clone, Debug)]
+pub(crate) struct Commit {
+    pub(crate) receipt_digest: Hash,
+    pub(crate) id: Hash,
+    pub(crate) state_root_before: Hash,
+    pub(crate) state_root_after: Hash,
+    pub(crate) tick: u64,
+    /// The point the submission's basis was read at, when the read found the
+    /// bytes it proposes. The commit then wrote nothing.
+    pub(crate) unchanged_since: Option<Point>,
+}
+
+/// The Tick that decided a refusal.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Decided {
+    pub(crate) receipt_digest: Hash,
+    pub(crate) commit: Hash,
+    pub(crate) tick: u64,
+}
+
+/// One worldline that holds the files of one genesis.
+pub(crate) struct Runtime {
+    host: TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: InstalledEchoOperation,
+}
+
+/// Where the runtime's log is, and whether it has to hold something.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Log<'a> {
+    InMemory,
+    New(&'a Path),
+    Existing(&'a Path),
+}
+
+impl Runtime {
+    /// Builds the genesis worldline, recovers the log onto it, and installs
+    /// the one operation this crate submits.
+    pub(crate) fn start(
+        genesis: &FileGenesis,
+        granted: FileCapabilityRef,
+        log: Log<'_>,
+    ) -> Result<Self, OpenError> {
+        let id = genesis.id();
+        let (store, root) = genesis_graph(genesis);
+        let head = WriterHeadKey {
+            // A log names its worldline. One written for another genesis
+            // names another, and the runtime refuses it.
+            worldline_id: WorldlineId::from_bytes(of_genesis("worldline", id)),
+            head_id: make_head_id(HEAD),
+        };
+        let mut runtime = WorldlineRuntime::new();
+        let state = WorldlineState::from_root_store(store.clone(), root).map_err(refused)?;
+        runtime
+            .register_worldline(head.worldline_id, state)
+            .map_err(refused)?;
+        runtime
+            .register_writer_head(WriterHead::with_routing(
+                head,
+                PlaybackMode::Play,
+                InboxPolicy::AcceptAll,
+                None,
+                true,
+            ))
+            .map_err(refused)?;
+        let engine = EngineBuilder::new(store, root).build();
+        let mut host = TrustedRuntimeHost::new(runtime, engine).map_err(refused)?;
+        host.enable_runtime_wal(match log {
+            Log::InMemory => TrustedRuntimeWalConfig::in_memory(),
+            Log::New(path) | Log::Existing(path) => TrustedRuntimeWalConfig::filesystem(path),
+        })
+        .map_err(log_refused)?;
+
+        let package = package(id).to_canonical_bytes().map_err(refused)?;
+        let package_id = echo_operation_package_id_v1(&package);
+        // The package belongs to one genesis, and creation writes it to the
+        // log. So a log without it was not created here, also when it holds
+        // no submission that names a worldline.
+        if matches!(log, Log::Existing(_))
+            && host
+                .engine()
+                .installed_echo_operation_package(package_id)
+                .is_none()
+        {
+            return Err(OpenError::LogOfAnotherGenesis);
+        }
+        let policy = EchoOperationAdmissionPolicy::exact(
+            package_id.as_hash(),
+            COORDINATE,
+            fixed("authority-profile"),
+            budget(),
+        );
+        let admitted = host
+            .admit_echo_operation_package(&policy, package)
+            .map_err(refused)?;
+        let installed = host
+            .install_admitted_echo_operation_package(admitted)
+            .map_err(refused)?;
+        host.install_echo_operation_action_admission_policy_v1(
+            EchoOperationInvocationAdmissionPolicy::new(
+                fixed("authority-profile"),
+                authority_grant(granted),
+                budget(),
+            ),
+        );
+        Ok(Self {
+            host,
+            head,
+            installed,
+        })
+    }
+
+    /// The content of `causal_site` now, and the basis of this read.
+    pub(crate) fn read(&self, causal_site: CausalSiteId) -> Result<Read, Failure> {
+        let node = node(causal_site);
+        let frontier = self
+            .host
+            .runtime()
+            .worldlines()
+            .get(&self.head.worldline_id)
+            .ok_or("the runtime does not hold the worldline")?;
+        let bytes = match frontier
+            .state()
+            .store(&node.warp_id)
+            .and_then(|store| store.node_attachment(&node.local_id))
+        {
+            Some(AttachmentValue::Atom(atom)) if atom.type_id == content_type() => {
+                atom.bytes.to_vec()
+            }
+            _ => return Err("the runtime holds no content for the site".to_owned()),
+        };
+        let basis = self
+            .host
+            .echo_operation_evaluation_basis_v1(
+                self.head,
+                echo_operation_anchored_node_application_basis_v1(node, content_type(), &bytes),
+            )
+            .map_err(failure)?;
+        Ok(Read { basis, bytes })
+    }
+
+    /// The submission the log holds under `operation_key`, and the digest of
+    /// its input. The runtime opens no log that lacks the request of a
+    /// submission it holds, so the lookup is complete.
+    pub(crate) fn recorded(&self, operation_key: Hash) -> Result<Option<(Hash, Hash)>, Failure> {
+        let runtime = self.host.runtime();
+        let submission = runtime
+            .occurrence_submission(self.head.worldline_id, operation_key)
+            .map_err(failure)?;
+        let Some(submission) = submission else {
+            return Ok(None);
+        };
+        let occurrence = runtime
+            .witnessed_submission_envelope(&submission)
+            .and_then(IngressEnvelope::occurrence)
+            .ok_or("the runtime does not show a submission it holds")?;
+        Ok(Some((submission, occurrence.applied_digest())))
+    }
+
+    /// Submits the replacement of what `basis` read by `bytes`, and returns
+    /// once the log holds it.
+    ///
+    /// After an error the log may hold it nevertheless.
+    pub(crate) fn submit(
+        &mut self,
+        causal_site: CausalSiteId,
+        basis: EchoOperationEvaluationBasisV1,
+        atom_digest: Hash,
+        grant: Hash,
+        occurrence: (Hash, Hash),
+        bytes: Vec<u8>,
+    ) -> Result<Hash, Failure> {
+        let invocation = EchoOperationInvocation::anchored_node_attachment_compare_and_set(
+            self.installed.package_id(),
+            self.installed.operation_coordinate(),
+            basis,
+            grant,
+            budget(),
+            node(causal_site),
+            atom_digest,
+            bytes,
+        )
+        .to_canonical_bytes()
+        .map_err(failure)?;
+        let (operation_key, request_digest) = occurrence;
+        let envelope = echo_operation_action_occurrence_envelope_v1(
+            IngressTarget::ExactHead { key: self.head },
+            invocation,
+            IngressOccurrence::new(operation_key, request_digest),
+        )
+        .map_err(failure)?;
+        let handle = self
+            .host
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .map_err(failure)?;
+        Ok(handle.submission_id)
+    }
+
+    /// Runs one Tick, which settles everything that was submitted.
+    pub(crate) fn tick(&mut self) -> Result<(), Failure> {
+        self.host.tick_once().map(drop).map_err(failure)
+    }
+
+    /// How `submission` was settled, or `None` when it was not. `proposed`
+    /// is the content it proposes.
+    pub(crate) fn settlement(
+        &self,
+        submission: &Hash,
+        proposed: &[u8],
+    ) -> Result<Option<Settlement>, Failure> {
+        if let Some(kind) = self
+            .host
+            .echo_operation_action_admission_obstruction_v1(submission)
+        {
+            return Ok(Some(match kind {
+                EchoOperationInvocationAdmissionErrorKind::AuthorityGrantMismatch => {
+                    Settlement::Denied
+                }
+                kind => Settlement::Broken(format!("refused at admission: {kind:?}")),
+            }));
+        }
+        let Some(outcome) = self.host.echo_operation_action_outcome_v1(submission) else {
+            return Ok(None);
+        };
+        Ok(Some(match outcome {
+            EchoOperationActionOutcomeV1::Committed(receipt) => Settlement::Committed(Commit {
+                receipt_digest: receipt.digest(),
+                id: receipt.commit_id(),
+                state_root_before: receipt.state_root_before(),
+                state_root_after: receipt.state_root_after(),
+                tick: receipt.worldline_tick_after().as_u64(),
+                unchanged_since: self.unchanged_since(submission, proposed)?,
+            }),
+            EchoOperationActionOutcomeV1::Obstructed(obstruction) => {
+                let decided = obstruction.decision_coordinate().map(|at| Decided {
+                    receipt_digest: at.tick_receipt_digest(),
+                    commit: at.commit_id(),
+                    tick: at.worldline_tick_after().as_u64(),
+                });
+                match obstruction.kind() {
+                    EchoOperationObstructionKindV1::BasisChanged
+                    | EchoOperationObstructionKindV1::PreconditionMismatch => {
+                        Settlement::Stale(decided)
+                    }
+                    kind => Settlement::Broken(format!("obstructed: {kind:?}")),
+                }
+            }
+            EchoOperationActionOutcomeV1::RejectedFootprintConflict(conflict) => {
+                Settlement::Conflict(conflict.decision_coordinate().map(|at| Decided {
+                    receipt_digest: at.tick_receipt_digest(),
+                    commit: at.commit_id(),
+                    tick: at.worldline_tick_after().as_u64(),
+                }))
+            }
+            other => Settlement::Broken(format!("an outcome no save has: {other:?}")),
+        }))
+    }
+
+    /// The point the submission's basis was read at, when that read found
+    /// `proposed`. Both are in the request the log holds, so this does not
+    /// depend on what this process has read.
+    fn unchanged_since(
+        &self,
+        submission: &Hash,
+        proposed: &[u8],
+    ) -> Result<Option<Point>, Failure> {
+        let envelope = self
+            .host
+            .runtime()
+            .witnessed_submission_envelope(submission)
+            .ok_or("the runtime does not show a submission it settled")?;
+        let IngressPayload::LocalIntent { intent_bytes, .. } = envelope.payload();
+        let request =
+            EchoOperationInvocation::from_canonical_bytes(intent_bytes).map_err(failure)?;
+        let read = request.evaluation_basis();
+        let node = request
+            .anchor_node()
+            .ok_or("a settled request names no node")?;
+        let of_proposed =
+            echo_operation_anchored_node_application_basis_v1(node, content_type(), proposed);
+        Ok((read.application_basis() == of_proposed).then(|| point_of(&read)))
+    }
+}
+
+/// The point `basis` was read at.
+pub(crate) fn point_of(basis: &EchoOperationEvaluationBasisV1) -> Point {
+    Point {
+        tick: basis.worldline_tick().as_u64(),
+        commit: basis.commit_id(),
+        state_root: basis.state_root(),
+    }
+}
+
+/// The runtime's digest of `bytes` as a site's content.
+pub(crate) fn atom_digest(bytes: &[u8]) -> Hash {
+    echo_operation_atom_value_digest_v1(content_type(), bytes)
+}
+
+fn content_type() -> TypeId {
+    make_type_id(CONTENT_TYPE)
+}
+
+fn node(causal_site: CausalSiteId) -> NodeKey {
+    NodeKey {
+        warp_id: make_warp_id(WARP),
+        local_id: make_node_id(&node_label(causal_site)),
+    }
+}
+
+fn budget() -> EchoOperationBudgetV1 {
+    let bytes = (MAX_CONTENT_BYTES as u64) * 4;
+    EchoOperationBudgetV1::new(STEPS, bytes, bytes)
+}
+
+/// The operation that replaces a file's content if nothing wrote it since
+/// the read. Its source digest names the genesis, so each genesis has a
+/// package of its own.
+fn package(genesis: FileGenesisId) -> ExecutableOperationPackage {
+    ExecutableOperationPackage::new(
+        COORDINATE,
+        OBSTRUCTION,
+        EchoOperationSemanticClosure::new(
+            of_genesis("source", genesis),
+            fixed("meaning"),
+            fixed("core"),
+            fixed("target-ir"),
+            "echo.file-aperture-runtime.GraphSchema.v1",
+            fixed("graph-schema"),
+            "echo.file-aperture-runtime.Lawpack.v1",
+            fixed("lawpack"),
+        ),
+        echo_operation_target_profile_identity_v1(),
+        fixed("authority-profile"),
+        budget(),
+        EchoOperationProgram::anchored_node_attachment_compare_and_set(
+            make_type_id(FILE_TYPE),
+            content_type(),
+            MAX_CONTENT_BYTES as u64,
+        ),
+    )
+}
+
+/// A root with an edge to one node for each file, which holds the file's
+/// content. The edges matter: a state root covers what the root reaches.
+fn genesis_graph(genesis: &FileGenesis) -> (GraphStore, NodeId) {
+    let root = make_node_id(ROOT);
+    let mut store = GraphStore::new(make_warp_id(WARP));
+    store.insert_node(
+        root,
+        NodeRecord {
+            ty: make_type_id(ROOT_TYPE),
+        },
+    );
+    for file in genesis.files() {
+        let label = node_label(file.causal_site);
+        let node = make_node_id(&label);
+        store.insert_node(
+            node,
+            NodeRecord {
+                ty: make_type_id(FILE_TYPE),
+            },
+        );
+        store.set_node_attachment(
+            node,
+            Some(AttachmentValue::Atom(AtomPayload::new(
+                content_type(),
+                file.bytes.clone().into(),
+            ))),
+        );
+        store.insert_edge(
+            root,
+            EdgeRecord {
+                id: make_edge_id(&label),
+                from: root,
+                to: node,
+                ty: make_type_id(ENTRY_TYPE),
+            },
+        );
+    }
+    (store, root)
+}
+
+fn refused(error: impl std::fmt::Display) -> OpenError {
+    OpenError::Runtime {
+        detail: error.to_string(),
+    }
+}
+
+fn log_refused(error: TrustedRuntimeHostError) -> OpenError {
+    match error {
+        TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::Store(
+            WalStoreError::WriterEpochLeaseUnavailable,
+        )) => OpenError::InUse,
+        error => refused(error),
+    }
+}

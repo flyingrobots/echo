@@ -21,6 +21,11 @@ use crate::causal_wal::{FilesystemWalFaultPlan, FilesystemWalFaultTarget as Faul
 use crate::{make_node_id, make_type_id, EngineBuilder, GraphStore, NodeRecord};
 use HostSessionState::{Closed, Confirmed, Issued};
 
+/// Whom the sessions of most tests are issued to. Its text has letters.
+const OWNER: Hash = [0xA1; 32];
+/// Somebody else.
+const OTHER: Hash = [0xB2; 32];
+
 /// A directory this test made, which goes when the test ends.
 pub(super) struct LogDir(pub(super) PathBuf);
 
@@ -126,7 +131,16 @@ fn transaction_of(
     builder.commit(Vec::new()).unwrap()
 }
 
-fn session_entry(session: &str, state: &str) -> Vec<V> {
+/// The entry that session `ordinal` of [`OWNER`] is now in `state`.
+fn session_entry(ordinal: &str, state: &str) -> Vec<V> {
+    named_entry(&format!("{}/{ordinal}", owner_text(OWNER)), state)
+}
+
+fn owner_text(owner: Hash) -> String {
+    blake3::Hash::from_bytes(owner).to_hex().to_string()
+}
+
+fn named_entry(session: &str, state: &str) -> Vec<V> {
     ["echo.operation-context/v1", "session", session, state]
         .map(|field| V::Text(field.to_owned()))
         .to_vec()
@@ -141,12 +155,12 @@ const CHANGES: [HostSessionState; 3] = [Issued, Confirmed, Closed];
 fn ready_for(host: &mut TrustedRuntimeHost, to: HostSessionState) -> HostSessionId {
     match to {
         Issued => {
-            let last = host.issue_host_session().unwrap();
-            HostSessionId::from_ordinal(last.ordinal() + 1)
+            let last = host.issue_host_session(OWNER).unwrap();
+            HostSessionId::from_parts(OWNER, last.ordinal() + 1)
         }
-        Confirmed => host.issue_host_session().unwrap(),
+        Confirmed => host.issue_host_session(OWNER).unwrap(),
         Closed => {
-            let session = host.issue_host_session().unwrap();
+            let session = host.issue_host_session(OWNER).unwrap();
             host.confirm_host_session(session).unwrap();
             session
         }
@@ -160,7 +174,7 @@ fn change(
 ) -> Result<(), HostSessionError> {
     match to {
         Issued => host
-            .issue_host_session()
+            .issue_host_session(OWNER)
             .map(|issued| assert_eq!(issued, session)),
         Confirmed => host.confirm_host_session(session),
         Closed => host.close_host_session(session),
@@ -179,15 +193,15 @@ const fn before(to: HostSessionState) -> Option<HostSessionState> {
 fn an_issued_a_confirmed_and_a_closed_session_are_found_so_after_a_restart() {
     let log = LogDir::new("restart");
     let mut host = open(&log);
-    let issued = host.issue_host_session().unwrap();
-    let confirmed = host.issue_host_session().unwrap();
-    let closed = host.issue_host_session().unwrap();
-    let given_up = host.issue_host_session().unwrap();
+    let issued = host.issue_host_session(OWNER).unwrap();
+    let confirmed = host.issue_host_session(OWNER).unwrap();
+    let closed = host.issue_host_session(OWNER).unwrap();
+    let given_up = host.issue_host_session(OWNER).unwrap();
     host.confirm_host_session(confirmed).unwrap();
     host.confirm_host_session(closed).unwrap();
     host.close_host_session(closed).unwrap();
     host.close_host_session(given_up).unwrap();
-    let never = HostSessionId::from_ordinal(given_up.ordinal() + 1);
+    let never = HostSessionId::from_parts(OWNER, given_up.ordinal() + 1);
 
     let check = |host: &TrustedRuntimeHost| {
         assert_eq!(host.host_session_state(issued), Ok(Some(Issued)));
@@ -209,7 +223,7 @@ fn an_issued_a_confirmed_and_a_closed_session_are_found_so_after_a_restart() {
 fn a_repeated_change_records_nothing_and_a_wrong_one_is_refused() {
     let log = LogDir::new("repeated");
     let mut host = open(&log);
-    let session = host.issue_host_session().unwrap();
+    let session = host.issue_host_session(OWNER).unwrap();
     host.confirm_host_session(session).unwrap();
     let recorded = transactions(&host);
     host.confirm_host_session(session).unwrap();
@@ -222,7 +236,7 @@ fn a_repeated_change_records_nothing_and_a_wrong_one_is_refused() {
         host.confirm_host_session(session),
         Err(HostSessionError::Closed { session })
     );
-    let never = HostSessionId::from_ordinal(9);
+    let never = HostSessionId::from_parts(OWNER, 9);
     let refused = Err(HostSessionError::NeverIssued { session: never });
     assert_eq!(host.confirm_host_session(never), refused);
     assert_eq!(host.close_host_session(never), refused);
@@ -232,8 +246,8 @@ fn a_repeated_change_records_nothing_and_a_wrong_one_is_refused() {
 #[test]
 fn a_host_without_a_log_has_no_sessions() {
     let mut host = bare_host();
-    let session = HostSessionId::from_ordinal(0);
-    assert_eq!(host.issue_host_session(), Err(HostSessionError::NoLog));
+    let session = HostSessionId::from_parts(OWNER, 0);
+    assert_eq!(host.issue_host_session(OWNER), Err(HostSessionError::NoLog));
     assert_eq!(
         host.confirm_host_session(session),
         Err(HostSessionError::NoLog)
@@ -257,11 +271,11 @@ fn a_host_that_stops_before_it_answers_leaves_an_identity_nobody_gets_again() {
     let mut seen = Vec::new();
     for _ in 0..3 {
         let mut host = open(&log);
-        let unanswered = host.issue_host_session().unwrap();
+        let unanswered = host.issue_host_session(OWNER).unwrap();
         drop(host);
         let mut next = open(&log);
         assert_eq!(next.host_session_state(unanswered), Ok(Some(Issued)));
-        let answered = next.issue_host_session().unwrap();
+        let answered = next.issue_host_session(OWNER).unwrap();
         seen.extend([unanswered, answered]);
         // A closed identity is not issued again either.
         next.close_host_session(answered).unwrap();
@@ -299,7 +313,7 @@ fn a_failed_sync_is_reported_and_the_next_host_finds_the_change_or_not() {
                 );
             };
             unavailable(change(&mut host, session, to).unwrap_err());
-            unavailable(host.issue_host_session().unwrap_err());
+            unavailable(host.issue_host_session(OWNER).unwrap_err());
             unavailable(host.host_session_state(session).unwrap_err());
             unavailable(host.live_host_sessions().unwrap_err());
             drop(host);
@@ -409,7 +423,7 @@ fn a_log_cut_at_every_byte_of_the_entry_holds_the_change_or_not() {
                 "{to:?} cut at {cut}"
             );
             if to == Issued && cut == end {
-                assert_ne!(next.issue_host_session().unwrap(), session);
+                assert_ne!(next.issue_host_session(OWNER).unwrap(), session);
             } else {
                 change(&mut next, session, to)
                     .unwrap_or_else(|error| panic!("{to:?} again after {cut}: {error}"));
@@ -480,7 +494,8 @@ fn recovery_refuses_an_entry_that_contradicts_an_earlier_one_or_that_it_does_not
     for (fields, reason) in refused {
         let log = LogDir::new("refused");
         let mut host = open(&log);
-        let [closed, confirmed, _issued] = [(); 3].map(|()| host.issue_host_session().unwrap());
+        let [closed, confirmed, _issued] =
+            [(); 3].map(|()| host.issue_host_session(OWNER).unwrap());
         host.confirm_host_session(confirmed).unwrap();
         host.close_host_session(closed).unwrap();
         drop(host);
@@ -503,7 +518,7 @@ fn recovery_refuses_an_entry_that_contradicts_an_earlier_one_or_that_it_does_not
 
     // The way each entry above was written is not what gets it refused.
     let log = LogDir::new("forged-lawful");
-    let session = open(&log).issue_host_session().unwrap();
+    let session = open(&log).issue_host_session(OWNER).unwrap();
     forge(&log, session_entry("0", "confirmed"));
     assert_eq!(open(&log).host_session_state(session), Ok(Some(Confirmed)));
 }
@@ -512,16 +527,16 @@ fn recovery_refuses_an_entry_that_contradicts_an_earlier_one_or_that_it_does_not
 fn a_full_log_closes_nothing_to_make_room_and_a_closed_session_makes_some() {
     let mut host = bare_host();
     host.enable_in_memory_runtime_wal().unwrap();
-    let first = host.issue_host_session().unwrap();
+    let first = host.issue_host_session(OWNER).unwrap();
     for _ in 1..MAX_LIVE_HOST_SESSIONS {
-        host.issue_host_session().unwrap();
+        host.issue_host_session(OWNER).unwrap();
     }
     host.confirm_host_session(first).unwrap();
     let recorded = transactions(&host);
     let full = HostSessionError::NoRoom {
         limit: MAX_LIVE_HOST_SESSIONS,
     };
-    assert_eq!(host.issue_host_session(), Err(full));
+    assert_eq!(host.issue_host_session(OWNER), Err(full));
     assert_eq!(transactions(&host), recorded);
     let live = host.live_host_sessions().unwrap();
     assert_eq!(live.len(), MAX_LIVE_HOST_SESSIONS);
@@ -533,16 +548,19 @@ fn a_full_log_closes_nothing_to_make_room_and_a_closed_session_makes_some() {
         .find(|(_, state)| *state == Issued)
         .unwrap();
     host.close_host_session(waiting).unwrap();
-    let last = host.issue_host_session().unwrap();
+    let last = host.issue_host_session(OWNER).unwrap();
     assert_eq!(last.ordinal(), MAX_LIVE_HOST_SESSIONS as u64);
     assert_eq!(host.host_session_state(first), Ok(Some(Confirmed)));
 }
 
 #[test]
 fn the_last_number_is_never_issued() {
-    let mut sessions = HostSessions::all_issued_for_test();
-    let last = HostSessionId::from_ordinal(u64::MAX);
-    assert_eq!(sessions.next_to_issue(), Err(HostSessionError::Exhausted));
+    let mut sessions = HostSessions::all_issued_for_test(OWNER);
+    let last = HostSessionId::from_parts(OWNER, u64::MAX);
+    assert_eq!(
+        sessions.next_to_issue(OWNER),
+        Err(HostSessionError::Exhausted)
+    );
     assert_eq!(
         sessions.apply(last, Issued),
         Err(Contradiction::Exhausted(last))
@@ -601,7 +619,7 @@ fn every_call_is_unavailable(host: &mut TrustedRuntimeHost, session: HostSession
     };
     assert_eq!(host.host_session_state(session), Err(failed()));
     assert_eq!(host.live_host_sessions(), Err(failed()));
-    assert_eq!(host.issue_host_session(), Err(failed()));
+    assert_eq!(host.issue_host_session(OWNER), Err(failed()));
     assert_eq!(host.confirm_host_session(session), Err(failed()));
     assert_eq!(host.close_host_session(session), Err(failed()));
 }
@@ -612,7 +630,7 @@ fn every_call_is_unavailable(host: &mut TrustedRuntimeHost, session: HostSession
 fn a_storage_failure_of_another_writer_makes_sessions_unavailable() {
     let log = LogDir::new("other-storage-failure");
     let mut host = open(&log);
-    let session = host.issue_host_session().unwrap();
+    let session = host.issue_host_session(OWNER).unwrap();
     let wal = host.runtime_wal.as_mut().unwrap();
     wal.fail_storage();
     assert!(wal.operation_context_index.is_some());
@@ -625,7 +643,7 @@ fn a_storage_failure_of_another_writer_makes_sessions_unavailable() {
 fn a_failed_sync_of_another_entry_makes_sessions_unavailable() {
     let log = LogDir::new("other-failed-sync");
     let mut host = open(&log);
-    let session = host.issue_host_session().unwrap();
+    let session = host.issue_host_session(OWNER).unwrap();
     fail_next(&mut host, Fault::CommitMarkerSync);
     let wal = host.runtime_wal.as_mut().unwrap();
     wal.append_operation_context(session_entry("0", "confirmed"))
@@ -656,14 +674,14 @@ fn a_log_without_the_sessions_of_the_one_in_use_is_refused() {
     let mut in_memory = bare_host();
     in_memory.enable_in_memory_runtime_wal().unwrap();
     for mut host in [in_memory, open(&durable)] {
-        let session = host.issue_host_session().unwrap();
+        let session = host.issue_host_session(OWNER).unwrap();
         host.confirm_host_session(session).unwrap();
         let empty = LogDir::new("empty");
         assert_sessions_refused(activate(&mut host, &empty));
 
         // The log in use stays in use.
         assert_eq!(host.host_session_state(session), Ok(Some(Confirmed)));
-        assert_ne!(host.issue_host_session().unwrap(), session);
+        assert_ne!(host.issue_host_session(OWNER).unwrap(), session);
 
         // A session that is closed was issued all the same.
         for (session, _) in host.live_host_sessions().unwrap() {
@@ -671,7 +689,7 @@ fn a_log_without_the_sessions_of_the_one_in_use_is_refused() {
         }
         assert_sessions_refused(activate(&mut host, &empty));
     }
-    let next = open(&durable).issue_host_session().unwrap();
+    let next = open(&durable).issue_host_session(OWNER).unwrap();
     assert_eq!(next.ordinal(), 2, "and no refusal changed it");
 }
 
@@ -705,7 +723,7 @@ fn a_log_replaces_the_one_in_use_only_with_exactly_its_sessions() {
     let replacement = entries(&same);
     activate(&mut host, &replacement).unwrap();
     assert_eq!(host.live_host_sessions().unwrap(), held);
-    assert_eq!(host.issue_host_session().unwrap().ordinal(), 2);
+    assert_eq!(host.issue_host_session(OWNER).unwrap().ordinal(), 2);
 }
 
 /// What a log in use cannot say, its replacement cannot be compared with. The
@@ -715,19 +733,174 @@ fn no_log_replaces_one_that_cannot_say_how_its_sessions_stand() {
     let (in_use, other) = (LogDir::new("failed"), LogDir::new("other"));
     let mut host = open(&in_use);
     fail_next(&mut host, Fault::CommitMarkerSync);
-    host.issue_host_session().unwrap_err();
+    host.issue_host_session(OWNER).unwrap_err();
     assert_sessions_refused(activate(&mut host, &other));
     assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
-    every_call_is_unavailable(&mut host, HostSessionId::from_ordinal(0));
+    every_call_is_unavailable(&mut host, HostSessionId::from_parts(OWNER, 0));
 }
 
 #[test]
 fn a_log_that_issued_no_session_can_be_replaced() {
     let (in_use, other) = (LogDir::new("unused"), LogDir::new("with-sessions"));
-    let session = open(&other).issue_host_session().unwrap();
+    let session = open(&other).issue_host_session(OWNER).unwrap();
     let mut host = bare_host();
     host.enable_in_memory_runtime_wal().unwrap();
     activate(&mut host, &in_use).unwrap();
     activate(&mut host, &other).unwrap();
+    assert_eq!(host.host_session_state(session), Ok(Some(Issued)));
+}
+
+/// Each owner is told of its own sessions. That another has some shows in no
+/// number it is given and in no answer about a session it names.
+#[test]
+fn each_owner_has_sessions_and_numbers_of_its_own() {
+    let log = LogDir::new("owners");
+    let mut host = open(&log);
+    let theirs = [(); 3].map(|()| host.issue_host_session(OTHER).unwrap());
+    host.confirm_host_session(theirs[0]).unwrap();
+    host.close_host_session(theirs[1]).unwrap();
+    let mine = HostSessionId::from_parts(OWNER, 0);
+    let never = HostSessionError::NeverIssued { session: mine };
+    assert_eq!(host.host_session_state(mine), Ok(None));
+    assert_eq!(host.confirm_host_session(mine), Err(never));
+
+    assert_eq!(host.issue_host_session(OWNER), Ok(mine));
+    assert_eq!((mine.owner(), mine.ordinal()), (OWNER, 0));
+    host.confirm_host_session(mine).unwrap();
+    host.close_host_session(mine).unwrap();
+    let next = host.issue_host_session(OWNER).unwrap();
+    assert_eq!(next.ordinal(), 1);
+
+    let check = |host: &TrustedRuntimeHost| {
+        assert_eq!(host.host_session_state(mine), Ok(Some(Closed)));
+        assert_eq!(host.host_session_state(theirs[0]), Ok(Some(Confirmed)));
+        assert_eq!(host.host_session_state(theirs[1]), Ok(Some(Closed)));
+        assert_eq!(
+            host.live_host_sessions(),
+            Ok(vec![
+                (theirs[0], Confirmed),
+                (theirs[2], Issued),
+                (next, Issued)
+            ])
+        );
+    };
+    check(&host);
+    drop(host);
+    let mut host = open(&log);
+    check(&host);
+    assert_eq!(host.issue_host_session(OWNER).unwrap().ordinal(), 2);
+    assert_eq!(host.issue_host_session(OTHER).unwrap().ordinal(), 3);
+}
+
+/// A host that closes the oldest session nobody confirmed takes the first one
+/// listed, whoever's it is. A restart, a close and a confirmation move none.
+#[test]
+fn sessions_are_listed_in_the_order_they_were_issued() {
+    let log = LogDir::new("order");
+    let mut host = open(&log);
+    let mut issued =
+        [OTHER, OWNER, [0; 32], OTHER, OWNER].map(|owner| host.issue_host_session(owner).unwrap());
+    host.close_host_session(issued[1]).unwrap();
+    host.confirm_host_session(issued[2]).unwrap();
+    let listed = |host: &TrustedRuntimeHost| {
+        let live = host.live_host_sessions().unwrap();
+        live.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let want = [issued[0], issued[2], issued[3], issued[4]];
+    assert_eq!(listed(&host), want);
+    drop(host);
+
+    let mut host = open(&log);
+    assert_eq!(listed(&host), want);
+    issued[1] = host.issue_host_session([0; 32]).unwrap();
+    let want = [issued[0], issued[2], issued[3], issued[4], issued[1]];
+    assert_eq!(listed(&host), want);
+    drop(host);
+    assert_eq!(listed(&open(&log)), want);
+}
+
+/// The same sessions issued in another order are not the same record: the
+/// host would answer another oldest one.
+#[test]
+fn a_log_that_issued_the_same_sessions_in_another_order_is_refused() {
+    let (in_use, other) = (LogDir::new("order-in-use"), LogDir::new("order-other"));
+    for owner in [OWNER, OTHER] {
+        open(&other).issue_host_session(owner).unwrap();
+    }
+    let mut host = open(&in_use);
+    for owner in [OTHER, OWNER] {
+        host.issue_host_session(owner).unwrap();
+    }
+    let held = host.live_host_sessions().unwrap();
+    assert_sessions_refused(activate(&mut host, &other));
+    assert_eq!(host.live_host_sessions().unwrap(), held);
+}
+
+/// The bound is one on the log, so owners share it, and none loses a session
+/// to another.
+#[test]
+fn owners_share_the_room_of_a_log() {
+    let mut host = bare_host();
+    host.enable_in_memory_runtime_wal().unwrap();
+    let mine = host.issue_host_session(OWNER).unwrap();
+    for _ in 1..MAX_LIVE_HOST_SESSIONS {
+        host.issue_host_session(OTHER).unwrap();
+    }
+    for owner in [OWNER, OTHER, [0; 32]] {
+        let full = HostSessionError::NoRoom {
+            limit: MAX_LIVE_HOST_SESSIONS,
+        };
+        assert_eq!(host.issue_host_session(owner), Err(full));
+    }
+    assert_eq!(host.host_session_state(mine), Ok(Some(Issued)));
+    host.close_host_session(mine).unwrap();
+    assert_eq!(host.issue_host_session([0; 32]).unwrap().ordinal(), 0);
+}
+
+/// An entry names the owner in one spelling, and one without an owner is of
+/// no version this Echo knows. The refusal says which it was, and leaves the
+/// records as they are.
+#[test]
+fn recovery_refuses_an_entry_whose_owner_it_cannot_read() {
+    let owner = owner_text(OWNER);
+    let lawful = format!("{owner}/0");
+    let nobody = "session entry names no owner";
+    let unread = "invalid session identity";
+    for (name, why) in [
+        ("0".to_owned(), nobody),
+        ("17".to_owned(), nobody),
+        ("/0".to_owned(), nobody),
+        ("/".to_owned(), nobody),
+        (owner.clone(), unread),
+        (format!("{owner}/"), unread),
+        (format!("{owner}/00"), unread),
+        (format!("{owner}/0/0"), unread),
+        (format!("{}/0", owner.to_uppercase()), unread),
+        (format!("{}/0", &owner[2..]), unread),
+        (format!("{owner}a1/0"), unread),
+    ] {
+        let log = LogDir::new("owner-unread");
+        forge(&log, named_entry(&name, "issued"));
+        let records = fs::read(log.segment()).unwrap();
+        for _ in 0..2 {
+            let error = try_open(&log.0).err().expect("the log is refused");
+            assert!(error.to_string().contains(why), "{name}: {error}");
+            assert_eq!(fs::read(log.segment()).unwrap(), records, "{name}");
+        }
+    }
+    let log = LogDir::new("owner-read");
+    forge(&log, named_entry(&lawful, "issued"));
+    let session = HostSessionId::from_parts(OWNER, 0);
+    assert_eq!(open(&log).host_session_state(session), Ok(Some(Issued)));
+}
+
+/// A log that holds as many sessions, issued to others, is not the same log.
+#[test]
+fn a_log_with_the_sessions_of_another_owner_does_not_replace_the_one_in_use() {
+    let (in_use, other) = (LogDir::new("owner-in-use"), LogDir::new("owner-other"));
+    open(&other).issue_host_session(OTHER).unwrap();
+    let mut host = open(&in_use);
+    let session = host.issue_host_session(OWNER).unwrap();
+    assert_sessions_refused(activate(&mut host, &other));
     assert_eq!(host.host_session_state(session), Ok(Some(Issued)));
 }

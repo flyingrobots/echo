@@ -3,8 +3,8 @@
 //! Sessions a trusted host issues, and the log's record of them.
 //!
 //! A session is an identity the host hands to one of its callers, so that the
-//! caller can number its requests in it. The log records that one was issued,
-//! confirmed and closed, and nothing else about it. It is not graph state, no
+//! caller can number its requests in it. The log records whom one was issued
+//! to, and that it was issued, confirmed and closed, and nothing else about it. It is not graph state, no
 //! worldline moves when one changes, and naming one confers no authority.
 //!
 //! Each change is one entry in the log's record of retained operation
@@ -24,12 +24,15 @@ use super::observed_context::SCHEMA;
 use super::{
     RuntimeWalActivationGap, TrustedRuntimeHost, TrustedRuntimeWal, TrustedRuntimeWalError,
 };
+use crate::Hash;
 
 /// How many sessions of one log can be live at once.
 ///
 /// A session is live from its issue until it is closed. A closed one takes no
-/// place among them. A host that wants fewer closes them itself. The bound is
-/// not one on the log: each change adds to the log and its indexes for good.
+/// place among them. The bound is one for all owners together, and one owner
+/// can take all of it: the log keeps no share for another. A host that has
+/// more than one owner limits each itself. It does not bound the size of the
+/// log: each change adds to the log and its indexes for good.
 pub const MAX_LIVE_HOST_SESSIONS: usize = 1024;
 
 /// The kind of the log entry that holds one change to one session.
@@ -37,36 +40,69 @@ pub(super) const ENTRY_KIND: &str = "session";
 
 /// A session identity, issued once in the whole life of a log.
 ///
-/// It is the number of sessions the log had issued before it. A log cannot
-/// tell itself from another log or from a restored copy of itself, so a host
-/// that has more than one adds a name of its own.
-#[repr(transparent)]
+/// It is whom the session was issued to, and how many the log had issued to
+/// that owner before. A log cannot tell itself from another log or from a
+/// restored copy of itself, so a host that has more than one adds a name of
+/// its own.
+///
+/// The owner is thirty-two bytes the host chooses, such as a digest of the
+/// authority its caller acts under. The log keeps them as they are and
+/// compares them, and reads nothing into them. They are readable in the log,
+/// so a secret does not belong there.
+///
+/// Naming a session proves nothing. A host that keeps one owner out of
+/// another's sessions builds the identity from the owner it knows its caller
+/// to be, and never from one the caller states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct HostSessionId(u64);
+pub struct HostSessionId {
+    owner: Hash,
+    ordinal: u64,
+}
 
 impl HostSessionId {
     /// Rebuilds an identity that was written down. This issues nothing.
     #[must_use]
-    pub const fn from_ordinal(ordinal: u64) -> Self {
-        Self(ordinal)
+    pub const fn from_parts(owner: Hash, ordinal: u64) -> Self {
+        Self { owner, ordinal }
     }
 
-    /// Reads an identity as an entry spells it, and no other spelling.
-    pub(super) fn from_entry(text: &str) -> Option<Self> {
-        let session = Self(text.parse().ok()?);
-        (session.to_string() == text).then_some(session)
+    /// Reads an identity as an entry spells it, and no other spelling. The
+    /// error says what is wrong with it.
+    pub(super) fn from_entry(text: &str) -> Result<Self, &'static str> {
+        // An earlier Echo could write the number alone.
+        if text.starts_with('/') || text.parse::<u64>().is_ok() {
+            return Err("session entry names no owner");
+        }
+        Self::from_text(text)
+            .filter(|session| session.to_string() == text)
+            .ok_or("invalid session identity")
     }
 
-    /// How many sessions the log had issued before this one.
+    fn from_text(text: &str) -> Option<Self> {
+        let (owner, ordinal) = text.split_once('/')?;
+        Some(Self {
+            owner: *blake3::Hash::from_hex(owner).ok()?.as_bytes(),
+            ordinal: ordinal.parse().ok()?,
+        })
+    }
+
+    /// Whom it was issued to.
+    #[must_use]
+    pub const fn owner(self) -> Hash {
+        self.owner
+    }
+
+    /// How many sessions the log had issued to its owner before this one.
     #[must_use]
     pub const fn ordinal(self) -> u64 {
-        self.0
+        self.ordinal
     }
 }
 
 impl fmt::Display for HostSessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        let owner = blake3::Hash::from_bytes(self.owner);
+        write!(f, "{}/{}", owner.to_hex(), self.ordinal)
     }
 }
 
@@ -122,8 +158,8 @@ pub enum HostSessionError {
         /// How many can be live.
         limit: usize,
     },
-    /// The log has issued every identity there is.
-    #[error("the log has no session identity left to issue")]
+    /// The log has issued every identity there is for this owner.
+    #[error("the log has no session identity left to issue to this owner")]
     Exhausted,
     /// The change was not recorded. The host read its log again after the
     /// failure and the change is not in it, so no later host finds it. The
@@ -170,31 +206,58 @@ pub(super) enum Contradiction {
     Exhausted(HostSessionId),
 }
 
+/// A session that is not closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Live {
+    confirmed: bool,
+    /// How many sessions the log had issued before it, to any owner.
+    place: u64,
+}
+
+impl Live {
+    const fn state(self) -> HostSessionState {
+        if self.confirmed {
+            HostSessionState::Confirmed
+        } else {
+            HostSessionState::Issued
+        }
+    }
+}
+
 /// Every session of one log. A closed one takes no place in `live`: it is an
-/// identity below `next` that is not there.
+/// identity below its owner's number in `next` that is not there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct HostSessions {
-    /// Every lower number was issued.
-    next: u64,
-    /// The live ones, and whether each was confirmed.
-    live: BTreeMap<HostSessionId, bool>,
+    /// For each owner that was ever issued one, the number its next session
+    /// gets. Every lower one was issued.
+    next: BTreeMap<Hash, u64>,
+    /// How many the log issued, to all owners together.
+    issued: u64,
+    live: BTreeMap<HostSessionId, Live>,
 }
 
 impl HostSessions {
-    /// A log that issued, and closed, every session it could.
+    /// A log that issued to `owner`, and closed, every session it could.
     #[cfg(test)]
-    pub(super) const fn all_issued_for_test() -> Self {
+    pub(super) fn all_issued_for_test(owner: Hash) -> Self {
         Self {
-            next: u64::MAX,
+            next: BTreeMap::from([(owner, u64::MAX)]),
+            issued: u64::MAX,
             live: BTreeMap::new(),
         }
     }
 
+    /// The number the next session of `owner` gets.
+    fn next_of(&self, owner: Hash) -> u64 {
+        self.next.get(&owner).copied().unwrap_or(0)
+    }
+
     pub(super) fn state(&self, session: HostSessionId) -> Option<HostSessionState> {
         match self.live.get(&session) {
-            Some(true) => Some(HostSessionState::Confirmed),
-            Some(false) => Some(HostSessionState::Issued),
-            None => (session.0 < self.next).then_some(HostSessionState::Closed),
+            Some(live) => Some(live.state()),
+            None => {
+                (session.ordinal < self.next_of(session.owner)).then_some(HostSessionState::Closed)
+            }
         }
     }
 
@@ -206,11 +269,17 @@ impl HostSessions {
     ) -> Result<(), Contradiction> {
         match to {
             HostSessionState::Issued => {
-                self.next = self.after_issuing(session)?;
-                self.live.insert(session, false);
+                let next = self.after_issuing(session)?;
+                self.next.insert(session.owner, next);
+                let live = Live {
+                    confirmed: false,
+                    place: self.issued,
+                };
+                self.live.insert(session, live);
+                self.issued = self.issued.saturating_add(1);
             }
             HostSessionState::Confirmed => match self.live.get_mut(&session) {
-                Some(confirmed) if !*confirmed => *confirmed = true,
+                Some(live) if !live.confirmed => live.confirmed = true,
                 _ => return Err(Contradiction::NotWaiting(session)),
             },
             HostSessionState::Closed => {
@@ -222,23 +291,24 @@ impl HostSessions {
         Ok(())
     }
 
-    /// What `next` becomes when `session` is issued, if it can be.
+    /// The number its owner's next session gets when `session` is issued, if it
+    /// can be.
     fn after_issuing(&self, session: HostSessionId) -> Result<u64, Contradiction> {
-        if session.0 != self.next {
+        if session.ordinal != self.next_of(session.owner) {
             return Err(Contradiction::OutOfOrder(session));
         }
         if self.live.len() >= MAX_LIVE_HOST_SESSIONS {
             return Err(Contradiction::NoRoom(session));
         }
         session
-            .0
+            .ordinal
             .checked_add(1)
             .ok_or(Contradiction::Exhausted(session))
     }
 
-    /// The identity the next session gets, if one can be issued.
-    pub(super) fn next_to_issue(&self) -> Result<HostSessionId, HostSessionError> {
-        let session = HostSessionId(self.next);
+    /// The identity the next session of `owner` gets, if one can be issued.
+    pub(super) fn next_to_issue(&self, owner: Hash) -> Result<HostSessionId, HostSessionError> {
+        let session = HostSessionId::from_parts(owner, self.next_of(owner));
         match self.after_issuing(session) {
             Ok(_) => Ok(session),
             Err(Contradiction::NoRoom(_)) => Err(HostSessionError::NoRoom {
@@ -336,7 +406,7 @@ impl TrustedRuntimeHost {
             return Ok(None);
         };
         let sessions = log.host_sessions().map_err(|_| SESSIONS_NOT_HELD)?;
-        Ok((sessions.next > 0).then(|| sessions.into_owned()))
+        Ok((!sessions.next.is_empty()).then(|| sessions.into_owned()))
     }
 
     fn host_session_log(&self) -> Result<&TrustedRuntimeWal, HostSessionError> {
@@ -347,9 +417,12 @@ impl TrustedRuntimeHost {
         self.runtime_wal.as_mut().ok_or(HostSessionError::NoLog)
     }
 
-    /// Issues a session, and returns its identity once the log durably holds
+    /// Issues a session to `owner`, and returns its identity once the log durably holds
     /// that it was issued. So no later host on this log issues it again, also
     /// when this one stops before it hands the identity on.
+    ///
+    /// [`HostSessionId`] says what an owner is. The log keeps one number for
+    /// each owner it ever issued a session to, for good.
     ///
     /// No session is closed to make room. That is the host's to decide:
     /// [`Self::live_host_sessions`] says which were never confirmed.
@@ -361,9 +434,9 @@ impl TrustedRuntimeHost {
     /// errors about the log. A session whose issue may be recorded is never
     /// named by the error. A later host finds it issued and not confirmed, or
     /// does not find it.
-    pub fn issue_host_session(&mut self) -> Result<HostSessionId, HostSessionError> {
+    pub fn issue_host_session(&mut self, owner: Hash) -> Result<HostSessionId, HostSessionError> {
         let log = self.host_session_log_mut()?;
-        let session = log.host_sessions()?.next_to_issue()?;
+        let session = log.host_sessions()?.next_to_issue(owner)?;
         log.record_host_session(session, HostSessionState::Issued)?;
         Ok(session)
     }
@@ -420,9 +493,10 @@ impl TrustedRuntimeHost {
         Ok(self.host_session_log()?.host_sessions()?.state(session))
     }
 
-    /// The sessions that are not closed, in the order they were issued, with
-    /// how each stands. There are at most [`MAX_LIVE_HOST_SESSIONS`]. It reads
-    /// the whole log when [`Self::host_session_state`] does.
+    /// The sessions of every owner that are not closed, with how each stands,
+    /// in the order the log issued them. A restart keeps that order. There
+    /// are at most [`MAX_LIVE_HOST_SESSIONS`]. It reads the whole log when
+    /// [`Self::host_session_state`] does.
     ///
     /// # Errors
     ///
@@ -431,17 +505,11 @@ impl TrustedRuntimeHost {
         &self,
     ) -> Result<Vec<(HostSessionId, HostSessionState)>, HostSessionError> {
         let sessions = self.host_session_log()?.host_sessions()?;
-        Ok(sessions
-            .live
-            .iter()
-            .map(|(session, confirmed)| {
-                let state = if *confirmed {
-                    HostSessionState::Confirmed
-                } else {
-                    HostSessionState::Issued
-                };
-                (*session, state)
-            })
+        let mut live: Vec<_> = sessions.live.iter().collect();
+        live.sort_unstable_by_key(|(_, live)| live.place);
+        Ok(live
+            .into_iter()
+            .map(|(session, live)| (*session, live.state()))
             .collect())
     }
 }

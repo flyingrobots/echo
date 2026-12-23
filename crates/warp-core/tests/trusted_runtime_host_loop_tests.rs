@@ -1138,11 +1138,11 @@ fn host_sessions_leave_every_worldline_where_it_was() {
     let runtime_was = format!("{:?}", host.runtime());
     let log_frontier_was = host.app().current_causal_anchor_basis().expect("basis");
 
-    let confirmed = host.issue_host_session().expect("issue");
+    let confirmed = host.issue_host_session([0xA1; 32]).expect("issue");
     assert_eq!(coordinate(&host), was);
     host.confirm_host_session(confirmed).expect("confirm");
     assert_eq!(coordinate(&host), was);
-    let closed = host.issue_host_session().expect("issue");
+    let closed = host.issue_host_session([0xA1; 32]).expect("issue");
     host.close_host_session(closed).expect("close");
     assert_eq!(coordinate(&host), was);
     assert_eq!(

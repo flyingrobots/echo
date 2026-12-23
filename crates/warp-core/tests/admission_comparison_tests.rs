@@ -358,7 +358,7 @@ fn t34_occurrence_binding_precedes_duplicate_returns() {
         "the applied digest does not change the ingress id"
     );
 
-    let conflict = |result: String| result.contains("IngressOccurrenceConflict");
+    let conflict = |result: String| result.contains("OccurrenceConflict");
     assert!(conflict(shown(
         &bound.submit_intent(occurred("y", 1, 0xa1))
     )));

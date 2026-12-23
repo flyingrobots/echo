@@ -333,160 +333,6 @@ fn an_observation_moves_the_coordinate_only_when_it_changes_something() -> TestR
     Ok(())
 }
 
-#[test]
-fn a_proposal_on_the_current_basis_that_changes_content_is_committed() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let proposal = FileContentProposal::new(
-        operation(1),
-        CAPABILITY,
-        initial.site_id,
-        initial.projection.basis,
-        b"three".to_vec(),
-    )?;
-
-    let receipt = aperture.propose_content(proposal)?;
-
-    let current = aperture.projection(initial.site_id)?;
-    assert_eq!(current.bytes, b"three");
-    assert_ne!(current.basis, initial.projection.basis);
-    assert_eq!(receipt.site_id, initial.site_id);
-    assert_eq!(receipt.previous_basis, initial.projection.basis);
-    assert_eq!(
-        receipt.decision,
-        FileContentDecision::Committed {
-            projection: current
-        }
-    );
-    Ok(())
-}
-
-/// A valid proposal whose bytes equal the current content changes nothing,
-/// and the basis it was made on stays valid for the next proposal.
-#[test]
-fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let basis = initial.projection.basis;
-
-    let receipt = aperture.propose_content(FileContentProposal::new(
-        operation(1),
-        CAPABILITY,
-        initial.site_id,
-        basis,
-        b"one".to_vec(),
-    )?)?;
-
-    assert_eq!(
-        receipt.decision,
-        FileContentDecision::Unchanged {
-            projection: initial.projection.clone()
-        }
-    );
-    let next = aperture.propose_content(FileContentProposal::new(
-        operation(2),
-        CAPABILITY,
-        initial.site_id,
-        basis,
-        b"two".to_vec(),
-    )?)?;
-    assert!(matches!(
-        next.decision,
-        FileContentDecision::Committed { .. }
-    ));
-    Ok(())
-}
-
-/// A refusal is a decision, not an error. The basis is validated before the
-/// bytes are compared, so a stale proposal is obstructed when its bytes equal
-/// what its writer read and when they equal what the site holds now.
-#[test]
-fn a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let changed = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"two")?)?;
-
-    for (number, bytes) in (1..).zip([b"three".as_slice(), b"one", b"two"]) {
-        let receipt = aperture.propose_content(FileContentProposal::new(
-            operation(number),
-            CAPABILITY,
-            initial.site_id,
-            initial.projection.basis,
-            bytes.to_vec(),
-        )?)?;
-
-        assert_eq!(
-            receipt.decision,
-            FileContentDecision::Obstructed {
-                reason: FileObstructionReason::StaleBasis
-            }
-        );
-        assert_eq!(receipt.previous_basis, initial.projection.basis);
-        assert_eq!(aperture.projection(changed.site_id)?, changed.projection);
-    }
-    Ok(())
-}
-
-#[test]
-fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let known = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let elsewhere = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
-
-    let receipt = aperture.propose_content(FileContentProposal::new(
-        operation(1),
-        CAPABILITY,
-        elsewhere,
-        known.projection.basis,
-        b"x".to_vec(),
-    )?)?;
-
-    assert_eq!(receipt.site_id, elsewhere);
-    assert_eq!(
-        receipt.decision,
-        FileContentDecision::Obstructed {
-            reason: FileObstructionReason::UnresolvedSite
-        }
-    );
-    assert_eq!(
-        aperture.projection(elsewhere),
-        Err(FileApertureError::UnresolvedFileSite {
-            site_id: elsewhere,
-            failure: FileBindingFailure::Missing
-        })
-    );
-    assert_eq!(aperture.projection(known.site_id)?, known.projection);
-    Ok(())
-}
-
-/// Only a decision that accepted the proposal has a projection to read, and
-/// only an obstruction has a reason.
-#[test]
-fn an_obstruction_has_a_reason_and_no_projection() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let basis = initial.projection.basis;
-    let site_id = initial.site_id;
-
-    let unchanged = propose(&mut aperture, 1, site_id, basis, b"one")?;
-    let committed = propose(&mut aperture, 2, site_id, basis, b"two")?;
-    let obstructed = propose(&mut aperture, 3, site_id, basis, b"three")?;
-
-    assert_eq!(unchanged.decision.obstruction(), None);
-    assert_eq!(unchanged.decision.projection(), Some(&initial.projection));
-    assert_eq!(committed.decision.obstruction(), None);
-    assert_eq!(
-        committed.decision.projection(),
-        Some(&aperture.projection(site_id)?)
-    );
-    assert_eq!(
-        obstructed.decision.obstruction(),
-        Some(FileObstructionReason::StaleBasis)
-    );
-    assert_eq!(obstructed.decision.projection(), None);
-    Ok(())
-}
-
 /// A proposal that got no decision is an error, and the error type has no
 /// way to say "refused". The match has no wildcard on purpose: a new variant
 /// does not compile until it is classified here.
@@ -629,148 +475,6 @@ fn verification_on_a_basis_the_site_left_reports_the_basis_not_current() -> Test
     Ok(())
 }
 
-/// A caller that cannot tell whether its proposal landed sends it again
-/// under the same operation ID. It gets the first decision, and the site is
-/// not written a second time, even after another operation has moved it on.
-#[test]
-fn a_retry_with_the_same_operation_id_and_input_returns_the_first_decision() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let site_id = initial.site_id;
-
-    let first = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
-    let after_first = aperture.projection(site_id)?;
-    let retried_at_once = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
-
-    assert!(matches!(
-        first.decision,
-        FileContentDecision::Committed { .. }
-    ));
-    assert_eq!(retried_at_once, first);
-    assert_eq!(aperture.projection(site_id)?, after_first);
-
-    let later = propose(&mut aperture, 2, site_id, after_first.basis, b"three")?;
-    let after_later = aperture.projection(site_id)?;
-    let retried_later = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
-
-    assert!(matches!(
-        later.decision,
-        FileContentDecision::Committed { .. }
-    ));
-    assert_eq!(retried_later, first);
-    assert_eq!(aperture.projection(site_id)?, after_later);
-    assert_eq!(after_later.bytes, b"three");
-    Ok(())
-}
-
-/// One operation ID names one input. The same ID with other bytes or another
-/// basis is refused as a malformed request, is never answered with the
-/// earlier success, and does not replace the record of the first decision.
-#[test]
-fn an_operation_id_reused_with_different_input_is_refused_and_nothing_changes() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let site_id = initial.site_id;
-    let first = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
-    let after_first = aperture.projection(site_id)?;
-
-    let other_bytes = aperture.propose_content(FileContentProposal::new(
-        operation(1),
-        CAPABILITY,
-        site_id,
-        initial.projection.basis,
-        b"other".to_vec(),
-    )?);
-    let other_basis = aperture.propose_content(FileContentProposal::new(
-        operation(1),
-        CAPABILITY,
-        site_id,
-        after_first.basis,
-        b"two".to_vec(),
-    )?);
-
-    for refused in [other_bytes, other_basis] {
-        assert_eq!(
-            refused,
-            Err(FileProposalError::MalformedRequest(
-                FileApertureError::OperationIdReused {
-                    operation_id: operation(1)
-                }
-            ))
-        );
-    }
-    assert_eq!(aperture.projection(site_id)?, after_first);
-    let retried = propose(&mut aperture, 1, site_id, initial.projection.basis, b"two")?;
-    assert_eq!(retried, first);
-    Ok(())
-}
-
-/// An operation ID is unique across the aperture, not for each site. The
-/// same ID on a second site is the same operation with different input.
-#[test]
-fn the_same_operation_id_on_a_second_site_is_refused_as_reuse() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let readme = observe_bound(&mut aperture, snapshot("/tmp/readme.txt", b"one")?)?;
-    let notes = observe_bound(&mut aperture, snapshot("/tmp/notes.txt", b"one")?)?;
-    propose(
-        &mut aperture,
-        1,
-        readme.site_id,
-        readme.projection.basis,
-        b"two",
-    )?;
-
-    let on_notes = aperture.propose_content(FileContentProposal::new(
-        operation(1),
-        CAPABILITY,
-        notes.site_id,
-        notes.projection.basis,
-        b"two".to_vec(),
-    )?);
-
-    assert_eq!(
-        on_notes,
-        Err(FileProposalError::MalformedRequest(
-            FileApertureError::OperationIdReused {
-                operation_id: operation(1)
-            }
-        ))
-    );
-    // The save to the first site moved the coordinate, so a reading of the
-    // second site taken now is another reading. It is of the same content.
-    assert_eq!(
-        seen(&aperture.projection(notes.site_id)?),
-        seen(&notes.projection)
-    );
-    Ok(())
-}
-
-/// Two writers that read the same content and propose the same bytes are two
-/// operations. The second is told its basis is stale. It is not told the
-/// first writer's save was its own.
-#[test]
-fn two_writers_with_one_basis_and_the_same_bytes_get_two_decisions() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let site_id = initial.site_id;
-    let basis = initial.projection.basis;
-
-    let first = propose(&mut aperture, 1, site_id, basis, b"two")?;
-    let second = propose(&mut aperture, 2, site_id, basis, b"two")?;
-
-    assert!(matches!(
-        first.decision,
-        FileContentDecision::Committed { .. }
-    ));
-    assert_eq!(
-        second.decision,
-        FileContentDecision::Obstructed {
-            reason: FileObstructionReason::StaleBasis
-        }
-    );
-    Ok(())
-}
-
 /// A retry of an obstructed operation returns the obstruction it got. The
 /// aperture does not decide it again, even when it would now decide it
 /// differently. Here the site did not resolve when the operation was first
@@ -805,16 +509,6 @@ fn a_retry_of_an_obstructed_operation_returns_the_same_obstruction() -> TestResu
     Ok(())
 }
 
-/// What a request in contract version `version` is answered with by an
-/// aperture that does not support it.
-fn unsupported(
-    version: FileContractVersion,
-) -> Result<FileContentIntentReceipt, FileProposalError> {
-    Err(FileProposalError::MalformedRequest(
-        FileApertureError::UnsupportedContractVersion { version },
-    ))
-}
-
 /// The contract version is a number, and this crate states version 2.
 #[test]
 fn the_current_contract_version_is_the_documented_number() {
@@ -824,112 +518,6 @@ fn the_current_contract_version_is_the_documented_number() {
         FileContractVersion::CURRENT
     );
     assert_eq!(FileContractVersion::CURRENT.to_string(), "2");
-}
-
-/// A request names the contract version it was written against. The
-/// constructor stamps the version this crate states, and a request in that
-/// version is decided.
-#[test]
-fn a_request_built_with_the_current_contract_version_is_accepted() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let proposal = FileContentProposal::new(
-        operation(1),
-        CAPABILITY,
-        initial.site_id,
-        initial.projection.basis,
-        b"two".to_vec(),
-    )?;
-
-    assert_eq!(proposal.contract_version, FileContractVersion::CURRENT);
-    let receipt = aperture.propose_content(proposal)?;
-
-    assert!(
-        matches!(receipt.decision, FileContentDecision::Committed { .. }),
-        "a request in the current version is decided, got {:?}",
-        receipt.decision
-    );
-    Ok(())
-}
-
-/// A request in a version the aperture does not support gets no decision. It
-/// is a malformed request, which is an error, so no caller can read it as an
-/// obstruction. Nothing changed and nothing was remembered: the same
-/// operation ID in the supported version is then decided as a new operation.
-#[test]
-fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing() -> TestResult {
-    for number in [0, 1, u32::MAX] {
-        let version = FileContractVersion::from_u32(number);
-        assert_ne!(version, FileContractVersion::CURRENT);
-        let mut aperture = aperture_in(SCOPE);
-        let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-        let mut proposal = FileContentProposal::new(
-            operation(1),
-            CAPABILITY,
-            initial.site_id,
-            initial.projection.basis,
-            b"two".to_vec(),
-        )?;
-        proposal.contract_version = version;
-
-        let refused = aperture.propose_content(proposal.clone());
-
-        assert_eq!(refused, unsupported(version));
-        assert_eq!(aperture.projection(initial.site_id)?, initial.projection);
-
-        proposal.contract_version = FileContractVersion::CURRENT;
-        let receipt = aperture.propose_content(proposal)?;
-        assert!(
-            matches!(receipt.decision, FileContentDecision::Committed { .. }),
-            "the refused request left no record under its operation ID, got {:?}",
-            receipt.decision
-        );
-    }
-    Ok(())
-}
-
-/// The version is read before anything else in a request, because nothing
-/// else in a request of another version has to mean what this aperture takes
-/// it to mean. A request that would otherwise be obstructed, or refused as a
-/// reused operation ID, is refused for its version.
-#[test]
-fn an_unsupported_contract_version_is_reported_before_anything_else_is_read() -> TestResult {
-    let version = FileContractVersion::from_u32(1);
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let elsewhere = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
-
-    // In the current version this is obstructed: the aperture holds no such
-    // site.
-    let mut unresolved = FileContentProposal::new(
-        operation(1),
-        CAPABILITY,
-        elsewhere,
-        initial.projection.basis,
-        b"two".to_vec(),
-    )?;
-    unresolved.contract_version = version;
-    assert_eq!(aperture.propose_content(unresolved), unsupported(version));
-
-    // In the current version this is refused as a reused operation ID: the
-    // aperture remembers operation 2 with other bytes.
-    propose(
-        &mut aperture,
-        2,
-        initial.site_id,
-        initial.projection.basis,
-        b"two",
-    )?;
-    let mut reused = FileContentProposal::new(
-        operation(2),
-        CAPABILITY,
-        initial.site_id,
-        initial.projection.basis,
-        b"three".to_vec(),
-    )?;
-    reused.contract_version = version;
-    assert_eq!(aperture.propose_content(reused), unsupported(version));
-    Ok(())
 }
 
 /// A request carries the capability or session it is made under. The
@@ -987,49 +575,6 @@ fn a_request_carries_its_capability_and_the_reference_enforces_none() -> TestRes
             reason: FileObstructionReason::StaleBasis
         }
     );
-    Ok(())
-}
-
-/// The capability is part of what an operation ID names. The same ID, site,
-/// basis and bytes under another capability is not a retry. It is refused as
-/// a reused operation ID and never answered with the first decision, which
-/// stays as it was.
-#[test]
-fn the_same_operation_id_under_another_capability_is_refused_as_reuse() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
-    let first = propose(
-        &mut aperture,
-        1,
-        initial.site_id,
-        initial.projection.basis,
-        b"two",
-    )?;
-
-    let under_another = aperture.propose_content(FileContentProposal::new(
-        operation(1),
-        FileCapabilityRef::from_bytes([0x5E; 32]),
-        initial.site_id,
-        initial.projection.basis,
-        b"two".to_vec(),
-    )?);
-
-    assert_eq!(
-        under_another,
-        Err(FileProposalError::MalformedRequest(
-            FileApertureError::OperationIdReused {
-                operation_id: operation(1)
-            }
-        ))
-    );
-    let retried = propose(
-        &mut aperture,
-        1,
-        initial.site_id,
-        initial.projection.basis,
-        b"two",
-    )?;
-    assert_eq!(retried, first);
     Ok(())
 }
 
@@ -1669,38 +1214,6 @@ fn a_coordinate_names_the_host_file_site_a_causal_site_was_imported_through() ->
     Ok(())
 }
 
-/// Equal bytes do not establish causal identity. Two causal sites holding
-/// identical bytes, read at one coordinate under one law and one aperture,
-/// yield readings whose names differ in the causal site and in nothing
-/// else. A token for one is not a token for the other.
-#[test]
-fn two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let first = observe_bound(&mut aperture, snapshot("/tmp/first.txt", b"same")?)?;
-    let second = observe_bound(&mut aperture, snapshot("/tmp/second.txt", b"same")?)?;
-    let first = aperture.projection(first.site_id)?;
-    let second = aperture.projection(second.site_id)?;
-
-    assert_eq!(first.bytes, second.bytes);
-    assert_eq!(first.content_digest, second.content_digest);
-    assert_eq!(first.reading.coordinate, second.reading.coordinate);
-    assert_eq!(first.reading.law, second.reading.law);
-    assert_eq!(first.reading.aperture, second.reading.aperture);
-    assert_ne!(first.reading.causal_site, second.reading.causal_site);
-    assert_ne!(first.reading, second.reading);
-    assert_ne!(first.basis, second.basis);
-
-    let crossed = propose(&mut aperture, 1, second.site_id, first.basis, b"other")?;
-    assert_eq!(
-        crossed.decision,
-        FileContentDecision::Obstructed {
-            reason: FileObstructionReason::UnknownBasis
-        }
-    );
-    assert_eq!(aperture.projection(second.site_id)?.bytes, b"same");
-    Ok(())
-}
-
 /// In one scope a causal site is bound to one host file site. A binding of a
 /// second host site to it is refused, and the second site stays unbound.
 ///
@@ -1742,47 +1255,6 @@ fn a_causal_site_is_bound_to_one_host_site_and_a_second_is_refused() -> TestResu
     assert_eq!(aperture.projection(here)?, saved);
     // The one binding the site has can still be declared again.
     assert_eq!(bind(&mut aperture, "/tmp/here.txt", causal_site), Ok(here));
-    Ok(())
-}
-
-/// A reading names the causal site it is of, the coordinate it was taken at,
-/// and the optic law and aperture it was taken under. Two readings of one
-/// site at two coordinates are different readings, even when the site did
-/// not change between them and they carry the same bytes. Each carries a
-/// basis token of its own.
-#[test]
-fn a_reading_names_its_causal_site_coordinate_law_and_aperture() -> TestResult {
-    let mut aperture = aperture_in(SCOPE);
-    let quiet = observe_bound(&mut aperture, snapshot("/tmp/quiet.txt", b"one")?)?;
-    let busy = observe_bound(&mut aperture, snapshot("/tmp/busy.txt", b"one")?)?;
-    let before = aperture.projection(quiet.site_id)?;
-    assert_eq!(
-        before.reading,
-        FileReadingKey {
-            causal_site: causal_site_for(quiet.site_id),
-            coordinate: before.reading.coordinate,
-            law: FileOpticLaw::CONTENT,
-            aperture: FileOpticAperture::WHOLE_SITE,
-        }
-    );
-    assert_eq!(aperture.projection(quiet.site_id)?, before);
-
-    propose(
-        &mut aperture,
-        1,
-        busy.site_id,
-        busy.projection.basis,
-        b"two",
-    )?;
-    let after = aperture.projection(quiet.site_id)?;
-
-    assert_ne!(after.reading.coordinate, before.reading.coordinate);
-    assert_eq!(after.reading.causal_site, before.reading.causal_site);
-    assert_eq!(after.reading.law, before.reading.law);
-    assert_eq!(after.reading.aperture, before.reading.aperture);
-    assert_ne!(after.basis, before.basis);
-    assert_eq!(after.bytes, before.bytes);
-    assert_ne!(after, before);
     Ok(())
 }
 
@@ -1868,5 +1340,28 @@ fn keeping_a_reading_under_a_name_already_kept_replaces_it() -> TestResult {
     assert_eq!(cache.insert(first.clone()), None);
     assert_eq!(cache.insert(second.clone()), Some(first));
     assert_eq!(cache.get(&second.reading), Some(&second));
+    Ok(())
+}
+
+/// The reference has no policy, so it has one answer for a used ID under
+/// another capability: the ID was reused.
+#[test]
+fn the_reference_refuses_a_used_id_under_another_capability_as_reuse() -> TestResult {
+    let mut aperture = aperture_in(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
+    let (site_id, basis) = (initial.site_id, initial.projection.basis);
+    propose(&mut aperture, 1, site_id, basis, b"two")?;
+
+    let another = FileCapabilityRef::from_bytes([0x5E; 32]);
+    let proposal = FileContentProposal::new(operation(1), another, site_id, basis, b"two")?;
+
+    assert_eq!(
+        aperture.propose_content(proposal),
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: operation(1)
+            }
+        ))
+    );
     Ok(())
 }

@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+//! The in-memory reference passes every shared case of the contract, and
+//! every case can fail.
+
+use echo_file_aperture::conformance::{cases, failures, Case, CaseFile, Subject};
+use echo_file_aperture::{
+    CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBasisToken,
+    FileBindingFailure, FileBindingScope, FileCapabilityRef, FileContentDecision,
+    FileContentDigest, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
+    FileContentRevision, FileContractVersion, FileEvidence, FileObstructionReason, FileOperationId,
+    FileProposalError, FileReadingKey, FileSessionError, FileSessionId, FileSessionLimits,
+    FileSiteBinding, FileSiteId, HostFileSnapshot, InMemoryFileAperture,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::num::NonZeroU64;
+
+const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
+const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
+const INCARNATION: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
+
+/// The in-memory reference.
+struct Reference;
+
+impl Subject for Reference {
+    type Aperture = InMemoryFileAperture;
+
+    fn open(
+        &self,
+        files: &[CaseFile],
+        limits: FileSessionLimits,
+    ) -> Result<InMemoryFileAperture, Box<dyn Error>> {
+        let mut aperture = InMemoryFileAperture::with_session_limits(SCOPE, INCARNATION, limits);
+        for file in files {
+            let host_site = file.identity.site_id()?;
+            aperture.declare_binding(FileSiteBinding {
+                scope: SCOPE,
+                host_site,
+                causal_site: CausalSiteId::from_bytes(host_site.as_bytes().map(|byte| !byte)),
+            })?;
+            aperture.observe(HostFileSnapshot::new(
+                file.identity.clone(),
+                file.bytes.clone(),
+            )?)?;
+        }
+        Ok(aperture)
+    }
+
+    fn capability(&self) -> FileCapabilityRef {
+        CAPABILITY
+    }
+}
+
+#[test]
+fn the_reference_passes_every_case() {
+    assert_eq!(failures(&Reference), []);
+}
+
+/// Declares the ways to get the contract wrong, and the list of them.
+macro_rules! faults {
+    ($($(#[$what:meta])+ $name:ident,)+) => {
+        /// One way to get the contract wrong.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Fault {
+            $($(#[$what])+ $name,)+
+        }
+
+        const FAULTS: &[Fault] = &[$(Fault::$name,)+];
+    };
+}
+
+faults![
+    /// None: what stands in front of the reference changes nothing by itself.
+    Nothing,
+    /// The basis is not looked at when the bytes are what the site holds.
+    SkipsTheBasisWhenTheBytesMatch,
+    /// Only the token a read would issue now is valid.
+    TakesOnlyTheLatestToken,
+    /// A token that was not issued for the site is taken as a current one.
+    TakesATokenItNeverIssued,
+    /// Each arrival of an operation is decided as a new one.
+    ForgetsEveryOperation,
+    /// A used ID is answered with its first receipt, whatever comes with it.
+    AnswersAReuseWithTheFirstReceipt,
+    /// Every operation is taken for one of the first session.
+    IgnoresTheSession,
+    /// No acknowledgement is taken.
+    DropsAcknowledgements,
+    /// Every contract version is read as the current one.
+    ReadsAnyVersion,
+    /// Every refusal is given the same reason.
+    HidesTheReason,
+    /// A commit is answered with the reading from before it.
+    AnswersWithTheReadingBefore,
+    /// A save that changed nothing is answered with a basis nobody can use.
+    AnswersWithAnUnusableBasis,
+    /// A refusal for an unbound site or an unknown token is not remembered.
+    ForgetsARefusalItGaveByItself,
+    /// A save that changed nothing is called a commit.
+    CallsUnchangedACommit,
+    /// A commit is called a save that changed nothing.
+    CallsACommitUnchanged,
+    /// A revision is a digest of the content.
+    NamesARevisionByItsContent,
+    /// A refusal names a revision it settled.
+    SettlesARefusal,
+    /// Every reading names one causal site, and so does its token.
+    ReadsEverySiteAsOne,
+    /// Each read is given a token of its own.
+    MintsATokenForEachRead,
+    /// A confirmed session is closed to make room for another.
+    TakesASessionToMakeRoom,
+    /// A session counts as confirmed when it is opened.
+    ConfirmsWhateverItOpens,
+    /// Closing a session does nothing.
+    KeepsAClosedSession,
+];
+
+/// The reference with one fault put in front of it.
+struct Faulty {
+    fault: Fault,
+    inner: InMemoryFileAperture,
+    /// The sessions opened, oldest first.
+    opened: Vec<FileSessionId>,
+    /// How often a fault that numbers things has done so.
+    count: u64,
+    /// The first receipt each operation got.
+    first: BTreeMap<FileOperationId, FileContentIntentReceipt>,
+    /// The tokens handed out for each site.
+    issued: BTreeSet<(FileSiteId, FileBasisToken)>,
+    /// The reference's token behind each one a fault handed out.
+    behind: BTreeMap<FileBasisToken, FileBasisToken>,
+    /// The basis each operation was decided on in place of the one it named.
+    replaced: BTreeMap<(FileOperationId, FileBasisToken), FileBasisToken>,
+}
+
+impl Subject for Fault {
+    type Aperture = Faulty;
+
+    fn open(
+        &self,
+        files: &[CaseFile],
+        limits: FileSessionLimits,
+    ) -> Result<Faulty, Box<dyn Error>> {
+        let limits = match self {
+            Self::ForgetsEveryOperation => FileSessionLimits::DEFAULT,
+            _ => limits,
+        };
+        Ok(Faulty {
+            fault: *self,
+            inner: Reference.open(files, limits)?,
+            opened: Vec::new(),
+            count: 0,
+            first: BTreeMap::new(),
+            issued: BTreeSet::new(),
+            behind: BTreeMap::new(),
+            replaced: BTreeMap::new(),
+        })
+    }
+
+    fn capability(&self) -> FileCapabilityRef {
+        CAPABILITY
+    }
+}
+
+impl Faulty {
+    /// The site's reading, for a fault that needs one. Taking it issues a
+    /// token, which no other fault may cause.
+    fn look(&mut self, site_id: FileSiteId) -> Option<FileContentProjection> {
+        match self.fault {
+            Fault::SkipsTheBasisWhenTheBytesMatch
+            | Fault::TakesOnlyTheLatestToken
+            | Fault::TakesATokenItNeverIssued
+            | Fault::AnswersWithTheReadingBefore
+            | Fault::NamesARevisionByItsContent
+            | Fault::SettlesARefusal => self.inner.projection(site_id).ok(),
+            _ => None,
+        }
+    }
+
+    /// Replaces the basis the reference is asked about. A retry gets the
+    /// replacement the operation first got, so it stays a retry.
+    fn replace_basis(&mut self, proposal: &mut FileContentProposal) {
+        let named = (proposal.operation_id, proposal.basis);
+        if let Some(replaced) = self.replaced.get(&named) {
+            proposal.basis = *replaced;
+            return;
+        }
+        let now = self.look(proposal.site_id);
+        self.ask(proposal, now.as_ref());
+        self.replaced.insert(named, proposal.basis);
+    }
+
+    /// Changes what the reference is asked. `now` is the site's reading.
+    fn ask(&self, proposal: &mut FileContentProposal, now: Option<&FileContentProjection>) {
+        if let Some(behind) = self.behind.get(&proposal.basis) {
+            proposal.basis = *behind;
+        }
+        let Some(now) = now else { return };
+        let issued = self.issued.contains(&(proposal.site_id, proposal.basis));
+        match self.fault {
+            Fault::SkipsTheBasisWhenTheBytesMatch if now.bytes == proposal.bytes => {
+                proposal.basis = now.basis;
+            }
+            Fault::TakesOnlyTheLatestToken if now.basis != proposal.basis => {
+                proposal.basis = FileBasisToken::from_bytes([0; 32]);
+            }
+            Fault::TakesATokenItNeverIssued if !issued => proposal.basis = now.basis,
+            _ => {}
+        }
+    }
+
+    /// Whether a binding could refuse `proposal` before it asks a runtime.
+    /// It counts a token that only a decision answered with as unknown, so
+    /// it also forgets a save made on one.
+    fn refuses_by_itself(&self, proposal: &FileContentProposal) -> bool {
+        self.inner.resolve(proposal.site_id).is_err()
+            || !self.issued.contains(&(proposal.site_id, proposal.basis))
+    }
+
+    /// Changes what the reference answered.
+    fn answer(
+        &mut self,
+        receipt: &mut FileContentIntentReceipt,
+        before: Option<FileContentProjection>,
+    ) {
+        match (self.fault, &mut receipt.decision) {
+            (Fault::HidesTheReason, FileContentDecision::Obstructed { reason }) => {
+                *reason = FileObstructionReason::MissingEvidence;
+            }
+            (Fault::AnswersWithAnUnusableBasis, FileContentDecision::Unchanged { projection }) => {
+                projection.basis = FileBasisToken::from_bytes([0; 32]);
+            }
+            (Fault::CallsUnchangedACommit, FileContentDecision::Unchanged { projection }) => {
+                receipt.decision = FileContentDecision::Committed {
+                    projection: projection.clone(),
+                };
+            }
+            (Fault::CallsACommitUnchanged, FileContentDecision::Committed { projection }) => {
+                receipt.decision = FileContentDecision::Unchanged {
+                    projection: projection.clone(),
+                };
+            }
+            _ => {}
+        }
+        let (Some(before), Some(now)) = (before, self.look(receipt.site_id)) else {
+            return;
+        };
+        let by_content = |reading: &FileContentProjection| {
+            FileEvidence::Available(FileContentRevision::from_bytes(
+                *reading.content_digest.as_bytes(),
+            ))
+        };
+        match (self.fault, &mut receipt.decision) {
+            (Fault::AnswersWithTheReadingBefore, FileContentDecision::Committed { projection }) => {
+                *projection = before;
+            }
+
+            (Fault::NamesARevisionByItsContent, _) => {
+                receipt.prior_revision = by_content(&before);
+                receipt.settled_revision = by_content(&now);
+            }
+            (Fault::SettlesARefusal, FileContentDecision::Obstructed { .. }) => {
+                receipt.settled_revision = by_content(&now);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl FileAperture for Faulty {
+    fn open_session(&mut self) -> Result<FileSessionId, FileSessionError> {
+        let mut opened = self.inner.open_session();
+        if opened.is_err() && self.fault == Fault::TakesASessionToMakeRoom {
+            self.inner.close_session(self.opened.remove(0));
+            opened = self.inner.open_session();
+        }
+        let session = opened?;
+        if self.fault == Fault::ConfirmsWhateverItOpens {
+            self.inner.confirm_session(session)?;
+        }
+        self.opened.push(session);
+        Ok(session)
+    }
+
+    fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        self.inner.confirm_session(session)
+    }
+
+    fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        if self.fault != Fault::KeepsAClosedSession {
+            self.inner.close_session(session);
+        }
+        Ok(())
+    }
+
+    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileBindingFailure> {
+        self.inner.resolve(site_id)
+    }
+
+    fn projection(
+        &mut self,
+        site_id: FileSiteId,
+    ) -> Result<FileContentProjection, FileApertureError> {
+        let mut reading = self.inner.projection(site_id)?;
+        let token = reading.basis;
+        self.issued.insert((site_id, token));
+        match self.fault {
+            Fault::ReadsEverySiteAsOne => {
+                let causal_site = CausalSiteId::from_bytes([0; 32]);
+                let FileReadingKey { coordinate, .. } = reading.reading;
+                reading.reading.causal_site = causal_site;
+                reading.basis =
+                    FileBasisToken::derive(causal_site, coordinate, reading.content_digest);
+            }
+            Fault::MintsATokenForEachRead => {
+                self.count += 1;
+                let mint = FileContentDigest::for_bytes(&self.count.to_le_bytes());
+                reading.basis = FileBasisToken::from_bytes(*mint.as_bytes());
+            }
+            _ => return Ok(reading),
+        }
+        self.behind.insert(reading.basis, token);
+        Ok(reading)
+    }
+
+    fn propose_content(
+        &mut self,
+        mut proposal: FileContentProposal,
+    ) -> Result<FileContentIntentReceipt, FileProposalError> {
+        let (operation_id, basis) = (proposal.operation_id, proposal.basis);
+        match self.fault {
+            Fault::AnswersAReuseWithTheFirstReceipt => {
+                if let Some(first) = self.first.get(&operation_id) {
+                    return Ok(first.clone());
+                }
+            }
+            Fault::ForgetsEveryOperation | Fault::ForgetsARefusalItGaveByItself
+                if self.fault == Fault::ForgetsEveryOperation
+                    || self.refuses_by_itself(&proposal) =>
+            {
+                // The arrival is the one operation of a session of its own.
+                if let Ok(session) = self.inner.open_session() {
+                    if self.inner.confirm_session(session).is_ok() {
+                        proposal.operation_id = FileOperationId::new(session, NonZeroU64::MIN);
+                        proposal.acknowledged_through = 0;
+                    }
+                }
+            }
+            Fault::IgnoresTheSession => {
+                if let Some(first) = self.opened.first() {
+                    proposal.operation_id = FileOperationId::new(*first, operation_id.number());
+                }
+            }
+            Fault::DropsAcknowledgements => proposal.acknowledged_through = 0,
+            Fault::ReadsAnyVersion => proposal.contract_version = FileContractVersion::CURRENT,
+            _ => {}
+        }
+        let before = self.look(proposal.site_id);
+        self.replace_basis(&mut proposal);
+        let asked = proposal.operation_id.session();
+        let decided = self.inner.propose_content(proposal);
+        if asked != operation_id.session() && self.fault != Fault::IgnoresTheSession {
+            self.inner.close_session(asked);
+        }
+        let mut receipt = decided?;
+        receipt.operation_id = operation_id;
+        receipt.previous_basis = basis;
+        self.answer(&mut receipt, before);
+        self.first
+            .entry(operation_id)
+            .or_insert_with(|| receipt.clone());
+        Ok(receipt)
+    }
+}
+
+/// The names of the cases `fault` fails.
+fn failed_by(fault: Fault) -> BTreeSet<&'static str> {
+    failures(&fault).into_iter().map(|(name, _)| name).collect()
+}
+
+/// The README maps each rule to what asserts it. Every name there is a case
+/// or a test in the file it is given with, and every case is there.
+#[test]
+fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
+    let files = [
+        (
+            "tests/file_aperture_tests.rs",
+            include_str!("file_aperture_tests.rs"),
+        ),
+        ("tests/receipt_tests.rs", include_str!("receipt_tests.rs")),
+        ("tests/session_tests.rs", include_str!("session_tests.rs")),
+        (
+            "tests/file-aperture-host-consumer/conformance.rs",
+            include_str!("../../../tests/file-aperture-host-consumer/conformance.rs"),
+        ),
+        (
+            "tests/file-aperture-host-consumer/characterization.rs",
+            include_str!("../../../tests/file-aperture-host-consumer/characterization.rs"),
+        ),
+    ];
+    let mut unnamed = cases::<Reference>()
+        .iter()
+        .map(Case::name)
+        .collect::<BTreeSet<_>>();
+    let all = unnamed.clone();
+    let mut wrong = Vec::new();
+    let mut rows = 0;
+    let table = include_str!("../README.md")
+        .lines()
+        .skip_while(|line| !line.starts_with("| Rule "))
+        .skip(2)
+        .take_while(|line| line.starts_with('|'));
+    for row in table {
+        rows += 1;
+        let asserted_by = row.trim_end_matches([' ', '|']).rsplit(" | ").next();
+        let mut file = None;
+        for name in asserted_by
+            .unwrap_or_default()
+            .split('`')
+            .skip(1)
+            .step_by(2)
+        {
+            if let Some((_, source)) = files.iter().find(|(path, _)| *path == name) {
+                file = Some(*source);
+            } else if name.contains('_') {
+                let exists = file.map_or_else(
+                    || all.contains(name),
+                    |source| source.contains(&format!("#[test]\nfn {name}()")),
+                );
+                if !exists {
+                    wrong.push(name);
+                }
+                unnamed.remove(name);
+            }
+        }
+    }
+    assert!(rows > 0, "the table is in the README");
+    assert_eq!(wrong, Vec::<&str>::new(), "named and not there");
+    assert_eq!(unnamed, BTreeSet::new(), "cases without a rule");
+}
+
+/// The implementation the contract was written against: one that compares
+/// bytes before it looks at the basis.
+#[test]
+fn skipping_the_basis_when_the_bytes_match_fails_the_cases_about_it() {
+    assert_eq!(
+        failed_by(Fault::SkipsTheBasisWhenTheBytesMatch),
+        BTreeSet::from([
+            "a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes",
+            "a_site_that_returned_to_the_same_bytes_still_refuses_the_older_token",
+            "a_token_never_issued_for_the_site_is_unknown_and_nothing_changes",
+            "an_acknowledgement_only_moves_forward",
+            "one_number_in_two_sessions_is_two_operations",
+            "two_writers_with_one_basis_and_the_same_bytes_get_two_decisions",
+        ])
+    );
+}
+
+/// No case passes against everything, and no fault here passes every case.
+#[test]
+fn every_case_is_failed_by_some_fault_and_every_fault_fails_some_case() {
+    assert_eq!(failures(&Fault::Nothing), []);
+
+    let faults = FAULTS.iter().filter(|fault| **fault != Fault::Nothing);
+    let failed = faults.map(|fault| (*fault, failed_by(*fault)));
+    let failed = failed.collect::<Vec<_>>();
+    let harmless = failed.iter().filter(|(_, cases)| cases.is_empty());
+    assert_eq!(harmless.count(), 0, "{failed:#?}");
+
+    let caught = failed.iter().flat_map(|(_, cases)| cases);
+    let caught = caught.copied().collect::<BTreeSet<_>>();
+    let all = cases::<Reference>();
+    let all = all.iter().map(Case::name).collect::<BTreeSet<_>>();
+    let never = all.difference(&caught).collect::<Vec<_>>();
+    assert_eq!(never, Vec::<&&str>::new());
+}

@@ -3,8 +3,9 @@
 //! Which basis tokens the in-memory reference issues, and which it accepts.
 //!
 //! A token names one read of one causal site at one coordinate. It is valid
-//! while the site has not been written since that read. The runtime binding's
-//! conformance tests assert the same rules in
+//! while the site has not been written since that read. The rules any
+//! implementation keeps are cases in `echo_file_aperture::conformance`. The
+//! runtime binding's conformance tests assert the same rules in
 //! `tests/file-aperture-host-consumer/`.
 
 use echo_file_aperture::{
@@ -101,73 +102,6 @@ fn refused(reason: FileObstructionReason) -> FileContentDecision {
     FileContentDecision::Obstructed { reason }
 }
 
-/// Two reads at two coordinates get two tokens. Nobody wrote the site between
-/// them, so both are valid, and either can be proposed on.
-#[test]
-fn tokens_read_at_different_coordinates_are_both_valid_for_an_unwritten_site() -> TestResult {
-    for use_first in [true, false] {
-        let mut aperture = aperture(SCOPE, b"one")?;
-        let first = read(&mut aperture, FILE)?;
-        save(&mut aperture, 1, OTHER, b"moved")?;
-        let second = read(&mut aperture, FILE)?;
-        assert_ne!(first.reading.coordinate, second.reading.coordinate);
-        assert_ne!(first.basis, second.basis);
-
-        let basis = if use_first { first.basis } else { second.basis };
-        // A proposal that changes nothing leaves both valid.
-        assert!(matches!(
-            decide(&mut aperture, 2, FILE, second.basis, b"one")?,
-            FileContentDecision::Unchanged { .. }
-        ));
-        assert!(matches!(
-            decide(&mut aperture, 3, FILE, basis, b"two")?,
-            FileContentDecision::Committed { .. }
-        ));
-        // Now the site was written, and it has left them both.
-        for (number, left) in [(4, first.basis), (5, second.basis)] {
-            assert_eq!(
-                decide(&mut aperture, number, FILE, left, b"three")?,
-                refused(FileObstructionReason::StaleBasis)
-            );
-        }
-    }
-    Ok(())
-}
-
-/// A commit to one site leaves a token for another valid.
-#[test]
-fn a_commit_to_one_site_leaves_a_token_for_another_valid() -> TestResult {
-    let mut aperture = aperture(SCOPE, b"one")?;
-    let before = read(&mut aperture, FILE)?.basis;
-
-    save(&mut aperture, 1, OTHER, b"moved")?;
-
-    let decision = decide(&mut aperture, 2, FILE, before, b"two")?;
-    assert!(matches!(decision, FileContentDecision::Committed { .. }));
-    Ok(())
-}
-
-/// A site that was written and came back to the same bytes has still left the
-/// token. Validity is about writes and not about bytes.
-#[test]
-fn a_site_that_returned_to_the_same_bytes_still_refuses_the_older_token() -> TestResult {
-    let mut aperture = aperture(SCOPE, b"one")?;
-    let first = read(&mut aperture, FILE)?;
-    save(&mut aperture, 1, FILE, b"two")?;
-    save(&mut aperture, 2, FILE, b"one")?;
-    let now = read(&mut aperture, FILE)?;
-    assert_eq!(now.bytes, first.bytes);
-
-    for (number, bytes) in (3..).zip([b"one".as_slice(), b"three"]) {
-        assert_eq!(
-            decide(&mut aperture, number, FILE, first.basis, bytes)?,
-            refused(FileObstructionReason::StaleBasis)
-        );
-    }
-    assert_eq!(read(&mut aperture, FILE)?, now);
-    Ok(())
-}
-
 /// A change the host made to the file is a write like any other.
 #[test]
 fn an_external_change_makes_a_token_stale() -> TestResult {
@@ -175,77 +109,25 @@ fn an_external_change_makes_a_token_stale() -> TestResult {
     let first = read(&mut aperture, FILE)?.basis;
     aperture.observe(host_file(FILE, b"edited")?)?;
 
-    assert_eq!(
-        decide(&mut aperture, 1, FILE, first, b"two")?,
-        refused(FileObstructionReason::StaleBasis)
-    );
-    Ok(())
-}
-
-/// A token the aperture never issued for the site is unknown, whatever it is
-/// made of, and nothing changes: not one that nobody derived, not one issued
-/// for another site, and not the right token for a coordinate nobody read the
-/// site at.
-#[test]
-fn a_token_never_issued_for_the_site_is_unknown_and_nothing_changes() -> TestResult {
-    let mut aperture = aperture(SCOPE, b"one")?;
-    save(&mut aperture, 1, OTHER, b"moved")?;
-    let other = read(&mut aperture, OTHER)?;
-    let unread = FileBasisToken::derive(
-        CausalSiteId::from_bytes([0xA1; 32]),
-        other.reading.coordinate,
-        FileContentDigest::for_bytes(b"one"),
-    );
-    let made_up = FileBasisToken::from_bytes([0xEE; 32]);
-
-    for (number, basis) in (2..).zip([made_up, other.basis, unread]) {
-        for (step, bytes) in [(0, b"one".as_slice()), (10, b"two")] {
-            assert_eq!(
-                decide(&mut aperture, number + step, FILE, basis, bytes)?,
-                refused(FileObstructionReason::UnknownBasis)
-            );
-        }
+    for (number, bytes) in (1..).zip([b"two".as_slice(), b"one", b"edited"]) {
+        assert_eq!(
+            decide(&mut aperture, number, FILE, first, bytes)?,
+            refused(FileObstructionReason::StaleBasis)
+        );
     }
-
-    let now = read(&mut aperture, FILE)?;
-    assert_eq!(now.bytes, b"one");
-    assert_eq!(now.reading.coordinate, other.reading.coordinate);
-    // Reading the site there issues the token that was unknown before.
-    assert_eq!(now.basis, unread);
-    assert!(matches!(
-        decide(&mut aperture, 30, FILE, unread, b"two")?,
-        FileContentDecision::Committed { .. }
-    ));
     Ok(())
 }
 
-/// A token is not minted for each read. Two writers that read at one
-/// coordinate hold one token.
+/// An observation that changes nothing moves no coordinate, so it issues the
+/// token a read there got.
 #[test]
-fn a_read_at_the_same_coordinate_reissues_the_same_token() -> TestResult {
+fn an_observation_that_changes_nothing_reissues_the_same_token() -> TestResult {
     let mut aperture = aperture(SCOPE, b"one")?;
     let first = read(&mut aperture, FILE)?;
     let observed_again = aperture.observe(host_file(FILE, b"one")?)?.projection;
 
     assert_eq!(read(&mut aperture, FILE)?, first);
     assert_eq!(observed_again, first);
-    Ok(())
-}
-
-/// The basis a commit answers with is issued by the commit. The next save can
-/// be made on it with no read in between.
-#[test]
-fn the_basis_a_commit_answers_with_needs_no_read_to_be_valid() -> TestResult {
-    let mut aperture = aperture(SCOPE, b"one")?;
-    let mut basis = read(&mut aperture, FILE)?.basis;
-    for (number, bytes) in (1..).zip([b"two".as_slice(), b"three"]) {
-        let decision = decide(&mut aperture, number, FILE, basis, bytes)?;
-        let FileContentDecision::Committed { projection } = decision else {
-            return Err(format!("a commit, got {decision:?}").into());
-        };
-        basis = projection.basis;
-    }
-    assert_eq!(read(&mut aperture, FILE)?.bytes, b"three");
     Ok(())
 }
 
@@ -296,35 +178,6 @@ fn a_token_from_one_aperture_is_unknown_to_a_fresh_one() -> TestResult {
     Ok(())
 }
 
-/// The proposal that changed nothing keeps the basis it was made on, also
-/// when that was read at an earlier coordinate. Its receipt offers that basis
-/// for the next proposal, and a retry says the same. The reading it answers
-/// with is the one that basis was issued with. So a reading taken now, which
-/// has a basis of its own, is never another reading under the same key.
-#[test]
-fn an_unchanged_proposal_keeps_the_basis_it_was_made_on() -> TestResult {
-    let mut aperture = aperture(SCOPE, b"one")?;
-    let read_first = read(&mut aperture, FILE)?;
-    let first = read_first.basis;
-    save(&mut aperture, 1, OTHER, b"moved")?;
-
-    let decision = decide(&mut aperture, 2, FILE, first, b"one")?;
-    let retried = decide(&mut aperture, 2, FILE, first, b"one")?;
-    let read_now = read(&mut aperture, FILE)?;
-
-    let FileContentDecision::Unchanged { projection } = &decision else {
-        return Err(format!("nothing to change, got {decision:?}").into());
-    };
-    assert_eq!(projection, &read_first);
-    assert_ne!(projection.reading, read_now.reading);
-    assert_eq!(retried, decision);
-    assert!(matches!(
-        decide(&mut aperture, 3, FILE, first, b"two")?,
-        FileContentDecision::Committed { .. }
-    ));
-    Ok(())
-}
-
 /// Checking what a host wrote accepts every token that is still valid, and
 /// not only the one a read would issue now.
 #[test]
@@ -349,5 +202,69 @@ fn a_materialization_is_checked_against_any_valid_token() -> TestResult {
             MaterializationVerificationPosture::BasisNotCurrent
         );
     }
+    Ok(())
+}
+
+/// The reference answers a save that changed nothing with the very reading
+/// its basis was issued with, also when that was at an earlier coordinate.
+/// So a reading taken now is never another reading under the same key.
+#[test]
+fn an_unchanged_proposal_is_answered_with_the_reading_it_was_made_on() -> TestResult {
+    let mut aperture = aperture(SCOPE, b"one")?;
+    let read_first = read(&mut aperture, FILE)?;
+    save(&mut aperture, 1, OTHER, b"moved")?;
+
+    let decision = decide(&mut aperture, 2, FILE, read_first.basis, b"one")?;
+
+    let read_now = read(&mut aperture, FILE)?;
+    assert_ne!(read_now.reading, read_first.reading);
+    assert_eq!(
+        decision,
+        FileContentDecision::Unchanged {
+            projection: read_first
+        }
+    );
+    Ok(())
+}
+
+/// The token is the public derivation of the causal site, the coordinate and
+/// the content. It is unknown until the site is read there, and that read
+/// issues it.
+#[test]
+fn a_correctly_derived_token_is_unknown_until_a_read_issues_it() -> TestResult {
+    let mut aperture = aperture(SCOPE, b"one")?;
+    save(&mut aperture, 1, OTHER, b"moved")?;
+    let coordinate = read(&mut aperture, OTHER)?.reading.coordinate;
+    let derived = FileBasisToken::derive(
+        CausalSiteId::from_bytes([0xA1; 32]),
+        coordinate,
+        FileContentDigest::for_bytes(b"one"),
+    );
+
+    let early = decide(&mut aperture, 2, FILE, derived, b"two")?;
+    assert_eq!(early, refused(FileObstructionReason::UnknownBasis));
+    assert_eq!(read(&mut aperture, FILE)?.basis, derived);
+    let decision = decide(&mut aperture, 3, FILE, derived, b"two")?;
+    assert!(matches!(decision, FileContentDecision::Committed { .. }));
+    Ok(())
+}
+
+/// Neither a refusal nor a save that changes nothing moves a coordinate in
+/// the reference, so a reading taken after one is the reading taken before.
+#[test]
+fn a_decision_that_writes_nothing_leaves_the_reading_as_it_was() -> TestResult {
+    let mut aperture = aperture(SCOPE, b"one")?;
+    let first = read(&mut aperture, FILE)?.basis;
+    save(&mut aperture, 1, FILE, b"two")?;
+    let now = read(&mut aperture, FILE)?;
+    let never_issued = FileBasisToken::from_bytes([0xEE; 32]);
+
+    for (number, basis) in (2..).zip([first, never_issued]) {
+        decide(&mut aperture, number, FILE, basis, b"three")?;
+        assert_eq!(read(&mut aperture, FILE)?, now);
+    }
+    let same = decide(&mut aperture, 4, FILE, now.basis, b"two")?;
+    assert!(matches!(same, FileContentDecision::Unchanged { .. }));
+    assert_eq!(read(&mut aperture, FILE)?, now);
     Ok(())
 }

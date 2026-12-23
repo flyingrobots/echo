@@ -50,7 +50,7 @@ The law that connects them:
 
 The contract crate keeps the three identities as three types: `FileSiteId` inside a `FileBindingScope`, `CausalSiteId`, and a `FileContentProjection` whose `FileReadingKey` names the causal site, the coordinate, the optic law and the optic aperture. The "aperture" in rules 4 and 6 is the aperture of an optic, the bounded part of a site a projection covers. It is not the file aperture this page is named for.
 
-The in-memory reference keeps rules 1, 2, 3, 5, 6 and 7, and keeps rule 4 in part. The tests are in `crates/echo-file-aperture/tests/file_aperture_tests.rs`, and for rule 7 in `crates/echo-file-aperture/tests/basis_tests.rs`:
+The in-memory reference keeps rules 1, 2, 3, 5, 6 and 7, and keeps rule 4 in part. The tests are the shared cases in `crates/echo-file-aperture/src/conformance.rs`, and `file_aperture_tests.rs` and, for rule 7, `basis_tests.rs` in `crates/echo-file-aperture/tests/`:
 
 | Rule | What the tests show                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -124,7 +124,7 @@ This section is the contract the owner accepted. It is implemented in part. [Wha
 - After a restart, a basis is valid only on evidence the runtime can recover.
 - What a second read at an identical coordinate issues is specified and tested. It issues the same token again.
 
-The in-memory reference keeps each of these except the one about a restart, which it does not have: it holds nothing when it is dropped. The tests are in `crates/echo-file-aperture/tests/basis_tests.rs`. The runtime's are in `tests/file-aperture-host-consumer/conformance.rs`.
+The in-memory reference keeps each of these except the one about a restart, which it does not have: it holds nothing when it is dropped. The tests are the shared cases in `crates/echo-file-aperture/src/conformance.rs`, and `crates/echo-file-aperture/tests/basis_tests.rs` for what only the reference does. The runtime's are in `tests/file-aperture-host-consumer/conformance.rs`.
 
 ### Typed outcomes
 
@@ -140,7 +140,7 @@ A logical operation ID, a runtime submission ID and a commit ID are three differ
 
 Reusing an operation ID with different input never silently succeeds.
 
-The owner ruled on 2026-12-23 that an operation is named by a session and a number in it, with explicit acknowledgement. The evidence is under flyingrobots/echo#1765. The rules follow. What the in-memory reference can show of them has a test in `crates/echo-file-aperture/tests/file_aperture_tests.rs` or `session_tests.rs`. It has no policy and no storage, so what a rule says of an aperture with either is not tested there:
+The owner ruled on 2026-12-23 that an operation is named by a session and a number in it, with explicit acknowledgement. The evidence is under flyingrobots/echo#1765. The rules follow. What the in-memory reference can show of them has a shared case in `crates/echo-file-aperture/src/conformance.rs`, or a test in `file_aperture_tests.rs` or `session_tests.rs` in `crates/echo-file-aperture/tests/`. It has no policy and no storage, so what a rule says of an aperture with either is not tested there:
 
 - **Who issues it.** The aperture issues the session, `FileSessionId`. The caller numbers its operations in it from one, because only the caller knows whether two requests are one save sent twice or two saves. Together they are the `FileOperationId`.
 - **What a session is.** A mechanism of this protocol and nothing else. It confers no authority: an aperture that enforces a policy decides by the capability who may use, acknowledge in or close a session, and never by who can name it. It is not a worldline, a writer or a basis. Its identity is never issued twice, across restarts too. An aperture without storage is told which life of it this is, `FileApertureIncarnation`, by a host that never uses one twice.
@@ -184,7 +184,7 @@ Echo's runtime meets both by dropping nothing. A submission carries its operatio
 
 A request accounts for the contract version, the operation ID, the capability or session, the site, the requested revision, the basis and the proposed bytes.
 
-How a content request accounts for each. The tests are in `crates/echo-file-aperture/tests/file_aperture_tests.rs` unless a rule says otherwise:
+How a content request accounts for each. The tests are the shared cases in `crates/echo-file-aperture/src/conformance.rs`, and `crates/echo-file-aperture/tests/file_aperture_tests.rs`, unless a rule says otherwise:
 
 - **Contract version.** A request names the version of this contract it was written against. The version is a number, and this is version 2. An aperture reads it before anything else in the request, because nothing else in a request of another version has to mean what the aperture takes it to mean. A request in a version the aperture does not support is a malformed request. It is an error and never an obstruction, and nothing is decided or remembered for it.
 - **Capability or session.** The session here is one that grants authority. It is not a `FileSessionId`, which confers none. A request names the authority it is made under, as an opaque reference that whoever grants authority issued. Authority is never deduced from a path, and holding an aperture confers none by itself. A request refused for its authority is `Obstructed` as a policy denial, which the runtime binding's conformance tests pin for a grant the runtime did not admit. The capability is part of an operation's input, so a retry under another capability is refused as a reused operation ID. `FileCapabilityRef` does not print its bytes, because a reference to a session that grants authority can be enough to act under it: its `Debug` output is the same for every value, and it has no `Display`. That guards the type's own output. It does not reach a runtime that is handed the bytes, so the test binding gives Echo a digest of the capability and its conformance tests show that Echo's log and the receipt Echo retains hold the digest and not the capability. The owner ruled on 2026-12-22 what a caller without authority is told: "A caller without the necessary authority receives a denial without learning whether the requested resource exists. The implementation may perform internal work in whatever order is appropriate. The observable outcome must respect the authority boundary." Echo owns policy evaluation. The ruling is quoted in full on flyingrobots/echo#1752. For a proposal the ruling means the denial is the same whether or not the host file site is bound, and whether or not the aperture retained a read of that site under the basis token. Nothing keeps the rule today. There are two gaps, and one accepted rule that would conflict with it in an aperture that enforces a policy:
@@ -207,7 +207,7 @@ A receipt reports the disposition, the operation ID, the input and result digest
 
 Evidence that is unavailable is represented as unavailable. Runtime evidence is never fabricated.
 
-How a receipt accounts for each. The tests are in `crates/echo-file-aperture/tests/receipt_tests.rs`, and for the runtime's evidence in `tests/file-aperture-host-consumer/conformance.rs`:
+How a receipt accounts for each. The tests are the shared cases in `crates/echo-file-aperture/src/conformance.rs`, `crates/echo-file-aperture/tests/receipt_tests.rs` for what the reference marks unavailable, and for the runtime's evidence `tests/file-aperture-host-consumer/conformance.rs`:
 
 - **Unavailable evidence.** Each piece of evidence is a value, or a stated reason there is none. A receipt never leaves a field out.
 - **Digests.** The input digest is the digest of the proposed bytes. The result digest is the digest of the content the decision left the site with. A refusal has an input digest and no result digest.
@@ -220,7 +220,7 @@ A receipt's evidence is part of what a caller observes. This topic reads the own
 
 ### Conformance
 
-Each normative rule above has an executable assertion. Shared behavioral cases run against both the in-memory reference and the runtime binding, as that binding lands. Tests that describe a current disagreement are kept apart from tests of the intended contract, and each runtime change the contract requires is tracked.
+Each normative rule above is to have an executable assertion. Shared behavioral cases run against both the in-memory reference and the runtime binding, as that binding lands. The cases exist, in `echo_file_aperture::conformance`, and the reference passes them. The runtime does not run them yet, flyingrobots/echo#1752. The crate's [rules table](../../crates/echo-file-aperture/README.md#running-the-contracts-cases) maps each rule to what asserts it, and names the rules that nothing asserts yet. Tests that describe a current disagreement are kept apart from tests of the intended contract, and each runtime change the contract requires is tracked.
 
 ## What exists today
 
@@ -250,6 +250,7 @@ The test binding does not know sessions. It issues none, holds no window and rea
 ## Evidence anchors
 
 - Contract types and reference: `crates/echo-file-aperture/src/lib.rs`
+- The trait and the shared cases: `crates/echo-file-aperture/src/aperture.rs` and `crates/echo-file-aperture/src/conformance.rs`
 - Reference behavior: `cargo test -p echo-file-aperture`
 - Runtime binding, conformance and characterization: `cargo test --manifest-path tests/file-aperture-host-consumer/Cargo.toml --locked`
 - The fixed operation the binding submits: `EchoOperationInvocation::anchored_node_attachment_compare_and_set` in `warp-core`

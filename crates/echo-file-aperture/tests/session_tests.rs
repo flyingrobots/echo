@@ -104,26 +104,6 @@ const fn malformed(error: FileApertureError) -> Settlement {
     Err(FileProposalError::MalformedRequest(error))
 }
 
-/// A save that committed is not told later that it was refused.
-#[test]
-fn a_forgotten_save_is_unknown_and_the_site_is_as_it_was() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(1, 2))?;
-    let session = session(&mut aperture)?;
-    let first = save(operation(session, 1), 0, FILE, basis, b"two")?;
-    assert!(committed(&aperture.propose_content(first.clone())));
-    let current = aperture.projection(site(FILE)?)?.basis;
-    let second = save(operation(session, 2), 1, FILE, current, b"three")?;
-    assert!(committed(&aperture.propose_content(second)));
-    let before = aperture.projection(site(FILE)?)?;
-
-    let retried = aperture.propose_content(first);
-
-    assert_eq!(retried, unknown(operation(session, 1)));
-    assert_eq!(aperture.projection(site(FILE)?)?, before);
-    assert_eq!(before.bytes, b"three");
-    Ok(())
-}
-
 /// An operation that was obstructed does not commit later, when what
 /// obstructed it has gone.
 #[test]
@@ -177,182 +157,6 @@ fn a_forgotten_identity_is_not_decided_with_other_input_either() -> TestResult {
         );
     }
     assert_eq!(aperture.projection(site(FILE)?)?.bytes, b"two");
-    Ok(())
-}
-
-/// Several operations wait at once, are decided in the order they arrive, and
-/// each retry gets its own first decision.
-#[test]
-fn operations_of_one_session_are_decided_in_any_order() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(1, 3))?;
-    let session = session(&mut aperture)?;
-    let saves = [b"a", b"b", b"c"].into_iter().zip(1..);
-    let saves = saves
-        .map(|(bytes, number)| save(operation(session, number), 0, FILE, basis, bytes))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let third = aperture.propose_content(saves[2].clone());
-    let first = aperture.propose_content(saves[0].clone());
-    let second = aperture.propose_content(saves[1].clone());
-
-    assert!(committed(&third));
-    for refused in [&first, &second] {
-        assert_eq!(obstructed(refused), Some(FileObstructionReason::StaleBasis));
-    }
-    assert_eq!(aperture.propose_content(saves[0].clone()), first);
-    assert_eq!(aperture.propose_content(saves[1].clone()), second);
-    assert_eq!(aperture.propose_content(saves[2].clone()), third);
-    Ok(())
-}
-
-/// An operation past the window gets no decision and can be proposed again.
-/// A slow operation is never pushed out by the ones after it.
-#[test]
-fn a_full_window_refuses_new_work_and_forgets_nothing() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(1, 2))?;
-    let session = session(&mut aperture)?;
-    let first = save(operation(session, 1), 0, FILE, basis, b"two")?;
-    let answer = aperture.propose_content(first.clone());
-    aperture.propose_content(save(operation(session, 2), 0, FILE, basis, b"two")?)?;
-    let third = save(operation(session, 3), 0, FILE, basis, b"three")?;
-
-    let full = Err(FileProposalError::WindowFull {
-        operation_id: operation(session, 3),
-        last: 2,
-    });
-    assert_eq!(aperture.propose_content(third.clone()), full);
-    assert_eq!(aperture.propose_content(first), answer);
-    assert_eq!(aperture.projection(site(FILE)?)?.bytes, b"two");
-
-    let decided = aperture.propose_content(third.acknowledging(1));
-    assert_eq!(
-        obstructed(&decided),
-        Some(FileObstructionReason::StaleBasis)
-    );
-    Ok(())
-}
-
-/// An acknowledgement is taken from a proposal that gets no decision itself,
-/// and an older one that arrives late takes nothing back.
-#[test]
-fn an_acknowledgement_only_moves_forward() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(1, 2))?;
-    let session = session(&mut aperture)?;
-    let first = save(operation(session, 1), 0, FILE, basis, b"two")?;
-    aperture.propose_content(first.clone())?;
-    aperture.propose_content(save(operation(session, 2), 0, FILE, basis, b"two")?)?;
-
-    let far = save(operation(session, 9), 1, FILE, basis, b"two")?;
-    assert_eq!(
-        aperture.propose_content(far),
-        Err(FileProposalError::WindowFull {
-            operation_id: operation(session, 9),
-            last: 3,
-        })
-    );
-    assert_eq!(aperture.remembered_operations(), 1);
-    // It was sent before the first was acknowledged.
-    aperture.propose_content(save(operation(session, 2), 0, FILE, basis, b"two")?)?;
-    assert_eq!(
-        aperture.propose_content(first),
-        unknown(operation(session, 1))
-    );
-    Ok(())
-}
-
-/// Nobody can be finished with an operation that was not decided, or with
-/// the one they propose. Such a proposal changes nothing.
-#[test]
-fn an_unsettled_operation_cannot_be_acknowledged() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(1, 4))?;
-    let session = session(&mut aperture)?;
-    aperture.propose_content(save(operation(session, 1), 0, FILE, basis, b"two")?)?;
-    let unsettled = |number| {
-        malformed(FileApertureError::UnsettledAcknowledged {
-            session,
-            number: operation(session, number).number(),
-        })
-    };
-
-    // The second was never decided.
-    let third = save(operation(session, 3), 2, FILE, basis, b"two")?;
-    assert_eq!(aperture.propose_content(third.clone()), unsettled(2));
-    // The third is what is proposed.
-    for through in [3, 4, u64::MAX] {
-        let itself = third.clone().acknowledging(through);
-        assert_eq!(aperture.propose_content(itself), unsettled(3));
-    }
-    let largest = save(operation(session, u64::MAX), u64::MAX - 1, FILE, basis, b"")?;
-    assert_eq!(aperture.propose_content(largest), unsettled(2));
-
-    assert_eq!(aperture.remembered_operations(), 1);
-    Ok(())
-}
-
-/// A malformed request leaves its acknowledgement untaken.
-#[test]
-fn a_reused_identity_acknowledges_nothing() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(1, 2))?;
-    let session = session(&mut aperture)?;
-    let first = save(operation(session, 1), 0, FILE, basis, b"two")?;
-    let answer = aperture.propose_content(first.clone());
-    aperture.propose_content(save(operation(session, 2), 0, FILE, basis, b"two")?)?;
-
-    let reused = save(operation(session, 2), 1, FILE, basis, b"other")?;
-    assert_eq!(
-        aperture.propose_content(reused),
-        malformed(FileApertureError::OperationIdReused {
-            operation_id: operation(session, 2)
-        })
-    );
-    assert_eq!(aperture.propose_content(first), answer);
-    Ok(())
-}
-
-/// A session that is in use is never taken away to make room for another.
-#[test]
-fn a_full_aperture_refuses_a_session_and_keeps_every_answer() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(2, 2))?;
-    let held = [session(&mut aperture)?, session(&mut aperture)?];
-    let first = save(operation(held[0], 1), 0, FILE, basis, b"two")?;
-    let answer = aperture.propose_content(first.clone());
-
-    let limit = NonZeroUsize::MIN.saturating_add(1);
-    assert_eq!(
-        aperture.open_session(),
-        Err(FileSessionError::NoRoom { limit })
-    );
-    assert_eq!(aperture.propose_content(first), answer);
-
-    aperture.close_session(held[1]);
-    let next = session(&mut aperture)?;
-    assert!(!held.contains(&next), "an identity is never issued twice");
-    Ok(())
-}
-
-/// A session nobody confirmed gives way, oldest first, and its issuer learns
-/// it from the confirmation. Nothing was decided in it.
-#[test]
-fn a_session_nobody_confirmed_gives_way() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(2, 2))?;
-    let unheard = aperture.open_session()?;
-    let heard = aperture.open_session()?;
-    let early = save(operation(heard, 1), 0, FILE, basis, b"two")?;
-    assert_eq!(
-        aperture.propose_content(early.clone()),
-        malformed(FileApertureError::UnconfirmedSession { session: heard })
-    );
-
-    let third = aperture.open_session()?;
-
-    assert_eq!(
-        aperture.confirm_session(unheard),
-        Err(FileSessionError::NotLive { session: unheard })
-    );
-    aperture.confirm_session(heard)?;
-    aperture.confirm_session(heard)?;
-    aperture.confirm_session(third)?;
-    assert!(committed(&aperture.propose_content(early)));
     Ok(())
 }
 
@@ -429,19 +233,6 @@ fn an_operation_of_an_earlier_life_is_unknown() -> TestResult {
     Ok(())
 }
 
-/// A session this aperture has not issued yet cannot hold a decision.
-#[test]
-fn a_session_that_was_never_issued_is_malformed() -> TestResult {
-    let (mut aperture, basis) = aperture(limits(1, 2))?;
-    let never = FileSessionId::from_parts(FIRST_LIFE, 0);
-    let early = save(operation(never, 1), 0, FILE, basis, b"two")?;
-    assert_eq!(
-        aperture.propose_content(early),
-        malformed(FileApertureError::UnknownSession { session: never })
-    );
-    Ok(())
-}
-
 /// What the aperture keeps stays within the bound the README states, over a
 /// run of operations many times as long.
 #[test]
@@ -476,19 +267,6 @@ fn the_widest_window_does_not_wrap() -> TestResult {
         let next = save(operation(session, number), 1, FILE, basis, b"one")?;
         aperture.propose_content(next)?;
     }
-    Ok(())
-}
-
-/// An issuer can close a session it never confirmed, and that makes room.
-#[test]
-fn an_unconfirmed_session_can_be_closed() -> TestResult {
-    let (mut aperture, _) = aperture(limits(1, 1))?;
-    let abandoned = aperture.open_session()?;
-    aperture.close_session(abandoned);
-    assert_eq!(
-        aperture.confirm_session(abandoned),
-        Err(FileSessionError::NotLive { session: abandoned })
-    );
     Ok(())
 }
 
@@ -576,5 +354,42 @@ fn no_delivery_order_gives_one_operation_two_settlements() -> TestResult {
         }
     }
     assert!(unknown > 0 && full > 0 && settled > 0);
+    Ok(())
+}
+
+/// Of the sessions nobody confirmed the reference gives up the oldest.
+#[test]
+fn the_oldest_unconfirmed_session_gives_way() -> TestResult {
+    let (mut aperture, _) = aperture(limits(2, 2))?;
+    let oldest = aperture.open_session()?;
+    let newer = aperture.open_session()?;
+    aperture.open_session()?;
+    assert_eq!(
+        aperture.confirm_session(oldest),
+        Err(FileSessionError::NotLive { session: oldest })
+    );
+    assert_eq!(aperture.confirm_session(newer), Ok(()));
+    Ok(())
+}
+
+/// What an acknowledgement covers is dropped at once, also when the proposal
+/// that carries it gets no decision or is refused.
+#[test]
+fn an_acknowledged_decision_is_dropped_at_once() -> TestResult {
+    let (mut aperture, basis) = aperture(limits(1, 2))?;
+    let session = session(&mut aperture)?;
+    aperture.propose_content(save(operation(session, 1), 0, FILE, basis, b"two")?)?;
+    aperture.propose_content(save(operation(session, 2), 0, FILE, basis, b"two")?)?;
+
+    let far = save(operation(session, 9), 1, FILE, basis, b"two")?;
+    assert!(aperture.propose_content(far).is_err());
+    assert_eq!(aperture.remembered_operations(), 1);
+    let refused = save(operation(session, 3), 2, FILE, basis, b"two")?;
+    let refused = aperture.propose_content(refused);
+    assert_eq!(
+        obstructed(&refused),
+        Some(FileObstructionReason::StaleBasis)
+    );
+    assert_eq!(aperture.remembered_operations(), 1);
     Ok(())
 }

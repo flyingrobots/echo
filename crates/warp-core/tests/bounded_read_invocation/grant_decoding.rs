@@ -457,6 +457,70 @@ fn constructor_refuses_unsorted_nodes() {
     );
 }
 
+// --- Existing grants keep their bytes and their identity (owner's amendment
+// of C009, 2026-12-23) ---
+
+/// The canonical bytes of the grant that lists node 1 on worldline 1, with
+/// `capabilities` as the encoded value of that field, in hex.
+fn pinned_bytes(capabilities: &str) -> Vec<u8> {
+    let pinned = [
+        "a3",
+        "66736368656d61",
+        "781a6563686f2e626f756e6465642d726561642d6772616e742f7631",
+        "6c6361706162696c6974696573",
+        capabilities,
+        "73726561645f617574686f72697a6174696f6e73",
+        "81a2",
+        "656e6f646573",
+        "81a2",
+        "676e6f64655f6964",
+        "58200000000100000000000000000000000000000000000000000000000000000000",
+        "67776172705f6964",
+        "58200707070707070707070707070707070707070707070707070707070707070707",
+        "6c776f726c646c696e655f6964",
+        "58200001000000000000000000000000000000000000000000000000000000000000",
+    ];
+    super::unhex(&pinned.concat())
+}
+
+/// Grants written before a second label existed: one without capabilities
+/// and one with `ReadAtoms`. The bytes and the identities were taken from the
+/// code at `fbce80634`, which knew one label.
+#[test]
+fn grants_of_one_label_or_none_keep_their_bytes_identity_and_meaning() {
+    let read_atoms = EchoBoundedReadCapabilityV1::ReadAtoms;
+    for (encoded, capabilities, identity) in [
+        (
+            "80",
+            vec![],
+            "e4db02368a7a220fd74a6519a36ba64c8f70cc34104587a03024e3ac2f3bde74",
+        ),
+        (
+            "81695265616441746f6d73",
+            vec![read_atoms],
+            "67a56210abc1d51611fa7de75e08134b61ac434053ef19eb5a909ae3f5de130d",
+        ),
+    ] {
+        let bytes = pinned_bytes(encoded);
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.capabilities(), capabilities);
+        assert_eq!(decoded.to_canonical_bytes(), bytes);
+        assert_eq!(super::hex(&decoded.identity()), identity);
+
+        let (warp, node) = key_bytes(1);
+        let nodes = EchoBoundedReadAuthorizationV1::Nodes {
+            worldline_id: WorldlineId::from_bytes(worldline(1)),
+            nodes: vec![NodeKey {
+                warp_id: WarpId(warp),
+                local_id: NodeId(node),
+            }],
+        };
+        let built = EchoBoundedReadGrantV1::new(capabilities, vec![nodes]).unwrap();
+        assert_eq!(built.to_canonical_bytes(), bytes);
+        assert_eq!(super::hex(&built.identity()), identity);
+    }
+}
+
 // --- Property: random grants round-trip ---
 
 proptest! {

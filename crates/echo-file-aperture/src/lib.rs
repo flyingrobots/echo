@@ -68,7 +68,7 @@ const FILE_SITE_PATH_BOUND_DOMAIN: &[u8] = b"echo.file-site.v2.path-bound";
 /// Domain prefix for host metadata fingerprints.
 const HOST_METADATA_DOMAIN: &[u8] = b"echo:file-aperture:metadata:v1";
 /// Domain prefix for basis tokens.
-const BASIS_DOMAIN: &[u8] = b"echo:file-aperture:basis:v1";
+const BASIS_DOMAIN: &[u8] = b"echo:file-aperture:basis:v2";
 
 /// Stable Echo identity for a file-like host artifact.
 #[repr(transparent)]
@@ -301,22 +301,31 @@ impl fmt::Display for FileContentDigest {
 }
 
 /// Echo-owned token naming the causal basis for a file projection.
+///
+/// It is opaque to a host. An aperture decides whether one is valid, and
+/// that is a question about what was written since the read it names, never
+/// one of comparing it with the token a read would be given now.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileBasisToken([u8; DIGEST_LEN]);
 
 impl FileBasisToken {
-    /// Derives a basis token from a causal site, generation, and content
-    /// digest.
+    /// Derives a basis token from a causal site, the coordinate it was read
+    /// at, and the digest of the content read there.
     ///
-    /// A token names one revision of one causal site. It does not name the
-    /// host file site a read came through.
+    /// A token names one read of one causal site at one coordinate, so two
+    /// reads there are given the same token. Deriving a token does not issue
+    /// it: an aperture accepts only those it handed out with a reading.
     #[must_use]
-    pub fn derive(causal_site: CausalSiteId, generation: u64, digest: FileContentDigest) -> Self {
+    pub fn derive(
+        causal_site: CausalSiteId,
+        coordinate: FileReadingCoordinate,
+        digest: FileContentDigest,
+    ) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(BASIS_DOMAIN);
         hasher.update(causal_site.as_bytes());
-        hasher.update(&generation.to_le_bytes());
+        hasher.update(coordinate.as_bytes());
         hasher.update(digest.as_bytes());
         Self(*hasher.finalize().as_bytes())
     }
@@ -627,8 +636,7 @@ pub struct FileReadingKey {
 /// Bounded Echo projection of file content at a basis.
 ///
 /// A projection is an optic reading. Its [`FileReadingKey`] names what it is
-/// a reading of, and its basis token names the revision of the causal site
-/// it saw.
+/// a reading of, and its basis token is what a proposal made on it carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContentProjection {
     /// The host file site the reading was asked for through.
@@ -637,7 +645,7 @@ pub struct FileContentProjection {
     pub site_identity_posture: FileSiteIdentityPosture,
     /// What this reading is a reading of.
     pub reading: FileReadingKey,
-    /// Basis token for this exact projection.
+    /// Basis token a proposal on this projection carries.
     pub basis: FileBasisToken,
     /// Content digest for the projected bytes.
     pub content_digest: FileContentDigest,
@@ -656,7 +664,7 @@ pub struct FileContentProjection {
 /// Reusing a reading across any of those needs equivalence to be shown, and
 /// this contract defines no way to show it yet. So the cache never does.
 /// An aperture's word that a basis is still valid for a causal site would be
-/// such evidence, and belongs with the rules for basis tokens.
+/// such evidence, and no request asks for it alone.
 ///
 /// One cache can hold the readings of several apertures. Two apertures give
 /// two readings the same key only where the key names the same content:
@@ -1051,8 +1059,9 @@ pub enum MaterializationVerificationPosture {
     Verified,
     /// Host material did not match the admitted projection digest.
     DigestMismatch,
-    /// The basis is not the site's current one, so nothing was verified
-    /// against it.
+    /// The basis is not valid for the site: the site was written since the
+    /// read it names, or the aperture issued no such token for the site. So
+    /// nothing was verified against it.
     BasisNotCurrent,
 }
 /// Receipt returned after checking materialized host bytes.
@@ -1146,6 +1155,10 @@ pub enum FileApertureError {
 /// change to a causal site it holds, in order. Two of these issue the same
 /// coordinate only when they were opened in one scope and have seen the same
 /// changes, and then they hold the same content.
+///
+/// It remembers every basis token it issued, for as long as it lives. That
+/// record grows with each new pair of a site and a coordinate it is read at,
+/// and nothing bounds it. That is acceptable for a reference used in tests.
 #[derive(Debug)]
 pub struct InMemoryFileAperture {
     scope: FileBindingScope,
@@ -1159,6 +1172,7 @@ pub struct InMemoryFileAperture {
     /// The one host file site whose bindings name each causal site.
     bound_hosts: BTreeMap<CausalSiteId, FileSiteId>,
     sites: BTreeMap<CausalSiteId, FileState>,
+    issued: IssuedBases,
     operations: BTreeMap<FileOperationId, OperationRecord>,
     /// The remembered operations, oldest decision first.
     operation_order: VecDeque<FileOperationId>,
@@ -1194,6 +1208,7 @@ impl InMemoryFileAperture {
             bindings: BTreeMap::new(),
             bound_hosts: BTreeMap::new(),
             sites: BTreeMap::new(),
+            issued: IssuedBases(BTreeMap::new()),
             operations: BTreeMap::new(),
             operation_order: VecDeque::new(),
             operation_retention: retention,
@@ -1397,18 +1412,24 @@ impl InMemoryFileAperture {
     /// Returns the reading of the causal site a host file site resolves to,
     /// at the aperture's current coordinate.
     ///
+    /// It takes the aperture mutably because it issues the reading's basis
+    /// token. A read at the same coordinate issues the same token again.
+    ///
     /// # Errors
     ///
     /// Returns [`FileApertureError::UnresolvedFileSite`] when `site_id`
     /// resolves to no causal site.
     pub fn projection(
-        &self,
+        &mut self,
         site_id: FileSiteId,
     ) -> Result<FileContentProjection, FileApertureError> {
         let (binding, state) = self
             .held(site_id)
             .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })?;
-        Ok(state.projection(binding, self.coordinate_now()))
+        let projection = state.projection(binding, self.coordinate_now());
+        let revision = state.revision(binding.causal_site);
+        self.issued.record(&projection, revision);
+        Ok(projection)
     }
 
     /// Decides desired content against the basis its writer read.
@@ -1418,9 +1439,12 @@ impl InMemoryFileAperture {
     /// proposal on a basis the site has left is obstructed whatever bytes it
     /// carries. A refusal is returned as a decision in the receipt.
     ///
-    /// This reference holds one valid basis for each causal site, so it
-    /// reports every basis that is not the current one as
-    /// [`FileObstructionReason::StaleBasis`].
+    /// A basis is valid while its site has not been written since the read
+    /// it was issued for, so several can be valid for one site at once. One
+    /// the site has left is reported as
+    /// [`FileObstructionReason::StaleBasis`], also when the site has
+    /// returned to the same bytes. One this aperture never issued for the
+    /// site is reported as [`FileObstructionReason::UnknownBasis`].
     ///
     /// A proposal whose operation ID the aperture remembers is not decided
     /// again. With the same input it is a retry, and the receipt carries the
@@ -1500,12 +1524,8 @@ impl InMemoryFileAperture {
         input: OperationInput,
         bytes: Vec<u8>,
     ) -> Result<(FileContentDecision, Revisions), FileProposalError> {
-        let obstructed = |reason| {
-            Ok((
-                FileContentDecision::Obstructed { reason },
-                Revisions::REFUSED,
-            ))
-        };
+        let obstructed =
+            |reason, revisions| Ok((FileContentDecision::Obstructed { reason }, revisions));
         let OperationInput {
             site_id,
             basis,
@@ -1515,19 +1535,29 @@ impl InMemoryFileAperture {
         } = input;
         // A missing, an ambiguous and an invalid binding are one refusal.
         let Ok(binding) = self.bound(site_id) else {
-            return obstructed(FileObstructionReason::UnresolvedSite);
+            return obstructed(FileObstructionReason::UnresolvedSite, Revisions::UNVERIFIED);
         };
         let (scope, history) = (self.scope, self.history);
         let Some(state) = self.sites.get_mut(&binding.causal_site) else {
-            return obstructed(FileObstructionReason::UnresolvedSite);
+            return obstructed(FileObstructionReason::UnresolvedSite, Revisions::UNVERIFIED);
         };
-        if state.basis(binding.causal_site) != basis {
-            return obstructed(FileObstructionReason::StaleBasis);
-        }
-        // The basis is the current one, so the revision it names is too.
         let prior = state.revision(binding.causal_site);
+        match self.issued.revision_read(binding.causal_site, basis) {
+            None => {
+                return obstructed(FileObstructionReason::UnknownBasis, Revisions::UNVERIFIED);
+            }
+            Some(read) if read != prior => {
+                return obstructed(FileObstructionReason::StaleBasis, Revisions::stale(read));
+            }
+            Some(_current) => {}
+        }
         if content_digest == state.content_digest {
-            let projection = state.projection(binding, coordinate_of(scope, history));
+            // The basis the proposal was made on stays the one to use, also
+            // when it was read at an earlier coordinate.
+            let projection = FileContentProjection {
+                basis,
+                ..state.projection(binding, coordinate_of(scope, history))
+            };
             return Ok((
                 FileContentDecision::Unchanged { projection },
                 Revisions::between(prior, prior),
@@ -1543,6 +1573,7 @@ impl InMemoryFileAperture {
         let history = state.recorded_in(history, binding);
         let projection = state.projection(binding, coordinate_of(scope, history));
         let settled = state.revision(binding.causal_site);
+        self.issued.record(&projection, settled);
         self.history = history;
         Ok((
             FileContentDecision::Committed { projection },
@@ -1580,8 +1611,8 @@ impl InMemoryFileAperture {
 
     /// Verifies that host material matches an admitted Echo projection.
     ///
-    /// The basis is checked before the digests are compared. A basis that is
-    /// not the site's current one is reported as
+    /// The basis is checked before the digests are compared, by the rule a
+    /// proposal's is. One that is not valid for the site is reported as
     /// [`MaterializationVerificationPosture::BasisNotCurrent`].
     ///
     /// # Errors
@@ -1610,7 +1641,8 @@ impl InMemoryFileAperture {
             .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })?;
         let expected_digest = state.content_digest;
         let observed_digest = snapshot.fingerprint.content_digest;
-        let posture = if state.basis(binding.causal_site) != basis {
+        let read = self.issued.revision_read(binding.causal_site, basis);
+        let posture = if read != Some(state.revision(binding.causal_site)) {
             MaterializationVerificationPosture::BasisNotCurrent
         } else if expected_digest == observed_digest {
             MaterializationVerificationPosture::Verified
@@ -1629,6 +1661,33 @@ impl InMemoryFileAperture {
 
 /// A site's revision counter cannot advance.
 struct RevisionExhausted;
+
+/// Every basis token an aperture handed out with a reading, and the revision
+/// that reading saw. A basis is valid while its site is at that revision.
+#[derive(Debug)]
+struct IssuedBases(BTreeMap<FileBasisToken, (CausalSiteId, FileContentRevision)>);
+
+impl IssuedBases {
+    /// Records that `projection`, a reading of `revision`, was handed out.
+    fn record(&mut self, projection: &FileContentProjection, revision: FileContentRevision) {
+        self.0
+            .insert(projection.basis, (projection.reading.causal_site, revision));
+    }
+
+    /// The revision of `causal_site` that the read `basis` was issued for
+    /// saw. There is none for a token that was never issued, or was issued
+    /// for another site.
+    fn revision_read(
+        &self,
+        causal_site: CausalSiteId,
+        basis: FileBasisToken,
+    ) -> Option<FileContentRevision> {
+        self.0
+            .get(&basis)
+            .filter(|(issued_for, _)| *issued_for == causal_site)
+            .map(|(_, revision)| *revision)
+    }
+}
 
 /// What one operation ID was proposed with: every field of the request but
 /// the ID, with a digest and a length standing for the bytes. Two proposals
@@ -1667,12 +1726,21 @@ struct Revisions {
 }
 
 impl Revisions {
-    /// Those of a refusal. The reference holds one valid basis for each
-    /// site, so a basis it refused names no revision it can verify.
-    const REFUSED: Self = Self {
+    /// Those of a refusal whose basis names no read of the site that the
+    /// aperture can verify.
+    const UNVERIFIED: Self = Self {
         prior: FileEvidence::Unavailable(FileEvidenceGap::UnverifiedBasis),
         settled: FileEvidence::Unavailable(FileEvidenceGap::Refused),
     };
+
+    /// Those of a refusal on a basis the site has left. `read` is the
+    /// revision that basis was read at.
+    const fn stale(read: FileContentRevision) -> Self {
+        Self {
+            prior: FileEvidence::Available(read),
+            settled: FileEvidence::Unavailable(FileEvidenceGap::Refused),
+        }
+    }
 
     const fn between(prior: FileContentRevision, settled: FileContentRevision) -> Self {
         Self {
@@ -1795,10 +1863,6 @@ impl FileState {
         Ok(())
     }
 
-    fn basis(&self, causal_site: CausalSiteId) -> FileBasisToken {
-        FileBasisToken::derive(causal_site, self.generation, self.content_digest)
-    }
-
     fn revision(&self, causal_site: CausalSiteId) -> FileContentRevision {
         FileContentRevision::derive(causal_site, self.generation, self.content_digest)
     }
@@ -1824,7 +1888,8 @@ impl FileState {
     }
 
     /// The reading of this content that a host file site bound by `binding`
-    /// is given at `coordinate`.
+    /// is given at `coordinate`. It derives the reading's basis token, and
+    /// whoever hands the reading out records it as issued.
     fn projection(
         &self,
         binding: FileSiteBinding,
@@ -1839,7 +1904,7 @@ impl FileState {
                 law: FileOpticLaw::CONTENT,
                 aperture: FileOpticAperture::WHOLE_SITE,
             },
-            basis: self.basis(binding.causal_site),
+            basis: FileBasisToken::derive(binding.causal_site, coordinate, self.content_digest),
             content_digest: self.content_digest,
             byte_len: self.byte_len,
             bytes: self.bytes.clone(),

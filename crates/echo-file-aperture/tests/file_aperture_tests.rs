@@ -31,11 +31,15 @@ fn causal_site_for(site_id: FileSiteId) -> CausalSiteId {
     CausalSiteId::from_bytes(site_id.as_bytes().map(|byte| !byte))
 }
 
-/// The revision of a causal site a reading saw, apart from where the reading
-/// was taken: the basis token and the bytes. Two readings at two coordinates
-/// are different readings, and they are of one revision when these are equal.
-fn revision(reading: &FileContentProjection) -> (FileBasisToken, &[u8]) {
-    (reading.basis, &reading.bytes)
+/// What a reading saw at its causal site, apart from where the reading was
+/// taken. Two readings at two coordinates are different readings and carry
+/// different basis tokens, also when these are equal.
+fn seen(reading: &FileContentProjection) -> (CausalSiteId, FileContentDigest, &[u8]) {
+    (
+        reading.reading.causal_site,
+        reading.content_digest,
+        &reading.bytes,
+    )
 }
 
 /// Declares the binding of the host site `snapshot` names to
@@ -304,8 +308,8 @@ fn an_observation_moves_the_coordinate_only_when_it_changes_something() -> TestR
     assert_ne!(after_change.coordinate, after_import.coordinate);
     assert_ne!(after_change.coordinate, at_start.coordinate);
     assert_eq!(
-        revision(&aperture.projection(quiet.site_id)?),
-        revision(&quiet.projection)
+        seen(&aperture.projection(quiet.site_id)?),
+        seen(&quiet.projection)
     );
     Ok(())
 }
@@ -703,10 +707,10 @@ fn the_same_operation_id_on_a_second_site_is_refused_as_reuse() -> TestResult {
         ))
     );
     // The save to the first site moved the coordinate, so a reading of the
-    // second site taken now is another reading. It is of the same revision.
+    // second site taken now is another reading. It is of the same content.
     assert_eq!(
-        revision(&aperture.projection(notes.site_id)?),
-        revision(&notes.projection)
+        seen(&aperture.projection(notes.site_id)?),
+        seen(&notes.projection)
     );
     Ok(())
 }
@@ -747,11 +751,12 @@ fn a_retry_of_an_obstructed_operation_returns_the_same_obstruction() -> TestResu
     let mut aperture = InMemoryFileAperture::new(SCOPE);
     let identity = HostFileIdentity::new(b"/tmp/later.txt", None)?;
     let site_id = identity.site_id()?;
-    let basis_it_will_have = FileBasisToken::derive(
-        causal_site_for(site_id),
-        0,
-        FileContentDigest::for_bytes(b"one"),
-    );
+    // A second aperture in the scope that has seen the same changes issues
+    // the same tokens, so it can say which one this aperture will issue.
+    let mut twin = InMemoryFileAperture::new(SCOPE);
+    let basis_it_will_have = observe_bound(&mut twin, snapshot("/tmp/later.txt", b"one")?)?
+        .projection
+        .basis;
 
     let first = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
     let observed = observe_bound(&mut aperture, snapshot("/tmp/later.txt", b"one")?)?;
@@ -848,11 +853,12 @@ fn a_retry_of_an_obstruction_after_its_record_expired_is_decided_afresh() -> Tes
     let mut aperture = InMemoryFileAperture::with_operation_retention(SCOPE, 1);
     let other = observe_bound(&mut aperture, snapshot("/tmp/other.txt", b"one")?)?;
     let site_id = HostFileIdentity::new(b"/tmp/later.txt", None)?.site_id()?;
-    let basis_it_will_have = FileBasisToken::derive(
-        causal_site_for(site_id),
-        0,
-        FileContentDigest::for_bytes(b"one"),
-    );
+    // As above, and the other file is part of the history here.
+    let mut twin = InMemoryFileAperture::new(SCOPE);
+    observe_bound(&mut twin, snapshot("/tmp/other.txt", b"one")?)?;
+    let basis_it_will_have = observe_bound(&mut twin, snapshot("/tmp/later.txt", b"one")?)?
+        .projection
+        .basis;
 
     let first = propose(&mut aperture, 1, site_id, basis_it_will_have, b"two")?;
     observe_bound(&mut aperture, snapshot("/tmp/later.txt", b"one")?)?;
@@ -1863,9 +1869,9 @@ fn a_coordinate_names_the_bytes_a_commit_saved() -> TestResult {
 /// A coordinate names the host file site a causal site was imported
 /// through. Two apertures in one scope that bind one causal site, one to a
 /// file by its path and one to the same file by a platform identity, read
-/// the same bytes on the same basis through different host file sites. The
-/// readings differ in the host file site and its identity posture, so they
-/// are named apart, and a cache that holds both serves each its own.
+/// the same bytes through different host file sites. The readings differ in
+/// the host file site and its identity posture, so they are named apart, and
+/// a cache that holds both serves each its own.
 #[test]
 fn a_coordinate_names_the_host_file_site_a_causal_site_was_imported_through() -> TestResult {
     let causal_site = CausalSiteId::from_bytes([0xA1; 32]);
@@ -1886,7 +1892,7 @@ fn a_coordinate_names_the_host_file_site_a_causal_site_was_imported_through() ->
     let (by_path, by_platform) = (&readings[0], &readings[1]);
 
     assert_eq!(by_path.bytes, by_platform.bytes);
-    assert_eq!(by_path.basis, by_platform.basis);
+    assert_ne!(by_path.basis, by_platform.basis);
     assert_ne!(by_path.site_id, by_platform.site_id);
     assert_ne!(
         by_path.site_identity_posture,
@@ -1927,7 +1933,7 @@ fn two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens(
     assert_eq!(
         crossed.decision,
         FileContentDecision::Obstructed {
-            reason: FileObstructionReason::StaleBasis
+            reason: FileObstructionReason::UnknownBasis
         }
     );
     assert_eq!(aperture.projection(second.site_id)?.bytes, b"same");
@@ -1972,7 +1978,7 @@ fn a_causal_site_is_bound_to_one_host_site_and_a_second_is_refused() -> TestResu
         aperture.observe(snapshot("/tmp/there.txt", b"one")?),
         Err(unbound)
     );
-    assert_eq!(revision(&aperture.projection(here)?), revision(&saved));
+    assert_eq!(aperture.projection(here)?, saved);
     // The one binding the site has can still be declared again.
     assert_eq!(bind(&mut aperture, "/tmp/here.txt", causal_site), Ok(here));
     Ok(())
@@ -1981,7 +1987,8 @@ fn a_causal_site_is_bound_to_one_host_site_and_a_second_is_refused() -> TestResu
 /// A reading names the causal site it is of, the coordinate it was taken at,
 /// and the optic law and aperture it was taken under. Two readings of one
 /// site at two coordinates are different readings, even when the site did
-/// not change between them and they carry the same basis and bytes.
+/// not change between them and they carry the same bytes. Each carries a
+/// basis token of its own.
 #[test]
 fn a_reading_names_its_causal_site_coordinate_law_and_aperture() -> TestResult {
     let mut aperture = InMemoryFileAperture::new(SCOPE);
@@ -2012,7 +2019,7 @@ fn a_reading_names_its_causal_site_coordinate_law_and_aperture() -> TestResult {
     assert_eq!(after.reading.causal_site, before.reading.causal_site);
     assert_eq!(after.reading.law, before.reading.law);
     assert_eq!(after.reading.aperture, before.reading.aperture);
-    assert_eq!(after.basis, before.basis);
+    assert_ne!(after.basis, before.basis);
     assert_eq!(after.bytes, before.bytes);
     assert_ne!(after, before);
     Ok(())
@@ -2020,9 +2027,9 @@ fn a_reading_names_its_causal_site_coordinate_law_and_aperture() -> TestResult {
 
 /// A reading cached at one coordinate is not served for another coordinate.
 /// That holds for the site that changed and for the site that did not: the
-/// quiet site's bytes and basis are the same at both coordinates, and the
-/// cache still serves nothing there, because nothing has shown the two
-/// readings to be equivalent.
+/// quiet site's bytes are the same at both coordinates, and the cache still
+/// serves nothing there, because nothing has shown the two readings to be
+/// equivalent.
 #[test]
 fn a_reading_cached_at_one_coordinate_is_not_served_for_another() -> TestResult {
     let mut aperture = InMemoryFileAperture::new(SCOPE);
@@ -2043,7 +2050,7 @@ fn a_reading_cached_at_one_coordinate_is_not_served_for_another() -> TestResult 
         quiet_now.reading.coordinate,
         cached_quiet.reading.coordinate
     );
-    assert_eq!(revision(&quiet_now), revision(&cached_quiet));
+    assert_eq!(seen(&quiet_now), seen(&cached_quiet));
 
     assert_eq!(cache.get(&quiet_now.reading), None);
     assert_eq!(cache.get(&busy_now.reading), None);

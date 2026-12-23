@@ -8,16 +8,26 @@
 //! `tests/file-aperture-host-consumer/`.
 
 use echo_file_aperture::{
-    CausalSiteId, FileBasisToken, FileBindingScope, FileCapabilityRef, FileContentDecision,
-    FileContentDigest, FileContentProjection, FileContentProposal, FileObstructionReason,
-    FileOperationId, FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot,
-    InMemoryFileAperture, MaterializationVerificationPosture,
+    CausalSiteId, FileApertureIncarnation, FileBasisToken, FileBindingScope, FileCapabilityRef,
+    FileContentDecision, FileContentDigest, FileContentProjection, FileContentProposal,
+    FileObstructionReason, FileOperationId, FileSessionId, FileSiteBinding, FileSiteId,
+    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture, MaterializationVerificationPosture,
 };
+use std::num::NonZeroU64;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
+const INCARNATION: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
+/// The session every operation here is numbered in.
+const SESSION: FileSessionId = FileSessionId::from_parts(INCARNATION, 0);
+
+/// Operation `number`. Zero is not a number, and stands for one here.
+fn operation(number: u8) -> FileOperationId {
+    let number = NonZeroU64::new(u64::from(number)).unwrap_or(NonZeroU64::MIN);
+    FileOperationId::new(SESSION, number)
+}
 /// The file these tests are about.
 const FILE: &str = "/tmp/file.txt";
 /// A second file, written to move the coordinate and leave [`FILE`] alone.
@@ -40,7 +50,9 @@ fn aperture(
     scope: FileBindingScope,
     bytes: &[u8],
 ) -> Result<InMemoryFileAperture, Box<dyn std::error::Error>> {
-    let mut aperture = InMemoryFileAperture::new(scope);
+    let mut aperture = InMemoryFileAperture::new(scope, INCARNATION);
+    assert_eq!(aperture.open_session()?, SESSION);
+    aperture.confirm_session(SESSION)?;
     for (path, causal_site) in [(FILE, 0xA1), (OTHER, 0xA2)] {
         aperture.declare_binding(FileSiteBinding {
             scope,
@@ -69,13 +81,8 @@ fn decide(
     basis: FileBasisToken,
     bytes: &[u8],
 ) -> Result<FileContentDecision, Box<dyn std::error::Error>> {
-    let proposal = FileContentProposal::new(
-        FileOperationId::from_bytes([number; 16]),
-        CAPABILITY,
-        site(path)?,
-        basis,
-        bytes,
-    )?;
+    let proposal =
+        FileContentProposal::new(operation(number), CAPABILITY, site(path)?, basis, bytes)?;
     Ok(aperture.propose_content(proposal)?.decision)
 }
 

@@ -20,10 +20,14 @@
 //! see [`FileEvidence`]. The in-memory reference has no runtime, so its
 //! receipts mark every runtime identifier unavailable.
 //!
-//! Every proposal carries a caller-issued [`FileOperationId`]. The same ID
+//! Every proposal carries a [`FileOperationId`]: a session the aperture
+//! opened and a number the caller gave the operation in it. The same ID
 //! with the same input is a retry and gets the decision the operation first
 //! got. The same ID with different input is refused and never answered with
-//! the earlier success.
+//! the earlier success. A proposal also says which numbers its caller is
+//! finished with, and only those are forgotten. An operation the aperture
+//! has forgotten is never decided again: it is answered
+//! [`FileProposalError::OutcomeUnknown`].
 //!
 //! Every proposal also names the [`FileContractVersion`] it was written
 //! against and the [`FileCapabilityRef`] it is made under. A proposal in a
@@ -43,20 +47,24 @@
 #![forbid(unsafe_code)]
 
 mod evidence;
+mod session;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU64;
 
 pub use evidence::{
     FileCommitId, FileContentRevision, FileEvidence, FileEvidenceGap, FileEvidenceRef,
     FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
 };
 
+pub use session::{
+    FileApertureIncarnation, FileOperationId, FileSessionError, FileSessionId, FileSessionLimits,
+};
+use session::{Sessions, Standing, UndecidedAcknowledged};
+
 /// Number of bytes in Echo file-aperture digests.
 const DIGEST_LEN: usize = 32;
-
-/// Number of bytes in a caller-issued operation ID.
-const OPERATION_ID_LEN: usize = 16;
 
 /// Number of bytes in a capability reference.
 const CAPABILITY_REF_LEN: usize = 32;
@@ -721,48 +729,6 @@ pub struct HostFileObservationReceipt {
     pub projection: FileContentProjection,
 }
 
-/// Caller-issued identity of one logical content operation.
-///
-/// The caller issues it, because only the caller knows whether two requests
-/// are one save sent twice or two saves. It is sixteen opaque bytes. The
-/// aperture never derives one and reads nothing from its value.
-///
-/// An ID is unique across the aperture, not for each site. The caller sends
-/// one ID with one input, which is every other field of the request, and
-/// sends the same ID again only to retry that input.
-#[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FileOperationId([u8; OPERATION_ID_LEN]);
-
-impl FileOperationId {
-    /// Wraps the sixteen bytes a caller issued.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; OPERATION_ID_LEN]) -> Self {
-        Self(bytes)
-    }
-
-    /// Returns the bytes the caller issued.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; OPERATION_ID_LEN] {
-        &self.0
-    }
-}
-
-impl fmt::Display for FileOperationId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in &self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for FileOperationId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "FileOperationId({self})")
-    }
-}
-
 /// Version of the file-aperture contract a request is written against.
 ///
 /// A request names its version so that an aperture which reads requests
@@ -777,7 +743,7 @@ pub struct FileContractVersion(u32);
 impl FileContractVersion {
     /// The version this crate states, and the one
     /// [`FileContentProposal::new`] stamps on a request.
-    pub const CURRENT: Self = Self(1);
+    pub const CURRENT: Self = Self(2);
 
     /// Wraps a version number, such as one read from a request built
     /// elsewhere.
@@ -869,9 +835,15 @@ impl fmt::Debug for FileCapabilityRef {
 pub struct FileContentProposal {
     /// The contract version the request is written against.
     pub contract_version: FileContractVersion,
-    /// The caller's identity for this operation. A retry carries the same
-    /// one.
+    /// The identity of this operation. A retry carries the same one.
     pub operation_id: FileOperationId,
+    /// The caller is finished with every operation of the session up to
+    /// this number, and zero is none. It has written down everything it
+    /// needs of their answers, and it will not ask about them again.
+    ///
+    /// It is not part of the operation's input. A retry carries whatever the
+    /// caller is finished with by then.
+    pub acknowledged_through: u64,
     /// The capability or session the request is made under.
     pub capability: FileCapabilityRef,
     /// Echo file site the proposal targets.
@@ -902,11 +874,22 @@ impl FileContentProposal {
         Ok(Self {
             contract_version: FileContractVersion::CURRENT,
             operation_id,
+            acknowledged_through: 0,
             capability,
             site_id,
             basis,
             bytes,
         })
+    }
+
+    /// Says that the caller is finished with every operation of the session
+    /// up to `through`. See
+    /// [`FileContentProposal::acknowledged_through`]. A proposal that says
+    /// nothing acknowledges nothing.
+    #[must_use]
+    pub fn acknowledging(mut self, through: u64) -> Self {
+        self.acknowledged_through = through;
+        self
     }
 }
 
@@ -986,7 +969,7 @@ impl FileContentDecision {
 /// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContentIntentReceipt {
-    /// The caller's identity for the operation this receipt answers.
+    /// The identity of the operation this receipt answers.
     pub operation_id: FileOperationId,
     /// File site targeted by the content intent.
     pub site_id: FileSiteId,
@@ -1050,6 +1033,26 @@ pub enum FileProposalError {
     IndeterminateSettlement {
         /// What is known about the submission.
         detail: String,
+    },
+    /// The aperture may have decided this operation before, and cannot
+    /// establish what it decided. Nothing was submitted for this proposal.
+    ///
+    /// It is not a refusal. The operation may have committed, so a caller
+    /// that proposes the same content under a new identity can write twice.
+    #[error("the outcome of operation {operation_id} is not known")]
+    OutcomeUnknown {
+        /// The operation that was asked about.
+        operation_id: FileOperationId,
+    },
+    /// The session has too many operations its caller is not finished with.
+    /// Nothing was decided for this one, and it may be proposed again under
+    /// the same identity once an earlier one is acknowledged.
+    #[error("operation {operation_id} is past the last one the session has room for, {last}")]
+    WindowFull {
+        /// The operation that was proposed.
+        operation_id: FileOperationId,
+        /// The highest number the session has room for now.
+        last: u64,
     },
 }
 
@@ -1142,6 +1145,27 @@ pub enum FileApertureError {
         /// The version the request named.
         version: FileContractVersion,
     },
+    /// A proposal named a session this aperture has not issued.
+    #[error("file-aperture session {session} was never issued")]
+    UnknownSession {
+        /// The session the proposal named.
+        session: FileSessionId,
+    },
+    /// A proposal named a session its issuer has not confirmed.
+    #[error("file-aperture session {session} was not confirmed")]
+    UnconfirmedSession {
+        /// The session the proposal named.
+        session: FileSessionId,
+    },
+    /// A proposal acknowledged an operation that was never decided, or the
+    /// one it proposes. Its caller cannot be finished with that.
+    #[error("operation {number} of session {session} was acknowledged and is not settled")]
+    UnsettledAcknowledged {
+        /// The session of the operation.
+        session: FileSessionId,
+        /// The first operation that is not settled.
+        number: NonZeroU64,
+    },
 }
 
 /// In-memory implementation of the Echo file aperture contract.
@@ -1156,6 +1180,10 @@ pub enum FileApertureError {
 /// change to a causal site it holds, in order. Two of these issue the same
 /// coordinate only when they were opened in one scope and have seen the same
 /// changes, and then they hold the same content.
+///
+/// It remembers what it decided for every operation its caller is not
+/// finished with, within its [`FileSessionLimits`]. It has no storage, so a
+/// session of an earlier life of it is one it knows nothing of.
 ///
 /// It remembers every basis token it issued, for as long as it lives. That
 /// record grows with each new pair of a site and a coordinate it is read at,
@@ -1174,34 +1202,28 @@ pub struct InMemoryFileAperture {
     bound_hosts: BTreeMap<CausalSiteId, FileSiteId>,
     sites: BTreeMap<CausalSiteId, FileState>,
     issued: IssuedBases,
-    operations: BTreeMap<FileOperationId, OperationRecord>,
-    /// The remembered operations, oldest decision first.
-    operation_order: VecDeque<FileOperationId>,
-    operation_retention: usize,
+    sessions: Sessions<OperationRecord>,
 }
 
 impl InMemoryFileAperture {
-    /// How many decided operations an aperture remembers unless it is built
-    /// with [`InMemoryFileAperture::with_operation_retention`].
-    pub const DEFAULT_OPERATION_RETENTION: usize = 1024;
-
-    /// Builds an aperture in `scope` that remembers the last
-    /// [`InMemoryFileAperture::DEFAULT_OPERATION_RETENTION`] decided
-    /// operations.
+    /// Builds an aperture in `scope` with [`FileSessionLimits::DEFAULT`].
+    ///
+    /// `incarnation` names this life of the aperture. A host never gives two
+    /// apertures the same one, a rebuilt one included, because two that share
+    /// it issue the same session identities.
     #[must_use]
-    pub const fn new(scope: FileBindingScope) -> Self {
-        Self::with_operation_retention(scope, Self::DEFAULT_OPERATION_RETENTION)
+    pub const fn new(scope: FileBindingScope, incarnation: FileApertureIncarnation) -> Self {
+        Self::with_session_limits(scope, incarnation, FileSessionLimits::DEFAULT)
     }
 
-    /// Builds an aperture in `scope` that remembers the last `retention`
-    /// decided operations, so that a retry of one of them gets its first
-    /// decision.
-    ///
-    /// The oldest decision is forgotten first, and a retry does not renew a
-    /// record. With a retention of zero nothing is remembered and every
-    /// proposal is decided as a new operation.
+    /// Builds an aperture in `scope`, as [`InMemoryFileAperture::new`] does,
+    /// that keeps no more than `limits` allow.
     #[must_use]
-    pub const fn with_operation_retention(scope: FileBindingScope, retention: usize) -> Self {
+    pub const fn with_session_limits(
+        scope: FileBindingScope,
+        incarnation: FileApertureIncarnation,
+        limits: FileSessionLimits,
+    ) -> Self {
         Self {
             scope,
             next_observation_id: 0,
@@ -1210,10 +1232,57 @@ impl InMemoryFileAperture {
             bound_hosts: BTreeMap::new(),
             sites: BTreeMap::new(),
             issued: IssuedBases(BTreeMap::new()),
-            operations: BTreeMap::new(),
-            operation_order: VecDeque::new(),
-            operation_retention: retention,
+            sessions: Sessions::new(incarnation, limits),
         }
+    }
+
+    /// Opens a session for one issuer to number its operations in.
+    ///
+    /// The issuer writes the session down and then confirms it with
+    /// [`InMemoryFileAperture::confirm_session`], before it proposes anything
+    /// in it. When every session is taken, the oldest that was never
+    /// confirmed gives way: its issuer may never have heard of it, and
+    /// nothing was decided in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileSessionError::NoRoom`] when every session is taken and
+    /// confirmed. None of them is taken away, because its issuer may be
+    /// waiting for an answer. Returns [`FileSessionError::Exhausted`] when
+    /// there is no identity left that was not issued.
+    pub fn open_session(&mut self) -> Result<FileSessionId, FileSessionError> {
+        self.sessions.open()
+    }
+
+    /// Confirms that the issuer of a session has written it down. From then
+    /// on only [`InMemoryFileAperture::close_session`] ends it. Confirming it
+    /// again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileSessionError::NotLive`] when the session gave way or
+    /// was closed. The issuer opens another. It has lost nothing if it never
+    /// confirmed this one.
+    pub fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        self.sessions.confirm(session)
+    }
+
+    /// Ends a session whose issuer is finished with every operation in it.
+    ///
+    /// Everything the aperture decided in it is forgotten, and a request
+    /// that still arrives for it is answered
+    /// [`FileProposalError::OutcomeUnknown`]. Closing a session that is not
+    /// live changes nothing, so an issuer that did not hear the answer closes
+    /// it again.
+    pub fn close_session(&mut self, session: FileSessionId) {
+        self.sessions.close(session);
+    }
+
+    /// How many decided operations the aperture remembers now. It is never
+    /// more than its limits' sessions times their window.
+    #[must_use]
+    pub fn remembered_operations(&self) -> usize {
+        self.sessions.recorded()
     }
 
     /// Returns the scope this aperture was opened in.
@@ -1449,8 +1518,13 @@ impl InMemoryFileAperture {
     ///
     /// A proposal whose operation ID the aperture remembers is not decided
     /// again. With the same input it is a retry, and the receipt carries the
-    /// decision the operation first got. A retry after the record has been
-    /// forgotten is decided as a new operation.
+    /// decision the operation first got. An operation is forgotten only
+    /// after its caller acknowledged it or closed its session, and then it is
+    /// not decided again either.
+    ///
+    /// A proposal that is malformed changes nothing, and its acknowledgement
+    /// is not taken. Any other proposal's is, also when the proposal itself
+    /// gets no decision.
     ///
     /// The contract version is read before anything else in the proposal.
     /// This reference supports [`FileContractVersion::CURRENT`] and no
@@ -1461,8 +1535,14 @@ impl InMemoryFileAperture {
     ///
     /// Returns [`FileProposalError::MalformedRequest`] when the proposal
     /// names a contract version this aperture does not support, when the
-    /// proposed bytes are too long for deterministic encoding, or when the
-    /// operation ID is one the aperture remembers with different input.
+    /// proposed bytes are too long for deterministic encoding, when the
+    /// operation ID is one the aperture remembers with different input, when
+    /// its session was never issued or never confirmed, or when the proposal
+    /// acknowledges an operation that is not settled.
+    /// Returns [`FileProposalError::OutcomeUnknown`] when the operation may
+    /// have been decided and nothing is recorded of it, and
+    /// [`FileProposalError::WindowFull`] when its session has too many
+    /// operations its caller is not finished with.
     /// Returns [`FileProposalError::InfrastructureFailure`] when the site has
     /// no revision left to advance to. None of these is a refusal.
     pub fn propose_content(
@@ -1472,6 +1552,7 @@ impl InMemoryFileAperture {
         let FileContentProposal {
             contract_version,
             operation_id,
+            acknowledged_through,
             capability,
             site_id,
             basis,
@@ -1504,18 +1585,70 @@ impl InMemoryFileAperture {
             runtime: FileRuntimeEvidence::unavailable(FileEvidenceGap::NoRuntime),
         };
 
-        if let Some(record) = self.operations.get(&operation_id) {
-            if record.input != input {
+        self.check_acknowledgement(operation_id, acknowledged_through)
+            .map_err(FileProposalError::MalformedRequest)?;
+        let session = operation_id.session();
+        let known = match self.sessions.standing(operation_id, acknowledged_through) {
+            Standing::NeverIssued => {
+                return Err(FileProposalError::MalformedRequest(
+                    FileApertureError::UnknownSession { session },
+                ));
+            }
+            Standing::Unconfirmed => {
+                return Err(FileProposalError::MalformedRequest(
+                    FileApertureError::UnconfirmedSession { session },
+                ));
+            }
+            Standing::Decided(record) if record.input != input => {
                 return Err(FileProposalError::MalformedRequest(
                     FileApertureError::OperationIdReused { operation_id },
                 ));
             }
+            Standing::Decided(record) => Ok(Some(*record)),
+            Standing::New => Ok(None),
+            Standing::Forgotten => Err(FileProposalError::OutcomeUnknown { operation_id }),
+            Standing::PastTheWindow { last } => {
+                Err(FileProposalError::WindowFull { operation_id, last })
+            }
+        };
+        self.sessions.acknowledge(session, acknowledged_through);
+        if let Some(record) = known? {
             return Ok(decided(record.decision(bytes), record.revisions));
         }
 
         let (decision, revisions) = self.decide(input, bytes)?;
-        self.remember(operation_id, input, &decision, revisions);
+        self.sessions.record(
+            operation_id,
+            OperationRecord {
+                input,
+                outcome: RecordedOutcome::of(&decision),
+                revisions,
+            },
+        );
         Ok(decided(decision, revisions))
+    }
+
+    /// Refuses an acknowledgement its caller cannot mean. A caller that
+    /// proposes an operation still waits for that one, and it is finished
+    /// only with operations that were decided.
+    fn check_acknowledgement(
+        &self,
+        operation_id: FileOperationId,
+        through: u64,
+    ) -> Result<(), FileApertureError> {
+        let session = operation_id.session();
+        let number = operation_id.number();
+        if through >= number.get() {
+            return Err(FileApertureError::UnsettledAcknowledged { session, number });
+        }
+        self.sessions
+            .check_acknowledgement(session, through)
+            .map_err(
+                |UndecidedAcknowledged { number }| FileApertureError::UnsettledAcknowledged {
+                    session,
+                    number,
+                },
+            )
     }
 
     /// Decides an operation the aperture does not remember, and names the
@@ -1577,34 +1710,6 @@ impl InMemoryFileAperture {
             FileContentDecision::Committed { projection },
             Revisions::between(prior, settled),
         ))
-    }
-
-    /// Remembers a decided operation, forgetting the oldest to make room.
-    fn remember(
-        &mut self,
-        operation_id: FileOperationId,
-        input: OperationInput,
-        decision: &FileContentDecision,
-        revisions: Revisions,
-    ) {
-        if self.operation_retention == 0 {
-            return;
-        }
-        while self.operation_order.len() >= self.operation_retention {
-            let Some(oldest) = self.operation_order.pop_front() else {
-                break;
-            };
-            self.operations.remove(&oldest);
-        }
-        self.operations.insert(
-            operation_id,
-            OperationRecord {
-                input,
-                outcome: RecordedOutcome::of(decision),
-                revisions,
-            },
-        );
-        self.operation_order.push_back(operation_id);
     }
 
     /// Verifies that host material matches an admitted Echo projection.

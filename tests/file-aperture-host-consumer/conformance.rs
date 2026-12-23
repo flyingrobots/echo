@@ -814,7 +814,7 @@ fn unsupported(version: FileContractVersion) -> FileProposalError {
 /// The same request in the current version is then decided by both.
 #[test]
 fn a_request_in_an_unsupported_contract_version_is_malformed_for_both() {
-    for number in [0, 2, u32::MAX] {
+    for number in [0, 1, u32::MAX] {
         let version = FileContractVersion::from_u32(number);
         assert_ne!(version, FileContractVersion::CURRENT);
         let (mut reference, readme, reference_basis) = reference();
@@ -874,7 +874,7 @@ fn a_request_in_an_unsupported_contract_version_is_malformed_for_both() {
 /// malformed for its version.
 #[test]
 fn the_binding_reads_the_contract_version_before_anything_else() {
-    let version = FileContractVersion::from_u32(2);
+    let version = FileContractVersion::from_u32(1);
     let in_that_version = |mut request: FileContentProposal| {
         request.contract_version = version;
         request

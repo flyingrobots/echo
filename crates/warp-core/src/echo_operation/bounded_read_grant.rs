@@ -15,7 +15,8 @@
 //! Nothing here authorizes an aperture or checks a capability: for a bounded
 //! read the aperture check is admission's (echo#1078) and the capability
 //! check is evaluation's (echo#1082). `TrustedRuntimeHost::read_atom_under_grant`
-//! makes both itself, before it looks at any state (echo#1752).
+//! and `TrustedRuntimeHost::discover_node_under_grant` make both themselves,
+//! before they look at any state (echo#1752, echo#1794).
 #![deny(clippy::arithmetic_side_effects)]
 
 use echo_runtime_schema::WorldlineId;
@@ -29,9 +30,10 @@ const GRANT_SCHEMA: &str = "echo.bounded-read-grant/v1";
 /// The identity domain of the grant document (C009, Table 57).
 const GRANT_IDENTITY_DOMAIN: &[u8] = b"echo:bounded-read-grant:v1\0";
 
-/// The most capability labels a grant may hold: Table 59 has one label, and
-/// C009 "Decoding" refuses a header announcing more than one.
-pub const MAX_BOUNDED_READ_GRANT_CAPABILITIES: usize = 1;
+/// The most capability labels a grant may hold: Table 59 has two labels since
+/// the owner's amendment of 2026-12-23, and a header announcing more is
+/// refused.
+pub const MAX_BOUNDED_READ_GRANT_CAPABILITIES: usize = 2;
 
 /// The most authorization entries a grant may hold (C009, Table 57).
 pub const MAX_BOUNDED_READ_GRANT_AUTHORIZATIONS: usize = 64;
@@ -41,10 +43,19 @@ pub const MAX_BOUNDED_READ_GRANT_AUTHORIZATIONS: usize = 64;
 pub const MAX_BOUNDED_READ_GRANT_NODE_KEYS: usize = 65_536;
 
 /// A capability label of the current grant format (C009, Table 59).
+///
+/// The variants are in the order of their labels' bytes, which is the order a
+/// grant lists them in. Neither implies the other, and a grant without labels
+/// confers neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EchoBoundedReadCapabilityV1 {
-    /// `ReadAtoms`: needed by a plan with a typed atom read; the oracle's
-    /// `Capability::ReadAtoms`.
+    /// `Discover`: whether a node the grant covers is present or absent, and
+    /// the type of one that is present. It gives no content, and no authored
+    /// read needs it or is satisfied by it.
+    Discover,
+    /// `ReadAtoms`: the content of a node the grant covers, and nothing of a
+    /// node that is absent. It is needed by a plan with a typed atom read; the
+    /// oracle's `Capability::ReadAtoms`.
     ReadAtoms,
 }
 
@@ -53,12 +64,17 @@ impl EchoBoundedReadCapabilityV1 {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Discover => "Discover",
             Self::ReadAtoms => "ReadAtoms",
         }
     }
 
     fn from_label(label: &[u8]) -> Option<Self> {
-        (label == b"ReadAtoms").then_some(Self::ReadAtoms)
+        match label {
+            b"Discover" => Some(Self::Discover),
+            b"ReadAtoms" => Some(Self::ReadAtoms),
+            _ => None,
+        }
     }
 }
 
@@ -297,11 +313,13 @@ impl EchoBoundedReadGrantV1 {
     }
 
     /// The grant's capabilities as the evaluator checks them (C009,
-    /// "Evaluation"): `ReadAtoms` maps to the plan's `ReadAtoms`.
+    /// "Evaluation"): `ReadAtoms` maps to the plan's `ReadAtoms`. `Discover`
+    /// maps to nothing, because no plan can need it.
     pub(crate) fn read_capabilities(&self) -> super::bounded_read::ReadCapabilities {
         self.capabilities.iter().fold(
             super::bounded_read::ReadCapabilities::none(),
             |held, capability| match capability {
+                EchoBoundedReadCapabilityV1::Discover => held,
                 EchoBoundedReadCapabilityV1::ReadAtoms => {
                     held.with(super::bounded_read::ReadCapability::ReadAtoms)
                 }

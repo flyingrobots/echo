@@ -151,7 +151,7 @@ Clarified by C010 (2026-11-30): Echo publishes the target IR schema, but its sou
 The section [The bounded-read grant: read capability and authorized aperture](one-admission-path.md#the-bounded-read-grant-read-capability-and-authorized-aperture) of the design is ruling C009 of 2026-11-30, for flyingrobots/echo#1077. Claude made it under the owner's delegation, after independent counsel (codex) approved its wording in a second round. The owner may overrule it. It fixes the representation C006 left open and changes no adopted decision or earlier ruling:
 
 - **G1:** a `BoundedRead` grant is a canonical document whose identity is the invocation's `authority_grant_identity`. Policy and grant are installed together by one operation that refuses a mismatched pair; a host without a grant matching its policy leaves bounded reads pending, without a code, after step A; admitted evidence keeps its grant.
-- **G2:** `capabilities` is a closed, sorted label array; its one label is `ReadAtoms`, and `[]` lacks the capability. _Amended by the owner on 2026-12-23: `Discover` becomes a second label (see [the amendment](#owner-amendment-of-2026-12-23-c009-the-label-discover))._ The evaluator reads it from the admitted evidence. The witness compares structured violation fields, never `Debug` strings or violation digests. The Ambyte specification does not state this rule for the typed-atom profile; the comparison is agreement with the oracle under C006, not specification conformance.
+- **G2:** `capabilities` is a closed, sorted label array; its one label was `ReadAtoms`, and `[]` lacks the capability. _Amended by the owner on 2026-12-23: `Discover` is a second label (see [the amendment](#owner-amendment-of-2026-12-23-c009-the-label-discover))._ The evaluator reads it from the admitted evidence. The witness compares structured violation fields, never `Debug` strings or violation digests. The Ambyte specification does not state this rule for the typed-atom profile; the comparison is agreement with the oracle under C006, not specification conformance.
 - **G3:** per-worldline authorizations, bytewise ordered, each either explicit node keys or an explicit whole worldline; at most 64 entries and 65,536 keys, refused from array headers; at most 5,574,796 encoded bytes.
 - **G4:** C007's order is kept: step A, the grant skip, the C005 checks, then the aperture check, which does not depend on capability membership.
 - **G5:** existing invocation, policy, receipt and package layouts and hash recipes are unchanged; unchanged fixed-operation bytes and identities are an acceptance requirement.
@@ -998,7 +998,7 @@ Ruled on flyingrobots/echo#1296 without counsel; codex re-review queued.
 
 ## Owner amendment of 2026-12-23: C009, the label `Discover`
 
-Ruled by the owner on 2026-12-23, when he accepted [the design for naming files](file-names.md) under flyingrobots/echo#1770. It amends G2, which Claude ruled under the owner's delegation. Not implemented.
+Ruled by the owner on 2026-12-23, when he accepted [the design for naming files](file-names.md) under flyingrobots/echo#1770. It amends G2, which Claude ruled under the owner's delegation. Implemented by flyingrobots/echo#1794.
 
 The owner's words: "Explicitly amend C009 and preserve the meaning and identity of existing grants."
 

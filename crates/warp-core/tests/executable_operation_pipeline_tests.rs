@@ -9395,6 +9395,10 @@ mod bounded_read_observation;
 mod bounded_read_abort;
 
 #[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/bounded_read_discover_grant.rs"]
+mod bounded_read_discover_grant;
+
+#[cfg(feature = "host_test")]
 #[path = "executable_operation_pipeline/bounded_read_attempt_faults.rs"]
 mod bounded_read_attempt_faults;
 

@@ -28,7 +28,10 @@ mod observation_cache;
 mod observed_context;
 mod retained_strands;
 
-pub use granted_read::{GrantedAtomRead, GrantedAtomReadError, MAX_GRANTED_ATOM_READ_BYTES};
+pub use granted_read::{
+    GrantedAtomRead, GrantedAtomReadError, GrantedDiscoveryError, GrantedNodeDiscovery,
+    GrantedNodePresence, MAX_GRANTED_ATOM_READ_BYTES,
+};
 pub use host_sessions::{
     HostSessionError, HostSessionId, HostSessionState, MAX_LIVE_HOST_SESSIONS,
 };

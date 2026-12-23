@@ -1540,6 +1540,8 @@ pub trait WalStorePort {
     ) -> Result<WalSegmentSeal, WalStoreError>;
 
     /// Truncates the uncommitted tail after the given LSN.
+    ///
+    /// A store that shares its log refuses this without the writer lease.
     fn truncate_tail_after(&mut self, after_lsn: Lsn) -> Result<(), WalStoreError>;
 
     /// Publishes a manifest.
@@ -5901,15 +5903,32 @@ impl FilesystemWalStore {
 
     /// Recovers committed transactions from this store's segments, counting
     /// the scan in [`Self::recovery_work`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error if the log is damaged. A writable recovery
+    /// removes the tail, so a store that does not hold the writer lease gets
+    /// [`WalStoreError::WriterEpochLeaseUnavailable`], see
+    /// [`Self::acquire_writer_lease`].
     pub fn recover(
         &self,
         mode: RecoveryAccessMode,
     ) -> Result<RecoveryScanReport, WalRecoveryError> {
         use std::sync::atomic::Ordering::Relaxed;
+        let lease = match mode {
+            RecoveryAccessMode::ReadOnly => None,
+            RecoveryAccessMode::Writable => Some(self.held_writer_lease()?),
+        };
         self.recovery_scans.fetch_add(1, Relaxed);
-        recover_filesystem_segments(&self.root, mode, Some(self.segment_id), &mut |frames| {
-            self.recovery_frames.fetch_add(frames, Relaxed);
-        })
+        recover_filesystem_segments(
+            &self.root,
+            lease,
+            Some(self.segment_id),
+            &mut |frames| {
+                self.recovery_frames.fetch_add(frames, Relaxed);
+            },
+            &mut |_| Ok(()),
+        )
     }
 
     /// Returns the recovery scans this store has run and the frames they
@@ -5997,6 +6016,14 @@ impl FilesystemWalStore {
         self.epoch_closures.clear();
         self.epoch_closures.insert(latest.epoch_id, latest_closure);
         self.closed_epochs.push(latest);
+    }
+
+    /// The lease this store holds. Whoever cuts the log needs it, also before
+    /// a writer epoch is admitted under it.
+    fn held_writer_lease(&self) -> Result<&WriterEpochLock, WalStoreError> {
+        self.writer_lock
+            .as_ref()
+            .ok_or(WalStoreError::WriterEpochLeaseUnavailable)
     }
 
     fn ensure_writer_lock(&self) -> Result<(), WalStoreError> {
@@ -6693,6 +6720,7 @@ impl WalStorePort for FilesystemWalStore {
     }
 
     fn truncate_tail_after(&mut self, after_lsn: Lsn) -> Result<(), WalStoreError> {
+        let lease = self.held_writer_lease()?;
         self.ensure_deferred_commit_sync_has_not_failed()?;
         if !self.deferred_commits.is_empty() {
             // Truncation could remove a record whose sync is still owed, and
@@ -6711,12 +6739,9 @@ impl WalStorePort for FilesystemWalStore {
                 "truncation removes only the uncommitted tail".to_owned(),
             ));
         }
-        truncate_filesystem_segments(
-            &self.root,
-            Some(after_lsn),
-            Some(self.segment_id),
-            &mut |_| Ok(()),
-        )
+        truncate_filesystem_segments(lease, Some(after_lsn), Some(self.segment_id), &mut |_| {
+            Ok(())
+        })
     }
 
     fn publish_manifest(
@@ -6796,25 +6821,74 @@ pub struct FilesystemRecoveryWork {
 
 /// Recovers committed transactions from filesystem WAL segments.
 ///
+/// A writable recovery removes the tail, and only the writer lease tells the
+/// tail of a stopped writer from the save of a live one. So it takes the
+/// lease, judges the log while it holds it, and gives it back at the end. A
+/// damaged log is refused before that, so not even the lock file is made.
+///
 /// This free function counts no work. [`FilesystemWalStore::recover`] runs the
 /// same scan and counts it on the store.
+///
+/// # Errors
+///
+/// Returns a store error if the log is damaged, and
+/// [`WalStoreError::WriterEpochLeaseUnavailable`] for a writable recovery
+/// while another writer holds the lease.
 pub fn recover_filesystem_store(
     root: impl AsRef<Path>,
     mode: RecoveryAccessMode,
 ) -> Result<RecoveryScanReport, WalRecoveryError> {
-    recover_filesystem_segments(root.as_ref(), mode, None, &mut |_| {})
+    recover_filesystem_store_with_steps(root.as_ref(), mode, &mut |_| Ok(()))
+}
+
+fn recover_filesystem_store_with_steps(
+    root: &Path,
+    mode: RecoveryAccessMode,
+    on_step: &mut dyn FnMut(TruncationStep) -> Result<(), WalStoreError>,
+) -> Result<RecoveryScanReport, WalRecoveryError> {
+    let report = recover_filesystem_segments(root, None, None, &mut |_| {}, on_step)?;
+    if mode == RecoveryAccessMode::ReadOnly {
+        return Ok(report);
+    }
+    on_step(TruncationStep::LogReadBeforeLease)?;
+    // That report is out of date: a writer may have gone on since.
+    drop(report);
+    let lease = acquire_writer_epoch_lock(root)?;
+    recover_filesystem_segments(root, Some(&lease), None, &mut |_| {}, on_step)
+}
+
+/// Runs a writable recovery and calls `at_step` at each point where a crash
+/// or another writer could get between two of its steps. The argument says
+/// whether the recovery holds the lease there.
+#[cfg(test)]
+pub(crate) fn recover_filesystem_store_with_steps_for_test(
+    root: &Path,
+    at_step: &mut dyn FnMut(bool),
+) -> Result<RecoveryScanReport, WalRecoveryError> {
+    recover_filesystem_store_with_steps(root, RecoveryAccessMode::Writable, &mut |step| {
+        at_step(step != TruncationStep::LogReadBeforeLease);
+        Ok(())
+    })
 }
 
 /// Scans `root`, reporting the number of decoded frames through `decoded`
 /// once segment decoding succeeds.
-/// Recovers a log. `active` is the segment of the store that asks, if one does:
-/// a truncation can empty it, and does not remove it.
+///
+/// With a `lease` the recovery is writable: it removes the tail it finds.
+/// Without one it only reads. `active` is the segment of the store that asks,
+/// if one does: a truncation can empty it, and does not remove it.
 fn recover_filesystem_segments(
     root: &Path,
-    mode: RecoveryAccessMode,
+    lease: Option<&WriterEpochLock>,
     active: Option<WalSegmentId>,
     decoded: &mut dyn FnMut(u64),
+    on_step: &mut dyn FnMut(TruncationStep) -> Result<(), WalStoreError>,
 ) -> Result<RecoveryScanReport, WalRecoveryError> {
+    let mode = if lease.is_some() {
+        RecoveryAccessMode::Writable
+    } else {
+        RecoveryAccessMode::ReadOnly
+    };
     let (frames, commits, torn_tail) = read_filesystem_segments(root)?;
     decoded(frames.len() as u64);
     let mut report = recover_from_frames_and_commits(&frames, &commits, mode)?;
@@ -6836,12 +6910,12 @@ fn recover_filesystem_segments(
             }
         };
     }
-    match (mode, report.tail_posture) {
-        (RecoveryAccessMode::Writable, RecoveryTailPosture::TruncatedAfter(lsn)) => {
-            truncate_filesystem_segments(root, Some(lsn), active, &mut |_| Ok(()))?;
+    match (lease, report.tail_posture) {
+        (Some(lease), RecoveryTailPosture::TruncatedAfter(lsn)) => {
+            truncate_filesystem_segments(lease, Some(lsn), active, on_step)?;
         }
-        (RecoveryAccessMode::Writable, RecoveryTailPosture::TruncatedAll) => {
-            truncate_filesystem_segments(root, None, active, &mut |_| Ok(()))?;
+        (Some(lease), RecoveryTailPosture::TruncatedAll) => {
+            truncate_filesystem_segments(lease, None, active, on_step)?;
         }
         _ => {}
     }
@@ -8491,7 +8565,11 @@ pub(crate) fn truncate_filesystem_segments_failing_at_for_test(
     fail_at: usize,
 ) -> (usize, Result<(), WalStoreError>) {
     let mut steps = 0usize;
-    let result = truncate_filesystem_segments(root, keep_through, None, &mut |_| {
+    let lease = match acquire_writer_epoch_lock(root) {
+        Ok(lease) => lease,
+        Err(error) => return (steps, Err(error)),
+    };
+    let result = truncate_filesystem_segments(&lease, keep_through, None, &mut |_| {
         steps += 1;
         if steps == fail_at {
             return Err(WalStoreError::Io("injected truncation fault".to_owned()));
@@ -8501,9 +8579,12 @@ pub(crate) fn truncate_filesystem_segments_failing_at_for_test(
     (steps, result)
 }
 
-/// A point in a truncation where a crash can interrupt it.
+/// A point in a truncation, or in the recovery that asks for it, where a crash
+/// can interrupt it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TruncationStep {
+    /// The recovery has read the log once and does not have the lease yet.
+    LogReadBeforeLease,
     /// The bytes a segment loses are in a synced scratch file.
     RemovedBytesWritten,
     /// The scratch file has the name the removed bytes keep.
@@ -8584,25 +8665,41 @@ impl SegmentTruncationPlan {
 /// leaves a gap in the segment sequence; rotation refuses a next segment that
 /// already exists, so an emptied one cannot stay. The `active` segment of a
 /// live store stays and is emptied, as a rotation leaves it: the store goes on
-/// with it, and takes a segment that is missing for a lost one. Records stay in the segment
-/// they were written to, and their bytes and order stay as they were.
+/// with it. If that segment is missing it was lost, and the truncation refuses
+/// instead of making a new one. Records stay in the segment they were written
+/// to, and their bytes and order stay as they were.
+///
+/// Only the writer lease tells a tail from the save of a live writer, so the
+/// truncation takes it as an argument, and cuts the log that it covers. The
+/// caller decides on `keep_through` while it holds the same lease.
 ///
 /// A crash at any step leaves a log that recovery reads as the same committed
 /// history, possibly with the tail still present. Running the truncation
 /// again finishes it.
 fn truncate_filesystem_segments(
-    root: &Path,
+    lease: &WriterEpochLock,
     keep_through: Option<Lsn>,
     active: Option<WalSegmentId>,
     on_step: &mut dyn FnMut(TruncationStep) -> Result<(), WalStoreError>,
 ) -> Result<(), WalStoreError> {
+    let root = lease.root.as_path();
     let mut plans = Vec::new();
     visit_filesystem_segments(root, &mut |path, scan, bytes| {
         plans.push(SegmentTruncationPlan::new(path, &scan, bytes, keep_through));
     })?;
+    if let Some(active) = active {
+        let mut found = false;
+        for plan in &plans {
+            found |= parse_segment_id(&plan.path)? == active;
+        }
+        if !found {
+            return Err(WalStoreError::Io(format!(
+                "WAL segment {} is missing",
+                active.as_u64()
+            )));
+        }
+    }
 
-    fs::create_dir_all(root)?;
-    fs::create_dir_all(segments_dir(root))?;
     remove_stale_rewrite_scratch_files(root)?;
     keep_removed_bytes(root, &plans, on_step)?;
 
@@ -8635,12 +8732,6 @@ fn truncate_filesystem_segments(
         on_step(TruncationStep::SegmentRemoved)?;
         sync_containing_directory(&plan.path)?;
         on_step(TruncationStep::DirectorySynced)?;
-    }
-
-    if plans.is_empty() {
-        let path = segment_path(root, WalSegmentId::from_raw(1));
-        File::create(&path)?.sync_all()?;
-        sync_containing_directory(&path)?;
     }
     Ok(())
 }
@@ -9193,14 +9284,18 @@ fn reconcile_writer_epoch_closures(
     Ok(())
 }
 
+/// The writer lease of the log at `root`, held until it is dropped.
 #[derive(Debug)]
-struct WriterEpochLock(File);
+struct WriterEpochLock {
+    root: PathBuf,
+    file: File,
+}
 
 impl Drop for WriterEpochLock {
     fn drop(&mut self) {
         // A concurrent fork can retain the open file description until exec.
         // Best-effort explicit release must precede closing this descriptor.
-        let _ = self.0.unlock();
+        let _ = self.file.unlock();
     }
 }
 
@@ -9218,7 +9313,10 @@ fn acquire_writer_epoch_lock(root: &Path) -> Result<WriterEpochLock, WalStoreErr
             std::fs::TryLockError::Error(error) => Err(error.into()),
         };
     }
-    Ok(WriterEpochLock(lock))
+    Ok(WriterEpochLock {
+        root: root.to_path_buf(),
+        file: lock,
+    })
 }
 
 #[cfg(test)]
@@ -9247,7 +9345,7 @@ mod writer_lease_tests {
         let lease = acquire_writer_epoch_lock(&root).expect("first writer");
         // Model the open-file-description lifetime retained across fork before
         // exec closes inherited descriptors, without relying on race timing.
-        let retained = lease.0.try_clone().expect("retained descriptor");
+        let retained = lease.file.try_clone().expect("retained descriptor");
         assert!(matches!(
             acquire_writer_epoch_lock(&root),
             Err(WalStoreError::WriterEpochLeaseUnavailable)

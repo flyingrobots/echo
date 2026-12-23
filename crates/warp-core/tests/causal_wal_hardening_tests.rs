@@ -3100,6 +3100,8 @@ fn writable_recovery_rewrite_preserves_canonical_segments_directory() {
     let mut fixture = WalHardeningFixture::new("layout-rewrite");
     fixture.append_submission("layout-rewrite", Lsn::from_raw(0));
     fixture.append_uncommitted_tick_frame("layout-rewrite-tail", Lsn::from_raw(2));
+    // The writer stops. Its lease keeps every other recovery from the tail.
+    drop(fixture.store);
 
     let report = must_ok(recover_filesystem_store(
         &fixture.root,

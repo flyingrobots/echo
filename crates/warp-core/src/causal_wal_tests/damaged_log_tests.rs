@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::causal_wal::{
-    canonical_segment_path, recover_wal_segment_bytes,
-    truncate_filesystem_segments_failing_at_for_test,
+    canonical_segment_path, recover_filesystem_store_with_steps_for_test,
+    recover_wal_segment_bytes, truncate_filesystem_segments_failing_at_for_test,
 };
 
 /// The log in which a damaged length first lost history: a file aperture's
@@ -1249,6 +1249,7 @@ fn a_writer_starts_an_empty_log_at_its_first_position() {
         "damage-first",
         Lsn::from_raw(0),
     )));
+    drop(store);
     assert_eq!(recovered(&root, "from the start").transactions.len(), 1);
 }
 
@@ -1401,5 +1402,176 @@ fn a_store_truncates_only_its_uncommitted_tail() {
     let before = contents(&root);
     assert!(store.truncate_tail_after(Lsn::from_raw(1)).is_err());
     assert_eq!(contents(&root), before);
+    drop(store);
     assert_eq!(recovered(&root, "by position").transactions.len(), 2);
+}
+
+/// A live writer with one save in the log, in the middle of the next one.
+fn in_the_middle_of_a_save(label: &str) -> (PathBuf, FilesystemWalStore, WalCommittedTransaction) {
+    let root = temp_wal_dir(label);
+    let mut live = must_ok(FilesystemWalStore::open(&root, FIRST));
+    must_ok(live.acquire_writer_epoch(writer_epoch_request()));
+    must_ok(live.append_transaction(durable_submission_transaction(
+        "damage-first",
+        Lsn::from_raw(0),
+    )));
+    let next = durable_submission_transaction("damage-second", Lsn::from_raw(2));
+    must_ok(live.append_frame(epoch_id(), next.frames[0].clone()));
+    (root, live, next)
+}
+
+/// The rest of the save, up to its acknowledgement.
+fn finish_the_save(live: &mut FilesystemWalStore, save: &WalCommittedTransaction) {
+    for frame in &save.frames[1..] {
+        must_ok(live.append_frame(epoch_id(), frame.clone()));
+    }
+    must_ok(live.flush_commit(epoch_id(), save.commit.clone()));
+}
+
+fn is_refused_without_the_lease<T: std::fmt::Debug>(answer: Result<T, WalRecoveryError>) {
+    assert!(
+        matches!(
+            answer,
+            Err(WalRecoveryError::Store(
+                WalStoreError::WriterEpochLeaseUnavailable
+            ))
+        ),
+        "{answer:?}"
+    );
+}
+
+/// The frames of a save under way look like the tail of a stopped one. Only
+/// the lease tells the two apart. A recovery that cut them left a log that
+/// every opening refused, behind an acknowledged save.
+#[test]
+fn a_recovery_does_not_cut_a_live_save() {
+    let (root, mut live, save) = in_the_middle_of_a_save("during-a-save");
+    let answer = recover_filesystem_store(&root, RecoveryAccessMode::Writable);
+    finish_the_save(&mut live, &save);
+    drop(live);
+    assert_eq!(recovered(&root, "after the save").transactions.len(), 2);
+    is_refused_without_the_lease(answer);
+    assert!(!root.join("removed").exists());
+}
+
+/// The save is acknowledged after the tail was judged and before the segment
+/// is replaced. The replacement took the acknowledged save with it.
+#[test]
+fn a_recovery_does_not_replace_a_segment_a_save_was_acknowledged_in() {
+    let (root, mut live, save) = in_the_middle_of_a_save("before-the-cut");
+    let mut unfinished = true;
+    let answer = recover_filesystem_store_with_steps_for_test(&root, &mut |_| {
+        if std::mem::take(&mut unfinished) {
+            finish_the_save(&mut live, &save);
+        }
+    });
+    if unfinished {
+        finish_the_save(&mut live, &save);
+    }
+    drop(live);
+    assert_eq!(recovered(&root, "after the save").transactions.len(), 2);
+    is_refused_without_the_lease(answer);
+}
+
+/// The writer finishes its save and stops after the recovery first read the
+/// log. What decides is what the log holds under the lease.
+#[test]
+fn a_recovery_judges_the_log_again_under_the_lease() {
+    let (root, mut live, save) = in_the_middle_of_a_save("judged-twice");
+    finish_the_save(&mut live, &save);
+    let finished = contents(&root);
+    drop(live);
+
+    let (root, live, save) = in_the_middle_of_a_save("judged-again");
+    let mut live = Some(live);
+    let report = must_ok(recover_filesystem_store_with_steps_for_test(
+        &root,
+        &mut |_| {
+            if let Some(mut live) = live.take() {
+                finish_the_save(&mut live, &save);
+            }
+        },
+    ));
+    assert_eq!(report.transactions.len(), 2);
+    assert_eq!(report.tail_posture, RecoveryTailPosture::Clean);
+    assert!(finished.values().eq(contents(&root).values()));
+}
+
+/// Recovery holds the lease from its judgement to its last step, and gives it
+/// back.
+#[test]
+fn no_writer_starts_while_a_recovery_cuts() {
+    let (root, live, _) = in_the_middle_of_a_save("cut");
+    drop(live);
+    let mut writer = must_ok(FilesystemWalStore::open(&root, FIRST));
+    let mut steps = 0;
+    let report = must_ok(recover_filesystem_store_with_steps_for_test(
+        &root,
+        &mut |under_the_lease| {
+            if !under_the_lease {
+                return;
+            }
+            steps += 1;
+            assert_eq!(
+                writer.acquire_writer_lease(),
+                Err(WalStoreError::WriterEpochLeaseUnavailable),
+                "step {steps}"
+            );
+        },
+    ));
+    assert_eq!(report.transactions.len(), 1);
+    assert!(steps > 4, "{steps} steps");
+    must_ok(writer.acquire_writer_lease());
+}
+
+/// The other ways to cut a log, by a store that does not hold the lease.
+#[test]
+fn no_store_cuts_a_log_without_the_lease() {
+    let (root, live, _) = in_the_middle_of_a_save("no-lease");
+    let mut bystander = must_ok(FilesystemWalStore::open(&root, FIRST));
+    let mut live = Some(live);
+    for writer in ["at work", "gone"] {
+        let before = contents(&root);
+        assert_eq!(
+            bystander.truncate_tail_after(Lsn::from_raw(1)),
+            Err(WalStoreError::WriterEpochLeaseUnavailable),
+            "{writer}"
+        );
+        is_refused_without_the_lease(bystander.recover(RecoveryAccessMode::Writable));
+        assert_eq!(contents(&root), before, "{writer}");
+        drop(live.take());
+    }
+    must_ok(bystander.acquire_writer_lease());
+    must_ok(bystander.truncate_tail_after(Lsn::from_raw(1)));
+    let report = must_ok(bystander.recover(RecoveryAccessMode::Writable));
+    assert_eq!(report.transactions.len(), 1);
+}
+
+/// The segment of a store is gone. A truncation does not make it again: an
+/// empty one would hide that history was lost.
+#[test]
+fn a_cut_does_not_replace_a_segment_that_is_gone() {
+    for segment in [FIRST, SECOND] {
+        let root = temp_wal_dir(&format!("gone-{}", segment.as_u64()));
+        let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+        must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+        must_ok(store.append_transaction(durable_submission_transaction(
+            "damage-first",
+            Lsn::from_raw(0),
+        )));
+        if segment == SECOND {
+            must_ok(store.rotate_segment(epoch_id()));
+        }
+        must_ok(fs::remove_file(canonical_segment_path(&root, segment)));
+        let before = contents(&root);
+        let refused = must_err(
+            store.truncate_tail_after(Lsn::from_raw(1)),
+            "a segment is gone",
+        );
+        assert_eq!(
+            refused,
+            WalStoreError::Io(format!("WAL segment {} is missing", segment.as_u64()))
+        );
+        assert_eq!(contents(&root), before);
+    }
 }

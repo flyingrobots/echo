@@ -4546,6 +4546,7 @@ fn filesystem_writable_recovery_truncates_uncommitted_tail() {
         WalTickDecision::Applied,
     );
     must_ok(store.append_uncommitted_frame(epoch_id(), tx.frames[0].clone()));
+    drop(store);
 
     let writable = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::Writable));
     let read_only_after = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
@@ -5079,6 +5080,7 @@ fn filesystem_truncation_removes_a_segment_that_held_only_uncommitted_records() 
         ),
     ));
     let second_segment = store.segment_path();
+    drop(store);
 
     must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::Writable));
 

@@ -17,18 +17,19 @@
 //! later coordinate issues a different one for the same unchanged bytes.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use echo_file_aperture::{
-    CausalSiteId, FileApertureError, FileBasisToken, FileBindingFailure, FileBindingScope,
-    FileCapabilityRef, FileCommitId, FileContentDecision, FileContentDigest,
+    CausalSiteId, FileApertureError, FileApertureIncarnation, FileBasisToken, FileBindingFailure,
+    FileBindingScope, FileCapabilityRef, FileCommitId, FileContentDecision, FileContentDigest,
     FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContentRevision,
     FileContractVersion, FileEvidence, FileEvidenceGap, FileEvidenceRef, FileObstructionReason,
     FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCoordinate,
-    FileReadingKey, FileRuntimeEvidence, FileSettlementTick, FileSiteBinding, FileSiteId,
-    FileSiteIdentityPosture, FileStateRoot, FileSubmissionId, HostFileIdentity, HostFileSnapshot,
-    InMemoryFileAperture,
+    FileReadingKey, FileRuntimeEvidence, FileSessionId, FileSessionLimits, FileSettlementTick,
+    FileSiteBinding, FileSiteId, FileSiteIdentityPosture, FileStateRoot, FileSubmissionId,
+    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use warp_core::{
     echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
@@ -906,6 +907,26 @@ impl RuntimeFileAperture {
     }
 }
 
+/// The session these tests number their operations in. The runtime binding
+/// does not know sessions yet.
+const SESSION: FileSessionId =
+    FileSessionId::from_parts(FileApertureIncarnation::from_bytes([0x1A; 16]), 0);
+
+/// An in-memory reference in [`scope`] with [`SESSION`] open. The tests of
+/// one process share one sequence of operation numbers, so each reference
+/// sees numbers far apart, and its window is as wide as it can be.
+pub(crate) fn new_reference() -> InMemoryFileAperture {
+    let limits = FileSessionLimits {
+        window: NonZeroU64::MAX,
+        ..FileSessionLimits::DEFAULT
+    };
+    let mut reference =
+        InMemoryFileAperture::with_session_limits(scope(), SESSION.incarnation(), limits);
+    assert_eq!(reference.open_session(), Ok(SESSION));
+    reference.confirm_session(SESSION).expect("a session");
+    reference
+}
+
 /// Issues an operation ID no other proposal in this test process has.
 ///
 /// The in-memory reference recognizes a retry by this ID. The runtime
@@ -914,9 +935,7 @@ impl RuntimeFileAperture {
 fn next_operation_id() -> FileOperationId {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    let mut bytes = [0_u8; 16];
-    bytes[8..].copy_from_slice(&number.to_be_bytes());
-    FileOperationId::from_bytes(bytes)
+    FileOperationId::new(SESSION, NonZeroU64::new(number).expect("a number"))
 }
 
 /// The capability every proposal here is made under. The host's admission
@@ -995,7 +1014,7 @@ pub(crate) fn mount() -> RuntimeFileAperture {
 /// the mount's scope to the causal site [`mount`] binds it to: the one held
 /// on the node of its first file.
 pub(crate) fn reference() -> (InMemoryFileAperture, FileSiteId, FileBasisToken) {
-    let mut reference = InMemoryFileAperture::new(scope());
+    let mut reference = new_reference();
     let identity = HostFileIdentity::new(
         README,
         Some(format!("echo.file-host.mount:{README}").into_bytes()),

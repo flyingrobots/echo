@@ -79,7 +79,7 @@ A token is valid while its site has not been written since that read. That is a 
 - `Unchanged`: the proposal was valid and its bytes equal the current content. Nothing changed, and the basis it was made on stays valid. It carries the reading that basis was issued with, which can be of an earlier coordinate than the aperture's current one.
 - `Obstructed`: the proposal was refused and nothing changed. It carries a `FileObstructionReason`: a stale basis, an unknown basis, a footprint conflict, a policy denial, missing evidence or an unresolved site.
 
-A refusal is a decision, so it arrives as `Ok`. A proposal that got no decision is a `FileProposalError`: a malformed request, an infrastructure failure, or an indeterminate settlement, where the proposal was submitted and may have committed. That type has no variant for a refusal, so a caller cannot read one as the other.
+A refusal is a decision, so it arrives as `Ok`. A proposal that got no decision is a `FileProposalError`: a malformed request, an infrastructure failure, an indeterminate settlement, where the proposal was submitted and may have committed, `OutcomeUnknown`, where an earlier submission of the same operation may have, or `WindowFull`, where nothing was decided. That type has no variant for a refusal, so a caller cannot read one as the other.
 
 The basis is validated before the bytes are compared. A proposal on a basis the site has left is `Obstructed` when its bytes equal what its writer read, and when they equal what the site holds now.
 
@@ -104,24 +104,38 @@ No constructor in this crate produces a runtime identifier from nothing. Each id
 
 ## What a request carries
 
-A `FileContentProposal` is a request. `FileContentProposal::new` takes the operation ID, the capability, the site, the basis and the bytes, and stamps the contract version.
+A `FileContentProposal` is a request. `FileContentProposal::new` takes the operation ID, the capability, the site, the basis and the bytes, and stamps the contract version. `acknowledging` adds what the caller is finished with. A proposal without it acknowledges nothing.
 
-- **Contract version.** `FileContractVersion`, a number. This crate states version 1, `FileContractVersion::CURRENT`. An aperture reads the version before anything else in a request. One it does not support is refused as `FileProposalError::MalformedRequest(FileApertureError::UnsupportedContractVersion)`: an error, so no caller can read it as an obstruction. Nothing is decided or remembered for it. `InMemoryFileAperture` supports the current version and no other.
-- **Capability or session.** `FileCapabilityRef`, thirty-two opaque bytes that whoever grants authority issued. A request names the authority it is made under, and an aperture never deduces one from a path. `InMemoryFileAperture` holds no policy and enforces nothing by it. The type does not print its bytes, because a reference to a session can be enough to act under it: its `Debug` output is the same for every value, and it has no `Display`. That guards the type's own output and nothing else. A runtime that is handed the bytes may log and print them.
+- **Contract version.** `FileContractVersion`, a number. This crate states version 2, `FileContractVersion::CURRENT`. An aperture reads the version before anything else in a request. One it does not support is refused as `FileProposalError::MalformedRequest(FileApertureError::UnsupportedContractVersion)`: an error, so no caller can read it as an obstruction. Nothing is decided or remembered for it. `InMemoryFileAperture` supports the current version and no other.
+- **Capability or session.** The session here is one that grants authority. It is not a `FileSessionId`, which confers none. `FileCapabilityRef`, thirty-two opaque bytes that whoever grants authority issued. A request names the authority it is made under, and an aperture never deduces one from a path. `InMemoryFileAperture` holds no policy and enforces nothing by it. The type does not print its bytes, because a reference to a session that grants authority can be enough to act under it: its `Debug` output is the same for every value, and it has no `Display`. That guards the type's own output and nothing else. A runtime that is handed the bytes may log and print them.
 - **Site.** A `FileSiteId`: a host file site in the scope of the aperture the request is made to. The request names no causal site. The aperture resolves one through a declared binding.
 - **Operation ID, basis and bytes.** As before.
 - **Requested revision.** A proposal has no field for it. It names the revision it asks to replace through its basis: a basis is the evidence of one read of one site, and that read saw one revision. A revision carried beside the basis could only repeat it or contradict it.
 
 ## Operation IDs
 
-Every `FileContentProposal` carries a `FileOperationId` that its caller issued: sixteen opaque bytes, unique across the aperture. One ID names one input, which is every other field of the request: the contract version, the capability, the site, the basis and the bytes.
+Every `FileContentProposal` carries a `FileOperationId`: a `FileSessionId` that the aperture issued, and a number the caller gave the operation in that session, counted from one. One ID names one input, which is every other field of the request but the acknowledgement: the contract version, the capability, the site, the basis and the bytes.
+
+A caller goes through these steps:
+
+1. `open_session` returns a session. The caller writes it down, then calls `confirm_session`. If that says the session is not live, it gave way to another, and the caller opens a new one. Nothing was decided in it.
+2. It gives each save the next number and writes that down before it proposes the save. After a failure it proposes the same save under the same number.
+3. Once it has durably recorded what it needs of an answer, it counts that operation as finished. Its next proposals say so with `acknowledging(through)`, where `through` is the highest number that it and every lower one are finished.
+4. When every operation is finished and it needs no more, it calls `close_session`.
+
+What the aperture answers:
 
 - The same ID with the same input is a retry. It gets the decision the operation first got, and nothing is written a second time. That is true of an obstruction as well.
 - The same ID with a different capability, site, basis or bytes is refused as `FileProposalError::MalformedRequest(FileApertureError::OperationIdReused)`. It is never answered with the earlier success. While the aperture remembers the operation, a request under another capability is therefore never told what the first one was told.
-- `InMemoryFileAperture` remembers the last 1024 decided operations, or the number given to `with_operation_retention`, and forgets the oldest first. A retry after its record is gone is decided as a new operation, and so is the same ID under another capability. A retry of a save that committed is then obstructed as stale, because its own commit moved the basis. It is not applied twice. Deciding a forgotten operation again violates the ruling named below.
+- An operation is forgotten only when its caller acknowledged it, its session was closed, or the aperture was started again. A request that still arrives for it is answered `FileProposalError::OutcomeUnknown`. That is not a refusal: the operation may have committed, so proposing the same content under a new ID can write it twice.
+- An operation numbered further past the last acknowledged one than the window is wide gets `FileProposalError::WindowFull`. Nothing was decided. The caller proposes it again, under the same ID, once it can acknowledge more.
+- `open_session` answers `FileSessionError::NoRoom` when every session is confirmed. No session is taken away to make room. A host whose issuers can disappear for good has to close their sessions itself. That gives up the outcome of every operation such an issuer still waited for: if it comes back, it is answered `OutcomeUnknown`.
+- `InMemoryFileAperture` keeps at most `sessions` × `window` decisions, one acknowledgement for each live session and one counter. `FileSessionLimits::DEFAULT` is 16 sessions of 64, and `with_session_limits` takes other numbers.
+- `InMemoryFileAperture` has no storage. Its host gives it a `FileApertureIncarnation` that no other aperture is ever given, so that it never issues a session of an earlier life again. It answers `OutcomeUnknown` for an operation of one, unless the request is malformed.
+- A session confers no authority. `InMemoryFileAperture` enforces no policy, so whoever can name a session can acknowledge in it or close it.
 - `InMemoryFileAperture` supports one contract version, so every operation it remembers is in that version. No test can show it refusing a remembered ID for its version: a request in another version is refused before the ID is looked up.
 
-The full rules are under [Identity and retries](../../docs/topics/FileAperture.md#identity-and-retries). The owner ruled on 2026-12-22, on flyingrobots/echo#1756, that a forgotten operation is not decided again, and that the answer is `OutcomeUnknown` when its first decision cannot be established. `InMemoryFileAperture` does not keep that, and this crate has no `OutcomeUnknown`. One operation can so receive two different settlements. [Forgotten decisions](../../docs/topics/FileAperture.md#forgotten-decisions) says what is missing, and flyingrobots/echo#1766 builds it.
+The full rules are under [Identity and retries](../../docs/topics/FileAperture.md#identity-and-retries) and [Forgotten decisions](../../docs/topics/FileAperture.md#forgotten-decisions).
 
 ## Runtime binding witness
 
@@ -158,7 +172,7 @@ Its tests are in two modules, and a failure means something different in each. T
 - two files holding identical bytes are two causal sites. Read at one coordinate, their readings differ in the causal site and in nothing else, and a token for one is unknown for the other;
 - a reading the mount's host cached at one coordinate is not served at another, nor for another site that holds the same bytes;
 - the binding and the reference give the same decision for a fresh save and for a stale one;
-- a request in a contract version neither supports is a malformed request for both. Each supports version 1 and refuses 0, 2 and the largest number. The binding submits nothing for such a request, and it reads the version before the site, the token and the capability;
+- a request in a contract version neither supports is a malformed request for both. Each supports version 2 and refuses 0, 1 and the largest number. The binding submits nothing for such a request, and it reads the version before the site, the token and the capability;
 - a request under a capability the host did not grant is refused by the runtime's admission policy, on its `AuthorityGrantMismatch`, as a policy denial. Submission alone refuses nothing: the refusal is retained after the next Tick's pass, with no outcome beside it. The worldline does not advance, and the basis stays valid for a request under the granted capability. The reference has no such refusal, because it holds no policy;
 - the Tick of a request refused that way settles a save another writer had left pending;
 - under a capability the host did not grant, a stale basis is answered with the policy denial, because the runtime applies its admission policy before it evaluates the basis. The same request under the granted capability is answered as a stale basis;

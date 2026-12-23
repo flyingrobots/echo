@@ -3,23 +3,33 @@
 //! What a file-content receipt from the in-memory reference accounts for.
 
 use echo_file_aperture::{
-    CausalSiteId, FileApertureError, FileBasisToken, FileBindingScope, FileCapabilityRef,
+    CausalSiteId, FileApertureIncarnation, FileBasisToken, FileBindingScope, FileCapabilityRef,
     FileContentDecision, FileContentDigest, FileContentIntentReceipt, FileContentProjection,
     FileContentProposal, FileEvidence, FileEvidenceGap, FileObstructionReason, FileOperationId,
-    FileRuntimeEvidence, FileSiteBinding, FileSiteId, FileSubmissionId, HostFileIdentity,
-    HostFileSnapshot, InMemoryFileAperture,
+    FileRuntimeEvidence, FileSessionId, FileSiteBinding, FileSiteId, FileSubmissionId,
+    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
+use std::num::NonZeroU64;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
+const INCARNATION: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
+/// The session every operation here is numbered in.
+const SESSION: FileSessionId = FileSessionId::from_parts(INCARNATION, 0);
+
+/// Operation `number`. Zero is not a number, and stands for one here.
+fn operation(number: u8) -> FileOperationId {
+    let number = NonZeroU64::new(u64::from(number)).unwrap_or(NonZeroU64::MIN);
+    FileOperationId::new(SESSION, number)
+}
 
 /// An aperture whose one site holds `one`, and the reading of it.
-fn aperture(
-    retention: usize,
-) -> Result<(InMemoryFileAperture, FileContentProjection), FileApertureError> {
-    let mut aperture = InMemoryFileAperture::with_operation_retention(SCOPE, retention);
+fn aperture() -> Result<(InMemoryFileAperture, FileContentProjection), Box<dyn std::error::Error>> {
+    let mut aperture = InMemoryFileAperture::new(SCOPE, INCARNATION);
+    assert_eq!(aperture.open_session()?, SESSION);
+    aperture.confirm_session(SESSION)?;
     let identity = HostFileIdentity::new(b"/tmp/demo.txt", None)?;
     aperture.declare_binding(FileSiteBinding {
         scope: SCOPE,
@@ -39,7 +49,7 @@ fn propose(
     bytes: &[u8],
 ) -> Result<FileContentIntentReceipt, Box<dyn std::error::Error>> {
     Ok(aperture.propose_content(FileContentProposal::new(
-        FileOperationId::from_bytes([number; 16]),
+        operation(number),
         CAPABILITY,
         site_id,
         basis,
@@ -53,7 +63,7 @@ fn propose(
 /// checked here.
 #[test]
 fn a_reference_receipt_marks_every_runtime_identifier_unavailable_with_a_reason() -> TestResult {
-    let (mut aperture, read) = aperture(8)?;
+    let (mut aperture, read) = aperture()?;
     let unchanged = propose(&mut aperture, 1, read.site_id, read.basis, b"one")?;
     let committed = propose(&mut aperture, 2, read.site_id, read.basis, b"two")?;
     let obstructed = propose(&mut aperture, 3, read.site_id, read.basis, b"three")?;
@@ -83,13 +93,13 @@ fn a_reference_receipt_marks_every_runtime_identifier_unavailable_with_a_reason(
 /// the next save is made on.
 #[test]
 fn a_committed_receipt_accounts_for_what_was_replaced_and_what_replaced_it() -> TestResult {
-    let (mut aperture, read) = aperture(8)?;
+    let (mut aperture, read) = aperture()?;
 
     let first = propose(&mut aperture, 1, read.site_id, read.basis, b"two")?;
     let after = aperture.projection(read.site_id)?;
     let second = propose(&mut aperture, 2, read.site_id, after.basis, b"three")?;
 
-    assert_eq!(first.operation_id, FileOperationId::from_bytes([1; 16]));
+    assert_eq!(first.operation_id, operation(1));
     assert_eq!(first.input_digest, FileContentDigest::for_bytes(b"two"));
     assert_eq!(
         first.result_digest(),
@@ -109,7 +119,7 @@ fn a_committed_receipt_accounts_for_what_was_replaced_and_what_replaced_it() -> 
 /// A save that changed nothing settles the revision it was made on.
 #[test]
 fn an_unchanged_receipt_settles_the_revision_it_was_made_on() -> TestResult {
-    let (mut aperture, read) = aperture(8)?;
+    let (mut aperture, read) = aperture()?;
 
     let receipt = propose(&mut aperture, 1, read.site_id, read.basis, b"one")?;
 
@@ -134,7 +144,7 @@ fn an_unchanged_receipt_settles_the_revision_it_was_made_on() -> TestResult {
 /// bytes is known, and it is reported.
 #[test]
 fn an_obstructed_receipt_says_there_is_no_result() -> TestResult {
-    let (mut aperture, read) = aperture(8)?;
+    let (mut aperture, read) = aperture()?;
     let saved = propose(&mut aperture, 1, read.site_id, read.basis, b"two")?;
     let unbound = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
     let never_issued = FileBasisToken::from_bytes([0xEE; 32]);
@@ -177,7 +187,7 @@ fn an_obstructed_receipt_says_there_is_no_result() -> TestResult {
 /// same bytes is at another revision of them.
 #[test]
 fn a_site_that_returned_to_the_same_bytes_is_at_another_revision() -> TestResult {
-    let (mut aperture, read) = aperture(8)?;
+    let (mut aperture, read) = aperture()?;
     let away = propose(&mut aperture, 1, read.site_id, read.basis, b"two")?;
     let changed = aperture.projection(read.site_id)?;
 
@@ -196,7 +206,7 @@ fn a_site_that_returned_to_the_same_bytes_is_at_another_revision() -> TestResult
 /// another save has moved the site on. A retry of an obstruction is too.
 #[test]
 fn a_retry_gets_the_first_receipt_field_for_field() -> TestResult {
-    let (mut aperture, read) = aperture(8)?;
+    let (mut aperture, read) = aperture()?;
     let unchanged = propose(&mut aperture, 1, read.site_id, read.basis, b"one")?;
     let committed = propose(&mut aperture, 2, read.site_id, read.basis, b"two")?;
     let obstructed = propose(&mut aperture, 3, read.site_id, read.basis, b"three")?;
@@ -249,7 +259,7 @@ fn evidence_is_a_value_or_a_stated_reason() {
 /// another type, so its bytes are not those of the basis for the same content.
 #[test]
 fn a_revision_names_its_causal_site_and_is_not_a_basis() -> TestResult {
-    let (mut aperture, read) = aperture(8)?;
+    let (mut aperture, read) = aperture()?;
     let identity = HostFileIdentity::new(b"/tmp/other.txt", None)?;
     aperture.declare_binding(FileSiteBinding {
         scope: SCOPE,

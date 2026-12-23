@@ -3,7 +3,7 @@
 
 # RFC: Echo WAL v2, or what recovery may safely forget
 
-- **Status:** Proposed, for the owner's review. Nothing here is implemented, and this page changes neither the format nor the behavior of Echo.
+- **Status:** Design accepted by the owner on 2026-12-23. **The format is not frozen**, and section 11 says what that waits for. Nothing here is implemented, and this page changes neither the format nor the behavior of Echo.
 - **Describes:** `flyingrobots/echo` at `b8468ab7b`. Every line number below refers to that commit.
 - **Tracking issue:** [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789)
 - **Related:** [WAL](../topics/WAL.md), [Batched strict submission](batched-strict-submission.md), [the failure model](wal-v2-model/README.md), and the repair of today's recovery, [flyingrobots/echo#1788](https://github.com/flyingrobots/echo/issues/1788)
@@ -12,7 +12,7 @@
 
 Echo acknowledges a save once its commit record is synced. Nothing outside the log records how far the acknowledged history reached. If the end of the log is lost later, recovery cannot tell that loss from a write that never finished.
 
-This RFC asks the owner to approve three things in principle: records whose length can be checked before it is used, a durable lower bound on committed history that is published before an acknowledgement, and a recovery that inspects, plans and changes a store in separate steps. Section 11 lists the decisions it needs.
+This RFC proposes three things, which the owner approved with the decisions in section 11: records whose length can be checked before it is used, a durable lower bound on committed history that is published before an acknowledgement, and a recovery that inspects, plans and changes a store in separate steps.
 
 Two rules of the owner govern all of it:
 
@@ -46,7 +46,7 @@ The ledger is the one case where evidence exists and is thrown away. Opening a s
 
 Observed: the ledger said that the previous epoch ended at LSN 21, and the log was cut to end at LSN 14. The scan was clean and the store opened with less history. Opening replaced the ledger, and since only one closed epoch is kept ([causal_wal.rs:75](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/causal_wal.rs#L75), [causal_wal.rs:5961](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/causal_wal.rs#L5961)), the entry that proved the loss was gone. The next save was acknowledged at LSN 22, behind a gap. The opening after that failed with `LsnContinuityMismatch`, so a save acknowledged after the damage became unreachable too.
 
-This needs no new format to fix. Comparing the stored ends with the scan before reconciling would have refused. It is not in the scope that [flyingrobots/echo#1788](https://github.com/flyingrobots/echo/issues/1788) states today.
+This needs no new format to fix. Comparing the stored ends with the scan before reconciling would have refused. The owner decided that it belongs in v1, after [flyingrobots/echo#1788](https://github.com/flyingrobots/echo/issues/1788): [flyingrobots/echo#1800](https://github.com/flyingrobots/echo/issues/1800).
 
 ### 3.2 In what order do the writes of a commit happen?
 
@@ -69,7 +69,7 @@ So one digest pins its transaction and, through the previous digest, all commits
 
 There are three limits:
 
-- **Recovery does not check the chain.** It checks each transaction by itself and the order of the LSNs ([causal_wal.rs:9148-9189](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/causal_wal.rs#L9148-L9189)), but never compares a commit with the digest of the one before it. The import of a WSC store at least compares where each segment starts and ends ([store.rs:3794-3803](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/wsc/store.rs#L3794-L3803)). Observed: in a log of seven transactions, with any one of the first six commit records taken out, the scan was clean and reported six transactions. The file aperture refused those logs through other checks.
+- **Recovery does not check the chain.** It checks each transaction by itself and the order of the LSNs ([causal_wal.rs:9148-9189](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/causal_wal.rs#L9148-L9189)), but never compares a commit with the digest of the one before it. The import of a WSC store at least compares where each segment starts and ends ([store.rs:3794-3803](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/wsc/store.rs#L3794-L3803)). Observed: in a log of seven transactions, with any one of the first six commit records taken out, the scan was clean and reported six transactions. The file aperture refused those logs through other checks. [flyingrobots/echo#1819](https://github.com/flyingrobots/echo/issues/1819) adds the check to v1.
 - **It names no store.** The chain starts at a constant ([trusted_runtime_host.rs:5259-5267](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/trusted_runtime_host.rs#L5259-L5267)). Observed: two new stores given the same inputs wrote identical logs and ledgers, so their digests are equal.
 - **Its frontier rows are not stored**, only their root ([causal_wal.rs:11116](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/causal_wal.rs#L11116)).
 
@@ -89,10 +89,10 @@ There is no clock and no random source in this path. These parts do not follow f
 
 - the writer epoch, which depends on how often the store was opened ([causal_wal.rs:8906-8937](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/causal_wal.rs#L8906-L8937));
 - the segment, the LSNs and the digests of the previous frame and commit, which depend on position;
-- the global tick, which counts passes that committed nothing and is not in the log itself ([coordinator.rs:6401](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/coordinator.rs#L6401));
+- the global tick, which also counts passes that committed nothing. The log has its value at a commit and nothing about the passes in between, so once that commit is lost, so is the value ([coordinator.rs:6401](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/coordinator.rs#L6401));
 - the sequence number of the action attempt, which advances before the write and is not taken back ([trusted_runtime_host.rs:2848-2851](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/trusted_runtime_host.rs#L2848-L2851));
 - the generation of the submission and whether it was a duplicate, which the acceptance digest covers ([trusted_runtime_host.rs:10680](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/trusted_runtime_host.rs#L10680));
-- which submissions share a tick.
+- which submissions share a tick, and **which intent runs next**. When a head has both kinds of work pending, the parity of the global tick chooses between them ([head_inbox.rs:1218-1253](https://github.com/flyingrobots/echo/blob/b8468ab7be7e6ebcdd9919b37fb3b516eee0ee36/crates/warp-core/src/head_inbox.rs#L1218-L1253)). An empty pass changes that choice, and a restart forgets the pass, since recovery takes the highest tick it finds in the log ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)). So a rerun can differ in order and in state, and not only in a number. Decision 7 is about this.
 
 A witness that wants the same bytes back should keep the transaction's records. The alternative is to keep the intent, the state it applied to and all of the values above, and to have the same operation package and policy installed.
 
@@ -100,17 +100,17 @@ A witness that wants the same bytes back should keep the transaction's records. 
 
 "Refuse" means: name the segment, the offset and the reason, and change no byte. "Today" is `b8468ab7b`, without the repair of [flyingrobots/echo#1788](https://github.com/flyingrobots/echo/issues/1788).
 
-| Loss                                                                  | Today                                                                                                                                       | With this proposal                                                                                              |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Cut inside a record, never acknowledged                               | Seen as a torn tail and removed                                                                                                             | Seen, and shown by the frontier to be past the acknowledged history. Preserved, then repaired as section 7 says |
-| Cut inside a record, acknowledged                                     | Not told apart from the row above. Removed                                                                                                  | Refused: the frontier is not reached                                                                            |
-| Cut at the end of a record, acknowledged                              | Not seen in the active epoch. In an earlier epoch the ledger contradicts it, and the contradiction is overwritten                           | Refused: the frontier is not reached                                                                            |
-| Damaged record, length intact                                         | Refused by its digest                                                                                                                       | Refused                                                                                                         |
-| Damaged length                                                        | Taken for a torn tail if it points past the end, otherwise refused                                                                          | Refused by the header's own check                                                                               |
-| Missing commit record in the middle                                   | Not seen by the scan. The file aperture refused in the cases tried                                                                          | Refused by the chain                                                                                            |
-| Missing last commit record, acknowledged                              | Its frames are removed as a tail. Observed: the pending submission was then **decided again**, against the second rule in section 1         | Refused: the frontier is not reached                                                                            |
-| Incomplete commit record at the end of a segment that is not the last | Observed on a log split by hand: read-only recovery reports a tail, writable recovery rewrites that segment without a committed transaction | Refused                                                                                                         |
-| Log and frontier rolled back together                                 | Not seen                                                                                                                                    | **Not seen.** Only evidence outside the store can show it                                                       |
+| Loss                                                                  | Today                                                                                                                                       | With this proposal                                                                                                      |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Cut inside a record, never acknowledged                               | Seen as a torn tail and removed                                                                                                             | Seen, and shown by the frontier to be past the acknowledged history. Set aside with a durable copy, and the store opens |
+| Cut inside a record, acknowledged                                     | Not told apart from the row above. Removed                                                                                                  | Refused: the frontier is not reached                                                                                    |
+| Cut at the end of a record, acknowledged                              | Not seen in the active epoch. In an earlier epoch the ledger contradicts it, and the contradiction is overwritten                           | Refused: the frontier is not reached                                                                                    |
+| Damaged record, length intact                                         | Refused by its digest                                                                                                                       | Refused                                                                                                                 |
+| Damaged length                                                        | Taken for a torn tail if it points past the end, otherwise refused                                                                          | Refused by the header's own check                                                                                       |
+| Missing commit record in the middle                                   | Not seen by the scan. The file aperture refused in the cases tried                                                                          | Refused by the chain                                                                                                    |
+| Missing last commit record, acknowledged                              | Its frames are removed as a tail. Observed: the pending submission was then **decided again**, against the second rule in section 1         | Refused: the frontier is not reached                                                                                    |
+| Incomplete commit record at the end of a segment that is not the last | Observed on a log split by hand: read-only recovery reports a tail, writable recovery rewrites that segment without a committed transaction | Refused                                                                                                                 |
+| Log and frontier rolled back together                                 | Not seen                                                                                                                                    | **Not seen.** Only evidence outside the store can show it                                                               |
 
 ## 5. Proposed format
 
@@ -121,9 +121,11 @@ The semantic frame and commit records stay as they are where possible. Exact off
 - **Trailer.** The length again, an end mark, and a digest over header, body and trailer. A backward scan may use it to locate damage. It never justifies skipping damaged bytes.
 - **Frontier.** One small named file that says how far committed history certainly reached: store, generation, writer epoch, segment, end offset, last LSN, commit digest, the start of the retained chain, and the checkpoint that stands for anything before it. It has its own check. A new store writes an empty frontier before it accepts work, so a missing frontier never means an empty store.
 
-The store identity has to enter the frame header, so that the commit digest covers it through the records root. Without that, a statement about one store fits any store with the same inputs.
+**Storage lineage.** The store in the header and in the frontier is its storage lineage: an identity given to the store when it is created, by the host, since this part of Echo has neither clock nor random source. The commit digest covers it through the records root. Without it, a statement about one store fits any store with the same inputs, and a segment or a frontier from another store with equal history would pass.
 
-The frontier is kept apart from the epoch ledger, which is written when an epoch changes and not when a commit happens. Extending the ledger instead is possible. It would then be replaced at each acknowledgement, with the same steps and cost.
+Lineage says where bytes were stored, and nothing about what they mean. Two stores that were created apart and given the same inputs have different WAL commit digests and the same worldline commits, state roots and operation receipts. So lineage never enters those, and comparing two stores for equal meaning never uses the WAL commit digest.
+
+The frontier is a file of its own, apart from the epoch ledger, which is written when an epoch changes and not when a commit happens. Extending the ledger instead would have cost the same.
 
 An append-only file of bounds would save one sync. But a crash can tear its last entry, and later damage to an acknowledged entry looks the same. That is the problem of section 2 again, so this RFC does not propose it.
 
@@ -149,13 +151,21 @@ All of it happens under the exclusive writer lease. One publication covers a gro
 **A crash may leave unsynced writes in any order.** The model finds two consequences:
 
 - When a group crosses into a new segment, the first segment has to be synced before anything is written to the second. Otherwise a crash alone can leave the second commit without the first.
-- Within one segment, the later commit of a group can survive while bytes of the earlier one do not. Recovery refuses such a log although nothing was damaged and nothing acknowledged was lost. A sync between the commits avoids it and gives up the gain of the group. Section 7 proposes to accept the state and offer a repair, since the frontier shows that all of it is unacknowledged.
+- Within one segment, later bytes can survive while earlier ones do not. That holds for two commits of a group and also for the frames and the commit record of a single one. Such a log is not merely incomplete, so recovery refuses it, although nothing was damaged and nothing acknowledged was lost. Whether this can happen is a property of the storage. A storage profile (section 9) therefore has to show that of the bytes appended to a file, a crash keeps a first part and nothing behind it. Where that holds, one sync covers a group in one segment. Where it does not hold, a sync between commits makes the case rarer and does not remove it.
 
 **A failed write or sync freezes the writer.** The result is reported as uncertain, and the operations stay pending. A successful read afterwards proves nothing, because it may come from a cache. Before the store takes new work, the selected history and the frontier are verified and synced again.
 
+### Grouping the submission and the tick of a save
+
+A save makes two commits today, the submission and its tick. They can share one publication where every guarantee stays:
+
+- **Nobody was told of the submission alone.** A caller that waits for the settlement gets one answer, after the frontier covers both. A caller that asks only for the acceptance of a submission gets that answer only after a frontier covers it, so its submission is published at once and the tick later.
+- **A crash between the two leaves nothing half known.** If only the submission survived beyond the frontier, it is reconciled as pending and decided once. No decision of it was ever shown.
+- **Nothing outside Echo happens before the publication** of what caused it.
+
 ### What it costs
 
-The program [measure_sync.py](wal-v2-model/measure_sync.py) times only the storage steps, without Echo, in three runs of 300 rounds each on one Apple M1 Pro with macOS 26.7.3, under heavy load from other work. It uses `F_FULLFSYNC`, as Rust's `sync_all` does there. The figures are medians in milliseconds.
+The program [measure_sync.py](wal-v2-model/measure_sync.py) times only the storage steps, without Echo, in three runs each of 300 rounds on one Apple M1 Pro with macOS 26.7.3, under heavy load from other work. It uses `F_FULLFSYNC`, as Rust's `sync_all` does there. The figures are medians in milliseconds.
 
 | Steps                                           | Run 1 | Run 2 | Run 3 |
 | ----------------------------------------------- | ----: | ----: | ----: |
@@ -164,7 +174,16 @@ The program [measure_sync.py](wal-v2-model/measure_sync.py) times only the stora
 | The same as the first, and replace a frontier   |  29.7 |  19.9 |  16.3 |
 | Eight commits, one sync, and replace a frontier |  40.0 |  25.2 |  19.0 |
 
-Replacing a frontier took between three and four times as long as today's single sync. A file save makes two commits, so it would pay this twice unless both are covered by one publication. These numbers say nothing about other machines or filesystems, and the latency of a save in Echo with a frontier is **not measured**.
+Replacing a frontier took between three and four times as long as today's single sync. In three later runs of 200 rounds, the steps of a whole save of two commits took:
+
+| Steps of a save                     | Syncs | Run 1 | Run 2 | Run 3 |
+| ----------------------------------- | ----: | ----: | ----: | ----: |
+| Both commits synced, as today       |     2 |  11.1 |  11.3 |  13.6 |
+| One sync for both, and one frontier |     3 |  18.6 |  18.1 |  20.8 |
+| A sync after each, and one frontier |     4 |  23.8 |  23.0 |  28.5 |
+| A frontier for each                 |     6 |  37.0 |  35.4 |  42.2 |
+
+The owner accepted this cost, and ruled that it is no reason to weaken durability. The numbers say nothing about other machines or filesystems. **The latency of a save in Echo is not measured.** Before v2 is switched on, a benchmark saves real files through the file aperture on a qualified profile, today and with v2, grouped and not. It reports the median, the tail and the number of syncs for one writer and for several.
 
 ## 7. Recovery in separate steps
 
@@ -173,30 +192,41 @@ flowchart TD
     I[Inspect: read all evidence, change nothing] --> C{Classify}
     C -->|history ends at the frontier| O[Open]
     C -->|complete commits beyond it| P[Reconcile: publish them, then open]
-    C -->|incomplete bytes beyond it| R[Preserve and plan a repair]
-    C -->|frontier not reached, or a contradiction| X[Refuse]
-    R --> A{Authorized?}
-    A -->|no| K[Stay closed, all bytes kept]
-    A -->|yes| E[Check the inputs again, copy, then change]
-    E --> V[Verify by a new inspection]
+    C -->|only an incomplete tail beyond it| T[Copy the tail durably, then cut it]
+    C -->|anything else| X[Refuse, all bytes kept]
+    T --> V[Verify by a new inspection]
+    X --> R[Plan a repair]
+    R --> A{Authority for this plan?}
+    A -->|no| X
+    A -->|yes| E[Check store, damage and basis again, copy, then change]
+    E --> V
 ```
 
 1. **Inspect.** Take the writer lease, read the frontier, the ledger and every segment, and write nothing. Read-only inspection gives the same answer. Nothing is reconciled before it was compared.
 2. **Classify.** The table below gives the decision, with separate reasons for evidence that contradicts and evidence that is missing.
 3. **Plan.** A repair is a value that names the exact inputs by digest, what would be removed and where the copy goes. Making a plan changes nothing.
-4. **Authorize.** Opening and reconciling need no approval, because they remove nothing. Who may approve a repair is open (section 11).
-5. **Execute.** Compare the inputs with the plan under the same lease. If anything changed, the plan is void. Keep the original bytes durably before removing any.
+4. **Authorize.** Opening and reconciling remove nothing and need no authority. Setting an incomplete tail aside is authorized by decision 4, under the conditions below. **Every other repair needs explicit authority**, given for one plan. It names the store by its lineage, the damage that was observed, the plan, and the basis the plan expects, each by digest. It is good for that and nothing else, and it is spent when it was used.
+5. **Execute.** Compare the store, the damage and the basis with the authority under the same lease. If anything differs, the authority is void. Keep the original bytes durably before removing any.
 6. **Verify.** Inspect again, from the start.
 
-| Observation                                                                  | Decision                                                                                                      |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Frontier missing, damaged or of another store                                | Refuse                                                                                                        |
-| History missing or damaged at or before the frontier                         | Refuse, and name the first commit that is missing                                                             |
-| The verified chain ends at the frontier                                      | Open                                                                                                          |
-| Complete, valid commits beyond the frontier                                  | Reconcile: keep them, publish them, and only then show their decisions. Their intents are not submitted again |
-| Incomplete bytes at the end, beyond the frontier                             | Preserve. A repair may be planned                                                                             |
-| A complete record beyond the frontier that is invalid, or bytes behind a gap | Refuse. A repair may be planned, since the frontier shows that nothing acknowledged lies there                |
-| The ledger or a checkpoint contradicts the log                               | Refuse                                                                                                        |
+| Observation                                                                                                                    | Decision                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| Frontier missing, damaged or of another store                                                                                  | Refuse                                                                                                        |
+| History missing or damaged at or before the frontier                                                                           | Refuse, and name the first commit that is missing                                                             |
+| The verified chain ends at the frontier                                                                                        | Open                                                                                                          |
+| Complete, valid commits beyond the frontier                                                                                    | Reconcile: keep them, publish them, and only then show their decisions. Their intents are not submitted again |
+| An incomplete tail beyond the frontier, and nothing else wrong                                                                 | Set it aside, then open. Complete commits before it are kept and published                                    |
+| Beyond the frontier: a complete record that is invalid, bytes behind a gap, or a tail that is not the start of the next record | Refuse. Nothing acknowledged lies there, but it is not clear what happened                                    |
+| The ledger, a checkpoint or the storage lineage contradicts the log                                                            | Refuse                                                                                                        |
+
+**The one automatic repair.** All of these have to hold, and if one cannot be decided, recovery refuses:
+
+- The frontier passed its own check, names this store, and was reached by a chain that was verified from its start.
+- Every byte that is removed lies beyond the frontier. So nothing in it was ever acknowledged.
+- The bytes are the beginning of the next record and end too early. Their magic, lineage, position and predecessor are right as far as they are there. Zeros, noise or a damaged start do not qualify.
+- They are the last bytes of the last segment.
+
+The tail is first written to a file beside the log, named by its content. That file and its directory entry are synced, and only then is the log cut and synced. A crash at any point leaves either the tail in the log or a durable copy, and the next recovery finishes the same repair. The copy is evidence and is never read as history. Recovery reports what it set aside.
 
 The frontier is a lower bound. A crash can come after the publication and before the answer, so an unanswered operation may well be settled. Asking again with the same operation returns the original settlement. When evidence is missing after damage, the answer is that the outcome is unknown, and never that the operation is new.
 
@@ -204,42 +234,71 @@ The frontier is a lower bound. A crash can come after the publication and before
 
 ## 8. Existing logs
 
-Echo supports one version of each format (`AGENTS.md`, "One Current Version"), and the owner confirmed on 2026-10-19 that no saved histories have to be preserved. So the format is replaced: Echo no longer opens a log of today's format, says so by name, and leaves its bytes alone. There is no reader for both.
+Echo supports one version of each format (`AGENTS.md`, "One Current Version"). So the format is replaced, and there is no reader for both. Two things come first:
 
-If a log has to be kept after all, a separate tool converts it into a new store. The tool cannot prove that the old log is complete. It records that the owner accepted the verified history as the starting point, and leaves the old log unchanged.
+- **An inventory.** The owner's statement of 2026-10-19 that no saved histories have to be preserved is older than the file aperture, which now writes logs. Before the format is replaced, the persistent histories that exist are listed: which store, where, written by what, and whether it is wanted. The owner decides on each. This RFC does not contain that list.
+- **A refusal that names the old format.** Echo with v2 that meets a log of today's format says so and changes no byte. A new store is created only by an explicit act, and only where no store is. Echo never takes an old log for an empty store, never writes over one and never removes one.
 
-## 9. The limits of detecting a rollback
+If a history has to be kept, a separate tool converts it into a new store. The tool cannot prove that the old log is complete. It records that the owner accepted the verified history as the starting point, and it leaves the old log unchanged.
 
-The frontier lies in the same store as the log. A restored backup, a restored machine image or a storage device that forgets both leaves a consistent older store, and recovery opens it. No check inside the store can see that. "Open" means that the local evidence agrees with itself, not that nothing is missing.
+## 9. Storage profiles, and the limits of detecting a rollback
 
-**What receipts as witnesses need from this format.** A separate RFC of the owner will say how receipts held outside Echo show such a loss and help to rebuild it. From this format it needs four things: a commit digest that names its store and pins all earlier history, that digest and its LSN handed to the caller, a statement made only after the frontier is durable, and records that can be checked against the digest whoever supplies them.
+**Profiles.** Everything above rests on what a filesystem does with a sync, a rename and a crash. A named profile states that for one filesystem with its mount options and platform, with evidence. The first two are **journaled ext4 on Linux** and **local, writable APFS on macOS**. Echo with v2 refuses to open a store for writing on anything else. Each profile has to show at least that a synced file and a synced directory entry survive, that a replaced file is the old or the new one and never a mixture, that a failed sync is reported, and that a crash keeps only a first part of appended bytes (section 6). None of this has been shown yet.
+
+Keep already has this architecture: shared laws, a profile for each filesystem, crash campaigns, and Axio as the offline judge ([flyingrobots/keep#490](https://github.com/flyingrobots/keep/issues/490)). Echo reuses it where its laws are the same and adds the last law of the list if Keep has no need for it.
+
+**Rollback.** This is a known limit of v2. The frontier lies in the same store as the log. A restored backup, a restored machine image or a storage device that forgets both leaves a consistent older store, and recovery opens it. No check inside the store can see that. "Open" means that the local evidence agrees with itself, not that nothing is missing.
+
+**What receipts as witnesses need from this format.** Witnessed commitments and reconstruction from several witnesses are independent follow-up work, and v2 waits for neither. From this format it needs four things: a commit digest that names its store and pins all earlier history, that digest and its LSN handed to the caller, a statement made only after the frontier is durable, and records that can be checked against the digest whoever supplies them.
 
 ## 10. The failure model
 
-[The model](wal-v2-model/README.md) builds 1779 small stores with a known history and runs a recovery like the one in section 7 twice on each. It covers every cut and every step from the first write to the acknowledgement for one commit, the crash states after each step for a group of two commits in one and in two segments, and losses after the acknowledgement, also in a segment that is not the last. Expected decisions are written where the cases are built.
+[The model](wal-v2-model/README.md) builds 1872 small stores with a known history and runs a recovery like the one in section 7 twice on each. It covers every cut and every step from the first write to the acknowledgement for one commit, the crash states after each step for a group of two commits in one and in two segments, and losses after the acknowledgement, also in a segment that is not the last. It also covers tails that only look incomplete, records and a frontier of another store, and a crash after each step of setting a tail aside. Expected decisions are written where the cases are built.
 
-Axio's evaluator turns the comparison into a receipt over six obligations: the list of cases, their bytes, the decisions, what refusals left in place, the acknowledged history, and a second attempt. Thirteen controls show that the receipts tell a removed case, a wrong decision, changed evidence and a missing observation apart. Seven orders of the storage steps are tried as well, and the five that are unsafe or lead to a refusal after a crash alone are found.
+Axio's evaluator turns the comparison into a receipt over six obligations: the list of cases, their bytes, the decisions, what refusals left in place, the acknowledged history, and a second attempt. Fifteen controls show that the receipts tell a removed case, a wrong decision, changed evidence, a tail dropped without a copy and a missing observation apart. Eight orders of the storage steps are tried as well. The five that are unsafe, or that lead to a refusal after a crash alone, are found.
 
 The model encodes no byte of Echo and writes nothing to storage. It tests the rules of section 7, not an implementation. Axio judges the claims of a trusted adapter and never reads a log.
 
-Before v2 is switched on, the same cases have to run against Echo's own recovery with real files, together with stopped processes and a virtual machine that loses power, several epochs, and a second failure during a repair. Axio stays an offline judge and never becomes a dependency of the runtime.
+Before v2 is switched on, the same cases have to run against Echo's own recovery with real files, together with stopped processes and a virtual machine that loses power, several epochs, and a second failure during a repair with real syncs. Axio stays an offline judge and never becomes a dependency of the runtime.
 
-## 11. Decisions for the owner
+## 11. The owner's decisions
 
-1. **Frontier.** A separate file, as proposed, or a longer epoch ledger? The cost is the same.
-2. **Cost.** Is an acknowledgement at three to four times today's storage time acceptable, and should the submission and the tick of a save share one publication?
-3. **Today's recovery.** Should the comparison with the ledger (section 3.1) and the check of the commit chain (section 3.3) go into v1 now, with [flyingrobots/echo#1788](https://github.com/flyingrobots/echo/issues/1788) or after it?
-4. **Repair after an ordinary crash.** An incomplete write beyond the frontier was never acknowledged. May recovery set it aside by itself, with a durable copy, or does each such crash wait for an approval? The strict reading keeps a store closed after any crash in the middle of a write. The proposal is to allow it for this one case.
-5. **Authority.** Who may approve every other repair?
-6. **Store identity.** May it enter the frame header, which changes every digest?
-7. **Global tick.** Should passes that commit nothing stop counting, or be recorded, so that a transaction can be rebuilt from its intent?
-8. **Existing logs.** Does the statement of 2026-10-19 still hold, now that the file aperture writes logs?
-9. **Storage.** Which filesystems qualify, and what evidence is required for each?
-10. **Whole-store rollback.** Is a limit that is written down enough for a first version?
+Decided on 2026-12-23, in the owner's words. The section that follows each is in brackets.
+
+1. **Frontier.** "Separate frontier file." (Section 5)
+2. **Cost.** "Accept the preliminary storage cost. Group submission and Tick publication where doing so preserves every durability and acknowledgement guarantee. Benchmark real end-to-end saves." And: "Don't weaken durability based on that measurement." (Section 6)
+3. **Today's recovery.** "Ledger and commit-chain validation belong in v1 after #1788." ([flyingrobots/echo#1800](https://github.com/flyingrobots/echo/issues/1800), [flyingrobots/echo#1819](https://github.com/flyingrobots/echo/issues/1819))
+4. **Repair after an ordinary crash.** "Automatic recovery is authorized for provably unacknowledged incomplete tails beyond a verified frontier, with durable preservation before destructive effects. Ambiguity still refuses." (Section 7)
+5. **Authority.** "Every other repair requires explicit scoped recovery authority, bound to the store, observed damage, recovery plan and expected basis." (Section 7)
+6. **Store identity.** "Include storage lineage identity in v2 framing. Preserve the distinction between storage provenance and semantic equivalence across independently created stores." (Section 5)
+7. **Global tick.** First: "Preserve Tick semantics. Record sufficient scheduling evidence for exact reconstruction whenever otherwise invisible passes affect committed history. Investigate separating scheduler time from causal time." Then **amended**, see below.
+8. **Existing logs.** "Preserve the one-current-version rule. Inventory existing persistent histories before replacing the format. Never silently destroy or initialize over an old log." (Section 8)
+9. **Storage.** "Qualify named storage profiles with explicit evidence, starting with journaled ext4 and local writable APFS. Reuse the filesystem conformance architecture where applicable." (Section 9)
+10. **Whole-store rollback.** "Document whole-store rollback as a v2 limitation. Witnessed commitments and collective reconstruction remain independent follow-up work." (Section 9)
+
+### Decision 7, amended: the format is not frozen before the scheduler is understood
+
+The global tick is more than a number in a record. It also chooses which work runs next (section 3.5). The owner amended the decision the same day: before the format is frozen, this behavior is investigated and reproduced. Scheduler passes, the progress of the admission policy, worldline ticks and the time of an application are to be told apart, and not by recording every empty pass. "Empty scheduler invocations that perform no consequential work must be observationally transparent to causal execution." Semantic, execution and storage commitments are to be distinguished. Today's tick semantics stay for now: "Do not remove GlobalTick from hashing in isolation or change existing Tick semantics before the implications are understood."
+
+That investigation is separate work and is not designed here. These parts of the format wait for it:
+
+- the scheduling fields in the payload of a tick and of an action attempt, which hold the global tick today;
+- whatever durable state the admission policy needs, and whether a commit or the frontier carries it;
+- what the commit digest covers, if semantic, execution and storage commitments become separate digests;
+- which of those digests a statement for a witness names.
+
+The envelope, the frontier's place in the acknowledgement, and the recovery of section 7 do not depend on it.
+
+### Still open
+
+1. **Who gives recovery authority** for decision 5, and in what form. The decision says what it is bound to and not who holds it.
+2. **Lineage of a copy.** Whether a restored backup, a moved store and a deliberate fork keep their lineage or get a new one.
+3. **How long a set-aside tail is kept**, and who may delete it.
+4. **A crash that leaves a gap.** If a storage profile cannot show that only a first part of appended bytes survives, an ordinary crash can end in a refusal, since decision 4 covers incomplete tails and not gaps. The proposal is that such storage does not qualify.
 
 ## 12. Where the first draft was wrong
 
-This RFC follows a draft of the owner of 2026-12-23. Its line references, its description of the length defect and its main decisions hold. The code contradicts or completes it in these places:
+This RFC follows a first draft of 2026-12-23. Its line references, its description of the length defect and its main decisions hold. The code contradicts or completes it in these places:
 
 - It missed the **manifest**, which names the last commit and would contradict a shorter log, though nothing publishes it.
 - It asked that a ledger ahead of the log "demands explanation". Today the ledger is not only left uncompared, it is **overwritten** (section 3.1).

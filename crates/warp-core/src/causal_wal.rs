@@ -5823,16 +5823,24 @@ pub struct FilesystemWalStore {
 impl FilesystemWalStore {
     /// Opens a filesystem WAL store rooted at `root`.
     ///
+    /// A missing segment is created only as the next one behind a log that
+    /// recovery reads without a tail. Everything else is refused before
+    /// anything is written.
+    ///
     /// Segment creation fsyncs the containing directory. Frame appends are
     /// written to the active segment; commit flushing syncs the file and is the
     /// durable ACK boundary for strict filesystem mode.
     pub fn open(root: impl AsRef<Path>, segment_id: WalSegmentId) -> Result<Self, WalStoreError> {
         let root = root.as_ref().to_path_buf();
+        let writer_epoch_ledger = read_reconciled_writer_epoch_ledger(&root)?;
+        let segment_path = segment_path(&root, segment_id);
+        if !segment_path.exists() {
+            ensure_segment_is_next(&root, segment_id)?;
+        }
         fs::create_dir_all(&root)?;
         let segments_dir = segments_dir(&root);
         let segments_dir_existed = segments_dir.exists();
         fs::create_dir_all(&segments_dir)?;
-        let segment_path = segment_path(&root, segment_id);
         let mut sync_evidence = Vec::new();
         if !segments_dir_existed {
             sync_directory_store(&root)?;
@@ -5841,8 +5849,6 @@ impl FilesystemWalStore {
             ));
         }
         if !segment_path.exists() {
-            // A new segment must not take the place of one that is gone.
-            segment_paths(&root)?;
             File::create(&segment_path)?.sync_all()?;
             sync_evidence.push(FilesystemSyncEvidence::segment(
                 FilesystemSyncBoundary::SegmentFileCreated,
@@ -5854,7 +5860,6 @@ impl FilesystemWalStore {
                 segment_id,
             ));
         }
-        let writer_epoch_ledger = read_reconciled_writer_epoch_ledger(&root)?;
         Ok(Self {
             root,
             segment_id,
@@ -8347,20 +8352,24 @@ fn visit_filesystem_segments(
         let scan = scan_segment(segment_id, &bytes)?;
         scan.check_place(segment_id, index + 1 == count)?;
         if let Some((first, last)) = scan.lsn_bounds() {
-            // Segments are cut only between transactions, so the next one
-            // continues at the next position. A segment that lost its end, or
+            // A log starts at its first position, and a segment is followed
+            // by another only between two transactions. So each one continues
+            // at the next position. A segment that lost its end, or
             // everything, leaves a gap here.
-            if let (Some((segment_id, end)), Some(expected)) = (previous, next_lsn) {
-                if first != expected {
-                    return Err(damaged(
+            if let Some(expected) = next_lsn.filter(|&expected| first != expected) {
+                let actual = first;
+                return Err(match previous {
+                    Some((earlier, end)) => {
+                        let damage =
+                            WalSegmentDamage::NextSegmentDoesNotFollow { expected, actual };
+                        damaged(earlier, end, damage)
+                    }
+                    None => damaged(
                         segment_id,
-                        end,
-                        WalSegmentDamage::NextSegmentDoesNotFollow {
-                            expected,
-                            actual: first,
-                        },
-                    ));
-                }
+                        0,
+                        WalSegmentDamage::FirstRecordsMissing { actual },
+                    ),
+                });
             }
             next_lsn = last.checked_next();
         }
@@ -8372,6 +8381,26 @@ fn visit_filesystem_segments(
 
 fn read_segment_file(path: &Path) -> Result<SegmentScan, WalStoreError> {
     scan_segment(parse_segment_id(path)?, &fs::read(path)?)
+}
+
+/// Refuses to start `segment_id` anywhere but behind the last segment of the
+/// log, or behind one that ends in an uncommitted tail. A later segment would
+/// make that tail damage.
+fn ensure_segment_is_next(root: &Path, segment_id: WalSegmentId) -> Result<(), WalStoreError> {
+    let last = segment_paths(root)?
+        .last()
+        .map(|path| parse_segment_id(path))
+        .transpose()?;
+    let expected = next_segment_id(last).map_err(|_| WalStoreError::SegmentIdOverflow)?;
+    if segment_id != expected {
+        return Err(WalStoreError::SegmentGap {
+            expected,
+            actual: segment_id,
+        });
+    }
+    last.map_or(Ok(()), |last| {
+        ensure_segment_has_no_uncommitted_tail(root, last)
+    })
 }
 
 fn ensure_segment_has_no_uncommitted_tail(

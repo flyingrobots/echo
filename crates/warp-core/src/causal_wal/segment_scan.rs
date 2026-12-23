@@ -7,8 +7,8 @@
 //! covers the length, and the length is needed to find the digest. So a
 //! record that ends behind the end of the file cannot be checked by its
 //! digest. What such a record holds is checked against the rest of the
-//! evidence here before it is called torn: one torn write leaves a prefix of
-//! a record a writer makes, and nothing after it.
+//! evidence here before it is called torn: a torn write leaves a prefix of the
+//! record that comes next, and nothing after it.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -17,8 +17,8 @@ use thiserror::Error;
 
 use super::{
     decode_commit, decode_frame, decode_frame_header, disk_record_digest, Hash, Lsn,
-    WalDecodeError, WalFrame, WalFrameHeader, WalPayloadCursor, WalSegmentId, WalStoreError,
-    WalTransactionCommit, WAL_SEGMENT_RECORD_MAGIC,
+    WalDecodeError, WalFrame, WalPayloadCursor, WalSegmentId, WalStoreError, WalTransactionCommit,
+    WAL_SEGMENT_RECORD_MAGIC,
 };
 
 pub(super) const DISK_RECORD_FRAME: u8 = 1;
@@ -80,12 +80,15 @@ pub enum WalSegmentDamage {
     /// The record's bytes are not an encoded frame or commit.
     #[error("the record cannot be decoded: {0}")]
     RecordUndecodable(WalDecodeError),
-    /// An incomplete record is followed by an intact one of the same or later
-    /// history. A torn write is the last one of its segment.
-    #[error("the record is incomplete, and an intact one follows at byte {next_offset}")]
-    RecordAfterIncompleteRecord {
-        /// Where the later record starts in the segment.
-        next_offset: u64,
+    /// The segment ends inside a record that does not continue the records
+    /// before it, so some of those are missing.
+    #[error("the record is incomplete and does not continue the ones before it")]
+    IncompleteRecordDoesNotFollow,
+    /// The log does not start at its first LSN.
+    #[error("the log starts at LSN {actual:?}, so its first records are missing")]
+    FirstRecordsMissing {
+        /// First LSN the log holds.
+        actual: Lsn,
     },
     /// The segment ends inside a record and is not the last one. A writer
     /// starts no segment behind an incomplete record.
@@ -121,6 +124,8 @@ pub(super) struct SegmentScan {
     pub(super) commit_records: Vec<Range<usize>>,
     /// Where the torn last record starts.
     pub(super) torn_at: Option<usize>,
+    /// What the torn record says about its position, if it holds that much.
+    torn_place: Option<TornPlace>,
     /// The length of the segment.
     pub(super) len: usize,
 }
@@ -154,24 +159,17 @@ pub(super) fn scan_segment(
     let mut offset = 0;
     while offset < bytes.len() {
         let rest = &bytes[offset..];
-        let found = read_record(rest).map_err(|damage| {
-            // The record names a later one from its own start.
-            let damage = match damage {
-                WalSegmentDamage::RecordAfterIncompleteRecord { next_offset } => {
-                    WalSegmentDamage::RecordAfterIncompleteRecord {
-                        next_offset: next_offset.saturating_add(super::len_u64(offset)),
-                    }
-                }
-                damage => damage,
-            };
-            damaged(segment_id, offset, damage)
-        })?;
-        let Some((record, len)) = found else {
-            scan.torn_at = Some(offset);
-            break;
+        let found = read_record(rest).map_err(|damage| damaged(segment_id, offset, damage))?;
+        let (record, len) = match found {
+            Found::Whole(record, len) => (record, len),
+            Found::Torn(place) => {
+                scan.torn_at = Some(offset);
+                scan.torn_place = place;
+                break;
+            }
         };
         let end = offset + len;
-        match record {
+        match *record {
             DiskRecord::Frame(frame) => {
                 scan.frames.push(frame);
                 scan.frame_records.push(offset..end);
@@ -222,14 +220,71 @@ impl SegmentScan {
                 return Err(damaged(segment_id, record.start, damage));
             }
         }
-        Ok(())
+        self.check_torn_place(segment_id, last_committed)
     }
 
-    /// The first and the last LSN the segment's frames have.
+    /// Checks that the torn record is the one a writer writes next. If it is
+    /// another one, the records between are missing.
+    fn check_torn_place(
+        &self,
+        segment_id: WalSegmentId,
+        last_committed: Option<Lsn>,
+    ) -> Result<(), WalStoreError> {
+        let (Some(offset), Some(place)) = (self.torn_at, self.torn_place) else {
+            return Ok(());
+        };
+        let last_frame = self.frames.iter().map(|frame| frame.header.lsn).max();
+        let follows = match place {
+            TornPlace::Frame { segment, .. } if segment != segment_id => {
+                let damage = WalSegmentDamage::FrameOfAnotherSegment(segment);
+                return Err(damaged(segment_id, offset, damage));
+            }
+            // Without a frame before it, its place in the log is checked by
+            // `lsn_bounds`.
+            TornPlace::Frame { lsn, .. } => {
+                last_frame.is_none_or(|last| last.checked_next() == Some(lsn))
+            }
+            TornPlace::Commit { last_lsn } => {
+                let open = last_frame.filter(|&last| last_committed.is_none_or(|lsn| last > lsn));
+                open.is_some() && (last_lsn.is_none() || last_lsn == open)
+            }
+        };
+        if follows {
+            return Ok(());
+        }
+        let damage = WalSegmentDamage::IncompleteRecordDoesNotFollow;
+        Err(damaged(segment_id, offset, damage))
+    }
+
+    /// The first and the last LSN the segment's frames have. A torn frame
+    /// counts if it is the only one and holds its LSN.
     pub(super) fn lsn_bounds(&self) -> Option<(Lsn, Lsn)> {
         let lsns = || self.frames.iter().map(|frame| frame.header.lsn);
-        lsns().min().zip(lsns().max())
+        lsns().min().zip(lsns().max()).or(match self.torn_place {
+            Some(TornPlace::Frame { lsn, .. }) => Some((lsn, lsn)),
+            _ => None,
+        })
     }
+}
+
+/// What a torn record says about its position.
+#[derive(Clone, Copy, Debug)]
+enum TornPlace {
+    Frame {
+        segment: WalSegmentId,
+        lsn: Lsn,
+    },
+    /// The LSN of the last frame it commits, if the record holds that much.
+    Commit {
+        last_lsn: Option<Lsn>,
+    },
+}
+
+enum Found {
+    /// A record and its length on disk.
+    Whole(Box<DiskRecord>, usize),
+    /// A record whose write can have stopped where the segment ends.
+    Torn(Option<TornPlace>),
 }
 
 enum DiskRecord {
@@ -237,18 +292,19 @@ enum DiskRecord {
     Commit(WalTransactionCommit),
 }
 
-/// Reads the record `rest` starts with, and its length on disk. `None` is a
-/// record whose write can have stopped at the end of `rest`.
-fn read_record(rest: &[u8]) -> Result<Option<(DiskRecord, usize)>, WalSegmentDamage> {
+/// Reads the record `rest` starts with.
+fn read_record(rest: &[u8]) -> Result<Found, WalSegmentDamage> {
     let Some((kind, payload_len)) = read_record_header(rest)? else {
-        return Ok(None);
+        return Ok(Found::Torn(None));
     };
     let body = &rest[RECORD_HEADER_LEN..];
     let Some(payload) = checked_payload(kind, payload_len, body)? else {
-        if kind == DISK_RECORD_FRAME {
-            check_incomplete_frame(payload_len, body)?;
+        if kind == DISK_RECORD_COMMIT {
+            let last_lsn = commit_last_lsn(body);
+            return Ok(Found::Torn(Some(TornPlace::Commit { last_lsn })));
         }
-        return Ok(None);
+        check_incomplete_frame(payload_len, body)?;
+        return Ok(Found::Torn(frame_place(body)));
     };
     let record = if kind == DISK_RECORD_COMMIT {
         decode_commit(payload).map(DiskRecord::Commit)
@@ -256,7 +312,8 @@ fn read_record(rest: &[u8]) -> Result<Option<(DiskRecord, usize)>, WalSegmentDam
         decode_frame(payload).map(DiskRecord::Frame)
     };
     let record = record.map_err(WalSegmentDamage::RecordUndecodable)?;
-    Ok(Some((record, RECORD_HEADER_LEN + payload_len + HASH_LEN)))
+    let len = RECORD_HEADER_LEN + payload_len + HASH_LEN;
+    Ok(Found::Whole(Box::new(record), len))
 }
 
 /// Reads a record's kind and payload length, or `None` when `rest` ends
@@ -322,6 +379,11 @@ fn checked_payload(
 /// whole header, so the header decides. Where `body` ends inside the header,
 /// it is shorter than any frame, and the frame is incomplete whatever its
 /// length was.
+///
+/// A record that passes with its whole header has the length its writer gave
+/// it. All of `body` is that one record, also if its payload holds records
+/// itself. A record that ends inside its header leaves no room for a whole one
+/// behind it. So nothing here looks for later records.
 fn check_incomplete_frame(payload_len: usize, body: &[u8]) -> Result<(), WalSegmentDamage> {
     let mismatch = WalSegmentDamage::FrameLengthMismatch {
         stored: super::len_u64(payload_len),
@@ -350,49 +412,31 @@ fn check_incomplete_frame(payload_len: usize, body: &[u8]) -> Result<(), WalSegm
     if repeated.is_ok_and(|len| !states_this_length(len)) {
         return Err(mismatch);
     }
-    if let Some(at) = find_later_record(&header, body) {
-        return Err(WalSegmentDamage::RecordAfterIncompleteRecord {
-            next_offset: super::len_u64(RECORD_HEADER_LEN + at),
-        });
-    }
     Ok(())
 }
 
-/// Where in `body` an intact record starts that was written behind the frame
-/// of `header`.
+/// The segment and the LSN at the start of an incomplete frame.
 ///
-/// The payload of the frame may itself hold records, such as a copy of this
-/// log or of another one. A record counts only if this frame's writer wrote
-/// it to this segment at the same position or a later one. A copy of what the
-/// log held before the frame has earlier positions.
-fn find_later_record(header: &WalFrameHeader, body: &[u8]) -> Option<usize> {
-    let continues =
-        |writer_epoch, lsn: Lsn| writer_epoch == header.writer_epoch && lsn >= header.lsn;
-    let later = |candidate: &[u8]| {
-        let Ok(Some((kind, payload_len))) = read_record_header(candidate) else {
-            return false;
-        };
-        let body = &candidate[RECORD_HEADER_LEN..];
-        // Read the cheap part first: hashing every candidate would make the
-        // search quadratic in the size of the payload.
-        if kind == DISK_RECORD_FRAME {
-            let written_later =
-                decode_frame_header(&mut WalPayloadCursor::new(body)).is_ok_and(|found| {
-                    found.segment_id == header.segment_id
-                        && continues(found.writer_epoch, found.lsn)
-                });
-            return written_later
-                && matches!(checked_payload(kind, payload_len, body), Ok(Some(_)));
-        }
-        matches!(checked_payload(kind, payload_len, body), Ok(Some(payload))
-        if decode_commit(payload)
-            .is_ok_and(|commit| continues(commit.writer_epoch, commit.last_lsn)))
-    };
-    body.windows(WAL_SEGMENT_RECORD_MAGIC.len())
-        .enumerate()
-        .filter(|(_, window)| window == WAL_SEGMENT_RECORD_MAGIC)
-        .map(|(at, _)| at)
-        .find(|&at| later(&body[at..]))
+/// They are used without the header's checksum if that is missing. A torn
+/// write leaves them as they were written, so other values are damage too.
+fn frame_place(body: &[u8]) -> Option<TornPlace> {
+    let mut cursor = WalPayloadCursor::new(body);
+    cursor.read_u16().ok()?;
+    cursor.read_hash().ok()?;
+    Some(TornPlace::Frame {
+        segment: WalSegmentId::from_raw(cursor.read_u64().ok()?),
+        lsn: Lsn::from_raw(cursor.read_u64().ok()?),
+    })
+}
+
+/// The LSN of the last frame an incomplete commit names.
+fn commit_last_lsn(body: &[u8]) -> Option<Lsn> {
+    let mut cursor = WalPayloadCursor::new(body);
+    cursor.read_hash().ok()?;
+    cursor.read_hash().ok()?;
+    cursor.read_u8().ok()?;
+    cursor.read_u64().ok()?;
+    cursor.read_u64().ok().map(Lsn::from_raw)
 }
 
 #[cfg(test)]
@@ -400,7 +444,7 @@ fn find_later_record(header: &WalFrameHeader, body: &[u8]) -> Option<usize> {
 mod codec_length_tests {
     use super::super::{
         encode_commit, encode_frame, PayloadCodecId, PayloadSchemaId, TransactionLocalIndex,
-        WalCompressionKind, WalDurabilityMode, WalRecordKind, WalRecordPayload,
+        WalCompressionKind, WalDurabilityMode, WalFrameHeader, WalRecordKind, WalRecordPayload,
         WalRedactionPosture, WalTransactionId, WalTransactionKind, WriterEpochId,
     };
     use super::*;

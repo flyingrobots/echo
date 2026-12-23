@@ -743,8 +743,9 @@ fn torn_segment_payload_reports_tail() {
 
 #[test]
 fn torn_segment_digest_reports_tail() {
-    let fixture = WalHardeningFixture::new("segment-torn-digest");
-    write_torn_disk_record(&fixture.segment_path(), 2, 220, &[0; 220]);
+    let mut fixture = WalHardeningFixture::new("segment-torn-digest");
+    fixture.append_uncommitted_submission_frame("torn-digest", Lsn::from_raw(0));
+    fixture.truncate_segment(fixture.segment_len() - 32);
 
     let report = must_ok(fixture.recover_read_only());
 

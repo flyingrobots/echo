@@ -12,7 +12,12 @@ use crate::{
 /// What happened to a file so that it has another host file site.
 ///
 /// The host says which it was, and vouches that the two host file sites are
-/// one file. An aperture keeps the claim and cannot check it.
+/// one file. An aperture keeps the claim and does not check it against the
+/// evidence, except that an identity upgrade has to be to stronger evidence.
+/// So a rename between two host file sites at one path is taken, and so is a
+/// replacement at another path. The record shows neither path. It holds the
+/// two host file sites, and one that a platform identity identified does not
+/// depend on a path at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FileTransitionEvent {
     /// The file is found at another path. A file identified by a platform
@@ -52,7 +57,11 @@ impl fmt::Display for FileTransitionEvent {
 /// It links the version the transition ended to the one it began. Each of
 /// the two has its own [`FileBindingRecord`](crate::FileBindingRecord), and
 /// the first ends at the coordinate the second begins at.
+///
+/// More evidence may be added to it, so other crates read its fields and
+/// cannot build one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FileBindingTransition {
     /// What the host said happened.
     pub event: FileTransitionEvent,

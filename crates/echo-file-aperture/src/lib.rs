@@ -1440,8 +1440,10 @@ impl InMemoryFileAperture {
     ///
     /// It is for a file that has another host file site than before, for one
     /// of the reasons in [`FileTransitionEvent`]. The host vouches that the
-    /// two are one file. The aperture cannot check that, and nothing undoes a
-    /// wrong claim: it joins the histories of two files.
+    /// two are one file, and which event it was. The aperture cannot check the
+    /// first and does not compare the event with the paths. The record shows
+    /// no path. Nothing undoes a wrong claim: it joins the histories of two
+    /// files.
     ///
     /// The transition ends `version` and begins the next one, in one change.
     /// There is no coordinate at which both host file sites are bound, or
@@ -1452,6 +1454,13 @@ impl InMemoryFileAperture {
     /// basis token read before is stale through the new host file site, also
     /// after a second transition back. An operation decided before keeps its
     /// decision. A retry names the host file site it named first.
+    ///
+    /// A host whose first answer was lost asks again and is told that the
+    /// version is not held. It finds the answer in
+    /// [`InMemoryFileAperture::binding_transitions`]: the transition of
+    /// `causal_site` that ended `version`. At most one did. If there is none,
+    /// or it names another event or other host file sites, the request was
+    /// not carried out.
     ///
     /// A host observes the new file only after it has written the last save
     /// to it. Until then its bytes read as an external change, and the old

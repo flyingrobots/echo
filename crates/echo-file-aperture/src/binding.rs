@@ -14,9 +14,9 @@ use crate::{
 /// Which of a causal site's bindings one is, counted from one.
 ///
 /// A causal site's binding gets the next version each time it is declared
-/// after it ended, and each time it moves to another host file site. A version is never given to a second binding of the same
-/// causal site. Versions of two causal sites' bindings say nothing about
-/// each other.
+/// after it ended, and each time it moves to another host file site. A
+/// version is never given to a second binding of the same causal site.
+/// Versions of two causal sites' bindings say nothing about each other.
 ///
 /// A version is unique only within one life of an aperture: one that is
 /// started again without storage counts from one again. An implementation
@@ -57,7 +57,11 @@ impl fmt::Display for FileBindingVersion {
 /// Both coordinates are those the change moved the aperture to. So the
 /// binding held for every reading from `declared_at` until the one at
 /// `ended_at`, which is the first it did not hold for.
+///
+/// More evidence may be added to it, so other crates read its fields and
+/// cannot build one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FileBindingRecord {
     /// The scope and the two sites the binding named.
     pub binding: FileSiteBinding,
@@ -289,8 +293,8 @@ pub(crate) fn ended_in(history: [u8; DIGEST_LEN], binding: FileSiteBinding) -> [
 }
 
 /// Two things need no entry of their own. The scope is part of the
-/// coordinate already. The version is how many ends of the causal site's
-/// binding the history holds.
+/// coordinate already. The version follows from how many ends and moves of
+/// the causal site's binding the history holds.
 fn changed_in(
     domain: &[u8],
     history: [u8; DIGEST_LEN],

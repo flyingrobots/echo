@@ -229,19 +229,12 @@ fn the_record_of_a_transition_links_the_version_it_ended_to_the_one_it_began() -
         let moved = aperture.move_binding(event, CAUSAL, version, &from, &to)?;
 
         let at = coordinate(&mut aperture)?;
-        assert_eq!(
-            moved,
-            FileBindingTransition {
-                event,
-                scope: SCOPE,
-                causal_site: CAUSAL,
-                from: from.site_resolution()?,
-                to: to.site_resolution()?,
-                ended: FileBindingVersion::from_u64(1),
-                began: FileBindingVersion::from_u64(2),
-                at,
-            }
-        );
+        assert_eq!(moved.event, event);
+        assert_eq!((moved.scope, moved.causal_site), (SCOPE, CAUSAL));
+        assert_eq!(moved.from, from.site_resolution()?);
+        assert_eq!(moved.to, to.site_resolution()?);
+        assert_eq!((moved.ended.as_u64(), moved.began.as_u64()), (1, 2));
+        assert_eq!(moved.at, at);
         assert_eq!(
             aperture.binding_transitions().copied().collect::<Vec<_>>(),
             [moved]
@@ -249,21 +242,20 @@ fn the_record_of_a_transition_links_the_version_it_ended_to_the_one_it_began() -
         let records = aperture
             .binding_records()
             .filter(|record| record.binding.causal_site == CAUSAL)
-            .copied()
+            .map(|record| {
+                (
+                    record.binding,
+                    record.version,
+                    record.declared_at,
+                    record.ended_at,
+                )
+            })
             .collect::<Vec<_>>();
         assert_eq!(
             records,
             [
-                FileBindingRecord {
-                    ended_at: Some(at),
-                    ..declared
-                },
-                FileBindingRecord {
-                    binding: binding(&to, CAUSAL)?,
-                    version: moved.began,
-                    declared_at: at,
-                    ended_at: None,
-                },
+                (declared.binding, version, declared.declared_at, Some(at)),
+                (binding(&to, CAUSAL)?, moved.began, at, None),
             ]
         );
     }
@@ -379,14 +371,16 @@ fn a_move_from_a_binding_that_is_not_held_changes_nothing() -> TestResult {
 }
 
 /// A request to move that arrives again changes nothing, also after the
-/// binding came back to the host file site it names. An end that names the
+/// binding came back to the host file site it names. The host finds the
+/// answer it lost as the one transition that ended that version. An end that names the
 /// version the move ended changes nothing either.
 #[test]
 fn a_late_repeat_of_a_move_changes_nothing() -> TestResult {
     let (a, b) = (by_path("/a")?, by_path("/b")?);
     let (mut aperture, first, _) = aperture_with(&a)?;
     let rename = FileTransitionEvent::Rename;
-    let second = aperture.move_binding(rename, CAUSAL, first, &a, &b)?.began;
+    let answer = aperture.move_binding(rename, CAUSAL, first, &a, &b)?;
+    let second = answer.began;
 
     let before = shown(&mut aperture)?;
     assert!(aperture
@@ -401,6 +395,12 @@ fn a_late_repeat_of_a_move_changes_nothing() -> TestResult {
         .is_err());
     assert!(aperture.end_binding(binding(&a, CAUSAL)?, first).is_err());
     assert_eq!(shown(&mut aperture)?, before);
+    let ended_first = aperture
+        .binding_transitions()
+        .filter(|moved| moved.causal_site == CAUSAL && moved.ended == first)
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(ended_first, [answer]);
     Ok(())
 }
 
@@ -443,6 +443,70 @@ fn a_move_to_a_host_file_site_with_a_binding_changes_nothing() -> TestResult {
     }
     aperture.move_binding(rename, CAUSAL, version, &a, &b)?;
     assert_eq!(aperture.resolve(b.site_id()?), Ok(CAUSAL));
+    Ok(())
+}
+
+/// A file is moved over a bound one in two changes: the displaced file's
+/// binding goes to where that file is, and then the other takes its place.
+/// Both keep their content. In between the host file site is unresolved.
+#[test]
+fn a_file_is_moved_over_a_bound_one_after_that_one_moved_away() -> TestResult {
+    let (a, b, backup) = (by_path("/a")?, by_path("/b")?, by_path("/b~")?);
+    let (mut aperture, version, _) = aperture_with(&a)?;
+    let displaced = aperture.declare_binding(binding(&b, SPARE_CAUSAL)?)?;
+    observe(&mut aperture, &b, b"displaced")?;
+    let rename = FileTransitionEvent::Rename;
+
+    aperture.move_binding(rename, SPARE_CAUSAL, displaced, &b, &backup)?;
+    assert_eq!(
+        aperture.resolve(b.site_id()?),
+        Err(FileBindingFailure::Missing)
+    );
+    aperture.move_binding(rename, CAUSAL, version, &a, &b)?;
+
+    assert_eq!(aperture.projection(b.site_id()?)?.bytes, b"one");
+    assert_eq!(aperture.projection(backup.site_id()?)?.bytes, b"displaced");
+    Ok(())
+}
+
+/// A displaced file whose binding was ended turns up elsewhere. It cannot be
+/// declared there, and declared again where it was it makes that site
+/// ambiguous. Once the other file's binding ended, the displaced one moves, and
+/// the other is declared again.
+#[test]
+fn a_displaced_file_whose_binding_ended_moves_once_its_old_site_is_free() -> TestResult {
+    let (a, b, found) = (by_path("/a")?, by_path("/b")?, by_path("/c")?);
+    let (mut aperture, version, _) = aperture_with(&a)?;
+    let displaced = binding(&b, SPARE_CAUSAL)?;
+    let ended = aperture.declare_binding(displaced)?;
+    observe(&mut aperture, &b, b"displaced")?;
+    aperture.end_binding(displaced, ended)?;
+    let rename = FileTransitionEvent::Rename;
+    let over = aperture.move_binding(rename, CAUSAL, version, &a, &b)?;
+
+    assert_eq!(
+        aperture.declare_binding(binding(&found, SPARE_CAUSAL)?),
+        Err(FileApertureError::CausalSiteAlreadyBound {
+            causal_site: SPARE_CAUSAL,
+            host_site: b.site_id()?
+        })
+    );
+    let again = aperture.declare_binding(displaced)?;
+    assert_eq!(
+        aperture.move_binding(rename, SPARE_CAUSAL, again, &b, &found),
+        Err(FileTransitionError::AmbiguousHostSite {
+            host_site: b.site_id()?
+        })
+    );
+    aperture.end_binding(displaced, again)?;
+
+    aperture.end_binding(binding(&b, CAUSAL)?, over.began)?;
+    let again = aperture.declare_binding(displaced)?;
+    aperture.move_binding(rename, SPARE_CAUSAL, again, &b, &found)?;
+    aperture.declare_binding(binding(&b, CAUSAL)?)?;
+
+    assert_eq!(aperture.projection(b.site_id()?)?.bytes, b"one");
+    assert_eq!(aperture.projection(found.site_id()?)?.bytes, b"displaced");
     Ok(())
 }
 

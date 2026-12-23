@@ -694,6 +694,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-file-aperture-runtime"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "echo-file-aperture",
+ "thiserror 2.0.17",
+ "warp-core",
+]
+
+[[package]]
 name = "echo-registry-api"
 version = "0.1.0"
 

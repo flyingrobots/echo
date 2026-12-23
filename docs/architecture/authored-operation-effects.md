@@ -9,8 +9,9 @@
   to `main`. The detailed specification stays provisional until executable
   evidence demonstrates it. [What merging accepts](#what-merging-accepts)
   draws the line. Before that merge the whole document is a proposal and
-  governs nothing. **Not implemented.** Acceptance establishes the
-  architecture; it does not claim the bridge exists. The section
+  governs nothing. **Partly implemented.** An admitted authored effect commits
+  in a Tick and is recovered from the WAL. Acceptance establishes the
+  architecture; it does not claim that the rest exists. The section
   [Current implementation](#current-implementation) states what the runtime
   does today.
 - **Proposed:** 2026-10-15 in
@@ -189,11 +190,18 @@ Echo learns no application vocabulary. A proposal is nodes, edges, and atoms.
 
 ## Current implementation
 
-- Echo main admits two executable programs: anchored single-node alpha-atom
-  compare-and-set and create-if-absent. Both write bytes supplied by the
-  invocation (`crates/warp-core/src/echo_operation.rs`).
-- `edict_pure` and `edict_read` evaluate compiled Ambyte values, but no admitted
-  path turns their results into writes. `edict_read` reads alpha atoms by
+- Echo main admits two fixed programs that write: anchored single-node
+  alpha-atom compare-and-set and create-if-absent. Both write bytes supplied by
+  the invocation (`crates/warp-core/src/echo_operation.rs`).
+- It also admits an authored effect program under an effect host policy. The
+  patch derived from its proposal commits in a scheduler Tick, as
+  [Effects in the Tick, second step](one-admission-path.md#effects-in-the-tick-second-step-flyingrobotsecho1258)
+  specifies. The tests are `an_admitted_effect_commits_in_one_tick`
+  (`crates/warp-core/src/trusted_runtime_host/effect_tick_tests.rs`) and, for
+  recovery from the WAL, `a_committed_effect_recovers_in_a_fresh_host`
+  (`effect_tick_tests/wal_recovery.rs`).
+- `edict_pure` and `edict_read` evaluate compiled Ambyte values and write
+  nothing themselves. `edict_read` reads alpha atoms by
   explicit node key. Under a host-selected typed graph aperture it also reads
   a node's outgoing edges of one type and a guided bounded closure
   ([Typed outgoing-edge and guided closure reads](application-contract-hosting.md#typed-outgoing-edge-and-guided-closure-reads)).
@@ -554,12 +562,12 @@ intrinsics in the current `echo.dpo@2` target namespace. The frozen
 `echo.dpo@1` identity callee as `UnsupportedProgram`. Each takes no type arguments and returns
 one 32-byte id. Every id operand is exactly 32 bytes.
 
-| Coordinate                  | Operands, in order                                                                                                                             | Result                                |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `echo.dpo@2.contentAddress` | warp id, node type id, atom type id, atom bytes (at most 1,048,576), outgoing edges (a list of at most 16 `{edgeType, to}` records of two ids) | the content node id                   |
-| `echo.dpo@2.contentEdgeId`  | warp id, source node id, edge type id, target node id                                                                                          | the id of an edge from a content node |
-| `echo.dpo@2.slotEdgeId`     | warp id, source node id, edge type id                                                                                                          | the id of an edge from a mutable node |
-| `echo.dpo@2.attachmentValueDigest` | atom type id, atom bytes (at most 1,048,576)                                                                                            | the atom's attachment value digest    |
+| Coordinate                         | Operands, in order                                                                                                                             | Result                                |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `echo.dpo@2.contentAddress`        | warp id, node type id, atom type id, atom bytes (at most 1,048,576), outgoing edges (a list of at most 16 `{edgeType, to}` records of two ids) | the content node id                   |
+| `echo.dpo@2.contentEdgeId`         | warp id, source node id, edge type id, target node id                                                                                          | the id of an edge from a content node |
+| `echo.dpo@2.slotEdgeId`            | warp id, source node id, edge type id                                                                                                          | the id of an edge from a mutable node |
+| `echo.dpo@2.attachmentValueDigest` | atom type id, atom bytes (at most 1,048,576)                                                                                                   | the atom's attachment value digest    |
 
 The intrinsics hash with `warp_core::content_address_v1` and add nothing to
 the law. Outgoing edges may be given in any order; every order names the same
@@ -573,12 +581,12 @@ the wrong number of operands or with type arguments is `UnsupportedProgram`
 when the program is prepared. The call then charges all of its work before it
 hashes. Beyond evaluating its operands, a call costs:
 
-| Intrinsic        | Steps                                    | Storage bytes        |
-| ---------------- | ---------------------------------------- | -------------------- |
-| `contentAddress` | 71, plus 1 per atom byte and 67 per edge | 96, plus 64 per edge |
-| `contentEdgeId`  | 70                                       | 96                   |
-| `slotEdgeId`     | 69                                       | 96                   |
-| `attachmentValueDigest` | 68, plus 1 per atom byte          | 96                   |
+| Intrinsic               | Steps                                    | Storage bytes        |
+| ----------------------- | ---------------------------------------- | -------------------- |
+| `contentAddress`        | 71, plus 1 per atom byte and 67 per edge | 96, plus 64 per edge |
+| `contentEdgeId`         | 70                                       | 96                   |
+| `slotEdgeId`            | 69                                       | 96                   |
+| `attachmentValueDigest` | 68, plus 1 per atom byte                 | 96                   |
 
 Edge order does not change the cost. A cost rule published for these
 intrinsics must be at least these amounts.
@@ -1954,10 +1962,13 @@ propose `ReplaceEdge B -canonicalHead-> expected H1`.
   ([flyingrobots/echo#1122](https://github.com/flyingrobots/echo/issues/1122)),
   with the dispositions of ruling C002 governing where this text differs, for
   [flyingrobots/echo#1026](https://github.com/flyingrobots/echo/issues/1026).
-  Nothing here is implemented except Decision 0,
-  which [flyingrobots/echo#1030](https://github.com/flyingrobots/echo/pull/1030)
-  delivered (commit `90a55286`) after this revision was written; Decisions 1
-  to 7 are unimplemented. It refines how the
+  When this revision was written none of it was implemented.
+  [flyingrobots/echo#1030](https://github.com/flyingrobots/echo/pull/1030)
+  then delivered Decision 0 (commit `90a55286`), and
+  flyingrobots/echo#1258 and flyingrobots/echo#1227 made an effect commit in a
+  Tick and recover from the WAL. What the runtime does is in
+  [Current implementation](#current-implementation), and this section does not
+  track which of Decisions 1 to 7 were built as written. It refines how the
   accepted architecture above maps onto today's code, and it governs as approved. Revised in phase 4 against the owner's brief and
   the two reviews on
   [flyingrobots/echo#1027](https://github.com/flyingrobots/echo/pull/1027).
@@ -1989,12 +2000,18 @@ under the `trusted_runtime` feature alone. It implements the first bridge
 profile of [What merging accepts](#what-merging-accepts): exact-basis
 (`WholeFrontier`) validity only. Dependency-scoped validity stays deferred.
 
-### What exists and what is missing
+### What existed and what was missing
 
-Each step the runtime takes for a fixed-profile Action already exists. Today an
-authored-effect invocation is refused at each of them:
+This was the state at Echo commit `53c78e8a`, and it is kept as the starting
+point of this design. It is no longer what the runtime does: an admitted
+authored effect now commits in a Tick and is recovered, as
+[Current implementation](#current-implementation) says. The rules it follows are
+in [the one-admission-path design](one-admission-path.md#effects-in-the-tick-second-step-flyingrobotsecho1258).
 
-| Step                    | Fixed-profile Actions today                                                                                                                                                                                                                                                     | Authored-effect invocations today                                                                                                                                                                    |
+At that commit each step the runtime takes for a fixed-profile Action existed,
+and an authored-effect invocation was refused at each of them:
+
+| Step                    | Fixed-profile Actions then                                                                                                                                                                                                                                                      | Authored-effect invocations then                                                                                                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Action admission        | `admit_pending_echo_operation_actions_v1` calls `admit_action_invocation_v1` (`trusted_runtime_host.rs:2003`, `:2090`)                                                                                                                                                          | refused as `ExecutionUnavailable` because the invocation has no anchor (`echo_operation.rs:3954-3958`)                                                                                               |
 | Candidate               | `super_tick_inner` builds one `SchedulerEchoOperationCandidateV1` per admitted Action (`coordinator.rs:5818-5880`)                                                                                                                                                              | the candidate requires an anchor scope and errors without one (`coordinator.rs:5871-5876`; field at `echo_operation.rs:6741`)                                                                        |
@@ -2004,13 +2021,13 @@ authored-effect invocation is refused at each of them:
 | Recovery                | `validate_recovered_echo_operation_parent_states` (`trusted_runtime_host.rs:4940`)                                                                                                                                                                                              | inspection refuses an anchorless invocation (`echo_operation.rs:4529-4534`); patch-scope recognition returns `None` (`trusted_runtime_host.rs:4621`); basis-scope matching returns `false` (`:4809`) |
 | Export                  | At `53c78e8a`, `TrustedRuntimeHost`, `TrustedRuntimeWal` and `TrustedRuntimeWalRecovery` existed only under `native_rule_bootstrap` and `trusted_runtime` together (`lib.rs:207-208`, `:532-539`); since #1030 (`90a55286`) they build and export under `trusted_runtime` alone | —                                                                                                                                                                                                    |
 
-The derivation the Action needs exists: `edict_effects::derive::derive`
+The derivation the Action needs existed: `edict_effects::derive::derive`
 (`edict_effects/derive.rs:111`) runs the reachability, resolution,
 duplicate-target, schema, identity, law and precondition checks. It derives the
 patch, the actual footprint and the consumed budget. Since #1020,
 `EffectPackageHost` and `TrustedRuntimeHost` share it through
-`EffectPackageRoute` (`effect_package_host.rs`). Nothing composes or publishes
-its result.
+`EffectPackageRoute` (`effect_package_host.rs`). At that commit nothing composed
+or published its result.
 
 ### If approved, changes to accepted text
 
@@ -2633,9 +2650,9 @@ from the ceilings alone.
       the ceilings apply only to effect programs.
     - The allocation ceiling equals the read-storage ceiling the code
       enforces today, so no package admitted under today's check exceeds it.
-    - No bridge Action decision exists before phase 2, because today every
-      effect invocation is refused at admission (see
-      [What exists and what is missing](#what-exists-and-what-is-missing)).
+    - No bridge Action decision existed before phase 2, because until then
+      every effect invocation was refused at admission (see
+      [What existed and what was missing](#what-existed-and-what-was-missing)).
     - A retained installation record whose package exceeds a ceiling (for
       example an effect package installed before the budget ceiling existed)
       recovers as installed, because recovery verifies and never re-admits
@@ -2726,18 +2743,18 @@ rope `ReplaceRange` of flyingrobots/jim-editor#410 exceeds under the v2
 
 Inputs: jedit `67a85dc4` (`feat/authored-replace-range`, the height-14,
 4,201-byte envelope, flat prefix/suffix candidate), built by the public
-compiler at Ambyte `b9e79c9c` (`main`, with #354 effect cost templates,
-#413 cumulative logical allocation and #414 tighter fold bounds), under
+compiler at Ambyte `b9e79c9c` (`main`, with #354 effect cost templates, #413
+cumulative logical allocation and #414 tighter fold bounds), under
 `edict.core-cost/v2`, against Echo `210bb77e`'s provider package. The
 lawpack was re-pinned only as far as the build needs: the `echo.dpo@2`
 profile `4e60b129…` and the packaged `/v3` intrinsics catalog, which the
 checked-in lawpack (profile `7cadb97e…`, `/v2` catalog) predates.
 
-| Dimension                            |     Static bound (compiler) |                                                                                                                                                                           Ceiling today | Fits                                                                                           |
-| ------------------------------------ | --------------------------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | ---------------------------------------------------------------------------------------------- |
-| Steps                                |                 422,569,326 |                                                                                                                                                              1,048,576 (`frame.rs:128`) | no, 403 times over                                                                             |
-| Allocated bytes (cumulative logical) |                 266,680,880 | 16,777,216 (`effect_package.rs:228`, `effect_verification.rs:324`, `effect_publication.rs:264`, `edict_effects.rs:68`, and the configuration schema's `maxAllocatedBytes: 0..16777216`) | no, 15.9 times over; 1,754,576 bytes (0.65%) under 256 MiB                                     |
-| Read bytes                           | not bounded by the compiler |                                                                                                                                                             67,108,864 (`frame.rs:129`) | declared 4,194,304; the closure read's declared field payload is about 1.16 MB                   |
+| Dimension                            |     Static bound (compiler) |                                                                                                                                                                           Ceiling today | Fits                                                                                                                    |
+| ------------------------------------ | --------------------------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | ----------------------------------------------------------------------------------------------------------------------- |
+| Steps                                |                 422,569,326 |                                                                                                                                                              1,048,576 (`frame.rs:128`) | no, 403 times over                                                                                                      |
+| Allocated bytes (cumulative logical) |                 266,680,880 | 16,777,216 (`effect_package.rs:228`, `effect_verification.rs:324`, `effect_publication.rs:264`, `edict_effects.rs:68`, and the configuration schema's `maxAllocatedBytes: 0..16777216`) | no, 15.9 times over; 1,754,576 bytes (0.65%) under 256 MiB                                                              |
+| Read bytes                           | not bounded by the compiler |                                                                                                                                                             67,108,864 (`frame.rs:129`) | declared 4,194,304; the closure read's declared field payload is about 1.16 MB                                          |
 | Write bytes                          | not bounded by the compiler |                                                                                                                                                             16,777,216 (`frame.rs:130`) | declared 4,194,304; the payload of up to 144 proposal nodes is about 1.88 MB (the head, edges and buffer atom add more) |
 
 The compiler's figures are exact: its `InvalidBound` refusal reports
@@ -2805,12 +2822,12 @@ bytes, as the frame metered them, stay under 20,000 and 7,000.
 A fold always runs its full literal bound, so the charge hardly depends on the
 edit. For `middle-ascii-insert` (11,812,643 steps, 30,902,227 bytes):
 
-| Source | Steps | Allocated bytes |
-| ------ | ----: | --------------: |
+| Source                                                                                              |             Steps |    Allocated bytes |
+| --------------------------------------------------------------------------------------------------- | ----------------: | -----------------: |
 | `seenStep` fold, the duplicate check in `emitStep` (Proposal.edict:124), 144 runs of 144 iterations | 6,416,328 (54.3%) | 17,625,600 (57.0%) |
-| `branchIdStep` fold (Proposal.edict:80) | 1,916,098 (16.2%) | 3,911,713 (12.7%) |
-| `compareStep` fold (Build.edict:185) | 1,672,320 (14.2%) | 3,953,152 (12.8%) |
-| Everything else | 1,807,897 (15.3%) | 5,411,762 (17.5%) |
+| `branchIdStep` fold (Proposal.edict:80)                                                             | 1,916,098 (16.2%) |  3,911,713 (12.7%) |
+| `compareStep` fold (Build.edict:185)                                                                | 1,672,320 (14.2%) |  3,953,152 (12.8%) |
+| Everything else                                                                                     | 1,807,897 (15.3%) |  5,411,762 (17.5%) |
 
 Each row is a fold's loop, its calls included; the evaluation of the fold's
 initial state is charged to the enclosing scope, under "everything else". The
@@ -2933,8 +2950,8 @@ The export boundary is no longer a gap: since #1030 (`90a55286`),
 `TrustedRuntimeHost`, `TrustedRuntimeWalConfig` and
 `TrustedRuntimeWalRecovery` are exported under `trusted_runtime` alone, and
 `scripts/check-trusted-runtime-gate.sh` probes them. The consumer's RED
-evidence is therefore behavioural: each test below fails on `main` because
-admission refuses the authored-effect invocation as `ExecutionUnavailable`
+evidence was therefore behavioural: each test below failed on `main` because
+admission refused the authored-effect invocation as `ExecutionUnavailable`
 (`admit_action_invocation_v1`, `echo_operation.rs:4012-4016` at `25769c02`), not
 because a type is missing.
 
@@ -3142,7 +3159,7 @@ provisional detail into an obligation when its test lands.
 | Content hash charge             | Adopting an existing content node charges its atom hash at step 2; a budget that cannot cover it obstructs there, before the identity law runs.                                                                                                                                                                                                                                                  |
 | Effect minimum budget           | An effect package ceiling or delegated budget below one step is refused at admission; any budget of at least one step is admitted, and shortfalls are `BudgetExceeded` at evaluation.                                                                                                                                                                                                            |
 | Unreachable read recovery       | A read through an unreachable warp recovers as an evaluation-time `UnreachableWarp`, `NoProposal`, by re-evaluation at the origin with the same read set.                                                                                                                                                                                                                                        |
-| Footprint law ceilings          | A footprint law with `max_reads` above 4,096, `max_writes` above 256, or `max_range_edges` above 65,536 is refused at admission with `effect-program.footprint-law.max-reads`, `.max-writes` or `.max-range-edges`; the provider lowerer and verifier refuse the same law with the same code. The arena is sized from the maxima clamped by the delegated budget.                              |
+| Footprint law ceilings          | A footprint law with `max_reads` above 4,096, `max_writes` above 256, or `max_range_edges` above 65,536 is refused at admission with `effect-program.footprint-law.max-reads`, `.max-writes` or `.max-range-edges`; the provider lowerer and verifier refuse the same law with the same code. The arena is sized from the maxima clamped by the delegated budget.                                |
 | ReplaceAtom over a portal       | A `ReplaceAtom` whose alpha slot holds a portal obstructs with `PreconditionMismatch` before derivation, even when its expected digest names the portal.                                                                                                                                                                                                                                         |
 | Output type coordinate          | An effect program whose `output_type` is empty or longer than 1,024 bytes is refused at admission.                                                                                                                                                                                                                                                                                               |
 | Effect budget ceilings          | A package ceiling or delegated budget above `EFFECT_BUDGET_CEILING_V1` is refused at admission; a program emitting a 1,025th effect, even an identical `Ensure`, obstructs with `BudgetExceeded`, `NoProposal`.                                                                                                                                                                                  |

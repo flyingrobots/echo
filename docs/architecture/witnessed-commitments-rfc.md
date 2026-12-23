@@ -12,7 +12,7 @@
 
 > An acknowledged event may outlive the runtime that acknowledged it.
 
-Echo tells a caller that a save was committed. Then its whole store is rolled back, the log and its frontier together. Echo reopens and finds nothing wrong, because nothing inside the store can show the loss ([WAL v2, section 9](wal-v2-rfc.md#9-storage-profiles-and-the-limits-of-detecting-a-rollback)). The caller still remembers.
+Echo tells a caller that a save was committed. Then its whole store is rolled back, the log and its frontier together. Echo reopens and finds nothing wrong, because nothing inside the store can show the loss ([WAL v2, section 9](wal-v2-rfc.md#9-storage-profiles-and-the-limits-of-detecting-a-rollback)). The caller still remembers. The same section names a narrower case, in which only the frontier goes back and the last acknowledged save is damaged. Echo then sets that save aside as if it had never been acknowledged, and opens. A caller that kept a statement can contradict that too, and the copy that was set aside is part of the evidence.
 
 This RFC asks for approval of a read-only way to present such a memory to Echo, and of three rules for it:
 

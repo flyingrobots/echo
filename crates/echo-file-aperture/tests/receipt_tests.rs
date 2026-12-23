@@ -128,17 +128,20 @@ fn an_unchanged_receipt_settles_the_revision_it_was_made_on() -> TestResult {
 }
 
 /// A refusal settles nothing, and the receipt says that where a result would
-/// be. The reference cannot tell a basis the site left from one it never
-/// issued, so it does not claim to know which revision the proposal was made
-/// on. The digest of the refused bytes is known, and it is reported.
+/// be. The revision a stale proposal was made on is known, because the
+/// aperture issued its basis. For a basis it never issued, and for a site
+/// that resolves to nothing, there is none to name. The digest of the refused
+/// bytes is known, and it is reported.
 #[test]
 fn an_obstructed_receipt_says_there_is_no_result() -> TestResult {
     let (mut aperture, read) = aperture(8)?;
-    propose(&mut aperture, 1, read.site_id, read.basis, b"two")?;
+    let saved = propose(&mut aperture, 1, read.site_id, read.basis, b"two")?;
     let unbound = HostFileIdentity::new(b"/tmp/other.txt", None)?.site_id()?;
+    let never_issued = FileBasisToken::from_bytes([0xEE; 32]);
 
     let stale = propose(&mut aperture, 2, read.site_id, read.basis, b"three")?;
     let unresolved = propose(&mut aperture, 3, unbound, read.basis, b"three")?;
+    let unknown = propose(&mut aperture, 4, read.site_id, never_issued, b"three")?;
 
     assert_eq!(
         stale.decision.obstruction(),
@@ -148,16 +151,24 @@ fn an_obstructed_receipt_says_there_is_no_result() -> TestResult {
         unresolved.decision.obstruction(),
         Some(FileObstructionReason::UnresolvedSite)
     );
-    for receipt in [stale, unresolved] {
+    assert_eq!(
+        unknown.decision.obstruction(),
+        Some(FileObstructionReason::UnknownBasis)
+    );
+    assert!(stale.prior_revision.available().is_some());
+    assert_eq!(stale.prior_revision, saved.prior_revision);
+    for receipt in [&unresolved, &unknown] {
+        assert_eq!(
+            receipt.prior_revision.gap(),
+            Some(FileEvidenceGap::UnverifiedBasis)
+        );
+    }
+    for receipt in [stale, unresolved, unknown] {
         let refused = Some(FileEvidenceGap::Refused);
         assert_eq!(receipt.input_digest, FileContentDigest::for_bytes(b"three"));
         assert_eq!(receipt.result_digest().gap(), refused);
         assert_eq!(receipt.updated_basis().gap(), refused);
         assert_eq!(receipt.settled_revision.gap(), refused);
-        assert_eq!(
-            receipt.prior_revision.gap(),
-            Some(FileEvidenceGap::UnverifiedBasis)
-        );
     }
     Ok(())
 }

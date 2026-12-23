@@ -57,27 +57,35 @@ A binding is never moved either, so the reference cannot follow a file. A host f
 
 Material whose bytes differ from what the causal site holds is an external change, and the host's bytes replace the content. The aperture cannot tell a file someone edited from a file that has not been written since a save. So a host observes a file only after it has written the last save to it. This was true before bindings existed.
 
-**Readings.** A `FileContentProjection` carries a `FileReadingKey`: the causal site it is a reading of, the coordinate it was taken at, and the optic law and optic aperture it was taken under. Two readings that differ in any of the four are different readings, whatever bytes they carry. The contract has one law and one optic aperture, `FileOpticLaw::CONTENT` and `FileOpticAperture::WHOLE_SITE`, and every aperture that answers in it names them. A coordinate names one point in one history. `InMemoryFileAperture` derives its coordinate from its scope and from every change to a causal site it holds, in order: each import, external change and commit, with the host file site it came through. So a reading of an unchanged site taken after another site's commit is another reading with the same basis token and the same bytes. Two apertures opened in two scopes never give two readings one key. Two opened in one scope do so only after the same changes in the same order, and their readings are then equal. An aperture opened again after a restart is such a second aperture, and it reaches an earlier coordinate only by repeating the changes that led there.
+**Readings.** A `FileContentProjection` carries a `FileReadingKey`: the causal site it is a reading of, the coordinate it was taken at, and the optic law and optic aperture it was taken under. Two readings that differ in any of the four are different readings, whatever bytes they carry. The contract has one law and one optic aperture, `FileOpticLaw::CONTENT` and `FileOpticAperture::WHOLE_SITE`, and every aperture that answers in it names them. A coordinate names one point in one history. `InMemoryFileAperture` derives its coordinate from its scope and from every change to a causal site it holds, in order: each import, external change and commit, with the host file site it came through. So a reading of an unchanged site taken after another site's commit is another reading of the same bytes, with a basis token of its own. Two apertures opened in two scopes never give two readings one key. Two opened in one scope do so only after the same changes in the same order, and their readings are then equal. An aperture opened again after a restart is such a second aperture, and it reaches an earlier coordinate only by repeating the changes that led there.
 
-A basis token names a revision of a causal site, not the host file site a read came through. Two causal sites holding identical bytes have different tokens, and a token for one is not valid for the other.
+**Basis tokens.** A basis token names one read: a causal site, the coordinate it was read at, and the content read there. A second read at the same coordinate is given the same token. Two causal sites holding identical bytes have different tokens, and a token for one is not valid for the other.
 
-**Caching.** `FileReadingCache` keeps readings under their keys, and `get` serves a reading for exactly the key it was taken under: not for another causal site, coordinate, law or optic aperture, whatever bytes it holds. Reusing a reading across any of those needs equivalence to be shown, and the contract defines no way to show it yet, so the cache never does. An aperture's word that a basis is still valid for a causal site would be such evidence. That belongs with the rules for basis tokens, in flyingrobots/echo#1745.
+A token is valid while its site has not been written since that read. That is a question about history and not about the token a read would be given now:
+
+- two tokens read at different coordinates are both valid for a site nobody wrote between them, and a commit to another site leaves both valid;
+- a commit or an external change to the site makes every token read before it stale, also when the site later returns to the same bytes;
+- a token the aperture never handed out with a reading of the site is unknown, also when it is derived correctly.
+
+`InMemoryFileAperture` remembers every token it issued for as long as it lives, and nothing bounds that record. It has no storage. A token from one aperture is unknown to another, unless both were opened in one scope, have seen the same changes, and the other has read the site at that coordinate too. `projection` takes the aperture mutably because a read issues a token.
+
+**Caching.** `FileReadingCache` keeps readings under their keys, and `get` serves a reading for exactly the key it was taken under: not for another causal site, coordinate, law or optic aperture, whatever bytes it holds. Reusing a reading across any of those needs equivalence to be shown, and the contract defines no way to show it yet, so the cache never does. An aperture's word that a basis is still valid for a causal site would be such evidence, and no request asks for it alone.
 
 ## Decisions
 
 `propose_content` answers a `FileContentProposal` with a `FileContentIntentReceipt`. The receipt's `FileContentDecision` is one of three:
 
 - `Committed`: the proposal was valid and changed the content. It carries the site's projection after the change.
-- `Unchanged`: the proposal was valid and its bytes equal the current content. Nothing changed, and the basis it was made on stays valid.
+- `Unchanged`: the proposal was valid and its bytes equal the current content. Nothing changed, and the basis it was made on stays valid. It carries the reading that basis was issued with, which can be of an earlier coordinate than the aperture's current one.
 - `Obstructed`: the proposal was refused and nothing changed. It carries a `FileObstructionReason`: a stale basis, an unknown basis, a footprint conflict, a policy denial, missing evidence or an unresolved site.
 
 A refusal is a decision, so it arrives as `Ok`. A proposal that got no decision is a `FileProposalError`: a malformed request, an infrastructure failure, or an indeterminate settlement, where the proposal was submitted and may have committed. That type has no variant for a refusal, so a caller cannot read one as the other.
 
 The basis is validated before the bytes are compared. A proposal on a basis the site has left is `Obstructed` when its bytes equal what its writer read, and when they equal what the site holds now.
 
-`InMemoryFileAperture` holds one valid basis for each causal site and reports every other basis as stale. It answers a proposal for a host file site that resolves to no causal site as unresolved. It never answers with the other four reasons.
+`InMemoryFileAperture` answers a basis the site has left as stale, one it never issued for the site as unknown, and a proposal for a host file site that resolves to no causal site as unresolved. It never answers with the other three reasons.
 
-`verify_materialization` checks the basis first in the same way. A basis that is not the site's current one gives the `BasisNotCurrent` posture, whatever the host bytes are.
+`verify_materialization` checks the basis first in the same way. A basis that is not valid for the site gives the `BasisNotCurrent` posture, whatever the host bytes are.
 
 ## What a receipt carries
 
@@ -90,7 +98,7 @@ A `FileContentIntentReceipt` accounts for every field the contract names for a r
 - **Prior and settled revisions.** A `FileContentRevision` names one revision of one causal site's content. A site gets a new one each time it is written, so a site that returned to the same bytes is at another revision. The prior revision is the one the proposal asked to replace. The settled one is where the decision left the site: it equals the prior one for `Unchanged`, and a refusal has none. A revision is not a basis, and a proposal never names one.
 - **Runtime evidence.** `FileRuntimeEvidence`: a reference to the record the runtime retained, and the runtime's submission, commit, state roots and tick. For a refusal the commit and the tick are those that recorded the refusal, and the commit holds none of the proposed bytes.
 
-`InMemoryFileAperture` has no runtime. It marks all of the runtime evidence unavailable with `FileEvidenceGap::NoRuntime`, whatever it decided. It cannot tell a basis a site has left from one it never issued, so the prior revision of a refusal is unavailable with `FileEvidenceGap::UnverifiedBasis`.
+`InMemoryFileAperture` has no runtime. It marks all of the runtime evidence unavailable with `FileEvidenceGap::NoRuntime`, whatever it decided. A refusal on a stale basis names the revision that basis was read at as the prior one. For an unknown basis and an unresolved site the prior revision is unavailable, with `FileEvidenceGap::UnverifiedBasis`.
 
 No constructor in this crate produces a runtime identifier from nothing. Each identifier is built only from bytes or a number the caller hands in, and none implements `Default`. `FileRuntimeEvidence::unavailable` is the one constructor that takes no identifiers, and it supplies none.
 

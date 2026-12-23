@@ -44,7 +44,8 @@
 //! that has no binding, or more than one, or one that names a causal site
 //! holding nothing, resolves to nothing. A binding can end. The causal site
 //! keeps its content then, and the aperture keeps a [`FileBindingRecord`] of
-//! the binding.
+//! the binding. A binding moves to another host file site only through a
+//! [`FileBindingTransition`] that a host asks for.
 //!
 //! [`FileAperture`] is the part of the contract a reader and a writer use,
 //! and [`conformance`] holds its behavioral cases, to run against any
@@ -59,6 +60,7 @@ mod evidence;
 #[cfg(test)]
 mod history_tests;
 mod session;
+mod transition;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -76,6 +78,7 @@ pub use session::{
     FileApertureIncarnation, FileOperationId, FileSessionError, FileSessionId, FileSessionLimits,
 };
 use session::{Sessions, Standing, UndecidedAcknowledged};
+pub use transition::{FileBindingTransition, FileTransitionError, FileTransitionEvent};
 
 /// Number of bytes in Echo file-aperture digests.
 const DIGEST_LEN: usize = 32;
@@ -169,13 +172,24 @@ impl fmt::Display for FileSiteId {
     }
 }
 
-/// Identity posture for an Echo file site resolution.
+/// Identity posture for an Echo file site resolution: how strong the evidence
+/// is that identified the site.
+///
+/// Platform identity is stronger than a path. Two pieces of evidence with one
+/// posture are equally strong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileSiteIdentityPosture {
     /// Site id was derived from stable host-local platform identity evidence.
     PlatformStable,
     /// Site id was derived only from path evidence and is rename-sensitive.
     PathBound,
+}
+
+impl FileSiteIdentityPosture {
+    /// Whether evidence of this posture is stronger than evidence of `other`.
+    const fn is_stronger_than(self, other: Self) -> bool {
+        matches!((self, other), (Self::PlatformStable, Self::PathBound))
+    }
 }
 
 /// Resolved host identity for a file-like local aperture artifact.
@@ -1218,7 +1232,8 @@ pub enum FileApertureError {
 /// It remembers every basis token it issued, for as long as it lives. That
 /// record grows with each new pair of a site and a coordinate it is read at,
 /// and nothing bounds it. It also keeps the records of every causal site ever
-/// bound, also once each of its bindings ended, and nothing bounds those.
+/// bound, also once each of its bindings ended, and of every transition, and
+/// nothing bounds those.
 /// Both are acceptable for a reference used in tests.
 #[derive(Debug)]
 pub struct InMemoryFileAperture {
@@ -1347,11 +1362,12 @@ impl InMemoryFileAperture {
     /// to neither until [`InMemoryFileAperture::end_binding`] has ended all
     /// but one.
     ///
-    /// A binding is never moved. The aperture cannot follow a file
-    /// identified by its path alone to a new name, or any file to stronger
-    /// identity evidence, because either is another host file site. A file
-    /// identified by a platform identity keeps its host file site under a
-    /// new name.
+    /// A declaration never moves a binding. A file identified by its path
+    /// alone is another host file site at another path, and so is any file
+    /// under stronger identity evidence.
+    /// [`InMemoryFileAperture::move_binding`] is how a host says that two
+    /// host file sites are one file. A file identified by a platform identity
+    /// keeps its host file site at another path.
     ///
     /// The causal site need not hold anything yet. An observation through
     /// the binding imports the host's bytes there.
@@ -1392,7 +1408,9 @@ impl InMemoryFileAperture {
     ///
     /// The host file site no longer resolves through the binding. The causal
     /// site keeps its content, and it stays refused to every other host file
-    /// site, so ending a binding is no way to move one.
+    /// site, so ending a binding is no way to move one. A binding that ended
+    /// does not move: [`InMemoryFileAperture::move_binding`] takes one that is
+    /// held.
     ///
     /// The end moves the aperture's coordinate. Every basis token read
     /// through the binding is stale from then on, also once the binding is
@@ -1414,6 +1432,72 @@ impl InMemoryFileAperture {
         let record = self.bindings.end(binding, version, at)?;
         self.history = history;
         Ok(record)
+    }
+
+    /// Moves one version of a causal site's binding from the host file site
+    /// `from` identifies to the one `to` identifies, and returns the record it
+    /// keeps of the transition.
+    ///
+    /// It is for a file that has another host file site than before, for one
+    /// of the reasons in [`FileTransitionEvent`]. The host vouches that the
+    /// two are one file. The aperture cannot check that, and nothing undoes a
+    /// wrong claim: it joins the histories of two files.
+    ///
+    /// The transition ends `version` and begins the next one, in one change.
+    /// There is no coordinate at which both host file sites are bound, or
+    /// neither. The causal site keeps its content and belongs to the new host
+    /// file site from then on. The old one holds no binding.
+    ///
+    /// The coordinate moves. No way to show equivalence is defined, so every
+    /// basis token read before is stale through the new host file site, also
+    /// after a second transition back. An operation decided before keeps its
+    /// decision. A retry names the host file site it named first.
+    ///
+    /// A host observes the new file only after it has written the last save
+    /// to it. Until then its bytes read as an external change, and the old
+    /// content replaces the save.
+    ///
+    /// # Errors
+    ///
+    /// Nothing changes for any of these. Returns
+    /// [`FileTransitionError::Evidence`] when `from` or `to` identifies
+    /// nothing, [`FileTransitionError::NotHeld`] when `version` is not held
+    /// at the host file site of `from`, as when the request arrives a second
+    /// time, [`FileTransitionError::AmbiguousHostSite`] when that site holds
+    /// another binding too, [`FileTransitionError::HostSiteBound`] when the
+    /// host file site of `to` holds a binding, and
+    /// [`FileTransitionError::NotStronger`] when `event` is an identity
+    /// upgrade and `to` is not stronger evidence than `from`.
+    pub fn move_binding(
+        &mut self,
+        event: FileTransitionEvent,
+        causal_site: CausalSiteId,
+        version: FileBindingVersion,
+        from: &HostFileIdentity,
+        to: &HostFileIdentity,
+    ) -> Result<FileBindingTransition, FileTransitionError> {
+        let (from, to) = (from.site_resolution()?, to.site_resolution()?);
+        let binding = FileSiteBinding {
+            scope: self.scope,
+            host_site: from.file_site_id,
+            causal_site,
+        };
+        let history = transition::moved_in(self.history, event, causal_site, to.file_site_id);
+        let at = coordinate_of(self.scope, history);
+        let transition = self
+            .bindings
+            .transfer(event, binding, version, [from, to], at)?;
+        if let Some(state) = self.sites.get_mut(&causal_site) {
+            state.identity_posture = to.posture;
+        }
+        self.history = history;
+        Ok(transition)
+    }
+
+    /// The record of every transition, oldest first. Each is kept for as long
+    /// as the aperture lives.
+    pub fn binding_transitions(&self) -> impl Iterator<Item = &FileBindingTransition> + '_ {
+        self.bindings.transitions()
     }
 
     /// The record of every binding declared to this aperture: those it holds
@@ -2019,7 +2103,8 @@ impl OperationRecord {
 #[derive(Clone, Debug)]
 struct FileState {
     /// The strength of the evidence that identified the one host file site
-    /// bound to this causal site, as the observation that imported it saw.
+    /// bound to this causal site, as the observation that imported it or the
+    /// last transition saw.
     identity_posture: FileSiteIdentityPosture,
     generation: u64,
     content_digest: FileContentDigest,

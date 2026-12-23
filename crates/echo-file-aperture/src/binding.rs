@@ -6,14 +6,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::{
-    ensure_len_fits, CausalSiteId, FileApertureError, FileBindingFailure, FileReadingCoordinate,
-    FileSiteBinding, FileSiteId, DIGEST_LEN,
+    ensure_len_fits, CausalSiteId, FileApertureError, FileBindingFailure, FileBindingTransition,
+    FileReadingCoordinate, FileSiteBinding, FileSiteId, FileSiteResolution, FileTransitionError,
+    FileTransitionEvent, DIGEST_LEN,
 };
 
 /// Which of a causal site's bindings one is, counted from one.
 ///
 /// A causal site's binding gets the next version each time it is declared
-/// after it ended. A version is never given to a second binding of the same
+/// after it ended, and each time it moves to another host file site. A version is never given to a second binding of the same
 /// causal site. Versions of two causal sites' bindings say nothing about
 /// each other.
 ///
@@ -50,6 +51,9 @@ impl fmt::Display for FileBindingVersion {
 /// What an aperture recorded of one binding: its declaration, and its end
 /// once it has one.
 ///
+/// A [transition](FileBindingTransition) ends one binding and begins the
+/// next, both at one coordinate.
+///
 /// Both coordinates are those the change moved the aperture to. So the
 /// binding held for every reading from `declared_at` until the one at
 /// `ended_at`, which is the first it did not hold for.
@@ -59,10 +63,11 @@ pub struct FileBindingRecord {
     pub binding: FileSiteBinding,
     /// Which binding of its causal site it is.
     pub version: FileBindingVersion,
-    /// The coordinate its declaration moved the aperture to.
+    /// The coordinate that its declaration, or the transition that began it,
+    /// moved the aperture to.
     pub declared_at: FileReadingCoordinate,
-    /// The coordinate its end moved the aperture to. A binding that is held
-    /// has none.
+    /// The coordinate that its end, or the transition that ended it, moved the
+    /// aperture to. A binding that is held has none.
     pub ended_at: Option<FileReadingCoordinate>,
 }
 
@@ -86,13 +91,15 @@ pub struct FileBindingNotHeld {
 #[derive(Debug)]
 pub(crate) struct Bindings {
     /// The records of each causal site ever bound, oldest first. Only the
-    /// last can be of a binding that is held. They all name one host file
-    /// site, and they outlive the binding, so ending one is no way to move
-    /// it.
+    /// last can be of a binding that is held. That one names the host file
+    /// site the causal site belongs to. It outlives the binding, so ending
+    /// one is no way to move it.
     records: BTreeMap<CausalSiteId, Vec<FileBindingRecord>>,
     /// The causal sites each host file site is bound to now. More than one is
     /// an ambiguity.
     held: BTreeMap<FileSiteId, Vec<CausalSiteId>>,
+    /// Every transition, oldest first.
+    transitions: Vec<FileBindingTransition>,
 }
 
 impl Bindings {
@@ -100,6 +107,7 @@ impl Bindings {
         Self {
             records: BTreeMap::new(),
             held: BTreeMap::new(),
+            transitions: Vec::new(),
         }
     }
 
@@ -122,13 +130,9 @@ impl Bindings {
         binding: FileSiteBinding,
         at: FileReadingCoordinate,
     ) -> Result<FileBindingVersion, FileApertureError> {
-        let FileSiteBinding {
-            host_site,
-            causal_site,
-            ..
-        } = binding;
+        let causal_site = binding.causal_site;
         if let Some(latest) = self.latest(causal_site) {
-            if latest.binding.host_site != host_site {
+            if latest.binding.host_site != binding.host_site {
                 return Err(FileApertureError::CausalSiteAlreadyBound {
                     causal_site,
                     host_site: latest.binding.host_site,
@@ -138,8 +142,19 @@ impl Bindings {
         let earlier = ensure_len_fits(self.records.get(&causal_site).map_or(0, Vec::len))?;
         // The most records a `Vec` can hold is below the largest `u64`.
         let version = FileBindingVersion(earlier.saturating_add(1));
+        self.begin(binding, version, at);
+        Ok(version)
+    }
+
+    /// Holds `version` of `binding` from `at` on.
+    fn begin(
+        &mut self,
+        binding: FileSiteBinding,
+        version: FileBindingVersion,
+        at: FileReadingCoordinate,
+    ) {
         self.records
-            .entry(causal_site)
+            .entry(binding.causal_site)
             .or_default()
             .push(FileBindingRecord {
                 binding,
@@ -147,8 +162,10 @@ impl Bindings {
                 declared_at: at,
                 ended_at: None,
             });
-        self.held.entry(host_site).or_default().push(causal_site);
-        Ok(version)
+        self.held
+            .entry(binding.host_site)
+            .or_default()
+            .push(binding.causal_site);
     }
 
     /// Ends `version` of `binding` at `at`, and returns the record that is
@@ -174,6 +191,64 @@ impl Bindings {
         Ok(*record)
     }
 
+    /// Moves `version` of `binding`, whose host file site is `from`, to `to`
+    /// at `at`, and returns the record that is kept of the transition.
+    pub(crate) fn transfer(
+        &mut self,
+        event: FileTransitionEvent,
+        binding: FileSiteBinding,
+        version: FileBindingVersion,
+        [from, to]: [FileSiteResolution; 2],
+        at: FileReadingCoordinate,
+    ) -> Result<FileBindingTransition, FileTransitionError> {
+        if self.held_version(binding) != Some(version) {
+            return Err(FileBindingNotHeld { binding, version }.into());
+        }
+        if self.candidates(from.file_site_id) > 1 {
+            return Err(FileTransitionError::AmbiguousHostSite {
+                host_site: from.file_site_id,
+            });
+        }
+        if self.candidates(to.file_site_id) > 0 {
+            return Err(FileTransitionError::HostSiteBound {
+                host_site: to.file_site_id,
+            });
+        }
+        if event == FileTransitionEvent::IdentityUpgrade
+            && !to.posture.is_stronger_than(from.posture)
+        {
+            return Err(FileTransitionError::NotStronger {
+                from: from.posture,
+                to: to.posture,
+            });
+        }
+        self.end(binding, version, at)?;
+        // The causal site has as many records as its last version says.
+        let began = FileBindingVersion(version.0.saturating_add(1));
+        let moved = FileSiteBinding {
+            host_site: to.file_site_id,
+            ..binding
+        };
+        self.begin(moved, began, at);
+        let transition = FileBindingTransition {
+            event,
+            scope: binding.scope,
+            causal_site: binding.causal_site,
+            from,
+            to,
+            ended: version,
+            began,
+            at,
+        };
+        self.transitions.push(transition);
+        Ok(transition)
+    }
+
+    /// How many bindings `site_id` holds.
+    fn candidates(&self, site_id: FileSiteId) -> usize {
+        self.held.get(&site_id).map_or(0, Vec::len)
+    }
+
     /// The one binding held for `site_id`, whether or not its causal site
     /// holds anything.
     pub(crate) fn bound(
@@ -193,6 +268,11 @@ impl Bindings {
     /// Every record, by causal site and then by version.
     pub(crate) fn records(&self) -> impl Iterator<Item = &FileBindingRecord> + '_ {
         self.records.values().flatten()
+    }
+
+    /// Every transition, oldest first.
+    pub(crate) fn transitions(&self) -> impl Iterator<Item = &FileBindingTransition> + '_ {
+        self.transitions.iter()
     }
 }
 

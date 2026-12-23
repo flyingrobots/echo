@@ -1557,3 +1557,33 @@ fn known_defect_void_work_starves_its_own_category() {
     rig.settle();
     assert_eq!(rig.finish().admission.len(), 2, "one is decided per pass");
 }
+
+/// KNOWN DEFECT. Both categories always have work, and the host commits once
+/// directly between two passes. The tick then moves by two from pass to pass,
+/// its parity stays, and the native category never runs.
+#[test]
+fn known_defect_direct_commits_starve_a_category() {
+    let ran = |direct: bool| {
+        let mut rig = Rig::new(Shape::Budgeted, Schedule::at(0, 0, false), true);
+        for round in 0..8 {
+            rig.act(0, 1, format!("a{round}").as_bytes(), &format!("A{round}"));
+            rig.mix(0, 0, &format!("N{round}"));
+            rig.host_mut().tick_once().expect("the pass runs");
+            for (label, id, action) in std::mem::take(&mut rig.waiting) {
+                if let Some(decision) = rig.decision(&id, action) {
+                    rig.seen.decisions.insert(label, decision);
+                } else {
+                    rig.waiting.push((label, id, action));
+                }
+            }
+            if direct {
+                rig.commit_unsubmitted(2, format!("d{round}").as_bytes());
+            }
+        }
+        let native = |label: &&String| label.starts_with('N');
+        let decided = &rig.seen.decisions;
+        (decided.len(), decided.keys().filter(native).count())
+    };
+    assert_eq!(ran(false), (8, 4), "the categories take turns");
+    assert_eq!(ran(true), (8, 0), "every turn goes to the Actions");
+}

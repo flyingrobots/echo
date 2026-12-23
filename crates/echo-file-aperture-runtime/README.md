@@ -40,7 +40,8 @@ fn start(directory: &Path, first: &FileGenesis) -> Result<(), OpenError> {
 - **The record gets its final name last**, after the log is on disk. A creation that stopped earlier is refused by both calls and never repaired. It holds no save, because opening first makes that name durable.
 - **Opening decides what is undecided.** A process can stop after the log took a proposal and before its Tick. The next opening runs that Tick before it returns the aperture. It decides under the capability the host names then. If that is not the one the proposal was made with, the proposal is denied for good.
 - **The two belong together.** The operation the log holds is named after the genesis. A log beside the record of another genesis is refused, also when it holds no save. So is a log that was emptied.
-- **A shortened log is not always noticed.** The runtime takes a log that ends early for one whose last write was torn, and drops the rest. So a log that was cut, or an older copy, opens with fewer saves. Damage to a record's stored length can look the same, and then the saves after it are lost.
+- **A shortened log is not always noticed.** The runtime takes a log that ends early for one whose last write was torn, and drops the unfinished rest. So a log that was cut, or an older copy, opens with fewer saves. What is dropped is kept in the log's `removed` directory.
+- **A damaged log is refused.** The runtime opens no log with a damaged record, and changes nothing in it. The error names the segment, the offset and the reason. [Damage and torn writes](../../docs/topics/WAL.md#damage-and-torn-writes) says what counts as damage.
 - **The record's digest finds damage.** It does not stop somebody who can write to the directory. Protecting the directory is up to the host.
 - **One owner.** A second process is refused while the first has the log open, and the message names `WriterEpochLeaseUnavailable`.
 

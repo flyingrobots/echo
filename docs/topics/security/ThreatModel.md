@@ -174,7 +174,10 @@ required frame, mismatched transaction coordinate, or cross-wired evidence.
 digests, transaction roots, commit digests, previous-commit chaining, authority
 for transaction and record kinds, versioned canonical codecs, frame order and
 cardinality, and domain-specific cross-evidence invariants. Recovery excludes
-uncommitted tails and returns typed corruption or obstruction. Provider-native
+uncommitted tails and returns typed corruption or obstruction. A filesystem
+log whose record lengths, digests or segment boundaries contradict each other is
+refused and left unchanged, and the bytes of a removed torn tail are kept; see
+[damage and torn writes](../WAL.md#damage-and-torn-writes). Provider-native
 invocation evidence has a distinct tag and rejects empty coordinates, reserved
 operation ids, and malformed package or Target IR digests during decode; the
 legacy installed-contract encoding remains byte-stable.

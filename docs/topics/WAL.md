@@ -469,7 +469,32 @@ Release-grade durability requires all of the following executable claims:
 
 Filesystem writer takeover acquires the process lease and checks the recovered tail before closing a predecessor epoch. An uncommitted or torn tail refuses takeover until writable recovery reconciles it. Writable recovery rewrites segment files, so it is a write: a host takes the lease first, runs writable recovery under it, and only then admits its epoch. A host that opens a log held by a live writer is refused at the lease. It modifies nothing and syncs nothing: making a live writer's unsynced records durable is that writer's decision. An empty predecessor leaves its starting LSN unused, so a distinct linked successor may start at that same coordinate; a committed predecessor requires the successor to start after its final LSN, with overflow refused.
 
+### Damage and torn writes
+
+Recovery of a filesystem log reads every segment before it changes anything. It refuses a log that shows damage, and leaves every byte of it in place, whether it reads or writes. The error is `WalStoreError::DamagedSegment`. It names the segment, the offset of the record that shows the damage, and the reason as a `WalSegmentDamage`. Recovery repairs no damage. An operator keeps a copy of the log's directory and restores the segment from a good one.
+
+A record on disk is a magic, a kind, a length, a payload and a BLAKE3 digest. The digest covers the length, but the length is needed to find it. So the digest alone cannot judge a record that seems to reach over the end of the file. Recovery refuses:
+
+- **A record that is no record.** Its magic is wrong, its kind is unknown, or its length is one that no record of its kind has. Every commit has the same length. A frame is never shorter than an empty one, and never longer than a buffer can be.
+- **A whole record whose digest does not match**, or that does not decode.
+- **An incomplete frame that contradicts itself.** The frame states the length of its payload twice, and its header has a checksum. If the record's length does not follow from either statement, or the checksum fails, the record is damaged. This is how a damaged length of a frame is found when it points past the end.
+- **An incomplete frame with an intact record behind it.** The later record counts if its digest is right, and it has the same writer epoch and the same or a later LSN. A copy of the log's own past inside a payload does not count.
+- **A frame without a commit, when later history exists** in the same segment or a later segment exists.
+- **Damage at a segment boundary.** Only the last segment can end in a torn write. A segment that ends inside a record while a later one exists, holds a frame written to another segment, or ends before the LSN at which the next one starts is damaged. So is a log that lacks a segment before the last one.
+
+What is left is a torn tail: the last segment ends inside its last record, and every byte of that record that can be checked is what a writer writes. Frames without a commit at the very end belong to the tail too. Writable recovery removes the tail. Read-only recovery reports it.
+
+**The removed bytes are kept.** Before a segment is cut, the bytes that will go are written to the directory `removed` beside `segments`. The file `segment-<id>-at-<offset>-<BLAKE3 of the bytes>.bin` holds them unchanged. It is synced, then gets its name, then the directory is synced. Only then is the segment replaced. A stop at any step leaves the bytes in the segment or in that file, and the next recovery finishes the work. A second torn tail gets a file of its own. If the bytes cannot be kept, recovery fails and cuts nothing. Recovery never reads that directory and never deletes from it, so whoever runs the host decides when a file can go.
+
+**What the segments cannot show.** A log cut inside its last record looks like a write that never finished. A log cut exactly between two records looks like a log that ended there. Either can have lost history that was acknowledged, and recovery opens both. In the first case the rest of the record is in `removed`. A last segment that is gone altogether, or a segment cut between two transactions before a last segment that is still empty, is not noticed either. Detecting these losses needs evidence outside the lost bytes, which is [issue #1789](https://github.com/flyingrobots/echo/issues/1789). A settlement that is missing after storage was damaged does not show that its operation was never decided.
+
+A power loss can store parts of a write out of order. If that leaves a record that contradicts itself, recovery refuses the log, although the write was only torn. It cannot tell the two apart, so it keeps the evidence.
+
+A store appends only to the last segment of a log. It refuses the writer lease for an earlier one, and it creates no segment in the place of one that is missing.
+
 ## Evidence
+
+Damage, torn writes and kept bytes are witnessed in `crates/warp-core/src/causal_wal_tests/damaged_log_tests.rs`. The log in which a damaged length first lost history is the fixture `crates/warp-core/tests/fixtures/causal-wal/three-saves.ecwal`.
 
 The runtime ACK and recovery witnesses live in
 `crates/warp-core/tests/trusted_runtime_host_loop_tests.rs`.

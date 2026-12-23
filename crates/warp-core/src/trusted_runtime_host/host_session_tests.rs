@@ -778,9 +778,9 @@ fn each_owner_has_sessions_and_numbers_of_its_own() {
         assert_eq!(
             host.live_host_sessions(),
             Ok(vec![
-                (next, Issued),
                 (theirs[0], Confirmed),
-                (theirs[2], Issued)
+                (theirs[2], Issued),
+                (next, Issued)
             ])
         );
     };
@@ -790,6 +790,50 @@ fn each_owner_has_sessions_and_numbers_of_its_own() {
     check(&host);
     assert_eq!(host.issue_host_session(OWNER).unwrap().ordinal(), 2);
     assert_eq!(host.issue_host_session(OTHER).unwrap().ordinal(), 3);
+}
+
+/// A host that closes the oldest session nobody confirmed takes the first one
+/// listed, whoever's it is. A restart, a close and a confirmation move none.
+#[test]
+fn sessions_are_listed_in_the_order_they_were_issued() {
+    let log = LogDir::new("order");
+    let mut host = open(&log);
+    let mut issued =
+        [OTHER, OWNER, [0; 32], OTHER, OWNER].map(|owner| host.issue_host_session(owner).unwrap());
+    host.close_host_session(issued[1]).unwrap();
+    host.confirm_host_session(issued[2]).unwrap();
+    let listed = |host: &TrustedRuntimeHost| {
+        let live = host.live_host_sessions().unwrap();
+        live.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let want = [issued[0], issued[2], issued[3], issued[4]];
+    assert_eq!(listed(&host), want);
+    drop(host);
+
+    let mut host = open(&log);
+    assert_eq!(listed(&host), want);
+    issued[1] = host.issue_host_session([0; 32]).unwrap();
+    let want = [issued[0], issued[2], issued[3], issued[4], issued[1]];
+    assert_eq!(listed(&host), want);
+    drop(host);
+    assert_eq!(listed(&open(&log)), want);
+}
+
+/// The same sessions issued in another order are not the same record: the
+/// host would answer another oldest one.
+#[test]
+fn a_log_that_issued_the_same_sessions_in_another_order_is_refused() {
+    let (in_use, other) = (LogDir::new("order-in-use"), LogDir::new("order-other"));
+    for owner in [OWNER, OTHER] {
+        open(&other).issue_host_session(owner).unwrap();
+    }
+    let mut host = open(&in_use);
+    for owner in [OTHER, OWNER] {
+        host.issue_host_session(owner).unwrap();
+    }
+    let held = host.live_host_sessions().unwrap();
+    assert_sessions_refused(activate(&mut host, &other));
+    assert_eq!(host.live_host_sessions().unwrap(), held);
 }
 
 /// The bound is one on the log, so owners share it, and none loses a session
@@ -814,29 +858,35 @@ fn owners_share_the_room_of_a_log() {
 }
 
 /// An entry names the owner in one spelling, and one without an owner is of
-/// no version this Echo knows.
+/// no version this Echo knows. The refusal says which it was, and leaves the
+/// records as they are.
 #[test]
 fn recovery_refuses_an_entry_whose_owner_it_cannot_read() {
     let owner = owner_text(OWNER);
     let lawful = format!("{owner}/0");
-    for name in [
-        "0".to_owned(),
-        "/0".to_owned(),
-        owner.clone(),
-        format!("{owner}/"),
-        format!("{owner}/00"),
-        format!("{owner}/0/0"),
-        format!("{}/0", owner.to_uppercase()),
-        format!("{}/0", &owner[2..]),
-        format!("{owner}a1/0"),
+    let nobody = "session entry names no owner";
+    let unread = "invalid session identity";
+    for (name, why) in [
+        ("0".to_owned(), nobody),
+        ("17".to_owned(), nobody),
+        ("/0".to_owned(), nobody),
+        ("/".to_owned(), nobody),
+        (owner.clone(), unread),
+        (format!("{owner}/"), unread),
+        (format!("{owner}/00"), unread),
+        (format!("{owner}/0/0"), unread),
+        (format!("{}/0", owner.to_uppercase()), unread),
+        (format!("{}/0", &owner[2..]), unread),
+        (format!("{owner}a1/0"), unread),
     ] {
         let log = LogDir::new("owner-unread");
         forge(&log, named_entry(&name, "issued"));
-        let error = try_open(&log.0).err().expect("the log is refused");
-        assert!(
-            error.to_string().contains("invalid session identity"),
-            "{name}: {error}"
-        );
+        let records = fs::read(log.segment()).unwrap();
+        for _ in 0..2 {
+            let error = try_open(&log.0).err().expect("the log is refused");
+            assert!(error.to_string().contains(why), "{name}: {error}");
+            assert_eq!(fs::read(log.segment()).unwrap(), records, "{name}");
+        }
     }
     let log = LogDir::new("owner-read");
     forge(&log, named_entry(&lawful, "issued"));

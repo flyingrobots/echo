@@ -29,8 +29,10 @@ use crate::Hash;
 /// How many sessions of one log can be live at once.
 ///
 /// A session is live from its issue until it is closed. A closed one takes no
-/// place among them. A host that wants fewer closes them itself. The bound is
-/// not one on the log: each change adds to the log and its indexes for good.
+/// place among them. The bound is one for all owners together, and one owner
+/// can take all of it: the log keeps no share for another. A host that has
+/// more than one owner limits each itself. It does not bound the size of the
+/// log: each change adds to the log and its indexes for good.
 pub const MAX_LIVE_HOST_SESSIONS: usize = 1024;
 
 /// The kind of the log entry that holds one change to one session.
@@ -64,14 +66,24 @@ impl HostSessionId {
         Self { owner, ordinal }
     }
 
-    /// Reads an identity as an entry spells it, and no other spelling.
-    pub(super) fn from_entry(text: &str) -> Option<Self> {
+    /// Reads an identity as an entry spells it, and no other spelling. The
+    /// error says what is wrong with it.
+    pub(super) fn from_entry(text: &str) -> Result<Self, &'static str> {
+        // An earlier Echo could write the number alone.
+        if text.starts_with('/') || text.parse::<u64>().is_ok() {
+            return Err("session entry names no owner");
+        }
+        Self::from_text(text)
+            .filter(|session| session.to_string() == text)
+            .ok_or("invalid session identity")
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
         let (owner, ordinal) = text.split_once('/')?;
-        let session = Self {
+        Some(Self {
             owner: *blake3::Hash::from_hex(owner).ok()?.as_bytes(),
             ordinal: ordinal.parse().ok()?,
-        };
-        (session.to_string() == text).then_some(session)
+        })
     }
 
     /// Whom it was issued to.
@@ -194,6 +206,24 @@ pub(super) enum Contradiction {
     Exhausted(HostSessionId),
 }
 
+/// A session that is not closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Live {
+    confirmed: bool,
+    /// How many sessions the log had issued before it, to any owner.
+    place: u64,
+}
+
+impl Live {
+    const fn state(self) -> HostSessionState {
+        if self.confirmed {
+            HostSessionState::Confirmed
+        } else {
+            HostSessionState::Issued
+        }
+    }
+}
+
 /// Every session of one log. A closed one takes no place in `live`: it is an
 /// identity below its owner's number in `next` that is not there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -201,8 +231,9 @@ pub(super) struct HostSessions {
     /// For each owner that was ever issued one, the number its next session
     /// gets. Every lower one was issued.
     next: BTreeMap<Hash, u64>,
-    /// The live ones, and whether each was confirmed.
-    live: BTreeMap<HostSessionId, bool>,
+    /// How many the log issued, to all owners together.
+    issued: u64,
+    live: BTreeMap<HostSessionId, Live>,
 }
 
 impl HostSessions {
@@ -211,6 +242,7 @@ impl HostSessions {
     pub(super) fn all_issued_for_test(owner: Hash) -> Self {
         Self {
             next: BTreeMap::from([(owner, u64::MAX)]),
+            issued: u64::MAX,
             live: BTreeMap::new(),
         }
     }
@@ -222,8 +254,7 @@ impl HostSessions {
 
     pub(super) fn state(&self, session: HostSessionId) -> Option<HostSessionState> {
         match self.live.get(&session) {
-            Some(true) => Some(HostSessionState::Confirmed),
-            Some(false) => Some(HostSessionState::Issued),
+            Some(live) => Some(live.state()),
             None => {
                 (session.ordinal < self.next_of(session.owner)).then_some(HostSessionState::Closed)
             }
@@ -240,10 +271,15 @@ impl HostSessions {
             HostSessionState::Issued => {
                 let next = self.after_issuing(session)?;
                 self.next.insert(session.owner, next);
-                self.live.insert(session, false);
+                let live = Live {
+                    confirmed: false,
+                    place: self.issued,
+                };
+                self.live.insert(session, live);
+                self.issued = self.issued.saturating_add(1);
             }
             HostSessionState::Confirmed => match self.live.get_mut(&session) {
-                Some(confirmed) if !*confirmed => *confirmed = true,
+                Some(live) if !live.confirmed => live.confirmed = true,
                 _ => return Err(Contradiction::NotWaiting(session)),
             },
             HostSessionState::Closed => {
@@ -457,9 +493,10 @@ impl TrustedRuntimeHost {
         Ok(self.host_session_log()?.host_sessions()?.state(session))
     }
 
-    /// The sessions of every owner that are not closed, with how each stands.
-    /// Those of one owner are together, in the order they were issued. There are at most [`MAX_LIVE_HOST_SESSIONS`]. It reads
-    /// the whole log when [`Self::host_session_state`] does.
+    /// The sessions of every owner that are not closed, with how each stands,
+    /// in the order the log issued them. A restart keeps that order. There
+    /// are at most [`MAX_LIVE_HOST_SESSIONS`]. It reads the whole log when
+    /// [`Self::host_session_state`] does.
     ///
     /// # Errors
     ///
@@ -468,17 +505,11 @@ impl TrustedRuntimeHost {
         &self,
     ) -> Result<Vec<(HostSessionId, HostSessionState)>, HostSessionError> {
         let sessions = self.host_session_log()?.host_sessions()?;
-        Ok(sessions
-            .live
-            .iter()
-            .map(|(session, confirmed)| {
-                let state = if *confirmed {
-                    HostSessionState::Confirmed
-                } else {
-                    HostSessionState::Issued
-                };
-                (*session, state)
-            })
+        let mut live: Vec<_> = sessions.live.iter().collect();
+        live.sort_unstable_by_key(|(_, live)| live.place);
+        Ok(live
+            .into_iter()
+            .map(|(session, live)| (*session, live.state()))
             .collect())
     }
 }

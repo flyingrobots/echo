@@ -165,8 +165,7 @@ impl Contexts {
                     }
                 }
                 host_sessions::ENTRY_KIND if fields.len() == 4 => {
-                    let session = HostSessionId::from_entry(&id)
-                        .ok_or_else(|| error("invalid session identity"))?;
+                    let session = HostSessionId::from_entry(&id).map_err(error)?;
                     let state = HostSessionState::from_name(field_text(&fields[3])?)
                         .ok_or_else(|| error("unknown session state"))?;
                     self.sessions.apply(session, state).map_err(error)?;

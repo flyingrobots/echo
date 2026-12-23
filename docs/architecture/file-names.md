@@ -26,10 +26,15 @@ He added:
 >
 > Explicitly amend C009 and preserve the meaning and identity of existing grants.
 
+After a review of the accepted text he ruled where a name and a file's content are joined:
+
+> Echo needs to verify the name binding and content revision refer to the same file in one atomic decision.
+
 | Amendment                      | Where it is worked in                                                                                                                             |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Binding generations            | [The generation of a name](#the-generation-of-a-name)                                                                                             |
 | Stale operations               | [Operations from before a name was made again](#operations-from-before-a-name-was-made-again)                                                     |
+| One file for name and content  | [A name and its file in one decision](#a-name-and-its-file-in-one-decision)                                                                       |
 | Preconditions on a replacement | [What each change affects](#what-each-change-affects), and [a save of a file and a save at a name](#a-save-of-a-file-and-a-save-at-a-name)        |
 | Historical reads               | [Reading the past](#reading-the-past)                                                                                                             |
 | Unnamed content                | [Files without names](#files-without-names)                                                                                                       |
@@ -39,11 +44,11 @@ He added:
 
 **Each name is one record. One new fixed runtime operation decides a change to at most three records, all or nothing.** A name's record stays when the name is vacated, and says that it holds nothing. A file's record stays when the file is removed, keeps its content, and is marked as ended.
 
-Creation and rename need the new operation in any shape that links a new file to the state root. A removal needs it [in this design](#why-a-removal-writes-the-name). So it comes before all three. A prototype of it works (P12 to P18).
+Creation and rename need the new operation in any shape that links a new file to the state root. A removal needs it [in this design](#why-a-removal-writes-the-name). So it comes before all three. A prototype of it works (P12 to P21).
 
 ## What the runtime does today
 
-Everything here was read or run at `0a6a1eb41`. Paths are under `crates/warp-core/src/` unless they say otherwise. P1 to P18 are throwaway tests, described under [Evidence](#evidence). Three terms:
+Everything here was read or run at `0a6a1eb41`. Paths are under `crates/warp-core/src/` unless they say otherwise. P1 to P21 are throwaway tests, described under [Evidence](#evidence). Three terms:
 
 - **Atom:** the typed bytes that a node, which is one record, holds.
 - **Causal site:** Echo's own identity for a file's content, whatever the file is called.
@@ -96,7 +101,7 @@ An arrow is an edge that is made with the record it leads to and never changes. 
 
 The three identities stay apart. The file is the logical content. The name's record is the namespace binding. A `FileSiteBinding` joins a mount's host object to a file and is private to that mount. Ending one and moving one exist since flyingrobots/echo#1767 and flyingrobots/echo#1768, in the in-memory reference and not in the runtime binding ([binding lifetimes](../topics/FileAperture.md#binding-lifetimes)). No change to a name declares, moves or ends one. A host whose file sites are paths therefore moves its own binding after a rename, which makes its own older bases stale. Other mounts' bases are not touched. An observation of host material never makes, moves or ends a name.
 
-**No file has two names.** A creation gives a new file its one name. A rename takes the name away where it gives another. A removal and a replacement take it away and end the file. No request gives an existing file a further name, or gives an ended file a name again. The aperture crate keeps this rule, because the runtime does not know what the records mean.
+**No file has two names.** A creation gives a new file its one name. A rename takes the name away where it gives another. A removal and a replacement take it away and end the file. No request gives an existing file a further name, or gives an ended file a name again. Core keeps this rule for every change to a name, [without knowing what the records mean](#a-name-and-its-file-in-one-decision).
 
 ## How long a basis holds
 
@@ -143,6 +148,20 @@ Four more do not depend on the generation:
 - **A save through a host binding.** If the host now binds its file site to G, a token of F is a token of another causal site and is refused (`crates/echo-file-aperture-runtime/src/aperture.rs:257`). If F was renamed instead of removed, the save goes to F under its new name and never to G.
 - **A read of the past** at generation 1 answers with F.
 
+### A name and its file in one decision
+
+Two valid bases can be of two different files. `foo` holds F, and a host keeps the basis of F's content. F is renamed to `bar`, and G is created at `foo`. The host reads `foo` again and proposes its removal with the new basis of `foo` and the old one of F's content. Neither is stale. If each were checked by itself, F would end while `bar` leads to it, and G would lose its name. A control in P19 shows that this lands.
+
+**So the operation reads from the name's record which file it leads to, and refuses unless that is the file whose content the request is about.** It does so against the state it is decided on, together with the other conditions, and the request claims nothing about it. The name's record holds the key of the record it leads to in a fixed place, or zeros for nothing. A group is a name that leads to its own record. Each package says what that field must be before and after, [as listed below](#what-generic-core-needs). The same rule keeps three others in core:
+
+- A creation or a rename to a free name is refused if the new name leads to anything.
+- The new name of a rename leads to what the old one led to.
+- A file that loses its name gets another in the same commit or ends in it.
+
+P19 refuses all of these, for a removal, a save at a name, a replacement, and a rename on both of its sides. P21 puts a rename of F away from `foo` and each of these requests at `foo` into one Tick, in both orders. One commits, the other is a footprint conflict, and after the rename the request is stale.
+
+The aperture compares the two tokens as well, so that a caller gets a useful answer. A content token of another file than the name's basis shows is refused as an unknown basis, as a token of another causal site is today (`crates/echo-file-aperture-runtime/src/aperture.rs:257`). The refusal in core is the guarantee. If it is ever reached, the aperture has a fault.
+
 ## The changes
 
 Each is one request with one operation ID, and one commit or none. "Name basis" and "content basis" are tokens of a reading. In every row an unknown token is `Obstructed` as an unknown basis, a missing capability is `Obstructed` as a policy denial, and a rival in the same Tick can be a footprint conflict instead of a stale basis. A request that names one name twice, or removes, renames or replaces a group, is malformed.
@@ -161,7 +180,7 @@ A committed receipt names the file and carries a new basis for each name it wrot
 
 ### What each change affects
 
-The owner requires a precondition on every binding and every content revision a change affects. Each is checked in the commit that makes the change.
+The owner requires a precondition on every binding and every content revision a change affects. Each is checked in the commit that makes the change. Where a row has a name and a content, the commit also checks that [the name leads to that file](#a-name-and-its-file-in-one-decision). For a rename over T that is the new name and T, and the old name and the file that moves.
 
 | Change                    | Bindings affected                               | Content revisions affected        | Preconditions                                                       |
 | ------------------------- | ----------------------------------------------- | --------------------------------- | ------------------------------------------------------------------- |
@@ -180,6 +199,10 @@ A rename does not check that F is live. It need not, because every change that e
 A save of a file carries no name, so it has no destination binding to validate. A program that writes through a file it has open makes one. By decision 3, a rename does not refuse it.
 
 A program that puts new content at a path has a destination. By the amendment that is a save **at a name**, or a replacement by a new file, and it carries the name's basis. In the example of decision 3, A opened `x` and B renamed it to `y`. If A now replaces `x`, the request is refused as stale and nothing goes to `y`. If A writes through the open file, the save goes to F at `y`. P18 shows both.
+
+**A save at a name with the bytes the file already has is `Unchanged`.** Its conditions are checked first, so a stale one is refused also with equal bytes. Then core writes nothing: "replace" with equal bytes only reads, as compare-and-set does today, and "keep" never writes. The bases of all other writers stay valid, for the content and for the name (P20). The binding tells it from a commit as it does today, because the content is the first record (`runtime.rs:364` there). A replacement by a new file is never `Unchanged`, because it makes another file.
+
+**Why it has a slot of its own.** Today's compare-and-set with an observation of the name would do if the name was read no later than the content (P9). A host often reads it later: it opens the file, and looks the name up again when the program replaces it. The observation is then of a time before that, and a valid request is refused. An observation also cannot say that the name leads to this file.
 
 **A host has to propose what the program asked for.** It must not turn a replacement at a path into a save of a file to avoid the refusal. The contract offers no request that names a name and leaves its basis out.
 
@@ -221,7 +244,7 @@ Every read above is of the current state. A historical read names a coordinate o
 
 The files of an aperture that exists today have content and causal sites and no names. They keep both. They are read and saved as today.
 
-Nothing names them silently: not opening the aperture, not a path the host knows, not equal bytes. Nothing makes them again under a name either. A creation at the path of such a file would do that, because Echo sees a vacant name. So **an aperture has names only if its genesis says so**, and one without them refuses every request that carries a name, with a reason that says why. Giving names to such an aperture is an explicit later decision of the owner.
+Nothing names them silently: not opening the aperture, not a path the host knows, not equal bytes. Nothing makes them again under a name either. A creation at the path of such a file would do that, because Echo sees a vacant name. So **an aperture has names only if its genesis says so**, and one without them refuses every request that carries a name, with a reason that says why. In an aperture with names every file has one from the start. A genesis that has names and a file without one is refused. Giving names to such an aperture is an explicit later decision of the owner.
 
 ### After a crash
 
@@ -248,26 +271,28 @@ P14 shows it for the prototype: an injected failure at each of the four frames o
 | End     | The record has the fixed types and the expected digest                  | Another fixed node type. The atom stays                               |
 | Keep    | The record has the fixed types and the expected digest                  | Nothing                                                               |
 
-"Put" is a compare-and-set in which absence is a state. With it a fresh name and a vacated one need no separate packages, and there are seven. **Core does not know that a name is vacant.** "Put" would also replace a name that still holds a file, and that file would lose its name without being ended. So the aperture has to check that the token it was given stands for a vacant name before it submits. A file is always created by "create", so no package can overwrite one by mistake. Each package is still one closed law, as ADR 0024 requires.
+"Put" is a compare-and-set in which absence is a state. With it a fresh name and a vacated one need no separate packages, and there are seven. "Put" alone would also replace a name that still holds a file, and that file would lose its name without being ended. The package refuses that, because the record it puts must lead to nothing before. A file is always created by "create", so no package can overwrite one by mistake. Each package is still one closed law, as ADR 0024 requires.
 
-| Package               | Slots                                                   |
-| --------------------- | ------------------------------------------------------- |
-| Create a file         | Put the name, create the file                           |
-| Create a group        | Put the name                                            |
-| Remove                | End the file, replace the name                          |
-| Replace by a new file | End the old file, replace the name, create the new file |
-| Save at a name        | Replace the file's content, keep the name               |
-| Rename                | Replace the old name, put the new one                   |
-| Rename over a file    | End the file that loses its name, replace both names    |
+| Package               | Slots                                                   | What the names lead to, before and after                                       |
+| --------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Create a file         | Put the name, create the file                           | Nothing, then the created record                                               |
+| Create a group        | Put the name                                            | Nothing, then itself                                                           |
+| Remove                | End the file, replace the name                          | The ended record, then nothing                                                 |
+| Replace by a new file | End the old file, replace the name, create the new file | The ended record, then the created one                                         |
+| Save at a name        | Replace the file's content, keep the name               | The replaced record, and the same after                                        |
+| Rename                | Replace the old name, put the new one                   | Old: a record X other than itself, then nothing. New: nothing, then X          |
+| Rename over a file    | End the file that loses its name, replace both names    | Old: a record X other than itself, then nothing. New: the ended record, then X |
+
+In core's terms the third column is a **reference**: 32 bytes at a fixed place of a record's atom that are the key of another record, or zeros. The package fixes the place and the rule, and core compares bytes. It takes no key from the request that is not also a slot's, and adds no read, because the atom is read for its digest anyway.
 
 A content proposal keeps today's compare-and-set.
 
 - **Repeated keys.** Admission refuses an invocation with two equal record keys, whatever the package.
 - **The parent** is not a slot. It is a record the same operation creates, or one that must exist in the root warp with the type the package fixes. It is checked when the operation runs and needs no expected state, because no record is ever deleted. It costs one step and one node read. Its atom is not read: whether a name holds a group is the contract's to check, and that never changes.
 - **The edge.** The footprint reads the parent's node, and writes the edge and the outgoing range of the parent and the edge's type. The range must be declared, because it is how a reader of the range learns of an insertion. Two writes of one range conflict (`footprint.rs:419`). So each edge gets a type derived from the record it leads to, and each range has at most one member. P8 shows both: with one shared type one of two creations gets a conflict, and with a type each both commit, also beside a write to the parent's atom. The node of the parent is not declared as written. The guard for native rules asks for that (`footprint_guard.rs:231-240`), and authored effects do not (`edict_effects/derive.rs:169-185`). It would make all creations in one group conflict. The price is that no single range holds a whole group. A listing reads all edges of the parent in one state, which is enough because it is never a basis. No reader misses a creation in its own Tick today. A native rule never shares a commit with an operation (`head_inbox.rs:1235`), and an effect declares the ranges it reads. One check of an effect covers all edges of a node, for a content-addressed one it adopts (`edict_effects/derive/checks.rs:115`). So a package must not name a content-addressed type as its parent's.
-- **Refusals.** A digest that does not match, an observation that changed, and a node of the ended type are all stale. Today the binding reports the last two as faults (`crates/echo-file-aperture-runtime/src/runtime.rs:347`).
+- **Refusals.** A digest that does not match, an observation that changed, and a node of the ended type are all stale. Today the binding reports the last two as faults (`crates/echo-file-aperture-runtime/src/runtime.rs:347`). A reference that is not what the package requires is a refusal of its own kind and never reported as stale.
 
-**2. A read that can answer "absent" and names the node's type.** The type tells that a file has ended. A grant gains a second capability label, `Discover`. Under it a read of a covered key tells whether the record is present or absent, and names the basis. `ReadAtoms` gives the content and tells of no absence: without `Discover` that answer stays `Denied`, as today. A grant without capabilities confers none. A grant for a whole worldline already covers records created later (`echo_operation/bounded_read_grant.rs:76`).
+**2. A read that can answer "absent" and names the node's type.** flyingrobots/echo#1794 adds it. The type tells that a file has ended, and the aperture's removal, flyingrobots/echo#1773, tells the caller. A grant gains a second capability label, `Discover`. Under it a read of a covered key tells whether the record is present or absent, and names the basis. `ReadAtoms` gives the content and tells of no absence: without `Discover` that answer stays `Denied`, as today. A grant without capabilities confers none. A grant for a whole worldline already covers records created later (`echo_operation/bounded_read_grant.rs:76`).
 
 The label joins the format that exists, and there is no second version. That format is an array of labels, limited to one today (`:34` and `:43` there). Raising the limit to two leaves every existing grant with its bytes, its identity and its meaning. A host that does not know the label refuses the grant. This amends ruling C009, which fixes what a read grant holds. [The amendment](one-admission-path.md#amendment-of-2026-12-23-the-label-discover) is recorded with that ruling.
 
@@ -290,7 +315,7 @@ The options are as the owner saw them. The last column is his ruling. The amendm
 
 ## Not settled here
 
-- **The prototype has no form of its own.** It travels inside the bytes of today's operation. Its canonical form, packages, admission and budget rules are not tried, and neither is the "put" slot as one kind.
+- **The prototype has no form of its own.** It travels inside the bytes of today's operation. Its canonical form, packages, admission and budget rules are not tried, and neither is the "put" slot as one kind. It has one rule for the references of all packages, and not the table's rule for each.
 - **History.** flyingrobots/echo#1773 and flyingrobots/echo#1774 ask that a file's history stays readable. Its evidence is kept. A granted read of an earlier revision does not exist yet. [Reading the past](#reading-the-past) says what it has to keep, and how a grant states authority over the past is open.
 - **Growth.** Nothing drops a vacant name, or an ended file and its content. No bound is stated, and the cost in the state root was not measured.
 - **Authority to propose is as wide as the grant.** Admission compares a grant's identity (`echo_operation.rs:5420`), and does not ask which record a proposal writes.
@@ -298,7 +323,7 @@ The options are as the owner saw them. The last column is his ruling. The amendm
 
 ## Evidence
 
-The tests are in no branch. They were run at `0a6a1eb41` in a separate worktree, and all passed. They drive a trusted runtime host. P1 to P11 run on core as it is, except P8, which adds an edge to a creation. P12 to P18 run a prototype of the new operation, about 260 lines in `echo_operation.rs`, its evaluator and one new file. Settlement and recovery needed no change. P7 runs below the host.
+The tests are in no branch. They were run at `0a6a1eb41` in a separate worktree, and all passed. They drive a trusted runtime host. P1 to P11 run on core as it is, except P8, which adds an edge to a creation. P12 to P21 run a prototype of the new operation, about 310 lines in `echo_operation.rs`, its evaluator and one new file. Settlement and recovery needed no change. P7 runs below the host.
 
 |          | Shows                                                                                                                                                                                                                                       |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -316,5 +341,8 @@ The tests are in no branch. They were run at `0a6a1eb41` in a separate worktree,
 | P16      | [One coordinate, from the content](#how-long-a-basis-holds)                                                                                                                                                                                 |
 | P17      | [The eight stale operations](#operations-from-before-a-name-was-made-again), each refused, with records and state root unchanged                                                                                                            |
 | P18      | [A save at a name](#a-save-of-a-file-and-a-save-at-a-name) is refused after a rename and conflicts with one in the same Tick. A save of the file commits after it                                                                           |
+| P19      | [A name and the content of another file](#a-name-and-its-file-in-one-decision): refused for each change that carries both, with records and state root unchanged. Without the reference the same removal lands                              |
+| P20      | An identical save at a name leaves the state root as it was. A save and a rename on earlier bases commit after it. It is refused when the name is stale                                                                                     |
+| P21      | A rename away from a name in the same Tick as each request at that name, in both orders                                                                                                                                                     |
 
 Tests in the repository that show the rest: `a_restored_value_does_not_corroborate_its_origin_and_recovery_agrees` and `filesystem_wal_recovers_a_create_from_absence_commit` in `crates/warp-core/tests/executable_operation_pipeline_tests.rs`, `a_deferred_effect_on_an_old_parent_is_refused_stale` in `trusted_runtime_host/effect_tick_tests.rs`, and `after_a_failed_sync_the_live_host_and_the_next_one_read_different_bytes` in `trusted_runtime_host/granted_read_tests.rs`.

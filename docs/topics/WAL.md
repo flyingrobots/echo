@@ -20,6 +20,8 @@ states how a host submits several intents behind one commit step, and what
 an acknowledgement means for each store. Only the filesystem store syncs
 storage in that step; the in-memory store has no storage to sync.
 
+[Echo WAL v2](../architecture/wal-v2-rfc.md) proposes a durable record of how far committed history reached. Its design is accepted, its format is not frozen and nothing of it is implemented. This page describes the log as it is.
+
 ## What We Found
 
 The current runtime WAL evidence says twelve concrete things.

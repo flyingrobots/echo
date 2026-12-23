@@ -1272,3 +1272,134 @@ fn opening_starts_no_segment_under_a_live_writer() {
     let mut next = must_ok(FilesystemWalStore::open(&root, SECOND));
     must_ok(next.acquire_writer_lease());
 }
+
+/// A live store recovers its log and goes on. Its segment held nothing but an
+/// uncommitted tail, and it is still the store's segment afterwards, as empty
+/// as the rotation made it.
+#[test]
+fn a_store_goes_on_after_its_recovery_emptied_its_segment() {
+    type Step = fn(&mut FilesystemWalStore);
+    let third = WalSegmentId::from_raw(3);
+    let append: Step = |store| {
+        let next = submission_transaction_in_segment(SECOND, "damage-next", Lsn::from_raw(2));
+        must_ok(store.append_transaction(next));
+    };
+    let append_frame: Step = |store| {
+        let next = submission_transaction_in_segment(SECOND, "damage-next", Lsn::from_raw(2));
+        must_ok(store.append_uncommitted_frame(epoch_id(), next.frames[0].clone()));
+    };
+    let rotate: Step = |store| {
+        must_ok(store.rotate_segment(epoch_id()));
+        let next = submission_transaction_in_segment(
+            WalSegmentId::from_raw(3),
+            "damage-next",
+            Lsn::from_raw(2),
+        );
+        must_ok(store.append_transaction(next));
+    };
+    let recover: Step = |store| {
+        must_ok(store.recover(RecoveryAccessMode::Writable));
+    };
+    let ways: [(&str, &[Step], WalSegmentId, usize); 5] = [
+        ("append", &[append], SECOND, 2),
+        ("frame", &[append_frame], SECOND, 1),
+        ("rotate", &[rotate], third, 2),
+        ("recover", &[recover, append], SECOND, 2),
+        ("frame-again", &[append_frame, recover, append], SECOND, 2),
+    ];
+    for (label, steps, last, transactions) in ways {
+        for before_rotation in [0, 1] {
+            let root = temp_wal_dir(&format!("{label}-{before_rotation}"));
+            let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+            must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+            must_ok(store.append_transaction(durable_submission_transaction(
+                "damage-first",
+                Lsn::from_raw(0),
+            )));
+            must_ok(store.rotate_segment(epoch_id()));
+            for _ in 0..before_rotation {
+                must_ok(store.recover(RecoveryAccessMode::Writable));
+            }
+            append_frame(&mut store);
+            let first = segment_bytes(&root, FIRST);
+            let tail = segment_bytes(&root, SECOND);
+            must_ok(store.recover(RecoveryAccessMode::Writable));
+            assert_eq!(segment_bytes(&root, FIRST), first, "{label}");
+            assert_eq!(segment_bytes(&root, SECOND), b"", "{label}");
+            assert_eq!(
+                kept_tails(&root).remove(&tail_name(SECOND, 0, &tail)),
+                Some(tail),
+                "{label}"
+            );
+            for step in steps {
+                step(&mut store);
+            }
+            assert_eq!(store.segment_path(), canonical_segment_path(&root, last));
+            drop(store);
+            assert_eq!(
+                recovered(&root, label).transactions.len(),
+                transactions,
+                "{label}"
+            );
+            // Without a store there is no segment to keep. The next host opens
+            // the last one that holds something.
+            let empty = transactions == 1;
+            assert_eq!(canonical_segment_path(&root, SECOND).exists(), !empty);
+        }
+    }
+}
+
+/// A segment that is gone, and that no recovery of this store emptied, is a
+/// lost one. No append makes it again.
+#[test]
+fn a_store_does_not_replace_a_segment_that_is_gone() {
+    let root = temp_wal_dir("gone");
+    let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+    must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+    must_ok(store.append_transaction(durable_submission_transaction(
+        "damage-first",
+        Lsn::from_raw(0),
+    )));
+    must_ok(store.rotate_segment(epoch_id()));
+    let next = submission_transaction_in_segment(SECOND, "damage-next", Lsn::from_raw(2));
+    for frame in &next.frames {
+        must_ok(store.append_frame(epoch_id(), frame.clone()));
+    }
+    must_ok(fs::remove_file(canonical_segment_path(&root, SECOND)));
+    let before = contents(&root);
+    let answers = [
+        store.append_frame(epoch_id(), next.frames[0].clone()),
+        store.flush_commit(epoch_id(), next.commit),
+    ];
+    for answer in answers {
+        assert!(matches!(answer, Err(WalStoreError::Io(_))), "{answer:?}");
+    }
+    assert_eq!(contents(&root), before);
+}
+
+/// A truncation asked for by position cuts the uncommitted tail and nothing
+/// else. That tail is in the last segment, so an earlier one never loses a
+/// record while the store is behind it.
+#[test]
+fn a_store_truncates_only_its_uncommitted_tail() {
+    let root = temp_wal_dir("by-position");
+    let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+    must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+    must_ok(store.append_transaction(durable_submission_transaction(
+        "damage-first",
+        Lsn::from_raw(0),
+    )));
+    must_ok(store.rotate_segment(epoch_id()));
+    let next = submission_transaction_in_segment(SECOND, "damage-next", Lsn::from_raw(2));
+    must_ok(store.append_uncommitted_frame(epoch_id(), next.frames[0].clone()));
+    let before = contents(&root);
+    assert!(store.truncate_tail_after(Lsn::from_raw(0)).is_err());
+    assert_eq!(contents(&root), before);
+    must_ok(store.truncate_tail_after(Lsn::from_raw(1)));
+    assert_eq!(segment_bytes(&root, SECOND), b"");
+    must_ok(store.append_transaction(next));
+    let before = contents(&root);
+    assert!(store.truncate_tail_after(Lsn::from_raw(1)).is_err());
+    assert_eq!(contents(&root), before);
+    assert_eq!(recovered(&root, "by position").transactions.len(), 2);
+}

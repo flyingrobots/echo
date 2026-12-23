@@ -5907,7 +5907,7 @@ impl FilesystemWalStore {
     ) -> Result<RecoveryScanReport, WalRecoveryError> {
         use std::sync::atomic::Ordering::Relaxed;
         self.recovery_scans.fetch_add(1, Relaxed);
-        recover_filesystem_segments(&self.root, mode, &mut |frames| {
+        recover_filesystem_segments(&self.root, mode, Some(self.segment_id), &mut |frames| {
             self.recovery_frames.fetch_add(frames, Relaxed);
         })
     }
@@ -6702,7 +6702,21 @@ impl WalStorePort for FilesystemWalStore {
                 "deferred commit records must be synced before truncation".to_owned(),
             ));
         }
-        rewrite_filesystem_segments_after_truncation(&self.root, after_lsn)
+        // Only the last segment can end in an uncommitted tail. A cut through
+        // committed history could leave an earlier one with a frame that lost
+        // its commit, and every later opening would refuse that log.
+        let (_, commits, _) = read_filesystem_segments(&self.root)?;
+        if commits.iter().any(|commit| commit.last_lsn > after_lsn) {
+            return Err(WalStoreError::Io(
+                "truncation removes only the uncommitted tail".to_owned(),
+            ));
+        }
+        truncate_filesystem_segments(
+            &self.root,
+            Some(after_lsn),
+            Some(self.segment_id),
+            &mut |_| Ok(()),
+        )
     }
 
     fn publish_manifest(
@@ -6788,14 +6802,17 @@ pub fn recover_filesystem_store(
     root: impl AsRef<Path>,
     mode: RecoveryAccessMode,
 ) -> Result<RecoveryScanReport, WalRecoveryError> {
-    recover_filesystem_segments(root.as_ref(), mode, &mut |_| {})
+    recover_filesystem_segments(root.as_ref(), mode, None, &mut |_| {})
 }
 
 /// Scans `root`, reporting the number of decoded frames through `decoded`
 /// once segment decoding succeeds.
+/// Recovers a log. `active` is the segment of the store that asks, if one does:
+/// a truncation can empty it, and does not remove it.
 fn recover_filesystem_segments(
     root: &Path,
     mode: RecoveryAccessMode,
+    active: Option<WalSegmentId>,
     decoded: &mut dyn FnMut(u64),
 ) -> Result<RecoveryScanReport, WalRecoveryError> {
     let (frames, commits, torn_tail) = read_filesystem_segments(root)?;
@@ -6821,10 +6838,10 @@ fn recover_filesystem_segments(
     }
     match (mode, report.tail_posture) {
         (RecoveryAccessMode::Writable, RecoveryTailPosture::TruncatedAfter(lsn)) => {
-            rewrite_filesystem_segments_after_truncation(root, lsn)?;
+            truncate_filesystem_segments(root, Some(lsn), active, &mut |_| Ok(()))?;
         }
         (RecoveryAccessMode::Writable, RecoveryTailPosture::TruncatedAll) => {
-            clear_filesystem_segments(root)?;
+            truncate_filesystem_segments(root, None, active, &mut |_| Ok(()))?;
         }
         _ => {}
     }
@@ -8324,7 +8341,9 @@ fn append_segment_record(
     record: DiskWalRecord<'_>,
     sync: bool,
 ) -> Result<(), WalStoreError> {
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    // The segment was created, and its directory synced, before a writer got
+    // it. If it is missing, it was lost, and a new one would hide that.
+    let mut file = OpenOptions::new().append(true).open(path)?;
     let (kind, payload) = match record {
         DiskWalRecord::Frame(frame) => (DISK_RECORD_FRAME, encode_frame(frame)),
         DiskWalRecord::Commit(commit) => (DISK_RECORD_COMMIT, encode_commit(commit)),
@@ -8460,17 +8479,6 @@ fn ensure_segment_has_no_uncommitted_tail(
     Ok(())
 }
 
-fn rewrite_filesystem_segments_after_truncation(
-    root: &Path,
-    after_lsn: Lsn,
-) -> Result<(), WalStoreError> {
-    truncate_filesystem_segments(root, Some(after_lsn), &mut |_| Ok(()))
-}
-
-fn clear_filesystem_segments(root: &Path) -> Result<(), WalStoreError> {
-    truncate_filesystem_segments(root, None, &mut |_| Ok(()))
-}
-
 /// Runs a truncation and fails it at the `fail_at`-th step boundary.
 ///
 /// Returns the number of step boundaries the truncation passed. A test stops
@@ -8483,7 +8491,7 @@ pub(crate) fn truncate_filesystem_segments_failing_at_for_test(
     fail_at: usize,
 ) -> (usize, Result<(), WalStoreError>) {
     let mut steps = 0usize;
-    let result = truncate_filesystem_segments(root, keep_through, &mut |_| {
+    let result = truncate_filesystem_segments(root, keep_through, None, &mut |_| {
         steps += 1;
         if steps == fail_at {
             return Err(WalStoreError::Io("injected truncation fault".to_owned()));
@@ -8574,7 +8582,9 @@ impl SegmentTruncationPlan {
 /// step, so a crash leaves either the old segment or the new one. A trailing
 /// segment that keeps nothing is removed, highest first, so a crash never
 /// leaves a gap in the segment sequence; rotation refuses a next segment that
-/// already exists, so an emptied one cannot stay. Records stay in the segment
+/// already exists, so an emptied one cannot stay. The `active` segment of a
+/// live store stays and is emptied, as a rotation leaves it: the store goes on
+/// with it, and takes a segment that is missing for a lost one. Records stay in the segment
 /// they were written to, and their bytes and order stay as they were.
 ///
 /// A crash at any step leaves a log that recovery reads as the same committed
@@ -8583,6 +8593,7 @@ impl SegmentTruncationPlan {
 fn truncate_filesystem_segments(
     root: &Path,
     keep_through: Option<Lsn>,
+    active: Option<WalSegmentId>,
     on_step: &mut dyn FnMut(TruncationStep) -> Result<(), WalStoreError>,
 ) -> Result<(), WalStoreError> {
     let mut plans = Vec::new();
@@ -8595,10 +8606,14 @@ fn truncate_filesystem_segments(
     remove_stale_rewrite_scratch_files(root)?;
     keep_removed_bytes(root, &plans, on_step)?;
 
-    // The first segment always stays. Later segments that keep nothing are
-    // removed only as a suffix of the sequence.
+    // The first segment always stays, and so does the active one. Later
+    // segments that keep nothing are removed only as a suffix of the sequence.
     let mut first_removed = plans.len();
-    while first_removed > 1 && plans[first_removed - 1].kept.is_empty() {
+    while first_removed > 1 {
+        let last = &plans[first_removed - 1];
+        if !last.kept.is_empty() || active == Some(parse_segment_id(&last.path)?) {
+            break;
+        }
         first_removed -= 1;
     }
 

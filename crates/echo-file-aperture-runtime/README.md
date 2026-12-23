@@ -12,15 +12,20 @@ It is not finished, and nothing in Echo uses it yet. [What is missing](#what-is-
 ## Use
 
 ```rust,no_run
-use echo_file_aperture::FileCapabilityRef;
+use echo_file_aperture::{FileApertureIncarnation, FileCapabilityRef, FileSessionLimits};
 use echo_file_aperture_runtime::{FileGenesis, OpenError, RuntimeFileAperture};
 use std::path::Path;
 
-fn start(directory: &Path, first: &FileGenesis) -> Result<(), OpenError> {
+fn start(
+    directory: &Path,
+    first: &FileGenesis,
+    store: FileApertureIncarnation,
+) -> Result<(), OpenError> {
     let granted = FileCapabilityRef::from_bytes([7; 32]);
-    drop(RuntimeFileAperture::create(directory, first, granted)?);
+    let limits = FileSessionLimits::DEFAULT;
+    drop(RuntimeFileAperture::create(directory, first, store, granted, limits)?);
     // Later, and in every process after this one:
-    let _aperture = RuntimeFileAperture::open(directory, granted)?;
+    let _aperture = RuntimeFileAperture::open(directory, granted, limits)?;
     Ok(())
 }
 ```

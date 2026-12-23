@@ -57,12 +57,15 @@ pub(crate) fn authority_grant(capability: FileCapabilityRef) -> Hash {
     named("authority-grant", &[capability.as_bytes()])
 }
 
-/// The occurrence key of an operation: its session and its number.
+/// The occurrence key of an operation: its session and its number. The
+/// authority is part of the session, and each authority counts its sessions
+/// from zero.
 pub(crate) fn operation_key(operation: FileOperationId) -> Hash {
     let session = operation.session();
     named(
         "operation",
         &[
+            session.authority().as_bytes(),
             session.incarnation().as_bytes(),
             &session.ordinal().to_le_bytes(),
             &operation.number().get().to_le_bytes(),

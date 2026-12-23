@@ -3,7 +3,7 @@
 
 //! The directory a durable aperture lives in.
 //!
-//! It holds the genesis record and the log. The record gets its final name
+//! It holds the genesis record, with the name of the store, and the log. The record gets its final name
 //! last, when the log beside it is on disk. So a directory with that name in
 //! it was created completely. Opening makes that name durable before it gives
 //! out an aperture, so a directory without it holds no save.
@@ -11,6 +11,8 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+use echo_file_aperture::FileApertureIncarnation;
 
 use crate::genesis::FileGenesis;
 use crate::OpenError;
@@ -30,15 +32,23 @@ pub(crate) struct Creation<'a> {
 impl<'a> Creation<'a> {
     /// Claims `root`, which has to be an empty directory, and stores
     /// `genesis` there under its unfinished name.
-    pub(crate) fn start(root: &'a Path, genesis: &FileGenesis) -> Result<Self, OpenError> {
+    pub(crate) fn start(
+        root: &'a Path,
+        genesis: &FileGenesis,
+        store: FileApertureIncarnation,
+    ) -> Result<Self, OpenError> {
         if fs::read_dir(root)?.next().is_some() {
             return Err(OpenError::NotEmpty);
         }
-        Self::claim(root, genesis)
+        Self::claim(root, genesis, store)
     }
 
     /// [`Creation::start`] after it found `root` empty.
-    fn claim(root: &'a Path, genesis: &FileGenesis) -> Result<Self, OpenError> {
+    fn claim(
+        root: &'a Path,
+        genesis: &FileGenesis,
+        store: FileApertureIncarnation,
+    ) -> Result<Self, OpenError> {
         // Two creations can both find the directory empty. The log's
         // directory keeps its name from here on, so one of them gets it,
         // also when the other has finished in between.
@@ -49,7 +59,7 @@ impl<'a> Creation<'a> {
             claimed => claimed?,
         }
         let mut record = File::create_new(root.join(UNFINISHED_GENESIS_FILE))?;
-        record.write_all(&genesis.encode())?;
+        record.write_all(&genesis.encode(store))?;
         record.sync_all()?;
         sync_directory(root)?;
         Ok(Self { root })
@@ -73,9 +83,11 @@ impl<'a> Creation<'a> {
     }
 }
 
-/// Reads the genesis stored in `root` and names the log beside it. Creates
-/// nothing.
-pub(crate) fn read(root: &Path) -> Result<(FileGenesis, PathBuf), OpenError> {
+/// Reads the genesis and the name of the store in `root`, and names the log
+/// beside them. Creates nothing.
+pub(crate) fn read(
+    root: &Path,
+) -> Result<(FileGenesis, FileApertureIncarnation, PathBuf), OpenError> {
     let stored = match fs::read(root.join(GENESIS_FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // A creation makes both and syncs them together, so a power loss
@@ -90,13 +102,13 @@ pub(crate) fn read(root: &Path) -> Result<(FileGenesis, PathBuf), OpenError> {
         }
         stored => stored?,
     };
-    let genesis = FileGenesis::decode(&stored)?;
+    let (genesis, store) = FileGenesis::decode(&stored)?;
     // The creation can have stopped between the rename and its sync. A save
     // must not depend on a name that a power loss can undo.
     sync_directory(root)?;
     let log = root.join(LOG_DIRECTORY);
     if log.is_dir() {
-        Ok((genesis, log))
+        Ok((genesis, store, log))
     } else {
         Err(OpenError::LogMissing)
     }
@@ -131,6 +143,8 @@ mod tests {
             .unwrap()
     }
 
+    const STORE: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
+
     fn no_files() -> FileGenesis {
         FileGenesis::new(FileBindingScope::from_bytes([0x5C; 32]), Vec::new()).unwrap()
     }
@@ -142,7 +156,7 @@ mod tests {
         let root = empty_directory("late");
         fs::create_dir(root.join(LOG_DIRECTORY)).unwrap();
         fs::write(root.join(GENESIS_FILE), b"finished").unwrap();
-        let late = Creation::claim(&root, &no_files()).map(drop);
+        let late = Creation::claim(&root, &no_files(), STORE).map(drop);
         assert!(matches!(late, Err(OpenError::NotEmpty)), "{late:?}");
         assert!(!root.join(UNFINISHED_GENESIS_FILE).exists());
     }
@@ -150,7 +164,7 @@ mod tests {
     #[test]
     fn a_creation_does_not_finish_before_its_log_exists() {
         let root = empty_directory("early");
-        let creation = Creation::start(&root, &no_files()).unwrap();
+        let creation = Creation::start(&root, &no_files(), STORE).unwrap();
         let early = creation.finish();
         assert!(matches!(early, Err(OpenError::LogMissing)), "{early:?}");
         assert!(!root.join(GENESIS_FILE).exists());

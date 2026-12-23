@@ -5,15 +5,17 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use echo_file_aperture::{
-    CausalSiteId, FileApertureError, FileBasisToken, FileBindingFailure, FileCapabilityRef,
-    FileCommitId, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
-    FileContentProjection, FileContentProposal, FileContractVersion, FileEvidence, FileEvidenceGap,
-    FileEvidenceRef, FileObstructionReason, FileOpticAperture, FileOpticLaw, FileProposalError,
-    FileReadingKey, FileRuntimeEvidence, FileSettlementTick, FileSiteId, FileSiteIdentityPosture,
-    FileStateRoot, FileSubmissionId,
+    CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBasisToken,
+    FileBindingFailure, FileCapabilityRef, FileCommitId, FileContentDecision, FileContentDigest,
+    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContractVersion,
+    FileDiscoveryError, FileEvidence, FileEvidenceGap, FileEvidenceRef, FileObstructionReason,
+    FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadError,
+    FileReadingKey, FileRuntimeEvidence, FileSessionError, FileSessionId, FileSessionLimits,
+    FileSettlementTick, FileSiteId, FileSiteIdentityPosture, FileStateRoot, FileSubmissionId,
 };
 use warp_core::{EchoOperationEvaluationBasisV1, Hash};
 
@@ -21,8 +23,9 @@ use crate::directory::{self, Creation};
 use crate::genesis::{FileGenesis, FileGenesisId};
 use crate::names::{authority_grant, operation_key, request_digest, revision, Point};
 use crate::runtime::{
-    atom_digest, point_of, Commit, Decided, Failure, Log, NoRead, Runtime, Settlement,
+    atom_digest, point_of, Commit, Decided, Failure, Log, NoRead, Runtime, SessionState, Settlement,
 };
+use crate::sessions::{Sessions, Standing};
 use crate::{OpenError, MAX_CONTENT_BYTES};
 
 /// The site a host file site is bound to.
@@ -56,6 +59,7 @@ pub struct RuntimeFileAperture {
     /// holds is answered with the one it was made through.
     declared: BTreeMap<FileSiteId, Bound>,
     origins: BTreeMap<FileBasisToken, Origin>,
+    sessions: Sessions,
 }
 
 impl fmt::Debug for RuntimeFileAperture {
@@ -64,6 +68,7 @@ impl fmt::Debug for RuntimeFileAperture {
             .debug_struct("RuntimeFileAperture")
             .field("genesis", &self.genesis)
             .field("files", &self.bindings.len())
+            .field("sessions", &self.sessions)
             .finish_non_exhaustive()
     }
 }
@@ -72,6 +77,14 @@ impl RuntimeFileAperture {
     /// Creates an aperture in `directory`, which has to exist and be empty,
     /// and opens it. Proposals are admitted under `granted` and no other
     /// capability.
+    ///
+    /// `store` names what is created, in sixteen bytes that the host gives no
+    /// other store. It is kept in the directory and is part of every session
+    /// identity, so two stores never issue the same one. A copy of the
+    /// directory has the same name, and nothing here notices that.
+    ///
+    /// `limits` are those of `granted`. Each authority has its own, and a
+    /// host names them each time it opens the aperture.
     ///
     /// # Errors
     ///
@@ -82,10 +95,13 @@ impl RuntimeFileAperture {
     pub fn create(
         directory: &Path,
         genesis: &FileGenesis,
+        store: FileApertureIncarnation,
         granted: FileCapabilityRef,
+        limits: FileSessionLimits,
     ) -> Result<Self, OpenError> {
-        let creation = Creation::start(directory, genesis)?;
-        let aperture = Self::start(genesis, granted, Log::New(&creation.log()))?;
+        let creation = Creation::start(directory, genesis, store)?;
+        let sessions = Sessions::new(store, granted, limits);
+        let aperture = Self::start(genesis, granted, sessions, Log::New(&creation.log()))?;
         creation.finish()?;
         Ok(aperture)
     }
@@ -98,16 +114,23 @@ impl RuntimeFileAperture {
     /// shares its Tick. Under another capability than the one it was made
     /// with, it is denied, and stays denied.
     ///
-    /// `granted` is not stored. The host names it each time.
+    /// `granted` and `limits` are not stored. The host names them each time.
+    /// A session belongs to the authority it was opened under and waits for
+    /// it: one of another is denied here, and takes no place among `limits`.
     ///
     /// # Errors
     ///
     /// Returns an [`OpenError`] when the directory holds no complete
     /// aperture, another process has it open, or its log and genesis cannot
     /// both be used.
-    pub fn open(directory: &Path, granted: FileCapabilityRef) -> Result<Self, OpenError> {
-        let (genesis, log) = directory::read(directory)?;
-        let mut aperture = Self::start(&genesis, granted, Log::Existing(&log))?;
+    pub fn open(
+        directory: &Path,
+        granted: FileCapabilityRef,
+        limits: FileSessionLimits,
+    ) -> Result<Self, OpenError> {
+        let (genesis, store, log) = directory::read(directory)?;
+        let sessions = Sessions::new(store, granted, limits);
+        let mut aperture = Self::start(&genesis, granted, sessions, Log::Existing(&log))?;
         aperture
             .runtime
             .settle_undecided()
@@ -116,18 +139,26 @@ impl RuntimeFileAperture {
     }
 
     /// An aperture whose log is in memory. Everything it accepts is gone
-    /// when it is dropped.
+    /// when it is dropped, its sessions too. So the next one needs another
+    /// `store`.
     ///
     /// # Errors
     ///
     /// Returns [`OpenError::Runtime`] when the runtime refuses the genesis.
-    pub fn ephemeral(genesis: &FileGenesis, granted: FileCapabilityRef) -> Result<Self, OpenError> {
-        Self::start(genesis, granted, Log::InMemory)
+    pub fn ephemeral(
+        genesis: &FileGenesis,
+        store: FileApertureIncarnation,
+        granted: FileCapabilityRef,
+        limits: FileSessionLimits,
+    ) -> Result<Self, OpenError> {
+        let sessions = Sessions::new(store, granted, limits);
+        Self::start(genesis, granted, sessions, Log::InMemory)
     }
 
     fn start(
         genesis: &FileGenesis,
         granted: FileCapabilityRef,
+        sessions: Sessions,
         log: Log<'_>,
     ) -> Result<Self, OpenError> {
         let runtime = Runtime::start(genesis, granted, log)?;
@@ -148,6 +179,7 @@ impl RuntimeFileAperture {
             declared: bindings.clone(),
             bindings,
             origins: BTreeMap::new(),
+            sessions,
         })
     }
 
@@ -155,6 +187,50 @@ impl RuntimeFileAperture {
     #[must_use]
     pub fn genesis(&self) -> FileGenesisId {
         self.genesis
+    }
+
+    /// Opens a session for one issuer to number its operations in, and
+    /// returns once the log durably holds that it was issued.
+    ///
+    /// When the authority has as many as its limit, its oldest one that was
+    /// never confirmed is closed for it. A session of another authority never
+    /// gives way.
+    ///
+    /// # Errors
+    ///
+    /// - [`FileSessionError::NoRoom`] when every session of this authority is
+    ///   confirmed. It names the limit of this authority. If it names 1024 and
+    ///   that is not the limit the host gave, the log is full: it holds 1024
+    ///   sessions of all authorities together. That is the one answer in
+    ///   which the sessions of others show.
+    /// - [`FileSessionError::NotRecorded`] when the log did not take it. An
+    ///   unconfirmed one can have given way by then.
+    pub fn open_session(&mut self) -> Result<FileSessionId, FileSessionError> {
+        self.sessions.open(&mut self.runtime)
+    }
+
+    /// Records that the issuer of `session` has written it down.
+    ///
+    /// # Errors
+    ///
+    /// - [`FileSessionError::Denied`] when it was opened under another
+    ///   authority. Nothing of it is looked at.
+    /// - [`FileSessionError::NotLive`] when it is closed, was never issued,
+    ///   or is of another store.
+    /// - [`FileSessionError::NotRecorded`] when the log did not take it.
+    pub fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        self.sessions.confirm(&mut self.runtime, session)
+    }
+
+    /// Ends a session whose issuer is finished with every operation in it.
+    /// One the log holds undecided is decided first.
+    ///
+    /// # Errors
+    ///
+    /// [`FileSessionError::Denied`] and [`FileSessionError::NotRecorded`], as
+    /// [`RuntimeFileAperture::confirm_session`] says.
+    pub fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        self.sessions.close(&mut self.runtime, session)
     }
 
     /// Resolves a host file site to the causal site it is bound to.
@@ -173,26 +249,21 @@ impl RuntimeFileAperture {
     ///
     /// # Errors
     ///
-    /// Returns [`FileProposalError::MalformedRequest`] for a site no file
-    /// has, and [`FileProposalError::InfrastructureFailure`] when the runtime
-    /// cannot show the content.
+    /// Returns [`FileReadError::Unresolved`] for a site no file has, and
+    /// [`FileReadError::StorageFailed`] when the runtime cannot show the
+    /// content.
     pub fn projection(
         &mut self,
         site_id: FileSiteId,
-    ) -> Result<FileContentProjection, FileProposalError> {
+    ) -> Result<FileContentProjection, FileReadError> {
         let bound = *self
             .bindings
             .get(&site_id)
-            .ok_or(FileProposalError::MalformedRequest(
-                FileApertureError::UnresolvedFileSite {
-                    site_id,
-                    failure: FileBindingFailure::Missing,
-                },
-            ))?;
+            .ok_or(FileReadError::Unresolved(FileBindingFailure::Missing))?;
         let read = self
             .runtime
             .read(bound.causal_site)
-            .map_err(infrastructure)?;
+            .map_err(|detail| FileReadError::StorageFailed { detail })?;
         let origin = Origin {
             causal_site: bound.causal_site,
             basis: read.basis,
@@ -207,8 +278,12 @@ impl RuntimeFileAperture {
     ///
     /// Echo's policy is asked first whether it admits the capability the
     /// proposal claims, which has to be the one this aperture was opened
-    /// with. If not, the proposal is denied. It is then no operation: nothing
-    /// it names is looked at, and nothing is submitted or remembered.
+    /// with. The session has to be one of that authority too. If not, the
+    /// proposal is denied. It is then no operation: nothing it names is looked
+    /// at, and nothing is submitted or remembered.
+    ///
+    /// Then the session is looked up in the log, and what the proposal
+    /// acknowledges in it is checked and taken.
     ///
     /// Otherwise it submits the proposal and runs one Tick. When an earlier
     /// Tick failed, it first decides the proposal of that one. A proposal for
@@ -216,16 +291,22 @@ impl RuntimeFileAperture {
     /// the runtime to obstruct. An operation the log holds is not submitted
     /// again. It gets the decision it first got.
     ///
-    /// The session a proposal names is part of its identity and is not
-    /// checked. The crate's README names what fills that gap.
-    ///
     /// # Errors
     ///
     /// - [`FileProposalError::Denied`] when the policy does not admit the
-    ///   capability. It says nothing of an earlier submission.
+    ///   capability, or the session was opened under another authority. It
+    ///   says nothing of an earlier submission.
     /// - [`FileProposalError::MalformedRequest`] for another contract
-    ///   version, an operation that was submitted with other input, or more
-    ///   than [`MAX_CONTENT_BYTES`]. Nothing is submitted.
+    ///   version, more than [`MAX_CONTENT_BYTES`], an acknowledgement of an
+    ///   operation that was not decided, a session that was never issued or
+    ///   never confirmed, or an operation that was submitted with other
+    ///   input. Nothing is submitted.
+    /// - [`FileProposalError::OutcomeUnknown`] in a session of another store,
+    ///   and for an operation the log does not hold in a session that is
+    ///   closed.
+    /// - [`FileProposalError::WindowFull`] for a new operation that is too far
+    ///   past the last one the caller acknowledged since the aperture was
+    ///   opened.
     /// - [`FileProposalError::InfrastructureFailure`] when the runtime failed
     ///   before it was given the proposal, or refused it for a reason that is
     ///   not the caller's. The site is as it was.
@@ -241,37 +322,94 @@ impl RuntimeFileAperture {
             }));
         }
         // Everything below looks at what the proposal names.
-        if !self.runtime.admits(proposal.capability) {
+        let operation_id = proposal.operation_id;
+        let session = operation_id.session();
+        if !self.runtime.admits(proposal.capability) || !self.sessions.owns(session) {
             return Err(FileProposalError::Denied);
         }
-        let occurrence = (
-            operation_key(proposal.operation_id),
-            request_digest(proposal),
-        );
-        let recorded = match self.runtime.recorded(occurrence.0) {
-            Ok(Some((_, input))) if input != occurrence.1 => {
-                return Err(malformed(FileApertureError::OperationIdReused {
-                    operation_id: proposal.operation_id,
-                }));
-            }
-            Ok(recorded) => recorded.map(|(submission, _)| submission),
-            Err(detail) => return Err(infrastructure(detail)),
-        };
         if proposal.bytes.len() > MAX_CONTENT_BYTES {
             return Err(malformed(FileApertureError::ContentTooLarge {
                 len: proposal.bytes.len() as u64,
                 limit: MAX_CONTENT_BYTES as u64,
             }));
         }
+        let number = operation_id.number();
+        let acknowledged = proposal.acknowledged_through;
+        if acknowledged >= number.get() {
+            return Err(malformed(FileApertureError::UnsettledAcknowledged {
+                session,
+                number,
+            }));
+        }
+        let standing = self.sessions.standing(&self.runtime, session);
+        let decides = match standing.map_err(infrastructure)? {
+            Standing::Elsewhere => return Err(FileProposalError::OutcomeUnknown { operation_id }),
+            Standing::NeverIssued => {
+                return Err(malformed(FileApertureError::UnknownSession { session }));
+            }
+            Standing::Here(SessionState::Closed) => false,
+            Standing::Here(state) => {
+                self.check_acknowledgement(session, acknowledged)?;
+                if state != SessionState::Confirmed {
+                    return Err(malformed(FileApertureError::UnconfirmedSession { session }));
+                }
+                true
+            }
+        };
+        let occurrence = (operation_key(operation_id), request_digest(proposal));
+        let recorded = match self.runtime.recorded(occurrence.0) {
+            Ok(Some((_, input))) if input != occurrence.1 => {
+                return Err(malformed(FileApertureError::OperationIdReused {
+                    operation_id,
+                }));
+            }
+            Ok(recorded) => recorded.map(|(submission, _)| submission),
+            Err(detail) => return Err(infrastructure(detail)),
+        };
+        // The proposal is well formed, so its acknowledgement is taken, also
+        // when it gets no decision itself.
+        let last = decides.then(|| self.sessions.acknowledge(session, acknowledged));
         let submission = if let Some(submission) = recorded {
             submission
         } else {
+            // The log holds every operation that was submitted. So this one is
+            // new, and it is not among the acknowledged ones.
+            let Some(last) = last else {
+                return Err(FileProposalError::OutcomeUnknown { operation_id });
+            };
+            if number.get() > last {
+                return Err(FileProposalError::WindowFull { operation_id, last });
+            }
             // An earlier proposal can be in the log undecided, when its Tick
             // failed. This one is not submitted before that one is decided.
             self.runtime.settle_undecided().map_err(infrastructure)?;
             self.submit(proposal, occurrence).map_err(indeterminate)?
         };
         self.settle(proposal, submission)
+    }
+
+    /// Refuses an acknowledgement of an operation that was not decided. The
+    /// log answers for each, so the first one after a restart looks at every
+    /// operation of the session it covers.
+    fn check_acknowledgement(
+        &self,
+        session: FileSessionId,
+        through: u64,
+    ) -> Result<(), FileProposalError> {
+        // It ends at the first number the log has no decision for, so it
+        // takes no more steps than the session has operations.
+        let mut next = NonZeroU64::MIN.saturating_add(self.sessions.acknowledged(session));
+        while next.get() <= through {
+            let key = operation_key(FileOperationId::new(session, next));
+            if !self.runtime.is_decided(key).map_err(infrastructure)? {
+                return Err(malformed(FileApertureError::UnsettledAcknowledged {
+                    session,
+                    number: next,
+                }));
+            }
+            next = next.saturating_add(1);
+        }
+        Ok(())
     }
 
     /// Submits a proposal the log does not hold.
@@ -417,6 +555,35 @@ impl RuntimeFileAperture {
             settled_revision: settled,
             ..receipt(proposal, decision, runtime)
         }
+    }
+}
+
+impl FileAperture for RuntimeFileAperture {
+    fn open_session(&mut self) -> Result<FileSessionId, FileSessionError> {
+        Self::open_session(self)
+    }
+
+    fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        Self::confirm_session(self, session)
+    }
+
+    fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        Self::close_session(self, session)
+    }
+
+    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileDiscoveryError> {
+        Self::resolve(self, site_id).map_err(FileDiscoveryError::Unresolved)
+    }
+
+    fn projection(&mut self, site_id: FileSiteId) -> Result<FileContentProjection, FileReadError> {
+        Self::projection(self, site_id)
+    }
+
+    fn propose_content(
+        &mut self,
+        proposal: FileContentProposal,
+    ) -> Result<FileContentIntentReceipt, FileProposalError> {
+        Self::propose_content(self, &proposal)
     }
 }
 

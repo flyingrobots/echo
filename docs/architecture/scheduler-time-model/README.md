@@ -36,6 +36,8 @@ Each workload is a campaign of 16 runs. All eight obligations are required.
 
 Thirteen controls begin with a campaign in which every run has the causal results of the first one, as a repaired Echo would report. It must be eligible, and so must one with a lawful second turn. Each of the others changes one thing in it and names in advance what Axio must report.
 
+The patches that were tried for the design, and what they did to the workloads, are in [trials](trials/README.md).
+
 ## What it does not show
 
 The adapter is trusted: Axio judges its eight claims and never sees a run. The evaluator's policy says nothing about whether these are the right obligations.

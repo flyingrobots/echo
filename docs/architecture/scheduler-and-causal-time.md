@@ -64,6 +64,7 @@ Further findings from the same tests:
 
 - **Another worldline decides too.** The counter belongs to the whole runtime, so one commit on worldline 2 reverses the order on worldline 1.
 - **Void work can starve the other category.** A pass whose Actions are all void records nothing. If the process restarts after each such pass, the Actions are chosen each time, and the native request never runs.
+- **Direct commits can starve a category.** If the host commits once directly between every two passes, the tick has the same parity at each pass. With both categories refilled each time, eight passes ran eight Actions and no native request.
 - **Void work can starve its own category.** With a budget of one, a request that is void each time keeps every Action with a larger id waiting, also in a process that lives on. An abort does not do this, since its violator is terminal.
 - **A silent pass can keep a host from opening a log** (`trusted_runtime_host.rs:3409`).
 - **A recorded refusal can keep a log from opening.** This has nothing to do with passes. An Action that names a value its basis never held is refused with `PreconditionMismatch`, and the refusal is recorded. A host then refuses the whole log (`trusted_runtime_host.rs:6384-6389`), each time. Nothing is lost: the records stay whole and readable, and the same log opens once that check allows for such a refusal. The file aperture cannot send such a request today. It needs its own issue.
@@ -136,15 +137,16 @@ The law: **a scheduler pass that records nothing changes nothing that a causal d
 
 ## 6. Four options, against the three causes
 
-Two of them were tried as patches on the unchanged experiment and then taken back. The trials say what the options do to the workloads. They are not implementations.
+Three patches were tried on the unchanged experiment and then taken back: (a), (b), and (b) with the rule for void turns. They and their results are in [scheduler-time-model/trials](scheduler-time-model/trials/README.md). They say what an option does to the workloads. They are not implementations. In the table, _run_ means that a trial showed it, and _read_ means that it follows from the code or from the rule and nobody ran it.
 
-| Option                                                     | Parity chooses the category | Tick chooses the winner | Restart forgets staging | Changes the format | Tried |
-| ---------------------------------------------------------- | --------------------------- | ----------------------- | ----------------------- | ------------------ | ----- |
-| (a) take the tick out of the basis                         | no                          | **repairs**             | no                      | yes                | yes   |
-| (b) do not advance the tick on a pass that records nothing | **repairs**                 | **repairs**             | no                      | no                 | yes   |
-| (c) decide inside a category in the order of acceptance    | no                          | order only, not the ids | no                      | the rule of replay | no    |
-| (d) both categories in every pass, Actions first           | **repairs**                 | no                      | mostly                  | with WAL v2        | no    |
-| A fairness value per writer head, computed from the log    | **repairs**                 | no                      | no                      | no                 | no    |
+| Option                                                     | Parity chooses the category | Tick chooses the winner      | Restart forgets staging | Direct commits starve a category | Changes the format of the log |
+| ---------------------------------------------------------- | --------------------------- | ---------------------------- | ----------------------- | -------------------------------- | ----------------------------- |
+| (a) take the tick out of the basis                         | no, run                     | **repairs**, run             | no, run                 | no, run                          | yes, read                     |
+| (b) do not advance the tick on a pass that records nothing | **repairs**, run            | **repairs**, run             | no, run                 | no, run                          | no, run                       |
+| (b) with the rule for void turns                           | **repairs**, run            | **repairs**, run             | no, run                 | no, run                          | no, run                       |
+| (c) decide inside a category in the order of acceptance    | no, read                    | the order, not the ids, read | no, read                | no, read                         | the rule of replay, read      |
+| (d) both categories in every pass, Actions first           | **repairs**, read           | no, read                     | mostly, read            | **repairs**, read                | with WAL v2, read             |
+| A fairness value per writer head, computed from the log    | **repairs**, read           | no, read                     | no, read                | **repairs**, read                | no, read                      |
 
 ### (a) Take the tick out of the basis
 
@@ -154,13 +156,39 @@ The worldline tick, the commit and the state root still name the parent. In the 
 
 The tick then counts passes that recorded a commit or an attempt. The log holds each such value, so the recovered tick equals the live one. In the trial every violation was gone in eleven of twelve workloads, the identities included. Only the interrupted contest was left. Of the other tests of `warp-core`, `warp-wasm` and the file aperture's runtime, one failed: `reopen_restores_the_global_tick_of_durable_attempts` runs a pass that records nothing and expects the tick to move.
 
-An earlier version of this page rejected (b). That was wrong: it is the only option that repairs both choices without a new format.
+An earlier version of this page rejected (b). That was wrong: it is the only option that repairs both choices without a new format of the log.
 
-**It changes the meaning of `GlobalTick`, openly.** Today it is a coordinate of every completed pass. It would become a coordinate of passes that recorded something. Three statements change with it: `SchedulerStatus.latest_cycle_global_tick` ("even if no commit occurred"), the rows of [Fixed timestep](../invariants/FIXED-TIMESTEP.md), and ADR 0025 ("advances once per scheduler pass"). Hosts that read passes from it need a counter of their own, or the silent passes become invisible. The experiment's `traces` obligation fails in the trial for exactly that reason.
+**It changes the meaning of `GlobalTick`, openly.** Today it is a coordinate of every completed pass. It would become a coordinate of passes that recorded something, and of the direct commits that advance it as well. These statements change with it:
 
-It has three limits. The tick still belongs to the whole runtime, so work on one worldline still renames requests on another and moves their contests. That is repeatable, since the work is in the log, but it is not local. An entry of strand settlement moves the tick without being in the runtime log; no writer puts one there today. And a pass of void work no longer changes the parity, so **void work would starve the other category in a process that lives on.** (b) must not ship without the next rule.
+| Statement                                                                                                                                             | What becomes wrong                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `latest_cycle_global_tick`: "Latest completed runtime cycle, even if no commit occurred" (`echo-wasm-abi/src/kernel_port.rs:497`)                     | It names the latest cycle that recorded something                                     |
+| "`latest_cycle_global_tick = None` means the kernel has not completed a runtime cycle yet" (`kernel_port.rs:482`), and the same in the GraphQL schema | It stays `None` after any number of silent passes                                     |
+| `last_quiescent_global_tick`: "Most recent cycle that transitioned the runtime into quiescence" (`kernel_port.rs:501`)                                | A silent pass that ends in quiescence reports the tick of an earlier cycle, or `None` |
+| "global ticks for runtime-cycle correlation" ([SPEC-0009](../spec/SPEC-0009-wasm-abi.md), decision 4)                                                 | Silent cycles have no tick of their own                                               |
+| "`GlobalTick` is scheduler-cycle correlation metadata" (`crates/warp-core/README.md:46`)                                                              | The same                                                                              |
+| "alternates the selected category for every head on each scheduler pass" ([the scheduler specification](../spec/scheduler-warp-core.md), decision 6)  | It alternates over passes that recorded something, and a void turn passes on          |
+| "advances once per scheduler pass" ([ADR 0025](../adr/0025-scheduler-owned-executable-operation-actions.md), and the comment at `admit_partitioned`)  | It does not advance on a silent pass                                                  |
+| "A gap is allowed: an unrecorded idle or void pass leaves one" ([One admission path](one-admission-path.md), ruling C016 N1, rule 6)                  | Such a pass leaves no gap any more. Older logs have them                              |
+| The rows for `GlobalTick`, `latestCycleGlobalTick` and `lastQuiescentGlobalTick` in [Fixed timestep](../invariants/FIXED-TIMESTEP.md)                 | As above                                                                              |
 
-**The turn passes on when it is void.** If a head's Actions are all void and nothing is recorded, the same pass offers the other category. Only Actions can be void, so one direction is enough. Together with (b) this was tried as well: 27 added lines, the same repairs, and the native request ran in the first pass.
+Operators who read passes from the tick need a counter of their own, or the silent passes become invisible. The experiment's `traces` obligation fails in the trials for exactly that reason.
+
+**"No new format" is true of the log only.** The WASM ABI has to be considered apart from it:
+
+- The shape of `SchedulerStatus` can stay, and the 55 tests of `warp-wasm` with its `engine` feature pass with (b) and the void rule. So no test pins what these fields say after silent passes. But two of its fields mean something else. `ABI_VERSION` (12) exists to detect a host that expects something different, so it should go to 13 even though no field is added. The change is then the constant and the test that pins it, the comments in `kernel_port.rs`, and the descriptions in `schemas/runtime/artifact-d-scheduler-results.graphql:105-113`.
+- Putting `SchedulerPass` into `SchedulerStatus` costs more: a new field in the Rust type, in that schema, in the kernel of `warp-wasm` and in the fixture of `echo-wesley-gen`, and every host that decodes the status changes with it.
+- **The counter can stay out of the ABI in the first step.** It is then readable on the runtime and on the trusted host, whose run report counts its passes already (`trusted_runtime_host.rs:475`). A WASM host loses the number of silent passes until the field comes. It still learns that a run ended and why, from `run_id` and `last_run_completion`. The field can come when `GlobalTick` leaves the ABI, since that changes the status anyway.
+- Neither way needs a promotion of the provider. Its list of inputs (`schemas/edict-provider/components/v1/inputs.paths`) names the `Cargo.toml` of `warp-core` and `echo-wasm-abi` and all of `xtask/src`, but no source of these crates and no runtime schema. It would be needed only if one of the listed files changed.
+
+It has four limits:
+
+1. The tick still belongs to the whole runtime, so work on one worldline still renames requests on another and moves their contests. That is repeatable, since the work is in the log, but it is not local.
+2. A direct commit by the host also moves the tick by one. If both categories refill and the host commits once between every two passes, the tick moves by two from pass to pass, its parity stays, and **one category never runs.** Today's rule has the same defect, and (b) inherits it (`known_defect_direct_commits_starve_a_category`: eight Actions in eight passes, no native request). Only tests call the direct commit in this repository, and gate G6 of [One admission path](one-admission-path.md) removes it.
+3. An entry of strand settlement moves the tick without being in the runtime log. No writer puts one there today.
+4. A pass of void work no longer changes the parity, so **void work would starve the other category in a process that lives on.** (b) must not ship without the next rule.
+
+**The turn passes on when it is void.** If a head's Actions are all void and nothing is recorded, the same pass offers the other category. Only Actions can be void, so one direction is enough. Together with (b) this was tried as well: 27 changed lines, the same repairs, and the native request ran in the first pass.
 
 ### (c) Decide in the order of acceptance
 
@@ -168,15 +196,15 @@ The log has that order, it is fair, and nobody can choose it by trying ids. It w
 
 ### (d) Both categories in every pass
 
-Actions first, then the other category, in one transaction. No head needs a fairness value, nothing starves the other category, and no turn has to be explained in the log. An interrupted contest comes out the same, unless new Actions arrive before the host has staged the native work again. The price is a fixed priority: in every contest the Action wins. Today's log refuses two tick transactions in one pass, so it needs WAL v2 and the decision on [flyingrobots/echo#819](https://github.com/flyingrobots/echo/issues/819). It does nothing about the winner inside a category, so it needs (a) or (b) beside it.
+Actions first, then the other category, in one transaction. No head needs a fairness value, nothing starves the other category, direct commits included, and no turn has to be explained in the log. An interrupted contest comes out the same, unless new Actions arrive before the host has staged the native work again. The price is a fixed priority: in every contest the Action wins. Today's log refuses two tick transactions in one pass, so it needs WAL v2 and the decision on [flyingrobots/echo#819](https://github.com/flyingrobots/echo/issues/819). It does nothing about the winner inside a category, so it needs (a) or (b) beside it.
 
 ### A fairness value per writer head
 
-Each head keeps the category of its last recorded unit and tries the other one first. Recovery computes the value from the recorded units. No other head can move it, which the comment in `head_inbox.rs` was afraid of: the parity of the **worldline** tick failed because two heads move it by two in each pass (commit `4086a353b`).
+Each head keeps the category of its last recorded unit and tries the other one first. Recovery computes the value from the recorded units. No other head can move it, which the comment in `head_inbox.rs` was afraid of: the parity of the **worldline** tick failed because two heads move it by two in each pass (commit `4086a353b`). A direct commit cannot move it either, since it leaves no inbox and takes no turn.
 
 **No category starves.** Take a head that stays runnable, a category `d` with a unit to offer in every pass, and passes that do not fail. If the other category is tried first and recorded, the next pass tries `d` first. If it is void, the same pass offers `d`. If `d` is tried first and is void, the value does not change, so `d` is tried first again. So after at most one recorded unit of the other category, `d` is evaluated in every pass until one of its units is recorded. ∎
 
-An earlier version of this page proposed this as the first change. It repairs only the first cause. It is the right rule once the tick has gone and (d) is not taken.
+An earlier version of this page proposed this as the first change. It repairs only the first cause, and the starvation by direct commits. It is the right rule once the tick has gone and (d) is not taken. It can also replace the parity in the first step, beside (b): then neither another worldline nor a direct commit steers the choice of the category any more. That costs new code in recovery, which is dropped again if (d) comes.
 
 ### Neither repairs what was waiting
 
@@ -188,15 +216,15 @@ This stays as it is in every option above. The smallest ids go first, and under 
 
 ## 7. The proposal
 
-**First step, now, without a new format.**
+**First step, now, without a new format of the log.**
 
 1. The tick does not advance on a pass that records neither a commit nor an attempt.
 2. A turn whose Actions are all void passes to the other category in the same pass.
-3. `SchedulerPass` counts all passes of the process for operators.
+3. `SchedulerPass` counts all passes of the process for operators. It stays out of the ABI for now. `ABI_VERSION` goes to 13, because two fields of the scheduler status change their meaning.
 
-It repairs the order of categories, the winner between Actions and the commit identities, for silent passes and for passes that only refuse at admission. It also repairs the starvation of one category by void work of the other, and the host that cannot open a log after a silent pass. It meets the acceptance that [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206) has had from the start, that a reopened host has the live tick, without recording a pass. The estimate is 6 hours.
+It repairs the order of categories, the winner between Actions and the commit identities, for silent passes and for passes that only refuse at admission. It also repairs the starvation of one category by void work of the other, and the host that cannot open a log after a silent pass. It meets the acceptance that [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206) has had from the start, that a reopened host has the live tick, without recording a pass. The estimate for this is 6 hours.
 
-It does **not** repair the interrupted contest, starvation inside a category, or the influence of other worldlines. The tick stays in every record and digest.
+It does **not** repair the interrupted contest, starvation inside a category, the starvation of a category by direct commits, or the influence of other worldlines. The tick stays in every record and digest.
 
 **With WAL v2.**
 
@@ -205,6 +233,8 @@ It does **not** repair the interrupted contest, starvation inside a category, or
 3. Staging becomes a record, so that recovery knows what was waiting.
 
 If the owner does not want the meaning of the tick to change, even openly and for a time, the value per head can come first. It then repairs the first cause only, and two Actions still have a winner that depends on silent passes until WAL v2.
+
+**Or wait for WAL v2 and change it once.** Every reader of the tick then changes one time, and the tick never has a meaning that lasts only until then. Until WAL v2 is done, silent passes go on choosing the order and the winner, and a host can still be kept from opening a log after one. The file aperture of today cannot reach the wrong winner through its public calls (section 2), which makes waiting easier to defend than it would be otherwise.
 
 ## 8. What a unit has to say
 
@@ -228,13 +258,13 @@ Each level names the one below it, and none names the one above. Storage provena
 
 ## 10. Telemetry
 
-Operators keep what they have, and more plainly named. `SchedulerPass` counts passes, together with how many were silent, how many units were void, and the last pass that recorded something. The scheduler status in the ABI shows these. A trace of a pass may name the units it recorded; a unit never names its pass. Fault records keep a run id made from the pass and an identity of the process, because the pass alone repeats after each restart.
+Operators keep what they have, and more plainly named. `SchedulerPass` counts passes, together with how many were silent, how many units were void, and the last pass that recorded something. The scheduler status in the ABI shows these once the field is there (section 6). A trace of a pass may name the units it recorded; a unit never names its pass. Fault records keep a run id made from the pass and an identity of the process, because the pass alone repeats after each restart.
 
 Telemetry may be written to a file of its own. It is never written to the causal log.
 
 ## 11. Existing logs and WAL v2
 
-The first step changes no format and no digest. Existing logs open as before, since recovery replays recorded units and chooses nothing. They hold ticks with gaps, and no check forbids those.
+The first step changes no format of the log and no rule of a digest. It does change what the scheduler status of the WASM ABI means (section 6). Existing logs open as before, since recovery replays recorded units and chooses nothing. They hold ticks with gaps, and no check forbids those.
 
 Taking the tick out changes the request encoding, the ids that hash it, the receipt references, the operation outcome, the attempt record, the provenance entry, the frontier digest and the reading ABI. Under [One Current Version](../../AGENTS.md#one-current-version) all of them are replaced at once, with new domains, magics and golden vectors. An older log is refused by name and left as it is. The owner's statement of 2026-10-19 that no saved history has to be kept was made before the file aperture wrote logs, so it needs to be confirmed. It is one break if it happens together with WAL v2, and two if it does not.
 
@@ -263,7 +293,7 @@ One value still keeps a rebuilt log from being equal in every byte. The sequence
 
 ## 13. Decisions for the owner
 
-1. **May `GlobalTick` stop counting passes that record nothing, openly and before WAL v2?** Recommended: yes, with the void rule and `SchedulerPass` in the same change. It is a change of semantics. The other way repairs less.
+1. **May `GlobalTick` stop counting passes that record nothing, openly and before WAL v2?** Recommended: yes, with the void rule and `SchedulerPass` in the same change. It is a change of semantics and raises the version of the WASM ABI. The others: the same with a value per head in place of the parity, the value per head alone, which repairs less, or nothing before WAL v2.
 2. **Take the tick out of the requests and all causal records in the same break as WAL v2?** Recommended: yes. The outer format need not wait.
 3. **All units of a pass in one transaction, and both categories in every pass?** Recommended: yes to both. It needs no fairness state, serves [#819](https://github.com/flyingrobots/echo/issues/819), and gives Actions a fixed priority. If that priority is not wanted, take the value per head.
 4. **Record staging?** Recommended: yes, in WAL v2. Until then the documentation names it as a duty of the host.
@@ -275,7 +305,7 @@ One value still keeps a rebuilt log from being equal in every byte. The sequence
 
 The experiment fails when an obligation is broken that is not on its list, and also when a repair leaves its entry behind. A repair empties entries, and points the pass count at a new counter in one marked line. It does not touch the comparison. The tests named `known_defect_*` describe today's behavior and are replaced when it changes. One of them is the negative control: in every contested pass of one workload the parity of the tick alone predicts the category.
 
-`fairness` allows a category two turns in a row when the other one had only void work. The first step can still break it in one case: after a void turn the parity can give the native category a second turn although the Action is no longer void. No workload has that case, so the experiment would not show it. A value per head, or (d), rules it out.
+`fairness` allows a category two turns in a row when the other one had only void work. The first step can still break it in two cases. **After a void turn** the parity can give the native category a second turn although the Action is no longer void. No workload has that case, so the experiment would not show it. **With direct commits between the passes** one category can be passed over without any bound (section 6). The test `known_defect_direct_commits_starve_a_category` shows it on the code of today, and it passed unchanged in all three trials, so the first step does not repair it. By reading, a value per head or (d) rules out both cases.
 
 `ECHO_SILENT_SCHEDULER_OUT=<file>` writes the raw observations. [The adapter to Axio](scheduler-time-model/README.md) derives eight obligations from them in another language and has Axio's evaluator judge them.
 

@@ -42,19 +42,20 @@ use echo_file_aperture::{
     HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use warp_core::{
-    echo_operation_action_occurrence_envelope_v1,
+    echo_operation_action_envelope_v1, echo_operation_action_occurrence_envelope_v1,
     echo_operation_anchored_node_application_basis_v1, echo_operation_atom_value_digest_v1,
     echo_operation_package_id_v1, echo_operation_target_profile_identity_v1, make_edge_id,
     make_head_id, make_node_id, make_type_id, make_warp_id, AtomPayload, AttachmentValue,
+    EchoBoundedReadAuthorizationV1, EchoBoundedReadCapabilityV1, EchoBoundedReadGrantV1,
     EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationBudgetV1,
     EchoOperationEvaluationBasisV1, EchoOperationInvocation,
     EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
     EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure,
     EchoOperationTerminalPostureV1, EdgeRecord, EngineBuilder, ExecutableOperationPackage,
-    GraphStore, Hash, InboxPolicy, IngressEnvelope, IngressOccurrence, IngressPayload,
-    IngressTarget, InstalledEchoOperation, NodeId, NodeKey, NodeRecord, PlaybackMode,
-    TrustedRuntimeHost, TrustedRuntimeWalConfig, TypeId, WorldlineId, WorldlineRuntime,
-    WorldlineState, WriterHead, WriterHeadKey,
+    GrantedAtomRead, GrantedAtomReadError, GraphStore, Hash, InboxPolicy, IngressEnvelope,
+    IngressOccurrence, IngressPayload, IngressTarget, InstalledEchoOperation, NodeId, NodeKey,
+    NodeRecord, PlaybackMode, TrustedRuntimeHost, TrustedRuntimeWalConfig, TypeId, WorldlineId,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
 };
 
 const WARP: &str = "echo.file-host.warp";
@@ -595,6 +596,112 @@ impl RuntimeFileAperture {
     /// The evaluation basis Echo named at the read `token` was issued for.
     pub(crate) fn read_coordinate(&self, token: FileBasisToken) -> EchoOperationEvaluationBasisV1 {
         self.origins[&token].basis
+    }
+
+    /// The node `path` is held on. A path the mount holds no file for gets a
+    /// node that does not exist.
+    fn node_at(&self, path: &str) -> NodeKey {
+        self.node(site(path)).map_or_else(
+            |_| NodeKey {
+                warp_id: make_warp_id(WARP),
+                local_id: make_node_id(&format!("echo.file-host.no-file:{path}")),
+            },
+            |(_, node)| node,
+        )
+    }
+
+    /// Replaces the host's policy by one that admits a read grant for
+    /// `paths` alone, and returns the grant's identity.
+    pub(crate) fn install_read_grant(
+        &mut self,
+        capabilities: &[EchoBoundedReadCapabilityV1],
+        paths: &[&str],
+    ) -> Hash {
+        let mut nodes: Vec<NodeKey> = paths.iter().map(|path| self.node_at(path)).collect();
+        nodes.sort_by_key(|node| (node.warp_id, node.local_id));
+        let grant = EchoBoundedReadGrantV1::new(
+            capabilities.to_vec(),
+            vec![EchoBoundedReadAuthorizationV1::Nodes {
+                worldline_id: self.head.worldline_id,
+                nodes,
+            }],
+        )
+        .expect("a grant");
+        let identity = grant.identity();
+        let policy = EchoOperationInvocationAdmissionPolicy::new(
+            digest(AUTHORITY_PROFILE),
+            identity,
+            budget(),
+        );
+        self.host
+            .install_bounded_read_admission_v1(policy, grant)
+            .expect("the policy names the grant");
+        identity
+    }
+
+    /// Whether the host's policy admits `grant`.
+    pub(crate) fn admits(&self, grant: &Hash) -> bool {
+        self.host.admits_authority_grant(grant)
+    }
+
+    /// The runtime's own read of the node `path` is held on, under `grant`.
+    pub(crate) fn read_under(
+        &self,
+        grant: &Hash,
+        path: &str,
+    ) -> Result<GrantedAtomRead, GrantedAtomReadError> {
+        self.host
+            .read_atom_under_grant(grant, self.head, self.node_at(path))
+    }
+
+    /// Submits the replacement of what `read` found at `path`, on its basis
+    /// and under its grant.
+    pub(crate) fn submit_on(&mut self, read: &GrantedAtomRead, path: &str, bytes: &[u8]) -> Hash {
+        let invocation = EchoOperationInvocation::anchored_node_attachment_compare_and_set(
+            self.installed.package_id(),
+            self.installed.operation_coordinate(),
+            read.evaluation_basis,
+            read.authority_grant_identity,
+            budget(),
+            self.node_at(path),
+            echo_operation_atom_value_digest_v1(read.atom.type_id, &read.atom.bytes),
+            bytes.to_vec(),
+        )
+        .to_canonical_bytes()
+        .expect("invocation bytes");
+        let target = IngressTarget::ExactHead { key: self.head };
+        let envelope =
+            echo_operation_action_envelope_v1(target, invocation).expect("action envelope");
+        self.host
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .expect("durable submission")
+            .submission_id
+    }
+
+    /// As [`Self::submit_on`], settled by one Tick.
+    pub(crate) fn replace_on(
+        &mut self,
+        read: &GrantedAtomRead,
+        path: &str,
+        bytes: &[u8],
+    ) -> Retained {
+        let submission = self.submit_on(read, path, bytes);
+        self.tick();
+        self.outcome(&submission)
+    }
+
+    /// The runtime, its history and every frame of its log, as Echo prints
+    /// them.
+    pub(crate) fn everything_held(&self) -> String {
+        let log = self.host.runtime_wal().expect("a log");
+        format!(
+            "{:?}\n{:?}\n{:?}\n{:?}",
+            self.host.runtime(),
+            self.host.provenance(),
+            log.commits(),
+            log.frames()
+        )
     }
 
     /// Runs one Tick over whatever has been submitted.
